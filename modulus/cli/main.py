@@ -9,8 +9,8 @@ def init(directory: str = ".") -> None:
     commands.init(directory)
 
 @app.command()
-def verify() -> None:
-    commands.verify()
+def verify(online: bool = typer.Option(False, help="Also check that Ollama servers are reachable and models are pulled")) -> None:
+    commands.verify(online)
 
 @app.command()
 def plan() -> None:

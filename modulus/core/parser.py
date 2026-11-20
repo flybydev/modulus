@@ -1,3 +1,4 @@
+import difflib
 from pathlib import Path
 from tomlkit import parse
 from typing import Callable, Type, TypeVar, Any, Dict, cast
@@ -64,7 +65,7 @@ class TomlParser():
         provider: str = _get_required_opt_typed("llm", name, "provider", block, str)
         model: str = _get_required_opt_typed("llm", name, "model", block, str)
 
-        temperature = block.get("temperature", 0.7)
+        temperature = block.get("temperature")
         max_tokens = block.get("max_tokens")
         known_keys = {"provider", "model", "temperature", "max_tokens"}
         params = {k: v for k, v in block.items() if k not in known_keys}
@@ -214,6 +215,9 @@ class TomlParser():
 
         for resource_type, resource_blocks in doc.items():
             if resource_type not in self.resource_parsers:
+                suggestion = difflib.get_close_matches(resource_type, self.resource_parsers, n=1)
+                hint = f" (did you mean [{suggestion[0]}.…]?)" if suggestion else ""
+                print(f"[modulus] warning: ignoring unknown section [{resource_type}] in {toml_path}{hint}")
                 continue
 
             parser_fn = self.resource_parsers[resource_type]

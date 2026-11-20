@@ -48,6 +48,28 @@ curl -X POST http://0.0.0.0:8080/qa \
 
 Providers manage access to APIs like OpenAI. They are defined once and referenced by LLMs and embedding models.
 
+Supported provider types are `openai`, `anthropic` (LLMs only), and `ollama` for local models. Ollama doesn't need an API key:
+
+```toml
+[provider.local]
+type = "ollama"
+base_url = "http://localhost:11434"  # optional, this is the default
+
+[llm.llama]
+provider = "local"
+model = "llama3.1:8b"
+max_tokens = 512   # sent to Ollama as num_predict
+num_ctx = 8192     # other Ollama options (top_k, seed, stop, ...) pass straight through
+keep_alive = "10m"
+think = false      # reasoning models (qwen3, deepseek-r1): skip the slow hidden reasoning step
+
+[embedding.nomic]
+provider = "local"
+model = "nomic-embed-text"
+```
+
+`modulus apply` pulls any Ollama models the config uses that aren't on the server yet, and `modulus verify --online` checks that the server is reachable and the models are present.
+
 ### LLMs
 
 LLMs are defined by a provider, a model, and parameters like temperature and max tokens. These configurations are reusable across agents.
@@ -71,22 +93,59 @@ Modulus allows you to register your own Python functions as tools, glue together
 Example:
 
 ```toml
-[tool.greet]
+[tool.get_weather]
 type = "function"
-function = "functions.tools.greet"
+function = "functions/weather.get_weather"
+description = "Optional: overrides the description from the decorator/docstring"
+
+[agent.assistant]
+prompt = "You help people plan their day."
+llm = "claude-opus-4-1"
+tools = ["get_weather"]
+max_tool_iterations = 5   # optional, default 5
 ```
 
 ```python
-# functions/tools.py
+# functions/weather.py
+from enum import Enum
+from typing import Annotated
+from modulus.core.resources.tool import function
 
-from modulus.core.decorator import tool_description
+class Unit(Enum):
+    C = "celsius"
+    F = "fahrenheit"
 
-@tool_description("Greets the user with a message")
-def greet(name: str) -> str:
-    return f"Hello, {name}!"
+@function("Get the current weather for a city")
+def get_weather(city: Annotated[str, "City name, e.g. Paris"], unit: Unit = Unit.C, days: int = 1) -> dict:
+    """
+    Args:
+        days: How many days to forecast
+    """
+    return {"city": city, "unit": unit.value, "forecast": ["sunny"] * days}
 ```
 
-Modulus will introspect the function and make it callable as part of your flow.
+Modulus generates a JSON Schema from the function's type hints, `Annotated[...]` descriptions, defaults, and Google-style docstring, and describes the tool to the model in the provider-neutral shape OpenAI, Anthropic, and Ollama all use:
+
+```json
+{
+  "name": "get_weather",
+  "description": "Get the current weather for a city",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "city": {"type": "string", "description": "City name, e.g. Paris"},
+      "unit": {"enum": ["celsius", "fahrenheit"], "type": "string", "default": "celsius"},
+      "days": {"type": "integer", "description": "How many days to forecast", "default": 1}
+    },
+    "required": ["city"],
+    "additionalProperties": false
+  }
+}
+```
+
+Supported types: `str`, `int`, `float`, `bool`, `list[T]`, `dict[str, T]`, `Optional[T]`, `Literal[...]`, and `Enum`. Tool names must match `^[a-zA-Z0-9_-]{1,64}$`.
+
+When an agent runs, the model can call any of its tools. Modulus validates the arguments against the schema, runs the function, and sends the result back (non-string results are JSON-encoded). Invalid arguments, unknown tools, and exceptions are returned to the model as errors so it can correct itself rather than crashing the task. This repeats until the model answers, up to `max_tool_iterations` rounds. With `output_intermediate = true`, each tool call and its result appear in the task output.
 
 ## Memory (Coming Soon)
 
@@ -138,7 +197,7 @@ You can keep your logic, prompts, and configuration all in a clean, modular stru
 - [x] FastAPI-based deployments
 - [x] Custom tool loading with type and description extraction
 - [ ] Vector memory support
-- [ ] Tool integration into agent workflow
+- [x] Tool integration into agent workflow
 - [ ] UI (web and CLI) for user input 
 - [ ] Streaming message support
 - [ ] Remote deployments and environments

@@ -1,0 +1,52 @@
+"""
+Provider-neutral conversation types. Each LLM adapter translates these to and from its
+provider's wire format (OpenAI Responses items, Anthropic content blocks, Ollama messages).
+"""
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Literal, Optional
+
+
+@dataclass
+class ToolCall:
+    """A request from the model to run a tool."""
+    id: str
+    name: str
+    # Parsed JSON arguments, or None if the model sent arguments that aren't valid JSON
+    arguments: Optional[Dict[str, Any]]
+    # The raw argument string as the model produced it (for error reporting)
+    raw_arguments: Optional[str] = None
+
+
+@dataclass
+class ToolResult:
+    """The output of one tool call, sent back to the model."""
+    tool_call_id: str
+    name: str
+    content: str
+    is_error: bool = False
+
+
+@dataclass
+class Message:
+    """
+    One turn in the conversation.
+
+    - role="user":      `content` is the user's text
+    - role="assistant": `content` is the model's text, `tool_calls` any tools it asked for
+    - role="tool":      `tool_results` holds the results for the previous assistant turn's calls
+    """
+    role: Literal["user", "assistant", "tool"]
+    content: str = ""
+    tool_calls: List[ToolCall] = field(default_factory=list)
+    tool_results: List[ToolResult] = field(default_factory=list)
+
+
+@dataclass
+class LLMResponse:
+    text: str
+    tool_calls: List[ToolCall] = field(default_factory=list)
+    # Normalized: "end_turn", "tool_use", "max_tokens", or the provider's raw value
+    stop_reason: Optional[str] = None
+
+    def to_message(self) -> Message:
+        return Message(role="assistant", content=self.text, tool_calls=list(self.tool_calls))

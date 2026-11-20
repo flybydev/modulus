@@ -1,0 +1,36 @@
+"""
+Maps a provider `type` (from [provider.<name>] blocks) to the classes that implement it.
+
+To add a backend: implement a Provider, and optionally an LLM and/or EmbeddingModel,
+then register them here. `None` means the backend does not support that resource.
+"""
+from dataclasses import dataclass
+from typing import Optional, Type
+
+from modulus.core.resources.provider import Provider, OpenAIProvider, AnthropicProvider, OllamaProvider
+from modulus.core.resources.llm import LLM, OpenAILLM, AnthropicLLM, OllamaLLM
+from modulus.core.resources.embedding import EmbeddingModel, OpenAIEmbeddingModel, OllamaEmbeddingModel
+
+
+@dataclass(frozen=True)
+class Backend:
+    provider: Type[Provider]
+    llm: Optional[Type[LLM]] = None
+    embedding: Optional[Type[EmbeddingModel]] = None
+    requires_api_key: bool = True
+
+
+BACKENDS = {
+    "openai": Backend(OpenAIProvider, OpenAILLM, OpenAIEmbeddingModel),
+    "anthropic": Backend(AnthropicProvider, AnthropicLLM, None),
+    "ollama": Backend(OllamaProvider, OllamaLLM, OllamaEmbeddingModel, requires_api_key=False),
+}
+
+
+def get_backend(provider_type: str) -> Backend:
+    backend = BACKENDS.get(provider_type)
+    if backend is None:
+        raise NotImplementedError(
+            f"Provider type `{provider_type}` is not supported (available: {', '.join(BACKENDS)})"
+        )
+    return backend

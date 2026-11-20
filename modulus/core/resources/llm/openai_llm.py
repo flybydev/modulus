@@ -1,7 +1,13 @@
+import json
+from typing import Any, Dict, List, Optional
+
 from openai import NOT_GIVEN
 
 from modulus.core.resources.provider import OpenAIProvider
 from modulus.core.resources.llm import LLM
+from modulus.core.resources.llm.messages import Message, LLMResponse, ToolCall
+from modulus.core.resources.tool import ToolSpec
+
 
 class OpenAILLM(LLM):
     def __init__(self, provider: OpenAIProvider, model: str, params: dict = {}):
@@ -13,14 +19,75 @@ class OpenAILLM(LLM):
     def get_model(self):
         return self.model
 
-    def query(self, prompt: str) -> str:
+    @staticmethod
+    def _to_input(messages: List[Message]) -> List[Dict[str, Any]]:
+        """Translate neutral messages into Responses API input items."""
+        items: List[Dict[str, Any]] = []
+        for msg in messages:
+            if msg.role == "user":
+                items.append({"role": "user", "content": msg.content})
+            elif msg.role == "assistant":
+                if msg.content:
+                    items.append({"role": "assistant", "content": msg.content})
+                for call in msg.tool_calls:
+                    items.append({
+                        "type": "function_call",
+                        "call_id": call.id,
+                        "name": call.name,
+                        "arguments": call.raw_arguments or json.dumps(call.arguments or {}),
+                    })
+            elif msg.role == "tool":
+                for result in msg.tool_results:
+                    items.append({
+                        "type": "function_call_output",
+                        "call_id": result.tool_call_id,
+                        "output": result.content,
+                    })
+        return items
+
+    @staticmethod
+    def _to_tools(tools: List[ToolSpec]) -> List[Dict[str, Any]]:
+        return [
+            {
+                "type": "function",
+                "name": t.name,
+                "description": t.description,
+                "parameters": t.parameters,
+                # Strict mode requires every property to be required; our schemas allow defaults
+                "strict": False,
+            }
+            for t in tools
+        ]
+
+    def chat(self, messages: List[Message], system: Optional[str] = None,
+             tools: Optional[List[ToolSpec]] = None) -> LLMResponse:
         response = self.provider.get_client().responses.create(
-            input=prompt,
+            input=self._to_input(messages),
             model=self.model,
+            instructions=system or NOT_GIVEN,
+            tools=self._to_tools(tools) if tools else NOT_GIVEN,
             # temperature=self.params.get('temperature', NOT_GIVEN),
-            max_output_tokens=self.params.get('max_tokens', NOT_GIVEN),
+            max_output_tokens=self.params.get('max_tokens') or NOT_GIVEN,
             top_p=self.params.get('top_p', NOT_GIVEN),
         )
 
-        return response.output_text
+        tool_calls = []
+        for item in response.output:
+            if item.type != "function_call":
+                continue
+            try:
+                arguments = json.loads(item.arguments) if item.arguments else {}
+            except json.JSONDecodeError:
+                arguments = None
+            tool_calls.append(ToolCall(id=item.call_id, name=item.name, arguments=arguments,
+                                       raw_arguments=item.arguments))
 
+        if tool_calls:
+            stop_reason = "tool_use"
+        elif response.status == "incomplete" and response.incomplete_details and \
+                response.incomplete_details.reason == "max_output_tokens":
+            stop_reason = "max_tokens"
+        else:
+            stop_reason = "end_turn"
+
+        return LLMResponse(text=response.output_text or "", tool_calls=tool_calls, stop_reason=stop_reason)

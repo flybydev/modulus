@@ -12,7 +12,10 @@ class Task:
         self.output_schema = output_schema
         self.output_intermediate = output_intermediate
 
-    def start(self, input_text: str) -> str:
+    def start(self, input_text) -> str:
+        # Deployments pass the parsed JSON request body; agents need text
+        if not isinstance(input_text, str):
+            input_text = json.dumps(input_text)
         current_text = input_text
         num_agents = len(self.flow)
 
@@ -47,7 +50,12 @@ class Task:
 
             if self.output_intermediate:
                 return_text += f"AGENT: {agent.name}\n"
-                return_text += f"MODEL: {agent.llm.get_model()}\n\n"
+                return_text += f"MODEL: {agent.llm.get_model()}\n"
+                for record in agent.last_tool_calls:
+                    status = "ERROR" if record.is_error else "OK"
+                    return_text += (f"TOOL CALL: {record.name}({json.dumps(record.arguments)}) "
+                                    f"-> [{status}] {record.result}\n")
+                return_text += "\n"
                 return_text += current_text
                 return_text += "\n\n"
 

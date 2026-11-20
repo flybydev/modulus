@@ -6,14 +6,12 @@ import inspect
 from typing import Callable
 
 from modulus.core.parser import TomlParser
-from modulus.core.resources.provider import OpenAIProvider, AnthropicProvider
-from modulus.core.resources.agent import Agent
-from modulus.core.resources.llm import OpenAILLM, AnthropicLLM
+from modulus.core.build import build_providers, build_llms, build_embeddings
+from modulus.core.resources.agent import Agent, DEFAULT_MAX_ITER
 from modulus.core.resources.task import Task
 from modulus.core.resources.tool import Function
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.runtime.fastapi_runtime import FastAPIRuntime
-from modulus.core.resources.embedding import OpenAIEmbeddingModel
 
 STATE_FILE = ".modulus.state.toml"
 CONFIG_FILE = "modulus.toml"
@@ -74,65 +72,27 @@ def run():
     parser = TomlParser()
     config_data = parser.parse(CONFIG_FILE)
 
-    providers = {}
-    for provider_name in config_data.get('provider'):
-        provider = config_data.get('provider').get(provider_name)
-
-        api_key = provider.api_key
-        if provider.api_key and provider.api_key.startswith("@var:"):
-            api_key_name = provider.api_key[len("@var:"):]
-            api_key = config_data.get('vars').get('vars').values.get(api_key_name, None)
-        elif provider.api_key and provider.api_key.startswith("@env:"):
-            api_key = os.environ.get(provider.api_key[len('@env:')], None)
-
-        if provider.type == 'openai':
-            providers[provider_name] = OpenAIProvider(api_key, provider.params)
-        elif provider.type == 'anthropic':
-            providers[provider_name] = AnthropicProvider(api_key, provider.params)
-        else:
-            raise NotImplementedError(f"Provider type {provider.type} is currently not supported")
-
-    llms = {}
-    for llm_name in config_data.get('llm'):
-        llm = config_data.get('llm').get(llm_name)
-
-        provider = providers.get(llm.provider)
-
-        main_params = {
-            'temperature': llm.temperature, 'max_tokens': llm.max_tokens
-        }
-
-        if type(provider) == OpenAIProvider:
-            llms[llm_name] = OpenAILLM(provider, llm.model, main_params | llm.params)
-        elif type(provider) == AnthropicProvider:
-            llms[llm_name] = AnthropicLLM(provider, llm.model, main_params | llm.params)
-        else:
-            raise NotImplementedError(f"LLM {llm_name} requires provider that is not implemented")
-
-    embeddings = {}
-    for embedding_name in config_data.get('embedding'):
-        embedding = config_data.get('embedding').get(embedding_name)
-
-        provider = providers.get(embedding.provider)
-        embeddings[embedding_name] = OpenAIEmbeddingModel(provider, embedding.model)
+    providers = build_providers(config_data)
+    llms = build_llms(config_data, providers)
+    embeddings = build_embeddings(config_data, providers)
 
     tools = {}
-    for tool_name in config_data.get('tool'):
-        tool_config = config_data.get('tool').get(tool_name)
+    for tool_name in config_data.get('tool', {}):
+        tool_config = config_data['tool'].get(tool_name)
 
         if tool_config.type == 'function':
             function = tool_config.params.get('function')
             if function.startswith('@builtin:'):
                 raise NotImplementedError(f"Tool {tool_name} calling builtin functions, not implemented")
             else:
-                fn = load_function("functions/foo.foofn")
-                tools[tool_name] = Function(tool_name, fn)
+                fn = load_function(function)
+                tools[tool_name] = Function(tool_name, fn, description=tool_config.params.get('description'))
         else:
             raise NotImplementedError(f"Tool {tool_name} of type {tool_config.type} is not supported")
 
     agents = {}
-    for agent_name in config_data.get('agent'):
-        agent_config = config_data.get('agent').get(agent_name)
+    for agent_name in config_data.get('agent', {}):
+        agent_config = config_data['agent'].get(agent_name)
 
         # Validate
         llm = llms.get(agent_config.llm)
@@ -144,11 +104,14 @@ def run():
             with open(filename, 'r') as file:
                 prompt = file.read()
 
-        agents[agent_config.name] = Agent(agent_config.name, llm, prompt)
+        agent_tools = {tool_name: tools[tool_name] for tool_name in agent_config.tools}
+        max_iter = agent_config.params.get('max_tool_iterations', DEFAULT_MAX_ITER)
+
+        agents[agent_config.name] = Agent(agent_config.name, llm, prompt, tools=agent_tools, max_iter=max_iter)
 
     tasks = {}
-    for task_name in config_data.get('task'):
-        task_config = config_data.get('task').get(task_name)
+    for task_name in config_data.get('task', {}):
+        task_config = config_data['task'].get(task_name)
 
         task_agents_names = task_config.flow
 
@@ -158,8 +121,8 @@ def run():
                                 task_config.output_intermediate)
 
     deployments = {}
-    for deployment_name in config_data.get('deployment'):
-        deployment_config = config_data.get('deployment').get(deployment_name)
+    for deployment_name in config_data.get('deployment', {}):
+        deployment_config = config_data['deployment'].get(deployment_name)
 
         expose = [tasks[task_name[len("task."):]] for task_name in deployment_config.expose]
 

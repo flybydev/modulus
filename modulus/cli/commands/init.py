@@ -100,8 +100,12 @@ example_function = """from modulus.core.resources.tool import function
 
 
 @function("Returns true if x is even")
-def foofn(x: int):
-    return x % 2
+def foofn(x: int) -> bool:
+    \"\"\"
+    Args:
+        x: The integer to check
+    \"\"\"
+    return x % 2 == 0
 """
 
 example_prompt_researcher = """You are a PhD level researcher.

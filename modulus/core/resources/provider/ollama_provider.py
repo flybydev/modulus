@@ -1,0 +1,46 @@
+from typing import Optional
+
+import ollama
+
+from modulus.core.resources.provider import Provider
+
+DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+
+
+class OllamaProvider(Provider):
+    def __init__(self, api_key: Optional[str] = None, params: dict = {}):
+        super().__init__()
+
+        self.api_key = api_key
+        self._client = None
+        self.params = params
+        self.host = params.get("base_url", DEFAULT_OLLAMA_HOST)
+
+    def connect(self):
+        super().connect()
+
+        # An API key is only needed when Ollama sits behind an authenticating proxy
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
+        self._client = ollama.Client(host=self.host, headers=headers)
+
+    def get_client(self):
+        if self._client is None:
+            self.connect()
+
+        return self._client
+
+    def list_models(self) -> set:
+        """Names of the models currently pulled on the Ollama server."""
+        names = set()
+        for m in self.get_client().list().models:
+            names.add(m.model)
+            # "llama3" is stored as "llama3:latest"; accept both spellings
+            if m.model.endswith(":latest"):
+                names.add(m.model[: -len(":latest")])
+        return names
+
+    def has_model(self, model: str) -> bool:
+        return model in self.list_models()
+
+    def pull(self, model: str):
+        return self.get_client().pull(model)
