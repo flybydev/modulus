@@ -1,0 +1,325 @@
+"""
+Reads and writes modulus.toml for the node editor, one block at a time.
+
+The editor works with a list of blocks ([llm.qwen], [agent.f11], [vars], ...). Writing a new
+list back is done as a line-level patch of the original file rather than a fresh dump, so
+comments, banners, blank lines and key order survive: a block's header is only rewritten when
+it is renamed, and a block's body is only re-rendered (through tomlkit, which keeps inline
+comments) when one of its values actually changed.
+
+Values cross the wire as JSON. Numbers and dates are sent as {"$toml": "<literal>"} so that
+0.2 vs 0.20 or 8080 vs 8_080 come back exactly as written.
+"""
+import datetime
+import re
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Tuple
+
+import tomlkit
+from tomlkit.exceptions import ParseError
+
+# Sections the editor manages, in the order new sections are placed in the file
+SECTIONS = ("provider", "llm", "embedding", "memory", "tool", "agent", "task", "deployment", "vars")
+
+BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+@dataclass
+class Block:
+    section: str
+    name: str            # "vars" for the [vars] block
+    lead: int            # first line of the comments directly above the header
+    header: int          # header line
+    end: int             # one past the last line that belongs to the block's body
+
+
+def format_key(key: str) -> str:
+    return key if BARE_KEY.match(key) else tomlkit.dumps({key: 0}).split("=")[0].strip()
+
+
+def header_text(path: List[str]) -> str:
+    return "[" + ".".join(format_key(k) for k in path) + "]"
+
+
+def _header_path(line: str) -> Optional[List[str]]:
+    """Return the dotted key path of a [table] header line, or None if it isn't one."""
+    stripped = line.strip()
+    if not stripped.startswith("[") or stripped.startswith("[["):
+        return None
+    try:
+        node: Any = tomlkit.parse(stripped)
+    except ParseError:
+        return None
+    path = []
+    while isinstance(node, dict) and len(node) == 1:
+        key = next(iter(node))
+        path.append(key)
+        node = node[key]
+    return path or None
+
+
+def _scan(lines: List[str]) -> Tuple[List[str], Dict[int, List[str]]]:
+    """
+    Classify every line as 'blank', 'comment', 'header' or 'value' (multi-line values such as
+    arrays and triple-quoted strings mark all of their lines as 'value'), and return the key
+    paths of the header lines.
+    """
+    kinds = [""] * len(lines)
+    headers: Dict[int, List[str]] = {}
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if not stripped:
+            kinds[i] = "blank"
+        elif stripped.startswith("#"):
+            kinds[i] = "comment"
+        elif (path := _header_path(stripped)) is not None:
+            kinds[i] = "header"
+            headers[i] = path
+        else:
+            # Grow the snippet until it parses, so continuation lines stay with their key
+            j = i
+            while j < len(lines):
+                try:
+                    tomlkit.parse("\n".join(lines[i:j + 1]))
+                    break
+                except ParseError:
+                    j += 1
+            j = min(j, len(lines) - 1)
+            for k in range(i, j + 1):
+                kinds[k] = "value"
+            i = j
+        i += 1
+    return kinds, headers
+
+
+def _block_key(path: List[str]) -> Optional[Tuple[str, str]]:
+    if path == ["vars"]:
+        return ("vars", "vars")
+    if len(path) == 2 and path[0] in SECTIONS and path[0] != "vars":
+        return (path[0], path[1])
+    return None
+
+
+def find_blocks(lines: List[str]) -> List[Block]:
+    kinds, headers = _scan(lines)
+    header_lines = sorted(headers)
+    blocks: List[Block] = []
+
+    for idx, h in enumerate(header_lines):
+        key = _block_key(headers[h])
+        if key is None:
+            continue
+
+        # The block runs until the next header that isn't one of its own sub-tables ([task.t.x])
+        boundary = len(lines)
+        for nxt in header_lines[idx + 1:]:
+            if headers[nxt][:len(headers[h])] != headers[h]:
+                boundary = nxt
+                break
+
+        # Trailing comment groups that are separated from the body by a blank line introduce
+        # whatever comes next, so they don't belong to this block
+        end = boundary
+        while end > h + 1:
+            if kinds[end - 1] == "blank":
+                end -= 1
+                continue
+            if kinds[end - 1] == "comment":
+                group = end
+                while group - 1 > h and kinds[group - 1] == "comment":
+                    group -= 1
+                if kinds[group - 1] == "blank":
+                    end = group
+                    continue
+            break
+
+        lead = h
+        while lead > 0 and kinds[lead - 1] == "comment":
+            lead -= 1
+
+        blocks.append(Block(section=key[0], name=key[1], lead=lead, header=h, end=end))
+
+    return blocks
+
+
+# ----------------------------
+# JSON <-> TOML values
+# ----------------------------
+
+def to_json(value: Any) -> Any:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float, datetime.date, datetime.time)):
+        literal = value.as_string() if hasattr(value, "as_string") else tomlkit.item(value).as_string()
+        return {"$toml": literal.strip()}
+    if isinstance(value, str):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): to_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [to_json(v) for v in value]
+    return str(value)
+
+
+def to_item(value: Any) -> Any:
+    """Turn a JSON value from the editor into a tomlkit item (dicts become inline tables)."""
+    if isinstance(value, dict) and set(value) == {"$toml"}:
+        return tomlkit.parse("v = " + str(value["$toml"]).strip())["v"]
+    if isinstance(value, dict):
+        # Rendered by hand to match the `{ key = "value" }` spacing used in modulus.toml files
+        pairs = ", ".join(f"{format_key(k)} = {to_item(v).as_string()}" for k, v in value.items())
+        return tomlkit.parse("v = " + ("{ " + pairs + " }" if pairs else "{}"))["v"]
+    if isinstance(value, list):
+        array = tomlkit.array()
+        for v in value:
+            array.append(to_item(v))
+        return array
+    if isinstance(value, str) and "\n" in value:
+        return tomlkit.string(value, multiline=True)
+    return tomlkit.item(value)
+
+
+def _plain(value: Any) -> Any:
+    item = to_item(value)
+    return item.unwrap() if hasattr(item, "unwrap") else item
+
+
+# ----------------------------
+# Reading
+# ----------------------------
+
+def _block_table(block_text: str, section: str, name: str):
+    doc = tomlkit.parse(block_text)
+    return doc, (doc["vars"] if section == "vars" else doc[section][name])
+
+
+def read_blocks(text: str) -> List[Dict[str, Any]]:
+    """Parse the file into editor blocks. Raises ParseError if the file isn't valid TOML."""
+    tomlkit.parse(text)
+    lines = text.splitlines()
+    result = []
+    for block in find_blocks(lines):
+        _, table = _block_table("\n".join(lines[block.header:block.end]), block.section, block.name)
+        values = {str(k): to_json(v) for k, v in table.items()}
+        result.append({"section": block.section, "name": block.name, "values": values})
+    return result
+
+
+# ----------------------------
+# Writing
+# ----------------------------
+
+def _collapse_blanks(lines: List[str], at: int) -> None:
+    """Leave at most one blank line around index `at` after lines were removed there."""
+    while 0 < at < len(lines) and not lines[at].strip() and not lines[at - 1].strip():
+        del lines[at]
+    while lines and not lines[0].strip():
+        del lines[0]
+
+
+def _find(lines: List[str], section: str, name: str) -> Optional[Block]:
+    return next((b for b in find_blocks(lines) if b.section == section and b.name == name), None)
+
+
+def _rename(lines: List[str], section: str, old: str, new: str) -> None:
+    block = _find(lines, section, old)
+    if block is None:
+        return
+    _, headers = _scan(lines[block.header:block.end])
+    for offset, path in headers.items():
+        i = block.header + offset
+        if path[:2] != [section, old]:
+            continue
+        indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
+        close = lines[i].rfind("]")
+        lines[i] = indent + header_text([section, new] + path[2:]) + lines[i][close + 1:]
+
+
+def _delete(lines: List[str], block: Block, blocks: List[Block]) -> None:
+    # Comments directly above the header describe this block, unless it's the first block of
+    # its section, where they're usually the section banner
+    previous = [b for b in blocks if b.end <= block.lead]
+    start = block.lead if previous and previous[-1].section == block.section else block.header
+    del lines[start:block.end]
+    _collapse_blanks(lines, start)
+
+
+def _update(lines: List[str], block: Block, values: Dict[str, Any]) -> None:
+    doc, table = _block_table("\n".join(lines[block.header:block.end]), block.section, block.name)
+    current = table.unwrap()
+    changed = False
+
+    for key in list(current):
+        if key not in values:
+            del table[key]
+            changed = True
+
+    for key, value in values.items():
+        if key not in current or current[key] != _plain(value):
+            table[key] = to_item(value)
+            changed = True
+
+    if changed:
+        lines[block.header:block.end] = tomlkit.dumps(doc).rstrip("\n").split("\n")
+
+
+def _insert(lines: List[str], section: str, name: str, values: Dict[str, Any]) -> None:
+    body = tomlkit.document()
+    for key, value in values.items():
+        body[key] = to_item(value)
+    path = ["vars"] if section == "vars" else [section, name]
+    body_text = tomlkit.dumps(body).rstrip("\n")
+    new_lines = [header_text(path)] + (body_text.split("\n") if body_text else [])
+
+    blocks = find_blocks(lines)
+    same = [b for b in blocks if b.section == section]
+    rank = SECTIONS.index(section)
+    later = [b for b in blocks if SECTIONS.index(b.section) > rank]
+
+    if same:
+        at = same[-1].end
+    elif later:
+        at = later[0].lead
+    else:
+        at = len(lines)
+
+    if at > 0 and lines[at - 1].strip():
+        new_lines.insert(0, "")
+    if at < len(lines) and lines[at].strip():
+        new_lines.append("")
+    lines[at:at] = new_lines
+
+
+def write_blocks(text: str, blocks: List[Dict[str, Any]], renames: List[Dict[str, str]]) -> str:
+    """
+    Patch `text` so its blocks match `blocks` (a list of {section, name, values}).
+    `renames` ({section, from, to}) are applied first so renamed blocks keep their place and comments.
+    Sections the editor doesn't manage are left alone.
+    """
+    lines = text.splitlines()
+
+    # Rename through temporary names so swaps (a -> b, b -> a) don't collide
+    renames = [r for r in renames if r["from"] != r["to"]]
+    for i, r in enumerate(renames):
+        _rename(lines, r["section"], r["from"], f"__modulus_rename_{i}")
+    for i, r in enumerate(renames):
+        _rename(lines, r["section"], f"__modulus_rename_{i}", r["to"])
+
+    wanted = {(b["section"], b["name"]): b for b in blocks}
+
+    while True:
+        current = find_blocks(lines)
+        unwanted = [b for b in current if (b.section, b.name) not in wanted]
+        if not unwanted:
+            break
+        _delete(lines, unwanted[-1], current)
+
+    for b in blocks:
+        block = _find(lines, b["section"], b["name"])
+        if block is None:
+            _insert(lines, b["section"], b["name"], b["values"])
+        else:
+            _update(lines, block, b["values"])
+
+    return "\n".join(lines).rstrip("\n") + "\n"

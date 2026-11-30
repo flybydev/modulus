@@ -147,6 +147,35 @@ Supported types: `str`, `int`, `float`, `bool`, `list[T]`, `dict[str, T]`, `Opti
 
 When an agent runs, the model can call any of its tools. Modulus validates the arguments against the schema, runs the function, and sends the result back (non-string results are JSON-encoded). Invalid arguments, unknown tools, and exceptions are returned to the model as errors so it can correct itself rather than crashing the task. This repeats until the model answers, up to `max_tool_iterations` rounds. With `output_intermediate = true`, each tool call and its result appear in the task output.
 
+## Visual Editor
+
+`modulus config` opens `modulus.toml` as a node graph in your browser (served locally at `http://localhost:4815`; pass `--port` to change it or `--no-open` to skip launching a browser).
+
+Every block in the file is a node, and every reference between blocks is a wire: an LLM's `provider`, an agent's `llm`, `tools` and `memory`, a task's `flow`, and a deployment's `expose`. Drag from a node's output port to another node's input to add a reference, drag a wire off an input to remove it, or drop a wire on empty canvas to create the block it should connect to. Selecting a node opens its fields in a side panel.
+
+Saving writes only what changed: comments, blank lines and key order in the rest of the file stay as they are. Press `T` to see the exact TOML the graph will write, with changed lines highlighted, and the issues badge runs the same checks as `modulus verify`. Edits made to the file in another editor are picked up automatically.
+
+Node positions are stored next to the config in `.modulus.layout.json`.
+
+**Run** starts `modulus run` from the editor (saving first if there are unsaved changes) and streams its output into a console drawer. It serves `deployment.default`, like `modulus run` does in a terminal. If you save changes while it's running, a **Restart** button appears. Stopping the editor also stops the deployment.
+
+**Chat** opens a chat window for the running deployment. Pick an endpoint (one per task in `deployment.default`'s `expose` list) and each message is sent as a real `POST /<task>` request, the same one the curl example above makes. The message fills the first string field of the task's `input_schema`, and any other fields get their own inputs. With `output_intermediate = true`, each agent's tool calls and output are shown step by step. Every reply can show or copy the equivalent curl command. Tasks don't keep history, so each message is a separate request.
+
+| Shortcut | Action |
+| --- | --- |
+| `⌘S` | Save |
+| `⌘K` | Add a block, jump to one, or run a command |
+| Double-click / `A` | Add a block |
+| `Backspace` | Delete the selected nodes or wire |
+| `⌘Z` / `⇧⌘Z` | Undo / redo |
+| `⌘D` | Duplicate |
+| `F` | Fit to screen (or to the selection) |
+| `T` | Toggle the TOML preview |
+| `⌘↵` | Run / stop the deployment |
+| `C` | Toggle the chat |
+| `` ` `` | Toggle the console |
+| Shift-drag | Box select |
+
 ## Memory (Coming Soon)
 
 Modulus supports vector memory backends. You can define memory blocks that store and retrieve context using embeddings.

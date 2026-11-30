@@ -209,6 +209,12 @@ class TomlParser():
         }
         """
         toml_content = Path(toml_path).read_text(encoding="utf-8")
+        return self.parse_text(toml_content, toml_path)
+
+    def parse_text(self, toml_content: str, toml_path: str = "modulus.toml") -> Dict[str, Dict[str, Any]]:
+        """
+        Same as `parse`, but from TOML text already in memory. `toml_path` is only used in messages.
+        """
         doc = parse(toml_content)
 
         results = {}

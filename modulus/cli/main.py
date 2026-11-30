@@ -31,5 +31,13 @@ def show() -> None:
     commands.show()
 
 @app.command()
+def config(
+    port: int = typer.Option(4815, help="Port to serve the editor on (the next free one is used if it's taken)"),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the editor in a browser"),
+) -> None:
+    """Edit modulus.toml as a node graph in the browser."""
+    commands.config(port, open_browser)
+
+@app.command()
 def destroy() -> None:
     commands.destroy()

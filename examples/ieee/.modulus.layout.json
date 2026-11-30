@@ -1,0 +1,42 @@
+{
+  "provider.ollama-local": [
+    0,
+    228
+  ],
+  "llm.qwen": [
+    360,
+    0
+  ],
+  "tool.foo": [
+    368,
+    244
+  ],
+  "tool.set_gimbal_position": [
+    360,
+    416
+  ],
+  "tool.take_picture": [
+    360,
+    568
+  ],
+  "agent.greeter": [
+    736,
+    48
+  ],
+  "agent.f11": [
+    744,
+    288
+  ],
+  "task.control": [
+    1080,
+    360
+  ],
+  "deployment.default": [
+    1440,
+    216
+  ],
+  "task.task": [
+    1084,
+    156
+  ]
+}
