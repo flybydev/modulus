@@ -6,7 +6,7 @@
 # ----------------------------
 # A local Ollama server
 # ----------------------------
-[provider.local]
+[provider.ollama-local]
 type = "ollama"
 base_url = "http://localhost:11434"
 
@@ -16,7 +16,7 @@ base_url = "http://localhost:11434"
 # turn, so it calls foo for any message that mentions foo.
 # ----------------------------
 [llm.qwen]
-provider = "local"
+provider = "ollama-local"
 model = "qwen3:8b"
 temperature = 0.2
 max_tokens = 512

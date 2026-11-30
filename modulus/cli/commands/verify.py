@@ -209,10 +209,8 @@ def verify_ollama_online(config) -> bool:
     return ok
 
 
-def verify(online: bool = False):
-    config_file = "modulus.toml"
-    parser = TomlParser()
-    config = parser.parse(config_file)
+def verify_config(config) -> bool:
+    """Run every offline check against a parsed config, printing the first problem in each section."""
     verified = True
     for resource_type, resources in config.items():
         if resource_type == "llm":
@@ -231,6 +229,15 @@ def verify(online: bool = False):
             verified = verified and verify_deployment(resources, config)
         elif resource_type == "provider":
             verified = verified and verify_provider(resources, config)
+
+    return verified
+
+
+def verify(online: bool = False):
+    config_file = "modulus.toml"
+    parser = TomlParser()
+    config = parser.parse(config_file)
+    verified = verify_config(config)
 
     if verified and online:
         verified = verify_ollama_online(config)
