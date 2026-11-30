@@ -1,0 +1,11 @@
+.git
+.idea
+.venv
+**/__pycache__
+**/*.pyc
+**/.modulus.state.toml
+.env
+.env.*
+*.log
+Dockerfile
+.dockerignore

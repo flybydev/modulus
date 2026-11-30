@@ -1,7 +1,7 @@
 """
-Gimbal control over gRPC, via the `grpcurl` CLI (brew install grpcurl).
+Camera control over gRPC, via the `grpcurl` CLI (brew install grpcurl).
 
-Set CAMERA_GRPC_ADDR to point at a different gimbal (default 192.168.144.1:3032).
+Set CAMERA_GRPC_ADDR to point at a different camera (default 192.168.144.1:3032).
 """
 import json
 import os
@@ -20,10 +20,11 @@ def grpcurl(method: str, data: Dict[str, Any], address: str = CAMERA_ADDR) -> An
         grpcurl("flyby.camera.CameraControl/TakePicture", {"roll": 0, "pitch": 0, "yaw": 0})
 
     Returns the parsed JSON response ({} for an empty response). Raises RuntimeError if the
-    call fails; when a tool raises, the agent sends the error back to the model.
+    call fails or the device answers success=false; when a tool raises, the agent sends the
+    error back to the model.
     """
     cmd = [
-        "grpcurl", "-plaintext",
+        "grpcurl", "-plaintext", "-emit-defaults",
         "-max-time", str(GRPC_TIMEOUT_SECONDS),
         "-d", json.dumps(data),
         address, method,
@@ -42,9 +43,14 @@ def grpcurl(method: str, data: Dict[str, Any], address: str = CAMERA_ADDR) -> An
     if not output:
         return {}
     try:
-        return json.loads(output)
+        response = json.loads(output)
     except json.JSONDecodeError:
         return output
+
+    # The device answered but refused or failed the command
+    if isinstance(response, dict) and response.get("success") is False:
+        raise RuntimeError(f"{method} failed on the device: {response.get('msg') or 'no reason given'}")
+    return response
 
 
 @function(
@@ -54,4 +60,23 @@ def take_picture(
 ) -> dict:
     request = {}
     response = grpcurl("flyby.camera.CameraControl/TakePicture", request)
+    return {"sent": request, "response": response}
+
+@function(
+    "Start video recording"
+)
+def start_video_recording(
+) -> dict:
+    request = {}
+    response = grpcurl("flyby.camera.CameraControl/StartVideoRecording", request)
+    return {"sent": request, "response": response,
+            "note": "Recording continues until stop_video_recording is called."}
+
+@function(
+    "Stop video recording"
+)
+def stop_video_recording(
+) -> dict:
+    request = {}
+    response = grpcurl("flyby.camera.CameraControl/StopVideoRecording", request)
     return {"sent": request, "response": response}

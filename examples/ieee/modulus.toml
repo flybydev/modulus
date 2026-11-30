@@ -41,6 +41,22 @@ function = "functions/gimbal.set_gimbal_position"
 type = "function"
 function = "functions/camera.take_picture"
 
+[tool.get_gimbal_attitude]
+type = "function"
+function = "functions/gimbal.get_gimbal_attitude"
+
+[tool.set_gimbal_speed]
+type = "function"
+function = "functions/gimbal.set_gimbal_speed"
+
+[tool.start_video_recording]
+type = "function"
+function = "functions/camera.start_video_recording"
+
+[tool.stop_video_recording]
+type = "function"
+function = "functions/camera.stop_video_recording"
+
 # ----------------------------
 # An agent that can call foo
 # ----------------------------
@@ -50,12 +66,12 @@ llm = "qwen"
 tools = ["foo"]
 max_tool_iterations = 3
 
-# An agent that controls the F11: aims the gimbal and takes pictures
+# An agent that controls the F11: aims/sweeps the gimbal, takes pictures, records video
 [agent.f11]
 prompt = "@file:prompts/f11.prompt"
 llm = "qwen"
-tools = ["set_gimbal_position", "take_picture"]
-max_tool_iterations = 3
+tools = ["get_gimbal_attitude", "set_gimbal_position", "set_gimbal_speed", "take_picture", "start_video_recording", "stop_video_recording"]
+max_tool_iterations = 6   # e.g. point, start recording, sweep, stop recording
 
 # ----------------------------
 # A one-agent task; output_intermediate shows the tool calls
@@ -68,7 +84,7 @@ output_schema = { reply = "string" }
 output_intermediate = true
 
 [task.control]
-description = "Ask the f11 agent to aim the camera or take pictures"
+description = "Ask the f11 agent to aim or sweep the camera, take pictures, or record video"
 flow = ["f11"]
 input_schema = { message = "string" }
 output_schema = { reply = "string" }
