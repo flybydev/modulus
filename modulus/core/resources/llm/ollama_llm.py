@@ -1,0 +1,99 @@
+import json
+import uuid
+from typing import Any, Dict, List, Optional
+
+from modulus.core.resources.provider import OllamaProvider
+from modulus.core.resources.llm import LLM
+from modulus.core.resources.llm.messages import Message, LLMResponse, ToolCall
+from modulus.core.resources.tool import ToolSpec
+
+# Keys from the [llm.<name>] block that Ollama accepts as model options
+OPTION_KEYS = {
+    "temperature", "top_p", "top_k", "min_p", "num_ctx", "seed", "stop",
+    "repeat_penalty", "repeat_last_n", "presence_penalty", "frequency_penalty",
+}
+
+
+class OllamaLLM(LLM):
+    def __init__(self, provider: OllamaProvider, model: str, params: dict = {}):
+        super().__init__(provider, model, params)
+        self.model = model
+        self.provider = provider
+        self.params = params
+
+    def get_model(self):
+        return self.model
+
+    def build_options(self) -> dict:
+        options = {k: v for k, v in self.params.items() if k in OPTION_KEYS and v is not None}
+
+        # Ollama calls max_tokens "num_predict"
+        if self.params.get("max_tokens") is not None:
+            options["num_predict"] = self.params["max_tokens"]
+
+        return options
+
+    @staticmethod
+    def _to_messages(messages: List[Message], system: Optional[str]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        if system:
+            out.append({"role": "system", "content": system})
+
+        for msg in messages:
+            if msg.role == "user":
+                out.append({"role": "user", "content": msg.content})
+            elif msg.role == "assistant":
+                entry: Dict[str, Any] = {"role": "assistant", "content": msg.content}
+                if msg.tool_calls:
+                    entry["tool_calls"] = [
+                        {"function": {"name": c.name, "arguments": c.arguments or {}}} for c in msg.tool_calls
+                    ]
+                out.append(entry)
+            elif msg.role == "tool":
+                # Ollama has no call ids; results are matched by order and tool name
+                for r in msg.tool_results:
+                    out.append({"role": "tool", "content": r.content, "tool_name": r.name})
+        return out
+
+    @staticmethod
+    def _to_tools(tools: List[ToolSpec]) -> List[Dict[str, Any]]:
+        return [
+            {"type": "function",
+             "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}
+            for t in tools
+        ]
+
+    def chat(self, messages: List[Message], system: Optional[str] = None,
+             tools: Optional[List[ToolSpec]] = None) -> LLMResponse:
+        response = self.provider.get_client().chat(
+            model=self.model,
+            messages=self._to_messages(messages, system),
+            tools=self._to_tools(tools) if tools else None,
+            options=self.build_options(),
+            keep_alive=self.params.get("keep_alive"),
+            # For reasoning models (qwen3, deepseek-r1, ...): false skips the hidden reasoning step
+            think=self.params.get("think"),
+        )
+
+        tool_calls = []
+        for call in response.message.tool_calls or []:
+            arguments = call.function.arguments
+            raw = None
+            if isinstance(arguments, str):  # some models emit a JSON string instead of an object
+                raw = arguments
+                try:
+                    arguments = json.loads(arguments)
+                except json.JSONDecodeError:
+                    arguments = None
+            tool_calls.append(ToolCall(id=f"call_{uuid.uuid4().hex[:12]}", name=call.function.name,
+                                       arguments=dict(arguments) if arguments is not None else None,
+                                       raw_arguments=raw))
+
+        if tool_calls:
+            stop_reason = "tool_use"
+        elif response.done_reason == "length":
+            stop_reason = "max_tokens"
+        else:
+            stop_reason = "end_turn"
+
+        return LLMResponse(text=response.message.content or "", tool_calls=tool_calls, stop_reason=stop_reason)

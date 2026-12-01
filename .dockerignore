@@ -1,0 +1,14 @@
+.git
+.idea
+.venv
+**/__pycache__
+**/*.pyc
+**/.modulus.state.toml
+.env
+.env.*
+*.log
+Dockerfile
+.dockerignore
+# exported images (docker save)
+*.tar
+*.tar.gz

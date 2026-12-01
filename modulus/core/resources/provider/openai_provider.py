@@ -13,7 +13,7 @@ class OpenAIProvider(Provider):
 
     def connect(self):
         super().connect()
-        self._client = OpenAI(api_key=self.api_key)
+        self._client = OpenAI(api_key=self.api_key, base_url=self.params.get("base_url"))
 
     def get_client(self):
         if self._client is None:

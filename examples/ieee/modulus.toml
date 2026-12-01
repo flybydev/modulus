@@ -1,0 +1,96 @@
+# ============================
+# Local tool calling with Ollama
+# ============================
+# Everything runs on your machine: no API keys needed.
+
+# ----------------------------
+# A local Ollama server
+# ----------------------------
+[provider.ollama-local]
+type = "ollama"
+base_url = "http://localhost:11434"
+
+# ----------------------------
+# A local model with good tool-calling judgment.
+# Avoid llama3.1 here: its tool format pushes it to call a tool on almost every
+# turn, so it calls foo for any message that mentions foo.
+# ----------------------------
+[llm.qwen]
+provider = "ollama-local"
+model = "qwen3:8b"
+temperature = 0.2
+max_tokens = 512
+think = false       # qwen3 reasons before every reply by default: on a laptop that's
+                    # 1-2 minutes per turn, often hitting max_tokens before it answers
+num_ctx = 8192
+
+# ----------------------------
+# The tool: functions/foo.py, function `foo`
+# ----------------------------
+[tool.foo]
+type = "function"
+function = "functions/foo.foo"
+
+# Points the camera gimbal over gRPC (functions/gimbal.py, uses grpcurl)
+[tool.set_gimbal_position]
+type = "function"
+function = "functions/gimbal.set_gimbal_position"
+
+# Camera control
+[tool.take_picture]
+type = "function"
+function = "functions/camera.take_picture"
+
+[tool.get_gimbal_attitude]
+type = "function"
+function = "functions/gimbal.get_gimbal_attitude"
+
+[tool.set_gimbal_speed]
+type = "function"
+function = "functions/gimbal.set_gimbal_speed"
+
+[tool.start_video_recording]
+type = "function"
+function = "functions/camera.start_video_recording"
+
+[tool.stop_video_recording]
+type = "function"
+function = "functions/camera.stop_video_recording"
+
+# ----------------------------
+# An agent that can call foo
+# ----------------------------
+[agent.greeter]
+prompt = "@file:prompts/greeter.prompt"
+llm = "qwen"
+tools = ["foo"]
+max_tool_iterations = 3
+
+# An agent that controls the F11: aims/sweeps the gimbal, takes pictures, records video
+[agent.f11]
+prompt = "@file:prompts/f11.prompt"
+llm = "qwen"
+tools = ["get_gimbal_attitude", "set_gimbal_position", "set_gimbal_speed", "take_picture", "start_video_recording", "stop_video_recording"]
+max_tool_iterations = 6   # e.g. point, start recording, sweep, stop recording
+
+# ----------------------------
+# A one-agent task; output_intermediate shows the tool calls
+# ----------------------------
+[task.greet]
+description = "Ask the greeter to say hi to foo"
+flow = ["greeter"]
+input_schema = { message = "string" }
+output_schema = { reply = "string" }
+output_intermediate = true
+
+[task.control]
+description = "Ask the f11 agent to aim or sweep the camera, take pictures, or record video"
+flow = ["f11"]
+input_schema = { message = "string" }
+output_schema = { reply = "string" }
+output_intermediate = true
+
+[deployment.default]
+runtime = "fastapi"
+expose = ["task.greet", "task.control"]
+port = 8090   # 8080 is taken on the drone by its update service
