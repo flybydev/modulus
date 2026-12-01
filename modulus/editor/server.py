@@ -14,6 +14,7 @@ Serves the node editor and a small JSON API over the modulus.toml in the working
 """
 import contextlib
 import io
+import ipaddress
 import json
 import os
 import threading
@@ -30,6 +31,45 @@ from modulus.editor.runner import Runner
 STATIC_DIR = Path(__file__).parent / "static"
 CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+        return True
+    except ValueError:
+        return False
+
+
+class HostCheck:
+    """
+    Which Host headers the editor answers. Refusing other names blocks DNS rebinding (a web page
+    on an attacker's domain re-pointing that domain at this machine). Bare IP addresses can't be
+    re-pointed, so they're safe to accept when the editor listens beyond localhost.
+    """
+
+    def __init__(self, listen_host: str, allowed_names=()):
+        self.remote = not _is_loopback(listen_host)
+        self.allowed = {name.lower() for name in allowed_names}
+
+    def ok(self, host_header: str) -> bool:
+        host = host_header.strip().lower()
+        if host.startswith("["):  # [IPv6]:port
+            host = host[: host.find("]") + 1]
+        else:
+            host = host.rsplit(":", 1)[0]
+        if host in LOCAL_HOSTS or host in self.allowed:
+            return True
+        return self.remote and _is_ip_literal(host)
+
+
+def _is_loopback(listen_host: str) -> bool:
+    if listen_host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(listen_host).is_loopback
+    except ValueError:
+        return False
 
 
 def check_text(text: str) -> List[str]:
@@ -83,7 +123,7 @@ class ConfigFiles:
         return state
 
 
-def make_handler(files: ConfigFiles, runner: Runner):
+def make_handler(files: ConfigFiles, runner: Runner, host_check: HostCheck):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
@@ -104,11 +144,11 @@ def make_handler(files: ConfigFiles, runner: Runner):
             return json.loads(self.rfile.read(length) or b"{}")
 
         def _local(self) -> bool:
-            # Refuse requests addressed to any other hostname (DNS rebinding)
-            host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
-            if host in LOCAL_HOSTS:
+            # Refuse requests addressed to any other hostname (DNS rebinding); see HostCheck
+            if host_check.ok(self.headers.get("Host") or ""):
                 return True
-            self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
+            self._send(HTTPStatus.FORBIDDEN, b"forbidden: open the editor by IP address or localhost, "
+                       b"or allow this name with --allow-host", "text/plain")
             return False
 
         def do_GET(self):
@@ -172,10 +212,15 @@ def make_handler(files: ConfigFiles, runner: Runner):
     return Handler
 
 
-def serve(config_path: Path, port: int) -> ThreadingHTTPServer:
+def serve(config_path: Path, port: int, host: str = "127.0.0.1", allowed_hosts=()) -> ThreadingHTTPServer:
+    """
+    Serve the editor on host:port. The default, 127.0.0.1, is reachable only from this machine;
+    0.0.0.0 makes it reachable from the network, where anyone who can reach it can edit the
+    config and start or stop the deployment.
+    """
     files = ConfigFiles(config_path.resolve())
     runner = Runner(files.config_path)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(files, runner))
+    server = ThreadingHTTPServer((host, port), make_handler(files, runner, HostCheck(host, allowed_hosts)))
     server.daemon_threads = True
     server.runner = runner
     return server

@@ -9,3 +9,6 @@
 *.log
 Dockerfile
 .dockerignore
+# exported images (docker save)
+*.tar
+*.tar.gz

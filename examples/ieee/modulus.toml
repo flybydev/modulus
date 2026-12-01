@@ -93,4 +93,4 @@ output_intermediate = true
 [deployment.default]
 runtime = "fastapi"
 expose = ["task.greet", "task.control"]
-port = 8080
+port = 8090   # 8080 is taken on the drone by its update service

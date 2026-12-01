@@ -1,0 +1,19 @@
+title = 'Modulus Service'
+
+# Copy to /flyby/services/modulus.toml on the drone.
+#
+# Runs the modulus-ieee image: Ollama on the Orin's GPU, the node editor at
+# http://<drone-ip>:4815 (open to anyone on the drone's network), and the
+# ieee deployment on port 8090 (POST /control), which the editor starts automatically.
+# Build the image with --build-arg MODELS="qwen3:8b": with rm = true nothing written inside the
+# container survives a restart, so a model pulled at run time would be downloaded on every boot.
+
+[docker]
+image = 'modulus-ieee'
+network = 'host'      # reach the gimbal/camera at 192.168.144.1; serve 8090 and 4815 on the drone
+runtime = 'nvidia'    # the Orin's GPU for Ollama (not needed if nvidia is Docker's default runtime)
+rm = true
+
+[main]
+enabled = true
+name = 'modulus'

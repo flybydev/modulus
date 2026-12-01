@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # Starts the example in $EXAMPLE: brings up Ollama if its config uses a local one,
 # pulls the models it needs (`modulus apply`), then serves it (`modulus run`).
-#
-# PULL_ONLY=1 stops after pulling models (used at build time to bake them in).
 set -euo pipefail
 
 EXAMPLE="${EXAMPLE:-ieee}"
@@ -68,7 +66,8 @@ if [ "${uses_local_ollama}" = "yes" ]; then
     # Ollama logs one "inference compute" line per device it will use
     devices=$(grep 'msg="inference compute"' /tmp/ollama.log || true)
     echo "${devices}" | sed -n 's/.*library=\([^ ]*\).*name=\("[^"]*"\|[^ ]*\).*total=\("[^"]*"\).*/==> Ollama device: \1 \2 (\3)/p'
-    if ! echo "${devices}" | grep -q 'library=cuda'; then
+    # Any device that isn't the CPU is a GPU (Ollama writes CUDA, cuda, ROCm, ... depending on version)
+    if ! echo "${devices}" | grep -qiv 'library=cpu'; then
         echo "==> WARNING: Ollama found no GPU and will run on the CPU (slow)." >&2
         echo "    On a Jetson: start the container with --runtime nvidia" >&2
         echo "    (and -e JETSON_JETPACK=<5|6> if the version above is wrong)" >&2
@@ -82,10 +81,67 @@ if [ "${uses_local_ollama}" = "yes" ]; then
     modulus apply
 fi
 
-if [ -n "${PULL_ONLY:-}" ]; then
-    [ -n "${ollama_pid:-}" ] && kill "${ollama_pid}" && wait "${ollama_pid}" 2>/dev/null || true
-    exit 0
+MODE="${MODULUS_MODE:-editor}"
+
+if [ "${MODE}" = "serve" ]; then
+    echo "==> Starting modulus"
+    exec modulus run
 fi
 
-echo "==> Starting modulus"
-exec modulus run
+if [ "${MODE}" != "editor" ]; then
+    echo "MODULUS_MODE must be 'editor' or 'serve', not '${MODE}'" >&2
+    exit 1
+fi
+
+# Editor mode: the node editor (`modulus config`), which starts `modulus run` itself so its
+# Chat can talk to it. EDITOR_HOST=0.0.0.0 (the default here) makes it reachable from other
+# machines at http://<this machine's IP>:4815, so anyone on the network can edit and run the
+# config; set EDITOR_HOST=127.0.0.1 to allow only local / SSH-tunnel access.
+# EDITOR_ALLOW_HOSTS adds hostnames to accept besides IP addresses (space-separated).
+EDITOR_PORT="${EDITOR_PORT:-4815}"
+EDITOR_HOST="${EDITOR_HOST:-0.0.0.0}"
+editor_args=(--no-open --port "${EDITOR_PORT}" --host "${EDITOR_HOST}")
+for name in ${EDITOR_ALLOW_HOSTS:-}; do editor_args+=(--allow-host "${name}"); done
+echo "==> Starting the editor on ${EDITOR_HOST}:${EDITOR_PORT}"
+modulus config "${editor_args[@]}" &
+editor_pid=$!
+# tini sends SIGTERM here on `docker stop`: pass it on so the editor stops its deployment cleanly
+trap 'kill -TERM "${editor_pid}" 2>/dev/null' TERM INT
+
+python - "${EDITOR_PORT}" "${EDITOR_AUTORUN:-1}" <<'EOF'
+# Wait for the editor, then press Run so the deployment is up without anyone opening the UI
+import json, sys, time, urllib.error, urllib.request
+
+port, autorun = sys.argv[1], sys.argv[2] == "1"
+base = f"http://localhost:{port}"
+for _ in range(60):
+    try:
+        urllib.request.urlopen(base + "/api/state", timeout=2)
+        break
+    except Exception:
+        time.sleep(0.5)
+else:
+    sys.exit("The editor did not come up")
+
+if autorun:
+    request = urllib.request.Request(base + "/api/run", data=json.dumps({"action": "start"}).encode(),
+                                     headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        state = json.load(urllib.request.urlopen(request, timeout=10))
+        print(f"==> Deployment {state.get('state')} on port {state.get('port')}"
+              " (its output is in the editor's console)", flush=True)
+    except urllib.error.HTTPError as e:
+        # The editor explains why it couldn't start the deployment in the response body
+        try:
+            reason = json.load(e).get("error") or e.reason
+        except Exception:
+            reason = e.reason
+        print(f"==> Couldn't start the deployment: {reason}", flush=True)
+        print("    Fix that, then press Run in the editor (or restart the container).", flush=True)
+    except Exception as e:
+        print(f"==> Couldn't start the deployment: {e}", flush=True)
+EOF
+
+# `wait` returns early when a trapped signal arrives; wait again for the editor to finish cleanup
+wait "${editor_pid}" || true
+wait "${editor_pid}" 2>/dev/null || true

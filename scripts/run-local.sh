@@ -3,14 +3,31 @@
 # starts Ollama if the example needs it, pulls its models, then runs `modulus run`.
 # Ollama runs natively here, so it uses the Apple GPU (Metal) and is much faster than Docker.
 #
-#   scripts/run-local.sh            # runs examples/ieee
+#   scripts/run-local.sh                      # runs examples/ieee
 #   scripts/run-local.sh ollama-tools
+#   scripts/run-local.sh --editor             # opens the visual editor (`modulus config`) instead;
+#   scripts/run-local.sh ollama-tools --editor  # press Run in it to start the deployment, then Chat
+#
+# With --editor, the editor starts `modulus run` itself (its Chat only talks to a deployment it
+# started), so this script just prepares Ollama and the models, then hands over to the editor.
+# EDITOR_PORT sets the editor's port (default 4815).
 #
 # Needs: brew install ollama grpcurl uv   (grpcurl only for examples that call it, like ieee)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-EXAMPLE="${1:-${EXAMPLE:-ieee}}"
+
+USE_EDITOR=0
+EXAMPLE="${EXAMPLE:-ieee}"
+for arg in "$@"; do
+    case "${arg}" in
+        --editor) USE_EDITOR=1 ;;
+        -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "${BASH_SOURCE[0]}"; exit 0 ;;
+        -*) echo "Unknown option: ${arg} (try --help)" >&2; exit 1 ;;
+        *) EXAMPLE="${arg}" ;;
+    esac
+done
+
 EXAMPLE_DIR="${REPO_ROOT}/examples/${EXAMPLE}"
 OLLAMA_URL="http://localhost:11434"
 
@@ -109,5 +126,10 @@ if [ "${uses_local_ollama}" = "yes" ]; then
     modulus apply
 fi
 
-echo "==> Starting modulus on http://localhost:${port} (Ctrl-C to stop)"
-modulus run
+if [ "${USE_EDITOR}" = "1" ]; then
+    echo "==> Opening the editor. Press Run to serve on port ${port}, then Chat to send commands (Ctrl-C to stop)"
+    modulus config --port "${EDITOR_PORT:-4815}"
+else
+    echo "==> Starting modulus on http://localhost:${port} (Ctrl-C to stop)"
+    modulus run
+fi
