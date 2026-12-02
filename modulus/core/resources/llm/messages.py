@@ -51,6 +51,8 @@ class LLMResponse:
     tool_calls: List[ToolCall] = field(default_factory=list)
     # Normalized: "end_turn", "tool_use", "max_tokens", or the provider's raw value
     stop_reason: Optional[str] = None
+    # A reasoning model's thinking, when the provider returns it (Ollama with think = true)
+    thinking: str = ""
 
     def to_message(self) -> Message:
         return Message(role="assistant", content=self.text, tool_calls=list(self.tool_calls))

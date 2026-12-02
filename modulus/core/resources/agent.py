@@ -66,6 +66,8 @@ class Agent:
         self.last_tool_calls: List[ToolCallRecord] = []
         self.last_memory_events: List[MemoryEvent] = []
         self.last_answered = False
+        self.last_thinking: List[str] = []       # a reasoning model's thinking, one entry per model turn
+        self.last_stop_reason: Optional[str] = None
         # Called with {"event": "tool", ...} as tools run, so a chat can show what's happening
         self.on_event: Optional[Callable[[Dict[str, Any]], None]] = None
 
@@ -172,6 +174,7 @@ class Agent:
         query = query if query is not None else input_text
         self.last_tool_calls = []
         self.last_memory_events = []
+        self.last_thinking = []
         if not self.memories:
             reply, self.last_answered = self._answer(input_text, self._system_prompt(injected_prompt))
             return reply
@@ -201,9 +204,19 @@ class Agent:
         tool_specs = [tool.spec() for tool in self.tools.values()]
         messages: List[Message] = [*(history or []), Message(role="user", content=input_text)]
 
+        def chat():
+            # Stream only when someone is watching (a chat with live progress)
+            extra = {"on_delta": lambda kind, text: self.on_event({"event": "delta", "kind": kind, "text": text})} \
+                if self.on_event else {}
+            response = self.llm.chat(messages, system=system, tools=tool_specs or None, **extra)
+            if response.thinking:
+                self.last_thinking.append(response.thinking)
+            self.last_stop_reason = response.stop_reason
+            return response
+
         # Up to max_iter rounds of tool use, then one final turn without tools to force an answer
         for _ in range(self.max_iter):
-            response = self.llm.chat(messages, system=system, tools=tool_specs or None)
+            response = chat()
             messages.append(response.to_message())
 
             if not response.tool_calls:
@@ -224,7 +237,7 @@ class Agent:
             "You have reached the tool call limit. Do not call any more tools; "
             "answer now using the information you have."
         )))
-        response = self.llm.chat(messages, system=system, tools=tool_specs or None)
+        response = chat()
         text = response.text or f"[{self.name} stopped after {self.max_iter} rounds of tool calls without answering]"
         return text, bool(response.text)
 

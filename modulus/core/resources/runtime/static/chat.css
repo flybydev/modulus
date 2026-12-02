@@ -394,6 +394,41 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round
   0%, 40% { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 50%, transparent); background: color-mix(in srgb, var(--ok) 10%, transparent); }
 }
 
+/* ---------- thinking ---------- */
+
+.live-step { margin: 6px 0 4px 14px; display: flex; flex-direction: column; gap: 6px; }
+.thoughts-live {
+  max-height: 7.5em;
+  overflow-y: auto;
+  padding: 6px 10px;
+  border-left: 2px solid var(--line-2);
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  -webkit-mask-image: linear-gradient(transparent, #000 1.6em);
+  mask-image: linear-gradient(transparent, #000 1.6em);
+}
+.live-text { font-size: 13.5px; line-height: 1.55; color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
+.thoughts { margin: 2px 0 4px 14px; font-size: 12px; color: var(--text-3); }
+.thoughts summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 5px; user-select: none; }
+.thoughts summary::-webkit-details-marker { display: none; }
+.thoughts summary::before { content: "▸"; font-size: 10px; transition: transform 0.12s; }
+.thoughts[open] summary::before { transform: rotate(90deg); }
+.thoughts summary:hover { color: var(--text-2); }
+.thoughts-text {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--line-2);
+  max-height: 320px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.5;
+}
+.step .thoughts { margin-left: 0; }
+
 .toast {
   position: fixed;
   left: 50%;

@@ -64,7 +64,8 @@ class OpenAILLM(LLM):
         ]
 
     def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None) -> LLMResponse:
+             tools: Optional[List[ToolSpec]] = None, on_delta=None) -> LLMResponse:
+        # Not streamed yet: on_delta is never called (see LLM.chat)
         response = self.provider.get_client().responses.create(
             input=self._to_input(messages),
             model=self.model,

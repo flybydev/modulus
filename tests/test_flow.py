@@ -382,3 +382,55 @@ def test_run_refuses_a_deployment_with_problems(tmp_path, monkeypatch, capsys):
     assert run(open_browser=False, pull=False) is False
     out = capsys.readouterr().out
     assert "flows/research.toml: The flow has no steps yet" in out and "unused" not in out
+
+
+class ThinkingLLM:
+    """Thinks, then answers, streaming both when asked (like Ollama with think = true)."""
+
+    def __init__(self, thinking, text, stop_reason="end_turn"):
+        self.thinking, self.text, self.stop_reason = thinking, text, stop_reason
+        self.streamed = False
+
+    def get_model(self):
+        return "thinker"
+
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        from modulus.core.resources.llm.messages import LLMResponse
+        if on_delta:
+            self.streamed = True
+            for word in self.thinking.split(" "):
+                on_delta("thinking", word + " ")
+            on_delta("text", self.text)
+        return LLMResponse(text=self.text, thinking=self.thinking, stop_reason=self.stop_reason)
+
+
+def test_thinking_streams_live_and_is_kept_in_the_trace():
+    import json
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+
+    verifier = Agent("verifier", ThinkingLLM("check the claim against the evidence", "Looks right.\nROUTE: approved"))
+    team = {**agents(researcher=[], analyst=[]), "verifier": verifier}
+    client = TestClient(build_app(research_deployment(team)))
+    with client.stream("POST", "/chat", json={"message": "why?", "stream": True}) as response:
+        events = [json.loads(line) for line in response.iter_lines() if line]
+
+    deltas = [e for e in events if e["event"] == "delta"]
+    assert {e["step"] for e in deltas} == {"verifier"}
+    assert "".join(e["text"] for e in deltas if e["kind"] == "thinking").strip() == "check the claim against the evidence"
+    assert [e["text"] for e in deltas if e["kind"] == "text"] == ["Looks right.\nROUTE: approved"]
+    done = events[-1]
+    step = done["trace"][0]["steps"][-1]
+    assert done["output"] == "Looks right." and step["thinking"] == "check the claim against the evidence"
+    assert "truncated" not in step
+
+    # Without a watcher nothing streams, but the thinking is still in the trace
+    verifier.llm.streamed = False
+    body = client.post("/research", json={"question": "why?"}).json()
+    assert not verifier.llm.streamed and body["trace"][0]["steps"][-1]["thinking"]
+
+
+def test_a_reply_cut_off_by_max_tokens_is_flagged():
+    agent = Agent("verifier", ThinkingLLM("thinking for a long time", "", stop_reason="max_tokens"))
+    result = Flow(FlowConfig("f", steps={"v": StepConfig("v", "verifier")}), {"verifier": agent}).run("q")
+    assert result.trace[0]["truncated"] is True

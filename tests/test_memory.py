@@ -64,7 +64,7 @@ class ScriptedLLM:
     def get_model(self):
         return "scripted"
 
-    def chat(self, messages, system=None, tools=None):
+    def chat(self, messages, system=None, tools=None, on_delta=None):
         self.systems.append(system or "")
         self.messages.append(list(messages))
         response = self.responses.pop(0) if self.responses else "ok"

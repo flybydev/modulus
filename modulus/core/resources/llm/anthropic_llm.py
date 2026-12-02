@@ -77,7 +77,8 @@ class AnthropicLLM(LLM):
         return [{"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools]
 
     def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None) -> LLMResponse:
+             tools: Optional[List[ToolSpec]] = None, on_delta=None) -> LLMResponse:
+        # Not streamed yet: on_delta is never called (see LLM.chat)
         max_tokens = self.params.get('max_tokens')
         if max_tokens is None:
             max_tokens = 1024

@@ -199,7 +199,8 @@ function botMessage(m) {
       working ? h("span", {}, h("b", {}, working.agent), working.tool ? ` is calling ${working.tool}…` : " is thinking…")
         : flows.length ? `Running ${flows.join(" → ")}` : "Waiting for a response",
       clock(m.started)));
-    if (m.progress) el.append(activityList(m.progress));
+    if (m.progress && state.activity) el.append(activityList(m.progress));
+    else if (working) { const live = liveStep(working); if (live) el.append(live); }
     return el;
   }
 
@@ -263,6 +264,13 @@ function stepCard(st) {
     st.elapsed != null ? h("span", { class: "secs" }, `${Number(st.elapsed).toFixed(1)}s`) : null,
   ));
 
+  if (st.thinking) card.append(thoughts(st.thinking, st.thoughtSecs, st));
+  if (st.truncated) {
+    card.append(h("div", { class: "route dropped" }, h("span", {},
+      st.thinking && !String(st.output || "").trim()
+        ? "ran out of tokens while thinking, before answering: raise max_tokens in the agent's LLM"
+        : "the reply was cut off at max_tokens")));
+  }
   const events = st.memory || [];
   for (const e of events.filter(e => e.direction === "recall")) card.append(memEvent(e));
   for (const t of st.tool_calls || []) {
@@ -369,18 +377,20 @@ async function send() {
 
   let response;
   try {
-    if (state.activity) {
-      bot.progress = { steps: [], current: null };
-      response = await streamReply(body, event => {
-        trackProgress(bot.progress, event);
-        if (state.chat === chat) updatePending(bot);
-      });
-    } else {
-      const { ok, status, data } = await getJSON(state.node.path, { method: "POST", body });
-      response = ok ? { ...data, status } : { error: `HTTP ${status}: ${detail(data)}\nSee the modulus run terminal for the traceback.`, status };
-    }
+    // Always streamed: thinking and replies show as they're written, and Agent activity adds the step list
+    bot.progress = { steps: [], current: null };
+    response = await streamReply(body, event => {
+      trackProgress(bot.progress, event);
+      if (state.chat === chat) updatePending(bot);
+    });
   } catch (e) {
     response = { error: `Request failed: ${e.message}. Is modulus run still going?` };
+  }
+  // Keep how long each step thought, for "Thought for 12s" in the trace
+  const timings = (bot.progress?.steps || []).filter(s => s.thoughtSecs != null);
+  for (const flow of response.trace || []) for (const st of flow.steps || []) {
+    const live = timings.find(t => t.step === st.step && t.round === st.round && t.flow === flow.flow);
+    if (live) st.thoughtSecs = live.thoughtSecs;
   }
   delete bot.progress;
   delete bot.pending;
@@ -455,12 +465,25 @@ function trackProgress(progress, e) {
     const step = { flow: e.flow, step: e.step, agent: e.agent, round: e.round, from: e.from, started: Date.now(), tools: [] };
     progress.steps.push(step);
     progress.current = step;
+  } else if (e.event === "delta") {
+    const step = progress.current;
+    if (!step || step.step !== e.step) return;
+    if (e.kind === "thinking") {
+      step.thinkStart ??= Date.now();
+      step.thinking = (step.thinking || "") + e.text;
+    } else {
+      if (step.thinkStart && step.thoughtSecs == null) step.thoughtSecs = (Date.now() - step.thinkStart) / 1000;
+      step.text = (step.text || "") + e.text;
+    }
   } else if (e.event === "tool") {
     const step = progress.current;
     if (step) { step.tools.push(e.name); step.tool = e.name; }
   } else if (e.event === "step_done") {
     const step = [...progress.steps].reverse().find(s => s.step === e.step && !s.done);
-    if (step) Object.assign(step, { done: true, elapsed: e.elapsed, route: e.route, next: e.next, dropped: e.dropped, exit: e.exit, tool: null });
+    if (step) {
+      Object.assign(step, { done: true, elapsed: e.elapsed, route: e.route, next: e.next, dropped: e.dropped, exit: e.exit, tool: null });
+      if (step.thinkStart && step.thoughtSecs == null) step.thoughtSecs = (Date.now() - step.thinkStart) / 1000;
+    }
     if (progress.current === step) progress.current = null;
   }
 }
@@ -474,8 +497,10 @@ function activityList(progress) {
     if (!s.done) {
       list.append(h("div", { class: "act-step live" },
         h("span", { class: "act-dot" }), who, round,
-        h("span", { class: "act-what" }, s.tool ? `calling ${s.tool}…` : "thinking…"),
+        h("span", { class: "act-what" }, s.tool ? `calling ${s.tool}…` : s.text ? "writing…" : "thinking…"),
         clock(s.started)));
+      const live = liveStep(s);
+      if (live) list.append(live);
       continue;
     }
     const where = s.exit ? h("span", { class: "act-end" }, "done")
@@ -490,18 +515,65 @@ function activityList(progress) {
       s.dropped?.length ? h("span", { class: "act-dropped" }, "max_rounds reached") : null,
       s.tools.length ? h("span", { class: "act-tools", title: s.tools.join(", ") }, `${s.tools.length} tool call${s.tools.length > 1 ? "s" : ""}`) : null,
       h("span", { class: "secs" }, `${s.elapsed.toFixed(1)}s`)));
+    if (s.thinking) list.append(thoughts(s.thinking, s.thoughtSecs, s));
   }
   return list;
 }
 
-// Redraw only the reply that's on its way, so the rest of the chat doesn't jump
+// Update the reply that's on its way. Tokens arrive one by one, so updates are batched to one per
+// frame, and applied in place (see morph): elements that didn't change are left alone, so their
+// animations (the waiting dots, the working agent's dot) keep running instead of restarting.
+let redraw = null;
 function updatePending(bot) {
-  const el = $("log").querySelector("[data-pending]");
-  if (!el) return;
-  const log = $("log");
-  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
-  el.replaceWith(botMessage(bot));
-  if (atBottom) log.scrollTop = log.scrollHeight;
+  if (redraw) return;
+  redraw = requestAnimationFrame(() => {
+    redraw = null;
+    const el = $("log").querySelector("[data-pending]");
+    if (!el || !bot.pending) return;
+    const log = $("log");
+    const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    morph(el, botMessage(bot));
+    for (const box of log.querySelectorAll(".thoughts-live")) box.scrollTop = box.scrollHeight;
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  });
+}
+
+// Make `current` look like `next` while keeping every node that can stay: same-kind nodes are
+// updated (text, attributes, children) rather than replaced. Event listeners stay on the kept
+// nodes; ours close over the same objects either way.
+function morph(current, next) {
+  if (current.nodeType !== next.nodeType || current.nodeName !== next.nodeName) {
+    current.replaceWith(next);
+    return;
+  }
+  if (current.nodeType === Node.TEXT_NODE) {
+    if (current.data !== next.data) current.data = next.data;
+    return;
+  }
+  for (const { name } of [...current.attributes]) if (!next.hasAttribute(name)) current.removeAttribute(name);
+  for (const { name, value } of [...next.attributes]) if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+  const have = [...current.childNodes], want = [...next.childNodes];
+  want.forEach((node, i) => (i < have.length ? morph(have[i], node) : current.append(node)));
+  for (const extra of have.slice(want.length)) extra.remove();
+}
+
+// A working step's thinking (gray, newest text in view) and the reply as it's written
+function liveStep(s) {
+  const box = h("div", { class: "live-step" });
+  if (s.thinking) box.append(h("div", { class: "thoughts-live", "aria-label": `${s.agent} is thinking` }, s.thinking.trimStart()));
+  const text = (s.text || "").replace(/^[\s>*_`#-]*ROUTE\s*:.*$/gim, "").trim();
+  if (text) box.append(h("div", { class: "live-text" }, text));
+  return box.childNodes.length ? box : null;
+}
+
+// Finished thinking: one collapsed line that opens to the whole thing
+function thoughts(text, secs, holder) {
+  const label = secs != null ? `Thought for ${secs < 10 ? secs.toFixed(1) : Math.round(secs)}s` : "Thoughts";
+  const el = h("details", { class: "thoughts", open: !!holder?.thoughtsOpen },
+    h("summary", {}, label),
+    h("div", { class: "thoughts-text" }, text.trim()));
+  el.addEventListener("toggle", () => { if (holder) holder.thoughtsOpen = el.open; });
+  return el;
 }
 
 // ---------- chats ----------

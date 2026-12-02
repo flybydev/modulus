@@ -224,7 +224,9 @@ and pasting steps, and the copies drift apart.
 **Touches:** new `modulus/cli/commands/test.py`, reuses `build_flows()`. Would pair well with the
 editor's test pane ("Run evals" button).
 
-### Token streaming in chat
+### Token streaming in chat (Ollama done)
+
+**Done for Ollama:** `OllamaLLM.chat(on_delta=...)` streams thinking and text when a chat is watching. The chat page shows the thinking live, folds it into "Thought for Xs" when the step is done, and streams the reply. **Still open:** the OpenAI and Anthropic adapters accept `on_delta` but don't stream yet, and don't request thinking either (Anthropic's extended thinking, OpenAI reasoning summaries).
 
 **Why.** Agent activity shows who's working, but the final answer still arrives all at once.
 

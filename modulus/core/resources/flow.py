@@ -194,7 +194,8 @@ class Flow:
             started = time.monotonic()
             where = {"flow": self.name, "step": name, "agent": agent.name, "round": runs.get(name, 0) + 1}
             emit({"event": "step", **where, "from": [source for source, _ in inbox if source != INPUT]})
-            agent.on_event = lambda event: emit({**event, **where})
+            # Only when someone is watching: it also makes the agent stream its reply
+            agent.on_event = (lambda event: emit({**event, **where})) if on_event else None
             try:
                 reply = agent.message(message, injected_prompt=route_prompt(step.routes),
                                       session_id=session_id, query=query, save=False)
@@ -219,6 +220,11 @@ class Flow:
                 targets = list(step.next)
             last_output[name] = output
             entry["output"] = output
+            if agent.last_thinking:
+                entry["thinking"] = "\n\n".join(agent.last_thinking)
+            if agent.last_stop_reason == "max_tokens":
+                # Reasoning models spend max_tokens on thinking too, and can run out before answering
+                entry["truncated"] = True
             entry["elapsed"] = round(time.monotonic() - started, 3)
             trace.append(entry)
             final[name] = (agent, output, agent.last_answered, list(agent.last_tool_calls), entry)

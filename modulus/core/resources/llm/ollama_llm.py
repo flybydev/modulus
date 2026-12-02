@@ -68,8 +68,8 @@ class OllamaLLM(LLM):
         ]
 
     def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None) -> LLMResponse:
-        response = self.provider.get_client().chat(
+             tools: Optional[List[ToolSpec]] = None, on_delta=None) -> LLMResponse:
+        request = dict(
             model=self.model,
             messages=self._to_messages(messages, system),
             tools=self._to_tools(tools) if tools else None,
@@ -78,9 +78,27 @@ class OllamaLLM(LLM):
             # For reasoning models (qwen3, deepseek-r1, ...): false skips the hidden reasoning step
             think=self.params.get("think"),
         )
+        client = self.provider.get_client()
+        if on_delta is None:
+            response = client.chat(**request)
+            thinking, content = response.message.thinking or "", response.message.content or ""
+            raw_calls, done_reason = response.message.tool_calls or [], response.done_reason
+        else:
+            # Streamed so the thinking and the reply can be shown as they're written
+            thinking, content, raw_calls, done_reason = "", "", [], None
+            for chunk in client.chat(**request, stream=True):
+                message = chunk.message
+                if message.thinking:
+                    thinking += message.thinking
+                    on_delta("thinking", message.thinking)
+                if message.content:
+                    content += message.content
+                    on_delta("text", message.content)
+                raw_calls += message.tool_calls or []
+                done_reason = chunk.done_reason or done_reason
 
         tool_calls = []
-        for call in response.message.tool_calls or []:
+        for call in raw_calls:
             arguments = call.function.arguments
             raw = None
             if isinstance(arguments, str):  # some models emit a JSON string instead of an object
@@ -95,9 +113,9 @@ class OllamaLLM(LLM):
 
         if tool_calls:
             stop_reason = "tool_use"
-        elif response.done_reason == "length":
+        elif done_reason == "length":
             stop_reason = "max_tokens"
         else:
             stop_reason = "end_turn"
 
-        return LLMResponse(text=response.message.content or "", tool_calls=tool_calls, stop_reason=stop_reason)
+        return LLMResponse(text=content, tool_calls=tool_calls, stop_reason=stop_reason, thinking=thinking)
