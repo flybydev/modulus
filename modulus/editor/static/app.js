@@ -465,18 +465,101 @@ function freeSpot(at, height = 150) {
   return candidates.find(c => !overlaps(c.x, c.y)) || at;
 }
 
-function duplicateSelected() {
-  const picked = blocks.filter(b => ui.selected.has(b.id) && !isSingle(b.section));
-  if (!picked.length) return;
-  pushUndo();
-  const fresh = new Set();
-  for (const b of picked) {
-    const copy = { ...clone(b), id: nextId++, orig: null, name: uniqueName(b.section, b.name), x: b.x + 32, y: b.y + 32 };
-    blocks.push(copy);
-    fresh.add(copy.id);
+// ---------- copy & paste ----------
+
+// Copied nodes, with their positions relative to each other. Kept in localStorage too, so they
+// can be pasted into another file (of the same kind) or another editor tab.
+const CLIPBOARD_KEY = "modulus-editor:clipboard";
+let clipboard = null;
+
+function readClipboard() {
+  try { return JSON.parse(localStorage.getItem(CLIPBOARD_KEY)) || clipboard; } catch (_) { return clipboard; }
+}
+
+// The selected nodes as a clipboard payload. Single-table sections ([agent], [flow]) stay behind:
+// a file has exactly one of each.
+function selectionPayload() {
+  const picked = visibleBlocks().filter(b => ui.selected.has(b.id) && !isSingle(b.section));
+  if (!picked.length) return null;
+  const x0 = Math.min(...picked.map(b => b.x)), y0 = Math.min(...picked.map(b => b.y));
+  return {
+    kind: KIND, from: doc.file,
+    blocks: picked.map(b => ({ section: b.section, name: b.name, values: clone(b.values), dx: b.x - x0, dy: b.y - y0 })),
+  };
+}
+
+function copySelection({ cut = false } = {}) {
+  const payload = selectionPayload();
+  if (!payload) { toast(ui.selected.size ? "That can't be copied (a file has only one)" : "Select nodes to copy"); return; }
+  clipboard = payload;
+  try { localStorage.setItem(CLIPBOARD_KEY, JSON.stringify(payload)); } catch (_) { /* this tab only */ }
+  const n = payload.blocks.length;
+  if (cut) removeBlocks(new Set(visibleBlocks().filter(b => ui.selected.has(b.id) && !isSingle(b.section)).map(b => b.id)));
+  toast(`${cut ? "Cut" : "Copied"} ${n} node${n > 1 ? "s" : ""}`);
+}
+
+// Where pasted nodes go: under the pointer if it's over the canvas, else the middle of the view
+let pointerWorld = null;
+els.canvas.addEventListener("pointermove", e => { pointerWorld = toWorld(e.clientX, e.clientY); });
+els.canvas.addEventListener("pointerleave", () => { pointerWorld = null; });
+
+function pasteClipboard() {
+  const payload = readClipboard();
+  if (!payload?.blocks?.length) { toast("Nothing to paste"); return; }
+  if (payload.kind !== KIND) {
+    toast(`Those nodes are from ${payload.kind === "agent" ? "an agent" : `a ${payload.kind}`}; paste them into one`, 3000);
+    return;
   }
-  ui.selected = fresh;
+  const r = els.canvas.getBoundingClientRect();
+  const at = pointerWorld || toWorld(r.left + r.width / 2 - NODE_W / 2, r.top + r.height / 3);
+  insertBlocks(payload.blocks, at);
+}
+
+function duplicateSelected() {
+  const payload = selectionPayload();
+  if (!payload) return;
+  const x0 = Math.min(...visibleBlocks().filter(b => ui.selected.has(b.id)).map(b => b.x));
+  const y0 = Math.min(...visibleBlocks().filter(b => ui.selected.has(b.id)).map(b => b.y));
+  insertBlocks(payload.blocks, { x: x0 + 32, y: y0 + 32 });
+}
+
+// Add copies of `items` ({section, name, values, dx, dy}) at `at`, as one undo step. Copies get
+// free names; references between them follow the renames, references to nodes outside the copy
+// are kept if this file has a node by that name and dropped otherwise.
+function insertBlocks(items, at) {
+  pushUndo();
+  const renamed = new Map();   // "section.oldName" -> new name
+  const added = [];
+  for (const item of items) {
+    const name = uniqueName(item.section, item.name);
+    renamed.set(`${item.section}.${item.name}`, name);
+    const b = { id: nextId++, section: item.section, name, orig: null, values: clone(item.values),
+                x: Math.round(at.x + item.dx), y: Math.round(at.y + item.dy) };
+    blocks.push(b);   // in place now, so later copies don't take its name
+    added.push(b);
+  }
+  // A name a pasted reference points to: a renamed copy, an existing node, or nothing
+  const resolve = (sections, name) => {
+    for (const sec of sections) if (renamed.has(`${sec}.${name}`)) return renamed.get(`${sec}.${name}`);
+    return sections.some(sec => blocks.some(o => o.section === sec && o.name === name && !added.includes(o))) ? name : null;
+  };
+  for (const b of added) {
+    for (const f of fieldsOf(b.section)) {
+      if (f.kind !== "ref" && f.kind !== "refs") continue;
+      const pre = f.prefix || "";
+      const names = refNames(b, f).map(n => resolve(targetsOf(f), n)).filter(Boolean);
+      if (f.kind === "ref") { if (names.length) b.values[f.key] = pre + names[0]; else if (b.values[f.key] !== undefined) delete b.values[f.key]; }
+      else if (b.values[f.key] !== undefined) writeRefs(b, f, names.map(n => pre + n));
+    }
+    if (b.section === "step") {
+      if (b.values.next !== undefined) b.values.next = stepNext(b).map(n => resolve(["step"], n)).filter(Boolean);
+      if (b.values.routes !== undefined) b.values.routes = stepRoutes(b).map(r => r.to === EXIT ? r : { ...r, to: resolve(["step"], r.to) || EXIT });
+    }
+  }
+  ui.selected = new Set(added.map(b => b.id));
+  ui.edge = null;
   changed({ inspector: true, layout: true });
+  toast(`Pasted ${added.length} node${added.length > 1 ? "s" : ""}`);
 }
 
 // ---------- loading & saving ----------
@@ -1764,6 +1847,10 @@ function menuItems(q) {
       ["New flow…", "", () => createFile("flow")],
       ["New deployment…", "", () => createFile("deployment")],
       ["Edit variables (modulus.toml)", "", () => openDoc("project", "")],
+      ["Copy selection", isMac ? "⌘C" : "Ctrl C", () => copySelection()],
+      ["Cut selection", isMac ? "⌘X" : "Ctrl X", () => copySelection({ cut: true })],
+      ["Paste", isMac ? "⌘V" : "Ctrl V", pasteClipboard],
+      ["Select all", isMac ? "⌘A" : "Ctrl A", () => { ui.selected = new Set(visibleBlocks().map(b => b.id)); renderNodes(); renderEdges(); renderInspector(); }],
       ["Toggle TOML preview", "T", () => togglePreview()],
       ["Fit to screen", "F", () => fitView()],
       ["Tidy up layout", "", tidy],
@@ -1951,11 +2038,13 @@ els.canvas.addEventListener("pointerdown", e => {
     return;
   }
 
-  if (e.shiftKey) {
-    gesture = { type: "marquee", startX: e.clientX, startY: e.clientY, base: new Set(ui.selected) };
-  } else {
+  if (spaceDown || e.button === 1) {
+    e.preventDefault();
     gesture = { type: "pan", startX: e.clientX, startY: e.clientY, vx: view.x, vy: view.y, moved: false };
     els.canvas.classList.add("panning");
+  } else {
+    // Drag on empty canvas to select a box of nodes; Shift adds to the selection
+    gesture = { type: "marquee", startX: e.clientX, startY: e.clientY, base: e.shiftKey ? new Set(ui.selected) : new Set(), moved: false };
   }
 });
 
@@ -1993,9 +2082,10 @@ window.addEventListener("pointermove", e => {
     box.hidden = false;
     const a = toWorld(x1, y1), b2 = toWorld(x2, y2);
     ui.selected = new Set(g.base);
-    for (const b of blocks) {
+    for (const b of visibleBlocks()) {
       if (b.x < b2.x && b.x + NODE_W > a.x && b.y < b2.y && b.y + nodeHeight(b) > a.y) ui.selected.add(b.id);
     }
+    ui.edge = null;
     renderNodes(); renderEdges();
   }
 });
@@ -2014,9 +2104,26 @@ window.addEventListener("pointerup", e => {
     if (ui.selected.size || ui.edge) select(null);
   } else if (g.type === "marquee") {
     $("marquee").hidden = true;
-    renderInspector();
+    // A click on empty canvas (no box) clears the selection
+    if (!g.moved && !e.shiftKey) select(null);
+    else renderInspector();
   }
 });
+
+// Hold Space to pan by dragging
+let spaceDown = false;
+window.addEventListener("keydown", e => {
+  if (e.code !== "Space" || e.repeat || e.target.closest?.("input, textarea, select, button, [contenteditable]") || promptEdit) return;
+  e.preventDefault();
+  spaceDown = true;
+  els.canvas.classList.add("pan-ready");
+});
+window.addEventListener("keyup", e => {
+  if (e.code !== "Space") return;
+  spaceDown = false;
+  els.canvas.classList.remove("pan-ready");
+});
+window.addEventListener("blur", () => { spaceDown = false; els.canvas.classList.remove("pan-ready"); });
 
 els.canvas.addEventListener("dblclick", e => {
   const nodeEl = e.target.closest(".node");
@@ -2092,6 +2199,9 @@ window.addEventListener("keydown", e => {
   if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
   if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSelected(); return; }
+  if (mod && e.key.toLowerCase() === "c") { e.preventDefault(); copySelection(); return; }
+  if (mod && e.key.toLowerCase() === "x") { e.preventDefault(); copySelection({ cut: true }); return; }
+  if (mod && e.key.toLowerCase() === "v") { e.preventDefault(); pasteClipboard(); return; }
   if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); ui.selected = new Set(visibleBlocks().map(b => b.id)); renderNodes(); renderEdges(); renderInspector(); return; }
   if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); zoomAt(view.k * 1.2); return; }
   if (mod && e.key === "-") { e.preventDefault(); zoomAt(view.k / 1.2); return; }
