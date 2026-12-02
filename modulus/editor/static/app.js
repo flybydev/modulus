@@ -223,7 +223,7 @@ function markLoops(list) {
   if (KIND !== "flow" && KIND !== "deployment") return;
   const out = new Map();
   for (const e of list) {
-    if (KIND === "deployment" && (e.to.section === "api" || e.to.section === "chat")) { e.loop = true; continue; }
+    if (KIND === "deployment" && ["api", "chat", "terminal"].includes(e.to.section)) { e.loop = true; continue; }
     if (!out.has(e.from.id)) out.set(e.from.id, []);
     out.get(e.from.id).push(e);
   }
@@ -2095,7 +2095,7 @@ function menuItems(q) {
         if (name) add("flow", { values: { flow: name }, name });
       } });
     }
-    for (const sec of ["api", "chat", "text", "console", "file"]) {
+    for (const sec of ["api", "chat", "terminal", "text", "console", "file"]) {
       if (fitsConnection(sec, m.connectFrom) && match(sec, SCHEMA[sec].desc)) {
         items.push({ group: "Inputs & outputs", section: sec, label: sec, desc: SCHEMA[sec].desc, run: () => add(sec) });
       }

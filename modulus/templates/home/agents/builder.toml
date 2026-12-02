@@ -1,0 +1,44 @@
+[agent]
+description = "Writes agents, flows and deployments into this project from a description"
+prompt = "@file:prompts/builder.prompt"
+llm = "qwen"
+tools = ["list_project", "read_file", "write_file", "check_project"]
+memory = ["session"]
+# Reading what exists, then writing a few files and fixing them, takes many tool calls
+max_tool_iterations = 24
+
+[provider.ollama]
+type = "ollama"
+base_url = "@var:OLLAMA_URL"   # set in modulus.toml
+
+[llm.qwen]
+provider = "ollama"
+model = "qwen3:14b"
+temperature = 0.2
+# Thinking counts against max_tokens, so leave room for it and the files it writes
+max_tokens = 8192
+num_ctx = 32768
+# Thinking before every tool call made a small app take 16 minutes instead of one, and didn't build it better
+think = false
+
+# The conversation so far, so follow-ups ("now give it a chat page") build on what it made
+[memory.session]
+type = "conversation"
+max_turns = 10
+ttl_minutes = 240
+
+[tool.list_project]
+type = "function"
+function = "functions/builder.list_project"
+
+[tool.read_file]
+type = "function"
+function = "functions/builder.read_file"
+
+[tool.write_file]
+type = "function"
+function = "functions/builder.write_file"
+
+[tool.check_project]
+type = "function"
+function = "functions/builder.check_project"

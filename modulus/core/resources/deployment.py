@@ -5,10 +5,10 @@
 """
 Runs a deployment: a graph of input/output nodes and flows.
 
-A value starts at a source node (a text node when the deployment starts, an api or chat node when
-a request arrives) and is passed to every node whose `input` is that node. Flow nodes run their
-flow on it and pass the output on; console and file nodes write it out; when it gets back to the
-api or chat node the request came in on, it becomes the response.
+A value starts at a source node (a text node when the deployment starts, an api, chat or terminal
+node when a request arrives) and is passed to every node whose `input` is that node. Flow nodes run
+their flow on it and pass the output on; console and file nodes write it out; when it gets back to
+the api, chat or terminal node the request came in on, it becomes the response.
 """
 import json
 import secrets
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-from modulus.core.models.deployment import DeploymentConfig, NodeConfig, SERVER_NODES
+from modulus.core.models.deployment import DeploymentConfig, NodeConfig, REPLY_NODES, SERVER_NODES
 from modulus.core.resources.flow import Flow, FlowError, plain_text
 from modulus.core.resources.memory import Memory
 
@@ -162,7 +162,7 @@ class Deployment:
             self._receive(node, value, event, depth)
 
     def _receive(self, node: NodeConfig, value: str, event: Event, depth: int) -> None:
-        if node.type in SERVER_NODES:
+        if node.type in REPLY_NODES:
             if node.name == event.origin and not event.responded:
                 event.response, event.responded = value, True
             return
@@ -212,6 +212,8 @@ class Deployment:
 
         def describe(node: NodeConfig) -> Dict[str, Any]:
             entry = {"name": node.name, "type": node.type, "inputs": node.inputs}
+            if node.type == "terminal":
+                entry.update(flows=flows_into(node), title=str(node.params.get("title") or node.name))
             if node.type in SERVER_NODES:
                 entry.update(path=node.path, flows=flows_into(node),
                              title=str(node.params.get("title") or node.name),

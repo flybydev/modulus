@@ -9,21 +9,34 @@ from pathlib import Path
 
 from colorama import Fore, Style, init as colorama_init
 
-from modulus.core.project import PROJECT_FILE
+from modulus.cli.pick import choose_deployment
+from modulus.core.project import PROJECT_FILE, load_project
 from modulus.editor.server import serve
 
 colorama_init()
 
 
-def config(port: int = 4815, open_browser: bool = True, host: str = "127.0.0.1", allow_hosts=()):
+def config(port: int = 4815, open_browser: bool = True, host: str = "127.0.0.1", allow_hosts=(),
+           deployment: str = None, everything: bool = False):
+    """
+    Serve the editor. It works on one deployment (one the user picks, unless it's named): the
+    sidebar shows it, its flows and their agents, and the rest of the project is folded away.
+    With `everything`, or a project without deployments, the sidebar shows every file.
+    """
     if not Path(PROJECT_FILE).exists():
         print(f"No {PROJECT_FILE} in this directory. Run `modulus init` first.")
         return
+    focus = None
+    project = load_project(".")
+    if not everything and (project.deployments or deployment):
+        focus = choose_deployment(project, deployment, "config")
+        if focus is None:
+            return
 
     # Fall forward to the next free port if the default is taken
     for candidate in range(port, port + 20):
         try:
-            server = serve(Path("."), candidate, host, allow_hosts)
+            server = serve(Path("."), candidate, host, allow_hosts, focus=focus)
             break
         except OSError as e:
             if e.errno != errno.EADDRINUSE:
@@ -33,8 +46,8 @@ def config(port: int = 4815, open_browser: bool = True, host: str = "127.0.0.1",
         return
 
     port = server.server_address[1]
-    url = f"http://localhost:{port}"
-    print(f"Editing the project in {Path('.').resolve()}")
+    url = f"http://localhost:{port}" + (f"/#deployment/{focus}" if focus else "")
+    print(f"Editing {f'deployment {focus} in ' if focus else 'the project in '}{Path('.').resolve()}")
     print(f"{Fore.GREEN}Node editor running at {url}{Style.RESET_ALL}  (Ctrl+C to stop)")
     if host not in ("127.0.0.1", "localhost", "::1"):
         for address in _network_addresses():

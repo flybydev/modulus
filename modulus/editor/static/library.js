@@ -8,7 +8,7 @@
 // Each file opened keeps its own edits, undo history and viewport while another one is shown,
 // so drilling from a deployment into a flow and an agent and back loses nothing.
 
-let library = { directory: "", agents: [], flows: [], deployments: [], vars: [], project_issues: 0 };
+let library = { directory: "", focus: null, agents: [], flows: [], deployments: [], vars: [], project_issues: 0 };
 const docCache = new Map();   // "kind/name" -> what the editor had for that file
 let trail = [];               // files opened by drilling in: [{kind, name}]
 let mtimes = {};
@@ -17,6 +17,17 @@ const docKey = (kind, name) => `${kind}/${name}`;
 const LIB_KEYS = { agent: "agents", flow: "flows", deployment: "deployments" };
 
 function libraryList(kind) { return library[LIB_KEYS[kind]] || []; }
+
+// `modulus config <deployment>` works on one deployment: its own files (it, its flows, their
+// agents) are listed, and the rest of the project is folded away. Files made in this editor count
+// as the deployment's until something uses them, so a new agent doesn't vanish from the sidebar.
+const createdHere = new Set();
+let othersOpen = false;
+function inFocus(kind, name) {
+  const f = library.focus;
+  if (!f || createdHere.has(docKey(kind, name))) return true;
+  return kind === "deployment" ? name === f.deployment : (kind === "flow" ? f.flows : f.agents).includes(name);
+}
 function libraryItem(kind, name) { return libraryList(kind).find(i => i.name === name) || null; }
 function libraryHas(kind, name) { return !!libraryItem(kind, name); }
 // Nodes show what the library knows (an agent's model, a flow's agents), so they redraw when it changes
@@ -156,6 +167,7 @@ async function createFile(kind, { open = true, copy = null } = {}) {
   if (!name) return null;
   const { ok, data } = await api("/api/create", { method: "POST", body: { kind, name, copy } });
   if (!ok) { toast(data.error || `Couldn't create the ${kind}`, 3000); return null; }
+  createdHere.add(docKey(kind, name));
   await refreshLibrary();
   if (open) await openDoc(kind, name);
   return name;
@@ -203,6 +215,7 @@ async function deleteFile(kind, name) {
 }
 
 function firstDoc() {
+  if (library.focus && libraryHas("deployment", library.focus.deployment)) return ["deployment", library.focus.deployment];
   for (const kind of ["deployment", "flow", "agent"]) {
     const list = libraryList(kind);
     const pick = kind === "deployment" ? (list.find(d => d.name === "default") || list[0]) : list[0];
@@ -225,6 +238,10 @@ function renderLibrary() {
   if (!box) return;
   box.replaceChildren();
   const currentKey = docKey(doc.kind, doc.name);
+  if (library.focus) {
+    box.append(h("div", { class: "lib-focus", title: "modulus config shows this deployment's files. Run it with --all to see everything" },
+      h("span", {}, "Application"), h("b", {}, library.focus.deployment)));
+  }
   const groups = [
     ["deployment", "Deployments", "What `modulus run` serves"],
     ["flow", "Flows", "Agents and how they pass work along"],
@@ -235,9 +252,17 @@ function renderLibrary() {
       h("div", { class: "lib-head", title: desc },
         h("span", {}, title),
         h("button", { class: "icon-btn", type: "button", title: `New ${kind}`, onclick: () => createFile(kind) }, icon("M8 3.5v9M3.5 8h9"))));
-    const items = libraryList(kind);
+    const items = libraryList(kind).filter(i => inFocus(kind, i.name));
     for (const item of items) section.append(libraryRow(kind, item, currentKey));
     if (!items.length) section.append(h("button", { class: "lib-empty", type: "button", onclick: () => createFile(kind) }, `+ New ${kind}`));
+    box.append(section);
+  }
+  const others = groups.flatMap(([kind]) => libraryList(kind).filter(i => !inFocus(kind, i.name)).map(item => [kind, item]));
+  if (others.length) {
+    const section = h("div", { class: "lib-group lib-others" },
+      h("button", { class: "lib-head lib-toggle", type: "button", onclick: () => { othersOpen = !othersOpen; renderLibrary(); } },
+        h("span", {}, `${othersOpen ? "▾" : "▸"} Everything else in ${library.directory}`), h("span", { class: "lib-count" }, others.length)));
+    if (othersOpen) for (const [kind, item] of others) section.append(libraryRow(kind, item, currentKey));
     box.append(section);
   }
   const vars = h("button", {

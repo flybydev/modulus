@@ -7,7 +7,7 @@ import re
 from typing import Any, Dict, Iterator, List
 
 from modulus.core.build import CONVERSATION_MEMORY_TYPES, MEMORY_TYPES, VECTOR_MEMORY_TYPES, memory_path, ollama_servers
-from modulus.core.models.deployment import INPUT_NODES, OUTPUT_NODES, SERVER_NODES
+from modulus.core.models.deployment import INPUT_NODES, OUTPUT_NODES, REPLY_NODES, SERVER_NODES
 from modulus.core.models.flow import EXIT
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import PROJECT_FILE, Project, load_project, relative_path
@@ -29,6 +29,12 @@ def verify_provider(resources, config) -> Iterator[str]:
                    f"(available: {', '.join(BACKENDS)})")
         elif backend.requires_api_key and not resource.api_key:
             yield f"Provider '{resource_name}' of type '{resource.type}' requires an 'api_key'"
+        defined = config.get("vars", {}).get("vars")
+        for key, value in resource.params.items():
+            if isinstance(value, str) and value.startswith("@var:") and defined is not None and \
+                    value[len("@var:"):] not in defined.values:
+                yield (f"Provider '{resource_name}' sets {key} = \"{value}\", but modulus.toml's [vars] "
+                       f"has no {value[len('@var:'):]}")
 
 
 def verify_llm(resources, config) -> Iterator[str]:
@@ -336,6 +342,9 @@ def verify_deployment(deployment, project: Project) -> Iterator[str]:
     servers = [n for n in nodes.values() if n.type in SERVER_NODES]
     if servers and deployment.port is None:
         yield "Set a port under [deployment] to serve its api and chat nodes"
+    terminals = [n.name for n in nodes.values() if n.type == "terminal"]
+    if len(terminals) > 1:
+        yield f"It has {len(terminals)} terminal nodes ({', '.join(terminals)}); a deployment can only chat in one terminal"
 
     paths: Dict[str, str] = {}
     consumers: Dict[str, List[str]] = {}
@@ -371,12 +380,12 @@ def verify_deployment(deployment, project: Project) -> Iterator[str]:
             for name in consumers.get(todo.pop(), []):
                 if name not in seen:
                     seen.add(name)
-                    # A value that reaches an api or chat node becomes a response there; it goes no further
-                    if nodes[name].type not in SERVER_NODES:
+                    # A value that reaches an api, chat or terminal node becomes a response there; it goes no further
+                    if nodes[name].type not in REPLY_NODES:
                         todo.append(name)
         return seen
 
-    for node in servers:
+    for node in (n for n in nodes.values() if n.type in REPLY_NODES):
         if node.inputs and node.name not in downstream(node.name):
             yield (f"{node.type}.{node.name}: its requests never come back to it, so it would never respond. "
                    f"Connect its output to the flow whose output is its input")
@@ -389,8 +398,8 @@ def verify_project(project: Project) -> List[str]:
     """Every problem in the project, each starting with the file it's in."""
     problems = [f"{path}: {error}" for path, error in project.errors.items()]
     memory_paths: Dict[str, str] = {}
-    for name, config in project.agents.items():
-        problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(config, name, memory_paths)]
+    for name in project.agents:
+        problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(project.agent_resources(name), name, memory_paths)]
     node_types = load_node_types(project.root)
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
     for name, flow in project.flows.items():

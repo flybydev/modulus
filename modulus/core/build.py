@@ -47,7 +47,9 @@ def build_providers(config_data: Dict[str, Any]) -> Dict[str, Provider]:
     for name, provider_config in config_data.get("provider", {}).items():
         backend = get_backend(provider_config.type)
         api_key = resolve_value(provider_config.api_key, config_data)
-        providers[name] = backend.provider(api_key, provider_config.params)
+        # Other settings can come from the environment or [vars] too: base_url = "@var:OLLAMA_URL"
+        params = {key: resolve_value(value, config_data) for key, value in provider_config.params.items()}
+        providers[name] = backend.provider(api_key, {k: v for k, v in params.items() if v is not None})
     return providers
 
 

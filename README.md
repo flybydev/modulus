@@ -28,11 +28,11 @@ You can also use `pip` if you don't use `uv`.
 
 ## Quickstart
 
-1. `modulus init` creates a project: three agents (researcher, analyst, verifier) in a loop, and a deployment that serves it.
-2. `export OPENAI_API_KEY=...`, or point the agents at another provider (see [Providers](#providers)).
-3. `modulus config` opens the editor, if you want to look around or change anything.
-4. `modulus run` serves the project's deployments (here `deployments/default.toml`, on port 8080) and opens the chat page at `http://localhost:8080/`.
-5. Or call the API:
+1. `modulus init --ollama http://localhost:11434` creates your home project, `~/.modulus`, with the flow builder in it (point `--ollama` at the Ollama server its agents should use).
+2. `modulus run builder` opens a chat with the builder in the terminal. Describe an application ("a science trivia quiz I can chat with"), and it writes the agents, flows and deployment into `~/.modulus`, checks them, and fixes what's wrong.
+3. `modulus run` asks which deployment to run, and runs it. `modulus config` asks which one to edit, and opens it as node graphs in the browser.
+
+Or start from an example: `modulus init research` creates a project in `research/`, with three agents (researcher, analyst, verifier) in a loop and a deployment that serves it. Then `cd research`, `export OPENAI_API_KEY=...` (or point the agents at another provider, see [Providers](#providers)), and `modulus run` serves it on port 8080 and opens the chat page at `http://localhost:8080/`. Or call the API:
 
 ```bash
 curl -X POST http://localhost:8080/research \
@@ -61,6 +61,35 @@ curl -X POST http://localhost:8080/research \
 ```
 
 File names are the names agents, flows and deployments are referred to by. Paths inside the files (prompts, functions, memory folders) are relative to the project directory, where `modulus.toml` is, and every command runs from there.
+
+### Your home project
+
+Commands work on the project in the current directory when it has a `modulus.toml`, and otherwise on your home project: `~/.modulus`, or the folder `$MODULUS_HOME` names. `--project <folder>` (`-p`) picks one explicitly. Keeping everything in the home project means any application can use any agent or flow, wherever you run `modulus` from.
+
+A project usually holds several applications (deployments), so `modulus run` and `modulus config` work on one at a time: name it (`modulus run builder`), or choose it from the list they show. `--all` runs every deployment, or shows every file in the editor.
+
+Provider settings can come from `[vars]` or the environment like API keys can, so one line in `modulus.toml` sets the Ollama server for every agent:
+
+```toml
+# modulus.toml
+[vars]
+OLLAMA_URL = "http://192.168.1.114:11434"
+
+# agents/<name>.toml
+[provider.ollama]
+type = "ollama"
+base_url = "@var:OLLAMA_URL"
+```
+
+### The flow builder
+
+`modulus init` puts an application in `~/.modulus` that builds applications: `modulus run builder` chats with it in the terminal. Its `build` flow:
+
+1. notes the problems the project already has (`functions/builder.py`),
+2. runs the builder agent, which lists what the project has, then writes prompts, functions, agents, flows and a deployment with its tools. Each file is checked as it's written: one that can't be read isn't written, and the builder is told about any other problems so it can fix them,
+3. checks the project like `modulus verify` and sends the builder back, up to three times, if its changes left new problems.
+
+It defaults to qwen3:14b on `OLLAMA_URL`. Its own files can't be changed through its tools. Follow-ups build on what it made ("now give it a chat page too"), and what it wrote is ordinary files, to edit in `modulus config` like any other.
 
 ## Agents
 
@@ -389,24 +418,41 @@ input = ["ask", "chat"]       # each request from either runs the flow; the answ
 | --- | --- | --- |
 | `api` | each request's body | the response |
 | `chat` | each chat message | the reply |
+| `terminal` (`title`) | each message typed in the terminal | the reply |
 | `flow` | the flow's answer | runs the flow on what arrives |
 | `text` (`text = "Why is the sky blue?"`) | its text, once, when the deployment starts | |
 | `console` | | prints what arrives |
 | `file` (`path`, `append`) | | writes what arrives to a file |
 
+A `terminal` node is a chat in the terminal `modulus run` runs in, wired like a chat node (`[terminal.chat]` with `input = "<flow node>"`, and the flow node's `input = "chat"`). It doesn't need a port. See [Chatting in the terminal](#chatting-in-the-terminal).
+
 Flows can be chained (`text → flow A → flow B → console`). A request body is turned into the flow's input like this: a plain-text body is used as it is, a JSON body with one string field becomes that string, and any other JSON body is passed on as JSON. A `session_id` field is taken out first and selects the conversation for agents with conversation memory.
 
 ## Running
 
-`modulus run` runs every deployment in `deployments/` (`modulus run <deployment>` runs just one):
+`modulus run <deployment>` runs one deployment; without a name it asks which (or runs the only one). `--all` runs every deployment in `deployments/`:
 
-1. It checks each deployment. One with problems is skipped, with the reasons, and the others still start.
-2. It pulls any missing Ollama models their agents use.
-3. Each deployment with `api` or `chat` nodes is served on its own `port`, so its API endpoints are where its file says. Two deployments can't share a port, and `modulus verify` flags it if they do.
+1. It checks the deployment. With `--all`, one with problems is skipped, with the reasons, and the others still start.
+2. It pulls any missing Ollama models its agents use.
+3. A deployment with `api` or `chat` nodes is served on its `port`, so its API endpoints are where its file says. Two deployments can't share a port, and `modulus verify` flags it if they do.
 4. It opens the chat page in your browser (`--no-open` to skip that).
 5. It sends each `text` node's text through its deployment once.
+6. With a `terminal` node, it chats in the terminal, while any `api` and `chat` nodes are served in the background. Leaving the chat stops the deployment.
 
-If none of the deployments has `api` or `chat` nodes, it exits once the text has been processed, which makes deployments like `text → flow → file` batch jobs.
+If the deployment has no `api`, `chat` or `terminal` nodes, it exits once the text has been processed, which makes deployments like `text → flow → file` batch jobs.
+
+### Chatting in the terminal
+
+A deployment with a `terminal` node chats in the terminal, in the style of Claude Code. Type a message at the `>` prompt, and as the flows work you see each step (`⏺ planner`), each tool its agent calls and the start of what came back (`⏺ read_file(textstats.py)`, `⎿ ...`), how long it thought (`✻ Thought for 4s`), and where its answer went (`⎿ approved → done`). Steps of a flow that a flow step runs are indented under it. A status line below shows what's running, for how long, and the tokens written so far. The reply is rendered as Markdown.
+
+Ctrl+C stops a reply (twice at the prompt to leave; Ctrl+D leaves too). Before each message, files you've changed are reloaded, so edits take effect without a restart.
+
+| Command | |
+| --- | --- |
+| `/trace` | every step of the last reply: its tool calls and results, warnings, output and route |
+| `/thinking` | show the models' thinking in full, or only how long they thought |
+| `/new` | a new conversation: agents with conversation memory forget this one |
+| `/help`, `/quit` | |
 
 ### The chat page
 
@@ -462,13 +508,13 @@ The chat page shows each reply with a trace of the flow: every step's agent, mod
 
 ## Visual Editor
 
-`modulus config` opens the project in your browser as node graphs (served locally at `http://localhost:4815`; pass `--port` to change it or `--no-open` to skip launching a browser). It only edits files: run what you build with `modulus run`, and press **Apply** to update the running deployment with your changes (see [Updating a running deployment](#updating-a-running-deployment)).
+`modulus config [deployment]` opens a deployment in your browser as node graphs (served locally at `http://localhost:4815`; pass `--port` to change it or `--no-open` to skip launching a browser). It only edits files: run what you build with `modulus run`, and press **Apply** to update the running deployment with your changes (see [Updating a running deployment](#updating-a-running-deployment)).
 
-The sidebar lists the project's deployments, flows and agents. Each opens as its own graph:
+The sidebar lists the deployment, the flows it runs and their agents; the rest of the project is folded under **Everything else**, and files you create stay listed. `modulus config --all` lists every file. Each opens as its own graph:
 
 - **Agent**: the agent and its providers, LLMs, embedding models, memories and tools, wired by reference. Prompts are kept in files. The agent's side panel previews its prompt; click it to edit it in a full-size editor (or **Write prompt** when it has none). Saving (`⌘S`) writes the agent's prompt file. For an agent without a prompt, that creates `prompts/<agent>.prompt` and points the agent at it. Prompts are optional, and duplicating an agent copies its prompt file.
 - **Flow**: agent steps. Double-click the canvas to place an agent from the library. Drag from a step's `next` port, or one of its route ports, to the step it passes its answer to. Loops are drawn dashed, with each route's label on its wire. Select nothing to see the flow's settings.
-- **Deployment**: flows from the library, plus `api`, `chat`, `text`, `console` and `file` nodes.
+- **Deployment**: flows from the library, plus `api`, `chat`, `terminal`, `text`, `console` and `file` nodes.
 
 Double-click a step (or a deployment's flow node), or press `↵`, to open the agent (or flow) behind it. The breadcrumbs at the top lead back. Each file you've opened keeps its unsaved changes and undo history while you work on another, and the sidebar marks the ones with unsaved changes. Renaming an agent updates the flows that use it, and renaming a flow updates the deployments that run it.
 

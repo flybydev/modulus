@@ -2,18 +2,41 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import os
 from typing import Optional
 
 import typer
 
 from modulus.cli import commands
+from modulus.core.project import PROJECT_FILE, find_root, home
 
 app = typer.Typer()
 
+
+@app.callback()
+def main(ctx: typer.Context,
+         project: Optional[str] = typer.Option(None, "--project", "-p", help="The project folder to use (default: the "
+                                               "current folder if it has a modulus.toml, else $MODULUS_HOME or ~/.modulus)")) -> None:
+    """Agents, flows and deployments, defined in TOML files."""
+    if ctx.invoked_subcommand == "init":
+        ctx.obj = project
+        return
+    # Paths in the project's files are relative to it, so every command runs from there
+    root = find_root(project)
+    if not (root / PROJECT_FILE).is_file():
+        where = "" if root == home() else f" at {root}"
+        typer.echo(f"No Modulus project{where}. Run `modulus init` to create {home()}, or `modulus init <folder>`.")
+        raise typer.Exit(1)
+    os.chdir(root)
+
+
 @app.command()
-def init(directory: str = ".") -> None:
-    """Create a project: a researcher -> analyst -> verifier loop, served with a chat page."""
-    commands.init(directory)
+def init(ctx: typer.Context,
+         directory: Optional[str] = typer.Argument(None, help="Where to create it (default: ~/.modulus, with the flow builder)"),
+         ollama: Optional[str] = typer.Option(None, help="The Ollama server the flow builder uses, e.g. http://192.168.1.10:11434")) -> None:
+    """Create a project: ~/.modulus with the flow builder, or a research example in another folder."""
+    directory = directory or ctx.obj
+    commands.init(directory) if directory else commands.init_home(ollama_url=ollama)
 
 @app.command()
 def verify(online: bool = typer.Option(False, help="Also check that Ollama servers are reachable and models are pulled")) -> None:
@@ -35,12 +58,13 @@ def apply(deployment: Optional[str] = typer.Argument(None, help="Only this deplo
 
 @app.command()
 def run(
-    deployment: Optional[str] = typer.Argument(None, help="Run only this deployment (default: all of them)"),
+    deployment: Optional[str] = typer.Argument(None, help="The deployment to run (default: choose from a list)"),
+    all_: bool = typer.Option(False, "--all", help="Run every deployment"),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the deployment's chat pages in a browser"),
     pull: bool = typer.Option(True, "--pull/--no-pull", help="Pull missing Ollama models first"),
 ) -> None:
-    """Run the project's deployments: serve their API endpoints and the chat page, and run their text inputs."""
-    if not commands.run(deployment, open_browser, pull):
+    """Run a deployment: serve its API endpoints and chat page, chat in the terminal, and run its text inputs."""
+    if not commands.run(deployment, open_browser, pull, all_):
         raise typer.Exit(1)
 
 
@@ -51,6 +75,8 @@ def show() -> None:
 
 @app.command()
 def config(
+    deployment: Optional[str] = typer.Argument(None, help="The deployment to work on (default: choose from a list)"),
+    all_: bool = typer.Option(False, "--all", help="Show every agent, flow and deployment in the sidebar"),
     port: int = typer.Option(4815, help="Port to serve the editor on (the next free one is used if it's taken)"),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the editor in a browser"),
     host: str = typer.Option("127.0.0.1", help="Address to listen on. 0.0.0.0 makes the editor reachable from "
@@ -58,8 +84,8 @@ def config(
     allow_host: list[str] = typer.Option([], "--allow-host", help="Extra hostname to accept, e.g. drone.local "
                                                                   "(repeatable)"),
 ) -> None:
-    """Edit the project's agents, flows and deployments as node graphs in the browser."""
-    commands.config(port, open_browser, host, allow_host)
+    """Edit a deployment, its flows and their agents as node graphs in the browser."""
+    commands.config(port, open_browser, host, allow_host, deployment, all_)
 
 @app.command()
 def destroy() -> None:

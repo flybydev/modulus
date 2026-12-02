@@ -5,7 +5,7 @@
 from .apply import apply
 from .config import config
 from .destroy import destroy
-from .init import init
+from .init import init, init_home
 from .plan import plan
 from .run import run
 from .show import show

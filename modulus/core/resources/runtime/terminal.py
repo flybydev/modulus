@@ -1,0 +1,540 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+The terminal chat: what `modulus run` shows for a deployment with a terminal node.
+
+Each message goes in through the terminal node, like a chat page's. What the flows do is printed as
+it happens: each step (⏺), the tools its agent calls and what they returned (⎿), its thinking
+("✻ Thought for 4s"), and where its answer went. Below that, a status line says what's running now.
+The reply is shown as Markdown. Ctrl+C stops a reply; /trace shows every step of the last one.
+
+Before each message the deployment is reloaded if its files changed, so edits take effect without
+restarting.
+"""
+import json
+import math
+import re
+import secrets
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from rich.console import Console, Group
+from rich.live import Live
+from rich.markdown import Markdown
+from rich.padding import Padding
+from rich.panel import Panel
+from rich.rule import Rule
+from rich.spinner import Spinner
+from rich.table import Table
+from rich.text import Text
+
+from modulus.core.resources.flow import ROUTE_LINE
+
+ACCENT = "#d97757"
+HELP = [
+    ("/new", "start a new conversation (agents with conversation memory forget this one)"),
+    ("/trace", "every step of the last reply: inputs, tool calls, outputs and routes"),
+    ("/thinking", "show the models' thinking in full, or just how long they thought"),
+    ("/help", "this list"),
+    ("/quit", "leave (or Ctrl+D)"),
+]
+LIVE_LINES = 4      # lines of what the model is writing shown above the status line
+
+
+def clip(text: str, width: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+# Arguments that say what a call is about, shown alone like Claude Code's Write(path)
+PRIMARY_ARGS = ("path", "file", "filename", "url", "command", "query", "name", "city")
+JSON_STRING_FIELD = re.compile(r'"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def short_args(arguments: Any, width: int = 90) -> str:
+    """A tool call's arguments in one line: its path (or the like) alone, a lone value, or key=value pairs."""
+    try:
+        value = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except ValueError:
+        # Cut short on the way here (long file contents): find its fields in the text that arrived
+        fields = dict(JSON_STRING_FIELD.findall(str(arguments)))
+        value = fields or None
+        if value is None:
+            return clip(arguments, width)
+    if isinstance(value, dict):
+        primary = next((value[k] for k in PRIMARY_ARGS if isinstance(value.get(k), str)), None)
+        if primary is not None:
+            return clip(primary, width) + (", …" if len(value) > 1 else "")
+        if len(value) == 1 and isinstance(next(iter(value.values())), (str, int, float)):
+            return clip(next(iter(value.values())), width)
+        return clip(", ".join(f"{k}={v if isinstance(v, str) else json.dumps(v)}" for k, v in value.items()), width)
+    return clip(json.dumps(value), width)
+
+
+def tokens(n: Optional[int]) -> str:
+    n = n or 0
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def shorten_home(path) -> str:
+    text, home = str(path), str(Path.home())
+    return "~" + text[len(home):] if text == home or text.startswith(home + "/") else text
+
+
+def without_route(text: str) -> str:
+    return ROUTE_LINE.sub("", text or "").strip()
+
+
+@dataclass
+class Running:
+    """A step that's running, and what it's doing now."""
+    flow: str
+    step: str
+    name: str
+    is_agent: bool
+    depth: int
+    started: float
+    tool: Optional[str] = None
+    log: Optional[str] = None
+    thinking: str = ""
+    think_started: Optional[float] = None
+    think_secs: Optional[float] = None
+    text: str = ""
+    turn: int = 0
+    max_turns: int = 0
+    context_used: int = 0
+    output_tokens: int = 0
+
+
+class Activity:
+    """
+    Prints a request's progress events (see Flow.run) as they arrive, and renders the status line
+    below them (it's the renderable of a rich Live). Events come from the thread running the request.
+    """
+
+    def __init__(self, console: Console, show_thinking: bool = False):
+        self.console = console
+        self.show_thinking = show_thinking
+        self.running: List[Running] = []
+        self.started = time.monotonic()
+        self.steps = 0
+        self.output_tokens = 0
+        self.stopping = False
+        self.lock = threading.RLock()
+
+    # ---------- printing ----------
+
+    def _print(self, depth: int, *parts, style: Optional[str] = None) -> None:
+        text = Text.assemble(*parts, style=style or "")
+        self.console.print(Padding(text, (0, 0, 0, depth * 2)))
+
+    def _find(self, e: Dict[str, Any]) -> Optional[Running]:
+        for state in reversed(self.running):
+            if state.step == e.get("step") and state.flow == e.get("flow"):
+                return state
+        return None
+
+    def _thoughts(self, state: Running) -> None:
+        """Print what the model thought since the last time: in full, or how long it took."""
+        if not state.thinking.strip():
+            state.thinking, state.think_started = "", None
+            return
+        secs = state.think_secs if state.think_secs is not None else time.monotonic() - (state.think_started or time.monotonic())
+        label = f"✻ Thought for {secs:.0f}s" if secs >= 1 else "✻ Thought briefly"
+        if self.show_thinking:
+            self._print(state.depth + 1, (label, f"{ACCENT} italic"))
+            self.console.print(Padding(Text(state.thinking.strip(), style="dim italic"), (0, 0, 0, state.depth * 2 + 4)))
+        else:
+            self._print(state.depth + 1, (label, "dim italic"), (" (/thinking to see it)", "dim"))
+        state.thinking, state.think_started, state.think_secs = "", None, None
+
+    def on_event(self, e: Dict[str, Any]) -> None:
+        with self.lock:
+            handler = getattr(self, "_on_" + str(e.get("event")), None)
+            if handler is not None:
+                handler(e)
+
+    def _on_step(self, e):
+        depth = e.get("depth", 0)
+        is_agent = bool(e.get("agent"))
+        name = e.get("agent") or e.get("step")
+        state = Running(e.get("flow"), e.get("step"), name, is_agent, depth, time.monotonic())
+        self.running.append(state)
+        self.steps += 1
+        details = []
+        if is_agent and e.get("step") != e.get("agent"):
+            details.append(f"as {e['step']}")
+        if e.get("subflow"):
+            details.append(f"runs flow {e['subflow']}")
+        elif not is_agent:
+            details.append(str(e.get("type")))
+        if (e.get("round") or 1) > 1:
+            details.append(f"round {e['round']}")
+        self._print(depth, ("⏺ ", ACCENT), (name, "bold"), ("  " + " · ".join(details) if details else "", "dim"))
+
+    def _on_delta(self, e):
+        state = self._find(e)
+        if state is None:
+            return
+        if e.get("kind") == "thinking":
+            if state.think_started is None:
+                state.think_started = time.monotonic()
+            state.thinking += e.get("text", "")
+        else:
+            if state.think_started is not None and state.think_secs is None:
+                state.think_secs = time.monotonic() - state.think_started
+            state.text += e.get("text", "")
+
+    def _on_turn(self, e):
+        state = self._find(e)
+        if state is not None:
+            state.turn, state.max_turns, state.text = e.get("turn", 0), e.get("max", 0), ""
+
+    def _on_turn_done(self, e):
+        state = self._find(e)
+        if state is None:
+            return
+        state.context_used = e.get("input_tokens") or state.context_used
+        state.output_tokens += e.get("output_tokens") or 0
+        self.output_tokens += e.get("output_tokens") or 0
+        self._thoughts(state)
+        if e.get("text"):
+            # What the model wrote next to its tool calls: its reasoning, for models that don't think out loud
+            self.console.print(Padding(Text(e["text"].strip()), (0, 0, 0, state.depth * 2 + 2)))
+            state.text = ""
+
+    def _on_tool(self, e):
+        state = self._find(e)
+        depth = state.depth if state else e.get("depth", 0)
+        if state is not None:
+            self._thoughts(state)
+            state.tool = e.get("name")
+        room = max(20, self.console.width - (depth + 1) * 2 - len(str(e.get("name"))) - 6)
+        self._print(depth + 1, ("⏺ ", "green"), (str(e.get("name")), "bold"), ("(", ""),
+                    (short_args(e.get("arguments", ""), room), ""), (")", ""))
+
+    def _on_tool_done(self, e):
+        state = self._find(e)
+        depth = state.depth if state else e.get("depth", 0)
+        if state is not None:
+            state.tool = None
+        result = str(e.get("result") or "").strip()
+        lines = result.splitlines()
+        more = f"  … +{len(lines) - 1} lines" if len(lines) > 1 else ""
+        room = max(20, self.console.width - (depth + 2) * 2 - 3 - len(more))
+        first = clip(lines[0], room) if lines else "(nothing)"
+        style = "red" if e.get("is_error") else "dim"
+        self._print(depth + 2, ("⎿  ", "dim"), (first, style), (more, "dim"))
+
+    def _on_warning(self, e):
+        self._print(e.get("depth", 0) + 1, ("⚠ " + str(e.get("text")), "yellow"))
+
+    def _on_retry(self, e):
+        self._print(e.get("depth", 0) + 1, (f"↻ {clip(e.get('error', ''), 100)}: trying again "
+                                            f"(attempt {e.get('attempt')}, in {e.get('delay', 0):g}s)", "yellow"))
+
+    def _on_log(self, e):
+        state = self._find(e)
+        if state is not None:
+            state.log = e.get("text")
+
+    def _on_step_done(self, e):
+        state = self._find(e)
+        depth = state.depth if state else e.get("depth", 0)
+        if state is not None:
+            self._thoughts(state)
+            self.running.remove(state)
+        route = e.get("route")
+        targets = e.get("next") or []
+        if e.get("error"):
+            where = " → ended the flow" if e.get("exit") else (f" → {', '.join(targets)}" if targets else "")
+            summary = [("✕ " + clip(e["error"], 120) + where, "red")]
+        elif route:
+            to = "done" if route.get("to") == "@exit" else route.get("to")
+            label = route.get("label", "")
+            summary = [("→ ", ""), (label, f"bold {ACCENT}")] if label == to else \
+                [(label, f"bold {ACCENT}"), (f" → {to}", "")]
+        elif e.get("exit"):
+            summary = [("done", "")]
+        elif targets:
+            summary = [("→ " + ", ".join(targets), "")]
+        else:
+            summary = [("answered", "")]
+        extra = [f"{e.get('elapsed', 0):.1f}s"]
+        if state is not None and state.output_tokens:
+            extra.append(f"{tokens(state.output_tokens)} tokens")
+        if e.get("dropped"):
+            extra.append("max_rounds reached")
+        self._print(depth + 1, ("⎿  ", "dim"), *summary, ("  " + " · ".join(extra), "dim"))
+        # A step whose answer goes on to another step: the start of that answer, for following along
+        passed_on = targets or (route and route.get("to") != "@exit")
+        if state is not None and state.is_agent and passed_on and without_route(state.text):
+            preview = without_route(state.text).splitlines()[0]
+            self._print(depth + 2, (clip(preview, 110), "dim italic"))
+
+    # ---------- the status line ----------
+
+    def __rich__(self):
+        with self.lock:
+            state = self.running[-1] if self.running else None
+            parts = []
+            if state is not None:
+                live_text = without_route(state.text) or (state.thinking if self.show_thinking or not state.text else "")
+                tail = [line for line in live_text.strip().splitlines() if line.strip()][-LIVE_LINES:]
+                if tail:
+                    style = "dim italic" if not state.text else "dim"
+                    parts.append(Padding(Text("\n".join(clip(t, self.console.width - 8) for t in tail), style=style),
+                                         (0, 0, 0, state.depth * 2 + 2)))
+            if self.stopping:
+                doing = "Stopping"
+            elif state is None:
+                doing = "Working"
+            elif state.tool:
+                doing = f"{state.name} is calling {state.tool}"
+            elif state.log:
+                doing = f"{state.name}: {clip(state.log, 60)}"
+            elif not state.is_agent:
+                doing = f"{state.name} is running"
+            elif state.text and not state.thinking[-1:]:
+                doing = f"{state.name} is writing"
+            else:
+                doing = f"{state.name} is thinking"
+            details = [f"{time.monotonic() - self.started:.0f}s"]
+            if state is not None and state.turn > 1:
+                details.append(f"turn {state.turn}/{state.max_turns}")
+            if self.output_tokens:
+                details.append(f"↓ {tokens(self.output_tokens)} tokens")
+            details.append("ctrl+c to stop")
+            line = Text.assemble((doing + "… ", ACCENT), (f"({' · '.join(details)})", "dim"))
+            parts.append(Spinner("dots", text=line, style=ACCENT))
+            return Group(*parts)
+
+
+class TerminalChat:
+    """
+    Chat with a deployment through its terminal node. `source` is a LiveDeployment (reloaded before
+    each message when its files changed) or anything with a `deployment` attribute.
+    """
+
+    def __init__(self, source, node: str, console: Optional[Console] = None,
+                 read: Optional[Callable[[], Optional[str]]] = None):
+        self.source = source
+        self.node = node
+        self.console = console or Console(highlight=False)
+        self.read = read or self._read
+        self.session_id = secrets.token_hex(6)
+        self.show_thinking = False
+        self.last = None            # the last request's Event, for /trace
+        self.interactive = sys.stdin.isatty() and self.console.is_terminal
+
+    @property
+    def deployment(self):
+        return self.source.deployment
+
+    # ---------- the welcome box and input ----------
+
+    def banner(self) -> None:
+        deployment = self.deployment
+        node = deployment.config.nodes.get(self.node)
+        title = str(node.params.get("title") or self.node) if node else self.node
+        info = next((n for n in deployment.info()["nodes"] if n["name"] == self.node), {})
+        models = []
+        for flow in deployment.flows.values():
+            for name in flow.agent_names():
+                agent = flow.agents.get(name)
+                if agent is not None:
+                    models.append(f"{name} · {agent.llm.get_model()}")
+        body = Text.assemble(("✻ ", ACCENT), (title, "bold"), "\n\n",
+                             ("deployment ", "dim"), deployment.name,
+                             ("  flows ", "dim"), " → ".join(info.get("flows") or []) or "—", "\n",
+                             ("agents ", "dim"), ", ".join(dict.fromkeys(models)) or "—", "\n",
+                             ("project ", "dim"), shorten_home(deployment.root.resolve()))
+        self.console.print(Panel(body, border_style=ACCENT, padding=(0, 1), expand=False))
+        self.console.print(Text("  /help for commands · ctrl+c stops a reply · ctrl+d quits", style="dim"))
+        self.console.print()
+
+    def _read(self) -> Optional[str]:
+        """One message. In a terminal it's typed in a box between two rules, then shown as `> message`."""
+        if not self.interactive:
+            line = sys.stdin.readline()
+            return line.rstrip("\n") if line else None
+        try:
+            import readline  # noqa: F401  (line editing and history for input())
+        except ImportError:
+            pass
+        width = self.console.width
+        self.console.print(Rule(style="dim"))
+        self.console.print()
+        self.console.print(Rule(style="dim"))
+        self.console.print(Text("  ? /help", style="dim"))
+        sys.stdout.write("\x1b[3A\r")
+        sys.stdout.flush()
+        text = input("> ")
+        # Replace the box with the message, as it will stay in the transcript
+        rows = max(1, math.ceil((2 + len(text)) / max(width, 1)))
+        sys.stdout.write(f"\x1b[{rows + 1}A\r\x1b[J")
+        sys.stdout.flush()
+        if text.strip():
+            self.console.print(Text("> " + text, style="bold"))
+        return text
+
+    def run(self) -> None:
+        self.banner()
+        interrupted = 0.0
+        while True:
+            try:
+                text = self.read()
+            except KeyboardInterrupt:
+                if time.monotonic() - interrupted < 2:
+                    self.console.print()
+                    return
+                interrupted = time.monotonic()
+                self.console.print(Text("\n  Press Ctrl+C again to quit", style="dim"))
+                continue
+            except EOFError:
+                text = None
+            if text is None:
+                self.console.print()
+                return
+            if not self.handle(text.strip()):
+                return
+
+    # ---------- messages and commands ----------
+
+    def handle(self, text: str) -> bool:
+        """Run a message or a /command. Returns False to quit."""
+        if not text:
+            return True
+        if text.startswith("/"):
+            command = text.split()[0].lower()
+            if command in ("/quit", "/exit", "/q"):
+                return False
+            if command == "/help":
+                for name, what in HELP:
+                    self.console.print(Text.assemble(("  " + name.ljust(11), "bold"), (what, "dim")))
+            elif command == "/new":
+                self.session_id = secrets.token_hex(6)
+                self.console.print(Text("  New conversation", style="dim"))
+            elif command == "/thinking":
+                self.show_thinking = not self.show_thinking
+                self.console.print(Text(f"  Thinking is {'shown in full' if self.show_thinking else 'summarised'}", style="dim"))
+            elif command == "/trace":
+                self.print_trace()
+            else:
+                self.console.print(Text(f"  Unknown command {command}: /help lists them", style="yellow"))
+            self.console.print()
+            return True
+        self.send(text)
+        return True
+
+    def send(self, text: str):
+        """Send a message through the terminal node, showing what runs, then the reply."""
+        reload = getattr(self.source, "reload", None)
+        if reload is not None:
+            result = reload()
+            if not result.get("ok"):
+                self.console.print(Text("  The files have problems, so this runs the previous version:", style="yellow"))
+                for problem in result.get("problems", []):
+                    self.console.print(Text("    " + problem, style="yellow"))
+            elif result.get("changed"):
+                self.console.print(Text(f"  Reloaded: {', '.join(result['changed'])}", style="dim"))
+        deployment = self.deployment
+        activity = Activity(self.console, self.show_thinking)
+        event = deployment.new_event(self.node)
+        worker = threading.Thread(target=deployment.push, args=(self.node, text, self.session_id, activity.on_event, event),
+                                  daemon=True)
+        worker.start()
+        with Live(activity, console=self.console, refresh_per_second=10, transient=True,
+                  redirect_stdout=False, redirect_stderr=False) as live:
+            while worker.is_alive():
+                try:
+                    worker.join(0.1)
+                except KeyboardInterrupt:
+                    event.cancel.set()
+                    activity.stopping = True
+            live.update(Text(""))
+        self.last = event
+        self.print_reply(event, activity)
+        return event
+
+    def print_reply(self, event, activity: Activity) -> None:
+        elapsed = time.monotonic() - activity.started
+        if event.error and event.error.get("stopped"):
+            self.console.print(Text.assemble(("⏺ ", "yellow"), ("Stopped", "bold yellow"),
+                                              (f"  during {event.error['step']}" if event.error.get("step") else "", "dim")))
+        elif event.error:
+            where = f"  (flow {event.error['flow']}, step {event.error['step']})" if event.error.get("step") else ""
+            self.console.print(Text.assemble(("⏺ ", "red"), (event.error["message"], "red"), (where, "dim")))
+        elif not event.responded:
+            self.console.print(Text.assemble(("⏺ ", "yellow"), ("No reply: nothing in the deployment leads back to "
+                                                              f"the terminal node {self.node}", "yellow")))
+        else:
+            grid = Table.grid(padding=(0, 1))
+            grid.add_column(width=1, no_wrap=True)
+            grid.add_column()
+            grid.add_row(Text("⏺", style="bold"), Markdown(event.response or "*(empty answer)*"))
+            self.console.print(grid)
+        footer = [f"{elapsed:.1f}s", f"{activity.steps} step{'s' if activity.steps != 1 else ''}"]
+        if activity.output_tokens:
+            footer.append(f"{tokens(activity.output_tokens)} tokens written")
+        footer.append("/trace for every step")
+        self.console.print(Text("  " + " · ".join(footer), style="dim"))
+        self.console.print()
+
+    # ---------- /trace ----------
+
+    def print_trace(self) -> None:
+        if self.last is None or not self.last.trace:
+            self.console.print(Text("  Nothing to show yet: send a message first", style="dim"))
+            return
+        for flow in self.last.trace:
+            self.console.print(Rule(Text(f"flow {flow['flow']}", style="bold"), style="dim", align="left"))
+            for entry in flow.get("steps") or []:
+                self._trace_step(entry, 0)
+
+    def _trace_step(self, st: Dict[str, Any], depth: int) -> None:
+        pad = lambda r, extra=0: Padding(r, (0, 0, 0, depth * 2 + extra))
+        if st.get("step") is None:
+            self.console.print(pad(Text(str(st.get("error")), style="red")))
+            return
+        name = st.get("agent") or st["step"]
+        details = [d for d in [
+            f"as {st['step']}" if st.get("agent") and st["step"] != st.get("agent") else None,
+            st.get("model") or (st.get("type") if not st.get("agent") else None),
+            f"round {st['round']}" if (st.get("round") or 1) > 1 else None,
+            f"{st.get('elapsed', 0):.1f}s",
+            f"context {tokens(st['tokens']['context_used'])}/{tokens(st['tokens']['context'])}"
+            if st.get("tokens") and st["tokens"].get("context") else None,
+        ] if d]
+        self.console.print(pad(Text.assemble(("⏺ ", ACCENT), (name, "bold"), ("  " + " · ".join(details), "dim"))))
+        if st.get("thinking"):
+            self.console.print(pad(Text("✻ " + clip(st["thinking"], 300), style="dim italic"), 2))
+        for call in st.get("tool_calls") or []:
+            self.console.print(pad(Text.assemble(("⏺ ", "red" if call.get("is_error") else "green"), (call["name"], "bold"),
+                                                 f"({short_args(call.get('arguments'))})"), 2))
+            result = str(call.get("result") or "").strip().splitlines()
+            shown = "\n".join(result[:6]) + (f"\n… +{len(result) - 6} lines" if len(result) > 6 else "")
+            self.console.print(pad(Text("⎿  " + (shown or "(nothing)"), style="dim"), 4))
+        for warning in st.get("warnings") or []:
+            self.console.print(pad(Text("⚠ " + warning, style="yellow"), 2))
+        if st.get("error"):
+            self.console.print(pad(Text("✕ " + st["error"], style="red"), 2))
+        for inner in st.get("trace") or []:
+            self._trace_step(inner, depth + 1)
+        output = str(st.get("output") or "").strip()
+        if output:
+            lines = output.splitlines()
+            shown = "\n".join(lines[:20]) + (f"\n… +{len(lines) - 20} lines" if len(lines) > 20 else "")
+            self.console.print(pad(Text(shown), 2))
+        if st.get("route"):
+            to = "done" if st["route"]["to"] == "@exit" else st["route"]["to"]
+            self.console.print(pad(Text.assemble(("⎿  ", "dim"), (st["route"]["label"], f"bold {ACCENT}"), f" → {to}",
+                                                 (f"  ({st['route']['how']})", "dim")), 2))
+        elif st.get("next"):
+            self.console.print(pad(Text("⎿  → " + ", ".join(st["next"]), style="dim"), 2))

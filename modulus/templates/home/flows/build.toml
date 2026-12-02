@@ -1,0 +1,40 @@
+[flow]
+description = "Write the agents, flows and deployment a request describes, and check them until they work"
+start = "baseline"
+# How many times the builder is sent back to fix problems in what it wrote
+max_rounds = 3
+on_max_rounds = "give_up"
+
+# The problems the project already had, so only the ones the builder causes count
+[step.baseline]
+type = "function"
+function = "functions/builder.baseline"
+next = ["builder"]
+
+[step.builder]
+agent = "builder"
+next = ["check"]
+
+# Checks the project like `modulus verify`; JSON with "ok": true when nothing new is wrong
+[step.check]
+type = "function"
+function = "functions/builder.check"
+next = [
+    { to = "done", if = { json = "ok", value = true } },
+    { to = "builder", else = true },
+]
+
+[step.done]
+type = "template"
+template = "{from.builder}"
+
+# Reached when the builder is sent back too often: its summary, and what's still wrong
+[step.give_up]
+type = "template"
+template = """{from.builder}
+
+---
+
+These problems are still there after 3 rounds of fixing. Tell me how to fix them, or fix them in `modulus config`:
+
+{input.problems}"""

@@ -309,7 +309,7 @@ class Agent:
             for call in response.tool_calls:
                 check()
                 arguments = json.dumps(call.arguments, ensure_ascii=False) if call.arguments is not None else call.raw_arguments
-                emit({"event": "tool", "name": call.name, "arguments": _clip(arguments or "", EVENT_CHARS)})
+                emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, arguments)})
                 started = time.monotonic()
                 result = self._run_tool(call)
                 results.append(result)
@@ -358,3 +358,15 @@ def _accepts(fn, name: str) -> bool:
 
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def _event_arguments(parsed, text: Optional[str]) -> str:
+    """
+    A tool call's arguments for progress events: each long value is shortened rather than the whole
+    JSON, so every argument (a file's path next to its long contents) still shows, as valid JSON.
+    """
+    if not isinstance(parsed, dict):
+        return _clip(text or "", EVENT_CHARS)
+    share = max(40, EVENT_CHARS // max(1, len(parsed)))
+    short = {k: _clip(v, share) if isinstance(v, str) else v for k, v in parsed.items()}
+    return _clip(json.dumps(short, ensure_ascii=False), EVENT_CHARS * 2)

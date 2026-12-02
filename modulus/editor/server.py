@@ -146,8 +146,10 @@ NEW_FILES = {
 class Project:
     """The project's files, as the editor reads and writes them."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, focus: Optional[str] = None):
         self.root = root
+        # The deployment the editor works on (`modulus config <deployment>`), if it's limited to one
+        self.focus = focus
         self.layout_path = root / LAYOUT_FILE
         self.lock = threading.Lock()
 
@@ -244,8 +246,16 @@ class Project:
                                      nodes=[{"name": n.name, "type": n.type, "flow": n.flow if n.type == "flow" else None}
                                             for n in deployment.nodes.values()] if deployment else []))
 
+        focus = None
+        if self.focus:
+            # The deployment's own files: it, the flows it runs (and the flows they run), and their agents
+            config = project.deployments.get(self.focus)
+            flows_used = project.deployment_flows(config) if config else []
+            focus = {"deployment": self.focus, "flows": flows_used, "agents": project.flow_agents(flows_used)}
+
         return {
             "directory": self.root.name,
+            "focus": focus,
             "agents": agents,
             "flows": flows,
             "deployments": deployments,
@@ -526,11 +536,12 @@ def make_handler(project: Project, host_check: HostCheck):
     return Handler
 
 
-def serve(root: Path, port: int, host: str = "127.0.0.1", allowed_hosts=()) -> ThreadingHTTPServer:
+def serve(root: Path, port: int, host: str = "127.0.0.1", allowed_hosts=(), focus: Optional[str] = None) -> ThreadingHTTPServer:
     """
     Serve the editor on host:port. The default, 127.0.0.1, is reachable only from this machine;
     0.0.0.0 makes it reachable from the network, where anyone who can reach it can edit the project.
+    With `focus`, the sidebar shows that deployment's files first, and folds the rest away.
     """
-    server = ThreadingHTTPServer((host, port), make_handler(Project(root.resolve()), HostCheck(host, allowed_hosts)))
+    server = ThreadingHTTPServer((host, port), make_handler(Project(root.resolve(), focus), HostCheck(host, allowed_hosts)))
     server.daemon_threads = True
     return server

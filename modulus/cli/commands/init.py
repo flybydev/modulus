@@ -3,6 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import os
+import shutil
+from pathlib import Path
 
 PROJECT = """# ============================
 # Modulus project
@@ -159,3 +161,42 @@ def init(directory: str):
     print(f"Created a Modulus project in {os.path.abspath(directory)}")
     print("  modulus config   edit agents, flows and deployments")
     print("  modulus run      serve deployments/default.toml (needs OPENAI_API_KEY)")
+
+
+# The files `modulus init` puts in ~/.modulus: the flow builder
+HOME_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "home"
+
+
+def init_home(root=None, ollama_url=None) -> None:
+    """
+    Create the home project (~/.modulus, or $MODULUS_HOME) with the flow builder, or add the
+    builder's files to one that exists. Files already there are left as they are.
+    """
+    from modulus.core.project import home
+
+    root = Path(root) if root else home()
+    existed = (root / "modulus.toml").is_file()
+    added = []
+    for source in sorted(HOME_TEMPLATE.rglob("*")):
+        if not source.is_file() or "__pycache__" in source.parts:
+            continue
+        target = root / source.relative_to(HOME_TEMPLATE)
+        if target.exists():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        added.append(target.relative_to(root).as_posix())
+    if ollama_url and "modulus.toml" in added:
+        project_file = root / "modulus.toml"
+        project_file.write_text(project_file.read_text(encoding="utf-8").replace(
+            'OLLAMA_URL = "http://localhost:11434"', f'OLLAMA_URL = "{ollama_url}"'), encoding="utf-8")
+
+    if existed and not added:
+        print(f"{root} is already set up")
+        return
+    print(f"{'Added the flow builder to' if existed else 'Created'} {root}")
+    for path in added:
+        print(f"  + {path}")
+    print("  modulus run builder   describe an application, and the builder writes it here")
+    print("  modulus run           pick a deployment to run")
+    print("  modulus config        pick a deployment to edit")

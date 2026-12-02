@@ -11,7 +11,11 @@ A Modulus project is a directory:
     deployments/<name>.toml   one deployment: flows wired to API endpoints, chat pages, text and outputs
 
 Paths inside these files (prompts, functions, memory folders) are relative to the project directory.
+
+The project commands work on is the one in the current directory, if it has a modulus.toml, and
+otherwise the home project: $MODULUS_HOME, or ~/.modulus (see find_root).
 """
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -22,10 +26,25 @@ from modulus.core.models import DeploymentConfig, FlowConfig, VarsConfig
 from modulus.core.parser import NAME_PATTERN, TomlParser
 
 PROJECT_FILE = "modulus.toml"
+HOME_ENV = "MODULUS_HOME"
 LAYOUT_FILE = ".modulus.layout.json"
 # Each kind of file and the folder it lives in
 KIND_DIRS = {"agent": "agents", "flow": "flows", "deployment": "deployments"}
 KINDS = ("agent", "flow", "deployment")
+
+
+def home() -> Path:
+    """The home project, where agents, flows and deployments live when no other project is chosen."""
+    return Path(os.environ.get(HOME_ENV) or Path.home() / ".modulus").expanduser()
+
+
+def find_root(explicit: Optional[Union[str, Path]] = None) -> Path:
+    """The project to work on: the one named, else the current directory if it's a project, else home()."""
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    if Path(PROJECT_FILE).is_file():
+        return Path.cwd()
+    return home()
 
 
 def relative_path(kind: str, name: str = "") -> str:

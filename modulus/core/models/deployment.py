@@ -6,11 +6,14 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 # Node sections of a deployment file, and which of them take an input / produce an output
-NODE_TYPES = ("text", "api", "chat", "flow", "console", "file")
-INPUT_NODES = {"api", "chat", "flow", "console", "file"}
-OUTPUT_NODES = {"text", "api", "chat", "flow"}
+NODE_TYPES = ("text", "api", "chat", "terminal", "flow", "console", "file")
+INPUT_NODES = {"api", "chat", "terminal", "flow", "console", "file"}
+OUTPUT_NODES = {"text", "api", "chat", "terminal", "flow"}
 # Nodes that serve HTTP: a request is their output, and what reaches their input is the response
 SERVER_NODES = {"api", "chat"}
+# Nodes a request comes in through, whose input is where its reply comes back: the HTTP ones, and
+# the terminal chat `modulus run` shows when the deployment has a terminal node
+REPLY_NODES = SERVER_NODES | {"terminal"}
 
 
 @dataclass

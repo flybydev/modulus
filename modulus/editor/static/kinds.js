@@ -66,7 +66,7 @@ function stepFields() {
 }
 
 // Deployment nodes whose output another node can take as its input
-const SOURCES = ["text", "api", "chat", "flow"];
+const SOURCES = ["text", "api", "chat", "terminal", "flow"];
 const inputField = (extra = {}) => ({
   key: "input", kind: "refs", to: SOURCES, scalar: true, required: true,
   hint: "Each value that arrives here is handled on its own", ...extra,
@@ -202,6 +202,14 @@ const KIND_DEFS = {
         fields: [
           inputField({ label: "response", hint: "The node whose output is the chat's reply" }),
           { key: "path", kind: "string", placeholder: "/<name>" },
+          { key: "title", kind: "string", placeholder: "Chat" },
+        ],
+        defaults: () => ({}),
+      },
+      terminal: {
+        desc: "A chat in the terminal that `modulus run` starts",
+        fields: [
+          inputField({ label: "response", hint: "The node whose output is the chat's reply" }),
           { key: "title", kind: "string", placeholder: "Chat" },
         ],
         defaults: () => ({}),

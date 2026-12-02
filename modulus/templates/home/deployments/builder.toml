@@ -1,0 +1,11 @@
+[deployment]
+description = "Describe an application, and the builder writes its agents, flows and deployment"
+
+# Chat with the builder in the terminal: `modulus run builder`
+[terminal.builder]
+title = "Flow builder"
+input = "build"
+
+[flow.build]
+flow = "build"
+input = "builder"

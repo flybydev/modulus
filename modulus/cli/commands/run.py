@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from colorama import Fore, Style, init as colorama_init
 
+from modulus.cli.pick import choose_deployment
 from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, write_run_file
 from modulus.core.models.deployment import SERVER_NODES
 from modulus.core.project import PROJECT_FILE, load_project, relative_path
@@ -125,10 +126,12 @@ class Runner:
             remove_run_file(Path("."), name)
 
 
-def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: bool = True) -> bool:
+def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: bool = True,
+        everything: bool = False) -> bool:
     """
-    Start every deployment (or just the named one): pull the Ollama models their agents need,
-    serve their api and chat nodes, open the chat page, and run their text nodes once. A
+    Start a deployment (the named one, or one the user picks; with `everything`, all of them):
+    pull the Ollama models its agents need, serve its api and chat nodes, open the chat page, run
+    its text nodes once, and chat in the terminal if it has a terminal node. With `everything`, a
     deployment with problems is skipped and the others start. Returns False if none started.
 
     They run in one process. Each serves its api and chat nodes on its own port, and every port
@@ -141,12 +144,11 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
         return False
 
     project = load_project(".")
-    if deployment_name is not None:
-        try:
-            names = [project.deployment(deployment_name).name]
-        except ValueError as e:
-            print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+    if not everything:
+        chosen = choose_deployment(project, deployment_name, "run")
+        if chosen is None:
             return False
+        names = [chosen]
     else:
         names = list(project.deployments)
         for path, error in project.errors.items():
@@ -177,7 +179,9 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
     for name in started:
         runner.lives[name].deployment.run_text_nodes()
 
-    if not runner.servers:
+    # A terminal node: chat here, while any api and chat nodes are served in the background
+    terminals = [(name, node.name) for name in started for node in runner.lives[name].deployment.nodes_of("terminal")]
+    if not runner.servers and not terminals:
         return True
 
     # Treat `kill` like Ctrl+C so the servers shut down cleanly
@@ -186,7 +190,14 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
     signal.signal(signal.SIGTERM, interrupt)
 
     try:
-        runner.wait()
+        if terminals:
+            from modulus.core.resources.runtime.terminal import TerminalChat
+            name, node = terminals[0]
+            if len(terminals) > 1:
+                print(f"{Fore.YELLOW}Several deployments have a terminal node; chatting with {name}.{Style.RESET_ALL}")
+            TerminalChat(runner.lives[name], node).run()
+        else:
+            runner.wait()
     except KeyboardInterrupt:
         print("Shutting down...")
     finally:
