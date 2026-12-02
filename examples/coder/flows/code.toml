@@ -1,0 +1,45 @@
+[flow]
+description = "Plan a change, make it, run the tests, and review it; failures go back to the coder"
+start = "planner"
+# How many times the coder can be sent back, by failing tests or by the reviewer
+max_rounds = 4
+
+[step.planner]
+agent = "planner"
+next = ["coder"]
+
+[step.coder]
+agent = "coder"
+retries = 1
+next = ["tests"]
+
+# Runs the tests without a model (functions/checks.py). Its output is JSON with "passed"
+[step.tests]
+type = "function"
+function = "functions/checks.run_tests"
+timeout = 300
+next = [
+    { to = "report", if = { json = "passed", value = true } },
+    { to = "coder", else = true },
+]
+
+# What the reviewer reads: the coder's summary next to the test results
+[step.report]
+type = "template"
+template = """## The coder's summary
+
+{from.coder}
+
+## Tests: passed
+
+`{input.command}`
+
+{input.output}"""
+next = ["reviewer"]
+
+[step.reviewer]
+agent = "reviewer"
+routes = [
+    { label = "approved", to = "@exit", when = "The change does what was asked, correctly, and the tests pass" },
+    { label = "revise", to = "coder", when = "Something is missing, wrong or untidy and the coder should fix it" },
+]

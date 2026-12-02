@@ -102,4 +102,6 @@ class AnthropicLLM(LLM):
                                            arguments=block.input if isinstance(block.input, dict) else None,
                                            raw_arguments=None))
 
-        return LLMResponse(text="".join(text_parts), tool_calls=tool_calls, stop_reason=response.stop_reason)
+        usage = getattr(response, "usage", None)
+        return LLMResponse(text="".join(text_parts), tool_calls=tool_calls, stop_reason=response.stop_reason,
+                           input_tokens=getattr(usage, "input_tokens", None), output_tokens=getattr(usage, "output_tokens", None))

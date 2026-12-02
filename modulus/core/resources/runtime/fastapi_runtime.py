@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import asyncio
 import json
 import logging
 import queue
@@ -13,6 +14,7 @@ from typing import Any, Callable, Dict, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 import uvicorn
 
@@ -68,6 +70,10 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
         GET  /                                         the chat page
         GET  /_modulus/deployments                     each deployment: port, version, chat nodes
         POST /_modulus/deployments/<name>/chat/<node>  send to a chat node of any deployment
+        POST /_modulus/deployments/<name>/stop[/<id>]  stop a request (or all of them)
+
+    A request also stops when its client goes away (a closed or reloaded chat page, a cancelled
+    curl), so nothing keeps the deployment busy for no one.
     """
     live = _Fixed(source) if isinstance(source, Deployment) else source
     # The same dict `modulus run` adds to, so deployments it starts later show up here too
@@ -81,10 +87,27 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
                 return node
         return None
 
+    async def handle_watching(deployment: Deployment, node: NodeConfig, request: Request, body):
+        """Run a request in a worker thread, and stop it if the client disconnects first."""
+        event = deployment.new_event(node.name)
+        work = asyncio.ensure_future(run_in_threadpool(deployment.handle, node.name, body, None, event))
+        while not work.done():
+            await asyncio.wait({work}, timeout=0.5)
+            if not work.done() and await request.is_disconnected():
+                event.cancel.set()
+        return work.result()
+
+    def stopped(event, extra=None):
+        """The response to a request someone stopped (409: it was cut short by another request)."""
+        return JSONResponse({"error": event.error["message"], "stopped": True, "step": event.error["step"],
+                             **(extra or {})}, status_code=409)
+
     async def run_api(deployment: Deployment, node: NodeConfig, request: Request):
         body = await _read_body(request)
         started = time.monotonic()
-        event = await run_in_threadpool(deployment.handle, node.name, body)
+        event = await handle_watching(deployment, node, request, body)
+        if event.error and event.error.get("stopped"):
+            return stopped(event)
         if event.error:
             # The failing flow and step, and (with trace = true) what ran before it
             return JSONResponse({"error": event.error["message"], "flow": event.error["flow"],
@@ -99,29 +122,39 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
     async def run_chat(deployment: Deployment, node: NodeConfig, request: Request):
         body = await _read_body(request)
         if isinstance(body, dict) and body.pop("stream", False):
-            return StreamingResponse(_stream(deployment, node, body), media_type="application/x-ndjson")
+            lines, cleanup = _stream(deployment, node, body, request)
+            # Starlette runs the background task once the response ends, also when the client went
+            # away mid-stream (when the generator itself may never resume to clean up)
+            return StreamingResponse(lines, media_type="application/x-ndjson", background=BackgroundTask(cleanup))
         started = time.monotonic()
-        event = await run_in_threadpool(deployment.handle, node.name, body)
+        event = await handle_watching(deployment, node, request, body)
         reply = {"output": event.response if event.responded else None, "trace": event.trace,
                  "elapsed": round(time.monotonic() - started, 3)}
+        if event.error and event.error.get("stopped"):
+            return stopped(event, reply)
         if event.error:
             return JSONResponse({**reply, "error": event.error["message"], "step": event.error["step"]}, status_code=500)
         return reply
 
-    def _stream(deployment: Deployment, node: NodeConfig, body):
+    def _stream(deployment: Deployment, node: NodeConfig, body, request: Request):
         """
         Run the request in a thread and send its progress as it happens, one JSON object per line:
-        the flow events (see Flow.run), then {"event": "done", output, trace, elapsed} or
-        {"event": "error", error, trace, elapsed}.
+        {"event": "run", id} first (to stop it with), the flow events (see Flow.run), then
+        {"event": "done", output, trace, elapsed}, {"event": "stopped", trace, elapsed} or
+        {"event": "error", error, trace, elapsed}. If the client goes away, the request stops.
         """
         events: "queue.Queue" = queue.Queue()
+        event = deployment.new_event(node.name)
 
         def work():
             started = time.monotonic()
             try:
-                event = deployment.handle(node.name, body, on_event=events.put)
+                deployment.handle(node.name, body, on_event=events.put, event=event)
                 elapsed = round(time.monotonic() - started, 3)
-                if event.error:
+                if event.error and event.error.get("stopped"):
+                    events.put({"event": "stopped", "error": event.error["message"], "step": event.error["step"],
+                                "trace": event.trace, "elapsed": elapsed})
+                elif event.error:
                     events.put({"event": "error", "error": event.error["message"], "step": event.error["step"],
                                 "trace": event.trace, "elapsed": elapsed})
                 else:
@@ -132,10 +165,48 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
             finally:
                 events.put(None)
 
-        threading.Thread(target=work, daemon=True).start()
-        # A plain generator: Starlette runs it in a worker thread, so waiting on the queue is fine
-        while (item := events.get()) is not None:
-            yield json.dumps(item, default=str) + "\n"
+        async def lines():
+            threading.Thread(target=work, daemon=True).start()
+            yield json.dumps({"event": "run", "id": event.id, "deployment": deployment.name}) + "\n"
+            try:
+                while True:
+                    try:
+                        item = events.get_nowait()
+                    except queue.Empty:
+                        if await request.is_disconnected():
+                            break
+                        await asyncio.sleep(0.05)
+                        continue
+                    if item is None:
+                        break
+                    yield json.dumps(item, default=str) + "\n"
+            finally:
+                cleanup()
+
+        def cleanup():
+            # Still running once the response is over: the page was closed or reloaded, or the
+            # request was aborted. Nobody is waiting for the answer, so stop it.
+            if event.id in deployment.runs:
+                event.cancel.set()
+
+        return lines(), cleanup
+
+    def stop_runs(name: str, run_id: Optional[str]):
+        other = hub.get(name)
+        if other is None:
+            raise HTTPException(404, f"No running deployment named '{name}'")
+        stopped_ids = other.deployment.stop(run_id)
+        if run_id and not stopped_ids:
+            raise HTTPException(404, f"Nothing with id '{run_id}' is running in {name} (it may have just finished)")
+        return {"stopped": stopped_ids}
+
+    @app.post(DEPLOYMENTS_ROUTE + "/{name}/stop")
+    async def stop_all(name: str):
+        return stop_runs(name, None)
+
+    @app.post(DEPLOYMENTS_ROUTE + "/{name}/stop/{run_id}")
+    async def stop_one(name: str, run_id: str):
+        return stop_runs(name, run_id)
 
     @app.get("/", include_in_schema=False)
     async def chat_page():

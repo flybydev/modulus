@@ -1,0 +1,47 @@
+[agent]
+description = "Answers questions about the code without changing it"
+prompt = "@file:prompts/explainer.prompt"
+llm = "qwen"
+tools = ["list_files", "read_file", "search"]
+memory = "session"
+max_tool_iterations = 8
+
+[provider.ollama-local]
+type = "ollama"
+base_url = "http://localhost:11434"
+
+[llm.qwen]
+provider = "ollama-local"
+model = "qwen3:8b"
+temperature = 0.2
+max_tokens = 2048
+think = false
+num_ctx = 16384
+
+# To use Claude instead, uncomment these and set llm = "claude" above (needs ANTHROPIC_API_KEY)
+# [provider.anthropic]
+# type = "anthropic"
+# api_key = "@env:ANTHROPIC_API_KEY"
+#
+# [llm.claude]
+# provider = "anthropic"
+# model = "claude-sonnet-5-5"
+# max_tokens = 4096
+
+[tool.list_files]
+type = "function"
+function = "functions/workspace.list_files"
+
+[tool.read_file]
+type = "function"
+function = "functions/workspace.read_file"
+
+[tool.search]
+type = "function"
+function = "functions/workspace.search"
+
+# The recent turns of each chat, so follow-ups ("now add a docstring") make sense
+[memory.session]
+type = "conversation"
+max_turns = 10
+ttl_minutes = 120

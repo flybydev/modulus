@@ -417,3 +417,155 @@ def test_node_context_render(tmp_path):
     ctx = NodeContext("f", "s", "req", [], {"a": '{"x": [1, 2]}'}, "sid", tmp_path, {"v": "V"}, input="in")
     assert ctx.render('{input}|{request}|{from.a.x.1}|{vars.v}|{session_id}|{from.missing}|{input|json}') == \
         "in|req|2|V|sid||in"
+
+
+# ----------------------------
+# Stopping
+# ----------------------------
+
+class SlowStreamLLM(ScriptedLLM):
+    """Streams a long reply a word at a time, slowly."""
+
+    def __init__(self):
+        super().__init__()
+        self.words_sent = 0
+
+    def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None):
+        for _ in range(200):
+            time.sleep(0.01)
+            if on_delta:
+                on_delta("text", "word ")
+            self.words_sent += 1
+        return LLMResponse(text="word " * 200)
+
+
+def test_a_stopped_flow_stops_inside_the_agent():
+    import threading
+    llm = SlowStreamLLM()
+    team = {"a": Agent("a", llm), "b": Agent("b", ScriptedLLM())}
+    flow = Flow(FlowConfig("f", steps={"a": step("a", next=["b"], retries=3, on_error="b"), "b": step("b")}), team)
+    cancel = threading.Event()
+    threading.Timer(0.1, cancel.set).start()
+    with pytest.raises(FlowError) as raised:
+        flow.run("q", cancel=cancel)
+    # Neither retried nor handed to on_error: it was stopped, it didn't fail
+    assert raised.value.stopped and raised.value.step == "a" and llm.words_sent < 50
+    assert team["b"].llm.messages == [] and raised.value.trace[0]["error"] == "Stopped"
+
+
+def test_requests_can_be_stopped_by_id_and_free_the_deployment():
+    import json
+    import threading
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+
+    team = {"a": Agent("a", SlowStreamLLM())}
+    config = DeploymentConfig("d", 8080, nodes={
+        "ask": NodeConfig("ask", "api", ["f"]), "chat": NodeConfig("chat", "chat", ["f"]),
+        "f": NodeConfig("f", "flow", ["ask", "chat"]),
+    })
+    deployment = Deployment(config, {"f": Flow(FlowConfig("f", steps={"a": step("a")}), team)})
+    client = TestClient(build_app(deployment))
+
+    # A queued API request (waiting behind the chat below) can be stopped too
+    queued = {}
+    def ask():
+        queued["response"] = client.post("/ask", json={"message": "second"})
+
+    with client.stream("POST", "/chat", json={"message": "first", "stream": True}) as response:
+        lines = response.iter_lines()
+        run = json.loads(next(lines))
+        assert run["event"] == "run"
+        waiter = threading.Thread(target=ask)
+        waiter.start()
+        time.sleep(0.3)
+        listed = client.get("/_modulus/deployments").json()[0]["runs"]
+        assert {r["id"] for r in listed} >= {run["id"]} and any(r["waiting"] for r in listed)
+        assert client.post(f"/_modulus/deployments/d/stop/{run['id']}").json() == {"stopped": [run["id"]]}
+        events = [json.loads(line) for line in lines if line]
+    assert events[-1]["event"] == "stopped" and events[-1]["step"] == "a"
+
+    # The queued request then runs; stop everything that's left
+    time.sleep(0.2)
+    assert client.post("/_modulus/deployments/d/stop").json()["stopped"]
+    waiter.join(5)
+    assert queued["response"].status_code == 409 and queued["response"].json()["stopped"]
+    assert deployment.runs == {}
+    assert client.post("/_modulus/deployments/d/stop/nope").status_code == 404
+
+
+# ----------------------------
+# Progress details
+# ----------------------------
+
+class CountingLLM(ScriptedLLM):
+    """ScriptedLLM that reports token counts, with an 8k context."""
+
+    def __init__(self, *responses, input_tokens=1000):
+        super().__init__(*responses)
+        self.input_tokens = input_tokens
+
+    def context_window(self):
+        return 8192
+
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        response = super().chat(messages, system, tools, on_delta)
+        response.input_tokens, response.output_tokens = self.input_tokens, 50
+        self.input_tokens += 3000
+        return response
+
+
+def test_agents_report_turns_tool_calls_tokens_and_warnings():
+    from modulus.core.resources.tool import Function
+
+    def look(path: str) -> str:
+        """Look at a file."""
+        return "same content"
+
+    thinking_aloud = LLMResponse(text="Let me look at the file.", tool_calls=tool_call("look", path="a.py").tool_calls)
+    llm = CountingLLM(thinking_aloud, tool_call("look", path="a.py"), tool_call("look", path="a.py"), "done")
+    agent = Agent("a", llm, tools={"look": Function("look", look)}, max_iter=5)
+    events = []
+    result = Flow(FlowConfig("f", steps={"a": step("a")}), {"a": agent}).run("q", on_event=events.append)
+
+    kinds = [e["event"] for e in events if e["event"] in ("turn", "turn_done", "tool", "tool_done")]
+    assert kinds[:4] == ["turn", "turn_done", "tool", "tool_done"]
+    first_tool = next(e for e in events if e["event"] == "tool")
+    assert first_tool["arguments"] == '{"path": "a.py"}' and first_tool["step"] == "a"
+    assert next(e for e in events if e["event"] == "tool_done")["result"] == "same content"
+    assert next(e for e in events if e["event"] == "turn")["max"] == 6
+
+    warnings = [e["text"] for e in events if e["event"] == "warning"]
+    assert any("3 times with the same result" in w for w in warnings)
+    assert any("fills 85% of the model's context" in w for w in warnings)   # 7000 of 8192
+
+    entry = result.trace[0]
+    assert [t["turn"] for t in entry["turns"]] == [1, 2, 3, 4]
+    assert entry["turns"][0]["text"] == "Let me look at the file." and entry["turns"][0]["calls"] == [0]
+    assert entry["tokens"] == {"input": 1000 + 4000 + 7000 + 10000, "output": 200, "context_used": 10000, "context": 8192}
+    assert len(entry["warnings"]) == 2
+
+
+def test_a_loop_that_repeats_itself_is_flagged():
+    team = agents(w=["draft", "draft", "draft"], v=["no\nROUTE: again"] * 3)
+    flow = Flow(TomlParser().parse_flow_text("f", '''
+[flow]
+start = "w"
+max_rounds = 3
+
+[step.w]
+agent = "w"
+next = ["v"]
+
+[step.v]
+agent = "v"
+routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit", when = "ok" }]
+'''), team)
+    events = []
+    result = flow.run("q", on_event=events.append)
+    flagged = [e for e in events if e["event"] == "warning"]
+    assert {(e["step"], e["text"].split(":")[0]) for e in flagged} == {("w", "same answer as its round 1"),
+                                                                     ("w", "same answer as its round 2"),
+                                                                     ("v", "same answer as its round 1"),
+                                                                     ("v", "same answer as its round 2")}
+    assert "warnings" in result.trace[2]

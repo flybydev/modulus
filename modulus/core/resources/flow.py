@@ -34,7 +34,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from modulus.core.models.flow import EXIT, ConditionConfig, EdgeConfig, FlowConfig, RouteConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.nodes.text import as_text, json_path, loads_loose
-from modulus.core.resources.agent import Agent
+from modulus.core.resources.agent import Agent, Stopped
 
 MAX_STEP_RUNS = 200
 INPUT = "@input"
@@ -51,11 +51,13 @@ class FlowResult:
 class FlowError(Exception):
     """A step failed and nothing handles its error (it has no `on_error`)."""
 
-    def __init__(self, message: str, flow: str, step: Optional[str], trace: List[Dict[str, Any]]):
+    def __init__(self, message: str, flow: str, step: Optional[str], trace: List[Dict[str, Any]],
+                 stopped: bool = False):
         super().__init__(message)
         self.flow = flow
         self.step = step
         self.trace = trace
+        self.stopped = stopped   # it didn't fail: someone stopped it
 
 
 # Errors that explain themselves: shown as their message, without a traceback
@@ -146,6 +148,17 @@ def edge_targets(step: StepConfig) -> List[str]:
     """Steps this one can pass its output (or its error) to (not @exit), in file order."""
     names = [e.to for e in step.next] + [r.to for r in step.routes] + ([step.on_error] if step.on_error else [])
     return [n for n in dict.fromkeys(names) if n != EXIT]
+
+
+def token_totals(turns: List[Dict[str, Any]], llm) -> Optional[Dict[str, Any]]:
+    """A step's token use: all requests' input and output, and how full its context got."""
+    counted = [t for t in turns if t.get("input_tokens") is not None]
+    if not counted:
+        return None
+    context = llm.context_window() if hasattr(llm, "context_window") else None
+    return {"input": sum(t["input_tokens"] for t in counted),
+            "output": sum(t.get("output_tokens") or 0 for t in counted),
+            "context_used": max(t["input_tokens"] for t in counted), "context": context}
 
 
 def take_edges(edges: List[EdgeConfig], output: str) -> Tuple[List[str], List[str]]:
@@ -292,13 +305,15 @@ class Flow:
         return list(dict.fromkeys(step.agent for step in self.config.steps.values() if step.is_agent))
 
     def run(self, input_text: str, session_id: Optional[str] = None, query: Optional[str] = None,
-            on_event: Optional[Callable[[Dict[str, Any]], None]] = None) -> FlowResult:
+            on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+            cancel: Optional[threading.Event] = None) -> FlowResult:
         """
         Run the flow on `input_text`. `on_event` is called as it goes: {"event": "step"} when a
         step starts, "tool" when its agent calls a tool, "retry" when it failed and runs again,
         and "step_done" with where its answer (or error) went.
 
-        Raises FlowError when a step fails and has no `on_error`.
+        Raises FlowError when a step fails and has no `on_error`, or (with stopped=True) when
+        `cancel` is set: the flow stops between steps, or inside an agent at its next token.
         """
         query = query if query is not None else input_text
         emit = on_event or (lambda event: None)
@@ -332,6 +347,9 @@ class Flow:
         for _ in range(MAX_STEP_RUNS):
             if not pending:
                 break
+            if cancel is not None and cancel.is_set():
+                raise FlowError(f"Stopped before step '{self._next_ready(pending)}' of flow '{self.name}'",
+                                self.name, None, trace, stopped=True)
             name = self._next_ready(pending)
             inbox = pending.pop(name)
             step = self.config.steps[name]
@@ -353,17 +371,28 @@ class Flow:
                 try:
                     if agent is not None:
                         reply = self._run_agent(agent, step, input_text, inbox, last_output.get(name), session_id,
-                                                query, emit if on_event else None, where)
+                                                query, emit if on_event else None, where, cancel)
                     else:
-                        reply = self._run_node(step, input_text, inbox, last_output, session_id, emit, where)
+                        reply = self._run_node(step, input_text, inbox, last_output, session_id, emit, where, cancel)
                     break
+                except Stopped:
+                    entry.update(error="Stopped", output="", elapsed=round(time.monotonic() - started, 3))
+                    trace.append(entry)
+                    emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
+                          "dropped": [], "exit": False, "error": "Stopped"})
+                    raise FlowError(f"Stopped during step '{name}' of flow '{self.name}'", self.name, name, trace,
+                                    stopped=True) from None
                 except Exception as e:
                     failure = e
                     if attempts > step.retries or not getattr(e, "retry", True):
                         break
                     delay = step.retry_delay * (2 ** (attempts - 1))
                     emit({"event": "retry", **where, "attempt": attempts + 1, "error": error_text(e), "delay": delay})
-                    time.sleep(delay)
+                    if cancel is not None and cancel.wait(delay):
+                        failure = Stopped()
+                        break
+                    if cancel is None:
+                        time.sleep(delay)
                     failure = None
             runs[name] = runs.get(name, 0) + 1
             if attempts > 1:
@@ -374,9 +403,15 @@ class Flow:
                 entry["memory"] = [vars(e) for e in agent.last_memory_events]
                 if agent.last_thinking:
                     entry["thinking"] = "\n\n".join(agent.last_thinking)
+                entry["turns"] = [dict(t) for t in agent.last_turns]
+                entry["warnings"] = list(agent.last_warnings)
+                entry["tokens"] = token_totals(agent.last_turns, agent.llm)
             entry["elapsed"] = round(time.monotonic() - started, 3)
             trace.append(entry)
 
+            if isinstance(failure, Stopped):
+                raise FlowError(f"Stopped during step '{name}' of flow '{self.name}'", self.name, name, trace,
+                                stopped=True)
             if failure is not None:
                 message = error_text(failure)
                 if not isinstance(failure, EXPECTED_ERRORS):
@@ -409,6 +444,11 @@ class Flow:
             else:
                 output = reply.strip()
                 targets, entry["skipped"] = take_edges(step.next, output)
+            if runs[name] > 1 and last_output.get(name) is not None and output.strip() == last_output[name].strip():
+                # Going round a loop without getting anywhere
+                warning = f"same answer as its round {runs[name] - 1}: the loop isn't making progress"
+                entry.setdefault("warnings", []).append(warning)
+                emit({"event": "warning", **where, "text": warning})
             last_output[name] = output
             entry["output"] = output
             if agent is not None:
@@ -441,18 +481,21 @@ class Flow:
         return FlowResult("\n\n".join(f"## {name}\n\n{text}" for name, text in results), trace)
 
     def _run_agent(self, agent: Agent, step: StepConfig, input_text: str, inbox: List[Arrival],
-                   previous: Optional[str], session_id: Optional[str], query: str, emit, where) -> str:
+                   previous: Optional[str], session_id: Optional[str], query: str, emit, where,
+                   cancel: Optional[threading.Event] = None) -> str:
         message = self._compose(input_text, inbox, previous)
         # Only when someone is watching: it also makes the agent stream its reply
         agent.on_event = (lambda event: emit({**event, **where})) if emit else None
+        agent.cancel = cancel
         try:
             return agent.message(message, injected_prompt=route_prompt(step.routes), session_id=session_id,
                                  query=query, save=False, timeout=step.timeout)
         finally:
             agent.on_event = None
+            agent.cancel = None
 
     def _run_node(self, step: StepConfig, input_text: str, inbox: List[Arrival], outputs: Dict[str, str],
-                  session_id: Optional[str], emit, where) -> str:
+                  session_id: Optional[str], emit, where, cancel: Optional[threading.Event] = None) -> str:
         node_type = self.node_types.get(step.type)
         if node_type is None:
             raise NodeError(f"there's no node type '{step.type}'")
@@ -460,7 +503,7 @@ class Flow:
             flow=self.name, step=step.name, request=input_text,
             inputs=[(a.source, a.text) for a in inbox], outputs=dict(outputs), session_id=session_id,
             root=self.root, vars=self.vars, timeout=step.timeout, emit=lambda event: emit({**event, **where}),
-            input=self._node_input(inbox),
+            input=self._node_input(inbox), cancel=cancel,
         )
         if step.timeout is None:
             return node_type.run(ctx.input, step.params, ctx)

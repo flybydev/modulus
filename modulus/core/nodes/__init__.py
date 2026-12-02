@@ -74,6 +74,11 @@ class NodeContext:
     timeout: Optional[float] = None               # seconds the step has, if it has a limit
     emit: Callable[[Dict[str, Any]], None] = lambda event: None
     input: str = ""
+    cancel: Optional[threading.Event] = None      # set when the request is stopped
+
+    def stopped(self) -> bool:
+        """Whether the request was stopped. A node that loops or waits should check it and return early."""
+        return self.cancel is not None and self.cancel.is_set()
 
     def render(self, template: str) -> str:
         """Fill in {input}, {from.step}, {vars.X}, ... (see modulus.core.nodes.text)."""

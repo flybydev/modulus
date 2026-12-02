@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import inspect
 import json
 import time
 from dataclasses import dataclass
@@ -22,6 +23,19 @@ HISTORY_NOTE = ("## Conversation\n\nThis is an ongoing conversation. The message
 # Keep recalled text and tool results short so memory doesn't crowd out the actual request
 NOTE_CHARS = 600
 TOOL_RESULT_CHARS = 300
+# Progress events show this much of a tool call's arguments and result
+EVENT_CHARS = 240
+# The same tool call, with the same result, this many times in one step: probably going round in circles
+REPEAT_WARNING = 3
+# Warn once a model's request fills this much of its context window
+CONTEXT_WARNING = 0.8
+
+
+class Stopped(Exception):
+    """Someone stopped the request (the Stop button, or the page that asked went away)."""
+
+    def __init__(self, message: str = "Stopped"):
+        super().__init__(message)
 
 
 @dataclass
@@ -68,8 +82,14 @@ class Agent:
         self.last_answered = False
         self.last_thinking: List[str] = []       # a reasoning model's thinking, one entry per model turn
         self.last_stop_reason: Optional[str] = None
+        # Each model call of the last request: {turn, text, calls (indexes into last_tool_calls), tokens, elapsed}
+        self.last_turns: List[Dict[str, Any]] = []
+        # Signs the last request was stuck: the same tool call over and over, a context that's nearly full
+        self.last_warnings: List[str] = []
         # Called with {"event": "tool", ...} as tools run, so a chat can show what's happening
         self.on_event: Optional[Callable[[Dict[str, Any]], None]] = None
+        # Set while a request runs; once it's set, the agent stops at the next model call, tool or token
+        self.cancel = None
 
     def _system_prompt(self, injected_prompt: Optional[str], memory_context: Optional[str] = None) -> Optional[str]:
         parts = [p for p in (self.prompt, injected_prompt, memory_context) if p]
@@ -176,6 +196,8 @@ class Agent:
         self.last_tool_calls = []
         self.last_memory_events = []
         self.last_thinking = []
+        self.last_turns = []
+        self.last_warnings = []
         self._deadline = time.monotonic() + timeout if timeout else None
         self._timeout = timeout
         if not self.memories:
@@ -206,8 +228,26 @@ class Agent:
         """Run the tool loop after any earlier turns. Returns the reply and whether the model actually answered."""
         tool_specs = [tool.spec() for tool in self.tools.values()]
         messages: List[Message] = [*(history or []), Message(role="user", content=input_text)]
+        emit = self.on_event or (lambda event: None)
+        context = self.llm.context_window() if hasattr(self.llm, "context_window") else None
+        max_turns = self.max_iter + 1
+        repeats: Dict[str, int] = {}
+
+        def warn(text: str) -> None:
+            if text not in self.last_warnings:
+                self.last_warnings.append(text)
+                emit({"event": "warning", "text": text})
+
+        def check():
+            if self.cancel is not None and self.cancel.is_set():
+                raise Stopped()
 
         def chat():
+            check()
+            turn = {"turn": len(self.last_turns) + 1, "text": "", "calls": []}
+            self.last_turns.append(turn)
+            emit({"event": "turn", "turn": turn["turn"], "max": max_turns})
+            started = time.monotonic()
             extra = {}
             deadline = getattr(self, "_deadline", None)
             if deadline is not None:
@@ -215,16 +255,26 @@ class Agent:
                 if remaining <= 0:
                     raise TimeoutError(f"timed out after {self._timeout:g}s")
                 extra["timeout"] = remaining
-            # Stream only when someone is watching (a chat with live progress)
-            if self.on_event:
+            # Stream when someone is watching (a chat with live progress), or could stop the request:
+            # a streamed reply can be cut off between tokens
+            if self.on_event or self.cancel is not None:
                 def on_delta(kind, text):
+                    check()
                     if deadline is not None and time.monotonic() > deadline:
                         raise TimeoutError(f"timed out after {self._timeout:g}s")
-                    self.on_event({"event": "delta", "kind": kind, "text": text})
+                    if self.on_event:
+                        self.on_event({"event": "delta", "kind": kind, "text": text})
                 extra["on_delta"] = on_delta
+            if self.cancel is not None and _accepts(self.llm.chat, "cancel"):
+                extra["cancel"] = self.cancel
             try:
                 response = self.llm.chat(messages, system=system, tools=tool_specs or None, **extra)
+            except Stopped:
+                raise
             except Exception as e:
+                # Stopping closes the connection under the request, which surfaces as a network error
+                if self.cancel is not None and self.cancel.is_set():
+                    raise Stopped() from e
                 # Each provider's own timeout error, as one kind of error
                 if deadline is not None and time.monotonic() >= deadline and not isinstance(e, TimeoutError):
                     raise TimeoutError(f"timed out after {self._timeout:g}s") from e
@@ -232,6 +282,19 @@ class Agent:
             if response.thinking:
                 self.last_thinking.append(response.thinking)
             self.last_stop_reason = response.stop_reason
+            turn.update(elapsed=round(time.monotonic() - started, 3), input_tokens=response.input_tokens,
+                        output_tokens=response.output_tokens)
+            # What the model wrote next to its tool calls ("the test fails because..."): its reasoning, for
+            # models that don't think out loud. A final answer is the step's output instead.
+            if response.tool_calls and response.text.strip():
+                turn["text"] = response.text.strip()
+            emit({"event": "turn_done", "turn": turn["turn"], "max": max_turns, "elapsed": turn["elapsed"],
+                  "input_tokens": response.input_tokens, "output_tokens": response.output_tokens, "context": context,
+                  "text": turn["text"] or None, "tools": [c.name for c in response.tool_calls]})
+            full = not any("of the model's context" in w for w in self.last_warnings)
+            if full and context and response.input_tokens and response.input_tokens >= CONTEXT_WARNING * context:
+                warn(f"the conversation fills {response.input_tokens * 100 // context}% of the model's context "
+                     f"({response.input_tokens} of num_ctx = {context} tokens): it may lose track of the start")
             return response
 
         # Up to max_iter rounds of tool use, then one final turn without tools to force an answer
@@ -244,10 +307,20 @@ class Agent:
 
             results = []
             for call in response.tool_calls:
-                if self.on_event:
-                    self.on_event({"event": "tool", "name": call.name})
-                results.append(self._run_tool(call))
+                check()
+                arguments = json.dumps(call.arguments, ensure_ascii=False) if call.arguments is not None else call.raw_arguments
+                emit({"event": "tool", "name": call.name, "arguments": _clip(arguments or "", EVENT_CHARS)})
+                started = time.monotonic()
+                result = self._run_tool(call)
+                results.append(result)
+                emit({"event": "tool_done", "name": call.name, "is_error": result.is_error,
+                      "result": _clip(result.content, EVENT_CHARS), "elapsed": round(time.monotonic() - started, 3)})
+                key = f"{call.name} {arguments} -> {result.content}"
+                repeats[key] = repeats.get(key, 0) + 1
+                if repeats[key] == REPEAT_WARNING:
+                    warn(f"called {call.name}({_clip(arguments or '', 80)}) {REPEAT_WARNING} times with the same result")
             for call, result in zip(response.tool_calls, results):
+                self.last_turns[-1]["calls"].append(len(self.last_tool_calls))
                 self.last_tool_calls.append(ToolCallRecord(call.name, call.arguments, result.content, result.is_error))
             messages.append(Message(role="tool", tool_results=results))
 
@@ -274,6 +347,13 @@ def _replay(turns: List[Turn]) -> List[Message]:
                 ToolResult(call.id, call.name, t["result"], t["is_error"]) for call, t in zip(calls, turn.tools)]))
         messages.append(Message(role="assistant", content=turn.reply))
     return messages
+
+
+def _accepts(fn, name: str) -> bool:
+    try:
+        return name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def _clip(text: str, limit: int) -> str:

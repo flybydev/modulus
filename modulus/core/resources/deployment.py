@@ -11,6 +11,7 @@ flow on it and pass the output on; console and file nodes write it out; when it 
 api or chat node the request came in on, it becomes the response.
 """
 import json
+import secrets
 import sys
 import threading
 import time
@@ -35,8 +36,18 @@ class Event:
     trace: List[Dict[str, Any]] = field(default_factory=list)
     # Called with progress events as flows run (see Flow.run), for chats that show it live
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None
-    # Why there's no response, when something failed: {"message", "flow", "step"}
+    # Why there's no response, when something failed: {"message", "flow", "step", "stopped"}
     error: Optional[Dict[str, Any]] = None
+    # Set to stop it (see Deployment.stop); the flows stop at their next step, or an agent's next token
+    cancel: threading.Event = field(default_factory=threading.Event)
+    id: str = field(default_factory=lambda: secrets.token_hex(6))
+    started: float = field(default_factory=time.time)
+    step: Optional[str] = None      # what's running now, for the list of runs
+    waiting: bool = True            # queued behind another request
+
+    def describe(self) -> Dict[str, Any]:
+        return {"id": self.id, "node": self.origin, "query": (self.query or "")[:200], "started": self.started,
+                "step": self.step, "waiting": self.waiting, "stopping": self.cancel.is_set()}
 
 
 def request_text(body: Any):
@@ -56,7 +67,7 @@ def request_text(body: Any):
 class Deployment:
     def __init__(self, config: DeploymentConfig, flows: Dict[str, Flow],
                  memories: Optional[Dict[str, Dict[str, Memory]]] = None, root: Path = Path("."),
-                 lock: Optional[threading.Lock] = None):
+                 lock: Optional[threading.Lock] = None, runs: Optional[Dict[str, "Event"]] = None):
         self.name = config.name
         self.config = config
         self.flows = flows
@@ -70,6 +81,9 @@ class Deployment:
         # Agents keep per-request state (last tool calls, memory events), so one event runs at a time.
         # A reloaded deployment shares its predecessor's lock, so the two don't overlap either.
         self.lock = lock or threading.Lock()
+        # Requests that are running or waiting for the lock, by id (see stop). Shared with the
+        # deployment's earlier versions too, which may still be finishing a request.
+        self.runs: Dict[str, Event] = runs if runs is not None else {}
 
     def nodes_of(self, *types: str) -> List[NodeConfig]:
         return [n for n in self.config.nodes.values() if n.type in types]
@@ -78,28 +92,61 @@ class Deployment:
     def serves_http(self) -> bool:
         return bool(self.nodes_of(*SERVER_NODES))
 
-    def handle(self, origin: str, body: Any, on_event=None) -> Event:
+    def handle(self, origin: str, body: Any, on_event=None, event: Optional[Event] = None) -> Event:
         """A request arrived at api/chat node `origin`: push it through and return the event with its response."""
         text, session_id = request_text(body)
-        return self.push(origin, text, session_id, on_event)
+        return self.push(origin, text, session_id, on_event, event)
 
-    def push(self, origin: str, text: str, session_id: Optional[str] = None, on_event=None) -> Event:
+    def new_event(self, origin: str) -> Event:
+        """An event to pass to handle/push, for a caller that needs its id (to stop it) before it runs."""
+        return Event(origin)
+
+    def push(self, origin: str, text: str, session_id: Optional[str] = None, on_event=None,
+             event: Optional[Event] = None) -> Event:
         """
         Send a value from node `origin` through the deployment. Failures don't raise: they end the
-        event with `error` set, and the trace of what ran before.
+        event with `error` set, and the trace of what ran before. So does stopping it (see stop).
         """
-        event = Event(origin, session_id=session_id, query=text, on_event=on_event)
-        with self.lock:
+        event = event or Event(origin)
+        event.session_id, event.query = session_id, text
+        watcher = on_event
+
+        def track(progress: Dict[str, Any]) -> None:
+            if progress.get("event") == "step":
+                event.step = progress.get("step")
+            if watcher:
+                watcher(progress)
+        event.on_event = track
+
+        self.runs[event.id] = event
+        try:
+            # Wait for the requests ahead, but give up waiting if this one is stopped meanwhile
+            while not self.lock.acquire(timeout=0.2):
+                if event.cancel.is_set():
+                    event.error = {"message": "Stopped before it started", "flow": None, "step": None, "stopped": True}
+                    return event
             try:
+                event.waiting = False
                 self._deliver_from(origin, text, event, depth=0)
             except FlowError as e:
                 print(f"[modulus] deployment {self.name}: {e}", file=sys.stderr)
-                event.error = {"message": str(e), "flow": e.flow, "step": e.step}
+                event.error = {"message": str(e), "flow": e.flow, "step": e.step, "stopped": e.stopped}
             except Exception as e:
                 print(f"[modulus] deployment {self.name}: {origin} failed:", file=sys.stderr)
                 traceback.print_exc()
                 event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": None}
+            finally:
+                self.lock.release()
+        finally:
+            self.runs.pop(event.id, None)
         return event
+
+    def stop(self, run_id: Optional[str] = None) -> List[str]:
+        """Stop one request (or all of them). Returns the ids that were asked to stop."""
+        targets = [e for e in list(self.runs.values()) if run_id in (None, e.id)]
+        for event in targets:
+            event.cancel.set()
+        return [e.id for e in targets]
 
     def run_text_nodes(self) -> None:
         for node in self.nodes_of("text"):
@@ -138,7 +185,8 @@ class Deployment:
             if event.on_event:
                 event.on_event({"event": "flow", "node": node.name, "flow": flow.name})
             try:
-                result = flow.run(value, session_id=event.session_id, query=event.query, on_event=event.on_event)
+                result = flow.run(value, session_id=event.session_id, query=event.query, on_event=event.on_event,
+                                  cancel=event.cancel)
             except FlowError as e:
                 event.trace.append({"node": node.name, "flow": flow.name, "input": value, "output": None,
                                     "steps": e.trace, "error": str(e), "elapsed": round(time.monotonic() - started, 3)})

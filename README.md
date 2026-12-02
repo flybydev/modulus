@@ -387,6 +387,33 @@ If none of the deployments has `api` or `chat` nodes, it exits once the text has
 
 There's one chat page, at the root of any running deployment's port (`http://localhost:8080/`). The dropdown at its top left switches between the running deployments' chat nodes. A deployment with several chat nodes lists each one, and deployments without a chat node are shown but can't be selected. Each deployment keeps its own list of chats, and the page remembers the last one you used. A chat node's own path (`/chat`, `/chat_2`, ...) still opens the page with that chat selected, and still answers `POST` requests like an api node.
 
+### Seeing what a flow is doing
+
+While a reply is on its way, the chat page shows which step is working, and for an agent, its model calls so far against its limit and how full its model's context is (`coder is calling run_command… turn 7/16 · context 41%`), with its last few tool calls: each one's arguments and the first line of its result. Turn on **Agent activity** for every step, with the full timeline of the working one. "quiet for 40s" appears when a step has shown no sign of life (no token, tool call or model call) for a while.
+
+What a model writes next to its tool calls ("the test fails because the average divides by the text's length") is kept: models that don't think out loud explain themselves there, so you get the reasoning without a thinking model.
+
+Warnings point out a flow that's going round in circles:
+- an agent called the same tool with the same arguments, and got the same result, three times in one step;
+- a step in a loop gave the same answer as on its previous round (for example, tests failing the same way after the coder "fixed" them);
+- a model's request filled 80% or more of its context (`num_ctx` for Ollama), after which it tends to lose track of the start of the conversation. Raise `num_ctx`, or lower `max_tool_iterations`.
+
+The trace (under each reply, and in api responses with `trace = true`) has the same details per step: `turns` (each model call's time, tokens, what it wrote and which tools it called), `tokens` (`input`, `output`, `context_used`, `context`) and `warnings`.
+
+### Stopping a request
+
+While a reply is on its way, the send button becomes **Stop** (or press Esc). The flow stops at once, inside the step it's on: an agent's model request is cut off mid-reply (or while it waits for its turn on the Ollama server), and the reply shows what ran before. A request also stops when whoever sent it goes away (a closed or reloaded chat page, a cancelled `curl`), so a refresh never leaves the deployment busy with an answer nobody will read. Requests the deployment is running for someone else (another tab, the API) show as **running elsewhere** at the top of the chat page; click it to stop them.
+
+From scripts:
+
+```bash
+curl localhost:8080/_modulus/deployments                         # each deployment's "runs": id, node, step, query
+curl -X POST localhost:8080/_modulus/deployments/default/stop    # stop every request of deployment default
+curl -X POST localhost:8080/_modulus/deployments/default/stop/<id>
+```
+
+A stopped api request answers with HTTP 409 and `{"error", "stopped": true, "step"}`. A node that loops or waits can check `ctx.stopped()` to return early. OpenAI and Anthropic model requests aren't streamed yet, so they stop when the current request returns rather than mid-reply.
+
 ### Updating a running deployment
 
 You don't need to restart `modulus run` after changing a graph or a prompt. Save your changes, then either:

@@ -344,9 +344,11 @@ def test_chat_can_stream_which_agent_is_working():
         assert response.headers["content-type"].startswith("application/x-ndjson")
         events = [json.loads(line) for line in response.iter_lines() if line]
 
-    kinds = [(e["event"], e.get("step")) for e in events]
-    assert kinds[0] == ("flow", None)
-    assert kinds[1:4] == [("step", "researcher"), ("step_done", "researcher"), ("step", "analyst")]
+    # Steps and flows only: agents also report each model call ("turn", "turn_done")
+    kinds = [(e["event"], e.get("step")) for e in events if e["event"] not in ("turn", "turn_done")]
+    assert kinds[0] == ("run", None) and events[0]["id"]
+    assert kinds[1] == ("flow", None)
+    assert kinds[2:5] == [("step", "researcher"), ("step_done", "researcher"), ("step", "analyst")]
     verifier_done = [e for e in events if e["event"] == "step_done" and e["step"] == "verifier"]
     assert [e["route"]["label"] for e in verifier_done] == ["revise", "approved"]
     assert verifier_done[-1]["exit"] is True
@@ -424,10 +426,9 @@ def test_thinking_streams_live_and_is_kept_in_the_trace():
     assert done["output"] == "Looks right." and step["thinking"] == "check the claim against the evidence"
     assert "truncated" not in step
 
-    # Without a watcher nothing streams, but the thinking is still in the trace
-    verifier.llm.streamed = False
+    # An API request streams too (so it can be stopped between tokens), and keeps the thinking in its trace
     body = client.post("/research", json={"question": "why?"}).json()
-    assert not verifier.llm.streamed and body["trace"][0]["steps"][-1]["thinking"]
+    assert body["output"] == "Looks right." and body["trace"][0]["steps"][-1]["thinking"]
 
 
 def test_a_reply_cut_off_by_max_tokens_is_flagged():

@@ -56,6 +56,12 @@ def used_files(project, config) -> List[str]:
         prompt = project.agents.get(name, {}).get("agent")
         if prompt is not None and prompt.prompt.startswith("@file:"):
             paths.append(prompt.prompt[len("@file:"):].strip())
+    # The agents' function tools
+    for name in agents:
+        for tool in project.agents.get(name, {}).get("tool", {}).values():
+            function = tool.params.get("function")
+            if tool.type == "function" and isinstance(function, str) and "." in function:
+                paths.append(function.rsplit(".", 1)[0] + ".py")
     # The project's own node types, and Python functions that steps and conditions call
     for flow in (project.flows[n] for n in flows if n in project.flows):
         for step in flow.steps.values():
@@ -87,6 +93,7 @@ class LiveDeployment:
         self.pull = pull
         self.lock = threading.Lock()          # shared by every version of the deployment
         self.reload_lock = threading.Lock()   # one reload at a time
+        self.runs: Dict[str, Any] = {}        # requests in progress, across versions (Deployment.runs)
         self.deployment: Optional[Deployment] = None
         self.version = 0
         self.updated = 0.0
@@ -115,7 +122,7 @@ class LiveDeployment:
 
         flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
         self._next_fingerprints = _fingerprint(self.root, paths)
-        return Deployment(config, flows, memories, root=self.root, lock=self.lock)
+        return Deployment(config, flows, memories, root=self.root, lock=self.lock, runs=self.runs)
 
     def start(self) -> Deployment:
         """Build the first version (`modulus run` pulls models before). Raises ReloadError (or ValueError) if it can't."""
@@ -173,7 +180,8 @@ class LiveDeployment:
         info = self.deployment.info()
         return {**self.status(), "port": info["port"], "serves_http": self.deployment.serves_http,
                 "chats": [{"name": n["name"], "title": n["title"], "path": n["path"], "flows": n["flows"]}
-                          for n in info["nodes"] if n["type"] == "chat"]}
+                          for n in info["nodes"] if n["type"] == "chat"],
+                "runs": [e.describe() for e in list(self.deployment.runs.values())]}
 
 
 # ----------------------------

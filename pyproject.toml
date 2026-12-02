@@ -33,3 +33,7 @@ build-backend = "poetry.core.masonry.api"
 
 [project.scripts]
 modulus = "modulus.main:main"
+
+[tool.pytest.ini_options]
+# examples/coder/workspace has a deliberately failing test, for the coding agent to fix
+testpaths = ["tests"]

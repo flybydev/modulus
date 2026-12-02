@@ -96,4 +96,6 @@ class OpenAILLM(LLM):
         else:
             stop_reason = "end_turn"
 
-        return LLMResponse(text=response.output_text or "", tool_calls=tool_calls, stop_reason=stop_reason)
+        usage = getattr(response, "usage", None)
+        return LLMResponse(text=response.output_text or "", tool_calls=tool_calls, stop_reason=stop_reason,
+                           input_tokens=getattr(usage, "input_tokens", None), output_tokens=getattr(usage, "output_tokens", None))

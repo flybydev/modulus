@@ -319,6 +319,20 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round
 }
 .send svg { width: 14px; height: 14px; stroke-width: 1.8; }
 .send:disabled { opacity: 0.3; cursor: default; }
+/* While a reply is on its way the send button stops it */
+.send.stop { background: var(--danger, #c4453f); color: #fff; }
+.send.stop svg { stroke-width: 0; fill: currentColor; }
+.busy {
+  margin-left: 8px;
+  padding: 1px 8px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--danger, #c4453f) 45%, transparent);
+  background: transparent;
+  color: var(--danger, #c4453f);
+  font: 11px var(--mono, monospace);
+  cursor: pointer;
+}
+.busy:hover { background: color-mix(in srgb, var(--danger, #c4453f) 10%, transparent); }
 
 /* ---------- chats sidebar ---------- */
 
@@ -476,3 +490,23 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round
   .scrim[hidden] { display: none; }
   .sub .flow { display: none; }
 }
+
+/* ---------- progress details: timeline of tool calls, turns, warnings ---------- */
+
+.act-progress, .step-head .tokens { color: var(--text-3); font: 11px var(--mono, monospace); }
+.act-quiet { color: #b7791f; font: 11px var(--mono, monospace); }
+.act-quiet:empty { display: none; }
+.act-warning { color: #b7791f; }
+.timeline { margin: 2px 0 6px 18px; display: flex; flex-direction: column; gap: 2px; font: 11.5px/1.45 var(--mono, monospace); }
+.tl-more { color: var(--text-3); }
+.tl-tool { display: flex; gap: 6px; min-width: 0; color: var(--text-2); }
+.tl-tool b { color: var(--c-tool, #c4612a); font-weight: 600; flex: none; }
+.tl-args, .tl-result { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-args { color: var(--text-3); max-width: 45%; }
+.tl-result { color: var(--text-2); flex: 1; }
+.tl-result.running { color: var(--text-3); font-style: italic; }
+.tl-tool.error .tl-result { color: var(--danger, #c4453f); }
+.tl-note { color: var(--text-2); font-style: italic; white-space: pre-wrap; font-family: var(--sans, sans-serif); font-size: 12.5px; }
+.tl-warning { color: #b7791f; font-size: 12px; }
+.act-indent { margin-left: 18px; }
+.turn-head { display: flex; justify-content: space-between; margin-top: 6px; color: var(--text-3); font: 10.5px var(--mono, monospace); border-top: 1px dashed var(--line, #ddd); padding-top: 4px; }

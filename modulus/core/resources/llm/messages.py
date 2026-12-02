@@ -53,6 +53,9 @@ class LLMResponse:
     stop_reason: Optional[str] = None
     # A reasoning model's thinking, when the provider returns it (Ollama with think = true)
     thinking: str = ""
+    # Tokens in the request (the whole conversation so far) and in the reply, when the provider says
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
 
     def to_message(self) -> Message:
         return Message(role="assistant", content=self.text, tool_calls=list(self.tool_calls))
