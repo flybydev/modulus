@@ -26,11 +26,14 @@ from typing import Any, Callable, Dict, List, Optional
 
 from modulus.core.build import build_flows
 from modulus.core.models.deployment import SERVER_NODES
+from modulus.core.nodes import PROJECT_NODES_DIR
 from modulus.core.project import load_project, relative_path
 from modulus.core.resources.deployment import Deployment
 
 RUN_DIR = Path(".modulus") / "run"
 RELOAD_ROUTE = "/_modulus/reload"
+START_ROUTE = "/_modulus/start"
+DEPLOYMENTS_ROUTE = "/_modulus/deployments"
 TOKEN_HEADER = "X-Modulus-Token"
 
 
@@ -53,6 +56,15 @@ def used_files(project, config) -> List[str]:
         prompt = project.agents.get(name, {}).get("agent")
         if prompt is not None and prompt.prompt.startswith("@file:"):
             paths.append(prompt.prompt[len("@file:"):].strip())
+    # The project's own node types, and Python functions that steps and conditions call
+    for flow in (project.flows[n] for n in flows if n in project.flows):
+        for step in flow.steps.values():
+            folder = Path(PROJECT_NODES_DIR) / step.type
+            if not step.is_agent and (project.root / folder).is_dir():
+                paths += [str(folder / f) for f in sorted(os.listdir(project.root / folder)) if f.endswith((".toml", ".py"))]
+            functions = [step.params.get("function")] + [e.condition.function for e in step.next if e.condition] \
+                + [r.condition.function for r in step.routes if r.condition]
+            paths += [f.rsplit(".", 1)[0] + ".py" for f in functions if isinstance(f, str) and "." in f]
     return list(dict.fromkeys(paths))
 
 
@@ -218,8 +230,43 @@ def running_deployments(root: Path = Path(".")) -> List[Dict[str, Any]]:
 
 def request_reload(info: Dict[str, Any], timeout: float = 900) -> Dict[str, Any]:
     """Ask a running deployment to reload. Pulling a new model can take minutes, hence the long timeout."""
+    return _post(info, RELOAD_ROUTE, {}, timeout)
+
+
+def request_start(info: Dict[str, Any], name: str, timeout: float = 900) -> Dict[str, Any]:
+    """Ask the `modulus run` serving a running deployment (`info`) to start deployment `name` too."""
+    return _post(info, START_ROUTE, {"deployment": name}, timeout)
+
+
+def apply_running(root: Path = Path("."), wanted: Optional[str] = None) -> List[Dict[str, Any]]:
+    """
+    What Apply does while `modulus run` is going: reload each running deployment (or just `wanted`)
+    from the files, and start the project's other deployments, which were added, or couldn't
+    start, since it began. One result per deployment: {deployment, port, ok, started?, ...}.
+    """
+    running = running_deployments(root)
+    results = [{"deployment": r["deployment"], "port": r["port"], **request_reload(r)}
+               for r in running if wanted in (None, r["deployment"])]
+    if not running:
+        return results
+    # Everything that `modulus run` has going, including deployments that don't serve HTTP
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{running[0]['port']}{DEPLOYMENTS_ROUTE}", timeout=10) as response:
+            going = {d["deployment"] for d in json.loads(response.read())}
+    except (urllib.error.URLError, OSError, ValueError):
+        return results
+    project = load_project(root)
+    names = list(project.deployments) + [path[len("deployments/"):-len(".toml")] for path in project.errors
+                                         if path.startswith("deployments/")]
+    for name in names:
+        if name not in going and wanted in (None, name):
+            results.append({"deployment": name, "started": True, **request_start(running[0], name)})
+    return results
+
+
+def _post(info: Dict[str, Any], route: str, body: Dict[str, Any], timeout: float) -> Dict[str, Any]:
     request = urllib.request.Request(
-        f"http://127.0.0.1:{info['port']}{RELOAD_ROUTE}", data=b"{}", method="POST",
+        f"http://127.0.0.1:{info['port']}{route}", data=json.dumps(body).encode(), method="POST",
         headers={"Content-Type": "application/json", TOKEN_HEADER: info["token"]})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:

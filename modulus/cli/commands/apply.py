@@ -8,7 +8,7 @@ from typing import Iterable, Optional
 from colorama import Fore, Style, init as colorama_init
 
 from modulus.core.build import ollama_servers
-from modulus.core.live import request_reload, running_deployments
+from modulus.core.live import apply_running, running_deployments
 from modulus.core.project import load_project
 
 colorama_init()
@@ -65,12 +65,21 @@ def apply(deployment_name: Optional[str] = None) -> bool:
     they pull any new models themselves. With no deployment running, pull the models every agent
     (or the named deployment's agents) uses. Returns False if anything failed.
     """
-    running = [r for r in running_deployments(Path(".")) if deployment_name in (None, r["deployment"])]
-    if running:
+    if running_deployments(Path(".")):
         ok = True
-        for info in running:
-            print(f"Updating {info['deployment']} (port {info['port']})...", flush=True)
-            result = request_reload(info)
+        print("Updating the running deployments...", flush=True)
+        for result in apply_running(Path("."), deployment_name):
+            if result.get("started"):
+                if result.get("ok"):
+                    port = f" on port {result['port']}" if result.get("port") else ""
+                    print(f"{Fore.GREEN}Started {result['deployment']}{port}{Style.RESET_ALL}")
+                else:
+                    ok = False
+                    print(f"{Fore.RED}{result['deployment']} isn't running, and couldn't start:{Style.RESET_ALL}")
+                    for problem in result.get("problems", []):
+                        print(f"{Fore.RED}    {problem}{Style.RESET_ALL}")
+                continue
+            print(f"{result['deployment']} (port {result['port']}):", flush=True)
             if not result.get("ok"):
                 ok = False
                 print(f"{Fore.RED}  Not updated; it keeps running the previous version:{Style.RESET_ALL}")

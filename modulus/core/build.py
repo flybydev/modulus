@@ -266,6 +266,7 @@ def build_flows(project, flow_names: Iterable[str], reuse_memories: Optional[Dic
     Returns (flows, agents, memories) where memories maps agent name -> its memories.
     `reuse_memories` (agent -> memories, from an earlier build) keeps unchanged memories.
     """
+    from modulus.core.nodes import load_node_types
     from modulus.core.resources.flow import Flow
 
     flow_names = list(flow_names)
@@ -276,9 +277,10 @@ def build_flows(project, flow_names: Iterable[str], reuse_memories: Optional[Dic
         agents[agent_name], memories[agent_name] = build_agent(
             agent_name, project.agent_resources(agent_name), (reuse_memories or {}).get(agent_name))
 
+    node_types = load_node_types(project.root)
     flows = {}
     for flow_name in flow_names:
         if flow_name not in project.flows:
             raise ValueError(f"No flow named '{flow_name}' (flows/{flow_name}.toml)")
-        flows[flow_name] = Flow(project.flows[flow_name], agents)
+        flows[flow_name] = Flow(project.flows[flow_name], agents, node_types, project.root, project.vars.values)
     return flows, agents, memories

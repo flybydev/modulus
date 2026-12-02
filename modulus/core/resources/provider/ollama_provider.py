@@ -27,7 +27,11 @@ class OllamaProvider(Provider):
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
         self._client = ollama.Client(host=self.host, headers=headers)
 
-    def get_client(self):
+    def get_client(self, timeout: Optional[float] = None):
+        """The shared client, or with a `timeout` (seconds), a client of its own that gives up after it."""
+        if timeout is not None:
+            headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
+            return ollama.Client(host=self.host, headers=headers, timeout=timeout)
         if self._client is None:
             self.connect()
 

@@ -54,7 +54,8 @@ curl -X POST http://localhost:8080/research \
 ├── deployments/
 │   └── default.toml        endpoints, chat pages, inputs and outputs, wired to flows
 ├── prompts/
-├── functions/              Python functions used as tools
+├── functions/              Python functions used as tools, function steps and conditions
+├── nodes/                  your own node types (optional), one folder each
 └── .modulus/
     └── memory/             saved vector memories, one folder per agent
 ```
@@ -183,7 +184,7 @@ When an agent runs, the model can call any of its tools. Modulus validates the a
 
 ## Flows
 
-A flow is a graph of steps. Each step runs an agent, and its answer goes to the steps it leads to. The flow has one input and one output: the input goes to the start steps, and the flow's output is the answer of the step where it ends.
+A flow is a graph of steps. Each step runs an agent or a [node](#nodes) (an HTTP call, a Python function, a template, ...), and its answer goes to the steps it leads to. The flow has one input and one output: the input goes to the start steps, and the flow's output is the answer of the step where it ends.
 
 ```toml
 # flows/research.toml
@@ -208,7 +209,7 @@ routes = [
 ]
 ```
 
-- **`next`** passes the step's answer to every step listed. Listing several runs them all (a fan-out). A step that several steps lead to waits until all of them that will run have answered, then gets all their answers (a join).
+- **`next`** passes the step's answer to every step listed. Listing several runs them all (a fan-out). A step that several steps lead to waits until all of them that will run have answered, then gets all their answers (a join). Entries can have [conditions](#conditional-edges).
 - **`routes`** chooses exactly one path. A route leads to a step, or to `@exit` to end the flow there. Each route is chosen, in this order:
   1. by **`contains`** (a phrase, case-insensitive) or **`regex`**: the first route whose condition matches the answer is taken, with no judgement needed from the model.
   2. by the **agent**: routes with a `when` description are listed in the agent's instructions, and it ends its reply with `ROUTE: <label>`. That line is removed from the answer.
@@ -220,6 +221,119 @@ routes = [
 What each agent is sent: the first step gets the request as it is. Every other step gets the request, the answers that led to it (`## From analyst`), and on later rounds of a loop its own previous answer, so a researcher sent back by a verifier sees both its draft and the critique. When a loop runs an agent several times, only its final answer is saved to its memory.
 
 The same agent can be placed in a flow more than once (`[step.second_opinion] agent = "analyst"`), and in any number of flows.
+
+### Conditional edges
+
+An entry of `next` can be a step name (always taken), or a table with a condition:
+
+```toml
+[step.analyst]
+agent = "analyst"
+next = [
+    "logger",                                                          # always
+    { to = "verifier", if = { contains = "CLAIM" } },                  # when the answer contains CLAIM
+    { to = "alert", if = { json = "risk", op = ">", value = 0.8 } },   # when its JSON says risk > 0.8
+    { to = "writer", else = true },                                    # when no `if` above was taken
+]
+```
+
+Every edge whose condition holds is taken, so a condition can start several branches at once. A join only waits for branches that were taken. A condition (`if`) holds when every test in it passes:
+
+| Test | Passes when |
+| --- | --- |
+| `contains = "text"` | the answer contains the text (any case) |
+| `regex = "^yes\\b"` | the answer matches the regular expression (any case) |
+| `json = "path", op = "...", value = ...` | a field of the answer, read as JSON, compares as asked. The path is dotted (`items.0.score`). `op` is one of `==` (the default with a `value`), `!=`, `>`, `>=`, `<`, `<=`, `contains`, `in`, `exists` (the default without one). JSON inside a ```` ```json ```` block or surrounded by prose is found too. |
+| `function = "functions/checks.urgent"` | a Python function, given the answer, returns something truthy |
+| `not = true` | flips the result |
+
+Routes take the same `if` table (`{ label = "approved", to = "@exit", if = { json = "verdict", value = "approved" } }`), as an alternative to `contains` and `regex`. In the editor, click a wire to set its condition: conditional wires are dotted and labeled with their test.
+
+### When a step fails
+
+A step fails when its model or service can't be reached, its function raises, an HTTP call returns an error status, or it takes longer than its `timeout`. Each step can say what happens then:
+
+```toml
+[step.fetch]
+type = "http"
+url = "https://api.example.com/weather?city={input|url}"
+timeout = 10          # seconds the step may take (default: no limit, 30s for an HTTP request)
+retries = 2           # run it again up to twice...
+retry_delay = 1       # ...waiting 1s, then 2s (doubling each time)
+on_error = "apology"  # then send the error to this step, or "@exit" to answer with the error
+next = ["analyst"]
+```
+
+Without `on_error`, a failed step fails the request: an api node responds with HTTP 500 and `{"error", "flow", "step"}` (plus the trace of what ran, with `trace = true`), and the chat page shows the error with the trace. With `on_error`, the step it names gets `Step 'fetch' failed: ...` as its input (an agent sees it under `## Error from fetch`), and the flow carries on from there. Errors that retrying can't fix, like an HTTP 404 or a missing file, aren't retried. In the editor, every step has an **on error** port: drag from it to the step that handles the error.
+
+### Nodes
+
+A step with a `type` runs a node instead of an agent: no model call, just the node's job. Its settings sit in the step's block, next to `next`, `retries` and the rest:
+
+| Type | What it does | Settings |
+| --- | --- | --- |
+| `http` | Calls a URL. Its output is the response, or one field of it (`json_path`). With `output = "input"` it passes its input on unchanged, for pushing data out (webhooks, Slack, another service). | `url`, `method`, `headers`, `body` or `json`, `json_path`, `output` |
+| `function` | Runs a Python function on the input: `fn(text)`, or `fn(text, ctx)` to see earlier steps, the session and `[vars]`. What it returns is the output (non-text values become JSON). | `function = "functions/clean.strip_html"` |
+| `template` | Builds text from the input and earlier steps: combine answers, pull a field out of JSON, wrap text in instructions. | `template` |
+| `read_file` | Reads a file in the project. | `path`, `missing = "error" \| "empty"` |
+| `write_file` | Writes its input to a file in the project, then passes the input on. | `path`, `append` |
+
+```toml
+[step.brief]
+type = "template"
+template = """Write a briefing for a pilot about {input.city}.
+Research notes:
+{from.researcher}"""
+next = ["writer"]
+```
+
+Text settings marked as templates (`url`, `headers`, `body`, `json`, `template`, `path`) fill in placeholders before the node runs: `{input}`, `{request}` (the flow's input), `{from.<step>}` (a step's latest answer in this run), `{vars.NAME}`, `{env.NAME}` and `{session_id}`. `input`, `request` and `from.<step>` take a JSON path (`{input.items.0.title}`), and a filter encodes the value: `{input|url}` in URLs, `{input|json}` inside JSON text. `{{` and `}}` are literal braces. File paths can't point outside the project. Any setting can also be `@env:NAME` or `@var:NAME`, as elsewhere in a project.
+
+Routes on a node step can only be chosen by a condition, since there's no agent to choose.
+
+#### Your own node types
+
+A node type is a folder in `nodes/`, with a manifest and the code:
+
+```toml
+# nodes/translate/node.toml
+[node]
+name = "translate"                # the folder's name; steps use it as their type
+label = "Translate"
+version = "0.1.0"
+description = "Translates the input with DeepL"
+requires = ["deepl>=1.16"]        # pip packages it needs (for sharing it; not installed for you)
+
+[[field]]
+key = "to"
+kind = "enum"                     # string, text, number, bool, enum, list or dict
+options = ["DE", "FR", "ES"]
+required = true
+
+[[field]]
+key = "api_key"
+kind = "string"
+default = "@env:DEEPL_KEY"
+```
+
+```python
+# nodes/translate/node.py
+import deepl
+from modulus.core.nodes import NodeError
+
+def run(input, config, ctx):
+    """input: the text that arrived. config: the step's settings. ctx: the flow, earlier steps, a logger."""
+    key = config["api_key"]          # "@env:" and "@var:" values arrive resolved
+    if not key:
+        raise NodeError("set DEEPL_KEY", retry=False)
+    ctx.log(f"translating to {config['to']}")
+    return deepl.Translator(key).translate_text(input, target_lang=config["to"]).text
+
+def check(config):   # optional: extra checks for `modulus verify`
+    return []
+```
+
+The editor builds the step's form from the manifest, and `modulus verify` checks each step's settings against it. `run` returns text (anything else is sent on as JSON), and raises to fail the step: `NodeError` for errors that explain themselves (`retry=False` when trying again can't help), anything else is shown with its traceback in the terminal. `ctx` has `step`, `flow`, `request`, `inputs` (`(step, text)` pairs), `outputs` (each step's latest answer), `session_id`, `vars`, `timeout`, `render(template)`, `path(relative)` (a path inside the project) and `log(text)` (shown in the chat's activity view). The built-in types live in `modulus/core/nodes/builtin/` in the same format, so they double as examples. `modulus apply` picks up changes to a node's code without a restart.
 
 ## Deployments
 
@@ -417,9 +531,12 @@ In Docker, mount a volume at the memory folder (for the ieee example, `-v modulu
 - [x] Vector and conversation memory
 - [x] Visual editor for agents, flows and deployments
 - [ ] Testing agents and flows from the editor
-- [ ] Retries, timeouts and parallel branches in flows
+- [x] Conditional edges, retries, timeouts and error handling in flows
+- [x] Node steps in flows (HTTP, functions, templates, files) and project node types
+- [ ] Parallel branches in flows
+- [ ] A repository of nodes and flows to download
 - [ ] Run history, token counts and replay
-- [ ] Steps and nodes that pull and push data outside Modulus (HTTP, webhooks, schedules)
+- [ ] Deployment nodes that pull and push data outside Modulus (schedules, webhooks, MQTT)
 - [ ] Streaming message support
 
 See [ROADMAP.md](ROADMAP.md) for the details of each item, with design sketches and where to start in the code.

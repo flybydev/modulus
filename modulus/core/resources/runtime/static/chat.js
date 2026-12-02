@@ -274,7 +274,7 @@ function botMessage(m) {
     const working = m.progress?.current;
     el.append(h("div", { class: "thinking" },
       h("span", { class: "dots" }, h("i"), h("i"), h("i")),
-      working ? h("span", {}, h("b", {}, working.agent), working.tool ? ` is calling ${working.tool}…` : " is thinking…")
+      working ? h("span", {}, h("b", {}, working.agent || working.step), ` ${doing(working)}`)
         : flows.length ? `Running ${flows.join(" → ")}` : "Waiting for a response",
       clock(m.started)));
     if (m.progress && state.activity) el.append(activityList(m.progress));
@@ -334,11 +334,13 @@ function fillTrace(el, trace) {
 
 function stepCard(st) {
   if (st.step == null && st.error) return h("div", { class: "step" }, h("div", { class: "msg-error" }, st.error));
-  const card = h("div", { class: "step" }, h("div", { class: "step-head" },
-    h("span", { class: "agent" }, st.agent),
-    st.step !== st.agent ? h("span", { class: "stepname" }, `as ${st.step}`) : null,
-    h("span", { class: "model" }, st.model || ""),
+  const node = !st.agent && st.type && st.type !== "agent";
+  const card = h("div", { class: "step" + (st.error ? " failed" : "") }, h("div", { class: "step-head" },
+    h("span", { class: "agent" }, st.agent || st.step),
+    !node && st.step !== st.agent ? h("span", { class: "stepname" }, `as ${st.step}`) : null,
+    node ? h("span", { class: "node-type" }, st.type) : h("span", { class: "model" }, st.model || ""),
     st.round > 1 ? h("span", { class: "round" }, `round ${st.round}`) : null,
+    st.attempts > 1 ? h("span", { class: "round" }, `${st.attempts} attempts`) : null,
     st.elapsed != null ? h("span", { class: "secs" }, `${Number(st.elapsed).toFixed(1)}s`) : null,
   ));
 
@@ -359,6 +361,7 @@ function stepCard(st) {
   }
   for (const e of events.filter(e => e.direction !== "recall")) card.append(memEvent(e));
 
+  if (st.error) card.append(h("div", { class: "msg-error" }, st.error));
   const out = String(st.output ?? "");
   if (out) {
     const long = out.length > OUTPUT_CLIP;
@@ -378,9 +381,12 @@ function stepCard(st) {
     const how = { matched: "matched its condition", agent: "chosen by the agent", fallback: "fallback" }[st.route.how] || st.route.how;
     card.append(h("div", { class: "route" }, h("span", {}, "route ", h("b", {}, st.route.label), ` → ${target} `, h("span", { class: "how" }, `(${how})`))));
   } else if (st.exit) {
-    card.append(h("div", { class: "route" }, h("span", {}, "→ exit")));
+    card.append(h("div", { class: "route" }, h("span", {}, st.error ? "→ ended the flow with the error" : "→ exit")));
   } else if ((st.next || []).length) {
-    card.append(h("div", { class: "route" }, h("span", {}, `→ ${st.next.join(", ")}`)));
+    card.append(h("div", { class: "route" }, h("span", {}, `${st.error ? "error → " : "→ "}${st.next.join(", ")}`)));
+  }
+  if ((st.skipped || []).length) {
+    card.append(h("div", { class: "route skipped" }, h("span", {}, `not to ${st.skipped.join(", ")}: condition didn't hold`)));
   }
   for (const d of st.dropped || []) {
     card.append(h("div", { class: "route dropped" }, h("span", {}, `didn't go back to ${d}: max_rounds reached`)));
@@ -531,7 +537,11 @@ async function streamReply(body, onEvent) {
       if (!line.trim()) continue;
       const event = JSON.parse(line);
       if (event.event === "done") return { output: event.output, trace: event.trace, elapsed: event.elapsed, status: res.status };
-      if (event.event === "error") return { error: `${event.error}\nSee the modulus run terminal for the traceback.`, status: res.status };
+      if (event.event === "error") {
+        // A step that failed explains itself; anything else left a traceback in the terminal
+        const where = event.step ? "" : "\nSee the modulus run terminal for the traceback.";
+        return { error: event.error + where, trace: event.trace, elapsed: event.elapsed, status: res.status };
+      }
       onEvent(event);
     }
     if (done) return { error: "The connection closed before the reply was finished. Is modulus run still going?" };
@@ -543,7 +553,7 @@ function trackProgress(progress, e) {
   if (e.event === "flow") {
     progress.steps.push({ flowStart: true, flow: e.flow });
   } else if (e.event === "step") {
-    const step = { flow: e.flow, step: e.step, agent: e.agent, round: e.round, from: e.from, started: Date.now(), tools: [] };
+    const step = { flow: e.flow, step: e.step, agent: e.agent, type: e.type, round: e.round, from: e.from, started: Date.now(), tools: [] };
     progress.steps.push(step);
     progress.current = step;
   } else if (e.event === "delta") {
@@ -559,10 +569,17 @@ function trackProgress(progress, e) {
   } else if (e.event === "tool") {
     const step = progress.current;
     if (step) { step.tools.push(e.name); step.tool = e.name; }
+  } else if (e.event === "retry") {
+    const step = progress.current;
+    if (step && step.step === e.step) Object.assign(step, { retry: { attempt: e.attempt, error: e.error }, thinking: "", text: "", tool: null });
+  } else if (e.event === "log") {
+    const step = progress.current;
+    if (step && step.step === e.step) step.log = e.text;
   } else if (e.event === "step_done") {
     const step = [...progress.steps].reverse().find(s => s.step === e.step && !s.done);
     if (step) {
-      Object.assign(step, { done: true, elapsed: e.elapsed, route: e.route, next: e.next, dropped: e.dropped, exit: e.exit, tool: null });
+      Object.assign(step, { done: true, elapsed: e.elapsed, route: e.route, next: e.next, dropped: e.dropped, exit: e.exit, tool: null,
+                            error: e.error, skipped: e.skipped });
       if (step.thinkStart && step.thoughtSecs == null) step.thoughtSecs = (Date.now() - step.thinkStart) / 1000;
     }
     if (progress.current === step) progress.current = null;
@@ -573,23 +590,25 @@ function activityList(progress) {
   const list = h("div", { class: "activity" });
   for (const s of progress.steps) {
     if (s.flowStart) { list.append(h("div", { class: "act-flow" }, "flow ", h("b", {}, s.flow))); continue; }
-    const who = h("span", { class: "act-agent" }, s.agent);
+    const who = h("span", { class: "act-agent" + (s.agent ? "" : " node") }, s.agent || s.step);
     const round = s.round > 1 ? h("span", { class: "act-round" }, `round ${s.round}`) : null;
     if (!s.done) {
       list.append(h("div", { class: "act-step live" },
         h("span", { class: "act-dot" }), who, round,
-        h("span", { class: "act-what" }, s.tool ? `calling ${s.tool}…` : s.text ? "writing…" : "thinking…"),
+        h("span", { class: "act-what" + (s.retry ? " retry" : ""), title: s.retry?.error || null }, doing(s).replace(/^is /, "")),
         clock(s.started)));
       const live = liveStep(s);
       if (live) list.append(live);
       continue;
     }
-    const where = s.exit ? h("span", { class: "act-end" }, "done")
+    const where = s.error && s.exit ? h("span", { class: "act-end" }, "ended with the error")
+      : s.error && !s.next?.length ? h("span", { class: "act-dropped" }, "failed")
+      : s.exit ? h("span", { class: "act-end" }, "done")
       : s.next?.length ? s.next.flatMap((n, i) => [i ? ", " : "", h("span", { class: "act-agent next" }, n)])
       : h("span", { class: "act-end" }, "output");
     list.append(h("div", { class: "act-step" },
-      h("span", { class: "act-check" }, "✓"), who, round,
-      h("span", { class: "act-arrow" }, "→"),
+      s.error ? h("span", { class: "act-fail", title: s.error }, "✕") : h("span", { class: "act-check" }, "✓"), who, round,
+      h("span", { class: "act-arrow" + (s.error ? " error" : "") }, s.error ? "error →" : "→"),
       s.route ? h("span", { class: "act-route", title: `chosen by ${s.route.how}` }, s.route.label) : null,
       s.route ? h("span", { class: "act-arrow" }, "→") : null,
       where,
@@ -636,6 +655,14 @@ function morph(current, next) {
   const have = [...current.childNodes], want = [...next.childNodes];
   want.forEach((node, i) => (i < have.length ? morph(have[i], node) : current.append(node)));
   for (const extra of have.slice(want.length)) extra.remove();
+}
+
+// What a working step is doing, in a few words
+function doing(s) {
+  if (s.retry) return `failed, trying again (attempt ${s.retry.attempt})…`;
+  if (s.tool) return `is calling ${s.tool}…`;
+  if (!s.agent) return s.log ? `${s.log}…` : `is running (${s.type})…`;
+  return s.text ? "is writing…" : "is thinking…";
 }
 
 // A working step's thinking (gray, newest text in view) and the reply as it's written

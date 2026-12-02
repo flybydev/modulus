@@ -8,14 +8,21 @@ from typing import Callable, Type, TypeVar, Any, Dict, List, cast
 
 from tomlkit import parse
 
-from modulus.core.models import (AgentConfig, DeploymentConfig, EmbeddingConfig, FlowConfig, LLMConfig, MemoryConfig,
-                                 NodeConfig, ProviderConfig, RouteConfig, StepConfig, ToolConfig, VarsConfig)
+from modulus.core.models import (AgentConfig, ConditionConfig, DeploymentConfig, EdgeConfig, EmbeddingConfig,
+                                 FlowConfig, LLMConfig, MemoryConfig, NodeConfig, ProviderConfig, RouteConfig,
+                                 StepConfig, ToolConfig, VarsConfig)
 from modulus.core.models.deployment import NODE_TYPES
-from modulus.core.models.flow import DEFAULT_MAX_ROUNDS
+from modulus.core.models.flow import AGENT_STEP, DEFAULT_MAX_ROUNDS
 
 T = TypeVar('T')
 
 NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+
+# Comparisons a condition can make on a JSON field
+CONDITION_OPS = ("==", "!=", ">", ">=", "<", "<=", "contains", "in", "exists")
+CONDITION_KEYS = {"contains", "regex", "json", "op", "value", "function", "not"}
+# Settings every step has, whatever its type; the rest of a step's keys belong to its type
+STEP_SETTINGS = {"type", "agent", "next", "routes", "retries", "retry_delay", "timeout", "on_error"}
 
 # The named blocks an agent file can hold besides its [agent] table. Their names are local to the file.
 AGENT_SECTIONS = ("provider", "llm", "embedding", "memory", "tool")
@@ -190,6 +197,49 @@ class TomlParser():
             params=params
         )
 
+    def parse_condition(self, owner: str, block: Any) -> ConditionConfig:
+        """An `if = { ... }` table (see ConditionConfig)."""
+        if not isinstance(block, dict) or not block:
+            raise ValueError(f"{owner}: 'if' should be a table like {{ contains = \"text\" }}")
+        unknown = set(block) - CONDITION_KEYS
+        if unknown:
+            raise ValueError(f"{owner}: 'if' has unknown key(s) {', '.join(sorted(unknown))} "
+                             f"(use {', '.join(sorted(CONDITION_KEYS))})")
+        if not any(k in block for k in ("contains", "regex", "json", "function")):
+            raise ValueError(f"{owner}: 'if' needs contains, regex, json or function")
+        op = block.get("op")
+        if op is not None and op not in CONDITION_OPS:
+            raise ValueError(f"{owner}: 'op' is '{op}'; use one of {' '.join(CONDITION_OPS)}")
+        if op is not None and "json" not in block:
+            raise ValueError(f"{owner}: 'op' compares a JSON field, so it needs 'json' (the field's path)")
+        for key in ("contains", "regex", "json", "function"):
+            if key in block and not isinstance(block[key], str):
+                raise ValueError(f"{owner}: '{key}' in 'if' should be text")
+        return ConditionConfig(
+            contains=block.get("contains"), regex=block.get("regex"), json=block.get("json"),
+            op=op, value=block.get("value"), function=block.get("function"), negate=bool(block.get("not", False)),
+        )
+
+    def parse_edge(self, owner: str, edge: Any) -> EdgeConfig:
+        """An entry of `next`: a step name, or { to = "...", if = { ... } }, or { to = "...", else = true }."""
+        if isinstance(edge, str):
+            return EdgeConfig(edge)
+        if not isinstance(edge, dict):
+            raise ValueError(f"{owner}: each entry of 'next' is a step name or {{ to = \"step\", if = {{ ... }} }}")
+        to = edge.get("to")
+        if not isinstance(to, str) or not to:
+            raise ValueError(f"{owner}: an entry of 'next' is missing 'to' (the step it leads to)")
+        unknown = set(edge) - {"to", "if", "else"}
+        if unknown:
+            raise ValueError(f"{owner}: the edge to '{to}' has unknown key(s) {', '.join(sorted(unknown))} (use to, if, else)")
+        if "if" in edge and edge.get("else"):
+            raise ValueError(f"{owner}: the edge to '{to}' has both 'if' and 'else'; use one")
+        return EdgeConfig(
+            to=to,
+            condition=self.parse_condition(f"{owner} edge to '{to}'", edge["if"]) if "if" in edge else None,
+            otherwise=bool(edge.get("else", False)),
+        )
+
     def parse_route(self, owner: str, route: Any) -> RouteConfig:
         if not isinstance(route, dict):
             raise ValueError(f"{owner} has an invalid route: expected {{ label = \"...\", to = \"...\" }}")
@@ -199,31 +249,66 @@ class TomlParser():
             raise ValueError(f"{owner} has a route without a 'label'")
         if not isinstance(to, str) or not to:
             raise ValueError(f"{owner} route '{label}' is missing 'to' (a step name, or \"@exit\")")
+        condition = None
+        if "if" in route:
+            condition = self.parse_condition(f"{owner} route '{label}'", route["if"])
         return RouteConfig(
             label=label,
             to=to,
             when=str(route.get("when", "")),
             contains=str(route["contains"]) if route.get("contains") else None,
             regex=str(route["regex"]) if route.get("regex") else None,
+            condition=condition,
         )
 
     def parse_step_block(self, name: str, block: Dict[str, Any]) -> StepConfig:
         """
-        Parse a [step.<name>] block of a flow file into a StepConfig instance.
+        Parse a [step.<name>] block of a flow file into a StepConfig instance. A step runs an agent
+        (`agent = "..."`) or a node type (`type = "http"`, with that type's settings).
         """
-        agent: str = _get_required_opt_typed("step", name, "agent", block, str)
+        owner = f"step.{name}"
+        step_type = block.get("type", AGENT_STEP)
+        if not isinstance(step_type, str) or not step_type:
+            raise ValueError(f"{owner} has invalid 'type': expected a node type's name")
+        if step_type == AGENT_STEP:
+            agent: str = _get_required_opt_typed("step", name, "agent", block, str)
+        else:
+            if "agent" in block:
+                raise ValueError(f"{owner} is a {step_type} step, so it doesn't take an 'agent'")
+            agent = ""
         routes = block.get("routes", [])
         if not isinstance(routes, list):
-            raise ValueError(f"step.{name} has invalid type for 'routes': expected a list")
-        known_keys = {"agent", "next", "routes"}
-        params = {k: v for k, v in block.items() if k not in known_keys}
+            raise ValueError(f"{owner} has invalid type for 'routes': expected a list")
+        next_ = block.get("next", [])
+        if isinstance(next_, (str, dict)):
+            next_ = [next_]
+        if not isinstance(next_, list):
+            raise ValueError(f"{owner} has invalid type for 'next': expected a list")
+
+        retries = block.get("retries", 0)
+        if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+            raise ValueError(f"{owner} has invalid 'retries': expected a whole number, 0 or more")
+        numbers = {}
+        for key in ("retry_delay", "timeout"):
+            value = block.get(key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0):
+                raise ValueError(f"{owner} has invalid '{key}': expected a number of seconds")
+            numbers[key] = value
+        on_error = block.get("on_error")
+        if on_error is not None and (not isinstance(on_error, str) or not on_error):
+            raise ValueError(f"{owner} has invalid 'on_error': expected a step name, or \"@exit\"")
 
         return StepConfig(
             name=name,
             agent=agent,
-            next=_names(block.get("next"), f"step.{name}", "next"),
-            routes=[self.parse_route(f"step.{name}", r) for r in routes],
-            params=params,
+            next=[self.parse_edge(owner, e) for e in next_],
+            routes=[self.parse_route(owner, r) for r in routes],
+            params={k: v for k, v in block.items() if k not in STEP_SETTINGS},
+            type=step_type,
+            retries=retries,
+            retry_delay=float(numbers["retry_delay"]) if numbers["retry_delay"] is not None else 1.0,
+            timeout=float(numbers["timeout"]) if numbers["timeout"] else None,
+            on_error=on_error,
         )
 
     def parse_flow_text(self, name: str, text: str, path: str = "flow") -> FlowConfig:

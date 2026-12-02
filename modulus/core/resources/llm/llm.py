@@ -21,13 +21,14 @@ class LLM(ABC):
     @abstractmethod
     def chat(self, messages: List[Message], system: Optional[str] = None,
              tools: Optional[List[ToolSpec]] = None,
-             on_delta: Optional[Callable[[str, str], None]] = None) -> LLMResponse:
+             on_delta: Optional[Callable[[str, str], None]] = None, timeout: Optional[float] = None) -> LLMResponse:
         """
         Send a conversation (and optionally tool definitions) to the model.
         Returns the model's text and any tool calls it wants to make.
 
         `on_delta(kind, text)` is called with the reply as it's generated, kind "thinking" or
         "text", by adapters that can stream. Others answer all at once and never call it.
+        `timeout` is how many seconds the request may take.
         """
 
     def query(self, prompt: str) -> str:

@@ -120,3 +120,43 @@ def test_run_files_find_running_deployments(tmp_path):
     path = tmp_path / ".modulus/run/old.json"
     path.write_text(path.read_text().replace(f'"pid": {info["pid"]}', '"pid": 999999'))
     assert running_deployments(tmp_path) == [] and not path.exists()
+
+
+def free_port() -> int:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_apply_starts_deployments_that_werent_running(tmp_path, monkeypatch):
+    import json
+    import urllib.request
+
+    from modulus.cli.commands.run import Runner
+    from modulus.core.live import apply_running
+
+    root = project(tmp_path, monkeypatch)
+    first, second = free_port(), free_port()
+    (root / "deployments/default.toml").write_text(DEPLOYMENT.replace("8123", str(first)))
+    runner = Runner(pull=False)
+    try:
+        assert runner.start("default")["ok"]
+        # Added while it runs, next to one that can't start
+        (root / "deployments/extra.toml").write_text(DEPLOYMENT.replace("8123", str(second)))
+        (root / "deployments/broken.toml").write_text('[chat.chat]\ninput = "nope"\n')
+
+        results = {r["deployment"]: r for r in apply_running(root)}
+        assert results["default"]["ok"] and not results["default"].get("started")
+        assert results["extra"]["started"] and results["extra"]["ok"] and results["extra"]["port"] == second
+        assert results["broken"]["started"] and not results["broken"]["ok"]
+        assert any("isn't a node" in p for p in results["broken"]["problems"])
+
+        # The chat page on either port lists both
+        with urllib.request.urlopen(f"http://127.0.0.1:{first}/_modulus/deployments") as response:
+            assert {d["deployment"] for d in json.loads(response.read())} == {"default", "extra"}
+        # Applying again doesn't start it twice
+        again = {r["deployment"]: r for r in apply_running(root)}
+        assert not again["extra"].get("started") and again["extra"]["ok"]
+    finally:
+        runner.stop()

@@ -155,7 +155,7 @@ routes = [
 ]
 """)
     assert flow.start == ["researcher"] and flow.max_rounds == 4
-    assert flow.steps["researcher"].next == ["analyst"]
+    assert [e.to for e in flow.steps["researcher"].next] == ["analyst"]
     assert [r.label for r in flow.steps["verifier"].routes] == ["approved", "revise"]
     assert flow.steps["verifier"].routes[1].deterministic
 

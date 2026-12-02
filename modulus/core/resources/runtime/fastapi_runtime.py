@@ -9,7 +9,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -17,14 +17,13 @@ from starlette.concurrency import run_in_threadpool
 import uvicorn
 
 from modulus.core.models.deployment import NodeConfig
-from modulus.core.live import RELOAD_ROUTE, TOKEN_HEADER
+from modulus.core.live import DEPLOYMENTS_ROUTE, RELOAD_ROUTE, START_ROUTE, TOKEN_HEADER
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.memory import ConversationMemory, Memory, VectorMemory
 
 # Routes the chat page uses. Under /_modulus so no api or chat node's path collides with them
 INFO_ROUTE = "/_modulus/info"
 VERSION_ROUTE = "/_modulus/version"
-DEPLOYMENTS_ROUTE = "/_modulus/deployments"
 MEMORY_ROUTE = "/_modulus/memory"
 STATIC_ROUTE = "/_modulus/static"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -55,21 +54,24 @@ class _Fixed:
         return LiveDeployment.summary(self)
 
 
-def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]] = None) -> FastAPI:
+def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]] = None,
+              starter: Optional[Callable[[str], Dict[str, Any]]] = None) -> FastAPI:
     """
     Serve a Deployment, or a LiveDeployment (modulus.core.live) whose deployment can be swapped
     while it runs. The api and chat routes look their node up on every request, so nodes added
     or removed by a reload work right away. With a `token`, POST /_modulus/reload reloads it.
 
-    `hub` is every deployment `modulus run` started (name -> LiveDeployment), so the chat page
-    on this port can talk to all of them:
+    `starter(name)` starts another deployment of the project (POST /_modulus/start, with the token),
+    so Apply can start deployments that weren't running. `hub` is every deployment `modulus run`
+    started (name -> LiveDeployment), so the chat page on this port can talk to all of them:
 
         GET  /                                         the chat page
         GET  /_modulus/deployments                     each deployment: port, version, chat nodes
         POST /_modulus/deployments/<name>/chat/<node>  send to a chat node of any deployment
     """
     live = _Fixed(source) if isinstance(source, Deployment) else source
-    hub = hub or {live.deployment.name: live}
+    # The same dict `modulus run` adds to, so deployments it starts later show up here too
+    hub = hub if hub is not None else {live.deployment.name: live}
     app = FastAPI(title=f"modulus: {live.deployment.name}")
 
     def find(path: str, *types: str) -> Optional[NodeConfig]:
@@ -83,6 +85,11 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
         body = await _read_body(request)
         started = time.monotonic()
         event = await run_in_threadpool(deployment.handle, node.name, body)
+        if event.error:
+            # The failing flow and step, and (with trace = true) what ran before it
+            return JSONResponse({"error": event.error["message"], "flow": event.error["flow"],
+                                 "step": event.error["step"],
+                                 **({"trace": event.trace} if node.params.get("trace") else {})}, status_code=500)
         if not event.responded:
             raise HTTPException(500, f"Nothing is connected back to '{node.name}', so there's no response")
         if node.params.get("trace"):
@@ -95,14 +102,17 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
             return StreamingResponse(_stream(deployment, node, body), media_type="application/x-ndjson")
         started = time.monotonic()
         event = await run_in_threadpool(deployment.handle, node.name, body)
-        return {"output": event.response if event.responded else None, "trace": event.trace,
-                "elapsed": round(time.monotonic() - started, 3)}
+        reply = {"output": event.response if event.responded else None, "trace": event.trace,
+                 "elapsed": round(time.monotonic() - started, 3)}
+        if event.error:
+            return JSONResponse({**reply, "error": event.error["message"], "step": event.error["step"]}, status_code=500)
+        return reply
 
     def _stream(deployment: Deployment, node: NodeConfig, body):
         """
         Run the request in a thread and send its progress as it happens, one JSON object per line:
         the flow events (see Flow.run), then {"event": "done", output, trace, elapsed} or
-        {"event": "error", error}.
+        {"event": "error", error, trace, elapsed}.
         """
         events: "queue.Queue" = queue.Queue()
 
@@ -110,8 +120,13 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
             started = time.monotonic()
             try:
                 event = deployment.handle(node.name, body, on_event=events.put)
-                events.put({"event": "done", "output": event.response if event.responded else None,
-                            "trace": event.trace, "elapsed": round(time.monotonic() - started, 3)})
+                elapsed = round(time.monotonic() - started, 3)
+                if event.error:
+                    events.put({"event": "error", "error": event.error["message"], "step": event.error["step"],
+                                "trace": event.trace, "elapsed": elapsed})
+                else:
+                    events.put({"event": "done", "output": event.response if event.responded else None,
+                                "trace": event.trace, "elapsed": elapsed})
             except Exception as e:
                 events.put({"event": "error", "error": f"{type(e).__name__}: {e}"})
             finally:
@@ -157,6 +172,15 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
             if not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
                 raise HTTPException(403, "Reloading needs the token in .modulus/run/<deployment>.json")
             result = await run_in_threadpool(live.reload)
+            return JSONResponse(result, status_code=200 if result.get("ok") else 422)
+
+    if token and starter:
+        @app.post(START_ROUTE, include_in_schema=False)
+        async def start(request: Request):
+            if not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
+                raise HTTPException(403, "Starting a deployment needs the token in .modulus/run/<deployment>.json")
+            name = str((await _read_body(request) or {}).get("deployment", ""))
+            result = await run_in_threadpool(starter, name)
             return JSONResponse(result, status_code=200 if result.get("ok") else 422)
 
     @app.get(STATIC_ROUTE + "/{name}", include_in_schema=False)
@@ -255,8 +279,9 @@ class FastAPIServer:
     """Serves a deployment's api and chat nodes in a background thread (see build_app)."""
 
     def __init__(self, source, port: int, host: str = "0.0.0.0", token: Optional[str] = None,
-                 hub: Optional[Dict[str, Any]] = None):
-        self.server = uvicorn.Server(uvicorn.Config(build_app(source, token, hub), host=host, port=port, log_level="info"))
+                 hub: Optional[Dict[str, Any]] = None, starter: Optional[Callable[[str], Dict[str, Any]]] = None):
+        app = build_app(source, token, hub, starter)
+        self.server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
 
     def start(self, timeout: float = 30) -> None:

@@ -389,6 +389,12 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round
 .act-route { color: var(--c-flow); }
 .act-end { color: var(--text-3); }
 .act-dropped { color: var(--danger); }
+.act-fail { color: var(--danger); }
+.act-arrow.error, .act-what.retry { color: var(--danger); }
+.act-agent.node { font-style: italic; }
+.step-head .node-type { color: var(--text-2); font-style: italic; }
+.step.failed { border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+.route.skipped { color: var(--text-3); }
 .act-tools { color: var(--c-tool); }
 .act-step .secs { margin-left: auto; color: var(--text-3); }
 .act-step.live .act-agent { color: var(--c-agent); }

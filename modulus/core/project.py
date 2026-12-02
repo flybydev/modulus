@@ -78,7 +78,7 @@ class Project:
         for flow_name in flow_names:
             flow = self.flows.get(flow_name)
             if flow is not None:
-                names.extend(step.agent for step in flow.steps.values())
+                names.extend(step.agent for step in flow.steps.values() if step.is_agent)
         return list(dict.fromkeys(names))
 
 

@@ -31,6 +31,8 @@
   --c-tool: #c4612a;
   --c-agent: #4d8a2f;
   --c-step: #4d8a2f;
+  --c-node: #3a7d99;
+  --c-error: #c4453f;
   --c-dflow: #c0466b;
   --c-text: #8a6d3b;
   --c-api: #2f74b5;
@@ -70,6 +72,8 @@
     --c-tool: #e2864f;
     --c-agent: #82ba62;
     --c-step: #82ba62;
+    --c-node: #6cb0cc;
+    --c-error: #ec5d61;
     --c-dflow: #e26b8e;
     --c-text: #c9a86a;
     --c-api: #5d9ddb;
@@ -887,6 +891,14 @@ button.issue:hover { background: var(--hover); color: var(--text); }
 .row-val.lib .detail { color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
 
 .edge-group.loop .edge { stroke-dasharray: 5 4; }
+/* Conditional edges are dotted; error edges are red */
+.edge-group.cond .edge { stroke-dasharray: 2 3; }
+.edge-group.error .edge { stroke: var(--c-error); stroke-dasharray: 4 3; }
+.edge-group.error .edge-label { fill: var(--c-error); }
+.row.error-row .row-key { color: var(--text-3); }
+.row.error-row .row-val.dim { color: var(--text-3); }
+.node.node-step .node-kind { color: var(--c-node); }
+.edge-insp .cond-grid { display: grid; grid-template-columns: 1fr 72px 1fr; gap: 6px; }
 .edge-label {
   font: 10.5px var(--mono);
   fill: var(--text-2);

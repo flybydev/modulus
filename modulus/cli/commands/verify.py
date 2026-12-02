@@ -12,7 +12,8 @@ from modulus.core.models.flow import EXIT
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import PROJECT_FILE, Project, load_project, relative_path
 from modulus.core.resources.agent import REMEMBER_MODES
-from modulus.core.resources.flow import starts_of
+from modulus.core.nodes import load_node_types
+from modulus.core.resources.flow import edge_targets, starts_of
 from modulus.core.resources.registry import BACKENDS
 from modulus.core.resources.tool import TOOL_NAME_PATTERN
 
@@ -190,25 +191,60 @@ def verify_agent_file(config: Dict[str, Any], agent: str = "", memory_paths=None
     yield from verify_agent(config["agent"], config)
 
 
-def verify_flow(flow, project: Project) -> Iterator[str]:
+def verify_condition(condition, where: str) -> Iterator[str]:
+    if condition.regex:
+        try:
+            re.compile(condition.regex)
+        except re.error as e:
+            yield f"{where} has an invalid regex: {e}"
+    op = condition.op or ("==" if condition.value is not None else "exists")
+    if condition.json is not None and op in (">", ">=", "<", "<=") and (
+            isinstance(condition.value, bool) or not isinstance(condition.value, (int, float))):
+        yield f"{where} compares {condition.json} {op} with something that isn't a number"
+    if condition.json is not None and op == "in" and not isinstance(condition.value, list):
+        yield f"{where} uses op = \"in\", so 'value' should be a list"
+    if condition.function is not None:
+        module = condition.function.rsplit(".", 1)[0]
+        if "." not in condition.function:
+            yield f"{where}: 'function' should look like \"functions/checks.fn\""
+        elif not os.path.isfile(module + ".py"):
+            yield f"{where}: 'function' points to {module}.py, which doesn't exist"
+
+
+def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
     if not flow.steps:
         yield "The flow has no steps yet: add an agent"
         return
+    node_types = node_types if node_types is not None else load_node_types(project.root)
 
     if flow.max_rounds < 1:
         yield "max_rounds must be at least 1"
 
     for name, step in flow.steps.items():
         where = f"Step '{name}'"
-        if step.agent not in project.agents:
-            yield f"{where} uses agent '{step.agent}', which doesn't exist (agents/{step.agent}.toml)"
+        if step.is_agent:
+            if step.agent not in project.agents:
+                yield f"{where} uses agent '{step.agent}', which doesn't exist (agents/{step.agent}.toml)"
+        elif step.type not in node_types:
+            yield (f"{where} has type '{step.type}', which isn't a node type "
+                   f"(available: agent, {', '.join(sorted(node_types.types))})")
+        else:
+            yield from (f"{where} ({step.type}) {p}" for p in node_types.get(step.type).check(step.params))
         if step.next and step.routes:
             yield f"{where} has both 'next' and 'routes': use routes alone to choose between paths"
-        for target in step.next:
-            if target == EXIT:
+        targets = set()
+        for edge in step.next:
+            if edge.to == EXIT:
                 yield f"{where}: leave 'next' empty to finish the flow there (\"@exit\" is for routes)"
-            elif target not in flow.steps:
-                yield f"{where} leads to step '{target}', which doesn't exist"
+            elif edge.to not in flow.steps:
+                yield f"{where} leads to step '{edge.to}', which doesn't exist"
+            elif edge.to in targets:
+                yield f"{where} leads to '{edge.to}' twice; combine the conditions, or use one edge"
+            targets.add(edge.to)
+            if edge.condition is not None:
+                yield from verify_condition(edge.condition, f"{where} edge to '{edge.to}'")
+        if any(e.otherwise for e in step.next) and not any(e.conditional for e in step.next):
+            yield f"{where} has an 'else' edge but no conditional ('if') edges for it to be the alternative to"
         labels = set()
         for route in step.routes:
             if not NAME_PATTERN.match(route.label):
@@ -218,13 +254,20 @@ def verify_flow(flow, project: Project) -> Iterator[str]:
             labels.add(route.label.lower())
             if route.to != EXIT and route.to not in flow.steps:
                 yield f"{where} route '{route.label}' leads to step '{route.to}', which doesn't exist"
-            if route.regex:
-                try:
-                    re.compile(route.regex)
-                except re.error as e:
-                    yield f"{where} route '{route.label}' has an invalid regex: {e}"
+            if route.condition is not None:
+                yield from verify_condition(route.condition, f"{where} route '{route.label}'")
+            if not step.is_agent and route.when and route.condition is None:
+                yield (f"{where} route '{route.label}' is chosen by 'when', but a {step.type} step has no agent "
+                       f"to choose: give it a condition (if, contains or regex)")
         if len(step.routes) == 1:
             yield f"{where} has a single route: add another to choose between, or use 'next'"
+        if step.on_error is not None:
+            if step.on_error == name:
+                yield f"{where} sends its errors to itself; use 'retries' to try it again"
+            elif step.on_error != EXIT and step.on_error not in flow.steps:
+                yield f"{where} sends errors to step '{step.on_error}', which doesn't exist"
+        if step.timeout is not None and step.timeout <= 0:
+            yield f"{where} has timeout {step.timeout:g}; leave it out for no limit"
 
     for name in flow.start:
         if name not in flow.steps:
@@ -237,8 +280,7 @@ def verify_flow(flow, project: Project) -> Iterator[str]:
 
     reached, todo = set(starts), list(starts)
     while todo:
-        step = flow.steps[todo.pop()]
-        for target in list(step.next) + [r.to for r in step.routes]:
+        for target in edge_targets(flow.steps[todo.pop()]):
             if target in flow.steps and target not in reached:
                 reached.add(target)
                 todo.append(target)
@@ -311,8 +353,10 @@ def verify_project(project: Project) -> List[str]:
     memory_paths: Dict[str, str] = {}
     for name, config in project.agents.items():
         problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(config, name, memory_paths)]
+    node_types = load_node_types(project.root)
+    problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
     for name, flow in project.flows.items():
-        problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project)]
+        problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project, node_types)]
     ports: Dict[int, str] = {}
     for name, deployment in project.deployments.items():
         problems += [f"{relative_path('deployment', name)}: {p}" for p in verify_deployment(deployment, project)]

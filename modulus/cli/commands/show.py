@@ -41,8 +41,11 @@ def _agent_summary(config) -> str:
 def _flow_summary(flow) -> str:
     edges = []
     for name, step in flow.steps.items():
-        for target in step.next:
-            edges.append(f"{name} -> {target}")
+        for edge in step.next:
+            when = f"[{edge.condition.describe()}]" if edge.condition else "[else]" if edge.otherwise else ""
+            edges.append(f"{name} -{when}-> {edge.to}" if when else f"{name} -> {edge.to}")
+        if step.on_error:
+            edges.append(f"{name} -[error]-> {'exit' if step.on_error == EXIT else step.on_error}")
         for route in step.routes:
             edges.append(f"{name} -[{route.label}]-> {'exit' if route.to == EXIT else route.to}")
     return f"({'; '.join(edges) or ', '.join(flow.steps)})"

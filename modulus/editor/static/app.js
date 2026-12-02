@@ -110,8 +110,29 @@ const visibleBlocks = () => blocks.filter(b => !isHidden(b.section));
 const nameScope = section => KIND === "deployment" ? SECTIONS.filter(sec => !isSingle(sec)) : [section];
 const nameTaken = (section, name) => nameScope(section).some(sec => byName(sec, name));
 
-const stepNext = b => (Array.isArray(b.values.next) ? b.values.next : typeof b.values.next === "string" ? [b.values.next] : []).filter(x => typeof x === "string");
+// A step's `next` entries as in the file: step names, or { to, if = {...} } / { to, else = true }
+const nextEntries = b => Array.isArray(b.values.next) ? b.values.next : b.values.next != null ? [b.values.next] : [];
+const edgeTo = entry => typeof entry === "string" ? entry : entry && typeof entry === "object" && typeof entry.to === "string" ? entry.to : null;
+const stepNext = b => nextEntries(b).map(edgeTo).filter(Boolean);
+const isAgentStep = b => stepTypeOf(b.values) === AGENT_STEP;
 const stepRoutes = b => (Array.isArray(b.values.routes) ? b.values.routes : []).filter(r => r && typeof r === "object");
+
+// A short description of an edge's condition, for its label
+function conditionText(c) {
+  if (!c || typeof c !== "object") return "";
+  const num = v => isNum(v) ? v.$toml : typeof v === "string" ? `"${v}"` : JSON.stringify(toEditable(v));
+  const parts = [];
+  if (c.contains != null) parts.push(`“${c.contains}”`);
+  if (c.regex != null) parts.push(`/${c.regex}/`);
+  if (c.json != null) {
+    const op = c.op || (c.value !== undefined ? "==" : "exists");
+    parts.push(op === "exists" ? `${c.json} exists` : `${c.json} ${op} ${num(c.value)}`);
+  }
+  if (c.function != null) parts.push(`${String(c.function).split(".").pop()}()`);
+  const text = parts.join(" & ") || "?";
+  return c.not === true ? `not ${text}` : text;
+}
+const edgeLabel = entry => typeof entry !== "object" || !entry ? "" : entry.else === true ? "else" : entry.if ? conditionText(entry.if) : "";
 
 function refNames(b, field) {
   const v = b.values[field.key];
@@ -168,10 +189,14 @@ function edges() {
       });
     }
     if (b.section === "step") {
-      stepNext(b).forEach((name, i) => {
-        const dst = byName("step", name);
-        if (dst) list.push({ id: `${b.id}.next.${i}>${dst.id}`, from: b, fromPort: "next", to: dst, toPort: "@in", index: i, kind: "next" });
+      nextEntries(b).forEach((entry, i) => {
+        const dst = edgeTo(entry) && byName("step", edgeTo(entry));
+        if (dst) list.push({ id: `${b.id}.next.${i}>${dst.id}`, from: b, fromPort: "next", to: dst, toPort: "@in", index: i, kind: "next",
+                             label: edgeLabel(entry), cond: !!edgeLabel(entry) });
       });
+      const onError = b.values.on_error;
+      const errorDst = typeof onError === "string" && onError !== EXIT && byName("step", onError);
+      if (errorDst) list.push({ id: `${b.id}.error>${errorDst.id}`, from: b, fromPort: "error", to: errorDst, toPort: "@in", kind: "error", label: "error" });
       stepRoutes(b).forEach((r, i) => {
         const dst = r.to !== EXIT && byName("step", r.to);
         if (dst) list.push({ id: `${b.id}.route.${i}>${dst.id}`, from: b, fromPort: `route:${i}`, to: dst, toPort: "@in", index: i, kind: "route", label: r.label });
@@ -187,7 +212,7 @@ function flowStarts() {
   const settings = byName("flow", "flow");
   const start = settings ? refNames(settings, fieldOf("flow", "start")) : [];
   if (start.length) return start;
-  const targets = new Set([...blocks.filter(b => b.section === "step").flatMap(b => [...stepNext(b), ...stepRoutes(b).map(r => r.to)])]);
+  const targets = new Set([...blocks.filter(b => b.section === "step").flatMap(b => [...stepNext(b), ...stepRoutes(b).map(r => r.to), b.values.on_error])]);
   return blocks.filter(b => b.section === "step" && !targets.has(b.name)).map(b => b.name);
 }
 
@@ -219,6 +244,7 @@ function problems() {
   const out = [];
   for (const b of blocks) {
     for (const f of fieldsOf(b.section)) {
+      if (f.nodeType && !f.show(b.values)) continue;
       const shown = !f.show || f.show(b.values);
       if (f.kind === "ref" || f.kind === "refs") {
         for (const name of refNames(b, f)) {
@@ -226,6 +252,7 @@ function problems() {
         }
         if (isRequired(f, b.values) && shown && !refNames(b, f).length) out.push({ id: b.id, text: `${keyOf(b)}: connect ${f.kind === "ref" ? `a ${f.to}` : "something"} to ${f.label || f.key}` });
       } else if (f.kind === "lib") {
+        if (!shown) continue;
         const name = b.values[f.key];
         if (!name) out.push({ id: b.id, text: `${keyOf(b)}: choose ${f.lib === "agent" ? "an agent" : "a flow"}` });
         else if (!libraryHas(f.lib, name)) out.push({ id: b.id, text: `${keyOf(b)}: there's no ${f.lib} called “${name}”` });
@@ -239,6 +266,9 @@ function problems() {
         if (r.to !== EXIT && !byName("step", r.to)) out.push({ id: b.id, text: `${keyOf(b)}: route “${r.label}” leads nowhere` });
       }
       if (stepRoutes(b).length === 1) out.push({ id: b.id, text: `${keyOf(b)}: add a second route to choose between, or use next` });
+      const onError = b.values.on_error;
+      if (typeof onError === "string" && onError !== EXIT && !byName("step", onError)) out.push({ id: b.id, text: `${keyOf(b)}: on_error points to a step “${onError}” that doesn't exist` });
+      if (!isAgentStep(b) && !nodeType(stepTypeOf(b.values))) out.push({ id: b.id, text: `${keyOf(b)}: there's no node type “${stepTypeOf(b.values)}”` });
     }
   }
   if (KIND === "flow" && blocks.some(b => b.section === "step") && !flowStarts().length) {
@@ -324,7 +354,8 @@ function renameBlock(b, name) {
       if (f.kind === "refs" && f.scalar && v === old) other.values[f.key] = name;
     }
     if (b.section === "step" && other.section === "step") {
-      if (stepNext(other).includes(old)) other.values.next = stepNext(other).map(x => x === old ? name : x);
+      if (stepNext(other).includes(old)) other.values.next = nextEntries(other).map(x => edgeTo(x) !== old ? x : typeof x === "string" ? name : { ...x, to: name });
+      if (other.values.on_error === old) other.values.on_error = name;
       if (stepRoutes(other).some(r => r.to === old)) other.values.routes = stepRoutes(other).map(r => r.to === old ? { ...r, to: name } : r);
     }
   }
@@ -354,7 +385,11 @@ function link(from, fromPort, to, toPort) {
     if (fromPort === "next") {
       if (stepNext(from).includes(to.name)) return false;
       pushUndo();
-      from.values.next = [...stepNext(from), to.name];
+      from.values.next = [...nextEntries(from), to.name];
+    } else if (fromPort === "error") {
+      if (from.values.on_error === to.name) return false;
+      pushUndo();
+      from.values.on_error = to.name;
     } else {
       const i = Number(fromPort.split(":")[1]);
       const routes = stepRoutes(from);
@@ -383,7 +418,9 @@ function link(from, fromPort, to, toPort) {
 // Remove an edge (callers push the undo step)
 function disconnect(e) {
   if (e.kind === "next") {
-    e.from.values.next = stepNext(e.from).filter((_, i) => i !== e.index);
+    e.from.values.next = nextEntries(e.from).filter((_, i) => i !== e.index);
+  } else if (e.kind === "error") {
+    delete e.from.values.on_error;
   } else if (e.kind === "route") {
     // A route always leads somewhere: unwired, it ends the flow
     e.from.values.routes = stepRoutes(e.from).map((r, i) => i === e.index ? { ...r, to: EXIT } : r);
@@ -418,7 +455,9 @@ function addBlock(section, at, connectFrom, { values: preset, name } = {}) {
   if (isSingle(section) && byName(section, section)) { select(byName(section, section).id); return; }
   pushUndo();
   at = freeSpot(at);
-  const values = { ...SCHEMA[section].defaults(), ...(preset || {}) };
+  let values = { ...SCHEMA[section].defaults(), ...(preset || {}) };
+  // A node step names its type first, and has no agent
+  if (section === "step" && stepTypeOf(values) !== AGENT_STEP) { delete values.agent; values = { type: values.type, ...values }; }
   // Pre-fill single references when there's exactly one sensible choice
   for (const f of fieldsOf(section)) {
     if (f.kind !== "ref" || !isRequired(f, values) || values[f.key]) continue;
@@ -556,7 +595,16 @@ function insertBlocks(items, at) {
       else if (b.values[f.key] !== undefined) writeRefs(b, f, names.map(n => pre + n));
     }
     if (b.section === "step") {
-      if (b.values.next !== undefined) b.values.next = stepNext(b).map(n => resolve(["step"], n)).filter(Boolean);
+      if (b.values.next !== undefined) {
+        b.values.next = nextEntries(b).map(x => {
+          const to = edgeTo(x) && resolve(["step"], edgeTo(x));
+          return !to ? null : typeof x === "string" ? to : { ...x, to };
+        }).filter(Boolean);
+      }
+      if (typeof b.values.on_error === "string" && b.values.on_error !== EXIT) {
+        const to = resolve(["step"], b.values.on_error);
+        if (to) b.values.on_error = to; else delete b.values.on_error;
+      }
       if (b.values.routes !== undefined) b.values.routes = stepRoutes(b).map(r => r.to === EXIT ? r : { ...r, to: resolve(["step"], r.to) || EXIT });
     }
   }
@@ -823,13 +871,15 @@ function nodeRows(b) {
   const known = new Set();
   for (const f of fieldsOf(b.section)) {
     known.add(f.key);
+    if (f.nodeType && !f.show(b.values)) continue;
     const v = b.values[f.key];
+    if (f.kind === "steptype" || f.kind === "onerror") continue;
     if (isRefField(f)) {
       // Unset references still get a row so there's a port to wire them up through
       if (v === undefined && f.show && !f.show(b.values)) continue;
       rows.push({ key: f.label || f.key, field: f, ref: true });
     } else if (f.kind === "lib") {
-      rows.push({ key: f.key, field: f, lib: true });
+      if (!f.show || f.show(b.values)) rows.push({ key: f.key, field: f, lib: true });
     } else if (f.kind === "next" || f.kind === "routes" || f.noPort) {
       continue;
     } else if (v !== undefined && v !== "") {
@@ -880,18 +930,30 @@ function stepRows(b, body) {
         outPort(`route:${i}`, color)));
     });
   } else {
-    const next = stepNext(b);
+    const next = nextEntries(b).map(x => edgeLabel(x) ? `${edgeTo(x)} (${edgeLabel(x)})` : edgeTo(x)).filter(Boolean);
     body.append(h("div", { class: "row next" },
       h("span", { class: "row-key" }, "next"),
-      next.length ? h("span", { class: "row-val" }, next.join(", ")) : h("span", { class: "pill out" }, "⏎ output"),
+      next.length ? h("span", { class: "row-val", title: next.join("\n") }, next.join(", ")) : h("span", { class: "pill out" }, "⏎ output"),
       outPort("next", color)));
   }
+  // Where the step's error goes when it fails (after its retries)
+  const onError = b.values.on_error;
+  const retries = isNum(b.values.retries) && Number(b.values.retries.$toml) > 0 ? `retry ${b.values.retries.$toml}×, then ` : "";
+  body.append(h("div", { class: "row error-row", title: "Drag from this port to the step that handles this step's errors" },
+    h("span", { class: "row-key" }, "on error"),
+    onError === EXIT ? h("span", { class: "pill exit" }, retries + "⏎ exit")
+      : typeof onError === "string" ? h("span", { class: "row-val" + (byName("step", onError) ? "" : " missing") }, retries + "→ " + onError)
+      : h("span", { class: "row-val dim" }, retries + "fail"),
+    outPort("error", "var(--c-error)")));
 }
 
 function buildNode(b) {
-  const el = h("div", { class: "node" + (b.section === "step" ? " step" : ""), "data-id": b.id, style: { "--tc": typeColor(b.section) } });
+  const nodeStep = b.section === "step" && !isAgentStep(b);
+  const el = h("div", { class: "node" + (b.section === "step" ? " step" : "") + (nodeStep ? " node-step" : ""), "data-id": b.id,
+                        style: { "--tc": nodeStep ? "var(--c-node)" : typeColor(b.section) } });
   const head = h("div", { class: "node-head" },
-    h("span", { class: "node-kind" }, b.section),
+    h("span", { class: "node-kind", title: nodeStep ? nodeType(stepTypeOf(b.values))?.description || "" : null },
+      nodeStep ? stepTypeOf(b.values) : b.section),
     h("span", { class: "node-name", title: b.name }, isSingle(b.section) ? (b.section === "agent" ? doc.name : "") : b.name),
   );
   if (b.section === "step") {
@@ -1000,13 +1062,13 @@ function renderEdges() {
     if (!a || !b) continue;
     const backwards = e.loop && b.x < a.x + 40;
     const d = backwards ? loopCurve(a, b) : curve(a, b);
-    const g = s("g", { class: "edge-group" + (e.loop ? " loop" : ""), "data-edge": e.id });
+    const g = s("g", { class: "edge-group" + (e.loop ? " loop" : "") + (e.cond ? " cond" : "") + (e.kind === "error" ? " error" : ""), "data-edge": e.id });
     if (ui.edge === e.id) g.classList.add("selected");
     if (focus) g.classList.add(focus.has(e.from.id) || focus.has(e.to.id) ? "lit" : "dim");
     const path = s("path", { class: "edge", d });
     path.style.setProperty("--ec", typeColor(e.from.section));
     g.append(path, s("path", { class: "edge-hit", d }));
-    if (e.kind === "route") {
+    if (e.label) {
       const mid = backwards ? { x: (a.x + b.x) / 2, y: Math.max(a.y, b.y) + 90 + Math.abs(a.x - b.x) * 0.08 } : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const label = s("text", { class: "edge-label", x: mid.x, y: mid.y - 5, "text-anchor": "middle" });
       label.textContent = e.label;
@@ -1176,6 +1238,11 @@ function renderInspector() {
   const panel = els.inspector;
   let b = ui.selected.size === 1 ? byId([...ui.selected][0]) : null;
   // With nothing selected, a flow or deployment shows its settings
+  panel.classList.remove("edge-insp");
+  if (!b && ui.edge && KIND === "flow") {
+    const e = edges().find(x => x.id === ui.edge);
+    if (e) { renderEdgeInspector(panel, e); return; }
+  }
   const settings = !b && !ui.selected.size && !ui.edge && !fileError && SECTIONS.find(sec => isHidden(sec));
   if (settings) b = settingsBlock(settings);
   panel.hidden = !b;
@@ -1189,7 +1256,7 @@ function renderInspector() {
       h("div", { class: "insp-kind" }, h("span", {}, KIND_DEFS[KIND].label), h("em", {}, doc.file)),
       h("div", { class: "insp-title-big" }, SCHEMA[b.section].title || b.section),
       h("div", { class: "hint" }, KIND === "flow"
-        ? "Place agents from the library, then drag from a step's next or route port to the step it hands its answer to. Steps with routes choose one path; a route can loop back to an earlier step or end the flow."
+        ? "Place agents from the library, or nodes (HTTP, functions, templates) with A, then drag from a step's next or route port to the step it hands its answer to. Click a wire to give it a condition. Steps with routes choose one path; a route can loop back to an earlier step or end the flow. Drag from on error to handle a step's failures."
         : "Add flows and connect them to inputs and outputs. An API or chat node sends each request to the node its output is wired to, and responds with what comes back into its response port. Run it with modulus run."),
     ));
   } else {
@@ -1222,10 +1289,18 @@ function renderInspector() {
 
   if (b.section === "step") panel.append(startSwitch(b));
 
-  const schemaFields = fieldsOf(b.section).filter(f => !f.show || f.show(b.values) || b.values[f.key] !== undefined);
-  if (schemaFields.length) {
+  // Fields of another node type share keys with this one's (a step's type decides which apply)
+  const schemaFields = fieldsOf(b.section).filter(f => f.nodeType ? f.show(b.values) : !f.show || f.show(b.values) || b.values[f.key] !== undefined);
+  const main = schemaFields.filter(f => !f.group);
+  if (main.length) {
     const sec = h("div", { class: "insp-section" });
-    for (const f of schemaFields) { const el = fieldEditor(b, f); if (el) sec.append(el); }
+    for (const f of main) { const el = fieldEditor(b, f); if (el) sec.append(el); }
+    panel.append(sec);
+  }
+  const errors = schemaFields.filter(f => f.group === "errors");
+  if (errors.length) {
+    const sec = h("div", { class: "insp-section" }, h("div", { class: "insp-title" }, "When it fails"));
+    for (const f of errors) { const el = fieldEditor(b, f); if (el) sec.append(el); }
     panel.append(sec);
   }
 
@@ -1392,11 +1467,13 @@ function fieldEditor(b, f) {
     }
     case "refs": wrap.append(labelFor(b, f), refsEditor(b, f)); if (f.hint) wrap.append(h("div", { class: "hint" }, f.hint)); break;
     case "lib": wrap.append(labelFor(b, f), libEditor(b, f)); break;
+    case "steptype": wrap.append(h("div", { class: "field-label" }, h("span", {}, "runs")), stepTypeEditor(b)); break;
+    case "onerror": wrap.append(h("div", { class: "field-label" }, h("span", {}, "then")), onErrorEditor(b)); break;
     case "prompt": wrap.append(labelFor(b, f), promptField(b, f)); break;
     case "next": {
       if (stepRoutes(b).length) return null;
-      wrap.append(labelFor(b, f), refsEditor(b, { ...f, kind: "refs", to: "step" }));
-      wrap.append(h("div", { class: "hint" }, "Every step listed gets this step's answer. Leave empty to make it the flow's output."));
+      wrap.append(labelFor(b, f), nextEditor(b));
+      wrap.append(h("div", { class: "hint" }, "Every step listed gets this step's answer, unless its edge has a condition that doesn't hold. Click a step (or its wire) to set a condition. Leave empty to make this the flow's output."));
       wrap.append(h("button", { class: "add-link", type: "button", onclick: () => addRoute(b) }, "+ Choose between paths instead (routes)"));
       break;
     }
@@ -1481,6 +1558,152 @@ function refsEditor(b, f) {
   }
   if (f.ordered && names.length > 1) box.append(h("div", { class: "hint" }, "Runs top to bottom. Drag to reorder."));
   return box;
+}
+
+// A step's `next` list. Entries keep their conditions; clicking one opens its edge.
+function nextEditor(b) {
+  const entries = nextEntries(b);
+  const box = h("div", { class: "chips", style: { "--tc": typeColor("step") } });
+  const write = list => { pushUndo(); b.values.next = list; changed({ inspector: true }); };
+  entries.forEach((entry, i) => {
+    const to = edgeTo(entry);
+    const label = edgeLabel(entry);
+    const dst = to && byName("step", to);
+    box.append(h("div", { class: "chip-row" + (dst ? "" : " missing") },
+      h("span", { class: "dot" }),
+      h("button", { class: "label link", type: "button", title: "Edit this edge's condition",
+                    onclick: () => { if (dst) selectEdge(`${b.id}.next.${i}>${dst.id}`); } },
+        to || "?", label ? h("span", { class: "detail" }, ` if ${label}`.replace(" if else", " otherwise")) : null),
+      h("button", { class: "icon-btn", type: "button", title: "Remove", onclick: () => write(entries.filter((_, j) => j !== i)) }, icon(ICON_X)),
+    ));
+  });
+  const remaining = blocks.filter(o => o.section === "step" && o !== b && !stepNext(b).includes(o.name));
+  if (remaining.length) {
+    const sel = h("select", { class: "select" }, h("option", { value: "" }, "Add step…"), remaining.map(o => h("option", { value: o.name }, o.name)));
+    sel.addEventListener("change", () => sel.value && write([...entries, sel.value]));
+    box.append(sel);
+  }
+  return box;
+}
+
+function selectEdge(id) {
+  ui.selected.clear();
+  ui.edge = id;
+  typingKey = null;
+  renderNodes(); renderEdges(); renderInspector();
+}
+
+// ---------- edge inspector ----------
+
+const CONDITION_OPS = ["==", "!=", ">", ">=", "<", "<=", "contains", "in", "exists"];
+
+// A typed value from a text box: numbers and true/false as such, [..] as a JSON list, else text
+function parseValue(text) {
+  const t = text.trim();
+  if (NUMBER_RE.test(t)) return { $toml: t };
+  if (t === "true" || t === "false") return t === "true";
+  if (t.startsWith("[")) { try { return fromEditable(JSON.parse(t)); } catch (_) { /* text */ } }
+  return text;
+}
+const valueText = v => v === undefined ? "" : isNum(v) ? v.$toml : typeof v === "string" ? v : JSON.stringify(toEditable(v));
+
+function renderEdgeInspector(panel, e) {
+  panel.hidden = false;
+  panel.replaceChildren();
+  panel.classList.add("edge-insp");
+  panel.style.setProperty("--tc", e.kind === "error" ? "var(--c-error)" : typeColor("step"));
+  const what = e.kind === "error" ? "error edge" : e.kind === "route" ? "route" : "edge";
+  panel.append(h("div", { class: "insp-head" },
+    h("div", { class: "insp-kind" }, h("span", {}, what), h("em", {}, doc.file)),
+    h("div", { class: "insp-title-big" }, `${e.from.name} → ${e.to.name}`)));
+  const sec = h("div", { class: "insp-section" });
+  panel.append(sec);
+  const remove = h("div", { class: "insp-foot" }, h("button", { class: "btn danger", type: "button", onclick: () => {
+    pushUndo(); disconnect(e); ui.edge = null; changed({ inspector: true });
+  } }, "Remove"));
+
+  if (e.kind === "error") {
+    sec.append(h("div", { class: "hint" }, `When ${e.from.name} fails (after its retries), ${e.to.name} gets the error instead of the flow failing. It's sent as “Error from ${e.from.name}”.`));
+    panel.append(remove);
+    return;
+  }
+  if (e.kind === "route") {
+    sec.append(h("div", { class: "hint" }, `Route “${e.label}” of ${e.from.name}. Routes are edited with the step.`),
+      h("button", { class: "btn", type: "button", onclick: () => select(e.from.id) }, `Edit ${e.from.name}'s routes`));
+    return;
+  }
+
+  const entries = nextEntries(e.from);
+  const entry = entries[e.index];
+  const cond = typeof entry === "object" && entry && entry.if && typeof entry.if === "object" ? entry.if : null;
+  const mode = typeof entry === "object" && entry?.else === true ? "else" : cond ? "if" : "always";
+  const write = (next, coalesce) => {
+    pushUndo(coalesce);
+    const list = [...nextEntries(e.from)];
+    list[e.index] = next;
+    e.from.values.next = list;
+    changed();
+  };
+  // Read the condition as it is now: several fields edit it without re-rendering the panel
+  const currentCond = () => {
+    const x = nextEntries(e.from)[e.index];
+    return x && typeof x === "object" && x.if && typeof x.if === "object" ? x.if : {};
+  };
+  const writeCond = (key, value, coalesce) => {
+    const c = { ...currentCond() };
+    if (value === undefined || value === "") delete c[key]; else c[key] = value;
+    if (key === "json" && value === undefined) { delete c.op; delete c.value; }
+    write({ to: e.to.name, if: c }, coalesce);
+  };
+
+  const modeField = h("div", { class: "field" }, h("div", { class: "field-label" }, h("span", {}, "taken")),
+    h("div", { class: "segmented" }, [["always", "always"], ["if", "if…"], ["else", "otherwise"]].map(([m, label]) => h("button", {
+      type: "button", class: m === mode ? "on" : "",
+      onclick: () => {
+        if (m === mode) return;
+        write(m === "always" ? e.to.name : m === "else" ? { to: e.to.name, else: true } : { to: e.to.name, if: {} });
+        renderInspector();
+      },
+    }, label))));
+  sec.append(modeField);
+
+  if (mode === "always") sec.append(h("div", { class: "hint" }, `${e.to.name} always gets ${e.from.name}'s answer.`));
+  if (mode === "else") sec.append(h("div", { class: "hint" }, `Taken when none of ${e.from.name}'s “if” edges are.`));
+  if (mode === "if") {
+    const text = (key, placeholder, hint) => {
+      const input = h("input", { class: "input", spellcheck: false, placeholder, value: cond?.[key] ?? "" });
+      input.addEventListener("input", () => writeCond(key, input.value === "" ? undefined : input.value, `${e.id}:${key}`));
+      return h("div", { class: "field" }, h("div", { class: "field-label" }, h("span", {}, key)), input, hint ? h("div", { class: "hint" }, hint) : null);
+    };
+    sec.append(h("div", { class: "hint" }, "Taken when the answer passes every test you fill in."));
+    sec.append(text("contains", "APPROVED", "The answer contains this (any case)"));
+    sec.append(text("regex", "^yes\\b", "The answer matches this regular expression"));
+
+    const json = h("input", { class: "input", spellcheck: false, placeholder: "risk", value: cond?.json ?? "" });
+    const op = h("select", { class: "select" }, CONDITION_OPS.map(o => h("option", { value: o, selected: o === (cond?.op || (cond?.value !== undefined ? "==" : "exists")) }, o)));
+    const value = h("input", { class: "input", spellcheck: false, placeholder: "0.8", value: valueText(cond?.value) });
+    json.addEventListener("input", () => writeCond("json", json.value || undefined, `${e.id}:json`));
+    op.addEventListener("change", () => {
+      const c = { ...currentCond(), json: json.value, op: op.value };
+      if (op.value === "exists") delete c.value;
+      write({ to: e.to.name, if: c });
+      renderInspector();
+    });
+    value.addEventListener("input", () => writeCond("value", value.value === "" ? undefined : parseValue(value.value), `${e.id}:value`));
+    sec.append(h("div", { class: "field" }, h("div", { class: "field-label" }, h("span", {}, "json field")),
+      h("div", { class: "cond-grid" }, json, op, value),
+      h("div", { class: "hint" }, "Reads the answer as JSON (also inside ```json fences): a dotted path like verdict or items.0.score")));
+    sec.append(text("function", "functions/checks.urgent", "A Python function given the answer; taken when it returns something truthy"));
+
+    const negate = cond?.not === true;
+    sec.append(h("div", { class: "field inline" },
+      Object.assign(h("div", { class: "field-label" }, h("span", {}, "not")), { style: "flex:1" }),
+      h("button", { class: "switch" + (negate ? " on" : ""), type: "button", role: "switch", "aria-checked": String(negate), "aria-label": "not",
+                    onclick: () => { writeCond("not", negate ? undefined : true); renderInspector(); } })));
+    const empty = !cond || !["contains", "regex", "json", "function"].some(k => cond[k] !== undefined && cond[k] !== "");
+    if (empty) sec.append(h("div", { class: "hint bad" }, "Fill in at least one test."));
+  }
+  panel.append(remove);
 }
 
 // ---------- prompt editor ----------
@@ -1598,6 +1821,41 @@ async function savePromptEditor(overwrite = false) {
 }
 
 // A step's agent or a flow node's flow: a name from the library, and a way to open it
+// What a step runs: an agent, or a node type. Switching drops the settings of the old type.
+function stepTypeEditor(b) {
+  const current = stepTypeOf(b.values);
+  const known = current === AGENT_STEP || nodeType(current);
+  const sel = h("select", { class: "select" + (known ? "" : " missing") },
+    h("option", { value: AGENT_STEP, selected: current === AGENT_STEP }, "An agent"),
+    h("optgroup", { label: "Nodes" }, nodeTypes().map(t => h("option", { value: t.name, selected: t.name === current },
+      `${t.label || t.name}${t.builtin ? "" : ` (${t.source})`}`))),
+    known ? null : h("option", { value: current, selected: true }, `${current} (missing)`),
+  );
+  sel.addEventListener("change", () => {
+    pushUndo();
+    const type = sel.value;
+    for (const f of fieldsOf("step")) if (f.nodeType && f.nodeType !== type && b.values[f.key] !== undefined && !(nodeType(type)?.fields || []).some(g => g.key === f.key)) delete b.values[f.key];
+    if (type === AGENT_STEP) { delete b.values.type; b.values.agent = b.values.agent || ""; }
+    else { b.values.type = type; delete b.values.agent; }
+    changed({ inspector: true });
+  });
+  const t = nodeType(current);
+  return h("div", {}, sel, t ? h("div", { class: "hint" }, t.description) : null);
+}
+
+// Where a step's error goes once its retries are used up
+function onErrorEditor(b) {
+  const value = b.values.on_error;
+  const others = blocks.filter(o => o.section === "step" && o !== b);
+  const sel = h("select", { class: "select" + (typeof value === "string" && value !== EXIT && !byName("step", value) ? " missing" : "") },
+    h("option", { value: "", selected: value === undefined }, "Fail the flow (the request gets the error)"),
+    h("option", { value: EXIT, selected: value === EXIT }, "End the flow, answering with the error"),
+    h("optgroup", { label: "Send the error to a step" }, others.map(o => h("option", { value: o.name, selected: o.name === value }, o.name))),
+  );
+  sel.addEventListener("change", () => { setValue(b, "on_error", sel.value || undefined); renderInspector(); });
+  return h("div", {}, sel, h("div", { class: "hint" }, "Or drag from the step's on error port to the step that should handle it."));
+}
+
 function libEditor(b, f) {
   const name = b.values[f.key] || "";
   const items = libraryList(f.lib);
@@ -1810,6 +2068,11 @@ function menuItems(q) {
       const name = await createFile("agent", { open: false });
       if (name) add("step", { values: { agent: name }, name });
     } });
+    for (const t of nodeTypes()) {
+      if (match(t.name, t.label, t.description)) {
+        items.push({ group: "Nodes", section: "step", label: t.label || t.name, desc: t.description, run: () => add("step", { values: { type: t.name }, name: t.name }) });
+      }
+    }
   } else if (KIND === "deployment") {
     if (fitsConnection("flow", m.connectFrom)) {
       for (const f of libraryList("flow")) {

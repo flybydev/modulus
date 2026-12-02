@@ -11,14 +11,16 @@ flow on it and pass the output on; console and file nodes write it out; when it 
 api or chat node the request came in on, it becomes the response.
 """
 import json
+import sys
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from modulus.core.models.deployment import DeploymentConfig, NodeConfig, SERVER_NODES
-from modulus.core.resources.flow import Flow, plain_text
+from modulus.core.resources.flow import Flow, FlowError, plain_text
 from modulus.core.resources.memory import Memory
 
 
@@ -33,6 +35,8 @@ class Event:
     trace: List[Dict[str, Any]] = field(default_factory=list)
     # Called with progress events as flows run (see Flow.run), for chats that show it live
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None
+    # Why there's no response, when something failed: {"message", "flow", "step"}
+    error: Optional[Dict[str, Any]] = None
 
 
 def request_text(body: Any):
@@ -80,15 +84,29 @@ class Deployment:
         return self.push(origin, text, session_id, on_event)
 
     def push(self, origin: str, text: str, session_id: Optional[str] = None, on_event=None) -> Event:
+        """
+        Send a value from node `origin` through the deployment. Failures don't raise: they end the
+        event with `error` set, and the trace of what ran before.
+        """
         event = Event(origin, session_id=session_id, query=text, on_event=on_event)
         with self.lock:
-            self._deliver_from(origin, text, event, depth=0)
+            try:
+                self._deliver_from(origin, text, event, depth=0)
+            except FlowError as e:
+                print(f"[modulus] deployment {self.name}: {e}", file=sys.stderr)
+                event.error = {"message": str(e), "flow": e.flow, "step": e.step}
+            except Exception as e:
+                print(f"[modulus] deployment {self.name}: {origin} failed:", file=sys.stderr)
+                traceback.print_exc()
+                event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": None}
         return event
 
     def run_text_nodes(self) -> None:
         for node in self.nodes_of("text"):
             print(f"[modulus] {node.name}: running")
-            self.push(node.name, str(node.params.get("text", "")))
+            event = self.push(node.name, str(node.params.get("text", "")))
+            if event.error:
+                print(f"[modulus] {node.name}: {event.error['message']}", file=sys.stderr)
 
     def _deliver_from(self, source: str, value: str, event: Event, depth: int) -> None:
         if depth > 50:
@@ -119,7 +137,12 @@ class Deployment:
             started = time.monotonic()
             if event.on_event:
                 event.on_event({"event": "flow", "node": node.name, "flow": flow.name})
-            result = flow.run(value, session_id=event.session_id, query=event.query, on_event=event.on_event)
+            try:
+                result = flow.run(value, session_id=event.session_id, query=event.query, on_event=event.on_event)
+            except FlowError as e:
+                event.trace.append({"node": node.name, "flow": flow.name, "input": value, "output": None,
+                                    "steps": e.trace, "error": str(e), "elapsed": round(time.monotonic() - started, 3)})
+                raise
             event.trace.append({"node": node.name, "flow": flow.name, "input": value, "output": result.output,
                                 "steps": result.trace, "elapsed": round(time.monotonic() - started, 3)})
             self._deliver_from(node.name, result.output, event, depth + 1)
@@ -148,7 +171,8 @@ class Deployment:
             if node.type == "flow":
                 flow = self.flows.get(node.flow)
                 entry.update(flow=node.flow, steps=list(flow.config.steps) if flow else [],
-                             agents=flow.agent_names() if flow else [])
+                             agents=flow.agent_names() if flow else [],
+                             step_types={n: s.type for n, s in flow.config.steps.items()} if flow else {})
             return entry
 
         return {

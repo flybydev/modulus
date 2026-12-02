@@ -25,6 +25,41 @@ function agentMemories(v) {
   return list.map(n => byName("memory", n)?.values).filter(Boolean);
 }
 
+// A flow step runs an agent, or a node type: http, function, template, ... and the project's own
+// nodes/<name>/ folders. Each node type's fields come from its node.toml, through the library.
+const AGENT_STEP = "agent";
+const stepTypeOf = v => (v && typeof v.type === "string" && v.type) || AGENT_STEP;
+const nodeTypes = () => (typeof library !== "undefined" && library.node_types) || [];
+const nodeType = name => nodeTypes().find(t => t.name === name);
+
+let stepFieldsCache = { types: null, fields: [] };
+function stepFields() {
+  const types = nodeTypes();
+  if (stepFieldsCache.types === types) return stepFieldsCache.fields;
+  const isAgent = v => stepTypeOf(v) === AGENT_STEP;
+  const fields = [
+    { key: "type", kind: "steptype" },
+    { key: "agent", kind: "lib", lib: "agent", required: isAgent, show: isAgent },
+  ];
+  for (const t of types) {
+    const own = v => stepTypeOf(v) === t.name;
+    for (const f of t.fields) {
+      fields.push({ ...f, nodeType: t.name, show: own, required: f.required ? own : false,
+                    hint: [f.hint, f.template ? "Fills in {placeholders}" : null].filter(Boolean).join(". ") || undefined });
+    }
+  }
+  fields.push(
+    { key: "next", kind: "next" },
+    { key: "routes", kind: "routes" },
+    { key: "retries", kind: "number", group: "errors", placeholder: "0", hint: "Run the step again this many times if it fails" },
+    { key: "retry_delay", kind: "number", group: "errors", placeholder: "1", hint: "Seconds before the first retry; doubles after each", show: v => v.retries !== undefined },
+    { key: "timeout", kind: "number", group: "errors", placeholder: "no limit", hint: "Seconds the step may take" },
+    { key: "on_error", kind: "onerror", group: "errors" },
+  );
+  stepFieldsCache = { types, fields };
+  return fields;
+}
+
 // Deployment nodes whose output another node can take as its input
 const SOURCES = ["text", "api", "chat", "flow"];
 const inputField = (extra = {}) => ({
@@ -116,12 +151,9 @@ const KIND_DEFS = {
     graph: true,
     schema: {
       step: {
-        desc: "An agent in this flow",
-        fields: [
-          { key: "agent", kind: "lib", lib: "agent", required: true },
-          { key: "next", kind: "next" },
-          { key: "routes", kind: "routes" },
-        ],
+        desc: "A step in this flow: an agent, or a node that runs without a model",
+        // Built on use: node types come from the project (see stepFields)
+        get fields() { return stepFields(); },
         defaults: () => ({ agent: "", next: [] }),
       },
       flow: {

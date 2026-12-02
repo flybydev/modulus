@@ -368,13 +368,14 @@ async function applyRunning() {
     if (failed.length) {
       const r = failed[0];
       const problems = r.problems || [];
-      showBanner(`${r.deployment} wasn't updated (it keeps running as before): ${problems[0] || "unknown error"}` +
+      const what = r.started ? `${r.deployment} couldn't start` : `${r.deployment} wasn't updated (it keeps running as before)`;
+      showBanner(`${what}: ${problems[0] || "unknown error"}` +
         (problems.length > 1 ? ` (+${problems.length - 1} more; see modulus verify)` : ""), [["Dismiss", hideBanner]]);
       $("banner").title = problems.join("\n");
       toast("Not applied", 1500);
       return;
     }
-    const parts = data.results.map(r => r.changed?.length
+    const parts = data.results.map(r => r.started ? `${r.deployment} started${r.port ? ` on port ${r.port}` : ""}` : r.changed?.length
       ? `${r.deployment} updated (${r.changed.length} file${r.changed.length > 1 ? "s" : ""})` : `${r.deployment} already up to date`);
     const notes = data.results.flatMap(r => r.notes || []);
     toast(parts.join(" · ") + (notes.length ? ` · ${notes[0]}` : ""), notes.length ? 5000 : 2600);

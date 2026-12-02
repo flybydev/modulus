@@ -9,7 +9,8 @@ Sketches are proposals, not decisions. Check them against the code before buildi
 A project is a directory (see the README):
 
 - `agents/<name>.toml` holds one agent with its own provider, LLM, tools and memory.
-- `flows/<name>.toml` holds steps that run agents, wired with `next` and `routes`; loops are capped by `max_rounds`.
+- `flows/<name>.toml` holds steps that run agents or nodes (`type = "http"`, ...), wired with `next` (with optional conditions) and `routes`; loops are capped by `max_rounds`. Steps take `retries`, `retry_delay`, `timeout` and `on_error`.
+- `nodes/<name>/` (optional) holds a project's own node types: `node.toml` (manifest) and `node.py`.
 - `deployments/<name>.toml` holds api, chat, text, console and file nodes wired to flows.
 - `modulus.toml` holds `[vars]` only.
 
@@ -20,13 +21,14 @@ A project is a directory (see the README):
 | Config models and parsing | `modulus/core/models/`, `modulus/core/parser.py`, `modulus/core/project.py` |
 | Building runtime objects | `modulus/core/build.py` |
 | Agent: tool loop, memory recall and save, progress events | `modulus/core/resources/agent.py` |
-| Flow engine: scheduler, joins, routes, loops, progress events | `modulus/core/resources/flow.py` |
+| Flow engine: scheduler, joins, conditions, routes, loops, retries and errors, progress events | `modulus/core/resources/flow.py` |
+| Node types: manifest loading, NodeContext, templates; built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
 | Deployment graph and HTTP server | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/fastapi_runtime.py` |
 | Chat page | `modulus/core/resources/runtime/static/chat.{html,js,css}` |
 | CLI | `modulus/cli/commands/*.py` (`verify.py` holds every config check) |
 | Editor server (file API, line-level TOML patching) | `modulus/editor/server.py`, `modulus/editor/document.py` |
 | Editor UI | `modulus/editor/static/kinds.js` (schemas per file kind), `app.js` (canvas), `library.js` (sidebar, navigation, file cache) |
-| Tests | `tests/test_flow.py`, `tests/test_editor.py`, `tests/test_memory.py` |
+| Tests | `tests/test_flow.py`, `tests/test_nodes.py`, `tests/test_editor.py`, `tests/test_memory.py`, `tests/test_live.py` |
 
 Run the tests with `pytest`, from a venv with `pip install -e '.[dev]'`. The editor and chat page
 have only been driven in jsdom, never checked in a real browser (see [Browser check](#browser-check-of-the-ui)).
@@ -64,34 +66,34 @@ slowest part of building agents, and it slows every other change down.
 **Done when:** you edit a prompt in the editor, press Test, and see the new behavior without
 restarting anything.
 
-### Reliability in flows
+### Reliability in flows (partly done)
 
-**Why.** Three things make flows fragile and slow today:
+**Done:** per-step `retries` (doubling `retry_delay`), `timeout` and `on_error = "<step>" | "@exit"`;
+failed requests answer with `{error, flow, step}` instead of a bare 500; errors that retrying can't
+fix (`NodeError(retry=False)`, e.g. an HTTP 404) skip the retries. Agent timeouts are cooperative:
+the deadline is passed to each LLM request as its HTTP timeout and checked between tool rounds and
+while streaming. A node step with a `timeout` runs in a thread that's abandoned when it runs over.
 
-- One failed LLM call (a timeout, a rate limit, Ollama restarting) fails the whole request.
+**Still slow:**
+
+- One request at a time per deployment, because of the global lock in `Deployment.push`.
 - Parallel branches run one after another.
-- A deployment handles one request at a time, because of the global lock in `Deployment.push`.
 
 **Sketch.**
 
-- **Per-step settings:** `timeout`, `retries` (with backoff) and `on_error = "<step>" | "@exit"`.
-  A step that still fails after its retries follows `on_error`, and the error text becomes its output.
-- **Per-LLM settings:** `timeout` and `retries` in the `[llm.x]` block, for transient API errors.
 - **Concurrency:** agents keep per-request state (`last_tool_calls`, `last_memory_events`,
-  `last_answered`, `on_event`). Move that into a per-call result object so one agent can serve
+  `last_answered`, `on_event`, `_deadline`). Move that into a per-call result object so one agent can serve
   several requests at once, then drop the global lock (or make it per agent, to protect local
   models).
 - **Parallel branches:** the scheduler in `Flow.run` picks one ready step at a time. Instead, run
   all ready steps in a thread pool per wave. Conversation and vector memory need locks for writes
   (`LocalMemory` saves to disk).
+- **Per-LLM retries:** `retries` on `[llm.x]` for transient API errors inside one step, so a step's
+  retries don't redo its tool calls.
 
-**Touches:** `agent.py`, `flow.py`, `deployment.py`, `build.py`, `verify.py` (validate the new keys),
-`kinds.js` (fields), README.
+**Touches:** `agent.py`, `flow.py`, `deployment.py`, `build.py`.
 
-**Done when:**
-
-- A fan-out of two API-model agents takes the time of one, not two.
-- Killing Ollama mid-request ends in `on_error`, not an HTTP 500.
+**Done when:** a fan-out of two API-model agents takes the time of one, not two.
 
 ### Run history
 
@@ -121,53 +123,60 @@ run after changing a prompt.
 
 ## Soon after
 
-### More node types: pull and push data outside Modulus
+### More node types: pull and push data outside Modulus (flow steps done)
 
-**Why.** Today every flow step is an agent, and a deployment's only outside connections are
-incoming HTTP requests and chat. Real flows need to fetch data (an API, a web page, a database, a
-sensor) and send results somewhere (a webhook, Slack, a file, another service) as steps of their
-own. Pulling data in as an agent *tool* costs an LLM call and depends on the model choosing to
-call it.
+**Done:** flow steps take a `type`. Node types are folders with a `node.toml` manifest (fields,
+version, `requires`) and a `node.py` (`run(input, config, ctx)`, optional `check(config)`). The
+built-ins (`http`, `function`, `template`, `read_file`, `write_file`) live in
+`modulus/core/nodes/builtin/` in that format, and a project adds its own in `nodes/<name>/`. The editor
+builds forms from the manifests (`library.node_types`, `stepFields()` in `kinds.js`), and `verify`
+checks settings against them. Templates (`{input}`, `{from.step}`, `{input.json.path}`, `{vars.X}`,
+`{env.X}`, `|url`, `|json`) are in `modulus/core/nodes/text.py`.
 
-**Sketch: non-agent steps in flows.** A step gets a `type`: `agent` (the default) or one of the
-types below. Every step has the same interface: text in, text out. So they wire, join, route
-and loop like agents, and show in traces and live activity.
-
-| Step type | What it does | Config sketch |
-| --- | --- | --- |
-| `http` | Calls a URL. Its output is the response body (optionally a JSON path into it). | `method`, `url` (with `{input}` and `{vars.X}` templating), `headers`, `body`, `json_path`, `timeout` |
-| `function` | Runs a Python function directly, with the input text as its argument. | `function = "functions/fetch.weather"` (same loader as tools) |
-| `template` | Reshapes text with no model call: combines inputs, wraps them in instructions, extracts a field. | `template = "Summarize for a pilot:\n{from.researcher}"`, or `json_path` |
-| `webhook` | Pushes its input to an outside URL, then passes the input on unchanged (or the response). | `url`, `method`, `headers`, `pass = "input"\|"response"` |
-| `read` / `write` | Reads a file into the flow, or writes the flow's text to one. | `path`, `append` |
-
-Routes on non-agent steps can only use `contains` / `regex`, since there's no agent to choose.
-
-**Sketch: deployment nodes.**
+**Still to do: deployment nodes.**
 
 | Node | Kind | What it does |
 | --- | --- | --- |
-| `schedule` | source | Fires on an interval or cron (`every = "15m"` or `cron = "0 * * * *"`), with fixed `text` or the output of a `fetch`. |
+| `schedule` | source | Fires on an interval or cron (`every = "15m"` or `cron = "0 * * * *"`), with fixed `text`. |
 | `fetch` | source | Polls a URL; emits when the content changes, or every time. |
 | `webhook` | sink | POSTs what arrives to a URL (Slack, Discord, an internal service), templated. |
 | `mqtt` / `grpc` | source and sink | For the drone: subscribe to telemetry or events, publish commands. Probably optional extras, not core dependencies. |
 
-**Design points:**
+Deployment nodes could use the same manifest format with a `[node] kind = "source" | "sink"` and a
+`start(config, emit)` / `receive(text, config)` entry point, so the repository below can carry both.
 
-- **Secrets in headers:** use `@env:` / `@var:` (`resolve_value` in `build.py`).
-- **Templating:** use one small, safe templating syntax everywhere (`{input}`, `{from.<step>}`,
-  `{vars.X}`, `{session_id}`). Not Jinja, not eval.
-- **Timeouts and retries:** shared with the reliability item.
-- **Editor:** each type is a section/fields entry in `kinds.js`. A flow step's `type` field
-  switches which fields show, as `memory.type` does. Steps that aren't agents get a different
-  color and no "Open agent".
+**Touches:** `deployment.py` (scheduler thread, new nodes), `models/deployment.py`, `verify.py`, `kinds.js`, README.
 
-**Touches:** `models/flow.py` (step type and params), `parser.py`, `flow.py` (a `StepRunner`
-interface; agents become one implementation), new `modulus/core/resources/steps/`,
-`deployment.py` (scheduler thread, new nodes), `verify.py`, `kinds.js`, README.
+**Done when:** a deployment can run `http (fetch weather) → analyst → http (post to Slack)` every 15
+minutes with no chat or API involved.
 
-**Done when:** a flow can run `http (fetch weather) → analyst → webhook (post to Slack)`, and a
-deployment can run it every 15 minutes with no chat or API involved.
+### A repository of nodes and flows
+
+**Why.** People will write the same nodes (Slack, Notion, a database query) and the same flows
+(research-verify loops, triage). Sharing them should be a download, not a copy-paste.
+
+**What's in place for it:** a node type is already a self-contained folder with a versioned
+manifest that lists its pip `requires`, and the engine, editor and `verify` only learn about nodes
+through `load_node_types()` (`modulus/core/nodes/__init__.py`), which merges built-ins and
+`nodes/<name>/`. Flows and agents are single files that refer to each other by name.
+
+**Sketch.**
+
+- **Commands:** `modulus add node <name>[@version]` downloads a folder into `nodes/<name>/` and
+  offers to `pip install` its `requires`; `modulus add flow <name>` downloads `flows/<name>.toml`
+  plus the agents (`agents/`, `prompts/`) and node types it uses, refusing to overwrite files that
+  differ. `modulus search <text>` lists matches.
+- **Index:** a static JSON index (a Git repo or a bucket) of `{name, kind, version, description,
+  url, sha256}`; packages are tarballs of the folder. No server code needed to start.
+- **Lock file:** `modulus.lock` records what was added, from where, at what version and hash, so
+  `modulus add` is reproducible and `modulus outdated` can compare.
+- **Manifest additions:** `modulus = ">=0.3"` (compatible engine versions), `license`, `homepage`,
+  `examples` (a flow snippet the editor can paste).
+- **Trust:** nodes are code. Show the source and `requires` before installing; never run a
+  downloaded `node.py` until it's added. A flow alone is just TOML, but it can reference functions.
+- **Editor:** a "Browse" tab in the library listing the index, with Add buttons.
+
+**Touches:** new `modulus/cli/commands/add.py`, `modulus/core/nodes/__init__.py` (version checks), `library.js`.
 
 ### Control over what each step sees
 
@@ -183,14 +192,14 @@ only the latest input. Routing also depends on the model writing a `ROUTE:` line
 - **Structured outputs:** a step can declare `output_schema = { verdict = "approved|revise", notes = "string" }`.
   - The agent is asked for JSON. Use the provider's JSON or structured mode where there is one;
     otherwise validate and retry once.
-  - Routes can match fields: `{ label = "approved", to = "@exit", where = { verdict = "approved" } }`.
+  - Edges and routes can already test fields (`if = { json = "verdict", value = "approved" }`); a
+    schema makes that reliable instead of depending on the model happening to write JSON.
   - The flow output can be one field (`output = "notes"`).
 - **Labels:** inputs are currently labeled `## From <step>`. Optionally include the agent's name when
   it differs from the step's name (`## From second_opinion (analyst)`), a one-line change in
   `Flow._compose`.
 
-**Touches:** `flow.py` (`_compose`, `pick_route`), `models/flow.py`, `parser.py`, `verify.py`,
-`kinds.js` (routes editor: a `where` field).
+**Touches:** `flow.py` (`_compose`), `models/flow.py`, `parser.py`, `verify.py`, `kinds.js`.
 
 ### Flows as steps (subflows)
 

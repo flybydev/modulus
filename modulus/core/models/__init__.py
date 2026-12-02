@@ -5,7 +5,7 @@
 from .agent import AgentConfig
 from .deployment import DeploymentConfig, NodeConfig
 from .embedding import EmbeddingConfig
-from .flow import FlowConfig, RouteConfig, StepConfig
+from .flow import ConditionConfig, EdgeConfig, FlowConfig, RouteConfig, StepConfig
 from .llm import LLMConfig
 from .memory import MemoryConfig
 from .provider import ProviderConfig

@@ -164,17 +164,20 @@ class Agent:
             return ToolResult(call.id, call.name, f"Error: {type(e).__name__}: {e}", is_error=True)
 
     def message(self, input_text: str, injected_prompt: str = None, session_id: Optional[str] = None,
-                query: Optional[str] = None, save: bool = True) -> str:
+                query: Optional[str] = None, save: bool = True, timeout: Optional[float] = None) -> str:
         """
         Answer `input_text`, calling tools as needed. `query` is the user's request in plain words,
         used to search memory and to save the exchange (defaults to `input_text`); `session_id`
         selects the conversation history, if the agent has conversation memory. With save=False
-        the exchange isn't saved to memory (see `save`).
+        the exchange isn't saved to memory (see `save`). With a `timeout` (seconds), raises
+        TimeoutError once the model calls have taken that long.
         """
         query = query if query is not None else input_text
         self.last_tool_calls = []
         self.last_memory_events = []
         self.last_thinking = []
+        self._deadline = time.monotonic() + timeout if timeout else None
+        self._timeout = timeout
         if not self.memories:
             reply, self.last_answered = self._answer(input_text, self._system_prompt(injected_prompt))
             return reply
@@ -205,10 +208,27 @@ class Agent:
         messages: List[Message] = [*(history or []), Message(role="user", content=input_text)]
 
         def chat():
+            extra = {}
+            deadline = getattr(self, "_deadline", None)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"timed out after {self._timeout:g}s")
+                extra["timeout"] = remaining
             # Stream only when someone is watching (a chat with live progress)
-            extra = {"on_delta": lambda kind, text: self.on_event({"event": "delta", "kind": kind, "text": text})} \
-                if self.on_event else {}
-            response = self.llm.chat(messages, system=system, tools=tool_specs or None, **extra)
+            if self.on_event:
+                def on_delta(kind, text):
+                    if deadline is not None and time.monotonic() > deadline:
+                        raise TimeoutError(f"timed out after {self._timeout:g}s")
+                    self.on_event({"event": "delta", "kind": kind, "text": text})
+                extra["on_delta"] = on_delta
+            try:
+                response = self.llm.chat(messages, system=system, tools=tool_specs or None, **extra)
+            except Exception as e:
+                # Each provider's own timeout error, as one kind of error
+                if deadline is not None and time.monotonic() >= deadline and not isinstance(e, TimeoutError):
+                    raise TimeoutError(f"timed out after {self._timeout:g}s") from e
+                raise
             if response.thinking:
                 self.last_thinking.append(response.thinking)
             self.last_stop_reason = response.stop_reason

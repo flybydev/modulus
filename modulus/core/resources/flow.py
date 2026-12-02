@@ -3,11 +3,17 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Runs a flow: agents wired into a graph, with branches, joins and loops.
+Runs a flow: agents and nodes (http, function, template, ...) wired into a graph, with branches,
+joins and loops.
 
-Steps with `next` pass their output to every step listed. Steps with `routes` pass it to exactly
-one: a route whose `contains`/`regex` matches the output, else the one the agent picked by ending
-its reply with "ROUTE: <label>", else a fallback. A route to "@exit" ends the flow.
+Steps with `next` pass their output to every step listed whose condition holds: entries without
+an `if` always, `if = {...}` entries when the output passes the test, and `else = true` entries
+when none of the conditional ones did. Steps with `routes` pass it to exactly one: a route whose
+condition holds, else the one the agent picked by ending its reply with "ROUTE: <label>", else a
+fallback. A route to "@exit" ends the flow.
+
+A step that fails is tried again `retries` times. If it still fails, its error goes to its
+`on_error` step (or ends the flow, with "@exit"); a step without `on_error` fails the flow.
 
 Edges that lead back to a step that's still upstream (found by a depth-first walk from the start
 steps) are loops; each may be followed at most max_rounds - 1 times. The other edges form a DAG,
@@ -15,12 +21,19 @@ and a step only runs once no other pending step can still reach it through them,
 several branches lead to waits for all of them.
 """
 import json
+import os
 import re
+import sys
+import threading
 import time
+import traceback
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from modulus.core.models.flow import EXIT, FlowConfig, RouteConfig, StepConfig
+from modulus.core.models.flow import EXIT, ConditionConfig, EdgeConfig, FlowConfig, RouteConfig, StepConfig
+from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
+from modulus.core.nodes.text import as_text, json_path, loads_loose
 from modulus.core.resources.agent import Agent
 
 MAX_STEP_RUNS = 200
@@ -35,6 +48,92 @@ class FlowResult:
     trace: List[Dict[str, Any]] = field(default_factory=list)
 
 
+class FlowError(Exception):
+    """A step failed and nothing handles its error (it has no `on_error`)."""
+
+    def __init__(self, message: str, flow: str, step: Optional[str], trace: List[Dict[str, Any]]):
+        super().__init__(message)
+        self.flow = flow
+        self.step = step
+        self.trace = trace
+
+
+# Errors that explain themselves: shown as their message, without a traceback
+EXPECTED_ERRORS = (NodeError, TemplateError, TimeoutError)
+
+
+def error_text(error: BaseException) -> str:
+    if isinstance(error, EXPECTED_ERRORS):
+        return str(error)
+    return f"{type(error).__name__}: {error}"
+
+
+# ----------------------------
+# Conditions
+# ----------------------------
+
+# Condition functions by (path, file modification time), so an edited file is loaded again
+_functions: Dict[Tuple[str, float], Callable] = {}
+
+
+def _condition_function(path: str) -> Callable:
+    from modulus.core.build import load_function
+    module = path.rsplit(".", 1)[0] + ".py"
+    key = (path, os.path.getmtime(module) if os.path.isfile(module) else 0.0)
+    if key not in _functions:
+        _functions[key] = load_function(path)
+    return _functions[key]
+
+
+def _compare(actual: Any, op: str, expected: Any) -> bool:
+    if op == "exists":
+        return True
+    if op in ("==", "!="):
+        if isinstance(expected, (int, float)) and not isinstance(expected, bool):
+            try:
+                same = float(actual) == float(expected)
+            except (TypeError, ValueError):
+                same = False
+        elif isinstance(expected, str) and isinstance(actual, str):
+            same = actual.strip().lower() == expected.strip().lower()
+        else:
+            same = actual == expected
+        return same if op == "==" else not same
+    if op in (">", ">=", "<", "<="):
+        try:
+            a, b = float(actual), float(expected)
+        except (TypeError, ValueError):
+            return False
+        return {">": a > b, ">=": a >= b, "<": a < b, "<=": a <= b}[op]
+    if op == "contains":
+        if isinstance(actual, list):
+            return expected in actual
+        return str(expected).lower() in as_text(actual).lower()
+    if op == "in":
+        return isinstance(expected, list) and actual in expected
+    raise ValueError(f"unknown op '{op}'")
+
+
+def condition_holds(condition: ConditionConfig, output: str) -> bool:
+    """Whether a step's output passes a condition (every test in it must hold)."""
+    results = []
+    if condition.contains is not None:
+        results.append(condition.contains.lower() in output.lower())
+    if condition.regex is not None:
+        results.append(re.search(condition.regex, output, re.IGNORECASE) is not None)
+    if condition.json is not None:
+        op = condition.op or ("==" if condition.value is not None else "exists")
+        try:
+            actual = json_path(loads_loose(output), condition.json)
+            results.append(_compare(actual, op, condition.value))
+        except (ValueError, KeyError):
+            results.append(False)   # not JSON, or no such field
+    if condition.function is not None:
+        results.append(bool(_condition_function(condition.function)(output)))
+    held = all(results)
+    return not held if condition.negate else held
+
+
 def starts_of(flow: FlowConfig) -> List[str]:
     """The steps the flow's input goes to: `start`, or every step nothing points to."""
     if flow.start:
@@ -44,9 +143,29 @@ def starts_of(flow: FlowConfig) -> List[str]:
 
 
 def edge_targets(step: StepConfig) -> List[str]:
-    """Steps this one can pass its output to (not @exit), in file order."""
-    names = list(step.next) + [r.to for r in step.routes]
+    """Steps this one can pass its output (or its error) to (not @exit), in file order."""
+    names = [e.to for e in step.next] + [r.to for r in step.routes] + ([step.on_error] if step.on_error else [])
     return [n for n in dict.fromkeys(names) if n != EXIT]
+
+
+def take_edges(edges: List[EdgeConfig], output: str) -> Tuple[List[str], List[str]]:
+    """The steps `next` sends this output to, and the ones whose condition didn't hold."""
+    taken, skipped = [], []
+    matched = False
+    for edge in edges:
+        if edge.conditional:
+            if condition_holds(edge.condition, output):
+                taken.append(edge.to)
+                matched = True
+            else:
+                skipped.append(edge.to)
+    for edge in edges:
+        if edge.otherwise:
+            (skipped if matched else taken).append(edge.to)
+        elif not edge.conditional:
+            taken.append(edge.to)
+    order = [e.to for e in edges]
+    return sorted(dict.fromkeys(taken), key=order.index), [s for s in dict.fromkeys(skipped) if s not in taken]
 
 
 def back_edges(flow: FlowConfig, starts: List[str]) -> Set[Tuple[str, str]]:
@@ -113,9 +232,7 @@ def pick_route(routes: List[RouteConfig], reply: str) -> Tuple[RouteConfig, str,
     output = ROUTE_LINE.sub("", reply).strip() if chosen else reply.strip()
 
     for route in routes:
-        if route.contains and route.contains.lower() in output.lower():
-            return route, output, "matched"
-        if route.regex and re.search(route.regex, output, re.IGNORECASE):
+        if route.condition is not None and condition_holds(route.condition, output):
             return route, output, "matched"
 
     if chosen:
@@ -128,12 +245,24 @@ def pick_route(routes: List[RouteConfig], reply: str) -> Tuple[RouteConfig, str,
     return (open_routes or routes)[0], output, "fallback"
 
 
+@dataclass
+class Arrival:
+    """Something a step receives: the flow's input, another step's output, or another step's error."""
+    source: str
+    text: str
+    error: bool = False
+
+
 class Flow:
-    def __init__(self, config: FlowConfig, agents: Dict[str, Agent]):
-        """`agents` maps the agent names the steps use to built agents."""
+    def __init__(self, config: FlowConfig, agents: Dict[str, Agent], node_types: Optional[NodeTypes] = None,
+                 root: Path = Path("."), vars: Optional[Dict[str, Any]] = None):
+        """`agents` maps the agent names the steps use to built agents; `node_types` has the other steps' types."""
         self.name = config.name
         self.config = config
         self.agents = agents
+        self.node_types = node_types or NodeTypes()
+        self.root = root
+        self.vars = vars or {}
         self.starts = starts_of(config)
         self.loops = back_edges(config, self.starts)
         self.reach = forward_reach(config, self.loops)
@@ -160,82 +289,32 @@ class Flow:
         return list(reversed(order))
 
     def agent_names(self) -> List[str]:
-        return list(dict.fromkeys(step.agent for step in self.config.steps.values()))
+        return list(dict.fromkeys(step.agent for step in self.config.steps.values() if step.is_agent))
 
     def run(self, input_text: str, session_id: Optional[str] = None, query: Optional[str] = None,
             on_event: Optional[Callable[[Dict[str, Any]], None]] = None) -> FlowResult:
         """
         Run the flow on `input_text`. `on_event` is called as it goes: {"event": "step"} when a
-        step's agent starts, "tool" when it calls a tool, and "step_done" with where its answer went.
+        step starts, "tool" when its agent calls a tool, "retry" when it failed and runs again,
+        and "step_done" with where its answer (or error) went.
+
+        Raises FlowError when a step fails and has no `on_error`.
         """
         query = query if query is not None else input_text
         emit = on_event or (lambda event: None)
         if not self.starts:
             what = "has no steps: add an agent to it" if not self.config.steps else "has no start step"
-            raise ValueError(f"Flow '{self.name}' {what} (flows/{self.name}.toml)")
-        pending: Dict[str, List[Tuple[str, str]]] = {name: [(INPUT, input_text)] for name in self.starts}
+            raise FlowError(f"Flow '{self.name}' {what} (flows/{self.name}.toml)", self.name, None, [])
+        pending: Dict[str, List[Arrival]] = {name: [Arrival(INPUT, input_text)] for name in self.starts}
         last_output: Dict[str, str] = {}
         runs: Dict[str, int] = {}
         loop_counts: Dict[Tuple[str, str], int] = {}
         results: List[Tuple[str, str]] = []
         trace: List[Dict[str, Any]] = []
-        # Each step's latest run, saved to its agent's memory when the flow ends
+        # Each agent step's latest run, saved to its agent's memory when the flow ends
         final: Dict[str, Tuple[Agent, str, bool, list, Dict[str, Any]]] = {}
 
-        for _ in range(MAX_STEP_RUNS):
-            if not pending:
-                break
-            name = self._next_ready(pending)
-            inbox = pending.pop(name)
-            step = self.config.steps[name]
-            agent = self.agents[step.agent]
-
-            message = self._compose(input_text, inbox, last_output.get(name))
-            started = time.monotonic()
-            where = {"flow": self.name, "step": name, "agent": agent.name, "round": runs.get(name, 0) + 1}
-            emit({"event": "step", **where, "from": [source for source, _ in inbox if source != INPUT]})
-            # Only when someone is watching: it also makes the agent stream its reply
-            agent.on_event = (lambda event: emit({**event, **where})) if on_event else None
-            try:
-                reply = agent.message(message, injected_prompt=route_prompt(step.routes),
-                                      session_id=session_id, query=query, save=False)
-            finally:
-                agent.on_event = None
-            runs[name] = runs.get(name, 0) + 1
-
-            entry: Dict[str, Any] = {
-                "step": name, "agent": agent.name, "model": agent.llm.get_model(), "round": runs[name],
-                "tool_calls": [{"name": r.name, "arguments": r.arguments, "result": r.result, "is_error": r.is_error}
-                               for r in agent.last_tool_calls],
-                "memory": [vars(e) for e in agent.last_memory_events],
-                "route": None, "next": [], "dropped": [], "exit": False,
-            }
-
-            if step.routes:
-                route, output, how = pick_route(step.routes, reply)
-                entry["route"] = {"label": route.label, "to": route.to, "how": how}
-                targets = [route.to]
-            else:
-                output = reply.strip()
-                targets = list(step.next)
-            last_output[name] = output
-            entry["output"] = output
-            if agent.last_thinking:
-                entry["thinking"] = "\n\n".join(agent.last_thinking)
-            if agent.last_stop_reason == "max_tokens":
-                # Reasoning models spend max_tokens on thinking too, and can run out before answering
-                entry["truncated"] = True
-            entry["elapsed"] = round(time.monotonic() - started, 3)
-            trace.append(entry)
-            final[name] = (agent, output, agent.last_answered, list(agent.last_tool_calls), entry)
-
-            if EXIT in targets:
-                entry["exit"] = True
-                emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
-                      "next": [], "dropped": [], "exit": True})
-                self._save(final, query, session_id)
-                return FlowResult(output, trace)
-
+        def deliver(name: str, targets: List[str], text: str, entry: Dict[str, Any], error: bool = False) -> List[str]:
             delivered = []
             for target in targets:
                 if target not in self.config.steps:
@@ -246,13 +325,110 @@ class Flow:
                         entry["dropped"].append(target)
                         continue
                     loop_counts[(name, target)] = count + 1
-                pending.setdefault(target, []).append((name, output))
+                pending.setdefault(target, []).append(Arrival(name, text, error))
                 delivered.append(target)
-            entry["next"] = delivered
-            emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
-                  "next": delivered, "dropped": entry["dropped"], "exit": False})
+            return delivered
 
-            if not delivered:
+        for _ in range(MAX_STEP_RUNS):
+            if not pending:
+                break
+            name = self._next_ready(pending)
+            inbox = pending.pop(name)
+            step = self.config.steps[name]
+            agent = self.agents.get(step.agent) if step.is_agent else None
+
+            started = time.monotonic()
+            where = {"flow": self.name, "step": name, "agent": agent.name if agent else None, "type": step.type,
+                     "round": runs.get(name, 0) + 1}
+            emit({"event": "step", **where, "from": [a.source for a in inbox if a.source != INPUT]})
+            entry: Dict[str, Any] = {
+                "step": name, "type": step.type, "agent": agent.name if agent else None,
+                "model": agent.llm.get_model() if agent else None, "round": runs.get(name, 0) + 1,
+                "tool_calls": [], "memory": [], "route": None, "next": [], "skipped": [], "dropped": [], "exit": False,
+            }
+
+            reply, failure, attempts = None, None, 0
+            while True:
+                attempts += 1
+                try:
+                    if agent is not None:
+                        reply = self._run_agent(agent, step, input_text, inbox, last_output.get(name), session_id,
+                                                query, emit if on_event else None, where)
+                    else:
+                        reply = self._run_node(step, input_text, inbox, last_output, session_id, emit, where)
+                    break
+                except Exception as e:
+                    failure = e
+                    if attempts > step.retries or not getattr(e, "retry", True):
+                        break
+                    delay = step.retry_delay * (2 ** (attempts - 1))
+                    emit({"event": "retry", **where, "attempt": attempts + 1, "error": error_text(e), "delay": delay})
+                    time.sleep(delay)
+                    failure = None
+            runs[name] = runs.get(name, 0) + 1
+            if attempts > 1:
+                entry["attempts"] = attempts
+            if agent is not None:
+                entry["tool_calls"] = [{"name": r.name, "arguments": r.arguments, "result": r.result,
+                                        "is_error": r.is_error} for r in agent.last_tool_calls]
+                entry["memory"] = [vars(e) for e in agent.last_memory_events]
+                if agent.last_thinking:
+                    entry["thinking"] = "\n\n".join(agent.last_thinking)
+            entry["elapsed"] = round(time.monotonic() - started, 3)
+            trace.append(entry)
+
+            if failure is not None:
+                message = error_text(failure)
+                if not isinstance(failure, EXPECTED_ERRORS):
+                    print(f"[modulus] flow {self.name}, step {name} failed:", file=sys.stderr)
+                    traceback.print_exception(type(failure), failure, failure.__traceback__, file=sys.stderr)
+                entry["error"] = message
+                entry["output"] = ""
+                if step.on_error is None:
+                    emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
+                          "dropped": [], "exit": False, "error": message})
+                    raise FlowError(f"Step '{name}' of flow '{self.name}' failed: {message}", self.name, name, trace)
+                error = f"Step '{name}' failed: {message}"
+                if step.on_error == EXIT:
+                    entry["exit"] = True
+                    emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
+                          "dropped": [], "exit": True, "error": message})
+                    self._save(final, query, session_id)
+                    return FlowResult(error, trace)
+                entry["next"] = deliver(name, [step.on_error], error, entry, error=True)
+                emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None,
+                      "next": entry["next"], "dropped": entry["dropped"], "exit": False, "error": message})
+                if not entry["next"]:
+                    results.append((name, error))
+                continue
+
+            if step.routes:
+                route, output, how = pick_route(step.routes, reply)
+                entry["route"] = {"label": route.label, "to": route.to, "how": how}
+                targets = [route.to]
+            else:
+                output = reply.strip()
+                targets, entry["skipped"] = take_edges(step.next, output)
+            last_output[name] = output
+            entry["output"] = output
+            if agent is not None:
+                if agent.last_stop_reason == "max_tokens":
+                    # Reasoning models spend max_tokens on thinking too, and can run out before answering
+                    entry["truncated"] = True
+                final[name] = (agent, output, agent.last_answered, list(agent.last_tool_calls), entry)
+
+            if EXIT in targets:
+                entry["exit"] = True
+                emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
+                      "next": [], "dropped": [], "exit": True})
+                self._save(final, query, session_id)
+                return FlowResult(output, trace)
+
+            entry["next"] = deliver(name, targets, output, entry)
+            emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
+                  "next": entry["next"], "skipped": entry["skipped"], "dropped": entry["dropped"], "exit": False})
+
+            if not entry["next"]:
                 results.append((name, output))
         else:
             trace.append({"step": None, "error": f"stopped after {MAX_STEP_RUNS} steps"})
@@ -264,6 +440,56 @@ class Flow:
             return FlowResult(results[0][1], trace)
         return FlowResult("\n\n".join(f"## {name}\n\n{text}" for name, text in results), trace)
 
+    def _run_agent(self, agent: Agent, step: StepConfig, input_text: str, inbox: List[Arrival],
+                   previous: Optional[str], session_id: Optional[str], query: str, emit, where) -> str:
+        message = self._compose(input_text, inbox, previous)
+        # Only when someone is watching: it also makes the agent stream its reply
+        agent.on_event = (lambda event: emit({**event, **where})) if emit else None
+        try:
+            return agent.message(message, injected_prompt=route_prompt(step.routes), session_id=session_id,
+                                 query=query, save=False, timeout=step.timeout)
+        finally:
+            agent.on_event = None
+
+    def _run_node(self, step: StepConfig, input_text: str, inbox: List[Arrival], outputs: Dict[str, str],
+                  session_id: Optional[str], emit, where) -> str:
+        node_type = self.node_types.get(step.type)
+        if node_type is None:
+            raise NodeError(f"there's no node type '{step.type}'")
+        ctx = NodeContext(
+            flow=self.name, step=step.name, request=input_text,
+            inputs=[(a.source, a.text) for a in inbox], outputs=dict(outputs), session_id=session_id,
+            root=self.root, vars=self.vars, timeout=step.timeout, emit=lambda event: emit({**event, **where}),
+            input=self._node_input(inbox),
+        )
+        if step.timeout is None:
+            return node_type.run(ctx.input, step.params, ctx)
+        # A node can't be stopped from outside, so one that runs out of time is left to finish on its own
+        result: Dict[str, Any] = {}
+
+        def work():
+            try:
+                result["output"] = node_type.run(ctx.input, step.params, ctx)
+            except BaseException as e:
+                result["error"] = e
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        worker.join(step.timeout)
+        if worker.is_alive():
+            raise TimeoutError(f"timed out after {step.timeout:g}s")
+        if "error" in result:
+            raise result["error"]
+        return result["output"]
+
+    @staticmethod
+    def _node_input(inbox: List[Arrival]) -> str:
+        """A node's input: what arrived, or each arrival under its sender's name when several did."""
+        if len(inbox) == 1:
+            return inbox[0].text
+        return "\n\n".join(f"## {'Error from' if a.error else 'From'} {a.source}\n\n{a.text}"
+                           if a.source != INPUT else f"## Request\n\n{a.text}" for a in inbox)
+
     @staticmethod
     def _save(final, query: str, session_id: Optional[str]) -> None:
         """Save each step's final answer, so rounds of a loop don't each become a memory."""
@@ -271,7 +497,7 @@ class Flow:
             if agent.memories:
                 entry["memory"] += [vars(e) for e in agent.save(query, output, session_id, answered, tool_calls)]
 
-    def _next_ready(self, pending: Dict[str, List[Tuple[str, str]]]) -> str:
+    def _next_ready(self, pending: Dict[str, List[Arrival]]) -> str:
         """The first pending step (in topological order) that no other pending step can still reach."""
         candidates = sorted(pending, key=lambda n: self.rank.get(n, 0))
         for name in candidates:
@@ -280,16 +506,16 @@ class Flow:
         return candidates[0]
 
     @staticmethod
-    def _compose(input_text: str, inbox: List[Tuple[str, str]], previous: Optional[str]) -> str:
+    def _compose(input_text: str, inbox: List[Arrival], previous: Optional[str]) -> str:
         """What a step's agent is sent: the request alone, or the request with what led here."""
-        if previous is None and len(inbox) == 1 and inbox[0][0] == INPUT:
+        if previous is None and len(inbox) == 1 and inbox[0].source == INPUT:
             return input_text
         parts = [f"## Request\n\n{input_text}"]
         if previous is not None:
             parts.append(f"## Your previous answer\n\n{previous}")
-        for source, text in inbox:
-            if source != INPUT:
-                parts.append(f"## From {source}\n\n{text}")
+        for arrival in inbox:
+            if arrival.source != INPUT:
+                parts.append(f"## {'Error from' if arrival.error else 'From'} {arrival.source}\n\n{arrival.text}")
         return "\n\n".join(parts)
 
 

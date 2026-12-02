@@ -68,7 +68,7 @@ class OllamaLLM(LLM):
         ]
 
     def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None, on_delta=None) -> LLMResponse:
+             tools: Optional[List[ToolSpec]] = None, on_delta=None, timeout=None) -> LLMResponse:
         request = dict(
             model=self.model,
             messages=self._to_messages(messages, system),
@@ -78,7 +78,7 @@ class OllamaLLM(LLM):
             # For reasoning models (qwen3, deepseek-r1, ...): false skips the hidden reasoning step
             think=self.params.get("think"),
         )
-        client = self.provider.get_client()
+        client = self.provider.get_client(timeout)
         if on_delta is None:
             response = client.chat(**request)
             thinking, content = response.message.thinking or "", response.message.content or ""
