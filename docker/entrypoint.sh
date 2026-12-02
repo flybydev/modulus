@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # Starts the example in $EXAMPLE: brings up Ollama if any of its agents uses a local one,
 # pulls the models it needs (`modulus apply`), then serves deployments/default.toml (`modulus run`).
 # MODULUS_MODE=editor also starts the node editor (`modulus config`) beside it.

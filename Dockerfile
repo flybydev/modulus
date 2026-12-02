@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
 # Runs one Modulus example, plus a local Ollama server when the example needs one.
 #
 #   docker build --build-arg EXAMPLE=ieee -t modulus-ieee .
@@ -49,6 +53,9 @@ RUN set -e; mkdir -p /root/.ollama/models; \
 FROM ollama/ollama:0.12.6
 
 ARG EXAMPLE=ieee
+
+LABEL org.opencontainers.image.title="modulus" \
+      org.opencontainers.image.licenses="MPL-2.0"
 
 # Models first: an unchanged model layer keeps the same digest, so pushes skip it
 COPY --from=models /root/.ollama/models /root/.ollama/models

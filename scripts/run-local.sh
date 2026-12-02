@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # Runs a Modulus example natively on a Mac (no Docker), the same way the container does:
 # starts Ollama if the example needs it, pulls its models, then runs `modulus run`.
 # Ollama runs natively here, so it uses the Apple GPU (Metal) and is much faster than Docker.
