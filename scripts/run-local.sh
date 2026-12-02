@@ -12,8 +12,7 @@
 #   scripts/run-local.sh --editor             # also opens the node editor (`modulus config`)
 #   scripts/run-local.sh ollama-tools --editor
 #
-# `modulus run` serves the example's deployments/default.toml and opens its chat page in the
-# browser. With --editor, the node editor runs beside it for editing the project; it doesn't run
+# `modulus run` serves the example's deployments and opens the chat page in the browser. With --editor, the node editor runs beside it for editing the project; it doesn't run
 # anything itself, so stop this script and run it again to serve what you saved.
 # EDITOR_PORT sets the editor's port (default 4815).
 #

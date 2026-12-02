@@ -434,3 +434,40 @@ def test_a_reply_cut_off_by_max_tokens_is_flagged():
     agent = Agent("verifier", ThinkingLLM("thinking for a long time", "", stop_reason="max_tokens"))
     result = Flow(FlowConfig("f", steps={"v": StepConfig("v", "verifier")}), {"verifier": agent}).run("q")
     assert result.trace[0]["truncated"] is True
+
+
+def test_verify_flags_deployments_sharing_a_port(tmp_path):
+    chat = '[deployment]\nport = 8080\n[chat.c]\ninput = "f"\n[flow.f]\ninput = "c"'
+    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": '[step.a]\nagent = "x"',
+                                           "deployments/a.toml": chat, "deployments/b.toml": chat})
+    assert problems == ["deployments/b.toml: port 8080 is also used by deployment a; "
+                        "modulus run starts every deployment, so give it another port"]
+
+
+def test_one_chat_page_reaches_every_running_deployment():
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+    from modulus.core.resources.runtime.fastapi_runtime import _Fixed
+
+    def deployment(name, port, reply, chats):
+        team = agents(echo=[reply] * 5)
+        flow = Flow(FlowConfig("f", steps={"echo": StepConfig("echo", "echo")}), team)
+        nodes = {c: NodeConfig(c, "chat", ["f"], {"title": c.upper()}) for c in chats}
+        nodes["f"] = NodeConfig("f", "flow", list(chats))
+        return Deployment(DeploymentConfig(name, port, nodes=nodes), {"f": flow})
+
+    a = deployment("default", 8090, "from default", ["chat"])
+    b = deployment("research_station", 8091, "from research", ["chat", "chat_2"])
+    hub = {"default": _Fixed(a), "research_station": _Fixed(b)}
+    client = TestClient(build_app(a, hub=hub))   # the server on default's port
+
+    assert client.get("/").headers["content-type"].startswith("text/html")
+    listed = {d["deployment"]: d for d in client.get("/_modulus/deployments").json()}
+    assert listed["default"]["home"] and not listed["research_station"]["home"]
+    assert listed["research_station"]["port"] == 8091
+    assert [c["name"] for c in listed["research_station"]["chats"]] == ["chat", "chat_2"]
+
+    assert client.post("/_modulus/deployments/research_station/chat/chat_2", json={"message": "hi"}).json()["output"] == "from research"
+    assert client.post("/_modulus/deployments/default/chat/chat", json={"message": "hi"}).json()["output"] == "from default"
+    assert client.post("/_modulus/deployments/nope/chat/chat", json={"message": "hi"}).status_code == 404
+    assert client.post("/_modulus/deployments/default/chat/f", json={"message": "hi"}).status_code == 404

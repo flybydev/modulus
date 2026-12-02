@@ -89,6 +89,22 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round
 .crumb { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .crumb.dim { color: var(--text-3); font-weight: 400; }
 .crumb-sep { color: var(--text-3); }
+.target {
+  min-width: 0;
+  max-width: 320px;
+  height: 30px;
+  padding: 0 28px 0 10px;
+  border: 1px solid var(--line-2);
+  border-radius: 7px;
+  background: var(--raised) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 6.5l3.5 3.5 3.5-3.5' fill='none' stroke='%23888' stroke-width='1.5'/%3E%3C/svg%3E") no-repeat right 8px center / 14px;
+  color: var(--text);
+  font: 600 13px var(--sans);
+  appearance: none;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
+.target:hover { border-color: var(--line-3); }
+.target:disabled { cursor: default; opacity: 0.6; }
 .actions { display: flex; align-items: center; gap: 6px; flex: none; }
 
 .btn {

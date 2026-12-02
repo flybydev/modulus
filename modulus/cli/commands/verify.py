@@ -313,8 +313,15 @@ def verify_project(project: Project) -> List[str]:
         problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(config, name, memory_paths)]
     for name, flow in project.flows.items():
         problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project)]
+    ports: Dict[int, str] = {}
     for name, deployment in project.deployments.items():
         problems += [f"{relative_path('deployment', name)}: {p}" for p in verify_deployment(deployment, project)]
+        # `modulus run` starts every deployment, so two can't share a port
+        if deployment.port is not None and any(n.type in SERVER_NODES for n in deployment.nodes.values()):
+            other = ports.setdefault(deployment.port, name)
+            if other != name:
+                problems.append(f"{relative_path('deployment', name)}: port {deployment.port} is also used by "
+                                f"deployment {other}; modulus run starts every deployment, so give it another port")
     return problems
 
 

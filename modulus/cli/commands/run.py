@@ -19,88 +19,126 @@ colorama_init()
 
 def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: bool = True) -> bool:
     """
-    Start a deployment: pull the Ollama models its agents need, serve its api and chat nodes,
-    open its chat pages, and run its text nodes once. Returns False if it couldn't start.
+    Start every deployment (or just the named one): pull the Ollama models their agents need,
+    serve their api and chat nodes, open the chat page, and run their text nodes once. A
+    deployment with problems is skipped and the others start. Returns False if none started.
 
-    While it serves HTTP, `modulus apply` and the editor's Apply button can reload it from the
-    files on disk without stopping it (see modulus.core.live).
+    They run in one process. Each serves its api and chat nodes on its own port, and every port
+    serves the same chat page (at /), which can talk to any of them. While they run, `modulus
+    apply` and the editor's Apply button reload them from the files on disk (see modulus.core.live).
     """
     if not Path(PROJECT_FILE).is_file():
         print(f"No {PROJECT_FILE} in this directory. Run `modulus init` first.")
         return False
 
-    try:
-        project = load_project(".", strict=True)
-        config = project.deployment(deployment_name)
-    except ValueError as e:
-        print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+    project = load_project(".")
+    if deployment_name is not None:
+        try:
+            names = [project.deployment(deployment_name).name]
+        except ValueError as e:
+            print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+            return False
+    else:
+        names = list(project.deployments)
+        for path, error in project.errors.items():
+            if path.startswith("deployments/"):
+                print(f"{Fore.RED}Skipping {path}: {error}{Style.RESET_ALL}")
+        if not names:
+            print(f"{Fore.RED}This project has no deployments to run. Add one to deployments/.{Style.RESET_ALL}")
+            return False
+
+    # Check each one; a broken deployment doesn't stop the others
+    ready, ports = [], {}
+    for name in names:
+        config = project.deployments[name]
+        if not _check(project, config, project.deployment_flows(config)):
+            continue
+        port = config.port if any(n.type in ("api", "chat") for n in config.nodes.values()) else None
+        if port is not None:
+            if port in ports:
+                print(f"{Fore.RED}Deployment {name} can't start: port {port} is also used by {ports[port]}{Style.RESET_ALL}")
+                continue
+            if _port_open(int(port)):
+                print(f"{Fore.RED}Deployment {name} can't start: port {port} is already in use. "
+                      f"Is another `modulus run` still going?{Style.RESET_ALL}")
+                continue
+            ports[port] = name
+        ready.append(name)
+    if not ready:
         return False
 
-    flow_names = project.deployment_flows(config)
-    if not _check(project, config, flow_names):
-        return False
     # Imported here: apply imports this module's siblings
     from modulus.cli.commands.apply import apply_ollama_models
-    if pull:
-        if not apply_ollama_models(project, project.flow_agents(flow_names)):
-            print(f"{Fore.RED}Some models couldn't be pulled, so the deployment wasn't started.{Style.RESET_ALL}")
-            return False
-
-    serves_http = any(n.type in ("api", "chat") for n in config.nodes.values())
-    if serves_http and config.port is not None and _port_open(int(config.port)):
-        print(f"{Fore.RED}Port {config.port} is already in use. Is another `modulus run` still going?{Style.RESET_ALL}")
+    agents = list(dict.fromkeys(a for name in ready
+                                for a in project.flow_agents(project.deployment_flows(project.deployments[name]))))
+    if pull and not apply_ollama_models(project, agents):
+        print(f"{Fore.RED}Some models couldn't be pulled, so nothing was started.{Style.RESET_ALL}")
         return False
 
-    print(f"[modulus] Starting deployment: {config.name}")
-    # Reloads pull models the changed agents need, unless --no-pull
-    live = LiveDeployment(config.name, Path("."), pull=apply_ollama_models if pull else None)
-    try:
-        deployment = live.start()
-    except ReloadError as e:
-        print(f"{Fore.RED}" + "\n".join(e.problems) + f"{Style.RESET_ALL}")
-        return False
+    lives = {}
+    for name in ready:
+        print(f"[modulus] Starting deployment: {name}")
+        # Reloads pull models the changed agents need, unless --no-pull
+        live = LiveDeployment(name, Path("."), pull=apply_ollama_models if pull else None)
+        try:
+            live.start()
+        except ReloadError as e:
+            print(f"{Fore.RED}" + "\n".join(e.problems) + f"{Style.RESET_ALL}")
+            continue
+        lives[name] = live
 
-    server = None
-    if deployment.serves_http:
-        if config.port is None:
-            print(f"{Fore.RED}deployments/{config.name}.toml needs a port under [deployment] to serve "
-                  f"its api and chat nodes{Style.RESET_ALL}")
-            return False
-        run_file = write_run_file(Path("."), config.name, int(config.port))
-        server = FastAPIServer(live, int(config.port), config.host, token=run_file["token"])
+    # One server per port, all sharing every deployment (the hub), so the chat page reaches them all
+    servers = []
+    for name, live in lives.items():
+        config = live.deployment.config
+        if not live.deployment.serves_http:
+            continue
+        run_file = write_run_file(Path("."), name, int(config.port))
+        server = FastAPIServer(live, int(config.port), config.host, token=run_file["token"], hub=lives)
         try:
             server.start()
         except RuntimeError as e:
-            remove_run_file(Path("."), config.name)
-            print(f"{Fore.RED}{e}{Style.RESET_ALL}")
-            return False
-        for node in deployment.nodes_of("api"):
-            print(f"{Fore.GREEN}  POST http://localhost:{config.port}{node.path}{Style.RESET_ALL}  ({node.name})")
-        for node in deployment.nodes_of("chat"):
-            url = f"http://localhost:{config.port}{node.path}"
-            print(f"{Fore.GREEN}  chat  {url}{Style.RESET_ALL}")
-            if open_browser:
-                webbrowser.open(url)
+            remove_run_file(Path("."), name)
+            print(f"{Fore.RED}{name}: {e}{Style.RESET_ALL}")
+            continue
+        servers.append((name, server))
+        for node in live.deployment.nodes_of("api"):
+            print(f"{Fore.GREEN}  {name}: POST http://localhost:{config.port}{node.path}{Style.RESET_ALL}  ({node.name})")
+
+    chat_url = None
+    for name, server in servers:
+        if lives[name].deployment.nodes_of("chat"):
+            chat_url = f"http://localhost:{lives[name].deployment.config.port}/"
+            break
+    if chat_url:
+        print(f"{Fore.GREEN}  chat: {chat_url}{Style.RESET_ALL}  (switch between deployments at the top left)")
+        if open_browser:
+            webbrowser.open(chat_url)
+    if servers:
         print("[modulus] Edit and save the files, then press Apply in `modulus config` (or run "
-              "`modulus apply`) to update it without restarting.")
+              "`modulus apply`) to update them without restarting.")
 
-    deployment.run_text_nodes()
+    for live in lives.values():
+        live.deployment.run_text_nodes()
 
-    if server is None:
-        return True
+    if not servers:
+        return bool(lives)
 
-    # Treat `kill` like Ctrl+C so the server shuts down cleanly
+    # Treat `kill` like Ctrl+C so the servers shut down cleanly
     def interrupt(*_):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)
 
     try:
-        server.wait()
+        for _, server in servers:
+            server.wait()
     except KeyboardInterrupt:
         print("Shutting down...")
-        server.stop()
+        for _, server in servers:
+            server.stop()
     finally:
-        remove_run_file(Path("."), config.name)
+        for name, _ in servers:
+            remove_run_file(Path("."), name)
     return True
 
 

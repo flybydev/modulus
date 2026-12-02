@@ -9,7 +9,7 @@ Each folder is a self-contained Modulus project: `modulus.toml`, plus `agents/`,
 | [`ieee/`](ieee) | The F-11 demo: an agent that aims the camera gimbal, takes pictures and records video | Ollama, grpcurl, the drone |
 | [`deception-debate/`](deception-debate) | A loop between two providers: Claude argues something false, GPT tries to catch it, and Claude tries again until GPT is convinced or the rounds run out | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` |
 
-`modulus run` serves each example's `deployments/default.toml` and opens its chat page (`/chat`) in your browser. `modulus config` opens the node editor to change agents, flows and deployments.
+`modulus run` serves each example's deployments and opens the chat page (at `/` on the deployment's port) in your browser. `modulus config` opens the node editor to change agents, flows and deployments.
 
 ## ollama-tools
 
@@ -18,7 +18,7 @@ ollama serve                      # in another terminal, if it isn't already run
 
 cd examples/ollama-tools
 modulus verify --online           # project is valid, Ollama is reachable, model is pulled?
-modulus run                       # pulls qwen3:8b if needed, serves POST /greet and /chat on :8080
+modulus run                       # pulls qwen3:8b if needed, serves POST /greet and the chat page on :8080
 ```
 
 Then, from another terminal:
@@ -54,7 +54,7 @@ curl -s -X POST localhost:8091/ask -H 'content-type: application/json' \
   -d '{"message": "Where do we land?", "session_id": "demo"}'
 ```
 
-The chat page at http://localhost:8091/chat sends a `session_id` for you, and shows what's in each memory.
+The chat page at http://localhost:8091/ sends a `session_id` for you.
 
 ## deception-debate
 

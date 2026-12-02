@@ -9,7 +9,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -24,6 +24,7 @@ from modulus.core.resources.memory import ConversationMemory, Memory, VectorMemo
 # Routes the chat page uses. Under /_modulus so no api or chat node's path collides with them
 INFO_ROUTE = "/_modulus/info"
 VERSION_ROUTE = "/_modulus/version"
+DEPLOYMENTS_ROUTE = "/_modulus/deployments"
 MEMORY_ROUTE = "/_modulus/memory"
 STATIC_ROUTE = "/_modulus/static"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -49,14 +50,26 @@ class _Fixed:
     def status(self):
         return {"deployment": self.deployment.name, "version": 1, "updated": self.updated, "changed": [], "notes": []}
 
+    def summary(self):
+        from modulus.core.live import LiveDeployment
+        return LiveDeployment.summary(self)
 
-def build_app(source, token: Optional[str] = None) -> FastAPI:
+
+def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]] = None) -> FastAPI:
     """
     Serve a Deployment, or a LiveDeployment (modulus.core.live) whose deployment can be swapped
     while it runs. The api and chat routes look their node up on every request, so nodes added
     or removed by a reload work right away. With a `token`, POST /_modulus/reload reloads it.
+
+    `hub` is every deployment `modulus run` started (name -> LiveDeployment), so the chat page
+    on this port can talk to all of them:
+
+        GET  /                                         the chat page
+        GET  /_modulus/deployments                     each deployment: port, version, chat nodes
+        POST /_modulus/deployments/<name>/chat/<node>  send to a chat node of any deployment
     """
     live = _Fixed(source) if isinstance(source, Deployment) else source
+    hub = hub or {live.deployment.name: live}
     app = FastAPI(title=f"modulus: {live.deployment.name}")
 
     def find(path: str, *types: str) -> Optional[NodeConfig]:
@@ -108,6 +121,27 @@ def build_app(source, token: Optional[str] = None) -> FastAPI:
         # A plain generator: Starlette runs it in a worker thread, so waiting on the queue is fine
         while (item := events.get()) is not None:
             yield json.dumps(item, default=str) + "\n"
+
+    @app.get("/", include_in_schema=False)
+    async def chat_page():
+        if find("/", "api", "chat") is not None and find("/", "chat") is None:
+            raise HTTPException(405, "POST to this path")
+        return FileResponse(STATIC_DIR / "chat.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get(DEPLOYMENTS_ROUTE)
+    async def deployments():
+        return [{**other.summary(), "home": other.deployment.name == live.deployment.name} for other in hub.values()]
+
+    @app.post(DEPLOYMENTS_ROUTE + "/{name}/chat/{node_name}")
+    async def chat_any(name: str, node_name: str, request: Request):
+        other = hub.get(name)
+        if other is None:
+            raise HTTPException(404, f"No running deployment named '{name}'")
+        deployment = other.deployment
+        node = deployment.config.nodes.get(node_name)
+        if node is None or node.type != "chat":
+            raise HTTPException(404, f"Deployment {name} has no chat node named '{node_name}'")
+        return await run_chat(deployment, node, request)
 
     @app.get(INFO_ROUTE)
     async def info():
@@ -207,8 +241,11 @@ def add_memory_routes(app: FastAPI, memories) -> None:
 class _QuietPolling(logging.Filter):
     """Keep the chat page's version checks (every 2 seconds) out of the access log."""
 
+    POLLS = (f'"GET {VERSION_ROUTE} ', f'"GET {DEPLOYMENTS_ROUTE} ')
+
     def filter(self, record: logging.LogRecord) -> bool:
-        return VERSION_ROUTE not in record.getMessage()
+        message = record.getMessage()
+        return not any(poll in message for poll in self.POLLS)
 
 
 logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
@@ -217,8 +254,9 @@ logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
 class FastAPIServer:
     """Serves a deployment's api and chat nodes in a background thread (see build_app)."""
 
-    def __init__(self, source, port: int, host: str = "0.0.0.0", token: Optional[str] = None):
-        self.server = uvicorn.Server(uvicorn.Config(build_app(source, token), host=host, port=port, log_level="info"))
+    def __init__(self, source, port: int, host: str = "0.0.0.0", token: Optional[str] = None,
+                 hub: Optional[Dict[str, Any]] = None):
+        self.server = uvicorn.Server(uvicorn.Config(build_app(source, token, hub), host=host, port=port, log_level="info"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
 
     def start(self, timeout: float = 30) -> None:

@@ -258,7 +258,7 @@ mode) lets anyone on the network edit files.
 ### Choosing the deployment in Docker
 
 `docker/entrypoint.sh` always runs `modulus run`, so it picks `default` or the only deployment.
-Add `DEPLOYMENT=<name>` and pass it on: `modulus run --no-open "${DEPLOYMENT:-}"`. Update the
+`modulus run` now starts every deployment, so this is only needed to run *one* of several. Add `DEPLOYMENT=<name>` and pass it on: `modulus run --no-open "${DEPLOYMENT:-}"`. Update the
 Dockerfile comments and `docker/flyby-service/modulus.toml`.
 
 ### ~~Live reload in `modulus run`~~ (done)

@@ -3,7 +3,7 @@ title = 'Modulus Service'
 # Copy to /flyby/services/modulus.toml on the drone.
 #
 # Runs the modulus-ieee image: Ollama on the Orin's GPU and the ieee deployment on port 8090:
-# POST /control and /greet, and a chat page at http://<drone-ip>:8090/chat.
+# POST /control and /greet, and the chat page at http://<drone-ip>:8090/.
 # The node editor isn't started by default; with MODULUS_MODE=editor in the container's
 # environment it also runs at http://<drone-ip>:4815 (open to anyone on the drone's network),
 # for editing only: restart the service to run what was saved.

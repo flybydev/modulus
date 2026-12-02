@@ -47,22 +47,45 @@ const store = {
 const MAX_CHATS = 50;
 const MAX_MESSAGES = 100;
 
+// The page talks to one chat node of one running deployment at a time (the "target"), chosen in
+// the dropdown at the top left. Each target has its own list of chats.
 const state = {
-  info: null,
-  node: null,          // this page's chat node from /_modulus/info
+  deployments: [],     // from /_modulus/deployments: {deployment, port, version, chats: [{name, title, path, flows}], home}
+  key: null,           // the target: "<deployment>/<chat node>"
+  info: null,          // the target's deployment
+  node: null,          // the target's chat node
   error: null,
-  chats: [],           // {id, title, updated, thread}, newest first; id is the session_id sent with each message
-  chat: null,          // the open chat (not in `chats` until its first message)
+  lists: {},           // key -> {chats, current}: each target's chats, newest first
+  chat: null,          // the open chat (not in its list until its first message)
   activity: false,     // show which agent is working while a reply is on its way
 };
+// The open target's chats: {id, title, updated, thread}; id is the session_id sent with each message
+Object.defineProperty(state, "chats", {
+  get: () => listFor(state.key).chats,
+  set: chats => { listFor(state.key).chats = chats; },
+});
 
-const storeKey = () => `modulus-chats:${location.pathname.replace(/\/+$/, "") || "/"}`;
+const storeKey = key => `modulus-chats:${key}`;
 const newChat = () => ({ id: "chat-" + Math.random().toString(36).slice(2, 10), title: "", updated: Date.now(), thread: [] });
 
-function persist() {
+function listFor(key) {
+  if (!state.lists[key]) {
+    const saved = key ? store.get(storeKey(key)) : null;
+    state.lists[key] = {
+      chats: (Array.isArray(saved?.chats) ? saved.chats : []).filter(c => c && c.id && Array.isArray(c.thread)),
+      current: saved?.current,
+    };
+  }
+  return state.lists[key];
+}
+
+function persist(key = state.key) {
+  if (!key) return;
+  const list = listFor(key);
+  if (key === state.key) list.current = state.chat?.id;
   // Finished messages only; the oldest chats go first if storage is full
-  let chats = state.chats.slice(0, MAX_CHATS).map(c => ({ ...c, thread: c.thread.filter(m => !m.pending).slice(-MAX_MESSAGES) }));
-  while (!store.set(storeKey(), { chats, current: state.chat?.id }) && chats.length > 1) chats = chats.slice(0, -1);
+  let chats = list.chats.slice(0, MAX_CHATS).map(c => ({ ...c, thread: c.thread.filter(m => !m.pending).slice(-MAX_MESSAGES) }));
+  while (!store.set(storeKey(key), { chats, current: list.current }) && chats.length > 1) chats = chats.slice(0, -1);
 }
 
 // ---------- api ----------
@@ -87,52 +110,107 @@ function detail(data) {
 // ---------- boot ----------
 
 async function boot() {
-  const saved = store.get(storeKey());
-  state.chats = (Array.isArray(saved?.chats) ? saved.chats : []).filter(c => c && c.id && Array.isArray(c.thread));
-  state.chat = state.chats.find(c => c.id === saved?.current) || newChat();
   setActivity(!!store.get("modulus-chats:activity"));
   if (store.get("modulus-chats:hidden") || window.matchMedia("(max-width: 760px)").matches) toggleChats(false);
 
   try {
-    const { ok, data } = await getJSON("/_modulus/info");
+    const { ok, data } = await getJSON("/_modulus/deployments");
     if (!ok) throw new Error(detail(data));
-    useInfo(data);
+    state.deployments = data;
   } catch (e) {
-    state.error = `Couldn't read the deployment: ${e.message}`;
+    state.error = `Couldn't read the deployments: ${e.message}`;
   }
-
-  $("crumb-deployment").textContent = state.info?.deployment || "";
-  $("crumb-title").textContent = state.node?.title || "Chat";
-  document.title = state.node?.title ? `${state.node.title} · modulus` : "Chat · modulus";
+  const key = initialTarget();
+  if (key) selectTarget(key, { quiet: true });
+  else if (!state.error) state.error = "None of the running deployments has a chat node. Add one in modulus config, then Apply.";
+  renderTargets();
   render();
   $("input").focus();
   setInterval(checkVersion, 2000);
 }
 
-// This page's chat node in the deployment's info (it can change when the deployment is updated)
-function useInfo(data) {
-  state.info = data;
+const targetKey = (deployment, chat) => `${deployment}/${chat}`;
+
+// Which chat to open: the one the URL names, the one whose path this is, the last one used,
+// or the first chat of this port's deployment (or of any)
+function initialTarget() {
+  const valid = key => state.deployments.some(d => d.chats.some(c => targetKey(d.deployment, c.name) === key));
+  const params = new URLSearchParams(location.search);
+  if (params.get("deployment")) {
+    const d = state.deployments.find(d => d.deployment === params.get("deployment"));
+    const chat = d && (d.chats.find(c => c.name === params.get("chat")) || d.chats[0]);
+    if (chat) return targetKey(d.deployment, chat.name);
+  }
   const path = location.pathname.replace(/\/+$/, "") || "/";
-  state.node = data.nodes.find(n => n.type === "chat" && (n.path.replace(/\/+$/, "") || "/") === path) || null;
-  state.error = state.node ? null : `No chat node in this deployment serves ${path} anymore.`;
+  const home = state.deployments.find(d => d.home);
+  const byPath = path !== "/" && home?.chats.find(c => (c.path.replace(/\/+$/, "") || "/") === path);
+  if (byPath) return targetKey(home.deployment, byPath.name);
+  const last = store.get("modulus-chats:last");
+  if (last && valid(last)) return last;
+  for (const d of [home, ...state.deployments].filter(Boolean)) if (d.chats.length) return targetKey(d.deployment, d.chats[0].name);
+  return null;
 }
 
-// Notice when the deployment is updated (Apply in the editor, or modulus apply): the next
-// message uses the new version, and a small note says so
+// Open a target: its deployment and chat node, and its own list of chats
+function selectTarget(key, { quiet = false } = {}) {
+  if (state.chat && state.key) persist();
+  state.key = key;
+  useTarget();
+  const list = listFor(key);
+  state.chat = list.chats.find(c => c.id === list.current) || newChat();
+  store.set("modulus-chats:last", key);
+  const [deployment, chat] = key.split("/");
+  history.replaceState(null, "", `/?deployment=${encodeURIComponent(deployment)}&chat=${encodeURIComponent(chat)}`);
+  $("updated").hidden = true;
+  if (!quiet) { renderTargets(); render(); $("input").focus(); }
+}
+
+// Point state.info / state.node at the target in the latest deployment list
+function useTarget() {
+  const [deployment, chat] = (state.key || "/").split("/");
+  state.info = state.deployments.find(d => d.deployment === deployment) || null;
+  state.node = state.info?.chats.find(c => c.name === chat) || null;
+  state.error = state.node ? null : state.info
+    ? `Deployment ${deployment} has no chat node named ${chat} anymore.`
+    : `Deployment ${deployment} isn't running anymore.`;
+  $("crumb-title").textContent = state.node?.title && state.node.title !== chat ? state.node.title : "";
+  document.title = `${state.node?.title || deployment} · modulus`;
+}
+
+// The dropdown at the top left: every running deployment, one entry per chat node
+function renderTargets() {
+  const select = $("target");
+  select.replaceChildren();
+  for (const d of state.deployments) {
+    if (!d.chats.length) {
+      select.append(h("option", { value: "", disabled: true }, `${d.deployment} (no chat)`));
+      continue;
+    }
+    for (const c of d.chats) {
+      const label = d.chats.length > 1 ? `${d.deployment} · ${c.title || c.name}` : d.deployment;
+      select.append(h("option", { value: targetKey(d.deployment, c.name), selected: targetKey(d.deployment, c.name) === state.key }, label));
+    }
+  }
+  if (!state.deployments.length) select.append(h("option", { value: "" }, "No deployments"));
+  select.disabled = !state.key;
+  select.title = state.info ? `${state.info.deployment} on port ${state.info.port}` : "";
+}
+
+// Notice when a deployment is updated (Apply in the editor, or modulus apply): the next message
+// uses the new version, and a small note says so
 async function checkVersion() {
-  if (document.hidden || !state.info) return;
-  let status;
+  if (document.hidden || !state.deployments.length) return;
+  let list;
   try {
-    const { ok, data } = await getJSON("/_modulus/version");
+    const { ok, data } = await getJSON("/_modulus/deployments");
     if (!ok) return;
-    status = data;
+    list = data;
   } catch (_) { return; }   // modulus run stopped or is restarting
-  if (status.version === state.info.version) return;
-  const { ok, data } = await getJSON("/_modulus/info");
-  if (!ok) return;
-  useInfo(data);
-  $("crumb-title").textContent = state.node?.title || "Chat";
-  showUpdated(status);
+  const before = state.info;
+  state.deployments = list;
+  useTarget();
+  renderTargets();
+  if (state.info && before && state.info.version !== before.version) showUpdated(state.info);
   if (!pending()) render(); else { renderSub(); renderChats(); }
 }
 
@@ -163,7 +241,7 @@ function renderSub() {
   sub.replaceChildren();
   if (!state.node) return;
   const flows = state.node.flows || [];
-  sub.append(h("span", { class: "method" }, "POST"), state.node.path);
+  sub.append(h("span", { class: "method" }, "POST"), `:${state.info.port}${state.node.path}`);
   if (flows.length) sub.append(h("span", { class: "flow", title: flows.join(" → ") }, flows.join(" → ")));
   sub.append(h("span", { class: "session", title: "Sent as session_id: agents with conversation memory see this chat's earlier turns" }, state.chat.id));
 }
@@ -317,7 +395,8 @@ function memEvent(e) {
 }
 
 function curlFor(body) {
-  const url = `${location.origin}${state.node?.path || location.pathname}`;
+  // The chat node's own endpoint, on its deployment's port
+  const url = `${location.protocol}//${location.hostname}:${state.info?.port || location.port}${state.node?.path || ""}`;
   const data = JSON.stringify(body || {}).replace(/'/g, "'\\''");
   return `curl -X POST ${url} \\\n     -H "Content-Type: application/json" \\\n     -d '${data}'`;
 }
@@ -362,6 +441,7 @@ async function send() {
 
   // The chat joins the list with its first message, named after it
   const chat = state.chat;
+  const key = state.key;
   if (!state.chats.includes(chat)) {
     chat.title = text.replace(/\s+/g, " ").slice(0, 60);
     state.chats.unshift(chat);
@@ -397,8 +477,9 @@ async function send() {
   bot.response = response;
   chat.updated = Date.now();
   // Most recently active first
-  state.chats = [chat, ...state.chats.filter(c => c !== chat)];
-  persist();
+  const list = listFor(key);
+  list.chats = [chat, ...list.chats.filter(c => c !== chat)];
+  persist(key);
   // Another chat may be open by now: the reply is kept in this one, and only the list changes
   if (state.chat === chat) render(); else renderChats();
 }
@@ -430,7 +511,7 @@ function setActivity(on) {
 
 // Send with {"stream": true}: the chat node answers with one JSON object per line as the flow runs
 async function streamReply(body, onEvent) {
-  const res = await fetch(state.node.path, {
+  const res = await fetch(`/_modulus/deployments/${encodeURIComponent(state.info.deployment)}/chat/${encodeURIComponent(state.node.name)}`, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, stream: true }),
   });
   if (!res.ok || !res.body) {
@@ -651,6 +732,7 @@ $("input").addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });
 $("new-btn").addEventListener("click", newConversation);
+$("target").addEventListener("change", e => { if (e.target.value) selectTarget(e.target.value); });
 $("activity-btn").addEventListener("click", () => {
   setActivity(!state.activity);
   toast(state.activity ? "Agent activity on: while a reply is on its way, you'll see each agent as it works"

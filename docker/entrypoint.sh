@@ -4,7 +4,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # Starts the example in $EXAMPLE: brings up Ollama if any of its agents uses a local one,
-# pulls the models it needs (`modulus apply`), then serves deployments/default.toml (`modulus run`).
+# pulls the models it needs (`modulus apply`), then serves its deployments (`modulus run`).
 # MODULUS_MODE=editor also starts the node editor (`modulus config`) beside it.
 set -euo pipefail
 

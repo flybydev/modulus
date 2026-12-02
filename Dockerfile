@@ -22,9 +22,9 @@
 # Vector memories save to .modulus/memory next to the example's modulus.toml. Mount a volume
 # there to keep them across container restarts: -v modulus-memory:/app/examples/ieee/.modulus
 #
-# By default the container runs `modulus run`, which serves the example's deployments/default.toml:
-# its API endpoints and its chat page, at http://<host>:<port>/chat (port 8090 for ieee; set under
-# [deployment] in that file). MODULUS_MODE=editor also starts the node editor (`modulus config`,
+# By default the container runs `modulus run`, which serves every deployment in the example's
+# deployments/ folder: their API endpoints, and the chat page at http://<host>:<port>/ (port 8090
+# for ieee; set under [deployment] in each file). MODULUS_MODE=editor also starts the node editor (`modulus config`,
 # port 4815) for editing the project; the editor doesn't run or chat with anything, so restart the
 # container to run what was saved. With --network host the editor is at http://<host IP>:4815,
 # open to anyone on that network; EDITOR_HOST=127.0.0.1 limits it to the host itself (reach it

@@ -86,7 +86,7 @@ class LiveDeployment:
     def name(self) -> str:
         return self.deployment.name if self.deployment else (self.requested or "")
 
-    def _build(self) -> Deployment:
+    def _build(self, pull: bool = True) -> Deployment:
         # Imported here: the CLI package imports this module
         from modulus.cli.commands.verify import verify_project
 
@@ -98,7 +98,7 @@ class LiveDeployment:
         problems += [p for p in verify_project(project) if p.split(": ", 1)[0] in paths]
         if problems:
             raise ReloadError(problems)
-        if self.pull is not None and not self.pull(project, project.flow_agents(flow_names)):
+        if pull and self.pull is not None and not self.pull(project, project.flow_agents(flow_names)):
             raise ReloadError(["Some Ollama models couldn't be pulled (see the modulus run output)"])
 
         flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
@@ -106,8 +106,8 @@ class LiveDeployment:
         return Deployment(config, flows, memories, root=self.root, lock=self.lock)
 
     def start(self) -> Deployment:
-        """Build the first version. Raises ReloadError (or ValueError) if it can't."""
-        self.deployment = self._build()
+        """Build the first version (`modulus run` pulls models before). Raises ReloadError (or ValueError) if it can't."""
+        self.deployment = self._build(pull=False)
         self.fingerprints = self._next_fingerprints
         self.version, self.updated = 1, time.time()
         return self.deployment
@@ -155,6 +155,13 @@ class LiveDeployment:
     def status(self) -> Dict[str, Any]:
         return {"deployment": self.name, "version": self.version, "updated": self.updated,
                 "changed": self.changed, "notes": self.notes}
+
+    def summary(self) -> Dict[str, Any]:
+        """What the chat page lists for this deployment: its port, version and chat nodes."""
+        info = self.deployment.info()
+        return {**self.status(), "port": info["port"], "serves_http": self.deployment.serves_http,
+                "chats": [{"name": n["name"], "title": n["title"], "path": n["path"], "flows": n["flows"]}
+                          for n in info["nodes"] if n["type"] == "chat"]}
 
 
 # ----------------------------

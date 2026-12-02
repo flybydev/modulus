@@ -31,7 +31,7 @@ You can also use `pip` if you don't use `uv`.
 1. `modulus init` creates a project: three agents (researcher, analyst, verifier) in a loop, and a deployment that serves it.
 2. `export OPENAI_API_KEY=...`, or point the agents at another provider (see [Providers](#providers)).
 3. `modulus config` opens the editor, if you want to look around or change anything.
-4. `modulus run` serves `deployments/default.toml` on port 8080 and opens its chat page at `http://localhost:8080/chat`.
+4. `modulus run` serves the project's deployments (here `deployments/default.toml`, on port 8080) and opens the chat page at `http://localhost:8080/`.
 5. Or call the API:
 
 ```bash
@@ -236,7 +236,7 @@ input = "research"
 input_schema = { question = "string" }
 trace = false                 # true: respond {"output": ..., "trace": [what every step did]}
 
-[chat.chat]                   # a chat page at /chat, opened by `modulus run`
+[chat.chat]                   # chat with the flow in the chat page `modulus run` opens
 path = "/chat"
 input = "research"
 title = "Research"
@@ -259,13 +259,19 @@ Flows can be chained (`text → flow A → flow B → console`). A request body 
 
 ## Running
 
-`modulus run [deployment]` runs `deployments/default.toml` (or the only deployment, or the one you name):
+`modulus run` runs every deployment in `deployments/` (`modulus run <deployment>` runs just one):
 
-1. It pulls any missing Ollama models the deployment's agents use.
-2. If the deployment has `api` or `chat` nodes, it serves them on its `port` and opens each chat page in your browser (`--no-open` to skip that).
-3. It sends each `text` node's text through the graph once.
+1. It checks each deployment. One with problems is skipped, with the reasons, and the others still start.
+2. It pulls any missing Ollama models their agents use.
+3. Each deployment with `api` or `chat` nodes is served on its own `port`, so its API endpoints are where its file says. Two deployments can't share a port, and `modulus verify` flags it if they do.
+4. It opens the chat page in your browser (`--no-open` to skip that).
+5. It sends each `text` node's text through its deployment once.
 
-Without `api` or `chat` nodes it exits once the text has been processed, which makes a deployment like `text → flow → file` a batch job.
+If none of the deployments has `api` or `chat` nodes, it exits once the text has been processed, which makes deployments like `text → flow → file` batch jobs.
+
+### The chat page
+
+There's one chat page, at the root of any running deployment's port (`http://localhost:8080/`). The dropdown at its top left switches between the running deployments' chat nodes. A deployment with several chat nodes lists each one, and deployments without a chat node are shown but can't be selected. Each deployment keeps its own list of chats, and the page remembers the last one you used. A chat node's own path (`/chat`, `/chat_2`, ...) still opens the page with that chat selected, and still answers `POST` requests like an api node.
 
 ### Updating a running deployment
 

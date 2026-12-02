@@ -35,11 +35,11 @@ def apply(deployment: Optional[str] = typer.Argument(None, help="Only this deplo
 
 @app.command()
 def run(
-    deployment: Optional[str] = typer.Argument(None, help="Deployment to run (default: 'default', or the only one)"),
+    deployment: Optional[str] = typer.Argument(None, help="Run only this deployment (default: all of them)"),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the deployment's chat pages in a browser"),
     pull: bool = typer.Option(True, "--pull/--no-pull", help="Pull missing Ollama models first"),
 ) -> None:
-    """Run a deployment: serve its API endpoints and chat pages, and run its text inputs."""
+    """Run the project's deployments: serve their API endpoints and the chat page, and run their text inputs."""
     if not commands.run(deployment, open_browser, pull):
         raise typer.Exit(1)
 
