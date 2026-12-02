@@ -157,9 +157,11 @@ Saving writes only what changed: comments, blank lines and key order in the rest
 
 Node positions are stored next to the config in `.modulus.layout.json`.
 
-**Run** starts `modulus run` from the editor (saving first if there are unsaved changes) and streams its output into a console drawer. It serves `deployment.default`, like `modulus run` does in a terminal. If you save changes while it's running, a **Restart** button appears. Stopping the editor also stops the deployment.
+**Run** starts the deployment from the editor (saving first if there are unsaved changes) and streams its output into a console drawer. It runs `modulus apply` first, so Ollama models you've added in the editor are pulled before `modulus run` starts. The button shows **Pulling models** while a download runs, with progress in the console. If a model can't be pulled, the deployment isn't started and the console says why. To pull models without starting anything, use **Pull models** in the ⌘K palette. It serves `deployment.default`, like `modulus run` does in a terminal. If you save changes while it's running, a **Restart** button appears. Stopping the editor also stops the deployment.
 
-**Chat** opens a chat window for the running deployment. Pick an endpoint (one per task in `deployment.default`'s `expose` list) and each message is sent as a real `POST /<task>` request, the same one the curl example above makes. The message fills the first string field of the task's `input_schema`, and any other fields get their own inputs. With `output_intermediate = true`, each agent's tool calls and output are shown step by step. Every reply can show or copy the equivalent curl command. Tasks don't keep history, so each message is a separate request.
+**Chat** opens a chat window for the running deployment. Pick an endpoint (one per task in `deployment.default`'s `expose` list) and each message is sent as a real `POST /<task>` request, the same one the curl example above makes. The message fills the first string field of the task's `input_schema`, and any other fields get their own inputs. With `output_intermediate = true`, each agent's tool calls and output are shown step by step. Every reply can show or copy the equivalent curl command. Tasks don't keep history unless an agent in the flow has conversation memory: then the chat sends a `session_id` with each message, and the trash button starts a new session. With `output_intermediate = true`, what each agent recalled from and saved to memory appears alongside its tool calls.
+
+Selecting a memory node while the deployment is running shows what's in it. For a vector memory, you can search by meaning (with the similarity scores, so you can see why a note is or isn't recalled), add notes and delete them. For a conversation memory, it shows the live sessions and their turns.
 
 | Shortcut | Action |
 | --- | --- |
@@ -176,24 +178,83 @@ Node positions are stored next to the config in `.modulus.layout.json`.
 | `` ` `` | Toggle the console |
 | Shift-drag | Box select |
 
-## Memory (Coming Soon)
+## Memory
 
-Modulus supports vector memory backends. You can define memory blocks that store and retrieve context using embeddings.
+Agents can remember two kinds of things. Give an agent one memory or a list of them with `memory = "name"` or `memory = ["a", "b"]`.
 
-Example:
+**Conversation memory** keeps the recent turns of a session, so follow-ups like "now a bit more" or "go back to where you were" make sense:
 
 ```toml
-[embedding.ada]
-provider = "openai"
-model = "text-embedding-ada-002"
-
-[memory.local]
-embedding = "ada"
-backend = "faiss"
-path = "./memory/index.faiss"
+[memory.session]
+type = "conversation"
+max_turns = 20      # turns of history the agent sees (default 20)
+ttl_minutes = 60    # sessions idle this long are forgotten (default 60)
 ```
 
-This allows agents to recall previous interactions, build up context, and interact with stored knowledge over time.
+A session is whatever `session_id` the request includes. Requests without one behave as before, with no history:
+
+```bash
+curl -X POST http://localhost:8080/control -H "Content-Type: application/json" \
+     -d '{"message": "Point 30 degrees left", "session_id": "operator-1"}'
+```
+
+`session_id` is taken out of the request before the agents see it. Each agent sees its own earlier turns in the session, including a short summary of the tools it called and what they returned. Conversation memory lives in the deployment's RAM and is lost when it restarts.
+
+**Vector memory** stores notes and finds them by meaning, using an embedding model:
+
+```toml
+[embedding.nomic]
+provider = "ollama-local"
+model = "nomic-embed-text"     # `modulus apply` pulls it
+
+[memory.notes]
+type = "local"                 # numpy, no extra services
+embedding = "nomic"
+top_k = 4                      # notes recalled per request (default 4)
+min_score = 0.3                # skip notes less similar than this, 0 to 1 (default 0.3)
+sources = ["docs/*.md"]        # optional: files loaded at startup
+```
+
+Before answering, the agent searches each of its vector memories for the request and adds the closest notes to its system prompt. After answering, it saves the exchange (the request, its tool calls and its reply), so later conversations can recall it. It doesn't save exchanges where a tool failed, so an error like "the gimbal didn't respond" isn't recalled later as a fact. Set `remember = "none"` on an agent to turn saving off.
+
+| Option | Default | |
+| --- | --- | --- |
+| `persist` | `true` | Save to disk so notes survive restarts. `false` keeps them in RAM. |
+| `path` | `.modulus/memory/<name>` | Where to save, relative to `modulus.toml`. |
+| `namespace` | | A subfolder of `path`, to keep separate stores side by side. |
+| `sources` | | Files or globs to load at startup, split into chunks at Markdown headings and paragraphs. Unchanged files are skipped on the next start, and deleted files are removed. |
+| `read_only` | `false` | Agents recall from it but don't save into it, e.g. for a knowledge base loaded from `sources`. |
+| `max_items` | `5000` | The oldest saved notes are dropped beyond this. Chunks from `sources` are kept. |
+
+Similarity scores depend on the embedding model. With `nomic-embed-text`, related text scores above about 0.5 and unrelated text 0.3 to 0.5. Searching a memory in the editor shows the scores, so you can tune `min_score`. A store remembers which embedding model built it and refuses to load with a different one, because vectors from different models can't be compared.
+
+Two tool types give the model direct access to a vector memory, for when it should decide what to look up or keep:
+
+```toml
+[tool.search_notes]
+type = "vector_lookup"     # search(query, k)
+memory = "notes"
+
+[tool.save_note]
+type = "memory_write"      # save(text)
+memory = "notes"
+```
+
+With `output_intermediate = true`, the task output shows what each agent recalled and saved:
+
+```
+AGENT: assistant
+MODEL: qwen3:8b
+MEMORY: session -> 2 earlier turns
+MEMORY: guide -> 1 recalled (0.67)
+TOOL CALL: save_note({"text": "Spare props are in the blue case."}) -> [OK] {"saved": "e6d30bd52b67"}
+MEMORY: session <- saved turn
+MEMORY: notes <- saved exchange
+```
+
+`examples/memory` uses all of these together: a field assistant with conversation memory, a read-only field guide loaded from `docs/`, and notes kept between conversations.
+
+In Docker, mount a volume at the memory folder (for the ieee example, `-v modulus-memory:/app/examples/ieee/.modulus`) or saved notes are lost when the container is removed.
 
 ## Directory Layout
 
@@ -206,8 +267,8 @@ A typical Modulus project might look like this:
 │   └── qa.txt
 ├── functions/
 │   └── tools.py
-├── memory/
-│   └── index.faiss (if using vector memory)
+└── .modulus/
+    └── memory/           (saved vector memories)
 ```
 
 You can keep your logic, prompts, and configuration all in a clean, modular structure.
@@ -225,7 +286,7 @@ You can keep your logic, prompts, and configuration all in a clean, modular stru
 - [x] Agent and task flows
 - [x] FastAPI-based deployments
 - [x] Custom tool loading with type and description extraction
-- [ ] Vector memory support
+- [x] Vector and conversation memory
 - [x] Tool integration into agent workflow
 - [ ] UI (web and CLI) for user input 
 - [ ] Streaming message support

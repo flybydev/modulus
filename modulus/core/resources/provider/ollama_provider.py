@@ -42,5 +42,9 @@ class OllamaProvider(Provider):
     def has_model(self, model: str) -> bool:
         return model in self.list_models()
 
-    def pull(self, model: str):
-        return self.get_client().pull(model)
+    def pull(self, model: str, progress=None):
+        """Download a model. `progress(status, completed, total)` is called as it goes, if given."""
+        if progress is None:
+            return self.get_client().pull(model)
+        for update in self.get_client().pull(model, stream=True):
+            progress(update.status, update.completed, update.total)

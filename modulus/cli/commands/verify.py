@@ -1,7 +1,9 @@
 import os
 
-from modulus.core.build import build_providers, ollama_models
+from modulus.core.build import (CONVERSATION_MEMORY_TYPES, MEMORY_TYPES, VECTOR_MEMORY_TYPES, build_providers,
+                                memory_path, ollama_models)
 from modulus.core.parser import TomlParser
+from modulus.core.resources.agent import REMEMBER_MODES
 from modulus.core.resources.registry import BACKENDS
 from modulus.core.resources.tool import TOOL_NAME_PATTERN
 
@@ -56,19 +58,66 @@ def verify_embedding(resources, config):
 
     return True
 
+    return True
+
+
+MEMORY_NUMBERS = {
+    "local": {"top_k": int, "min_score": (int, float), "max_items": int},
+    "conversation": {"max_turns": int, "ttl_minutes": (int, float)},
+}
+
 
 def verify_memory(resources, config):
     if resources is None:
         return True
 
+    paths = {}
     for resource_name in resources:
         resource = resources.get(resource_name)
 
-        embedding = resource.params.get("embedding")
+        if resource.type not in MEMORY_TYPES:
+            print(f"Memory '{resource_name}' has unsupported type '{resource.type}' "
+                  f"(available: {', '.join(sorted(MEMORY_TYPES))})")
+            return False
 
-        if embedding is not None:
-            if config.get("embedding", {}).get(embedding) is None:
-                print(f"Memory '{resource_name}' references non-existent embedding '{embedding}'")
+        if "embedding_model" in resource.params:
+            print(f"Memory '{resource_name}' uses 'embedding_model', which is no longer supported: "
+                  f"define an [embedding.<name>] block and set embedding = \"<name>\"")
+            return False
+
+        for key, expected in MEMORY_NUMBERS[resource.type].items():
+            value = resource.params.get(key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, expected) or value < 0):
+                print(f"Memory '{resource_name}' has invalid '{key}': expected a positive number")
+                return False
+
+        if resource.type in CONVERSATION_MEMORY_TYPES:
+            if resource.embedding is not None:
+                print(f"Memory '{resource_name}' is a conversation memory, which doesn't use an embedding")
+                return False
+            continue
+
+        embedding = resource.embedding
+
+        if embedding is None:
+            print(f"Memory '{resource_name}' needs an 'embedding' (the name of an [embedding.<name>] block)")
+            return False
+
+        if config.get("embedding", {}).get(embedding) is None:
+            print(f"Memory '{resource_name}' references non-existent embedding '{embedding}'")
+            return False
+
+        sources = resource.params.get("sources")
+        if sources is not None and (not isinstance(sources, list) or not all(isinstance(x, str) for x in sources)):
+            print(f"Memory '{resource_name}' has invalid 'sources': expected a list of file paths or globs")
+            return False
+
+        path = memory_path(resource)
+        if path is not None:
+            other = paths.setdefault(os.path.normpath(path), resource_name)
+            if other != resource_name:
+                print(f"Memories '{other}' and '{resource_name}' would both store their data in '{path}'; "
+                      f"give one a different 'path' or 'namespace'")
                 return False
 
     return True
@@ -85,7 +134,7 @@ def verify_tool(resources, config):
                   f"letters, digits, '_' and '-' (max 64 characters)")
             return False
 
-        if resource.type not in ["function", "api", "vector_lookup"]:
+        if resource.type not in ["function", "api", "vector_lookup", "memory_write"]:
             print(f"Tool '{resource_name}' references unavailable type '{resource.type}'")
             return False
 
@@ -99,11 +148,18 @@ def verify_tool(resources, config):
                 print(f"Tool '{resource_name}' references missing file '{module_path}.py'")
                 return False
 
-        memory = resource.params.get("memory")
-
-        if memory is not None:
-            if config.get("memory", {}).get(memory) is None:
+        if resource.type in ("vector_lookup", "memory_write"):
+            memory = resource.params.get("memory")
+            if memory is None:
+                print(f"Tool '{resource_name}' of type '{resource.type}' needs a 'memory'")
+                return False
+            memory_config = config.get("memory", {}).get(memory)
+            if memory_config is None:
                 print(f"Tool '{resource_name}' references non-existent memory '{memory}'")
+                return False
+            if memory_config.type not in VECTOR_MEMORY_TYPES:
+                print(f"Tool '{resource_name}' of type '{resource.type}' needs a vector memory, "
+                      f"but '{memory}' is a {memory_config.type} memory")
                 return False
 
     return True
@@ -136,10 +192,22 @@ def verify_agent(resources, config):
                 print(f"Agent '{resource_name}' references non-existent tool '{tool}'")
                 return False
 
-        memory = resource.memory
+        conversations = 0
+        for memory in resource.memory:
+            memory_config = config.get("memory", {}).get(memory)
+            if memory_config is None:
+                print(f"Agent '{resource_name}' references non-existent memory '{memory}'")
+                return False
+            conversations += memory_config.type in CONVERSATION_MEMORY_TYPES
 
-        if memory is not None and config.get("memory", {}).get(memory) is None:
-            print(f"Agent '{resource_name}' references non-existent memory '{memory}'")
+        if conversations > 1:
+            print(f"Agent '{resource_name}' has more than one conversation memory; use one")
+            return False
+
+        remember = resource.params.get("remember")
+        if remember is not None and remember not in REMEMBER_MODES:
+            print(f"Agent '{resource_name}' has invalid 'remember' value '{remember}' "
+                  f"(use {' or '.join(repr(m) for m in REMEMBER_MODES)})")
             return False
 
         prompt = resource.prompt

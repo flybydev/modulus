@@ -39,13 +39,17 @@ model = "text-embedding-ada-002"
 
 # ----------------------------
 # [memory.<name>]
-# Defines vector memory store
+# Vector memory: notes recalled by meaning, saved in .modulus/memory/<name>.
+# Agents recall related notes before answering and save each exchange afterwards.
 # ----------------------------
 [memory.vectorstore]
-type = "chroma"
-persist = true
-namespace = "main"
-embedding_model = "text-embedding-ada-002"
+type = "local"
+embedding = "ada"
+
+# Conversation memory: the recent turns of a session (send "session_id" with each request)
+# [memory.session]
+# type = "conversation"
+# max_turns = 20
 
 # ----------------------------
 # [[tool]]

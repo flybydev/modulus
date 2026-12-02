@@ -1,42 +1,70 @@
 {
   "provider.ollama-local": [
     0,
-    228
+    470
   ],
   "llm.qwen": [
-    360,
+    1080,
     0
   ],
+  "embedding.embedding": [
+    360,
+    470
+  ],
   "tool.foo": [
-    368,
-    244
+    1080,
+    213
   ],
   "tool.set_gimbal_position": [
-    360,
-    416
+    1080,
+    334
   ],
   "tool.take_picture": [
-    360,
-    568
+    1080,
+    455
+  ],
+  "tool.get_gimbal_attitude": [
+    1080,
+    576
+  ],
+  "tool.set_gimbal_speed": [
+    1080,
+    697
+  ],
+  "tool.start_video_recording": [
+    1080,
+    818
+  ],
+  "tool.stop_video_recording": [
+    1080,
+    939
   ],
   "agent.greeter": [
-    736,
-    48
+    1440,
+    329
+  ],
+  "memory.session": [
+    720,
+    530
+  ],
+  "memory.memory": [
+    720,
+    409
   ],
   "agent.f11": [
-    744,
-    288
+    1440,
+    519
+  ],
+  "task.greet": [
+    1800,
+    340
   ],
   "task.control": [
-    1080,
-    360
+    1800,
+    530
   ],
   "deployment.default": [
-    1440,
-    216
-  ],
-  "task.task": [
-    1084,
-    156
+    2160,
+    458
   ]
 }

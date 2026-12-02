@@ -8,5 +8,5 @@ class AgentConfig:
     prompt: str
     llm: str
     tools: List[str]
-    memory: Optional[str] = None
+    memory: List[str] = field(default_factory=list)
     params: Dict[str, Any] = field(default_factory=dict)

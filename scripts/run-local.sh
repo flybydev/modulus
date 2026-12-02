@@ -123,7 +123,8 @@ if [ "${uses_local_ollama}" = "yes" ]; then
     fi
 
     echo "==> Pulling models (first run can take a while)"
-    modulus apply
+    # Keep going if a pull fails: the editor's Run applies again and shows why in its console
+    modulus apply || echo "==> WARNING: modulus apply failed (see above); requests using a missing model will fail" >&2
 fi
 
 if [ "${USE_EDITOR}" = "1" ]; then

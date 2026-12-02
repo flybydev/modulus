@@ -18,7 +18,9 @@ def plan() -> None:
 
 @app.command()
 def apply() -> None:
-    commands.apply()
+    """Pull the Ollama models the config uses that aren't downloaded yet."""
+    if not commands.apply():
+        raise typer.Exit(1)
 
 
 @app.command()

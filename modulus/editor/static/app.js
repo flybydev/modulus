@@ -34,22 +34,30 @@ const SCHEMA = {
     defaults: () => ({ provider: "", model: "" }),
   },
   memory: {
-    desc: "A vector store",
+    desc: "Notes or conversation history",
     fields: [
-      { key: "type", kind: "string", required: true, placeholder: "chroma" },
-      { key: "embedding", kind: "ref", to: "embedding" },
-      { key: "persist", kind: "bool" },
-      { key: "namespace", kind: "string", placeholder: "main" },
+      { key: "type", kind: "enum", options: ["local", "conversation"], required: true },
+      { key: "embedding", kind: "ref", to: "embedding", required: isVectorMemory, show: isVectorMemory },
+      { key: "top_k", kind: "number", placeholder: "4", show: isVectorMemory, hint: "How many notes to recall per request" },
+      { key: "min_score", kind: "number", placeholder: "0.3", show: isVectorMemory, hint: "Skip notes less similar than this (0 to 1)" },
+      { key: "sources", kind: "list", show: isVectorMemory, hint: "Files to load into memory at startup, e.g. [\"docs/*.md\"]" },
+      { key: "read_only", kind: "bool", show: isVectorMemory },
+      { key: "persist", kind: "bool", default: true, show: isVectorMemory },
+      { key: "path", kind: "string", placeholder: ".modulus/memory/<name>", show: isVectorMemory },
+      { key: "namespace", kind: "string", placeholder: "main", show: isVectorMemory },
+      { key: "max_items", kind: "number", placeholder: "5000", show: isVectorMemory },
+      { key: "max_turns", kind: "number", placeholder: "20", show: v => v.type === "conversation", hint: "Turns of history the agent sees" },
+      { key: "ttl_minutes", kind: "number", placeholder: "60", show: v => v.type === "conversation", hint: "Forget sessions idle this long" },
     ],
-    defaults: () => ({ type: "chroma", persist: false }),
+    defaults: () => ({ type: "local", embedding: "" }),
   },
   tool: {
     desc: "A Python function or API",
     fields: [
-      { key: "type", kind: "enum", options: ["function", "api", "vector_lookup"], required: true },
+      { key: "type", kind: "enum", options: ["function", "api", "vector_lookup", "memory_write"], required: true },
       { key: "function", kind: "string", placeholder: "functions/file.fn", show: v => v.type === "function", hint: "Path to the .py file without the extension, then the function name" },
       { key: "description", kind: "text", placeholder: "Overrides the docstring" },
-      { key: "memory", kind: "ref", to: "memory", show: v => v.type === "vector_lookup" },
+      { key: "memory", kind: "ref", to: "memory", required: usesMemory, show: usesMemory },
     ],
     defaults: () => ({ type: "function", function: "functions/" }),
   },
@@ -58,7 +66,8 @@ const SCHEMA = {
     fields: [
       { key: "llm", kind: "ref", to: "llm", required: true },
       { key: "tools", kind: "refs", to: "tool", required: true },
-      { key: "memory", kind: "ref", to: "memory" },
+      { key: "memory", kind: "refs", to: "memory", scalar: true },
+      { key: "remember", kind: "enum", options: ["exchanges", "none"], show: v => agentMemories(v).some(isVectorMemory), hint: "exchanges: save each request and answer to the agent's vector memories (the default)" },
       { key: "prompt", kind: "text", required: true, placeholder: "@file:prompts/agent.prompt", hint: "Inline text, or @file:path to load it from a file" },
       { key: "max_tool_iterations", kind: "number", placeholder: "5" },
     ],
@@ -91,8 +100,9 @@ const SCHEMA = {
   },
 };
 const SECTIONS = Object.keys(SCHEMA);
-// Tools sit beside LLMs rather than between them and the agents, so no wire runs behind a node
-const COLUMNS = [["provider", "vars"], ["embedding"], ["llm", "memory", "tool"], ["agent"], ["task"], ["deployment"]];
+// Tools sit beside LLMs rather than between them and the agents, so no wire runs behind a node.
+// Memory gets its own column so its wires to tools (vector_lookup) and agents run left to right.
+const COLUMNS = [["provider", "vars"], ["embedding"], ["memory"], ["llm", "tool"], ["agent"], ["task"], ["deployment"]];
 const NODE_W = 256;
 const COL_GAP = 104;
 const ROW_GAP = 28;
@@ -151,6 +161,18 @@ function s(tag, attrs) {
 const icon = d => { const el = s("svg", { viewBox: "0 0 16 16" }); el.append(s("path", { d })); return el; };
 const ICON_X = "M4.5 4.5l7 7M11.5 4.5l-7 7";
 
+// ---------- schema helpers ----------
+
+function isVectorMemory(v) { return !!v && v.type !== "conversation"; }
+function usesMemory(v) { return v.type === "vector_lookup" || v.type === "memory_write"; }
+// The memory blocks an agent references (memory can be one name or a list)
+function agentMemories(v) {
+  const list = Array.isArray(v.memory) ? v.memory : typeof v.memory === "string" ? [v.memory] : [];
+  return list.map(n => byName("memory", n)?.values).filter(Boolean);
+}
+// `required` can depend on the block's other values (memory.embedding only for vector memories)
+function isRequired(f, values) { return typeof f.required === "function" ? f.required(values) : !!f.required; }
+
 // ---------- values ----------
 
 const isNum = v => v !== null && typeof v === "object" && !Array.isArray(v) && "$toml" in v;
@@ -165,7 +187,7 @@ function byId(id) { return blocks.find(b => b.id === id); }
 
 function refNames(b, field) {
   const v = b.values[field.key];
-  const list = field.kind === "refs" ? (Array.isArray(v) ? v : []) : (typeof v === "string" && v ? [v] : []);
+  const list = Array.isArray(v) ? (field.kind === "refs" ? v : []) : (typeof v === "string" && v ? [v] : []);
   return list.filter(x => typeof x === "string").map(x => field.prefix && x.startsWith(field.prefix) ? x.slice(field.prefix.length) : x);
 }
 
@@ -217,8 +239,8 @@ function problems() {
         for (const name of refNames(b, f)) {
           if (!byName(f.to, name)) out.push({ id: b.id, text: `${keyOf(b)}: ${f.key} points to a ${f.to} named “${name}” that doesn't exist` });
         }
-        if (f.required && f.kind === "ref" && !refNames(b, f).length) out.push({ id: b.id, text: `${keyOf(b)}: connect a ${f.to} to ${f.key}` });
-      } else if (f.required && (b.values[f.key] === undefined || b.values[f.key] === "")) {
+        if (isRequired(f, b.values) && f.kind === "ref" && !refNames(b, f).length) out.push({ id: b.id, text: `${keyOf(b)}: connect a ${f.to} to ${f.key}` });
+      } else if (isRequired(f, b.values) && (!f.show || f.show(b.values)) && (b.values[f.key] === undefined || b.values[f.key] === "")) {
         out.push({ id: b.id, text: `${keyOf(b)}: ${f.key} is required` });
       }
     }
@@ -286,18 +308,27 @@ function renameBlock(b, name) {
       const v = other.values[f.key];
       if (f.kind === "ref" && v === pre + old) other.values[f.key] = pre + name;
       if (f.kind === "refs" && Array.isArray(v)) other.values[f.key] = v.map(x => x === pre + old || x === old ? pre + name : x);
+      if (f.kind === "refs" && f.scalar && v === old) other.values[f.key] = name;
     }
   }
   b.name = name;
 }
 
+// Write a refs field; `scalar` fields stay a plain string while they hold one name
+function writeRefs(b, field, list) {
+  if (field.scalar && list.length <= 1) {
+    if (list.length) b.values[field.key] = list[0]; else delete b.values[field.key];
+  } else {
+    b.values[field.key] = list;
+  }
+}
+
 function connect(src, dst, field) {
   const value = (field.prefix || "") + src.name;
   if (field.kind === "refs") {
-    const list = Array.isArray(dst.values[field.key]) ? dst.values[field.key] : [];
     if (refNames(dst, field).includes(src.name)) return;
     pushUndo();
-    dst.values[field.key] = [...list, value];
+    writeRefs(dst, field, [...refNames(dst, field).map(n => (field.prefix || "") + n), value]);
   } else {
     if (dst.values[field.key] === value) return;
     pushUndo();
@@ -308,7 +339,7 @@ function connect(src, dst, field) {
 
 function disconnect(e) {
   const v = e.to.values[e.field.key];
-  if (e.field.kind === "refs") e.to.values[e.field.key] = v.filter((_, i) => i !== e.index);
+  if (e.field.kind === "refs") writeRefs(e.to, e.field, (Array.isArray(v) ? v : [v]).filter((_, i) => i !== e.index));
   else delete e.to.values[e.field.key];
 }
 
@@ -329,7 +360,7 @@ function addBlock(section, at, connectFrom) {
   const values = SCHEMA[section].defaults();
   // Pre-fill single references when there's exactly one sensible choice
   for (const f of fieldsOf(section)) {
-    if (f.kind !== "ref" || !f.required) continue;
+    if (f.kind !== "ref" || !isRequired(f, values)) continue;
     const options = blocks.filter(b => b.section === f.to);
     if (options.length === 1) values[f.key] = options[0].name;
   }
@@ -345,12 +376,11 @@ function addBlock(section, at, connectFrom) {
       const f = fieldsOf(section).find(f => f.to === node.section);
       if (f) {
         const v = (f.prefix || "") + node.name;
-        b.values[f.key] = f.kind === "refs" ? [v] : v;
+        b.values[f.key] = f.kind === "refs" && !f.scalar ? [v] : v;
       }
     } else {
-      node.values[field.key] = field.kind === "refs"
-        ? [...(Array.isArray(node.values[field.key]) ? node.values[field.key] : []), (field.prefix || "") + b.name]
-        : (field.prefix || "") + b.name;
+      if (field.kind === "refs") writeRefs(node, field, [...refNames(node, field).map(n => (field.prefix || "") + n), (field.prefix || "") + b.name]);
+      else node.values[field.key] = (field.prefix || "") + b.name;
     }
   }
   ui.selected = new Set([b.id]);
@@ -971,6 +1001,8 @@ function renderInspector() {
     panel.append(sec);
   }
 
+  if (b.section === "memory") panel.append(memoryContents(b));
+
   const known = new Set(fieldsOf(b.section).map(f => f.key));
   const extra = Object.keys(b.values).filter(k => !known.has(k));
   const params = h("div", { class: "insp-section params" }, h("div", { class: "insp-title" }, b.section === "vars" ? "Values" : "Parameters"));
@@ -1001,7 +1033,7 @@ function guessKind(v) {
 function labelFor(b, f) {
   const set = b.values[f.key] !== undefined;
   const label = h("div", { class: "field-label" }, h("span", {}, f.key));
-  if (f.required && !f.extra) label.append(h("span", { class: "req" }, "required"));
+  if (isRequired(f, b.values) && !f.extra) label.append(h("span", { class: "req" }, "required"));
   else if (set) {
     label.append(h("button", {
       class: "unset", type: "button", title: f.extra ? "Remove parameter" : "Remove from file",
@@ -1013,6 +1045,7 @@ function labelFor(b, f) {
 
 function fieldEditor(b, f) {
   const v = b.values[f.key];
+  const required = isRequired(f, b.values);
   const wrap = h("div", { class: "field" });
   const coalesce = `${b.id}:${f.key}`;
 
@@ -1032,9 +1065,9 @@ function fieldEditor(b, f) {
           const ok = !t || NUMBER_RE.test(t);
           input.classList.toggle("invalid", !ok);
           if (!ok) return;
-          setValue(b, f.key, t ? { $toml: t } : (f.required ? { $toml: "0" } : undefined), coalesce);
+          setValue(b, f.key, t ? { $toml: t } : (required ? { $toml: "0" } : undefined), coalesce);
         } else {
-          setValue(b, f.key, raw === "" && !f.required && !f.extra ? undefined : raw, coalesce);
+          setValue(b, f.key, raw === "" && !required && !f.extra ? undefined : raw, coalesce);
         }
       });
       wrap.append(input);
@@ -1046,7 +1079,7 @@ function fieldEditor(b, f) {
       const ta = h("textarea", { class: "textarea", spellcheck: false, placeholder: f.placeholder || "", rows: 3 });
       ta.value = typeof v === "string" ? v : "";
       const fit = () => { ta.style.height = "auto"; ta.style.height = Math.min(320, ta.scrollHeight + 2) + "px"; };
-      ta.addEventListener("input", () => { setValue(b, f.key, ta.value === "" && !f.required && !f.extra ? undefined : ta.value, coalesce); fit(); });
+      ta.addEventListener("input", () => { setValue(b, f.key, ta.value === "" && !required && !f.extra ? undefined : ta.value, coalesce); fit(); });
       requestAnimationFrame(fit);
       wrap.append(ta);
       if (f.hint) wrap.append(h("div", { class: "hint" }, f.hint));
@@ -1054,7 +1087,8 @@ function fieldEditor(b, f) {
     }
     case "bool": {
       wrap.classList.add("inline");
-      const on = v === true;
+      // Unset switches show the parser's default (memory.persist is on unless turned off)
+      const on = v === undefined ? !!f.default : v === true;
       const sw = h("button", {
         class: "switch" + (on ? " on" : ""), type: "button", role: "switch", "aria-checked": String(on), "aria-label": f.key,
         onclick: () => { setValue(b, f.key, !on); renderInspector(); },
@@ -1070,8 +1104,18 @@ function fieldEditor(b, f) {
       const options = f.options.includes(v) || v === undefined ? f.options : [...f.options, v];
       wrap.append(h("div", { class: "segmented" }, options.map(o => h("button", {
         type: "button", class: o === v ? "on" : "",
-        onclick: () => { setValue(b, f.key, o); renderInspector(); },
+        onclick: () => {
+          pushUndo();
+          b.values[f.key] = o;
+          // Drop references and empty fields the new choice hides (memory.embedding when switching
+          // to conversation, tool.memory when switching to function): they'd only fail verify
+          for (const g of fieldsOf(b.section)) {
+            if (g.show && !g.show(b.values) && (g.kind === "ref" || b.values[g.key] === "")) delete b.values[g.key];
+          }
+          changed({ inspector: true });
+        },
       }, o))));
+      if (f.hint) wrap.append(h("div", { class: "hint" }, f.hint));
       break;
     }
     case "ref": {
@@ -1080,12 +1124,12 @@ function fieldEditor(b, f) {
       const choices = blocks.filter(o => o.section === f.to);
       const missing = name && !byName(f.to, name);
       const sel = h("select", { class: "select" + (missing ? " missing" : "") },
-        h("option", { value: "" }, f.required ? `Choose a ${f.to}…` : "None"),
+        h("option", { value: "" }, required ? `Choose a ${f.to}…` : "None"),
         choices.map(o => h("option", { value: o.name, selected: o.name === name }, o.name)),
         missing ? h("option", { value: name, selected: true }, `${name} (missing)`) : null,
       );
       sel.addEventListener("change", () => {
-        setValue(b, f.key, sel.value ? (f.prefix || "") + sel.value : (f.required ? "" : undefined));
+        setValue(b, f.key, sel.value ? (f.prefix || "") + sel.value : (required ? "" : undefined));
         renderInspector();
       });
       wrap.append(sel);
@@ -1097,13 +1141,17 @@ function fieldEditor(b, f) {
     default: {
       wrap.append(labelFor(b, f));
       const ta = h("textarea", { class: "textarea", spellcheck: false, rows: 2 });
-      ta.value = JSON.stringify(toEditable(v));
-      const hint = h("div", { class: "hint" }, "JSON");
+      ta.value = v === undefined ? "" : JSON.stringify(toEditable(v));
+      if (f.kind === "list") ta.placeholder = '["docs/*.md"]';
+      const note = f.hint ? `${f.hint}. JSON` : "JSON";
+      const hint = h("div", { class: "hint" }, note);
       ta.addEventListener("input", () => {
         try {
-          setValue(b, f.key, fromEditable(JSON.parse(ta.value)), coalesce);
-          hint.className = "hint"; hint.textContent = "JSON";
-        } catch (_) { hint.className = "hint bad"; hint.textContent = "Not valid JSON yet"; }
+          const value = ta.value.trim() === "" && !f.extra ? undefined : fromEditable(JSON.parse(ta.value));
+          if (f.kind === "list" && value !== undefined && !Array.isArray(value)) throw new Error("not a list");
+          setValue(b, f.key, value, coalesce);
+          hint.className = "hint"; hint.textContent = note;
+        } catch (_) { hint.className = "hint bad"; hint.textContent = f.kind === "list" ? "Not a valid JSON list yet" : "Not valid JSON yet"; }
       });
       wrap.append(ta, hint);
     }
@@ -1114,7 +1162,11 @@ function fieldEditor(b, f) {
 function refsEditor(b, f) {
   const names = refNames(b, f);
   const box = h("div", { class: "chips", style: { "--tc": typeColor(f.to) } });
-  const write = list => { setValue(b, f.key, list.map(n => (f.prefix || "") + n)); renderInspector(); };
+  const write = list => {
+    pushUndo();
+    writeRefs(b, f, list.map(n => (f.prefix || "") + n));
+    changed({ inspector: true });
+  };
   let dragFrom = null;
 
   names.forEach((n, i) => {
@@ -1264,6 +1316,7 @@ function menuItems(q) {
     const commands = [
       ["Save", isMac ? "⌘S" : "Ctrl S", () => save()],
       [isLive() ? "Stop deployment" : "Run deployment", isMac ? "⌘↵" : "Ctrl ↵", () => runAction()],
+      ["Pull models (modulus apply)", "", () => runAction("apply")],
       ["Toggle chat", "C", () => toggleChat()],
       ["Toggle console", "`", () => toggleConsole()],
       ["Toggle TOML preview", "T", () => togglePreview()],
@@ -1635,19 +1688,21 @@ async function pollRun() {
       if (data.log_reset) $("console-log").replaceChildren();
       appendLogs(data.logs);
       Object.assign(run, {
-        state: data.state, code: data.code, port: data.port, endpoints: data.endpoints,
+        state: data.state, code: data.code, phase: data.phase, port: data.port, endpoints: data.endpoints,
         configMtime: data.config_mtime, logTotal: data.log_total,
       });
-      if (before === "starting" && run.state === "running") toast(`Deployment running on localhost:${run.port}`);
-      if ((before === "starting" || before === "running") && run.state === "exited" && !run.busy) {
-        toast(`modulus run exited${run.code ? ` with code ${run.code}` : ""}`);
+      if (isStarting(before) && run.state === "running") toast(`Deployment running on localhost:${run.port}`);
+      if (isStarting(before) && run.state === "idle" && run.phase === "apply") toast("Models are ready");
+      if ((isStarting(before) || before === "running") && run.state === "exited" && !run.busy) {
+        toast(run.phase === "apply" ? "modulus apply failed, so the deployment didn't start"
+          : `modulus run exited${run.code ? ` with code ${run.code}` : ""}`, 4000);
         toggleConsole(true);
       }
-      if (before !== run.state) renderChat();
+      if (before !== run.state) { renderChat(); loadMemory(); }
       renderRun();
     }
   } catch (_) { /* editor server stopped */ }
-  setTimeout(pollRun, run.state === "starting" ? 400 : 1000);
+  setTimeout(pollRun, isStarting(run.state) ? 400 : 1000);
 }
 
 function appendLogs(lines) {
@@ -1665,16 +1720,19 @@ function appendLogs(lines) {
   if (atBottom) log.scrollTop = log.scrollHeight;
 }
 
-const isLive = () => run.state === "running" || run.state === "starting";
+// "pulling": `modulus apply` is downloading models before the deployment starts
+const isStarting = state => state === "starting" || state === "pulling";
+const isLive = () => run.state === "running" || isStarting(run.state);
 const needsRestart = () => isLive() && doc.mtime > run.configMtime + 0.001;
 
 function renderRun() {
   const btn = $("run-btn");
-  btn.classList.toggle("starting", run.state === "starting");
+  btn.classList.toggle("starting", isStarting(run.state));
   btn.classList.toggle("running", run.state === "running");
   btn.disabled = run.busy;
-  $("run-label").textContent = run.state === "starting" ? "Starting" : run.state === "running" ? "Stop" : "Run";
-  btn.title = isLive() ? `Stop the deployment on localhost:${run.port}` : "Start the deployment with modulus run (⌘↵)";
+  $("run-label").textContent = { starting: "Starting", pulling: "Pulling models", running: "Stop" }[run.state] || "Run";
+  btn.title = isLive() ? `Stop the deployment on localhost:${run.port}`
+    : "Pull any missing models (modulus apply), then start the deployment with modulus run (⌘↵)";
   $("restart-btn").hidden = !needsRestart();
   $("console-btn").classList.toggle("on", consoleUi.open);
   const st = $("console-state");
@@ -1682,6 +1740,7 @@ function renderRun() {
   st.textContent = {
     idle: "not running",
     starting: "starting…",
+    pulling: "pulling models…",
     running: `running on localhost:${run.port}`,
     stopped: "stopped",
     exited: `exited${run.code != null ? ` (code ${run.code})` : ""}`,
@@ -1702,7 +1761,7 @@ async function runAction(action) {
   if (!ok) {
     toast(data.error || "Couldn't start modulus run", 4000);
   } else {
-    if (action === "start" || action === "restart") {
+    if (action === "start" || action === "restart" || action === "apply") {
       run.logTotal = 0;
       $("console-log").replaceChildren();
       if (!consoleUi.dismissed) toggleConsole(true);
@@ -1728,9 +1787,193 @@ $("console-btn").addEventListener("click", () => toggleConsole());
 $("console-close").addEventListener("click", () => toggleConsole(false));
 $("console-clear").addEventListener("click", () => $("console-log").replaceChildren());
 
+// ---------- memory inspector ----------
+
+// What's in the selected memory node, read from the running deployment
+const memView = { name: null, query: "", data: null, error: null, loading: false, seq: 0, open: new Set() };
+
+function selectedMemory() {
+  const b = ui.selected.size === 1 ? byId([...ui.selected][0]) : null;
+  return b && b.section === "memory" ? b : null;
+}
+
+async function memoryRequest(method, path, body) {
+  const { data } = await api("/api/memory", { method: "POST", body: { method, path, body } });
+  return data;
+}
+
+async function loadMemory() {
+  const b = selectedMemory();
+  if (!b || !isLive()) { renderMemoryContents(); return; }
+  if (memView.name !== b.name) Object.assign(memView, { name: b.name, query: "", data: null, error: null });
+  const seq = ++memView.seq;
+  memView.loading = true;
+  renderMemoryContents();
+  const q = memView.query.trim();
+  const data = await memoryRequest("GET", `/_modulus/memory/${encodeURIComponent(b.name)}${q ? `?q=${encodeURIComponent(q)}` : ""}`);
+  if (seq !== memView.seq) return;  // a newer request is on its way
+  memView.loading = false;
+  memView.data = data.error ? null : data.result;
+  memView.error = data.error || null;
+  renderMemoryContents();
+}
+
+function memoryContents(b) {
+  const sec = h("div", { class: "insp-section mem", id: "mem-contents" });
+  if (memView.name !== b.name) {
+    Object.assign(memView, { name: null, query: "", data: null, error: null });
+    queueMicrotask(loadMemory);
+  }
+  fillMemoryContents(sec, b);
+  return sec;
+}
+
+function renderMemoryContents() {
+  const sec = $("mem-contents");
+  const b = selectedMemory();
+  if (sec && b) fillMemoryContents(sec, b);
+}
+
+function ago(seconds) {
+  const d = Date.now() / 1000 - seconds;
+  if (d < 60) return "just now";
+  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
+  return `${Math.floor(d / 86400)}d ago`;
+}
+
+function fillMemoryContents(sec, b) {
+  const head = h("div", { class: "insp-title mem-title" }, h("span", {}, "Contents"));
+  const body = h("div", { class: "mem-body" });
+
+  if (!isLive()) {
+    body.append(h("div", { class: "hint" }, "Run the deployment to see and edit what's in this memory."));
+  } else if (memView.error) {
+    body.append(h("div", { class: "hint bad" }, memView.error.includes("No memory named")
+      ? "The running deployment doesn't have this memory yet. Save and restart to load it." : memView.error));
+  } else if (!memView.data) {
+    body.append(h("div", { class: "hint" }, "Loading…"));
+  } else if (memView.data.sessions) {
+    fillConversation(body, b, memView.data);
+  } else {
+    fillVector(body, b, memView.data);
+  }
+
+  if (isLive()) {
+    head.append(h("button", {
+      class: "icon-btn" + (memView.loading ? " spin" : ""), type: "button", title: "Refresh", onclick: loadMemory,
+    }, icon("M13 8a5 5 0 1 1-1.5-3.55M13 3v3h-3")));
+  }
+  sec.replaceChildren(head, body);
+}
+
+function fillVector(body, b, data) {
+  const info = data.memory;
+  body.append(h("div", { class: "mem-stats" },
+    h("span", {}, h("b", {}, String(info.count)), info.count === 1 ? " item" : " items"),
+    h("span", { title: "Embedding model" }, info.embedding),
+    info.read_only ? h("span", {}, "read-only") : null,
+    info.path ? null : h("span", { title: "persist = false" }, "not saved to disk"),
+  ));
+
+  const search = h("input", { class: "input", placeholder: "Search by meaning…", value: memView.query, spellcheck: false });
+  let timer = null;
+  search.addEventListener("input", () => {
+    memView.query = search.value;
+    clearTimeout(timer);
+    timer = setTimeout(loadMemory, 350);
+  });
+  search.addEventListener("keydown", e => { if (e.key === "Escape" && search.value) { e.stopPropagation(); search.value = ""; memView.query = ""; loadMemory(); } });
+  body.append(search);
+  if (document.activeElement?.dataset?.memSearch) requestAnimationFrame(() => { search.focus(); search.setSelectionRange(search.value.length, search.value.length); });
+  search.dataset.memSearch = "1";
+
+  const searching = data.query != null;
+  const list = h("div", { class: "mem-list" });
+  for (const item of data.items) {
+    const meta = item.metadata || {};
+    const kind = meta.kind === "source" ? `${meta.source}` : meta.kind || "item";
+    const recalled = searching && item.score >= data.min_score;
+    const row = h("div", { class: "mem-item" + (memView.open.has(item.id) ? " open" : "") },
+      h("div", { class: "mem-text", onclick: () => { memView.open.has(item.id) ? memView.open.delete(item.id) : memView.open.add(item.id); row.classList.toggle("open"); } }, item.text),
+      h("div", { class: "mem-meta" },
+        searching ? h("span", { class: "score" + (recalled ? " hit" : ""), title: recalled ? "Would be recalled" : `Below min_score (${data.min_score})` }, item.score.toFixed(2)) : null,
+        h("span", { class: "kind" }, kind),
+        h("span", {}, ago(item.created)),
+        h("button", {
+          class: "icon-btn", type: "button", title: "Delete",
+          onclick: async () => {
+            const r = await memoryRequest("DELETE", `/_modulus/memory/${encodeURIComponent(b.name)}/${item.id}`);
+            r.error ? toast(r.error, 3000) : loadMemory();
+          },
+        }, icon(ICON_X)),
+      ),
+    );
+    list.append(row);
+  }
+  if (!data.items.length) list.append(h("div", { class: "hint" }, searching ? "Nothing matches." : "Empty. Agents save their exchanges here, or add a note below."));
+  body.append(list);
+  if (!searching && data.total > data.items.length) body.append(h("div", { class: "hint" }, `Newest ${data.items.length} of ${data.total}. Search to find older ones.`));
+
+  if (!info.read_only) {
+    const note = h("textarea", { class: "textarea", rows: 2, placeholder: "Add a note, e.g. “The spare props are in the blue case.”" });
+    const add = async () => {
+      const text = note.value.trim();
+      if (!text) return;
+      const r = await memoryRequest("POST", `/_modulus/memory/${encodeURIComponent(b.name)}`, { text });
+      if (r.error) { toast(r.error, 3000); return; }
+      note.value = "";
+      loadMemory();
+    };
+    note.addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); add(); } });
+    body.append(h("div", { class: "mem-add" }, note, h("button", { class: "btn", type: "button", onclick: add }, "Add note")));
+  }
+}
+
+function fillConversation(body, b, data) {
+  const mine = new Set(Object.values(chat.sessions));
+  body.append(h("div", { class: "mem-stats" },
+    h("span", {}, h("b", {}, String(data.sessions.length)), data.sessions.length === 1 ? " session" : " sessions"),
+    h("span", {}, `last ${data.memory.max_turns} turns`),
+    h("span", {}, `forgotten after ${data.memory.ttl_minutes} min idle`),
+  ));
+  const list = h("div", { class: "mem-list" });
+  for (const sess of data.sessions) {
+    const id = sess.session_id;
+    const turns = h("div", { class: "mem-turns" });
+    for (const [agent, agentTurns] of Object.entries(sess.agents)) {
+      for (const t of agentTurns) {
+        turns.append(h("div", { class: "turn" },
+          h("div", { class: "u" }, t.user),
+          t.tools.length ? h("div", { class: "t" }, t.tools.map(x => x.name).join(", ")) : null,
+          h("div", { class: "r" }, h("b", {}, agent + ": "), t.reply)));
+      }
+    }
+    const row = h("div", { class: "mem-item session" + (memView.open.has(id) ? " open" : "") },
+      h("div", { class: "mem-meta" },
+        h("button", { class: "sess-id", type: "button", onclick: () => { memView.open.has(id) ? memView.open.delete(id) : memView.open.add(id); row.classList.toggle("open"); } }, id),
+        mine.has(id) ? h("span", { class: "score hit" }, "this chat") : null,
+        h("span", {}, `${sess.turns} turn${sess.turns === 1 ? "" : "s"}`),
+        h("span", {}, ago(sess.last_used)),
+        h("button", {
+          class: "icon-btn", type: "button", title: "Forget this session",
+          onclick: async () => {
+            const r = await memoryRequest("DELETE", `/_modulus/memory/${encodeURIComponent(b.name)}/${encodeURIComponent(id)}`);
+            r.error ? toast(r.error, 3000) : loadMemory();
+          },
+        }, icon(ICON_X)),
+      ),
+      turns,
+    );
+    list.append(row);
+  }
+  if (!data.sessions.length) list.append(h("div", { class: "hint" }, "No live sessions. Requests that include a session_id show up here."));
+  body.append(list);
+}
+
 // ---------- chat ----------
 
-const chat = { open: false, task: null, threads: {}, inputs: {} };
+const chat = { open: false, task: null, threads: {}, inputs: {}, sessions: {} };
 
 // What the chat can talk to: the running deployment's tasks, or the ones the config would serve
 function chatEndpoints() {
@@ -1750,6 +1993,17 @@ function currentEndpoint() {
   const { list } = chatEndpoints();
   if (!list.some(e => e.task === chat.task)) chat.task = list[0]?.task || null;
   return list.find(e => e.task === chat.task) || null;
+}
+
+// Which kinds of memory the agents in an endpoint's flow use
+function flowMemory(ep) {
+  const memories = (ep?.flow || []).flatMap(n => { const a = byName("agent", n); return a ? agentMemories(a.values) : []; });
+  return { conversation: memories.some(m => m.type === "conversation"), vector: memories.some(isVectorMemory) };
+}
+
+// Endpoints with conversation memory get a session id per chat thread, so follow-ups work
+function sessionFor(task) {
+  return chat.sessions[task] ||= "editor-" + Math.random().toString(36).slice(2, 10);
 }
 
 // The schema key the message box fills: the first string field, else the first field
@@ -1787,9 +2041,11 @@ function renderChat() {
 
   const sub = $("chat-sub");
   sub.replaceChildren();
+  const mem = flowMemory(ep);
   if (ep) {
     sub.append(h("span", { class: "method" }, "POST"), `localhost:${port ?? "?"}${ep.path}`);
     if (ep.flow.length) sub.append(h("span", { class: "flow", title: ep.flow.join(" → ") }, ep.flow.join(" → ")));
+    if (mem.conversation) sub.append(h("span", { class: "session", title: "Sent as session_id: the agents see this conversation's earlier turns" }, sessionFor(ep.task)));
   } else {
     sub.append("Expose a task from deployment.default to chat with it");
   }
@@ -1806,6 +2062,7 @@ function renderChat() {
     input.addEventListener("input", () => { values[key] = input.value; });
     fields.append(h("label", {}, key), input);
   }
+  $("chat-clear").title = mem.conversation ? "New conversation (new session_id)" : "Clear conversation";
   const box = $("composer-input");
   box.placeholder = ep ? `Message ${ep.path}  (${main})` : "Nothing to send to yet";
   box.disabled = !ep;
@@ -1834,7 +2091,11 @@ function renderThread() {
         h("button", { class: "btn", type: "button", onclick: () => runAction("start") }, "Run deployment"),
       );
     } else {
-      empty.append(`Each message is a separate POST to /${chat.task}. Tasks don't remember earlier messages.`);
+      const mem = flowMemory(currentEndpoint());
+      empty.append(mem.conversation
+        ? `Each message is a POST to /${chat.task} with session_id ${sessionFor(chat.task)}, so the agents see the earlier turns of this conversation. The trash button starts a new one.`
+        : `Each message is a separate POST to /${chat.task}. Tasks don't remember earlier messages.`);
+      if (mem.vector) empty.append(h("div", { class: "dim" }, "Agents in this flow recall related notes from their vector memory and save each exchange."));
     }
     log.append(empty);
     return;
@@ -1846,21 +2107,23 @@ function renderThread() {
 
 function userMessage(m) {
   const el = h("div", { class: "msg-user" }, m.text);
-  const extra = Object.entries(m.body).filter(([k]) => k !== m.main);
+  const extra = Object.entries(m.body).filter(([k]) => k !== m.main && k !== "session_id");
   if (extra.length) el.append(h("div", { class: "fields" }, extra.map(([k, v]) => h("span", {}, `${k}: ${JSON.stringify(v)}`))));
   return el;
 }
 
-// Tasks with output_intermediate return "AGENT: / MODEL: / TOOL CALL:" sections
+// Tasks with output_intermediate return "AGENT: / MODEL: / MEMORY: / TOOL CALL:" sections
 function parseSteps(text) {
   if (!/^AGENT: /.test(text)) return null;
   const steps = [];
   for (const line of text.split("\n")) {
     const tool = line.match(/^TOOL CALL: ([^(]+)\((.*)\) -> \[(OK|ERROR)\] ?(.*)$/);
-    if (line.startsWith("AGENT: ")) steps.push({ agent: line.slice(7), model: "", tools: [], lines: [] });
+    const mem = line.match(/^MEMORY: (\S+) (->|<-) (\[ERROR\] )?(.*)$/);
+    if (line.startsWith("AGENT: ")) steps.push({ agent: line.slice(7), model: "", events: [], lines: [] });
     else if (!steps.length) return null;
     else if (line.startsWith("MODEL: ") && !steps.at(-1).model) steps.at(-1).model = line.slice(7);
-    else if (tool) steps.at(-1).tools.push({ name: tool[1], args: tool[2], ok: tool[3] === "OK", result: tool[4] });
+    else if (tool) steps.at(-1).events.push({ tool: true, name: tool[1], args: tool[2], ok: tool[3] === "OK", result: tool[4] });
+    else if (mem) steps.at(-1).events.push({ memory: true, name: mem[1], save: mem[2] === "<-", ok: !mem[3], detail: mem[4] });
     else steps.at(-1).lines.push(line);
   }
   return steps;
@@ -1874,12 +2137,14 @@ function botMessage(m) {
       h("span", { class: "dots" }, h("i"), h("i"), h("i")),
       m.flow.length ? `Running ${m.flow.join(" → ")}` : "Waiting for a response",
       secs));
+    // The element isn't in the page yet when this runs, so start ticking on the next timer;
+    // stop once a re-render replaces it
     const tick = () => {
-      if (!secs.isConnected) return;
       secs.textContent = Math.floor((Date.now() - m.started) / 1000) + "s";
-      setTimeout(tick, 500);
+      if (secs.isConnected) setTimeout(tick, 500);
     };
-    tick();
+    secs.textContent = Math.floor((Date.now() - m.started) / 1000) + "s";
+    setTimeout(tick, 500);
     return el;
   }
 
@@ -1896,7 +2161,13 @@ function botMessage(m) {
       for (const st of steps) {
         const step = h("div", { class: "step" }, h("div", { class: "step-head" },
           h("span", { class: "agent" }, st.agent), h("span", { class: "model" }, st.model)));
-        for (const t of st.tools) {
+        for (const t of st.events) {
+          if (t.memory) {
+            step.append(h("div", { class: "mem-event" + (t.ok ? "" : " error") + (t.save ? " save" : "") },
+              h("span", { class: "sig" }, h("b", {}, t.name), t.save ? " ← " : " → "),
+              h("span", { class: "res", title: t.detail }, t.detail)));
+            continue;
+          }
           step.append(h("div", { class: "tool-call" + (t.ok ? "" : " error") },
             h("span", { class: "sig" }, h("b", {}, t.name), `(${t.args})`),
             h("span", { class: "res", title: t.result }, t.result)));
@@ -1938,6 +2209,7 @@ async function sendMessage() {
   const values = chat.inputs[ep.task] || {};
   const body = { [main]: coerce(text, schema[main]) };
   for (const [key, type] of Object.entries(schema)) if (key !== main && values[key] !== undefined && values[key] !== "") body[key] = coerce(values[key], type);
+  if (flowMemory(ep).conversation) body.session_id = sessionFor(ep.task);
 
   const thread = chat.threads[ep.task] ||= [];
   const pending = { role: "bot", pending: true, started: Date.now(), flow: ep.flow };
@@ -1951,6 +2223,7 @@ async function sendMessage() {
   delete pending.pending;
   pending.response = data;
   if (chat.task === ep.task) { renderThread(); updateSend(); }
+  loadMemory();
 }
 
 function fitComposer() {
@@ -1961,7 +2234,11 @@ function fitComposer() {
 
 $("chat-btn").addEventListener("click", () => toggleChat());
 $("chat-close").addEventListener("click", () => toggleChat(false));
-$("chat-clear").addEventListener("click", () => { delete chat.threads[chat.task]; renderThread(); updateSend(); });
+$("chat-clear").addEventListener("click", () => {
+  delete chat.threads[chat.task];
+  delete chat.sessions[chat.task];
+  renderChat();
+});
 $("chat-endpoint").addEventListener("change", e => { chat.task = e.target.value; renderChat(); $("composer-input").focus(); });
 $("composer").addEventListener("submit", e => { e.preventDefault(); sendMessage(); });
 $("composer-input").addEventListener("input", () => { fitComposer(); updateSend(); });

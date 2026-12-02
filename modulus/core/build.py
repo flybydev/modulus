@@ -9,6 +9,11 @@ from modulus.core.resources.registry import get_backend
 from modulus.core.resources.provider import Provider
 from modulus.core.resources.llm import LLM
 from modulus.core.resources.embedding import EmbeddingModel
+from modulus.core.resources.memory import LocalConversationMemory, LocalMemory, Memory
+
+VECTOR_MEMORY_TYPES = {"local"}
+CONVERSATION_MEMORY_TYPES = {"conversation"}
+MEMORY_TYPES = VECTOR_MEMORY_TYPES | CONVERSATION_MEMORY_TYPES
 
 
 def resolve_value(value: Optional[str], config_data: Dict[str, Any]) -> Optional[str]:
@@ -69,6 +74,54 @@ def build_embeddings(config_data: Dict[str, Any], providers: Dict[str, Provider]
 
         embeddings[name] = backend.embedding(providers[embedding_config.provider], embedding_config.model)
     return embeddings
+
+
+def memory_path(memory_config) -> Optional[str]:
+    """Folder a vector memory persists to (relative to the config), or None if it lives in RAM only."""
+    if memory_config.persist is False:
+        return None
+    base = memory_config.params.get("path") or os.path.join(".modulus", "memory", memory_config.name)
+    return os.path.join(base, memory_config.namespace) if memory_config.namespace else base
+
+
+def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingModel]) -> Dict[str, Memory]:
+    memories: Dict[str, Memory] = {}
+    for name, memory_config in config_data.get("memory", {}).items():
+        params = memory_config.params
+        if memory_config.type in CONVERSATION_MEMORY_TYPES:
+            memories[name] = LocalConversationMemory(
+                name,
+                max_turns=int(params.get("max_turns", 20)),
+                ttl_minutes=float(params.get("ttl_minutes", 60)),
+            )
+        elif memory_config.type in VECTOR_MEMORY_TYPES:
+            embedder = embeddings.get(memory_config.embedding or "")
+            if embedder is None:
+                raise ValueError(f"Memory '{name}' needs an `embedding` that names an [embedding.<name>] block")
+            memories[name] = LocalMemory(
+                name, embedder,
+                path=memory_path(memory_config),
+                top_k=int(params.get("top_k", 4)),
+                min_score=float(params.get("min_score", 0.3)),
+                max_items=int(params.get("max_items", 5000)),
+                read_only=bool(params.get("read_only", False)),
+            )
+        else:
+            raise NotImplementedError(f"Memory '{name}' has unsupported type `{memory_config.type}` "
+                                      f"(available: {', '.join(sorted(MEMORY_TYPES))})")
+    return memories
+
+
+def sync_memory_sources(config_data: Dict[str, Any], memories: Dict[str, Memory]) -> None:
+    """Load each vector memory's `sources` files, skipping ones that haven't changed."""
+    for name, memory_config in config_data.get("memory", {}).items():
+        sources = memory_config.params.get("sources")
+        memory = memories.get(name)
+        if not sources or not isinstance(memory, LocalMemory):
+            continue
+        stats = memory.sync_sources([str(s) for s in sources])
+        print(f"[modulus] memory {name}: {stats['files']} source file(s), {stats['updated']} indexed "
+              f"({stats['chunks']} chunks), {stats['unchanged']} unchanged, {stats['removed']} removed")
 
 
 def ollama_models(config_data: Dict[str, Any]) -> Dict[str, set]:

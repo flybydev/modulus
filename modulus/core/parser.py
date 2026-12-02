@@ -100,7 +100,7 @@ class TomlParser():
         Parse a single [memory.<name>] block into an MemoryConfig instance.
         """
         memory_type: str = _get_required_opt_typed("memory", name, "type", block, str)
-        persist = block.get("persist", False)
+        persist = block.get("persist")
         namespace = block.get("namespace")
         embedding = block.get("embedding")
         known_keys = {"type", "persist", "namespace", "embedding"}
@@ -158,7 +158,12 @@ class TomlParser():
         prompt: str = _get_required_opt_typed("agent", name, "prompt", block, str)
         llm: str = _get_required_opt_typed("agent", name, "llm", block, str)
         tools: list[str] = _get_required_opt_typed("agent", name, "tools", block, list)
-        memory: str = block.get("memory")
+        # One memory or a list of them (e.g. a conversation plus a vector store)
+        memory = block.get("memory")
+        if isinstance(memory, str):
+            memory = [memory]
+        elif memory is not None and not isinstance(memory, list):
+            raise ValueError(f"agent.{name} has invalid type for 'memory': expected a name or a list of names")
 
         known_keys = {"prompt", "llm", "tools", "memory"}
         params = {k: v for k, v in block.items() if k not in known_keys}
@@ -168,7 +173,7 @@ class TomlParser():
             prompt=prompt,
             llm=llm,
             tools=tools,
-            memory=memory,
+            memory=[str(m) for m in memory or []],
             params=params
         )
 

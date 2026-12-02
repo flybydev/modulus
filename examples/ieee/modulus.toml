@@ -24,6 +24,10 @@ think = false       # qwen3 reasons before every reply by default: on a laptop t
                     # 1-2 minutes per turn, often hitting max_tokens before it answers
 num_ctx = 8192
 
+[embedding.embedding]
+provider = "ollama-local"
+model = "nomic-embed-text"
+
 # ----------------------------
 # The tool: functions/foo.py, function `foo`
 # ----------------------------
@@ -66,12 +70,24 @@ llm = "qwen"
 tools = ["foo"]
 max_tool_iterations = 3
 
+# The recent turns of each session, so follow-ups work ("now a bit more", "go back to where
+# you were"). Only used when a request includes "session_id"; the editor's Chat sends one.
+[memory.session]
+type = "conversation"
+max_turns = 10
+
+[memory.memory]
+type = "local"
+embedding = "embedding"
+
 # An agent that controls the F11: aims/sweeps the gimbal, takes pictures, records video
 [agent.f11]
 prompt = "@file:prompts/f11.prompt"
 llm = "qwen"
 tools = ["get_gimbal_attitude", "set_gimbal_position", "set_gimbal_speed", "take_picture", "start_video_recording", "stop_video_recording"]
 max_tool_iterations = 6   # e.g. point, start recording, sweep, stop recording
+memory = ["session", "memory"]
+remember = "exchanges"
 
 # ----------------------------
 # A one-agent task; output_intermediate shows the tool calls

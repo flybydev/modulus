@@ -1,0 +1,81 @@
+# ============================
+# Memory with local models
+# ============================
+# A field assistant that remembers the conversation, knows the field guide in docs/,
+# and keeps notes between conversations. Everything runs on your machine through Ollama.
+#
+#   modulus apply      # pulls qwen3:8b and nomic-embed-text
+#   modulus run
+#
+#   curl -X POST http://localhost:8091/ask -H "Content-Type: application/json" \
+#        -d '{"message": "Where do we land?", "session_id": "demo"}'
+
+[provider.ollama-local]
+type = "ollama"
+base_url = "http://localhost:11434"
+
+[llm.qwen]
+provider = "ollama-local"
+model = "qwen3:8b"
+temperature = 0.2
+max_tokens = 512
+think = false
+num_ctx = 8192
+
+# Turns text into vectors so memories can be found by meaning (~270 MB).
+# Similarity scores depend on the model: with nomic, related text scores above ~0.5 and
+# unrelated text 0.3-0.5, hence min_score = 0.5 below. Search a memory in the editor to tune it.
+[embedding.nomic]
+provider = "ollama-local"
+model = "nomic-embed-text"
+
+# ----------------------------
+# Memory
+# ----------------------------
+
+# The recent turns of each session ("session_id" in the request), so follow-ups make sense
+[memory.session]
+type = "conversation"
+max_turns = 20
+ttl_minutes = 60
+
+# The field guide, loaded from docs/ at startup (only changed files are re-read).
+# Read-only: the agent recalls from it but doesn't save into it.
+[memory.guide]
+type = "local"
+embedding = "nomic"
+sources = ["docs/*.md"]
+read_only = true
+top_k = 3
+min_score = 0.5
+
+# Notes kept between conversations, in .modulus/memory/notes. The agent saves each
+# exchange here automatically, and can save a fact on purpose with the save_note tool.
+[memory.notes]
+type = "local"
+embedding = "nomic"
+top_k = 3
+min_score = 0.5
+
+[tool.save_note]
+type = "memory_write"
+memory = "notes"
+
+[agent.assistant]
+prompt = "@file:prompts/assistant.prompt"
+llm = "qwen"
+tools = ["save_note"]
+memory = ["session", "guide", "notes"]
+remember = "exchanges"
+
+[task.ask]
+description = "Ask the field assistant"
+flow = ["assistant"]
+input_schema = { message = "string" }
+output_schema = { reply = "string" }
+output_intermediate = true
+
+[deployment.default]
+runtime = "fastapi"
+expose = ["task.ask"]
+port = 8091

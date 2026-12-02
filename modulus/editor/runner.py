@@ -1,5 +1,6 @@
 """
-Runs `modulus run` for the editor and forwards chat messages to the deployment it starts.
+Runs `modulus apply` then `modulus run` for the editor, and forwards chat messages to the
+deployment it starts.
 """
 import json
 import os
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 MAX_LOG_LINES = 5000
+MEMORY_ROUTE = "/_modulus/memory"
 # Agent flows with tool calls on local models can take minutes
 REQUEST_TIMEOUT = 900
 
@@ -23,6 +25,9 @@ class Runner:
     def __init__(self, config_path: Path):
         self.config_path = config_path
         self.proc: Optional[subprocess.Popen] = None
+        self.phase: Optional[str] = None   # "apply" or "run": which command self.proc is
+        self.pulling = False               # apply is downloading a model
+        self.launcher: Optional[threading.Thread] = None
         self.port: Optional[int] = None
         self.endpoints: List[Dict[str, Any]] = []
         self.config_mtime = 0.0
@@ -43,11 +48,40 @@ class Runner:
                 del self.logs[:overflow]
                 self.log_base += overflow
 
-    def _read_output(self, proc: subprocess.Popen) -> None:
-        for line in proc.stdout:
-            self._log(line.rstrip("\n"))
-        code = proc.wait()
-        self._log(f"[modulus] process exited with code {code}")
+    def _spawn(self, command: str) -> subprocess.Popen:
+        return subprocess.Popen(
+            [sys.executable, "-m", "modulus.main", command],
+            cwd=self.config_path.parent,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+        )
+
+    def _launch(self, commands) -> None:
+        """`modulus apply` (pulls missing models), then `modulus run` if that succeeded."""
+        for command in commands:
+            with self.lock:
+                if self.stopped:
+                    return
+                self.phase = command
+                self.proc = self._spawn(command)
+                proc = self.proc
+            self._log(f"$ modulus {command}  ({self.config_path.parent})")
+            for line in proc.stdout:
+                line = line.rstrip("\n")
+                if command == "apply" and "pulling ollama model" in line:
+                    self.pulling = True
+                self._log(line)
+            code = proc.wait()
+            self.pulling = False
+            if command == "apply" and code != 0 and not self.stopped:
+                self._log("[modulus] apply failed, so the deployment wasn't started. Fix the problem above and press Run again.")
+                return
+        if command == "run":
+            self._log(f"[modulus] process exited with code {code}")
 
     def _deployment(self) -> Dict[str, Any]:
         """The port and tasks `modulus run` will serve: it only starts the deployment named `default`."""
@@ -73,12 +107,34 @@ class Runner:
         # Plain types: tomlkit's Integer is rejected by `socket` and these go out as JSON
         return {"port": int(deployment.port), "endpoints": json.loads(json.dumps(endpoints))}
 
+    def busy(self) -> bool:
+        """Applying or running."""
+        return (self.launcher is not None and self.launcher.is_alive()) or \
+            (self.proc is not None and self.proc.poll() is None)
+
     def running(self) -> bool:
-        return self.proc is not None and self.proc.poll() is None
+        """The deployment process (not apply) is up."""
+        return self.phase == "run" and self.proc is not None and self.proc.poll() is None
+
+    def apply(self) -> Optional[str]:
+        """Only pull missing models (`modulus apply`); returns an error message if it can't run now."""
+        if self.busy():
+            return "The deployment is running. Run already pulls missing models; Restart to apply changes."
+        with self.lock:
+            self.logs = []
+            self.log_base = 0
+        self._launch_thread(("apply",))
+        return None
+
+    def _launch_thread(self, commands) -> None:
+        self.stopped = False
+        self.phase, self.proc = None, None
+        self.launcher = threading.Thread(target=self._launch, args=(commands,), daemon=True)
+        self.launcher.start()
 
     def start(self) -> Optional[str]:
-        """Start `modulus run`; returns an error message if it can't be started."""
-        if self.running():
+        """Pull missing models and start `modulus run`; returns an error message if it can't be started."""
+        if self.busy():
             return None
         try:
             deployment = self._deployment()
@@ -94,41 +150,37 @@ class Runner:
         self.port = deployment["port"]
         self.endpoints = deployment["endpoints"]
         self.config_mtime = self.config_path.stat().st_mtime
-
-        self.stopped = False
-        self._log(f"$ modulus run  ({self.config_path.parent})")
-        self.proc = subprocess.Popen(
-            [sys.executable, "-m", "modulus.main", "run"],
-            cwd=self.config_path.parent,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            bufsize=1,
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
-        )
-        threading.Thread(target=self._read_output, args=(self.proc,), daemon=True).start()
+        self._launch_thread(("apply", "run"))
         return None
 
     def stop(self) -> None:
-        proc = self.proc
-        if proc is None or proc.poll() is not None:
+        if not self.busy():
             return
-        self.stopped = True
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+        with self.lock:
+            # Also stops the launcher from moving on from apply to run
+            self.stopped = True
+            proc = self.proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        if self.launcher is not None:
+            self.launcher.join(timeout=5)
 
     def status(self, since: int = 0) -> Dict[str, Any]:
-        if self.proc is None:
+        if self.launcher is None:
             state, code = "idle", None
-        elif self.proc.poll() is not None:
-            state, code = ("stopped" if self.stopped else "exited"), self.proc.returncode
-        else:
+        elif self.busy() and self.phase != "run":
+            state, code = ("pulling" if self.pulling else "starting"), None
+        elif self.busy():
             state, code = ("running" if _port_open(self.port) else "starting"), None
+        elif self.phase == "apply" and self.proc is not None and self.proc.returncode == 0:
+            state, code = "idle", None   # an Apply on its own finished
+        else:
+            state, code = ("stopped" if self.stopped else "exited"), self.proc.returncode if self.proc else None
 
         with self.lock:
             start = max(0, since - self.log_base)
@@ -138,6 +190,7 @@ class Runner:
         return {
             "state": state,
             "code": code,
+            "phase": self.phase,
             "port": self.port,
             "endpoints": self.endpoints,
             "config_mtime": self.config_mtime,
@@ -182,6 +235,41 @@ class Runner:
         except ValueError:
             result = text
         return {"status": status, "result": result, "curl": curl, "elapsed": time.monotonic() - started}
+
+    # ----------------------------
+    # Memory inspector
+    # ----------------------------
+
+    def memory(self, method: str, path: str, body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Forward a request to the deployment's /_modulus/memory routes (see fastapi_runtime)."""
+        if method not in ("GET", "POST", "DELETE") or not path.startswith(MEMORY_ROUTE):
+            return {"error": "Only the deployment's memory routes can be reached this way."}
+        if not self.running():
+            return {"error": "The deployment isn't running."}
+
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=json.dumps(body).encode("utf-8") if body is not None else None,
+            headers={"Content-Type": "application/json"},
+            method=method,
+        )
+        try:
+            # Searching embeds the query, which can be slow the first time a local model loads
+            with urllib.request.urlopen(request, timeout=120) as response:
+                status, raw = response.status, response.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+        except (urllib.error.URLError, OSError) as e:
+            return {"error": f"Request failed: {getattr(e, 'reason', e)}"}
+
+        try:
+            result: Any = json.loads(raw)
+        except ValueError:
+            result = raw.decode("utf-8", errors="replace")
+        if status >= 400:
+            detail = result.get("detail") if isinstance(result, dict) else result
+            return {"error": str(detail), "status": status}
+        return {"status": status, "result": result}
 
 
 def _port_open(port: Optional[int]) -> bool:

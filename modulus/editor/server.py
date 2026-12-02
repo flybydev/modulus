@@ -9,8 +9,9 @@ Serves the node editor and a small JSON API over the modulus.toml in the working
     PUT  /api/layout    remember node positions in .modulus.layout.json
 
     GET  /api/run       state and new log lines of the `modulus run` process (?since=<line>)
-    POST /api/run       {"action": "start" | "stop"}
+    POST /api/run       {"action": "start" | "stop" | "restart" | "apply"}; start = apply, then run
     POST /api/chat      send {task, body} to the running deployment
+    POST /api/memory    {method, path, body}: read or edit the running deployment's memories
 """
 import contextlib
 import io
@@ -191,13 +192,16 @@ def make_handler(files: ConfigFiles, runner: Runner, host_check: HostCheck):
                     return self._json(runner.status())
                 if body.get("action") == "restart":
                     runner.stop()
-                error = runner.start()
+                error = runner.apply() if body.get("action") == "apply" else runner.start()
                 if error:
                     return self._json({"error": error}, HTTPStatus.CONFLICT)
                 return self._json(runner.status())
 
             if self.path == "/api/chat":
                 return self._json(runner.send(body["task"], body.get("body", {})))
+
+            if self.path == "/api/memory":
+                return self._json(runner.memory(body.get("method", "GET"), body.get("path", ""), body.get("body")))
 
             self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
 

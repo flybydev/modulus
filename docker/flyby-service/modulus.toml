@@ -7,6 +7,9 @@ title = 'Modulus Service'
 # ieee deployment on port 8090 (POST /control), which the editor starts automatically.
 # Build the image with --build-arg MODELS="qwen3:8b": with rm = true nothing written inside the
 # container survives a restart, so a model pulled at run time would be downloaded on every boot.
+# The same goes for vector memories (saved under .modulus/memory): with rm = true they're lost on
+# restart unless that folder is a volume. The ieee example only uses conversation memory, which
+# lives in RAM anyway.
 
 [docker]
 image = 'modulus-ieee'

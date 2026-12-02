@@ -4,6 +4,8 @@
 **/__pycache__
 **/*.pyc
 **/.modulus.state.toml
+# memories saved while running locally
+**/.modulus/
 .env
 .env.*
 *.log

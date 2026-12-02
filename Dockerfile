@@ -15,6 +15,9 @@
 #
 # REQUIRE_GPU=1 makes the container exit instead of quietly running on the CPU.
 #
+# Vector memories save to .modulus/memory next to the example's modulus.toml. Mount a volume
+# there to keep them across container restarts: -v modulus-memory:/app/examples/ieee/.modulus
+#
 # By default the container runs the node editor (`modulus config`, port 4815) and has it start
 # the deployment (port 8090 for ieee; set in its modulus.toml), so both the API and the editor's
 # Chat work. With --network host the editor is at http://<host IP>:4815, open to anyone on that

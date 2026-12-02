@@ -32,7 +32,7 @@ def apply_ollama_models(config_data) -> bool:
 
             print(f"{Fore.GREEN}  + pulling ollama model {model} (provider.{provider_name})...{Style.RESET_ALL}")
             try:
-                provider.pull(model)
+                provider.pull(model, progress=_progress_printer())
             except Exception as e:
                 print(f"{Fore.RED}  ! failed to pull {model}: {e}{Style.RESET_ALL}")
                 ok = False
@@ -40,12 +40,32 @@ def apply_ollama_models(config_data) -> bool:
     return ok
 
 
-def apply():
+def _progress_printer():
+    """Print a pull's progress as it goes: each new step, and every 10% of a download."""
+    last = {"status": None, "step": -1}
+
+    def progress(status, completed, total):
+        if total:
+            step = int(completed * 10 / total) if completed else 0
+            if status == last["status"] and step == last["step"]:
+                return
+            last["status"], last["step"] = status, step
+            print(f"    {status}: {step * 10}% of {total / 1e9:.1f} GB", flush=True)
+        elif status != last["status"]:
+            last["status"] = status
+            print(f"    {status}", flush=True)
+
+    return progress
+
+
+def apply() -> bool:
+    """Returns False if anything failed (e.g. a model couldn't be pulled)."""
     parser = TomlParser()
     config_data = parser.parse(CONFIG_FILE)
 
     # TODO: write .modulus.state.toml so `plan` can diff against applied state
     if apply_ollama_models(config_data):
         print(f"{Fore.GREEN}Apply complete.{Style.RESET_ALL}")
-    else:
-        print(f"{Fore.RED}Apply finished with errors.{Style.RESET_ALL}")
+        return True
+    print(f"{Fore.RED}Apply finished with errors.{Style.RESET_ALL}")
+    return False

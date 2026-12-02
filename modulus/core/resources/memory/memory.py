@@ -1,12 +1,99 @@
+"""
+Memory an agent can use.
+
+- `VectorMemory`: long-term notes, searched by meaning (embeddings). Agents recall the most
+  relevant notes before answering and, by default, save each exchange afterwards.
+- `ConversationMemory`: the recent turns of one session, in order, so follow-ups like
+  "go back to where you were" make sense.
+"""
 from abc import ABC, abstractmethod
-from typing import List, Any
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+
+@dataclass
+class MemoryItem:
+    id: str
+    text: str
+    metadata: Dict[str, Any] = field(default_factory=dict)
+    created: float = 0.0
+    # Similarity to the query (cosine, -1..1), only set on search results
+    score: Optional[float] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        out = {"id": self.id, "text": self.text, "metadata": self.metadata, "created": self.created}
+        if self.score is not None:
+            out["score"] = round(self.score, 4)
+        return out
+
+
+@dataclass
+class Turn:
+    """One exchange in a conversation: what the user sent, which tools ran, and the reply."""
+    user: str
+    reply: str
+    # {"name", "arguments", "result", "is_error"} per tool call, so the turn can be replayed
+    tools: List[Dict[str, Any]] = field(default_factory=list)
+    at: float = 0.0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"user": self.user, "reply": self.reply, "tools": self.tools, "at": self.at}
 
 
 class Memory(ABC):
+    type: str = ""
+
+    def __init__(self, name: str):
+        self.name = name
+
     @abstractmethod
-    def add(self, text: str, metadata: dict = None) -> None:
+    def describe(self) -> Dict[str, Any]:
+        """Summary for the editor's memory inspector."""
+
+
+class VectorMemory(Memory):
+    def __init__(self, name: str, top_k: int = 4, min_score: float = 0.3, read_only: bool = False):
+        super().__init__(name)
+        self.top_k = top_k
+        self.min_score = min_score
+        # Read-only memories (e.g. a knowledge base loaded from `sources`) are searched but agents
+        # don't save exchanges into them
+        self.read_only = read_only
+
+    @abstractmethod
+    def add(self, text: str, metadata: Optional[Dict[str, Any]] = None) -> str:
+        """Store `text` and return its id."""
+
+    @abstractmethod
+    def search(self, query: str, k: Optional[int] = None, min_score: Optional[float] = None) -> List[MemoryItem]:
+        """The items most similar to `query`, best first."""
+
+    @abstractmethod
+    def items(self, offset: int = 0, limit: int = 50) -> Tuple[List[MemoryItem], int]:
+        """Stored items, newest first, and the total count."""
+
+    @abstractmethod
+    def delete(self, item_id: str) -> bool:
         pass
 
     @abstractmethod
-    def query(self, text: str, k: int = 5) -> List[Any]:
+    def count(self) -> int:
+        pass
+
+
+class ConversationMemory(Memory):
+    @abstractmethod
+    def history(self, session_id: str, agent: str) -> List[Turn]:
+        """Earlier turns of this session with this agent, oldest first."""
+
+    @abstractmethod
+    def append(self, session_id: str, agent: str, turn: Turn) -> None:
+        pass
+
+    @abstractmethod
+    def sessions(self) -> List[Dict[str, Any]]:
+        """Live sessions, most recently active first."""
+
+    @abstractmethod
+    def clear(self, session_id: str) -> bool:
         pass

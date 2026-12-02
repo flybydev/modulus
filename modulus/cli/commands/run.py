@@ -6,9 +6,10 @@ import inspect
 from typing import Callable
 
 from modulus.core.parser import TomlParser
-from modulus.core.build import build_providers, build_llms, build_embeddings
+from modulus.core.build import build_providers, build_llms, build_embeddings, build_memories, sync_memory_sources
 from modulus.core.resources.agent import Agent, DEFAULT_MAX_ITER
 from modulus.core.resources.task import Task
+from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool
 from modulus.core.resources.tool import Function
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.runtime.fastapi_runtime import FastAPIRuntime
@@ -75,6 +76,8 @@ def run():
     providers = build_providers(config_data)
     llms = build_llms(config_data, providers)
     embeddings = build_embeddings(config_data, providers)
+    memories = build_memories(config_data, embeddings)
+    sync_memory_sources(config_data, memories)
 
     tools = {}
     for tool_name in config_data.get('tool', {}):
@@ -87,6 +90,10 @@ def run():
             else:
                 fn = load_function(function)
                 tools[tool_name] = Function(tool_name, fn, description=tool_config.params.get('description'))
+        elif tool_config.type in ('vector_lookup', 'memory_write'):
+            tool_class = VectorLookupTool if tool_config.type == 'vector_lookup' else MemoryWriteTool
+            memory = memories[tool_config.params.get('memory')]
+            tools[tool_name] = tool_class(tool_name, memory, description=tool_config.params.get('description'))
         else:
             raise NotImplementedError(f"Tool {tool_name} of type {tool_config.type} is not supported")
 
@@ -106,8 +113,11 @@ def run():
 
         agent_tools = {tool_name: tools[tool_name] for tool_name in agent_config.tools}
         max_iter = agent_config.params.get('max_tool_iterations', DEFAULT_MAX_ITER)
+        agent_memories = [memories[name] for name in agent_config.memory]
+        remember = agent_config.params.get('remember', 'exchanges')
 
-        agents[agent_config.name] = Agent(agent_config.name, llm, prompt, tools=agent_tools, max_iter=max_iter)
+        agents[agent_config.name] = Agent(agent_config.name, llm, prompt, tools=agent_tools, max_iter=max_iter,
+                                          memories=agent_memories, remember=remember)
 
     tasks = {}
     for task_name in config_data.get('task', {}):
@@ -131,7 +141,8 @@ def run():
         else:
             raise NotImplementedError(f"Unsupported deployment runtime `{deployment_config.runtime}`")
 
-        deployments[deployment_name] = Deployment(deployment_name, expose, deployment_config.port, runtime)
+        deployments[deployment_name] = Deployment(deployment_name, expose, deployment_config.port, runtime,
+                                                  memories=memories)
 
     deployments['default'].start()
 
