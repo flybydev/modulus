@@ -1,154 +1,114 @@
-import os
-import importlib
-import importlib.util
-import inspect
+import signal
+import socket
+import webbrowser
+from pathlib import Path
+from typing import Optional
 
-from typing import Callable
+from colorama import Fore, Style, init as colorama_init
 
-from modulus.core.parser import TomlParser
-from modulus.core.build import build_providers, build_llms, build_embeddings, build_memories, sync_memory_sources
-from modulus.core.resources.agent import Agent, DEFAULT_MAX_ITER
-from modulus.core.resources.task import Task
-from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool
-from modulus.core.resources.tool import Function
+from modulus.core.build import build_flows
+from modulus.core.project import PROJECT_FILE, load_project, relative_path
 from modulus.core.resources.deployment import Deployment
-from modulus.core.resources.runtime.fastapi_runtime import FastAPIRuntime
+from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
 
-STATE_FILE = ".modulus.state.toml"
-CONFIG_FILE = "modulus.toml"
-
-
-def load_prompt(value: str) -> str:
-    if value.startswith("@file:"):
-        path = value[len("@file:"):]
-        with open(path, "r", encoding="utf-8") as f:
-            return f.read()
-    elif os.path.isfile(value):
-        return open(value, "r", encoding="utf-8").read()
-    return value
+colorama_init()
 
 
-def load_function(function_path: str):
+def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: bool = True) -> bool:
     """
-    Load a function given a path like 'functions/foo.foofn' relative to current working directory,
-    without requiring the directory to be in sys.path or a package.
-
-    - Splits to get module file path and function name.
-    - Loads module from file.
-    - Returns the function object.
+    Start a deployment: pull the Ollama models its agents need, serve its api and chat nodes,
+    open its chat pages, and run its text nodes once. Returns False if it couldn't start.
     """
-    # Separate the module path and function name
-    module_path_str, fn_name = function_path.rsplit('.', 1)
-    # Convert dots or slashes to filesystem path
-    module_path_parts = module_path_str.replace('.', '/').split('/')
-    # Build the .py file path relative to current working directory
-    module_file_path = os.path.join(*module_path_parts) + ".py"
+    if not Path(PROJECT_FILE).is_file():
+        print(f"No {PROJECT_FILE} in this directory. Run `modulus init` first.")
+        return False
 
-    if not os.path.isfile(module_file_path):
-        raise FileNotFoundError(f"Module file not found at: {module_file_path}")
-
-    # Create a unique module name for importlib
-    module_name = "_modulus_dynamic_module"
-
-    spec = importlib.util.spec_from_file_location(module_name, module_file_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)  # Load the module
-
-    fn = getattr(module, fn_name, None)
-    if fn is None:
-        raise AttributeError(f"Function '{fn_name}' not found in module '{module_file_path}'")
-
-    return fn
-
-
-def get_function_signature(fn: Callable) -> str:
-    """
-    Return a string representation of the function's signature.
-    """
-    signature = inspect.signature(fn)
-    return str(signature)
-
-
-def run():
-    parser = TomlParser()
-    config_data = parser.parse(CONFIG_FILE)
-
-    providers = build_providers(config_data)
-    llms = build_llms(config_data, providers)
-    embeddings = build_embeddings(config_data, providers)
-    memories = build_memories(config_data, embeddings)
-    sync_memory_sources(config_data, memories)
-
-    tools = {}
-    for tool_name in config_data.get('tool', {}):
-        tool_config = config_data['tool'].get(tool_name)
-
-        if tool_config.type == 'function':
-            function = tool_config.params.get('function')
-            if function.startswith('@builtin:'):
-                raise NotImplementedError(f"Tool {tool_name} calling builtin functions, not implemented")
-            else:
-                fn = load_function(function)
-                tools[tool_name] = Function(tool_name, fn, description=tool_config.params.get('description'))
-        elif tool_config.type in ('vector_lookup', 'memory_write'):
-            tool_class = VectorLookupTool if tool_config.type == 'vector_lookup' else MemoryWriteTool
-            memory = memories[tool_config.params.get('memory')]
-            tools[tool_name] = tool_class(tool_name, memory, description=tool_config.params.get('description'))
-        else:
-            raise NotImplementedError(f"Tool {tool_name} of type {tool_config.type} is not supported")
-
-    agents = {}
-    for agent_name in config_data.get('agent', {}):
-        agent_config = config_data['agent'].get(agent_name)
-
-        # Validate
-        llm = llms.get(agent_config.llm)
-
-        prompt = agent_config.prompt
-
-        if prompt.startswith("@file:"):
-            filename = prompt[len("@file:"):]
-            with open(filename, 'r') as file:
-                prompt = file.read()
-
-        agent_tools = {tool_name: tools[tool_name] for tool_name in agent_config.tools}
-        max_iter = agent_config.params.get('max_tool_iterations', DEFAULT_MAX_ITER)
-        agent_memories = [memories[name] for name in agent_config.memory]
-        remember = agent_config.params.get('remember', 'exchanges')
-
-        agents[agent_config.name] = Agent(agent_config.name, llm, prompt, tools=agent_tools, max_iter=max_iter,
-                                          memories=agent_memories, remember=remember)
-
-    tasks = {}
-    for task_name in config_data.get('task', {}):
-        task_config = config_data['task'].get(task_name)
-
-        task_agents_names = task_config.flow
-
-        flow = [agents[agent_name] for agent_name in task_agents_names]
-
-        tasks[task_name] = Task(task_name, flow, task_config.input_schema, task_config.output_schema,
-                                task_config.output_intermediate)
-
-    deployments = {}
-    for deployment_name in config_data.get('deployment', {}):
-        deployment_config = config_data['deployment'].get(deployment_name)
-
-        expose = [tasks[task_name[len("task."):]] for task_name in deployment_config.expose]
-
-        if deployment_config.runtime == 'fastapi':
-            runtime = FastAPIRuntime()
-        else:
-            raise NotImplementedError(f"Unsupported deployment runtime `{deployment_config.runtime}`")
-
-        deployments[deployment_name] = Deployment(deployment_name, expose, deployment_config.port, runtime,
-                                                  memories=memories)
-
-    deployments['default'].start()
-
-    import time
     try:
-        while True:
-            time.sleep(1)
+        project = load_project(".", strict=True)
+        config = project.deployment(deployment_name)
+    except ValueError as e:
+        print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+        return False
+
+    flow_names = project.deployment_flows(config)
+    if not _check(project, config, flow_names):
+        return False
+    if pull:
+        # Imported here: apply imports this module's siblings
+        from modulus.cli.commands.apply import apply_ollama_models
+        if not apply_ollama_models(project, project.flow_agents(flow_names)):
+            print(f"{Fore.RED}Some models couldn't be pulled, so the deployment wasn't started.{Style.RESET_ALL}")
+            return False
+
+    serves_http = any(n.type in ("api", "chat") for n in config.nodes.values())
+    if serves_http and config.port is not None and _port_open(int(config.port)):
+        print(f"{Fore.RED}Port {config.port} is already in use. Is another `modulus run` still going?{Style.RESET_ALL}")
+        return False
+
+    print(f"[modulus] Starting deployment: {config.name}")
+    flows, _, memories = build_flows(project, flow_names)
+    deployment = Deployment(config, flows, memories, root=Path("."))
+
+    server = None
+    if deployment.serves_http:
+        if config.port is None:
+            print(f"{Fore.RED}deployments/{config.name}.toml needs a port under [deployment] to serve "
+                  f"its api and chat nodes{Style.RESET_ALL}")
+            return False
+        server = FastAPIServer(deployment, int(config.port), config.host)
+        try:
+            server.start()
+        except RuntimeError as e:
+            print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+            return False
+        for node in deployment.nodes_of("api"):
+            print(f"{Fore.GREEN}  POST http://localhost:{config.port}{node.path}{Style.RESET_ALL}  ({node.name})")
+        for node in deployment.nodes_of("chat"):
+            url = f"http://localhost:{config.port}{node.path}"
+            print(f"{Fore.GREEN}  chat  {url}{Style.RESET_ALL}")
+            if open_browser:
+                webbrowser.open(url)
+
+    deployment.run_text_nodes()
+
+    if server is None:
+        return True
+
+    # Treat `kill` like Ctrl+C so the server shuts down cleanly
+    def interrupt(*_):
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, interrupt)
+
+    try:
+        server.wait()
     except KeyboardInterrupt:
         print("Shutting down...")
+        server.stop()
+    return True
+
+
+def _port_open(port: int) -> bool:
+    """Something already answers on this port (binding 0.0.0.0 can succeed even when 127.0.0.1 is taken)."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+            return True
+    except OSError:
+        return False
+
+
+def _check(project, config, flow_names) -> bool:
+    """`modulus verify`, limited to the files this deployment uses. Prints what's wrong."""
+    # Imported here: verify imports the CLI's other commands' modules
+    from modulus.cli.commands.verify import verify_project
+
+    used = {relative_path("deployment", config.name)}
+    used |= {relative_path("flow", name) for name in flow_names}
+    used |= {relative_path("agent", name) for name in project.flow_agents(flow_names)}
+    problems = [p for p in verify_project(project) if p.split(": ", 1)[0] in used]
+    if not problems:
+        return True
+    print(f"{Fore.RED}Deployment {config.name} can't start yet:{Style.RESET_ALL}")
+    for problem in problems:
+        print(f"  {problem}")
+    print("Fix these (in `modulus config`, or the files), then run it again.")
+    return False

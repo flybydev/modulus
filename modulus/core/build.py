@@ -1,15 +1,20 @@
 """
-Builds runtime provider / LLM / embedding objects from parsed config.
+Builds runtime objects (providers, LLMs, memories, tools, agents, flows) from a parsed project.
 Shared by `run`, `apply`, and `verify`.
+
+The provider / LLM / embedding / memory functions take one agent's blocks (Project.agent_resources).
 """
+import importlib.util
 import os
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from modulus.core.resources.registry import get_backend
 from modulus.core.resources.provider import Provider
 from modulus.core.resources.llm import LLM
 from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.memory import LocalConversationMemory, LocalMemory, Memory
+from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool
+from modulus.core.resources.tool import Function, Tool
 
 VECTOR_MEMORY_TYPES = {"local"}
 CONVERSATION_MEMORY_TYPES = {"conversation"}
@@ -76,15 +81,15 @@ def build_embeddings(config_data: Dict[str, Any], providers: Dict[str, Provider]
     return embeddings
 
 
-def memory_path(memory_config) -> Optional[str]:
-    """Folder a vector memory persists to (relative to the config), or None if it lives in RAM only."""
+def memory_path(memory_config, agent: str) -> Optional[str]:
+    """Folder a vector memory persists to (relative to the project), or None if it lives in RAM only."""
     if memory_config.persist is False:
         return None
-    base = memory_config.params.get("path") or os.path.join(".modulus", "memory", memory_config.name)
+    base = memory_config.params.get("path") or os.path.join(".modulus", "memory", agent, memory_config.name)
     return os.path.join(base, memory_config.namespace) if memory_config.namespace else base
 
 
-def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingModel]) -> Dict[str, Memory]:
+def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingModel], agent: str) -> Dict[str, Memory]:
     memories: Dict[str, Memory] = {}
     for name, memory_config in config_data.get("memory", {}).items():
         params = memory_config.params
@@ -100,7 +105,7 @@ def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingM
                 raise ValueError(f"Memory '{name}' needs an `embedding` that names an [embedding.<name>] block")
             memories[name] = LocalMemory(
                 name, embedder,
-                path=memory_path(memory_config),
+                path=memory_path(memory_config, agent),
                 top_k=int(params.get("top_k", 4)),
                 min_score=float(params.get("min_score", 0.3)),
                 max_items=int(params.get("max_items", 5000)),
@@ -112,7 +117,7 @@ def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingM
     return memories
 
 
-def sync_memory_sources(config_data: Dict[str, Any], memories: Dict[str, Memory]) -> None:
+def sync_memory_sources(config_data: Dict[str, Any], memories: Dict[str, Memory], agent: str = "") -> None:
     """Load each vector memory's `sources` files, skipping ones that haven't changed."""
     for name, memory_config in config_data.get("memory", {}).items():
         sources = memory_config.params.get("sources")
@@ -120,12 +125,12 @@ def sync_memory_sources(config_data: Dict[str, Any], memories: Dict[str, Memory]
         if not sources or not isinstance(memory, LocalMemory):
             continue
         stats = memory.sync_sources([str(s) for s in sources])
-        print(f"[modulus] memory {name}: {stats['files']} source file(s), {stats['updated']} indexed "
+        print(f"[modulus] memory {agent + '/' if agent else ''}{name}: {stats['files']} source file(s), {stats['updated']} indexed "
               f"({stats['chunks']} chunks), {stats['unchanged']} unchanged, {stats['removed']} removed")
 
 
 def ollama_models(config_data: Dict[str, Any]) -> Dict[str, set]:
-    """Map each ollama provider name -> set of model names that the config uses on it."""
+    """Map each ollama provider name -> set of model names that the agent uses on it."""
     wanted: Dict[str, set] = {}
     for section in ("llm", "embedding"):
         for resource in config_data.get(section, {}).values():
@@ -133,3 +138,123 @@ def ollama_models(config_data: Dict[str, Any]) -> Dict[str, set]:
             if provider_config is not None and provider_config.type == "ollama":
                 wanted.setdefault(resource.provider, set()).add(resource.model)
     return wanted
+
+
+def ollama_servers(project, agent_names: Iterable[str]) -> List[Tuple[Any, Set[str], List[str]]]:
+    """
+    The Ollama servers the agents use, one entry per server address even when several agents
+    define a provider for it: (provider, model names, ["agent/provider", ...]).
+    """
+    servers: Dict[str, Tuple[Any, Set[str], List[str]]] = {}
+    for agent_name in agent_names:
+        if agent_name not in project.agents:
+            continue
+        resources = project.agent_resources(agent_name)
+        wanted = ollama_models(resources)
+        if not wanted:
+            continue
+        providers = build_providers({**resources, "provider": {n: resources["provider"][n] for n in wanted}})
+        for provider_name, models in wanted.items():
+            provider = providers[provider_name]
+            entry = servers.setdefault(provider.host, (provider, set(), []))
+            entry[1].update(models)
+            entry[2].append(f"{agent_name}/{provider_name}")
+    return list(servers.values())
+
+
+# ----------------------------
+# Prompts, tools, agents and flows
+# ----------------------------
+
+def load_prompt(value: str) -> str:
+    """Inline prompt text, or the contents of the file after @file:."""
+    if value.startswith("@file:"):
+        with open(value[len("@file:"):], "r", encoding="utf-8") as f:
+            return f.read()
+    return value
+
+
+def load_function(function_path: str):
+    """
+    Load a function given a path like 'functions/foo.foofn' relative to the project directory,
+    without requiring the directory to be in sys.path or a package.
+    """
+    module_path_str, fn_name = function_path.rsplit('.', 1)
+    module_file_path = os.path.join(*module_path_str.replace('.', '/').split('/')) + ".py"
+
+    if not os.path.isfile(module_file_path):
+        raise FileNotFoundError(f"Module file not found at: {module_file_path}")
+
+    spec = importlib.util.spec_from_file_location("_modulus_dynamic_module", module_file_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    fn = getattr(module, fn_name, None)
+    if fn is None:
+        raise AttributeError(f"Function '{fn_name}' not found in module '{module_file_path}'")
+    return fn
+
+
+def build_tools(config_data: Dict[str, Any], memories: Dict[str, Memory]) -> Dict[str, Tool]:
+    tools: Dict[str, Tool] = {}
+    for name, tool_config in config_data.get("tool", {}).items():
+        description = tool_config.params.get("description")
+        if tool_config.type == "function":
+            function = tool_config.params.get("function")
+            if function.startswith("@builtin:"):
+                raise NotImplementedError(f"Tool {name} calling builtin functions, not implemented")
+            tools[name] = Function(name, load_function(function), description=description)
+        elif tool_config.type in ("vector_lookup", "memory_write"):
+            tool_class = VectorLookupTool if tool_config.type == "vector_lookup" else MemoryWriteTool
+            tools[name] = tool_class(name, memories[tool_config.params.get("memory")], description=description)
+        else:
+            raise NotImplementedError(f"Tool {name} of type {tool_config.type} is not supported")
+    return tools
+
+
+def build_agent(name: str, config_data: Dict[str, Any]):
+    """Build one agent from its file's blocks. Returns the agent and its memories."""
+    # Imported here: the agent module imports the LLM and memory modules this one does
+    from modulus.core.resources.agent import Agent, DEFAULT_MAX_ITER
+
+    providers = build_providers(config_data)
+    llms = build_llms(config_data, providers)
+    embeddings = build_embeddings(config_data, providers)
+    memories = build_memories(config_data, embeddings, name)
+    sync_memory_sources(config_data, memories, name)
+    tools = build_tools(config_data, memories)
+
+    agent_config = config_data["agent"]
+    llm = llms.get(agent_config.llm)
+    if llm is None:
+        raise ValueError(f"Agent '{name}' uses LLM '{agent_config.llm}', which isn't defined in its file")
+    agent = Agent(
+        name, llm, load_prompt(agent_config.prompt),
+        tools={tool_name: tools[tool_name] for tool_name in agent_config.tools},
+        max_iter=agent_config.params.get("max_tool_iterations", DEFAULT_MAX_ITER),
+        memories=[memories[m] for m in agent_config.memory],
+        remember=agent_config.params.get("remember", "exchanges"),
+    )
+    return agent, memories
+
+
+def build_flows(project, flow_names: Iterable[str]):
+    """
+    Build the named flows and the agents they use (each agent once, shared between flows).
+    Returns (flows, agents, memories) where memories maps agent name -> its memories.
+    """
+    from modulus.core.resources.flow import Flow
+
+    flow_names = list(flow_names)
+    agents, memories = {}, {}
+    for agent_name in project.flow_agents(flow_names):
+        if agent_name not in project.agents:
+            raise ValueError(f"No agent named '{agent_name}' (agents/{agent_name}.toml)")
+        agents[agent_name], memories[agent_name] = build_agent(agent_name, project.agent_resources(agent_name))
+
+    flows = {}
+    for flow_name in flow_names:
+        if flow_name not in project.flows:
+            raise ValueError(f"No flow named '{flow_name}' (flows/{flow_name}.toml)")
+        flows[flow_name] = Flow(project.flows[flow_name], agents)
+    return flows, agents, memories

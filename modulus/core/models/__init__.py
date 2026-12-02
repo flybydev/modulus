@@ -1,9 +1,9 @@
 from .agent import AgentConfig
-from .deployment import DeploymentConfig
+from .deployment import DeploymentConfig, NodeConfig
 from .embedding import EmbeddingConfig
+from .flow import FlowConfig, RouteConfig, StepConfig
 from .llm import LLMConfig
 from .memory import MemoryConfig
 from .provider import ProviderConfig
-from .task import TaskConfig
 from .tool import ToolConfig
 from .vars import VarsConfig

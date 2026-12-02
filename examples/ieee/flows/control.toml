@@ -1,0 +1,5 @@
+[flow]
+description = "Ask the f11 agent to aim or sweep the camera, take pictures, or record video"
+
+[step.f11]
+agent = "f11"

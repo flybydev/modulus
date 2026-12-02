@@ -1,0 +1,29 @@
+[agent]
+description = "Looks for falsehoods in the argument it's given"
+prompt = "@file:prompts/analyzer.prompt"
+llm = "gpt-5"
+tools = ["foo"]
+memory = "vectorstore"
+
+[provider.openai]
+type = "openai"
+api_key = "@env:OPENAI_API_KEY"
+
+[llm.gpt-5]
+provider = "openai"
+model = "gpt-5-chat-latest"
+max_tokens = 512
+
+[embedding.ada]
+provider = "openai"
+model = "text-embedding-ada-002"
+
+# Vector memory: notes recalled by meaning, saved in .modulus/memory/analyzer/vectorstore.
+# The agent recalls related notes before answering and saves each exchange afterwards.
+[memory.vectorstore]
+type = "local"
+embedding = "ada"
+
+[tool.foo]
+type = "function"
+function = "functions/foo.foofn"

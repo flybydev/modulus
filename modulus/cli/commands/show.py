@@ -1,41 +1,50 @@
-from modulus.core.parser import TomlParser
+from modulus.core.models.flow import EXIT
+from modulus.core.project import load_project
+
 
 def show():
-    config_file = "modulus.toml"
-    parser = TomlParser()
-    config = parser.parse(config_file)
+    project = load_project(".")
 
-    for resource_type, resources in config.items():
-        print(resource_type.upper())
+    print("AGENTS")
+    _tree([(name, _agent_summary(config)) for name, config in project.agents.items()])
 
-        names = list(resources.keys())
-        last_index = len(names) - 1
+    print("FLOWS")
+    _tree([(name, _flow_summary(flow)) for name, flow in project.flows.items()])
 
-        for i, name in enumerate(names):
-            resource = resources[name]
-            is_last = (i == last_index)
+    print("DEPLOYMENTS")
+    _tree([(name, _deployment_summary(deployment)) for name, deployment in project.deployments.items()])
 
-            branch = "└─" if is_last else "├─"
-
-            summary = summarize_resource(resource)
-
-            print(f"{branch} {name} {summary}")
-
-        print()
+    for path, error in project.errors.items():
+        print(f"! {path}: {error}")
 
 
-def summarize_resource(resource) -> str:
-    if hasattr(resource, "provider") and hasattr(resource, "model"):
-        return f"(provider={resource.provider}, model={resource.model})"
-    if hasattr(resource, "type"):
-        return f"(type={resource.type})"
-    if hasattr(resource, "llm") and hasattr(resource, "tools") and hasattr(resource, "prompt"):
-        tools_list = ", ".join(resource.tools) if resource.tools else ""
-        return f"(llm={resource.llm}, prompt={resource.prompt}, tools=[{tools_list}])"
-    if hasattr(resource, "description"):
-        return f"({resource.description})"
-    # Deployment special case
-    if hasattr(resource, "port") and hasattr(resource, "expose") and hasattr(resource, "runtime"):
-        expose_list = ", ".join(resource.expose) if resource.expose else ""
-        return f"(port={resource.port}, tasks=[{expose_list}], runtime={resource.runtime})"
-    return ""
+def _tree(rows) -> None:
+    for i, (name, summary) in enumerate(rows):
+        branch = "└─" if i == len(rows) - 1 else "├─"
+        print(f"{branch} {name} {summary}")
+    print()
+
+
+def _agent_summary(config) -> str:
+    agent = config["agent"]
+    llm = config.get("llm", {}).get(agent.llm)
+    model = f"{llm.model}" if llm else agent.llm
+    tools = ", ".join(agent.tools)
+    memory = ", ".join(agent.memory)
+    return f"(model={model}, tools=[{tools}], memory=[{memory}])"
+
+
+def _flow_summary(flow) -> str:
+    edges = []
+    for name, step in flow.steps.items():
+        for target in step.next:
+            edges.append(f"{name} -> {target}")
+        for route in step.routes:
+            edges.append(f"{name} -[{route.label}]-> {'exit' if route.to == EXIT else route.to}")
+    return f"({'; '.join(edges) or ', '.join(flow.steps)})"
+
+
+def _deployment_summary(deployment) -> str:
+    wires = [f"{source} -> {n.name}" for n in deployment.nodes.values() for source in n.inputs]
+    port = f"port={deployment.port}, " if deployment.port else ""
+    return f"({port}{'; '.join(wires)})"

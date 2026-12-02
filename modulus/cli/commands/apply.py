@@ -1,36 +1,31 @@
+from typing import Iterable, Optional
+
 from colorama import Fore, Style, init as colorama_init
 
-from modulus.core.build import build_providers, ollama_models
-from modulus.core.parser import TomlParser
+from modulus.core.build import ollama_servers
+from modulus.core.project import load_project
 
 colorama_init()
 
-CONFIG_FILE = "modulus.toml"
 
-
-def apply_ollama_models(config_data) -> bool:
-    """Pull any Ollama models the config references that aren't on the server yet."""
-    wanted = ollama_models(config_data)
-    if not wanted:
-        return True
-
-    providers = build_providers(config_data)
+def apply_ollama_models(project, agent_names: Iterable[str]) -> bool:
+    """Pull any Ollama models the agents use that aren't on their server yet."""
     ok = True
-    for provider_name, models in wanted.items():
-        provider = providers[provider_name]
+    for provider, models, users in ollama_servers(project, agent_names):
+        where = ", ".join(users)
         try:
             available = provider.list_models()
         except Exception as e:
-            print(f"{Fore.RED}  ! cannot reach Ollama at {provider.host} for provider.{provider_name}: {e}{Style.RESET_ALL}")
+            print(f"{Fore.RED}  ! cannot reach Ollama at {provider.host} ({where}): {e}{Style.RESET_ALL}")
             ok = False
             continue
 
         for model in sorted(models):
             if model in available:
-                print(f"  = ollama model {model} (provider.{provider_name}) already present")
+                print(f"  = ollama model {model} ({provider.host}) already present")
                 continue
 
-            print(f"{Fore.GREEN}  + pulling ollama model {model} (provider.{provider_name})...{Style.RESET_ALL}")
+            print(f"{Fore.GREEN}  + pulling ollama model {model} ({provider.host})...{Style.RESET_ALL}")
             try:
                 provider.pull(model, progress=_progress_printer())
             except Exception as e:
@@ -58,13 +53,20 @@ def _progress_printer():
     return progress
 
 
-def apply() -> bool:
-    """Returns False if anything failed (e.g. a model couldn't be pulled)."""
-    parser = TomlParser()
-    config_data = parser.parse(CONFIG_FILE)
+def apply(deployment_name: Optional[str] = None) -> bool:
+    """Pull models for every agent, or for the agents a deployment uses. Returns False if anything failed."""
+    try:
+        project = load_project(".", strict=True)
+        if deployment_name is None:
+            agents = list(project.agents)
+        else:
+            agents = project.flow_agents(project.deployment_flows(project.deployment(deployment_name)))
+    except ValueError as e:
+        print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+        return False
 
     # TODO: write .modulus.state.toml so `plan` can diff against applied state
-    if apply_ollama_models(config_data):
+    if apply_ollama_models(project, agents):
         print(f"{Fore.GREEN}Apply complete.{Style.RESET_ALL}")
         return True
     print(f"{Fore.RED}Apply finished with errors.{Style.RESET_ALL}")

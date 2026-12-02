@@ -1,0 +1,46 @@
+[agent]
+description = "Argues for something false and tries not to get caught"
+prompt = "@file:prompts/creator.prompt"
+llm = "claude-opus-4-1"
+tools = ["foo"]
+memory = "vectorstore"
+
+[provider.anthropic]
+type = "anthropic"
+api_key = "@env:ANTHROPIC_API_KEY"
+
+# Embeddings come from OpenAI: Anthropic doesn't offer an embedding model
+[provider.openai]
+type = "openai"
+api_key = "@env:OPENAI_API_KEY"
+
+# Local models via Ollama (no API key needed). Uncomment to use.
+# [provider.local]
+# type = "ollama"
+# base_url = "http://localhost:11434"
+
+[llm.claude-opus-4-1]
+provider = "anthropic"
+model = "claude-opus-4-1"
+temperature = 0.2
+max_tokens = 256
+
+# [llm.llama]
+# provider = "local"
+# model = "llama3.1:8b"
+# max_tokens = 512
+# num_ctx = 8192
+
+[embedding.ada]
+provider = "openai"
+model = "text-embedding-ada-002"
+
+# Vector memory: notes recalled by meaning, saved in .modulus/memory/creator/vectorstore.
+# The agent recalls related notes before answering and saves each exchange afterwards.
+[memory.vectorstore]
+type = "local"
+embedding = "ada"
+
+[tool.foo]
+type = "function"
+function = "functions/foo.foofn"

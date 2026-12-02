@@ -1,0 +1,18 @@
+[deployment]
+port = 8080
+
+# POST /greet {"message": "..."}: trace = true adds the tool calls to the response
+[api.greet_api]
+path = "/greet"
+input = "greet"
+input_schema = { message = "string" }
+trace = true
+
+[chat.chat]
+path = "/chat"
+input = "greet"
+title = "Greeter"
+
+[flow.greet]
+flow = "greet"
+input = ["greet_api", "chat"]

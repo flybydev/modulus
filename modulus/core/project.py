@@ -1,0 +1,129 @@
+"""
+A Modulus project is a directory:
+
+    modulus.toml              [vars] for @var:NAME references
+    agents/<name>.toml        one agent, with its own providers, LLMs, tools and memories
+    flows/<name>.toml         one flow: which agents run, and how their outputs connect
+    deployments/<name>.toml   one deployment: flows wired to API endpoints, chat pages, text and outputs
+
+Paths inside these files (prompts, functions, memory folders) are relative to the project directory.
+"""
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from tomlkit.exceptions import ParseError
+
+from modulus.core.models import DeploymentConfig, FlowConfig, VarsConfig
+from modulus.core.parser import NAME_PATTERN, TomlParser
+
+PROJECT_FILE = "modulus.toml"
+LAYOUT_FILE = ".modulus.layout.json"
+# Each kind of file and the folder it lives in
+KIND_DIRS = {"agent": "agents", "flow": "flows", "deployment": "deployments"}
+KINDS = ("agent", "flow", "deployment")
+
+
+def relative_path(kind: str, name: str = "") -> str:
+    """Where a file lives, relative to the project: agents/<name>.toml, or modulus.toml for kind "project"."""
+    if kind == "project":
+        return PROJECT_FILE
+    return f"{KIND_DIRS[kind]}/{name}.toml"
+
+
+def list_names(root: Union[str, Path], kind: str) -> List[str]:
+    folder = Path(root) / KIND_DIRS[kind]
+    if not folder.is_dir():
+        return []
+    return sorted(p.stem for p in folder.glob("*.toml") if p.is_file() and NAME_PATTERN.match(p.stem))
+
+
+@dataclass
+class Project:
+    root: Path
+    vars: VarsConfig = field(default_factory=lambda: VarsConfig({}))
+    agents: Dict[str, Dict[str, Any]] = field(default_factory=dict)   # name -> {"agent": AgentConfig, "llm": {...}, ...}
+    flows: Dict[str, FlowConfig] = field(default_factory=dict)
+    deployments: Dict[str, DeploymentConfig] = field(default_factory=dict)
+    # Files that couldn't be read: relative path -> what's wrong
+    errors: Dict[str, str] = field(default_factory=dict)
+
+    def agent_resources(self, name: str) -> Dict[str, Any]:
+        """An agent's blocks plus the project's [vars], in the shape the build functions take."""
+        return {**self.agents[name], "vars": {"vars": self.vars}}
+
+    def deployment(self, name: Optional[str] = None) -> DeploymentConfig:
+        """The named deployment, or the default one: "default" if there is one, else the only one."""
+        if name is not None:
+            if name not in self.deployments:
+                raise ValueError(f"No deployment named '{name}' (deployments: {', '.join(self.deployments) or 'none'})")
+            return self.deployments[name]
+        if "default" in self.deployments:
+            return self.deployments["default"]
+        if len(self.deployments) == 1:
+            return next(iter(self.deployments.values()))
+        if not self.deployments:
+            raise ValueError(f"This project has no deployments. Add one to {KIND_DIRS['deployment']}/")
+        raise ValueError(f"Say which deployment to run: {', '.join(self.deployments)}")
+
+    def deployment_flows(self, deployment: DeploymentConfig) -> List[str]:
+        return list(dict.fromkeys(n.flow for n in deployment.nodes.values() if n.type == "flow"))
+
+    def flow_agents(self, flow_names: List[str]) -> List[str]:
+        names = []
+        for flow_name in flow_names:
+            flow = self.flows.get(flow_name)
+            if flow is not None:
+                names.extend(step.agent for step in flow.steps.values())
+        return list(dict.fromkeys(names))
+
+
+def load_project(root: Union[str, Path] = ".", overrides: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
+                 strict: bool = False) -> Project:
+    """
+    Read every file of the project. `overrides` maps (kind, name) to text to use instead of what's on
+    disk (None: as if the file didn't exist); the editor checks unsaved changes this way. Files that
+    can't be parsed are recorded in `project.errors`, or raised with strict=True.
+    """
+    root = Path(root)
+    overrides = overrides or {}
+    parser = TomlParser()
+    project = Project(root=root)
+
+    def read(kind: str, name: str) -> Optional[str]:
+        if (kind, name) in overrides:
+            return overrides[(kind, name)]
+        path = root / relative_path(kind, name)
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+
+    def attempt(kind: str, name: str, parse) -> None:
+        text = read(kind, name)
+        if text is None:
+            return
+        where = relative_path(kind, name)
+        try:
+            parse(text, where)
+        except (ValueError, ParseError) as e:
+            if strict:
+                raise ValueError(f"{where}: {e}") from e
+            project.errors[where] = str(e)
+
+    def parse_project(text, where):
+        project.vars = parser.parse_project_text(text, where)
+
+    attempt("project", "", parse_project)
+
+    for kind in KINDS:
+        names = set(list_names(root, kind)) | {n for (k, n) in overrides if k == kind}
+        for name in sorted(names):
+            if kind == "agent":
+                attempt(kind, name, lambda text, where, n=name: project.agents.__setitem__(
+                    n, parser.parse_agent_text(n, text, where)))
+            elif kind == "flow":
+                attempt(kind, name, lambda text, where, n=name: project.flows.__setitem__(
+                    n, parser.parse_flow_text(n, text, where)))
+            else:
+                attempt(kind, name, lambda text, where, n=name: project.deployments.__setitem__(
+                    n, parser.parse_deployment_text(n, text, where)))
+
+    return project

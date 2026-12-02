@@ -1,7 +1,7 @@
 import json
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
@@ -61,6 +61,9 @@ class Agent:
         self.remember = remember
         self.last_tool_calls: List[ToolCallRecord] = []
         self.last_memory_events: List[MemoryEvent] = []
+        self.last_answered = False
+        # Called with {"event": "tool", ...} as tools run, so a chat can show what's happening
+        self.on_event: Optional[Callable[[Dict[str, Any]], None]] = None
 
     def _system_prompt(self, injected_prompt: Optional[str], memory_context: Optional[str] = None) -> Optional[str]:
         parts = [p for p in (self.prompt, injected_prompt, memory_context) if p]
@@ -155,24 +158,38 @@ class Agent:
             return ToolResult(call.id, call.name, f"Error: {type(e).__name__}: {e}", is_error=True)
 
     def message(self, input_text: str, injected_prompt: str = None, session_id: Optional[str] = None,
-                query: Optional[str] = None) -> str:
+                query: Optional[str] = None, save: bool = True) -> str:
         """
         Answer `input_text`, calling tools as needed. `query` is the user's request in plain words,
         used to search memory and to save the exchange (defaults to `input_text`); `session_id`
-        selects the conversation history, if the agent has conversation memory.
+        selects the conversation history, if the agent has conversation memory. With save=False
+        the exchange isn't saved to memory (see `save`).
         """
         query = query if query is not None else input_text
         self.last_tool_calls = []
         self.last_memory_events = []
         if not self.memories:
-            return self._answer(input_text, self._system_prompt(injected_prompt))[0]
+            reply, self.last_answered = self._answer(input_text, self._system_prompt(injected_prompt))
+            return reply
 
         notes, history = self._recall(query, session_id)
         if history:
             notes = HISTORY_NOTE + ("\n\n" + notes if notes else "")
-        reply, answered = self._answer(input_text, self._system_prompt(injected_prompt, notes), history)
-        self._save(query, reply, session_id, answered)
+        reply, self.last_answered = self._answer(input_text, self._system_prompt(injected_prompt, notes), history)
+        if save:
+            self._save(query, reply, session_id, self.last_answered)
         return reply
+
+    def save(self, query: str, reply: str, session_id: Optional[str], answered: bool,
+             tool_calls: List[ToolCallRecord]) -> List[MemoryEvent]:
+        """
+        Save an exchange that was answered earlier with save=False. A flow that loops runs an agent
+        several times per request, and saves only its final answer, once the flow is done.
+        """
+        self.last_tool_calls = list(tool_calls)
+        self.last_memory_events = []
+        self._save(query, reply, session_id, answered)
+        return self.last_memory_events
 
     def _answer(self, input_text: str, system: Optional[str],
                 history: Optional[List[Message]] = None) -> Tuple[str, bool]:
@@ -188,7 +205,11 @@ class Agent:
             if not response.tool_calls:
                 return response.text, bool(response.text)
 
-            results = [self._run_tool(call) for call in response.tool_calls]
+            results = []
+            for call in response.tool_calls:
+                if self.on_event:
+                    self.on_event({"event": "tool", "name": call.name})
+                results.append(self._run_tool(call))
             for call, result in zip(response.tool_calls, results):
                 self.last_tool_calls.append(ToolCallRecord(call.name, call.arguments, result.content, result.is_error))
             messages.append(Message(role="tool", tool_results=results))

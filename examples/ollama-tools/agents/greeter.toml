@@ -1,0 +1,37 @@
+# ----------------------------
+# An agent that can call foo
+# ----------------------------
+[agent]
+description = "Says hi to foo with its tool"
+prompt = "@file:prompts/greeter.prompt"
+llm = "qwen"
+tools = ["foo"]
+max_tool_iterations = 3
+
+# ----------------------------
+# A local Ollama server
+# ----------------------------
+[provider.local]
+type = "ollama"
+base_url = "http://localhost:11434"
+
+# ----------------------------
+# A local model with good tool-calling judgment.
+# Avoid llama3.1 here: its tool format pushes it to call a tool on almost every
+# turn, so it calls foo for any message that mentions foo.
+# ----------------------------
+[llm.qwen]
+provider = "local"
+model = "qwen3:8b"
+temperature = 0.2
+max_tokens = 512
+think = false       # qwen3 reasons before every reply by default: on a laptop that's
+                    # 1-2 minutes per turn, often hitting max_tokens before it answers
+num_ctx = 8192
+
+# ----------------------------
+# The tool: functions/foo.py, function `foo`
+# ----------------------------
+[tool.foo]
+type = "function"
+function = "functions/foo.foo"

@@ -1,20 +1,18 @@
 # Modulus
 
-Modulus is a declarative framework for orchestrating AI infrastructure. It provides a simple, modular way to define, run, and deploy LLMs, agents, tools, and memory using a single `modulus.toml` configuration file.
+Modulus is a declarative framework for orchestrating AI infrastructure. It provides a simple, modular way to define, run, and deploy LLMs, agents, tools, and memory using plain TOML files: one per agent, one per flow, and one per deployment.
 
 Inspired by infrastructure-as-code tools like Terraform, Modulus brings the same declarative control to the world of large language models and intelligent systems.
 
 ## Overview
 
-Modulus aims to answer the question: _What if defining and running LLM-based systems was as simple and composable as cloud infrastructure?_ With Modulus, you can:
+Modulus aims to answer the question: _What if defining and running LLM-based systems was as simple and composable as cloud infrastructure?_ A Modulus project is built from three kinds of files:
 
-- Define your LLMs, agents, tasks, and tools in TOML
-- Compose flows using tasks powered by one or more agents
-- Expose your agents and flows as web APIs using FastAPI
-- Extend behavior by loading Python functions as tools
-- (Coming soon) Store and query vector-based memory
+- **Agents**: a fully capable agent in one file, with its provider, model, prompt, tools, embedding model and memory.
+- **Flows**: agents and how they hand work to each other. A flow can be a straight line, branch and join, or loop until a condition is met (for example researcher → analyst → verifier, until the verifier approves).
+- **Deployments**: flows wired to the outside world: API endpoints, a chat page, static text inputs, and outputs that print or write files.
 
-Modulus is ideal for developers who want fine-grained, declarative control over LLM applications without having to write glue code for every new configuration.
+Every file can be edited as a node graph (`modulus config`), and `modulus run` serves a deployment.
 
 ## Installation
 
@@ -30,25 +28,73 @@ You can also use `pip` if you don't use `uv`.
 
 ## Quickstart
 
-1. `modulus init` to initialize the working directory. This will create a `modulus.toml` config file, a prompts folder, and a functions folder.
-2. Modify the `modulus.toml` file to either add an OpenAI API key, or change the config to pull the API key from the environment.
-3. `modulus run` to deploy your configuration  This will start a FastAPI server at `http://localhost:8000` with the QA task available as an endpoint.
-4. Run a curl command to test out the flow: 
+1. `modulus init` creates a project: three agents (researcher, analyst, verifier) in a loop, and a deployment that serves it.
+2. `export OPENAI_API_KEY=...`, or point the agents at another provider (see [Providers](#providers)).
+3. `modulus config` opens the editor, if you want to look around or change anything.
+4. `modulus run` serves `deployments/default.toml` on port 8080 and opens its chat page at `http://localhost:8080/chat`.
+5. Or call the API:
 
-```
-curl -X POST http://0.0.0.0:8080/qa \
+```bash
+curl -X POST http://localhost:8080/research \
      -H "Content-Type: application/json" \
-     -d '{"question": "Teach me something cool about string theory"}'
+     -d '{"question": "Why is the sky blue?"}'
 ```
 
+## Project layout
 
-## Core Concepts
+```
+.
+├── modulus.toml            [vars]: values for @var:NAME references
+├── agents/
+│   ├── researcher.toml     each agent's own providers, LLMs, tools and memories
+│   ├── analyst.toml
+│   └── verifier.toml
+├── flows/
+│   └── research.toml       which agents run, and how their answers flow between them
+├── deployments/
+│   └── default.toml        endpoints, chat pages, inputs and outputs, wired to flows
+├── prompts/
+├── functions/              Python functions used as tools
+└── .modulus/
+    └── memory/             saved vector memories, one folder per agent
+```
+
+File names are the names agents, flows and deployments are referred to by. Paths inside the files (prompts, functions, memory folders) are relative to the project directory, where `modulus.toml` is, and every command runs from there.
+
+## Agents
+
+An agent file holds everything the agent needs: an `[agent]` table, and the blocks it uses. Block names are local to the file, so every agent can call its model `default`.
+
+```toml
+# agents/researcher.toml
+[agent]
+description = "Finds evidence and drafts an answer"   # shown in the editor's library
+prompt = "@file:prompts/researcher.prompt"            # optional; or the prompt inline
+llm = "default"
+tools = ["search"]
+memory = ["session", "notes"]
+max_tool_iterations = 5
+
+[provider.openai]
+type = "openai"
+api_key = "@env:OPENAI_API_KEY"
+
+[llm.default]
+provider = "openai"
+model = "gpt-4o"
+temperature = 0.7
+
+[tool.search]
+type = "function"
+function = "functions/search.search"
+
+[memory.session]
+type = "conversation"
+```
 
 ### Providers
 
-Providers manage access to APIs like OpenAI. They are defined once and referenced by LLMs and embedding models.
-
-Supported provider types are `openai`, `anthropic` (LLMs only), and `ollama` for local models. Ollama doesn't need an API key:
+Providers manage access to model APIs. Supported provider types are `openai`, `anthropic` (LLMs only), and `ollama` for local models. Ollama doesn't need an API key:
 
 ```toml
 [provider.local]
@@ -68,23 +114,11 @@ provider = "local"
 model = "nomic-embed-text"
 ```
 
-`modulus apply` pulls any Ollama models the config uses that aren't on the server yet, and `modulus verify --online` checks that the server is reachable and the models are present.
+`modulus run` (and `modulus apply`) pull any Ollama models the agents use that aren't on the server yet, and `modulus verify --online` checks that the server is reachable and the models are present.
 
 ### LLMs
 
-LLMs are defined by a provider, a model, and parameters like temperature and max tokens. These configurations are reusable across agents.
-
-### Agents
-
-An agent is a pairing of a prompt and an LLM. It is responsible for generating responses given a prompt and input. Agents can use tools and memory to behave more autonomously.
-
-### Tasks
-
-A task is a flow of one or more agents. Tasks define an input and output schema and are used as deployable units.
-
-### Deployments
-
-Deployments expose tasks via a runtime like FastAPI. They control how and where your intelligent system runs.
+LLMs are defined by a provider, a model, and parameters like temperature and max tokens.
 
 ### Tools
 
@@ -145,42 +179,126 @@ Modulus generates a JSON Schema from the function's type hints, `Annotated[...]`
 
 Supported types: `str`, `int`, `float`, `bool`, `list[T]`, `dict[str, T]`, `Optional[T]`, `Literal[...]`, and `Enum`. Tool names must match `^[a-zA-Z0-9_-]{1,64}$`.
 
-When an agent runs, the model can call any of its tools. Modulus validates the arguments against the schema, runs the function, and sends the result back (non-string results are JSON-encoded). Invalid arguments, unknown tools, and exceptions are returned to the model as errors so it can correct itself rather than crashing the task. This repeats until the model answers, up to `max_tool_iterations` rounds. With `output_intermediate = true`, each tool call and its result appear in the task output.
+When an agent runs, the model can call any of its tools. Modulus validates the arguments against the schema, runs the function, and sends the result back (non-string results are JSON-encoded). Invalid arguments, unknown tools, and exceptions are returned to the model as errors so it can correct itself rather than crashing the task. This repeats until the model answers, up to `max_tool_iterations` rounds. The chat page, and API nodes with `trace = true`, show each tool call and its result.
+
+## Flows
+
+A flow is a graph of steps. Each step runs an agent, and its answer goes to the steps it leads to. The flow has one input and one output: the input goes to the start steps, and the flow's output is the answer of the step where it ends.
+
+```toml
+# flows/research.toml
+[flow]
+description = "Research a question until the verifier approves the answer"
+start = "researcher"
+max_rounds = 3
+
+[step.researcher]
+agent = "researcher"
+next = ["analyst"]
+
+[step.analyst]
+agent = "analyst"
+next = ["verifier"]
+
+[step.verifier]
+agent = "verifier"
+routes = [
+    { label = "approved", to = "@exit", when = "The answer is correct, complete and supported by the evidence" },
+    { label = "revise", to = "researcher", when = "Something is missing, wrong or unsupported" },
+]
+```
+
+- **`next`** passes the step's answer to every step listed. Listing several runs them all (a fan-out). A step that several steps lead to waits until all of them that will run have answered, then gets all their answers (a join).
+- **`routes`** chooses exactly one path. A route leads to a step, or to `@exit` to end the flow there. Each route is chosen, in this order:
+  1. by **`contains`** (a phrase, case-insensitive) or **`regex`**: the first route whose condition matches the answer is taken, with no judgement needed from the model.
+  2. by the **agent**: routes with a `when` description are listed in the agent's instructions, and it ends its reply with `ROUTE: <label>`. That line is removed from the answer.
+  3. otherwise, the first route without a `contains`/`regex`.
+- **Loops**: a `next` or route that leads back to an earlier step makes a loop. Each loop runs at most `max_rounds` times (default 3). When a loop is cut off, the flow ends with the answer of the step that wanted to go round again.
+- **`start`**: the steps that get the flow's input. It defaults to every step nothing leads to. A flow that is all loop (like the one above) needs it.
+- A step with neither `next` nor `routes` ends the flow. If parallel branches end in different steps, the output has a section per step.
+
+What each agent is sent: the first step gets the request as it is. Every other step gets the request, the answers that led to it (`## From analyst`), and on later rounds of a loop its own previous answer, so a researcher sent back by a verifier sees both its draft and the critique. When a loop runs an agent several times, only its final answer is saved to its memory.
+
+The same agent can be placed in a flow more than once (`[step.second_opinion] agent = "analyst"`), and in any number of flows.
+
+## Deployments
+
+A deployment wires flows to inputs and outputs. Each node names the node its `input` comes from.
+
+```toml
+# deployments/default.toml
+[deployment]
+port = 8080
+
+[api.ask]                     # POST /research: the request goes out to the flow,
+path = "/research"            # and what comes back into `input` is the response
+input = "research"
+input_schema = { question = "string" }
+trace = false                 # true: respond {"output": ..., "trace": [what every step did]}
+
+[chat.chat]                   # a chat page at /chat, opened by `modulus run`
+path = "/chat"
+input = "research"
+title = "Research"
+
+[flow.research]
+flow = "research"             # flows/research.toml (defaults to the node's name)
+input = ["ask", "chat"]       # each request from either runs the flow; the answer goes back to whichever sent it
+```
+
+| Node | Output | Input |
+| --- | --- | --- |
+| `api` | each request's body | the response |
+| `chat` | each chat message | the reply |
+| `flow` | the flow's answer | runs the flow on what arrives |
+| `text` (`text = "Why is the sky blue?"`) | its text, once, when the deployment starts | |
+| `console` | | prints what arrives |
+| `file` (`path`, `append`) | | writes what arrives to a file |
+
+Flows can be chained (`text → flow A → flow B → console`). A request body is turned into the flow's input like this: a plain-text body is used as it is, a JSON body with one string field becomes that string, and any other JSON body is passed on as JSON. A `session_id` field is taken out first and selects the conversation for agents with conversation memory.
+
+## Running
+
+`modulus run [deployment]` runs `deployments/default.toml` (or the only deployment, or the one you name):
+
+1. It pulls any missing Ollama models the deployment's agents use.
+2. If the deployment has `api` or `chat` nodes, it serves them on its `port` and opens each chat page in your browser (`--no-open` to skip that).
+3. It sends each `text` node's text through the graph once.
+
+Without `api` or `chat` nodes it exits once the text has been processed, which makes a deployment like `text → flow → file` a batch job.
+
+The chat page shows each reply with a trace of the flow: every step's agent, model and round, its tool calls and memory events, and which route it took and why. Turn on **Agent activity** to watch the flow while you wait: which agent is thinking or calling a tool, and where each one hands off, including loops back (`verifier → revise → researcher`). Under the hood, the chat page sends `"stream": true` and the chat endpoint answers with one JSON object per line as the flow runs (`flow`, `step`, `tool`, `step_done`, then `done` with the output and trace). Any client can do the same. A sidebar lists your chats, like ChatGPT or Claude: start a new one, go back to an earlier one, or delete it. Chats are kept in your browser. Each chat has its own `session_id`, so agents with conversation memory pick up where it left off (until the deployment restarts or the session expires).
 
 ## Visual Editor
 
-`modulus config` opens `modulus.toml` as a node graph in your browser (served locally at `http://localhost:4815`; pass `--port` to change it or `--no-open` to skip launching a browser).
+`modulus config` opens the project in your browser as node graphs (served locally at `http://localhost:4815`; pass `--port` to change it or `--no-open` to skip launching a browser). It only edits files: run what you build with `modulus run`.
 
-Every block in the file is a node, and every reference between blocks is a wire: an LLM's `provider`, an agent's `llm`, `tools` and `memory`, a task's `flow`, and a deployment's `expose`. Drag from a node's output port to another node's input to add a reference, drag a wire off an input to remove it, or drop a wire on empty canvas to create the block it should connect to. Selecting a node opens its fields in a side panel.
+The sidebar lists the project's deployments, flows and agents. Each opens as its own graph:
 
-Saving writes only what changed: comments, blank lines and key order in the rest of the file stay as they are. Press `T` to see the exact TOML the graph will write, with changed lines highlighted, and the issues badge runs the same checks as `modulus verify`. Edits made to the file in another editor are picked up automatically.
+- **Agent**: the agent and its providers, LLMs, embedding models, memories and tools, wired by reference. Prompts are kept in files. The agent's side panel previews its prompt; click it to edit it in a full-size editor (or **Write prompt** when it has none). Saving (`⌘S`) writes the agent's prompt file. For an agent without a prompt, that creates `prompts/<agent>.prompt` and points the agent at it. Prompts are optional, and duplicating an agent copies its prompt file.
+- **Flow**: agent steps. Double-click the canvas to place an agent from the library. Drag from a step's `next` port, or one of its route ports, to the step it passes its answer to. Loops are drawn dashed, with each route's label on its wire. Select nothing to see the flow's settings.
+- **Deployment**: flows from the library, plus `api`, `chat`, `text`, `console` and `file` nodes.
 
-Node positions are stored next to the config in `.modulus.layout.json`.
+Double-click a step (or a deployment's flow node), or press `↵`, to open the agent (or flow) behind it. The breadcrumbs at the top lead back. Each file you've opened keeps its unsaved changes and undo history while you work on another, and the sidebar marks the ones with unsaved changes. Renaming an agent updates the flows that use it, and renaming a flow updates the deployments that run it.
 
-**Run** starts the deployment from the editor (saving first if there are unsaved changes) and streams its output into a console drawer. It runs `modulus apply` first, so Ollama models you've added in the editor are pulled before `modulus run` starts. The button shows **Pulling models** while a download runs, with progress in the console. If a model can't be pulled, the deployment isn't started and the console says why. To pull models without starting anything, use **Pull models** in the ⌘K palette. It serves `deployment.default`, like `modulus run` does in a terminal. If you save changes while it's running, a **Restart** button appears. Stopping the editor also stops the deployment.
-
-**Chat** opens a chat window for the running deployment. Pick an endpoint (one per task in `deployment.default`'s `expose` list) and each message is sent as a real `POST /<task>` request, the same one the curl example above makes. The message fills the first string field of the task's `input_schema`, and any other fields get their own inputs. With `output_intermediate = true`, each agent's tool calls and output are shown step by step. Every reply can show or copy the equivalent curl command. Tasks don't keep history unless an agent in the flow has conversation memory: then the chat sends a `session_id` with each message, and the trash button starts a new session. With `output_intermediate = true`, what each agent recalled from and saved to memory appears alongside its tool calls.
-
-Selecting a memory node while the deployment is running shows what's in it. For a vector memory, you can search by meaning (with the similarity scores, so you can see why a note is or isn't recalled), add notes and delete them. For a conversation memory, it shows the live sessions and their turns.
+Saving writes only what changed: comments, blank lines and key order in the rest of the file stay as they are. Press `T` to see the exact TOML the graph will write, with changed lines highlighted. The issues badge runs the same checks as `modulus verify`. Edits made to the files in another editor are picked up automatically. Node positions are stored in `.modulus.layout.json`.
 
 | Shortcut | Action |
 | --- | --- |
 | `⌘S` | Save |
-| `⌘K` | Add a block, jump to one, or run a command |
-| Double-click / `A` | Add a block |
+| `⌘K` | Open a file, add a node, jump to one, or run a command |
+| Double-click / `A` | Add a node (in a flow: place an agent) |
+| `↵` / double-click a node | Open the agent or flow behind a step or flow node |
 | `Backspace` | Delete the selected nodes or wire |
 | `⌘Z` / `⇧⌘Z` | Undo / redo |
 | `⌘D` | Duplicate |
 | `F` | Fit to screen (or to the selection) |
 | `T` | Toggle the TOML preview |
-| `⌘↵` | Run / stop the deployment |
-| `C` | Toggle the chat |
-| `` ` `` | Toggle the console |
 | Shift-drag | Box select |
 
 ## Memory
 
-Agents can remember two kinds of things. Give an agent one memory or a list of them with `memory = "name"` or `memory = ["a", "b"]`.
+Agents can remember two kinds of things. Memories are defined in the agent's file; give the agent one or a list of them with `memory = "name"` or `memory = ["a", "b"]`.
 
 **Conversation memory** keeps the recent turns of a session, so follow-ups like "now a bit more" or "go back to where you were" make sense:
 
@@ -194,11 +312,11 @@ ttl_minutes = 60    # sessions idle this long are forgotten (default 60)
 A session is whatever `session_id` the request includes. Requests without one behave as before, with no history:
 
 ```bash
-curl -X POST http://localhost:8080/control -H "Content-Type: application/json" \
+curl -X POST http://localhost:8090/control -H "Content-Type: application/json" \
      -d '{"message": "Point 30 degrees left", "session_id": "operator-1"}'
 ```
 
-`session_id` is taken out of the request before the agents see it. Each agent sees its own earlier turns in the session, including a short summary of the tools it called and what they returned. Conversation memory lives in the deployment's RAM and is lost when it restarts.
+`session_id` is taken out of the request before the agents see it, and the chat page sends one for each chat. Each agent sees its own earlier turns in the session, including a short summary of the tools it called and what they returned. Conversation memory lives in the deployment's RAM and is lost when it restarts.
 
 **Vector memory** stores notes and finds them by meaning, using an embedding model:
 
@@ -220,13 +338,13 @@ Before answering, the agent searches each of its vector memories for the request
 | Option | Default | |
 | --- | --- | --- |
 | `persist` | `true` | Save to disk so notes survive restarts. `false` keeps them in RAM. |
-| `path` | `.modulus/memory/<name>` | Where to save, relative to `modulus.toml`. |
+| `path` | `.modulus/memory/<agent>/<name>` | Where to save, relative to the project directory. |
 | `namespace` | | A subfolder of `path`, to keep separate stores side by side. |
 | `sources` | | Files or globs to load at startup, split into chunks at Markdown headings and paragraphs. Unchanged files are skipped on the next start, and deleted files are removed. |
 | `read_only` | `false` | Agents recall from it but don't save into it, e.g. for a knowledge base loaded from `sources`. |
 | `max_items` | `5000` | The oldest saved notes are dropped beyond this. Chunks from `sources` are kept. |
 
-Similarity scores depend on the embedding model. With `nomic-embed-text`, related text scores above about 0.5 and unrelated text 0.3 to 0.5. Searching a memory in the editor shows the scores, so you can tune `min_score`. A store remembers which embedding model built it and refuses to load with a different one, because vectors from different models can't be compared.
+Similarity scores depend on the embedding model. With `nomic-embed-text`, related text scores above about 0.5 and unrelated text 0.3 to 0.5. To see the scores and tune `min_score`, search a memory over HTTP while the deployment runs: `GET /_modulus/memory/<agent>/<memory>?q=your+text` (`GET /_modulus/memory` lists them; `POST` `{"text": ...}` adds a note, `DELETE .../<id>` removes one). A store remembers which embedding model built it and refuses to load with a different one, because vectors from different models can't be compared.
 
 Two tool types give the model direct access to a vector memory, for when it should decide what to look up or keep:
 
@@ -240,38 +358,20 @@ type = "memory_write"      # save(text)
 memory = "notes"
 ```
 
-With `output_intermediate = true`, the task output shows what each agent recalled and saved:
+The chat page, and API nodes with `trace = true`, show what each agent recalled and saved. In the trace, each step has a `memory` list:
 
-```
-AGENT: assistant
-MODEL: qwen3:8b
-MEMORY: session -> 2 earlier turns
-MEMORY: guide -> 1 recalled (0.67)
-TOOL CALL: save_note({"text": "Spare props are in the blue case."}) -> [OK] {"saved": "e6d30bd52b67"}
-MEMORY: session <- saved turn
-MEMORY: notes <- saved exchange
+```json
+[
+  {"memory": "session", "direction": "recall", "detail": "2 earlier turns", "is_error": false},
+  {"memory": "guide", "direction": "recall", "detail": "1 recalled (0.67)", "is_error": false},
+  {"memory": "session", "direction": "save", "detail": "saved turn", "is_error": false},
+  {"memory": "notes", "direction": "save", "detail": "saved exchange", "is_error": false}
+]
 ```
 
 `examples/memory` uses all of these together: a field assistant with conversation memory, a read-only field guide loaded from `docs/`, and notes kept between conversations.
 
 In Docker, mount a volume at the memory folder (for the ieee example, `-v modulus-memory:/app/examples/ieee/.modulus`) or saved notes are lost when the container is removed.
-
-## Directory Layout
-
-A typical Modulus project might look like this:
-
-```
-.
-├── modulus.toml
-├── prompts/
-│   └── qa.txt
-├── functions/
-│   └── tools.py
-└── .modulus/
-    └── memory/           (saved vector memories)
-```
-
-You can keep your logic, prompts, and configuration all in a clean, modular structure.
 
 ## Design Philosophy
 
@@ -283,7 +383,7 @@ You can keep your logic, prompts, and configuration all in a clean, modular stru
 ## Roadmap
 
 - [x] LLM and provider abstraction
-- [x] Agent and task flows
+- [x] Agents, flows (with branches and loops) and deployments as separate files
 - [x] FastAPI-based deployments
 - [x] Custom tool loading with type and description extraction
 - [x] Vector and conversation memory
@@ -325,6 +425,7 @@ Modulus is still in its early stages, and your feedback is extremely valuable. I
 ```bash
 git clone https://github.com/yourusername/modulus.git
 cd modulus
+modulus init my-project && cd my-project
 modulus run
 ```
 

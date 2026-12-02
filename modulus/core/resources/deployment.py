@@ -1,25 +1,154 @@
-from typing import Dict, List, Optional
+"""
+Runs a deployment: a graph of input/output nodes and flows.
+
+A value starts at a source node (a text node when the deployment starts, an api or chat node when
+a request arrives) and is passed to every node whose `input` is that node. Flow nodes run their
+flow on it and pass the output on; console and file nodes write it out; when it gets back to the
+api or chat node the request came in on, it becomes the response.
+"""
+import json
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from modulus.core.models.deployment import DeploymentConfig, NodeConfig, SERVER_NODES
+from modulus.core.resources.flow import Flow, plain_text
 from modulus.core.resources.memory import Memory
-from modulus.core.resources.task import Task
-from abc import ABC, abstractmethod
 
 
-class DeploymentRuntime(ABC):
-    @abstractmethod
-    def start(self, tasks: List[Task], port: int, memories: Optional[Dict[str, Memory]] = None):
-        pass
+@dataclass
+class Event:
+    """One value travelling through the deployment, from the node it started at."""
+    origin: str
+    session_id: Optional[str] = None
+    query: Optional[str] = None
+    response: Optional[str] = None
+    responded: bool = False
+    trace: List[Dict[str, Any]] = field(default_factory=list)
+    # Called with progress events as flows run (see Flow.run), for chats that show it live
+    on_event: Optional[Callable[[Dict[str, Any]], None]] = None
+
+
+def request_text(body: Any):
+    """
+    Turn a request body into (flow input text, session_id). JSON objects lose their `session_id`
+    (it selects the conversation, it isn't part of the request), and a lone string field becomes
+    just its value.
+    """
+    session_id = None
+    if isinstance(body, dict) and "session_id" in body:
+        body = dict(body)
+        session_id = body.pop("session_id")
+        session_id = str(session_id) if session_id not in (None, "") else None
+    return plain_text(body), session_id
 
 
 class Deployment:
-    def __init__(self, name: str, expose: List[Task], port: int, runtime: DeploymentRuntime,
-                 memories: Optional[Dict[str, Memory]] = None):
-        self.name = name
-        self.expose = expose
-        self.port = port
-        self.runtime = runtime
-        # Every memory in the config, so they can be inspected through the deployment
+    def __init__(self, config: DeploymentConfig, flows: Dict[str, Flow],
+                 memories: Optional[Dict[str, Dict[str, Memory]]] = None, root: Path = Path(".")):
+        self.name = config.name
+        self.config = config
+        self.flows = flows
+        # agent name -> its memories, so they can be inspected through the deployment
         self.memories = memories or {}
+        self.root = root
+        self.consumers: Dict[str, List[NodeConfig]] = {}
+        for node in config.nodes.values():
+            for source in node.inputs:
+                self.consumers.setdefault(source, []).append(node)
+        # Agents keep per-request state (last tool calls, memory events), so one event runs at a time
+        self.lock = threading.Lock()
 
-    def start(self):
-        print(f"[modulus] Starting deployment: {self.name} on port {self.port}")
-        self.runtime.start(self.expose, self.port, self.memories)
+    def nodes_of(self, *types: str) -> List[NodeConfig]:
+        return [n for n in self.config.nodes.values() if n.type in types]
+
+    @property
+    def serves_http(self) -> bool:
+        return bool(self.nodes_of(*SERVER_NODES))
+
+    def handle(self, origin: str, body: Any, on_event=None) -> Event:
+        """A request arrived at api/chat node `origin`: push it through and return the event with its response."""
+        text, session_id = request_text(body)
+        return self.push(origin, text, session_id, on_event)
+
+    def push(self, origin: str, text: str, session_id: Optional[str] = None, on_event=None) -> Event:
+        event = Event(origin, session_id=session_id, query=text, on_event=on_event)
+        with self.lock:
+            self._deliver_from(origin, text, event, depth=0)
+        return event
+
+    def run_text_nodes(self) -> None:
+        for node in self.nodes_of("text"):
+            print(f"[modulus] {node.name}: running")
+            self.push(node.name, str(node.params.get("text", "")))
+
+    def _deliver_from(self, source: str, value: str, event: Event, depth: int) -> None:
+        if depth > 50:
+            raise RuntimeError(f"Deployment {self.name}: nodes are connected in a loop")
+        for node in self.consumers.get(source, []):
+            self._receive(node, value, event, depth)
+
+    def _receive(self, node: NodeConfig, value: str, event: Event, depth: int) -> None:
+        if node.type in SERVER_NODES:
+            if node.name == event.origin and not event.responded:
+                event.response, event.responded = value, True
+            return
+
+        if node.type == "console":
+            print(f"[{node.name}] {value}", flush=True)
+            return
+
+        if node.type == "file":
+            path = self.root / str(node.params.get("path") or f"{node.name}.txt")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a" if node.params.get("append") else "w", encoding="utf-8") as f:
+                f.write(value + ("\n" if node.params.get("append") else ""))
+            print(f"[modulus] {node.name}: wrote {path}")
+            return
+
+        if node.type == "flow":
+            flow = self.flows[node.flow]
+            started = time.monotonic()
+            if event.on_event:
+                event.on_event({"event": "flow", "node": node.name, "flow": flow.name})
+            result = flow.run(value, session_id=event.session_id, query=event.query, on_event=event.on_event)
+            event.trace.append({"node": node.name, "flow": flow.name, "input": value, "output": result.output,
+                                "steps": result.trace, "elapsed": round(time.monotonic() - started, 3)})
+            self._deliver_from(node.name, result.output, event, depth + 1)
+
+    def info(self) -> Dict[str, Any]:
+        """What the chat page needs to know about this deployment."""
+        def flows_into(node: NodeConfig) -> List[str]:
+            """The chain of flows that leads back into a node (following each one's first flow input)."""
+            names, current, seen = [], node.inputs[0] if node.inputs else None, set()
+            while current and current not in seen:
+                seen.add(current)
+                upstream = self.config.nodes.get(current)
+                if upstream is None or upstream.type != "flow":
+                    break
+                names.insert(0, upstream.flow)
+                current = next((i for i in upstream.inputs if self.config.nodes.get(i, None) is not None
+                                and self.config.nodes[i].type == "flow"), None)
+            return names
+
+        def describe(node: NodeConfig) -> Dict[str, Any]:
+            entry = {"name": node.name, "type": node.type, "inputs": node.inputs}
+            if node.type in SERVER_NODES:
+                entry.update(path=node.path, flows=flows_into(node),
+                             title=str(node.params.get("title") or node.name),
+                             input_schema=json.loads(json.dumps(node.params.get("input_schema") or {})))
+            if node.type == "flow":
+                flow = self.flows.get(node.flow)
+                entry.update(flow=node.flow, steps=list(flow.config.steps) if flow else [],
+                             agents=flow.agent_names() if flow else [])
+            return entry
+
+        return {
+            "deployment": self.name,
+            "port": self.config.port,
+            "nodes": [describe(n) for n in self.config.nodes.values()],
+            "memories": [{"agent": agent, "name": name, "type": memory.type}
+                         for agent, ms in self.memories.items() for name, memory in ms.items()],
+        }

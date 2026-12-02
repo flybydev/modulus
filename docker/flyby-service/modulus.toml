@@ -2,14 +2,16 @@ title = 'Modulus Service'
 
 # Copy to /flyby/services/modulus.toml on the drone.
 #
-# Runs the modulus-ieee image: Ollama on the Orin's GPU, the node editor at
-# http://<drone-ip>:4815 (open to anyone on the drone's network), and the
-# ieee deployment on port 8090 (POST /control), which the editor starts automatically.
+# Runs the modulus-ieee image: Ollama on the Orin's GPU and the ieee deployment on port 8090:
+# POST /control and /greet, and a chat page at http://<drone-ip>:8090/chat.
+# The node editor isn't started by default; with MODULUS_MODE=editor in the container's
+# environment it also runs at http://<drone-ip>:4815 (open to anyone on the drone's network),
+# for editing only: restart the service to run what was saved.
 # Build the image with --build-arg MODELS="qwen3:8b": with rm = true nothing written inside the
 # container survives a restart, so a model pulled at run time would be downloaded on every boot.
 # The same goes for vector memories (saved under .modulus/memory): with rm = true they're lost on
-# restart unless that folder is a volume. The ieee example only uses conversation memory, which
-# lives in RAM anyway.
+# restart unless that folder is a volume (the f11 agent's notes live in .modulus/memory/memory).
+# Its conversation memory lives in RAM anyway.
 
 [docker]
 image = 'modulus-ieee'

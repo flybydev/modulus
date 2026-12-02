@@ -1,0 +1,18 @@
+[deployment]
+port = 8080
+
+# POST /analysis {"question": "..."}: trace = true shows each round of the debate
+[api.analysis_api]
+path = "/analysis"
+input = "analysis"
+input_schema = { question = "string" }
+trace = true
+
+[chat.chat]
+path = "/chat"
+input = "analysis"
+title = "Deception debate"
+
+[flow.analysis]
+flow = "analysis"
+input = ["analysis_api", "chat"]

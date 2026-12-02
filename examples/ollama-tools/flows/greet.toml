@@ -1,0 +1,5 @@
+[flow]
+description = "Ask the greeter to say hi to foo"
+
+[step.greeter]
+agent = "greeter"

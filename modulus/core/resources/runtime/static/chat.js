@@ -1,0 +1,548 @@
+"use strict";
+
+// The chat page `modulus run` serves for a chat node. It finds its node in /_modulus/info by
+// path, sends each message as POST <path> {message, session_id}, and shows the answer with the
+// trace of every flow and step that produced it. The side panel inspects the agents' memories.
+
+const $ = id => document.getElementById(id);
+const ICON_X = "M4.5 4.5l7 7M11.5 4.5l-7 7";
+const ICON_CHEV = "M6 4l4 4-4 4";
+const OUTPUT_CLIP = 600;   // step outputs longer than this start collapsed
+
+function h(tag, attrs, ...children) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k in el && typeof v !== "string") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of children.flat()) {
+    if (c == null || c === false) continue;
+    el.append(c instanceof Node ? c : String(c));
+  }
+  return el;
+}
+function icon(d) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", d);
+  svg.append(path);
+  return svg;
+}
+
+// Chats are kept in this browser (localStorage), one list per chat page. Storage can be
+// unavailable (private windows, blocked storage): the page then keeps chats until it's closed.
+const store = {
+  get(key) { try { return JSON.parse(localStorage.getItem(key)); } catch (_) { return null; } },
+  set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); return true; } catch (_) { return false; } },
+};
+
+const MAX_CHATS = 50;
+const MAX_MESSAGES = 100;
+
+const state = {
+  info: null,
+  node: null,          // this page's chat node from /_modulus/info
+  error: null,
+  chats: [],           // {id, title, updated, thread}, newest first; id is the session_id sent with each message
+  chat: null,          // the open chat (not in `chats` until its first message)
+  activity: false,     // show which agent is working while a reply is on its way
+};
+
+const storeKey = () => `modulus-chats:${location.pathname.replace(/\/+$/, "") || "/"}`;
+const newChat = () => ({ id: "chat-" + Math.random().toString(36).slice(2, 10), title: "", updated: Date.now(), thread: [] });
+
+function persist() {
+  // Finished messages only; the oldest chats go first if storage is full
+  let chats = state.chats.slice(0, MAX_CHATS).map(c => ({ ...c, thread: c.thread.filter(m => !m.pending).slice(-MAX_MESSAGES) }));
+  while (!store.set(storeKey(), { chats, current: state.chat?.id }) && chats.length > 1) chats = chats.slice(0, -1);
+}
+
+// ---------- api ----------
+
+async function getJSON(path, options = {}) {
+  const res = await fetch(path, {
+    ...options,
+    headers: { "Content-Type": "application/json" },
+    body: options.body && JSON.stringify(options.body),
+  });
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch (_) { data = text; }
+  return { ok: res.ok, status: res.status, data };
+}
+
+function detail(data) {
+  if (data && typeof data === "object" && "detail" in data) return typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail);
+  return typeof data === "string" ? data : JSON.stringify(data);
+}
+
+// ---------- boot ----------
+
+async function boot() {
+  const saved = store.get(storeKey());
+  state.chats = (Array.isArray(saved?.chats) ? saved.chats : []).filter(c => c && c.id && Array.isArray(c.thread));
+  state.chat = state.chats.find(c => c.id === saved?.current) || newChat();
+  setActivity(!!store.get("modulus-chats:activity"));
+  if (store.get("modulus-chats:hidden") || window.matchMedia("(max-width: 760px)").matches) toggleChats(false);
+
+  try {
+    const { ok, data } = await getJSON("/_modulus/info");
+    if (!ok) throw new Error(detail(data));
+    state.info = data;
+    const path = location.pathname.replace(/\/+$/, "") || "/";
+    state.node = data.nodes.find(n => n.type === "chat" && (n.path.replace(/\/+$/, "") || "/") === path) || null;
+    if (!state.node) state.error = `No chat node in this deployment serves ${path}.`;
+  } catch (e) {
+    state.error = `Couldn't read the deployment: ${e.message}`;
+  }
+
+  $("crumb-deployment").textContent = state.info?.deployment || "";
+  $("crumb-title").textContent = state.node?.title || "Chat";
+  document.title = state.node?.title ? `${state.node.title} · modulus` : "Chat · modulus";
+  render();
+  $("input").focus();
+}
+
+// ---------- rendering ----------
+
+function render() {
+  renderChats();
+  renderSub();
+  renderThread();
+  updateSend();
+}
+
+function renderSub() {
+  const sub = $("sub");
+  sub.replaceChildren();
+  if (!state.node) return;
+  const flows = state.node.flows || [];
+  sub.append(h("span", { class: "method" }, "POST"), state.node.path);
+  if (flows.length) sub.append(h("span", { class: "flow", title: flows.join(" → ") }, flows.join(" → ")));
+  sub.append(h("span", { class: "session", title: "Sent as session_id: agents with conversation memory see this chat's earlier turns" }, state.chat.id));
+}
+
+function renderThread() {
+  const log = $("log");
+  log.replaceChildren();
+  if (state.error) {
+    log.append(h("div", { class: "empty" }, h("div", { class: "title" }, "This chat isn't available"), h("div", { class: "msg-error" }, state.error)));
+    return;
+  }
+  if (!state.chat.thread.length) {
+    const flows = state.node?.flows || [];
+    log.append(h("div", { class: "empty" },
+      h("div", { class: "title" }, state.node?.title || "Chat"),
+      flows.length ? h("div", {}, `Each message runs ${flows.join(" → ")}.`) : null,
+      h("div", {}, "Agents with conversation memory see the earlier messages in this chat. New chat starts over."),
+    ));
+    return;
+  }
+  for (const m of state.chat.thread) log.append(m.role === "user" ? h("div", { class: "msg-user" }, m.text) : botMessage(m));
+  log.scrollTop = log.scrollHeight;
+}
+
+function botMessage(m) {
+  const el = h("div", { class: "msg-bot" });
+  if (m.pending) {
+    el.dataset.pending = "1";
+    const flows = state.node?.flows || [];
+    const working = m.progress?.current;
+    el.append(h("div", { class: "thinking" },
+      h("span", { class: "dots" }, h("i"), h("i"), h("i")),
+      working ? h("span", {}, h("b", {}, working.agent), working.tool ? ` is calling ${working.tool}…` : " is thinking…")
+        : flows.length ? `Running ${flows.join(" → ")}` : "Waiting for a response",
+      clock(m.started)));
+    if (m.progress) el.append(activityList(m.progress));
+    return el;
+  }
+
+  const r = m.response || {};
+  if (r.error) {
+    el.append(h("div", { class: "msg-error" }, r.error));
+  } else if (r.output == null) {
+    el.append(h("div", { class: "msg-error" }, "Nothing is connected back to this chat node, so there's no answer. Connect a flow's output to it in the deployment."));
+  } else if (r.output === "") {
+    el.append(h("div", { class: "msg-empty" }, "The flow answered with nothing. Open the trace to see what each step did."));
+  } else {
+    el.append(h("div", { class: "msg-text msg-output" }, typeof r.output === "string" ? r.output : JSON.stringify(r.output, null, 2)));
+  }
+
+  const trace = r.trace || [];
+  const steps = trace.reduce((n, f) => n + (f.steps || []).length, 0);
+  const traceEl = h("div", { class: "trace", hidden: !m.traceOpen });
+  if (m.traceOpen) fillTrace(traceEl, trace);
+
+  const curl = h("pre", { class: "curl", hidden: true }, curlFor(m.body));
+  const meta = h("div", { class: "msg-meta" });
+  if (r.elapsed != null) meta.append(h("span", {}, `${Number(r.elapsed).toFixed(1)}s`));
+  if (r.status && r.status >= 400) meta.append(h("span", {}, `HTTP ${r.status}`));
+  if (steps) {
+    const btn = h("button", {
+      type: "button", class: m.traceOpen ? "on" : "",
+      onclick: () => {
+        m.traceOpen = !m.traceOpen;
+        btn.classList.toggle("on", m.traceOpen);
+        traceEl.hidden = !m.traceOpen;
+        if (m.traceOpen && !traceEl.childElementCount) fillTrace(traceEl, trace);
+      },
+    }, `trace · ${steps} step${steps === 1 ? "" : "s"}`);
+    meta.append(btn);
+  }
+  meta.append(
+    h("button", { type: "button", onclick: () => { curl.hidden = !curl.hidden; } }, "curl"),
+    h("button", { type: "button", onclick: () => copy(curlFor(m.body).replace(/ \\\n\s+/g, " "), "Copied curl command") }, "copy curl"),
+  );
+  el.append(meta, curl, traceEl);
+  return el;
+}
+
+function fillTrace(el, trace) {
+  for (const f of trace) {
+    const box = h("div", { class: "trace-flow" },
+      h("div", { class: "trace-flow-head" }, h("b", {}, f.flow), f.node !== f.flow ? h("span", {}, `node ${f.node}`) : null,
+        f.elapsed != null ? h("span", {}, `${Number(f.elapsed).toFixed(1)}s`) : null));
+    for (const st of f.steps || []) box.append(stepCard(st));
+    el.append(box);
+  }
+}
+
+function stepCard(st) {
+  if (st.step == null && st.error) return h("div", { class: "step" }, h("div", { class: "msg-error" }, st.error));
+  const card = h("div", { class: "step" }, h("div", { class: "step-head" },
+    h("span", { class: "agent" }, st.agent),
+    st.step !== st.agent ? h("span", { class: "stepname" }, `as ${st.step}`) : null,
+    h("span", { class: "model" }, st.model || ""),
+    st.round > 1 ? h("span", { class: "round" }, `round ${st.round}`) : null,
+    st.elapsed != null ? h("span", { class: "secs" }, `${Number(st.elapsed).toFixed(1)}s`) : null,
+  ));
+
+  const events = st.memory || [];
+  for (const e of events.filter(e => e.direction === "recall")) card.append(memEvent(e));
+  for (const t of st.tool_calls || []) {
+    const res = h("span", { class: "res", title: "Click to expand", onclick: () => res.classList.toggle("open") }, String(t.result ?? ""));
+    card.append(h("div", { class: "tool-call" + (t.is_error ? " error" : "") },
+      h("span", { class: "sig" }, h("b", {}, t.name), `(${t.arguments == null ? "?" : JSON.stringify(t.arguments)})`),
+      res));
+  }
+  for (const e of events.filter(e => e.direction !== "recall")) card.append(memEvent(e));
+
+  const out = String(st.output ?? "");
+  if (out) {
+    const long = out.length > OUTPUT_CLIP;
+    const text = h("div", { class: "step-out" + (long ? " clipped" : "") }, out);
+    card.append(text);
+    if (long) {
+      const more = h("button", { class: "more", type: "button", onclick: () => {
+        const clipped = text.classList.toggle("clipped");
+        more.textContent = clipped ? "show all" : "show less";
+      } }, "show all");
+      card.append(more);
+    }
+  }
+
+  if (st.route) {
+    const target = st.route.to === "@exit" ? "exit" : st.route.to;
+    const how = { matched: "matched its condition", agent: "chosen by the agent", fallback: "fallback" }[st.route.how] || st.route.how;
+    card.append(h("div", { class: "route" }, h("span", {}, "route ", h("b", {}, st.route.label), ` → ${target} `, h("span", { class: "how" }, `(${how})`))));
+  } else if (st.exit) {
+    card.append(h("div", { class: "route" }, h("span", {}, "→ exit")));
+  } else if ((st.next || []).length) {
+    card.append(h("div", { class: "route" }, h("span", {}, `→ ${st.next.join(", ")}`)));
+  }
+  for (const d of st.dropped || []) {
+    card.append(h("div", { class: "route dropped" }, h("span", {}, `didn't go back to ${d}: max_rounds reached`)));
+  }
+  return card;
+}
+
+function memEvent(e) {
+  const save = e.direction !== "recall";
+  return h("div", { class: "mem-event" + (e.is_error ? " error" : "") },
+    h("span", {}, h("span", { class: "sig" }, h("b", {}, e.memory), save ? " ← " : " → "), h("span", { class: "res" }, e.detail)));
+}
+
+function curlFor(body) {
+  const url = `${location.origin}${state.node?.path || location.pathname}`;
+  const data = JSON.stringify(body || {}).replace(/'/g, "'\\''");
+  return `curl -X POST ${url} \\\n     -H "Content-Type: application/json" \\\n     -d '${data}'`;
+}
+
+function copy(text, message) {
+  const done = () => toast(message);
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  else fallbackCopy(text, done);
+}
+function fallbackCopy(text, done) {
+  // Pages served over plain http on another machine have no clipboard API
+  const ta = h("textarea", { style: "position:fixed;opacity:0" });
+  ta.value = text;
+  document.body.append(ta);
+  ta.select();
+  try { document.execCommand("copy"); done(); } catch (_) { toast("Couldn't copy"); }
+  ta.remove();
+}
+
+let toastTimer = null;
+function toast(text, ms = 1800) {
+  const el = $("toast");
+  el.textContent = text;
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+
+// ---------- sending ----------
+
+const pending = () => state.chat.thread.some(m => m.pending);
+
+function updateSend() {
+  $("send").disabled = !state.node || pending() || !$("input").value.trim();
+  $("input").disabled = !state.node;
+}
+
+async function send() {
+  const box = $("input");
+  const text = box.value.trim();
+  if (!state.node || !text || pending()) return;
+
+  // The chat joins the list with its first message, named after it
+  const chat = state.chat;
+  if (!state.chats.includes(chat)) {
+    chat.title = text.replace(/\s+/g, " ").slice(0, 60);
+    state.chats.unshift(chat);
+  }
+  const body = { message: text, session_id: chat.id };
+  const bot = { role: "bot", pending: true, started: Date.now(), body };
+  chat.thread.push({ role: "user", text }, bot);
+  chat.updated = Date.now();
+  box.value = "";
+  fitComposer();
+  persist();
+  render();
+
+  let response;
+  try {
+    if (state.activity) {
+      bot.progress = { steps: [], current: null };
+      response = await streamReply(body, event => {
+        trackProgress(bot.progress, event);
+        if (state.chat === chat) updatePending(bot);
+      });
+    } else {
+      const { ok, status, data } = await getJSON(state.node.path, { method: "POST", body });
+      response = ok ? { ...data, status } : { error: `HTTP ${status}: ${detail(data)}\nSee the modulus run terminal for the traceback.`, status };
+    }
+  } catch (e) {
+    response = { error: `Request failed: ${e.message}. Is modulus run still going?` };
+  }
+  delete bot.progress;
+  delete bot.pending;
+  bot.response = response;
+  chat.updated = Date.now();
+  // Most recently active first
+  state.chats = [chat, ...state.chats.filter(c => c !== chat)];
+  persist();
+  // Another chat may be open by now: the reply is kept in this one, and only the list changes
+  if (state.chat === chat) render(); else renderChats();
+}
+
+function fitComposer() {
+  const box = $("input");
+  box.style.height = "auto";
+  box.style.height = Math.min(200, box.scrollHeight) + "px";
+}
+
+// ---------- agent activity ----------
+
+// Elapsed times of replies on their way, kept current by one clock for the whole page
+function clock(started) {
+  return h("span", { class: "secs", "data-started": started }, Math.floor((Date.now() - started) / 1000) + "s");
+}
+setInterval(() => {
+  for (const el of document.querySelectorAll("[data-started]")) {
+    el.textContent = Math.floor((Date.now() - Number(el.dataset.started)) / 1000) + "s";
+  }
+}, 500);
+
+function setActivity(on) {
+  state.activity = on;
+  $("activity-btn").classList.toggle("on", on);
+  $("activity-btn").setAttribute("aria-pressed", String(on));
+  store.set("modulus-chats:activity", on);
+}
+
+// Send with {"stream": true}: the chat node answers with one JSON object per line as the flow runs
+async function streamReply(body, onEvent) {
+  const res = await fetch(state.node.path, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, stream: true }),
+  });
+  if (!res.ok || !res.body) {
+    const text = await res.text();
+    let data; try { data = JSON.parse(text); } catch (_) { data = text; }
+    return { error: `HTTP ${res.status}: ${detail(data)}\nSee the modulus run terminal for the traceback.`, status: res.status };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffered = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    buffered += decoder.decode(value || new Uint8Array(), { stream: !done });
+    const lines = buffered.split("\n");
+    buffered = lines.pop();
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const event = JSON.parse(line);
+      if (event.event === "done") return { output: event.output, trace: event.trace, elapsed: event.elapsed, status: res.status };
+      if (event.event === "error") return { error: `${event.error}\nSee the modulus run terminal for the traceback.`, status: res.status };
+      onEvent(event);
+    }
+    if (done) return { error: "The connection closed before the reply was finished. Is modulus run still going?" };
+  }
+}
+
+// Fold progress events into the list the pending message shows
+function trackProgress(progress, e) {
+  if (e.event === "flow") {
+    progress.steps.push({ flowStart: true, flow: e.flow });
+  } else if (e.event === "step") {
+    const step = { flow: e.flow, step: e.step, agent: e.agent, round: e.round, from: e.from, started: Date.now(), tools: [] };
+    progress.steps.push(step);
+    progress.current = step;
+  } else if (e.event === "tool") {
+    const step = progress.current;
+    if (step) { step.tools.push(e.name); step.tool = e.name; }
+  } else if (e.event === "step_done") {
+    const step = [...progress.steps].reverse().find(s => s.step === e.step && !s.done);
+    if (step) Object.assign(step, { done: true, elapsed: e.elapsed, route: e.route, next: e.next, dropped: e.dropped, exit: e.exit, tool: null });
+    if (progress.current === step) progress.current = null;
+  }
+}
+
+function activityList(progress) {
+  const list = h("div", { class: "activity" });
+  for (const s of progress.steps) {
+    if (s.flowStart) { list.append(h("div", { class: "act-flow" }, "flow ", h("b", {}, s.flow))); continue; }
+    const who = h("span", { class: "act-agent" }, s.agent);
+    const round = s.round > 1 ? h("span", { class: "act-round" }, `round ${s.round}`) : null;
+    if (!s.done) {
+      list.append(h("div", { class: "act-step live" },
+        h("span", { class: "act-dot" }), who, round,
+        h("span", { class: "act-what" }, s.tool ? `calling ${s.tool}…` : "thinking…"),
+        clock(s.started)));
+      continue;
+    }
+    const where = s.exit ? h("span", { class: "act-end" }, "done")
+      : s.next?.length ? s.next.flatMap((n, i) => [i ? ", " : "", h("span", { class: "act-agent next" }, n)])
+      : h("span", { class: "act-end" }, "output");
+    list.append(h("div", { class: "act-step" },
+      h("span", { class: "act-check" }, "✓"), who, round,
+      h("span", { class: "act-arrow" }, "→"),
+      s.route ? h("span", { class: "act-route", title: `chosen by ${s.route.how}` }, s.route.label) : null,
+      s.route ? h("span", { class: "act-arrow" }, "→") : null,
+      where,
+      s.dropped?.length ? h("span", { class: "act-dropped" }, "max_rounds reached") : null,
+      s.tools.length ? h("span", { class: "act-tools", title: s.tools.join(", ") }, `${s.tools.length} tool call${s.tools.length > 1 ? "s" : ""}`) : null,
+      h("span", { class: "secs" }, `${s.elapsed.toFixed(1)}s`)));
+  }
+  return list;
+}
+
+// Redraw only the reply that's on its way, so the rest of the chat doesn't jump
+function updatePending(bot) {
+  const el = $("log").querySelector("[data-pending]");
+  if (!el) return;
+  const log = $("log");
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  el.replaceWith(botMessage(bot));
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+
+// ---------- chats ----------
+
+function newConversation() {
+  if (state.chat.thread.length) state.chat = newChat();
+  persist();
+  render();
+  closeChatsOnPhone();
+  $("input").focus();
+}
+
+function openChat(chat) {
+  state.chat = chat;
+  persist();
+  render();
+  closeChatsOnPhone();
+  $("input").focus();
+}
+
+function deleteChat(chat) {
+  if (!confirm(`Delete “${chat.title || "this chat"}”?`)) return;
+  state.chats = state.chats.filter(c => c !== chat);
+  if (state.chat === chat) state.chat = newChat();
+  persist();
+  render();
+}
+
+function dayGroup(time) {
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const day = 86400000;
+  if (time >= start.getTime()) return "Today";
+  if (time >= start.getTime() - day) return "Yesterday";
+  if (time >= start.getTime() - 7 * day) return "Previous 7 days";
+  if (time >= start.getTime() - 30 * day) return "Previous 30 days";
+  return "Older";
+}
+
+function renderChats() {
+  const list = $("chat-list");
+  list.replaceChildren();
+  let group = null;
+  for (const chat of state.chats) {
+    const g = dayGroup(chat.updated);
+    if (g !== group) { group = g; list.append(h("div", { class: "chat-group" }, g)); }
+    const busy = chat.thread.some(m => m.pending);
+    list.append(h("div", {
+      class: "chat-item" + (chat === state.chat ? " current" : ""), role: "button", tabindex: "0", title: chat.title,
+      onclick: () => openChat(chat),
+      onkeydown: e => { if (e.key === "Enter") openChat(chat); },
+    },
+      h("span", { class: "chat-title" }, chat.title || "Untitled"),
+      busy ? h("span", { class: "chat-busy", title: "Waiting for a reply" }) : null,
+      h("button", { class: "icon-btn chat-delete", type: "button", title: "Delete chat", onclick: e => { e.stopPropagation(); deleteChat(chat); } }, icon(ICON_X)),
+    ));
+  }
+  if (!state.chats.length) list.append(h("div", { class: "chat-none" }, "Your chats show up here."));
+}
+
+const isPhone = () => window.matchMedia("(max-width: 760px)").matches;
+
+function toggleChats(open = $("chats").classList.contains("closed")) {
+  $("chats").classList.toggle("closed", !open);
+  $("scrim").hidden = !(open && isPhone());
+  if (!isPhone()) store.set("modulus-chats:hidden", !open);
+}
+
+function closeChatsOnPhone() { if (isPhone()) toggleChats(false); }
+
+// ---------- events ----------
+
+$("composer").addEventListener("submit", e => { e.preventDefault(); send(); });
+$("input").addEventListener("input", () => { fitComposer(); updateSend(); });
+$("input").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+$("new-btn").addEventListener("click", newConversation);
+$("activity-btn").addEventListener("click", () => {
+  setActivity(!state.activity);
+  toast(state.activity ? "Agent activity on: while a reply is on its way, you'll see each agent as it works"
+    : "Agent activity off", 2600);
+});
+$("chats-toggle").addEventListener("click", () => toggleChats());
+$("scrim").addEventListener("click", () => toggleChats(false));
+
+boot();

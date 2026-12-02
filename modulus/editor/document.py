@@ -1,7 +1,7 @@
 """
-Reads and writes modulus.toml for the node editor, one block at a time.
+Reads and writes the project's TOML files for the node editor, one block at a time.
 
-The editor works with a list of blocks ([llm.qwen], [agent.f11], [vars], ...). Writing a new
+The editor works with a list of blocks ([llm.qwen], [step.verifier], [agent], ...). Writing a new
 list back is done as a line-level patch of the original file rather than a fresh dump, so
 comments, banners, blank lines and key order survive: a block's header is only rewritten when
 it is renamed, and a block's body is only re-rendered (through tomlkit, which keeps inline
@@ -18,8 +18,16 @@ from typing import Any, Dict, List, Optional, Tuple
 import tomlkit
 from tomlkit.exceptions import ParseError
 
-# Sections the editor manages, in the order new sections are placed in the file
-SECTIONS = ("provider", "llm", "embedding", "memory", "tool", "agent", "task", "deployment", "vars")
+# Sections the editor manages in each kind of file, in the order new sections are placed in it
+KIND_SECTIONS = {
+    "agent": ("agent", "provider", "llm", "embedding", "memory", "tool"),
+    "flow": ("flow", "step"),
+    "deployment": ("deployment", "text", "api", "chat", "flow", "console", "file"),
+    "project": ("vars",),
+}
+# Sections that are a single table ([agent], [flow], [vars]) rather than named blocks ([llm.qwen]).
+# Their block's name is the section's own name.
+SINGLETONS = {"agent": {"agent"}, "flow": {"flow"}, "deployment": {"deployment"}, "project": {"vars"}}
 
 BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -27,7 +35,7 @@ BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 @dataclass
 class Block:
     section: str
-    name: str            # "vars" for the [vars] block
+    name: str            # the section itself for single-table sections ([agent], [vars])
     lead: int            # first line of the comments directly above the header
     header: int          # header line
     end: int             # one past the last line that belongs to the block's body
@@ -93,25 +101,29 @@ def _scan(lines: List[str]) -> Tuple[List[str], Dict[int, List[str]]]:
     return kinds, headers
 
 
-def _block_key(path: List[str]) -> Optional[Tuple[str, str]]:
-    if path == ["vars"]:
-        return ("vars", "vars")
-    if len(path) == 2 and path[0] in SECTIONS and path[0] != "vars":
+def _block_key(path: List[str], kind: str) -> Optional[Tuple[str, str]]:
+    if len(path) == 1 and path[0] in SINGLETONS[kind]:
+        return (path[0], path[0])
+    if len(path) == 2 and path[0] in KIND_SECTIONS[kind] and path[0] not in SINGLETONS[kind]:
         return (path[0], path[1])
     return None
 
 
-def find_blocks(lines: List[str]) -> List[Block]:
+def _block_path(section: str, name: str, kind: str) -> List[str]:
+    return [section] if section in SINGLETONS[kind] else [section, name]
+
+
+def find_blocks(lines: List[str], kind: str) -> List[Block]:
     kinds, headers = _scan(lines)
     header_lines = sorted(headers)
     blocks: List[Block] = []
 
     for idx, h in enumerate(header_lines):
-        key = _block_key(headers[h])
+        key = _block_key(headers[h], kind)
         if key is None:
             continue
 
-        # The block runs until the next header that isn't one of its own sub-tables ([task.t.x])
+        # The block runs until the next header that isn't one of its own sub-tables ([step.s.x])
         boundary = len(lines)
         for nxt in header_lines[idx + 1:]:
             if headers[nxt][:len(headers[h])] != headers[h]:
@@ -174,6 +186,9 @@ def to_item(value: Any) -> Any:
         array = tomlkit.array()
         for v in value:
             array.append(to_item(v))
+        # A list of tables (a step's routes) reads best one per line
+        if any(isinstance(v, dict) and set(v) != {"$toml"} for v in value):
+            array.multiline(True)
         return array
     if isinstance(value, str) and "\n" in value:
         return tomlkit.string(value, multiline=True)
@@ -189,18 +204,18 @@ def _plain(value: Any) -> Any:
 # Reading
 # ----------------------------
 
-def _block_table(block_text: str, section: str, name: str):
+def _block_table(block_text: str, section: str, name: str, kind: str):
     doc = tomlkit.parse(block_text)
-    return doc, (doc["vars"] if section == "vars" else doc[section][name])
+    return doc, (doc[section] if section in SINGLETONS[kind] else doc[section][name])
 
 
-def read_blocks(text: str) -> List[Dict[str, Any]]:
+def read_blocks(text: str, kind: str) -> List[Dict[str, Any]]:
     """Parse the file into editor blocks. Raises ParseError if the file isn't valid TOML."""
     tomlkit.parse(text)
     lines = text.splitlines()
     result = []
-    for block in find_blocks(lines):
-        _, table = _block_table("\n".join(lines[block.header:block.end]), block.section, block.name)
+    for block in find_blocks(lines, kind):
+        _, table = _block_table("\n".join(lines[block.header:block.end]), block.section, block.name, kind)
         values = {str(k): to_json(v) for k, v in table.items()}
         result.append({"section": block.section, "name": block.name, "values": values})
     return result
@@ -218,12 +233,12 @@ def _collapse_blanks(lines: List[str], at: int) -> None:
         del lines[0]
 
 
-def _find(lines: List[str], section: str, name: str) -> Optional[Block]:
-    return next((b for b in find_blocks(lines) if b.section == section and b.name == name), None)
+def _find(lines: List[str], section: str, name: str, kind: str) -> Optional[Block]:
+    return next((b for b in find_blocks(lines, kind) if b.section == section and b.name == name), None)
 
 
-def _rename(lines: List[str], section: str, old: str, new: str) -> None:
-    block = _find(lines, section, old)
+def _rename(lines: List[str], section: str, old: str, new: str, kind: str) -> None:
+    block = _find(lines, section, old, kind)
     if block is None:
         return
     _, headers = _scan(lines[block.header:block.end])
@@ -245,8 +260,8 @@ def _delete(lines: List[str], block: Block, blocks: List[Block]) -> None:
     _collapse_blanks(lines, start)
 
 
-def _update(lines: List[str], block: Block, values: Dict[str, Any]) -> None:
-    doc, table = _block_table("\n".join(lines[block.header:block.end]), block.section, block.name)
+def _update(lines: List[str], block: Block, values: Dict[str, Any], kind: str) -> None:
+    doc, table = _block_table("\n".join(lines[block.header:block.end]), block.section, block.name, kind)
     current = table.unwrap()
     changed = False
 
@@ -264,18 +279,18 @@ def _update(lines: List[str], block: Block, values: Dict[str, Any]) -> None:
         lines[block.header:block.end] = tomlkit.dumps(doc).rstrip("\n").split("\n")
 
 
-def _insert(lines: List[str], section: str, name: str, values: Dict[str, Any]) -> None:
+def _insert(lines: List[str], section: str, name: str, values: Dict[str, Any], kind: str) -> None:
     body = tomlkit.document()
     for key, value in values.items():
         body[key] = to_item(value)
-    path = ["vars"] if section == "vars" else [section, name]
     body_text = tomlkit.dumps(body).rstrip("\n")
-    new_lines = [header_text(path)] + (body_text.split("\n") if body_text else [])
+    new_lines = [header_text(_block_path(section, name, kind))] + (body_text.split("\n") if body_text else [])
 
-    blocks = find_blocks(lines)
+    sections = KIND_SECTIONS[kind]
+    blocks = find_blocks(lines, kind)
     same = [b for b in blocks if b.section == section]
-    rank = SECTIONS.index(section)
-    later = [b for b in blocks if SECTIONS.index(b.section) > rank]
+    rank = sections.index(section)
+    later = [b for b in blocks if sections.index(b.section) > rank]
 
     if same:
         at = same[-1].end
@@ -291,7 +306,7 @@ def _insert(lines: List[str], section: str, name: str, values: Dict[str, Any]) -
     lines[at:at] = new_lines
 
 
-def write_blocks(text: str, blocks: List[Dict[str, Any]], renames: List[Dict[str, str]]) -> str:
+def write_blocks(text: str, blocks: List[Dict[str, Any]], renames: List[Dict[str, str]], kind: str) -> str:
     """
     Patch `text` so its blocks match `blocks` (a list of {section, name, values}).
     `renames` ({section, from, to}) are applied first so renamed blocks keep their place and comments.
@@ -302,24 +317,24 @@ def write_blocks(text: str, blocks: List[Dict[str, Any]], renames: List[Dict[str
     # Rename through temporary names so swaps (a -> b, b -> a) don't collide
     renames = [r for r in renames if r["from"] != r["to"]]
     for i, r in enumerate(renames):
-        _rename(lines, r["section"], r["from"], f"__modulus_rename_{i}")
+        _rename(lines, r["section"], r["from"], f"__modulus_rename_{i}", kind)
     for i, r in enumerate(renames):
-        _rename(lines, r["section"], f"__modulus_rename_{i}", r["to"])
+        _rename(lines, r["section"], f"__modulus_rename_{i}", r["to"], kind)
 
     wanted = {(b["section"], b["name"]): b for b in blocks}
 
     while True:
-        current = find_blocks(lines)
+        current = find_blocks(lines, kind)
         unwanted = [b for b in current if (b.section, b.name) not in wanted]
         if not unwanted:
             break
         _delete(lines, unwanted[-1], current)
 
     for b in blocks:
-        block = _find(lines, b["section"], b["name"])
+        block = _find(lines, b["section"], b["name"], kind)
         if block is None:
-            _insert(lines, b["section"], b["name"], b["values"])
+            _insert(lines, b["section"], b["name"], b["values"], kind)
         else:
-            _update(lines, block, b["values"])
+            _update(lines, block, b["values"], kind)
 
     return "\n".join(lines).rstrip("\n") + "\n"
