@@ -281,7 +281,7 @@ The sidebar lists the project's deployments, flows and agents. Each opens as its
 
 Double-click a step (or a deployment's flow node), or press `↵`, to open the agent (or flow) behind it. The breadcrumbs at the top lead back. Each file you've opened keeps its unsaved changes and undo history while you work on another, and the sidebar marks the ones with unsaved changes. Renaming an agent updates the flows that use it, and renaming a flow updates the deployments that run it.
 
-Saving writes only what changed: comments, blank lines and key order in the rest of the file stay as they are. Press `T` to see the exact TOML the graph will write, with changed lines highlighted. The issues badge runs the same checks as `modulus verify`. Edits made to the files in another editor are picked up automatically. Node positions are stored in `.modulus.layout.json`.
+Pasted nodes get new names where needed, and their wires to each other follow the copies. A wire to a node that wasn't copied is kept if the file you paste into has a node by that name; otherwise it's dropped, and a route that loses its step ends the flow instead. Saving writes only what changed: comments, blank lines and key order in the rest of the file stay as they are. Press `T` to see the exact TOML the graph will write, with changed lines highlighted. The issues badge runs the same checks as `modulus verify`. Edits made to the files in another editor are picked up automatically. Node positions are stored in `.modulus.layout.json`.
 
 | Shortcut | Action |
 | --- | --- |
@@ -291,10 +291,12 @@ Saving writes only what changed: comments, blank lines and key order in the rest
 | `↵` / double-click a node | Open the agent or flow behind a step or flow node |
 | `Backspace` | Delete the selected nodes or wire |
 | `⌘Z` / `⇧⌘Z` | Undo / redo |
+| `⌘C` / `⌘X` / `⌘V` | Copy, cut and paste the selected nodes, into the same file or another file of the same kind (agent to agent, flow to flow, deployment to deployment) |
 | `⌘D` | Duplicate |
 | `F` | Fit to screen (or to the selection) |
 | `T` | Toggle the TOML preview |
-| Shift-drag | Box select |
+| Drag the canvas | Box select (Shift adds to the selection) |
+| Space-drag, middle-drag, scroll | Pan |
 
 ## Memory
 
@@ -384,13 +386,17 @@ In Docker, mount a volume at the memory folder (for the ieee example, `-v modulu
 
 - [x] LLM and provider abstraction
 - [x] Agents, flows (with branches and loops) and deployments as separate files
-- [x] FastAPI-based deployments
+- [x] FastAPI-based deployments, with a chat page
 - [x] Custom tool loading with type and description extraction
 - [x] Vector and conversation memory
-- [x] Tool integration into agent workflow
-- [ ] UI (web and CLI) for user input 
+- [x] Visual editor for agents, flows and deployments
+- [ ] Testing agents and flows from the editor
+- [ ] Retries, timeouts and parallel branches in flows
+- [ ] Run history, token counts and replay
+- [ ] Steps and nodes that pull and push data outside Modulus (HTTP, webhooks, schedules)
 - [ ] Streaming message support
-- [ ] Remote deployments and environments
+
+See [ROADMAP.md](ROADMAP.md) for the details of each item, with design sketches and where to start in the code.
 
 ## License
 
