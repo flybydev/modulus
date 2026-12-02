@@ -1847,6 +1847,7 @@ function menuItems(q) {
     }
     const commands = [
       ["Save", isMac ? "⌘S" : "Ctrl S", () => save()],
+      ["Apply to the running deployment", isMac ? "⌘↵" : "Ctrl ↵", applyRunning],
       ["New agent…", "", () => createFile("agent")],
       ["New flow…", "", () => createFile("flow")],
       ["New deployment…", "", () => createFile("deployment")],
@@ -2195,6 +2196,7 @@ window.addEventListener("keydown", e => {
     return;
   }
   if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
+  if (mod && e.key === "Enter") { e.preventDefault(); applyRunning(); return; }
   if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); ui.menu ? closeMenu() : openMenu({ clientX: window.innerWidth / 2 - 150, clientY: 120, mode: "command" }); return; }
   if (typing) {
     if (e.key === "Escape") e.target.blur();

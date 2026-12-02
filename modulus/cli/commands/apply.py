@@ -2,11 +2,13 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+from pathlib import Path
 from typing import Iterable, Optional
 
 from colorama import Fore, Style, init as colorama_init
 
 from modulus.core.build import ollama_servers
+from modulus.core.live import request_reload, running_deployments
 from modulus.core.project import load_project
 
 colorama_init()
@@ -58,7 +60,29 @@ def _progress_printer():
 
 
 def apply(deployment_name: Optional[str] = None) -> bool:
-    """Pull models for every agent, or for the agents a deployment uses. Returns False if anything failed."""
+    """
+    Update running deployments (`modulus run`) from the files on disk, without restarting them;
+    they pull any new models themselves. With no deployment running, pull the models every agent
+    (or the named deployment's agents) uses. Returns False if anything failed.
+    """
+    running = [r for r in running_deployments(Path(".")) if deployment_name in (None, r["deployment"])]
+    if running:
+        ok = True
+        for info in running:
+            print(f"Updating {info['deployment']} (port {info['port']})...", flush=True)
+            result = request_reload(info)
+            if not result.get("ok"):
+                ok = False
+                print(f"{Fore.RED}  Not updated; it keeps running the previous version:{Style.RESET_ALL}")
+                for problem in result.get("problems", []):
+                    print(f"{Fore.RED}    {problem}{Style.RESET_ALL}")
+                continue
+            changed = result.get("changed", [])
+            print(f"{Fore.GREEN}  Updated: {', '.join(changed)}{Style.RESET_ALL}" if changed else "  Already up to date")
+            for note in result.get("notes", []):
+                print(f"{Fore.YELLOW}  {note}{Style.RESET_ALL}")
+        return ok
+
     try:
         project = load_project(".", strict=True)
         if deployment_name is None:
@@ -70,8 +94,7 @@ def apply(deployment_name: Optional[str] = None) -> bool:
         return False
 
     # TODO: write .modulus.state.toml so `plan` can diff against applied state
-    if apply_ollama_models(project, agents):
-        print(f"{Fore.GREEN}Apply complete.{Style.RESET_ALL}")
-        return True
-    print(f"{Fore.RED}Apply finished with errors.{Style.RESET_ALL}")
-    return False
+    ok = apply_ollama_models(project, agents)
+    print(f"{Fore.GREEN}Apply complete.{Style.RESET_ALL}" if ok else f"{Fore.RED}Apply finished with errors.{Style.RESET_ALL}")
+    print("No deployment is running to update; `modulus run` starts one.")
+    return ok

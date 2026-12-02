@@ -26,8 +26,9 @@ def plan() -> None:
     commands.plan()
 
 @app.command()
-def apply(deployment: Optional[str] = typer.Argument(None, help="Only pull models for this deployment's agents")) -> None:
-    """Pull the Ollama models the agents use that aren't downloaded yet."""
+def apply(deployment: Optional[str] = typer.Argument(None, help="Only this deployment")) -> None:
+    """Update running deployments from the files on disk, without restarting them (pulling any new models).
+    With none running, pull the Ollama models the agents use."""
     if not commands.apply(deployment):
         raise typer.Exit(1)
 

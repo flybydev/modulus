@@ -1,0 +1,226 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+A deployment that `modulus run` is serving, and can reload without stopping.
+
+Reloading re-reads the deployment's files, checks them, pulls any new Ollama models, rebuilds
+its agents and flows, and swaps the new deployment in. Requests already running finish on the
+old one. Memories whose settings didn't change are carried over, so conversations continue.
+
+While it runs, `modulus run` writes .modulus/run/<deployment>.json with its port and a secret
+token. The editor's Apply button and `modulus apply` use it to find the deployment and reload it
+through POST /_modulus/reload.
+"""
+import hashlib
+import json
+import os
+import secrets
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from modulus.core.build import build_flows
+from modulus.core.models.deployment import SERVER_NODES
+from modulus.core.project import load_project, relative_path
+from modulus.core.resources.deployment import Deployment
+
+RUN_DIR = Path(".modulus") / "run"
+RELOAD_ROUTE = "/_modulus/reload"
+TOKEN_HEADER = "X-Modulus-Token"
+
+
+class ReloadError(Exception):
+    """The files have problems, so the deployment wasn't changed."""
+
+    def __init__(self, problems: List[str]):
+        super().__init__("; ".join(problems))
+        self.problems = problems
+
+
+def used_files(project, config) -> List[str]:
+    """The files a deployment depends on: itself, its flows, their agents, and the agents' prompt files."""
+    flows = project.deployment_flows(config)
+    agents = project.flow_agents(flows)
+    paths = [relative_path("deployment", config.name), "modulus.toml"]
+    paths += [relative_path("flow", name) for name in flows]
+    paths += [relative_path("agent", name) for name in agents]
+    for name in agents:
+        prompt = project.agents.get(name, {}).get("agent")
+        if prompt is not None and prompt.prompt.startswith("@file:"):
+            paths.append(prompt.prompt[len("@file:"):].strip())
+    return list(dict.fromkeys(paths))
+
+
+def _fingerprint(root: Path, paths: List[str]) -> Dict[str, str]:
+    prints = {}
+    for path in paths:
+        try:
+            prints[path] = hashlib.sha1((root / path).read_bytes()).hexdigest()
+        except OSError:
+            prints[path] = ""
+    return prints
+
+
+class LiveDeployment:
+    def __init__(self, name: Optional[str] = None, root: Path = Path("."),
+                 pull: Optional[Callable[[Any, List[str]], bool]] = None):
+        self.root = root
+        self.requested = name
+        # Pulls missing Ollama models for a list of agents; returns False if one couldn't be pulled
+        self.pull = pull
+        self.lock = threading.Lock()          # shared by every version of the deployment
+        self.reload_lock = threading.Lock()   # one reload at a time
+        self.deployment: Optional[Deployment] = None
+        self.version = 0
+        self.updated = 0.0
+        self.changed: List[str] = []          # files that changed in the last reload
+        self.notes: List[str] = []            # what the last reload couldn't do, e.g. change the port
+        self.fingerprints: Dict[str, str] = {}
+
+    @property
+    def name(self) -> str:
+        return self.deployment.name if self.deployment else (self.requested or "")
+
+    def _build(self) -> Deployment:
+        # Imported here: the CLI package imports this module
+        from modulus.cli.commands.verify import verify_project
+
+        project = load_project(self.root)
+        config = project.deployment(self.requested)
+        flow_names = project.deployment_flows(config)
+        paths = used_files(project, config)
+        problems = [f"{path}: {error}" for path, error in project.errors.items() if path in paths]
+        problems += [p for p in verify_project(project) if p.split(": ", 1)[0] in paths]
+        if problems:
+            raise ReloadError(problems)
+        if self.pull is not None and not self.pull(project, project.flow_agents(flow_names)):
+            raise ReloadError(["Some Ollama models couldn't be pulled (see the modulus run output)"])
+
+        flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
+        self._next_fingerprints = _fingerprint(self.root, paths)
+        return Deployment(config, flows, memories, root=self.root, lock=self.lock)
+
+    def start(self) -> Deployment:
+        """Build the first version. Raises ReloadError (or ValueError) if it can't."""
+        self.deployment = self._build()
+        self.fingerprints = self._next_fingerprints
+        self.version, self.updated = 1, time.time()
+        return self.deployment
+
+    def reload(self) -> Dict[str, Any]:
+        """Rebuild from the files on disk and swap the new version in."""
+        with self.reload_lock:
+            # Check what changed before building, so an unchanged project isn't rebuilt
+            try:
+                project = load_project(self.root)
+                paths = used_files(project, project.deployment(self.requested))
+            except ValueError as e:
+                return {"ok": False, "problems": [str(e)], "version": self.version}
+            changed = sorted(path for path, digest in _fingerprint(self.root, paths).items()
+                             if self.fingerprints.get(path) != digest)
+            changed += sorted(set(self.fingerprints) - set(paths))
+            if not changed:
+                return {"ok": True, "changed": [], "version": self.version, "notes": []}
+
+            try:
+                new = self._build()
+            except ReloadError as e:
+                return {"ok": False, "problems": e.problems, "version": self.version}
+            except Exception as e:
+                return {"ok": False, "problems": [f"{type(e).__name__}: {e}"], "version": self.version}
+
+            notes = []
+            old = self.deployment.config
+            if (new.config.port, new.config.host) != (old.port, old.host):
+                notes.append(f"The port or host changed; it stays {old.host}:{old.port} until modulus run restarts")
+                new.config.port, new.config.host = old.port, old.host
+            had_server = any(n.type in SERVER_NODES for n in old.nodes.values())
+            if not had_server and new.serves_http:
+                notes.append("New api or chat nodes need a restart: this modulus run isn't serving HTTP")
+            self.deployment = new
+            self.fingerprints = self._next_fingerprints
+            self.version += 1
+            self.updated = time.time()
+            self.changed, self.notes = changed, notes
+            print(f"[modulus] Reloaded {new.name} (version {self.version}): {', '.join(changed)}", flush=True)
+            for note in notes:
+                print(f"[modulus] {note}", flush=True)
+            return {"ok": True, "changed": changed, "version": self.version, "notes": notes}
+
+    def status(self) -> Dict[str, Any]:
+        return {"deployment": self.name, "version": self.version, "updated": self.updated,
+                "changed": self.changed, "notes": self.notes}
+
+
+# ----------------------------
+# Finding running deployments
+# ----------------------------
+
+def write_run_file(root: Path, name: str, port: int) -> Dict[str, Any]:
+    """Record a running deployment so `modulus apply` and the editor can reach it."""
+    info = {"deployment": name, "port": port, "pid": os.getpid(), "token": secrets.token_urlsafe(24),
+            "started": time.time()}
+    folder = root / RUN_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{name}.json"
+    # Only this user can read the token
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(info, f)
+    return info
+
+
+def remove_run_file(root: Path, name: str) -> None:
+    path = root / RUN_DIR / f"{name}.json"
+    try:
+        if json.loads(path.read_text()).get("pid") == os.getpid():
+            path.unlink()
+    except (OSError, ValueError):
+        pass
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def running_deployments(root: Path = Path(".")) -> List[Dict[str, Any]]:
+    """Deployments of this project that `modulus run` is serving right now."""
+    found = []
+    for path in sorted((root / RUN_DIR).glob("*.json")):
+        try:
+            info = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if _alive(int(info.get("pid", 0))):
+            found.append(info)
+        else:
+            path.unlink(missing_ok=True)   # left behind by a run that was killed
+    return found
+
+
+def request_reload(info: Dict[str, Any], timeout: float = 900) -> Dict[str, Any]:
+    """Ask a running deployment to reload. Pulling a new model can take minutes, hence the long timeout."""
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{info['port']}{RELOAD_ROUTE}", data=b"{}", method="POST",
+        headers={"Content-Type": "application/json", TOKEN_HEADER: info["token"]})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read())
+    except urllib.error.HTTPError as e:
+        try:
+            return json.loads(e.read())
+        except ValueError:
+            return {"ok": False, "problems": [f"HTTP {e.code}"]}
+    except (urllib.error.URLError, OSError) as e:
+        return {"ok": False, "problems": [f"Couldn't reach the deployment on port {info['port']}: {getattr(e, 'reason', e)}"]}

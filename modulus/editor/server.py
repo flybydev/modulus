@@ -19,8 +19,11 @@ is named by its kind ("agent", "flow", "deployment", or "project" for modulus.to
     PUT  /api/layout               {kind, name, layout}: remember node positions in .modulus.layout.json
     GET  /api/file?path=           a text file in the project, e.g. a prompt loaded with @file:
     POST /api/file                 {path, text, mtime}: write it; 409 if it changed since it was read
+    GET  /api/running              deployments `modulus run` is serving from this project
+    POST /api/apply                {deployment?}: reload running deployments from the saved files
 
-The editor only edits. `modulus run` runs deployments.
+The editor only edits files. `modulus run` runs deployments; Apply asks a running one to reload
+the saved files (see modulus.core.live).
 """
 import ipaddress
 import json
@@ -33,6 +36,7 @@ from urllib.parse import parse_qs
 
 from tomlkit.exceptions import ParseError
 
+from modulus.core.live import request_reload, running_deployments
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import KIND_DIRS, KINDS, LAYOUT_FILE, PROJECT_FILE, list_names, load_project, relative_path
 from modulus.editor.document import read_blocks, write_blocks
@@ -416,6 +420,9 @@ def make_handler(project: Project, host_check: HostCheck):
                 return self._json(project.library())
             if path == "/api/mtimes":
                 return self._json(project.mtimes())
+            if path == "/api/running":
+                return self._json([{"deployment": r["deployment"], "port": r["port"]}
+                                   for r in running_deployments(project.root)])
             if path == "/api/file":
                 params = {k: v[0] for k, v in parse_qs(query).items()}
                 data = project.read_text_file(params.get("path", ""))
@@ -484,6 +491,12 @@ def make_handler(project: Project, host_check: HostCheck):
                     resolved.parent.mkdir(parents=True, exist_ok=True)
                     resolved.write_text(str(body.get("text", "")), encoding="utf-8")
                 return self._json(project.read_text_file(path))
+
+            if self.path == "/api/apply":
+                wanted = body.get("deployment")
+                results = [{"deployment": r["deployment"], "port": r["port"], **request_reload(r)}
+                           for r in running_deployments(project.root) if wanted in (None, r["deployment"])]
+                return self._json({"results": results})
 
             if self.path == "/api/delete":
                 project.delete(kind, name)

@@ -10,9 +10,8 @@ from typing import Optional
 
 from colorama import Fore, Style, init as colorama_init
 
-from modulus.core.build import build_flows
+from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, write_run_file
 from modulus.core.project import PROJECT_FILE, load_project, relative_path
-from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
 
 colorama_init()
@@ -22,6 +21,9 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
     """
     Start a deployment: pull the Ollama models its agents need, serve its api and chat nodes,
     open its chat pages, and run its text nodes once. Returns False if it couldn't start.
+
+    While it serves HTTP, `modulus apply` and the editor's Apply button can reload it from the
+    files on disk without stopping it (see modulus.core.live).
     """
     if not Path(PROJECT_FILE).is_file():
         print(f"No {PROJECT_FILE} in this directory. Run `modulus init` first.")
@@ -37,9 +39,9 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
     flow_names = project.deployment_flows(config)
     if not _check(project, config, flow_names):
         return False
+    # Imported here: apply imports this module's siblings
+    from modulus.cli.commands.apply import apply_ollama_models
     if pull:
-        # Imported here: apply imports this module's siblings
-        from modulus.cli.commands.apply import apply_ollama_models
         if not apply_ollama_models(project, project.flow_agents(flow_names)):
             print(f"{Fore.RED}Some models couldn't be pulled, so the deployment wasn't started.{Style.RESET_ALL}")
             return False
@@ -50,8 +52,13 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
         return False
 
     print(f"[modulus] Starting deployment: {config.name}")
-    flows, _, memories = build_flows(project, flow_names)
-    deployment = Deployment(config, flows, memories, root=Path("."))
+    # Reloads pull models the changed agents need, unless --no-pull
+    live = LiveDeployment(config.name, Path("."), pull=apply_ollama_models if pull else None)
+    try:
+        deployment = live.start()
+    except ReloadError as e:
+        print(f"{Fore.RED}" + "\n".join(e.problems) + f"{Style.RESET_ALL}")
+        return False
 
     server = None
     if deployment.serves_http:
@@ -59,10 +66,12 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
             print(f"{Fore.RED}deployments/{config.name}.toml needs a port under [deployment] to serve "
                   f"its api and chat nodes{Style.RESET_ALL}")
             return False
-        server = FastAPIServer(deployment, int(config.port), config.host)
+        run_file = write_run_file(Path("."), config.name, int(config.port))
+        server = FastAPIServer(live, int(config.port), config.host, token=run_file["token"])
         try:
             server.start()
         except RuntimeError as e:
+            remove_run_file(Path("."), config.name)
             print(f"{Fore.RED}{e}{Style.RESET_ALL}")
             return False
         for node in deployment.nodes_of("api"):
@@ -72,6 +81,8 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
             print(f"{Fore.GREEN}  chat  {url}{Style.RESET_ALL}")
             if open_browser:
                 webbrowser.open(url)
+        print("[modulus] Edit and save the files, then press Apply in `modulus config` (or run "
+              "`modulus apply`) to update it without restarting.")
 
     deployment.run_text_nodes()
 
@@ -88,6 +99,8 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
     except KeyboardInterrupt:
         print("Shutting down...")
         server.stop()
+    finally:
+        remove_run_file(Path("."), config.name)
     return True
 
 

@@ -987,3 +987,12 @@ button.issue:hover { background: var(--hover); color: var(--text); }
 .prompt-none { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-3); }
 .prompt-none .btn { border-color: var(--line-2); color: var(--text); }
 .prompt-none .btn:hover { background: var(--hover); }
+
+/* ---------- apply ---------- */
+
+.btn.apply { border-color: var(--line-2); color: var(--text); gap: 7px; }
+.btn.apply:hover { background: var(--hover); }
+.btn.apply.busy { opacity: 0.6; pointer-events: none; }
+.run-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
+.run-dot[hidden] { display: none; }
+.banner > span { max-width: min(70vw, 760px); overflow: hidden; text-overflow: ellipsis; }

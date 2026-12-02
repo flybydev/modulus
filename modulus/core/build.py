@@ -93,10 +93,27 @@ def memory_path(memory_config, agent: str) -> Optional[str]:
     return os.path.join(base, memory_config.namespace) if memory_config.namespace else base
 
 
-def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingModel], agent: str) -> Dict[str, Memory]:
+def memory_signature(config_data: Dict[str, Any], memory_config) -> str:
+    """Everything a memory is built from: two memories with the same signature are interchangeable."""
+    embedding = config_data.get("embedding", {}).get(memory_config.embedding or "")
+    provider = embedding and config_data.get("provider", {}).get(embedding.provider)
+    return repr((memory_config, embedding, provider))
+
+
+def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingModel], agent: str,
+                   reuse: Optional[Dict[str, Memory]] = None) -> Dict[str, Memory]:
+    """
+    `reuse` holds memories built earlier for this agent (by `modulus run` before a reload). One whose
+    settings haven't changed is kept as it is, so conversations and loaded notes carry over.
+    """
     memories: Dict[str, Memory] = {}
     for name, memory_config in config_data.get("memory", {}).items():
         params = memory_config.params
+        signature = memory_signature(config_data, memory_config)
+        previous = (reuse or {}).get(name)
+        if previous is not None and getattr(previous, "signature", None) == signature:
+            memories[name] = previous
+            continue
         if memory_config.type in CONVERSATION_MEMORY_TYPES:
             memories[name] = LocalConversationMemory(
                 name,
@@ -118,6 +135,7 @@ def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingM
         else:
             raise NotImplementedError(f"Memory '{name}' has unsupported type `{memory_config.type}` "
                                       f"(available: {', '.join(sorted(MEMORY_TYPES))})")
+        memories[name].signature = signature
     return memories
 
 
@@ -216,7 +234,7 @@ def build_tools(config_data: Dict[str, Any], memories: Dict[str, Memory]) -> Dic
     return tools
 
 
-def build_agent(name: str, config_data: Dict[str, Any]):
+def build_agent(name: str, config_data: Dict[str, Any], reuse_memories: Optional[Dict[str, Memory]] = None):
     """Build one agent from its file's blocks. Returns the agent and its memories."""
     # Imported here: the agent module imports the LLM and memory modules this one does
     from modulus.core.resources.agent import Agent, DEFAULT_MAX_ITER
@@ -224,7 +242,7 @@ def build_agent(name: str, config_data: Dict[str, Any]):
     providers = build_providers(config_data)
     llms = build_llms(config_data, providers)
     embeddings = build_embeddings(config_data, providers)
-    memories = build_memories(config_data, embeddings, name)
+    memories = build_memories(config_data, embeddings, name, reuse_memories)
     sync_memory_sources(config_data, memories, name)
     tools = build_tools(config_data, memories)
 
@@ -242,10 +260,11 @@ def build_agent(name: str, config_data: Dict[str, Any]):
     return agent, memories
 
 
-def build_flows(project, flow_names: Iterable[str]):
+def build_flows(project, flow_names: Iterable[str], reuse_memories: Optional[Dict[str, Dict[str, Memory]]] = None):
     """
     Build the named flows and the agents they use (each agent once, shared between flows).
     Returns (flows, agents, memories) where memories maps agent name -> its memories.
+    `reuse_memories` (agent -> memories, from an earlier build) keeps unchanged memories.
     """
     from modulus.core.resources.flow import Flow
 
@@ -254,7 +273,8 @@ def build_flows(project, flow_names: Iterable[str]):
     for agent_name in project.flow_agents(flow_names):
         if agent_name not in project.agents:
             raise ValueError(f"No agent named '{agent_name}' (agents/{agent_name}.toml)")
-        agents[agent_name], memories[agent_name] = build_agent(agent_name, project.agent_resources(agent_name))
+        agents[agent_name], memories[agent_name] = build_agent(
+            agent_name, project.agent_resources(agent_name), (reuse_memories or {}).get(agent_name))
 
     flows = {}
     for flow_name in flow_names:

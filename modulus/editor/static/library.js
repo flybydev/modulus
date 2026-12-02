@@ -314,11 +314,85 @@ function renderCrumbs() {
   $("crumb-dir").textContent = library.directory;
 }
 
+// ---------- apply ----------
+
+// Deployments `modulus run` is serving from this project: [{deployment, port}]
+let running = [];
+
+function renderApply() {
+  const btn = $("apply-btn");
+  if (!btn) return;
+  $("apply-dot").hidden = !running.length;
+  btn.title = running.length
+    ? `Save, then update ${running.map(r => `${r.deployment} (port ${r.port})`).join(", ")} without restarting (${isMac ? "⌘↵" : "Ctrl ↵"})`
+    : "Save. No deployment is running: start one with modulus run, then Apply updates it without restarting";
+}
+
+// Save the open file and every other file with unsaved edits. Returns false if one couldn't be saved.
+async function saveAll() {
+  if (isDirty() && !(await save())) return false;
+  for (const [key, entry] of [...docCache]) {
+    if (!entry.dirty || key === docKey(doc.kind, doc.name)) continue;
+    const body = {
+      kind: entry.doc.kind, name: entry.doc.name, mtime: entry.doc.mtime,
+      blocks: entry.blocks.map(b => ({ section: b.section, name: b.name, values: b.values })),
+      renames: entry.blocks.filter(b => b.orig && b.orig !== b.name).map(b => ({ section: b.section, from: b.orig, to: b.name })),
+    };
+    const { ok, status } = await api("/api/save", { method: "POST", body });
+    if (!ok) {
+      // Open it, so its conflict banner (or error) shows
+      await openDoc(entry.doc.kind, entry.doc.name);
+      if (status !== 409) toast(`Couldn't save ${entry.doc.file}`);
+      else save();
+      return false;
+    }
+    docCache.delete(key);   // read again from disk when it's opened
+  }
+  await refreshLibrary();
+  return true;
+}
+
+let applying = false;
+async function applyRunning() {
+  if (applying) return;
+  applying = true;
+  const btn = $("apply-btn");
+  btn.classList.add("busy");
+  try {
+    if (!(await saveAll())) return;
+    if (!running.length) { toast("Saved. No deployment is running: start one with modulus run", 3200); return; }
+    toast("Updating the running deployment…", 60000);
+    const { ok, data } = await api("/api/apply", { method: "POST", body: {} });
+    if (!ok) { toast("Couldn't reach the editor server", 3000); return; }
+    const failed = data.results.filter(r => !r.ok);
+    if (failed.length) {
+      const r = failed[0];
+      const problems = r.problems || [];
+      showBanner(`${r.deployment} wasn't updated (it keeps running as before): ${problems[0] || "unknown error"}` +
+        (problems.length > 1 ? ` (+${problems.length - 1} more; see modulus verify)` : ""), [["Dismiss", hideBanner]]);
+      $("banner").title = problems.join("\n");
+      toast("Not applied", 1500);
+      return;
+    }
+    const parts = data.results.map(r => r.changed?.length
+      ? `${r.deployment} updated (${r.changed.length} file${r.changed.length > 1 ? "s" : ""})` : `${r.deployment} already up to date`);
+    const notes = data.results.flatMap(r => r.notes || []);
+    toast(parts.join(" · ") + (notes.length ? ` · ${notes[0]}` : ""), notes.length ? 5000 : 2600);
+  } finally {
+    applying = false;
+    btn.classList.remove("busy");
+  }
+}
+
+$("apply-btn").addEventListener("click", applyRunning);
+
 // ---------- outside edits ----------
 
 // Pick up edits made to the project's files outside the editor
 async function poll() {
   try {
+    const live = await api("/api/running");
+    if (live.ok && JSON.stringify(live.data) !== JSON.stringify(running)) { running = live.data; renderApply(); }
     const { ok, data } = await api("/api/mtimes");
     if (ok) {
       const changed = JSON.stringify(data) !== JSON.stringify(mtimes);
@@ -351,6 +425,7 @@ async function poll() {
 }
 
 async function boot() {
+  renderApply();
   await refreshLibrary();
   const [kind, ...rest] = decodeURIComponent(location.hash.slice(1)).split("/");
   const name = rest.join("/");

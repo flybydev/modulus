@@ -96,10 +96,7 @@ async function boot() {
   try {
     const { ok, data } = await getJSON("/_modulus/info");
     if (!ok) throw new Error(detail(data));
-    state.info = data;
-    const path = location.pathname.replace(/\/+$/, "") || "/";
-    state.node = data.nodes.find(n => n.type === "chat" && (n.path.replace(/\/+$/, "") || "/") === path) || null;
-    if (!state.node) state.error = `No chat node in this deployment serves ${path}.`;
+    useInfo(data);
   } catch (e) {
     state.error = `Couldn't read the deployment: ${e.message}`;
   }
@@ -109,6 +106,47 @@ async function boot() {
   document.title = state.node?.title ? `${state.node.title} · modulus` : "Chat · modulus";
   render();
   $("input").focus();
+  setInterval(checkVersion, 2000);
+}
+
+// This page's chat node in the deployment's info (it can change when the deployment is updated)
+function useInfo(data) {
+  state.info = data;
+  const path = location.pathname.replace(/\/+$/, "") || "/";
+  state.node = data.nodes.find(n => n.type === "chat" && (n.path.replace(/\/+$/, "") || "/") === path) || null;
+  state.error = state.node ? null : `No chat node in this deployment serves ${path} anymore.`;
+}
+
+// Notice when the deployment is updated (Apply in the editor, or modulus apply): the next
+// message uses the new version, and a small note says so
+async function checkVersion() {
+  if (document.hidden || !state.info) return;
+  let status;
+  try {
+    const { ok, data } = await getJSON("/_modulus/version");
+    if (!ok) return;
+    status = data;
+  } catch (_) { return; }   // modulus run stopped or is restarting
+  if (status.version === state.info.version) return;
+  const { ok, data } = await getJSON("/_modulus/info");
+  if (!ok) return;
+  useInfo(data);
+  $("crumb-title").textContent = state.node?.title || "Chat";
+  showUpdated(status);
+  if (!pending()) render(); else { renderSub(); renderChats(); }
+}
+
+function showUpdated(status) {
+  const pill = $("updated");
+  const time = new Date(status.updated * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  pill.textContent = `updated ${time}`;
+  pill.title = ["Deployment updated. New messages use the new version.", ...(status.changed || []), ...(status.notes || [])].join("\n");
+  pill.hidden = false;
+  pill.classList.remove("fresh");
+  void pill.offsetWidth;
+  pill.classList.add("fresh");
+  const files = status.changed || [];
+  toast(files.length ? `Updated: ${files.slice(0, 3).join(", ")}${files.length > 3 ? ` +${files.length - 3}` : ""}` : "Deployment updated", 3000);
 }
 
 // ---------- rendering ----------

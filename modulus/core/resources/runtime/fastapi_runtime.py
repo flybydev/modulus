@@ -3,11 +3,13 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import json
+import logging
 import queue
+import secrets
 import threading
 import time
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -15,11 +17,13 @@ from starlette.concurrency import run_in_threadpool
 import uvicorn
 
 from modulus.core.models.deployment import NodeConfig
+from modulus.core.live import RELOAD_ROUTE, TOKEN_HEADER
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.memory import ConversationMemory, Memory, VectorMemory
 
 # Routes the chat page uses. Under /_modulus so no api or chat node's path collides with them
 INFO_ROUTE = "/_modulus/info"
+VERSION_ROUTE = "/_modulus/version"
 MEMORY_ROUTE = "/_modulus/memory"
 STATIC_ROUTE = "/_modulus/static"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -35,38 +39,53 @@ async def _read_body(request: Request):
         return text
 
 
-def build_app(deployment: Deployment) -> FastAPI:
-    app = FastAPI(title=f"modulus: {deployment.name}")
+class _Fixed:
+    """A deployment that never reloads, for build_app(deployment)."""
 
-    # A closure per node. (Not a `node=node` default argument: FastAPI treats every handler
-    # argument as a request parameter and deep-copies its default on each request.)
-    def api_handler(node: NodeConfig):
-        trace = bool(node.params.get("trace"))
+    def __init__(self, deployment: Deployment):
+        self.deployment = deployment
+        self.version, self.updated, self.changed, self.notes = 1, time.time(), [], []
 
-        async def handler(request: Request):
-            body = await _read_body(request)
-            started = time.monotonic()
-            event = await run_in_threadpool(deployment.handle, node.name, body)
-            if not event.responded:
-                raise HTTPException(500, f"Nothing is connected back to '{node.name}', so there's no response")
-            if trace:
-                return {"output": event.response, "trace": event.trace,
-                        "elapsed": round(time.monotonic() - started, 3)}
-            return event.response
-        return handler
+    def status(self):
+        return {"deployment": self.deployment.name, "version": 1, "updated": self.updated, "changed": [], "notes": []}
 
-    def chat_handler(node: NodeConfig):
-        async def handler(request: Request):
-            body = await _read_body(request)
-            if isinstance(body, dict) and body.pop("stream", False):
-                return StreamingResponse(_stream(node, body), media_type="application/x-ndjson")
-            started = time.monotonic()
-            event = await run_in_threadpool(deployment.handle, node.name, body)
-            return {"output": event.response if event.responded else None, "trace": event.trace,
-                    "elapsed": round(time.monotonic() - started, 3)}
-        return handler
 
-    def _stream(node: NodeConfig, body):
+def build_app(source, token: Optional[str] = None) -> FastAPI:
+    """
+    Serve a Deployment, or a LiveDeployment (modulus.core.live) whose deployment can be swapped
+    while it runs. The api and chat routes look their node up on every request, so nodes added
+    or removed by a reload work right away. With a `token`, POST /_modulus/reload reloads it.
+    """
+    live = _Fixed(source) if isinstance(source, Deployment) else source
+    app = FastAPI(title=f"modulus: {live.deployment.name}")
+
+    def find(path: str, *types: str) -> Optional[NodeConfig]:
+        path = "/" + path.strip("/")
+        for node in live.deployment.nodes_of(*types):
+            if ("/" + node.path.strip("/")) == path:
+                return node
+        return None
+
+    async def run_api(deployment: Deployment, node: NodeConfig, request: Request):
+        body = await _read_body(request)
+        started = time.monotonic()
+        event = await run_in_threadpool(deployment.handle, node.name, body)
+        if not event.responded:
+            raise HTTPException(500, f"Nothing is connected back to '{node.name}', so there's no response")
+        if node.params.get("trace"):
+            return {"output": event.response, "trace": event.trace, "elapsed": round(time.monotonic() - started, 3)}
+        return event.response
+
+    async def run_chat(deployment: Deployment, node: NodeConfig, request: Request):
+        body = await _read_body(request)
+        if isinstance(body, dict) and body.pop("stream", False):
+            return StreamingResponse(_stream(deployment, node, body), media_type="application/x-ndjson")
+        started = time.monotonic()
+        event = await run_in_threadpool(deployment.handle, node.name, body)
+        return {"output": event.response if event.responded else None, "trace": event.trace,
+                "elapsed": round(time.monotonic() - started, 3)}
+
+    def _stream(deployment: Deployment, node: NodeConfig, body):
         """
         Run the request in a thread and send its progress as it happens, one JSON object per line:
         the flow events (see Flow.run), then {"event": "done", output, trace, elapsed} or
@@ -90,31 +109,48 @@ def build_app(deployment: Deployment) -> FastAPI:
         while (item := events.get()) is not None:
             yield json.dumps(item, default=str) + "\n"
 
-    for node in deployment.nodes_of("api"):
-        app.post(node.path)(api_handler(node))
-
-    for node in deployment.nodes_of("chat"):
-        page = node.path.rstrip("/") or "/"
-        for path in dict.fromkeys([page, page.rstrip("/") + "/"]):
-            app.get(path, include_in_schema=False)(lambda: FileResponse(STATIC_DIR / "chat.html"))
-        app.post(page)(chat_handler(node))
-
     @app.get(INFO_ROUTE)
     async def info():
-        return JSONResponse(deployment.info())
+        return JSONResponse({**live.deployment.info(), **live.status()})
+
+    @app.get(VERSION_ROUTE)
+    async def version():
+        return live.status()
+
+    if token:
+        @app.post(RELOAD_ROUTE, include_in_schema=False)
+        async def reload(request: Request):
+            if not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
+                raise HTTPException(403, "Reloading needs the token in .modulus/run/<deployment>.json")
+            result = await run_in_threadpool(live.reload)
+            return JSONResponse(result, status_code=200 if result.get("ok") else 422)
 
     @app.get(STATIC_ROUTE + "/{name}", include_in_schema=False)
     async def static(name: str):
         path = STATIC_DIR / name
         if path.resolve().parent != STATIC_DIR.resolve() or not path.is_file():
             raise HTTPException(404)
-        return FileResponse(path)
+        return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
-    add_memory_routes(app, deployment.memories)
+    add_memory_routes(app, lambda: live.deployment.memories)
+
+    # Last, so the routes above come first: api and chat nodes, by path
+    @app.api_route("/{path:path}", methods=["GET", "POST"], include_in_schema=False)
+    async def node_route(path: str, request: Request):
+        deployment = live.deployment   # this request finishes on this version, even if a reload swaps it
+        if request.method == "GET":
+            if find(path, "chat") is None:
+                raise HTTPException(404)
+            return FileResponse(STATIC_DIR / "chat.html", headers={"Cache-Control": "no-cache"})
+        node = find(path, "api", "chat")
+        if node is None:
+            raise HTTPException(404, f"Nothing in deployment {deployment.name} serves /{path.strip('/')}")
+        return await (run_api if node.type == "api" else run_chat)(deployment, node, request)
+
     return app
 
 
-def add_memory_routes(app: FastAPI, memories: Dict[str, Dict[str, Memory]]) -> None:
+def add_memory_routes(app: FastAPI, memories) -> None:
     """
         GET    /_modulus/memory                             every memory's summary
         GET    /_modulus/memory/<agent>/<name>?q=&offset=   vector: newest items, or search results for q
@@ -122,8 +158,11 @@ def add_memory_routes(app: FastAPI, memories: Dict[str, Dict[str, Memory]]) -> N
         POST   /_modulus/memory/<agent>/<name>              vector: add {"text": "..."}
         DELETE /_modulus/memory/<agent>/<name>/<id>         vector: delete an item; conversation: forget a session
     """
+    # `memories` is agent -> name -> Memory, or a function returning it (it changes when a deployment reloads)
+    current = memories if callable(memories) else (lambda: memories)
+
     def get(agent: str, name: str) -> Memory:
-        memory = memories.get(agent, {}).get(name)
+        memory = current().get(agent, {}).get(name)
         if memory is None:
             raise HTTPException(404, f"Agent '{agent}' has no memory named '{name}'")
         return memory
@@ -131,7 +170,7 @@ def add_memory_routes(app: FastAPI, memories: Dict[str, Dict[str, Memory]]) -> N
     @app.get(MEMORY_ROUTE)
     async def list_memories():
         return [{**(await run_in_threadpool(m.describe)), "agent": agent}
-                for agent, ms in memories.items() for m in ms.values()]
+                for agent, ms in current().items() for m in ms.values()]
 
     @app.get(MEMORY_ROUTE + "/{agent}/{name}")
     async def read_memory(agent: str, name: str, q: str = "", offset: int = 0, limit: int = 50):
@@ -165,11 +204,21 @@ def add_memory_routes(app: FastAPI, memories: Dict[str, Dict[str, Memory]]) -> N
         return {"deleted": item_id}
 
 
-class FastAPIServer:
-    """Serves a deployment's api and chat nodes in a background thread."""
+class _QuietPolling(logging.Filter):
+    """Keep the chat page's version checks (every 2 seconds) out of the access log."""
 
-    def __init__(self, deployment: Deployment, port: int, host: str = "0.0.0.0"):
-        self.server = uvicorn.Server(uvicorn.Config(build_app(deployment), host=host, port=port, log_level="info"))
+    def filter(self, record: logging.LogRecord) -> bool:
+        return VERSION_ROUTE not in record.getMessage()
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
+
+
+class FastAPIServer:
+    """Serves a deployment's api and chat nodes in a background thread (see build_app)."""
+
+    def __init__(self, source, port: int, host: str = "0.0.0.0", token: Optional[str] = None):
+        self.server = uvicorn.Server(uvicorn.Config(build_app(source, token), host=host, port=port, log_level="info"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
 
     def start(self, timeout: float = 30) -> None:

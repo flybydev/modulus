@@ -50,6 +50,7 @@ slowest part of building agents, and it slows every other change down.
   - The route builds that flow or agent from the files on disk at request time, so a save is
     enough and no restart is needed. It reuses `build_flows()` / `build_agent()`, and the chat
     page's NDJSON streaming.
+- **Reloading:** Apply already reloads a running deployment (`modulus/core/live.py`); the test route can reuse its builder.
 - **When nothing is running:** the pane says "start `modulus run` to test".
 - **Turning it on:** `modulus run --dev`, so production deployments don't expose arbitrary agents.
 
@@ -258,11 +259,14 @@ mode) lets anyone on the network edit files.
 Add `DEPLOYMENT=<name>` and pass it on: `modulus run --no-open "${DEPLOYMENT:-}"`. Update the
 Dockerfile comments and `docker/flyby-service/modulus.toml`.
 
-### Live reload in `modulus run`
+### ~~Live reload in `modulus run`~~ (done)
 
-Watch the files the deployment uses, and rebuild agents and flows when they're saved, without
-dropping the HTTP server. Running requests finish on the old objects. Vector memories should stay
-open across reloads unless their config changed. Use `--reload`, or make it the default with `--dev`.
+Apply in the editor, and `modulus apply`, reload a running deployment in place
+(`modulus/core/live.py`). Still open:
+
+- Re-running text nodes on reload, as an option.
+- Changing the port without a restart.
+- An optional automatic reload on save (`modulus run --watch`).
 
 ### Human approval step
 

@@ -267,11 +267,30 @@ Flows can be chained (`text → flow A → flow B → console`). A request body 
 
 Without `api` or `chat` nodes it exits once the text has been processed, which makes a deployment like `text → flow → file` a batch job.
 
+### Updating a running deployment
+
+You don't need to restart `modulus run` after changing a graph or a prompt. Save your changes, then either:
+
+- press **Apply** in `modulus config` (`⌘↵`). It saves every file with unsaved changes first, and a green dot on the button shows a deployment is running.
+- or run `modulus apply` in a terminal (`modulus apply <deployment>` for just one).
+
+The running deployment re-reads its files and runs the same checks as at startup. It also pulls any new Ollama models, then switches to the new version:
+
+- Requests already in progress finish on the old version.
+- Conversation memory and vector memories whose settings didn't change carry over, so open chats continue.
+- If the new files have problems, nothing changes and you get the problems back.
+
+An open chat page notices within a couple of seconds, without a refresh. It shows an "updated" note in its top bar, hovering it lists the changed files, and the next message uses the new version.
+
+Changing the `port` or `host` still needs a restart. Text nodes aren't re-run by an update.
+
+`modulus run` finds out about Apply through `.modulus/run/<deployment>.json`, which holds its port and a secret token. Only your user account can read it, and the reload route rejects requests without the token. With no deployment running, `modulus apply` just pulls the models the agents use.
+
 The chat page shows each reply with a trace of the flow: every step's agent, model and round, its tool calls and memory events, and which route it took and why. Turn on **Agent activity** to watch the flow while you wait: which agent is thinking or calling a tool, and where each one hands off, including loops back (`verifier → revise → researcher`). Under the hood, the chat page sends `"stream": true` and the chat endpoint answers with one JSON object per line as the flow runs (`flow`, `step`, `tool`, `step_done`, then `done` with the output and trace). Any client can do the same. A sidebar lists your chats, like ChatGPT or Claude: start a new one, go back to an earlier one, or delete it. Chats are kept in your browser. Each chat has its own `session_id`, so agents with conversation memory pick up where it left off (until the deployment restarts or the session expires).
 
 ## Visual Editor
 
-`modulus config` opens the project in your browser as node graphs (served locally at `http://localhost:4815`; pass `--port` to change it or `--no-open` to skip launching a browser). It only edits files: run what you build with `modulus run`.
+`modulus config` opens the project in your browser as node graphs (served locally at `http://localhost:4815`; pass `--port` to change it or `--no-open` to skip launching a browser). It only edits files: run what you build with `modulus run`, and press **Apply** to update the running deployment with your changes (see [Updating a running deployment](#updating-a-running-deployment)).
 
 The sidebar lists the project's deployments, flows and agents. Each opens as its own graph:
 
@@ -286,6 +305,7 @@ Pasted nodes get new names where needed, and their wires to each other follow th
 | Shortcut | Action |
 | --- | --- |
 | `⌘S` | Save |
+| `⌘↵` | Apply: save everything and update the running deployment |
 | `⌘K` | Open a file, add a node, jump to one, or run a command |
 | Double-click / `A` | Add a node (in a flow: place an agent) |
 | `↵` / double-click a node | Open the agent or flow behind a step or flow node |

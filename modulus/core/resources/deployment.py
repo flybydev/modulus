@@ -51,7 +51,8 @@ def request_text(body: Any):
 
 class Deployment:
     def __init__(self, config: DeploymentConfig, flows: Dict[str, Flow],
-                 memories: Optional[Dict[str, Dict[str, Memory]]] = None, root: Path = Path(".")):
+                 memories: Optional[Dict[str, Dict[str, Memory]]] = None, root: Path = Path("."),
+                 lock: Optional[threading.Lock] = None):
         self.name = config.name
         self.config = config
         self.flows = flows
@@ -62,8 +63,9 @@ class Deployment:
         for node in config.nodes.values():
             for source in node.inputs:
                 self.consumers.setdefault(source, []).append(node)
-        # Agents keep per-request state (last tool calls, memory events), so one event runs at a time
-        self.lock = threading.Lock()
+        # Agents keep per-request state (last tool calls, memory events), so one event runs at a time.
+        # A reloaded deployment shares its predecessor's lock, so the two don't overlap either.
+        self.lock = lock or threading.Lock()
 
     def nodes_of(self, *types: str) -> List[NodeConfig]:
         return [n for n in self.config.nodes.values() if n.type in types]
