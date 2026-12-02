@@ -12,7 +12,7 @@ from modulus.core.models import (AgentConfig, ConditionConfig, DeploymentConfig,
                                  FlowConfig, LLMConfig, MemoryConfig, NodeConfig, ProviderConfig, RouteConfig,
                                  StepConfig, ToolConfig, VarsConfig)
 from modulus.core.models.deployment import NODE_TYPES
-from modulus.core.models.flow import AGENT_STEP, DEFAULT_MAX_ROUNDS
+from modulus.core.models.flow import AGENT_STEP, DEFAULT_MAX_ROUNDS, FLOW_STEP
 
 T = TypeVar('T')
 
@@ -22,7 +22,7 @@ NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 CONDITION_OPS = ("==", "!=", ">", ">=", "<", "<=", "contains", "in", "exists")
 CONDITION_KEYS = {"contains", "regex", "json", "op", "value", "function", "not"}
 # Settings every step has, whatever its type; the rest of a step's keys belong to its type
-STEP_SETTINGS = {"type", "agent", "next", "routes", "retries", "retry_delay", "timeout", "on_error"}
+STEP_SETTINGS = {"type", "agent", "flow", "next", "routes", "retries", "retry_delay", "timeout", "on_error"}
 
 # The named blocks an agent file can hold besides its [agent] table. Their names are local to the file.
 AGENT_SECTIONS = ("provider", "llm", "embedding", "memory", "tool")
@@ -264,18 +264,26 @@ class TomlParser():
     def parse_step_block(self, name: str, block: Dict[str, Any]) -> StepConfig:
         """
         Parse a [step.<name>] block of a flow file into a StepConfig instance. A step runs an agent
-        (`agent = "..."`) or a node type (`type = "http"`, with that type's settings).
+        (`agent = "..."`), another flow (`flow = "..."`) or a node type (`type = "http"`, with that
+        type's settings).
         """
         owner = f"step.{name}"
-        step_type = block.get("type", AGENT_STEP)
+        step_type = block.get("type", FLOW_STEP if "flow" in block and "agent" not in block else AGENT_STEP)
         if not isinstance(step_type, str) or not step_type:
             raise ValueError(f"{owner} has invalid 'type': expected a node type's name")
         if step_type == AGENT_STEP:
             agent: str = _get_required_opt_typed("step", name, "agent", block, str)
+            if "flow" in block:
+                raise ValueError(f"{owner} has both 'agent' and 'flow': a step runs one or the other")
         else:
             if "agent" in block:
                 raise ValueError(f"{owner} is a {step_type} step, so it doesn't take an 'agent'")
             agent = ""
+        flow = ""
+        if step_type == FLOW_STEP:
+            flow = _get_required_opt_typed("step", name, "flow", block, str)
+        elif "flow" in block:
+            raise ValueError(f"{owner} is a {step_type} step, so it doesn't take a 'flow'")
         routes = block.get("routes", [])
         if not isinstance(routes, list):
             raise ValueError(f"{owner} has invalid type for 'routes': expected a list")
@@ -301,6 +309,7 @@ class TomlParser():
         return StepConfig(
             name=name,
             agent=agent,
+            flow=flow,
             next=[self.parse_edge(owner, e) for e in next_],
             routes=[self.parse_route(owner, r) for r in routes],
             params={k: v for k, v in block.items() if k not in STEP_SETTINGS},
@@ -330,12 +339,16 @@ class TomlParser():
         max_rounds = settings.get("max_rounds", DEFAULT_MAX_ROUNDS)
         if isinstance(max_rounds, bool) or not isinstance(max_rounds, int):
             raise ValueError(f"flow {name} has invalid 'max_rounds': expected a whole number")
-        known_keys = {"description", "start", "max_rounds"}
+        on_max_rounds = settings.get("on_max_rounds")
+        if on_max_rounds is not None and (not isinstance(on_max_rounds, str) or not on_max_rounds):
+            raise ValueError(f"flow {name} has invalid 'on_max_rounds': expected a step name")
+        known_keys = {"description", "start", "max_rounds", "on_max_rounds"}
         return FlowConfig(
             name=name,
             description=str(settings.get("description", "")),
             start=_names(settings.get("start"), f"flow {name}", "start"),
             max_rounds=max_rounds,
+            on_max_rounds=on_max_rounds,
             steps=steps,
             params={k: v for k, v in settings.items() if k not in known_keys},
         )

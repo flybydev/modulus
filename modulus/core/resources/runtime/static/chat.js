@@ -207,11 +207,17 @@ async function checkVersion() {
     list = data;
   } catch (_) { return; }   // modulus run stopped or is restarting
   const before = state.info;
+  const errorBefore = state.error;
   state.deployments = list;
   useTarget();
   renderTargets();
   if (state.info && before && state.info.version !== before.version) showUpdated(state.info);
-  if (!pending()) render(); else { renderSub(); renderChats(); renderBusy(); }
+  renderSub(); renderChats(); renderBusy();
+  if (pending()) return;
+  updateSend();
+  // Rebuilding the messages would scroll to the bottom and close what's open (thoughts, traces),
+  // so only when what they show depends on the deployment: an error, or an empty chat's intro
+  if (state.error !== errorBefore || !state.chat.thread.length) renderThread();
 }
 
 function showUpdated(status) {
@@ -229,10 +235,10 @@ function showUpdated(status) {
 
 // ---------- rendering ----------
 
-function render() {
+function render({ keepScroll = false } = {}) {
   renderChats();
   renderSub();
-  renderThread();
+  renderThread({ keepScroll });
   updateSend();
   renderBusy();
 }
@@ -247,8 +253,11 @@ function renderSub() {
   sub.append(h("span", { class: "session", title: "Sent as session_id: agents with conversation memory see this chat's earlier turns" }, state.chat.id));
 }
 
-function renderThread() {
+// Ends scrolled to the bottom, or with keepScroll where it was, unless it was at the bottom already
+function renderThread({ keepScroll = false } = {}) {
   const log = $("log");
+  const top = log.scrollTop;
+  const atBottom = log.scrollHeight - top - log.clientHeight < 40;
   log.replaceChildren();
   if (state.error) {
     log.append(h("div", { class: "empty" }, h("div", { class: "title" }, "This chat isn't available"), h("div", { class: "msg-error" }, state.error)));
@@ -264,7 +273,7 @@ function renderThread() {
     return;
   }
   for (const m of state.chat.thread) log.append(m.role === "user" ? h("div", { class: "msg-user" }, m.text) : botMessage(m));
-  log.scrollTop = log.scrollHeight;
+  log.scrollTop = keepScroll && !atBottom ? top : log.scrollHeight;
 }
 
 function botMessage(m) {
@@ -304,7 +313,8 @@ function botMessage(m) {
   }
 
   const trace = r.trace || [];
-  const steps = trace.reduce((n, f) => n + (f.steps || []).length, 0);
+  const count = list => list.reduce((n, st) => n + 1 + count(st.trace || []), 0);
+  const steps = trace.reduce((n, f) => n + count(f.steps || []), 0);
   const traceEl = h("div", { class: "trace", hidden: !m.traceOpen });
   if (m.traceOpen) fillTrace(traceEl, trace);
 
@@ -417,6 +427,12 @@ function stepCard(st) {
   }
   for (const d of st.dropped || []) {
     card.append(h("div", { class: "route dropped" }, h("span", {}, `didn't go back to ${d}: max_rounds reached`)));
+  }
+  if (st.flow && (st.trace || []).length) {
+    // A flow step: what each step of the flow it ran did
+    const inner = h("div", { class: "trace-flow nested" }, h("div", { class: "trace-flow-head" }, "flow ", h("b", {}, st.flow)));
+    for (const s of st.trace) inner.append(stepCard(s));
+    card.append(inner);
   }
   return card;
 }
@@ -569,8 +585,9 @@ async function send() {
   const list = listFor(key);
   list.chats = [chat, ...list.chats.filter(c => c !== chat)];
   persist(key);
-  // Another chat may be open by now: the reply is kept in this one, and only the list changes
-  if (state.chat === chat) render(); else renderChats();
+  // Another chat may be open by now: the reply is kept in this one, and only the list changes.
+  // Someone who scrolled up to read stays where they are
+  if (state.chat === chat) render({ keepScroll: true }); else renderChats();
 }
 
 function fitComposer() {
@@ -676,7 +693,8 @@ function trackProgress(progress, e) {
   if (e.event === "flow") {
     progress.steps.push({ flowStart: true, flow: e.flow });
   } else if (e.event === "step") {
-    const step = { flow: e.flow, step: e.step, agent: e.agent, type: e.type, round: e.round, from: e.from, started: Date.now(), tools: [] };
+    const step = { flow: e.flow, step: e.step, agent: e.agent, type: e.type, round: e.round, from: e.from, started: Date.now(), tools: [],
+                   subflow: e.subflow, depth: e.depth || 0 };
     progress.steps.push(step);
     progress.current = step;
   } else if (e.event === "delta") {
@@ -724,13 +742,16 @@ function trackProgress(progress, e) {
     const step = progress.current;
     if (step && step.step === e.step) step.log = e.text;
   } else if (e.event === "step_done") {
-    const step = [...progress.steps].reverse().find(s => s.step === e.step && !s.done);
+    // Matched by flow too: a flow step and a step of the flow it runs can have the same name
+    const step = [...progress.steps].reverse().find(s => s.step === e.step && s.flow === e.flow && !s.done);
     if (step) {
       Object.assign(step, { done: true, elapsed: e.elapsed, route: e.route, next: e.next, dropped: e.dropped, exit: e.exit, tool: null,
                             error: e.error, skipped: e.skipped });
       if (step.thinkStart && step.thoughtSecs == null) step.thoughtSecs = (Date.now() - step.thinkStart) / 1000;
     }
     if (progress.current === step) progress.current = null;
+    // Back in the flow step that ran this flow, which is still working
+    if (e.depth) progress.current = [...progress.steps].reverse().find(s => !s.flowStart && !s.done && (s.depth || 0) < e.depth) || null;
   }
 }
 
@@ -738,18 +759,20 @@ function activityList(progress) {
   const list = h("div", { class: "activity" });
   for (const s of progress.steps) {
     if (s.flowStart) { list.append(h("div", { class: "act-flow" }, "flow ", h("b", {}, s.flow))); continue; }
+    // Steps of a flow that a flow step runs sit under that step
+    const out = s.depth ? list.appendChild(h("div", { class: "act-nested", style: `--depth: ${s.depth}` })) : list;
     const who = h("span", { class: "act-agent" + (s.agent ? "" : " node") }, s.agent || s.step);
     const round = s.round > 1 ? h("span", { class: "act-round" }, `round ${s.round}`) : null;
     if (!s.done) {
-      list.append(h("div", { class: "act-step live" },
+      out.append(h("div", { class: "act-step live" },
         h("span", { class: "act-dot" }), who, round,
         h("span", { class: "act-what" + (s.retry ? " retry" : ""), title: s.retry?.error || null }, doing(s).replace(/^is /, "")),
         progressText(s) ? h("span", { class: "act-progress" }, progressText(s)) : null,
         clock(s.started), quiet(s)));
       const steps = timeline(s);
-      if (steps) list.append(steps);
+      if (steps) out.append(steps);
       const live = liveStep(s);
-      if (live) list.append(live);
+      if (live) out.append(live);
       continue;
     }
     const where = s.error && s.exit ? h("span", { class: "act-end" }, "ended with the error")
@@ -757,7 +780,7 @@ function activityList(progress) {
       : s.exit ? h("span", { class: "act-end" }, "done")
       : s.next?.length ? s.next.flatMap((n, i) => [i ? ", " : "", h("span", { class: "act-agent next" }, n)])
       : h("span", { class: "act-end" }, "output");
-    list.append(h("div", { class: "act-step" },
+    out.append(h("div", { class: "act-step" },
       s.error ? h("span", { class: "act-fail", title: s.error }, "✕") : h("span", { class: "act-check" }, "✓"), who, round,
       h("span", { class: "act-arrow" + (s.error ? " error" : "") }, s.error ? "error →" : "→"),
       s.route ? h("span", { class: "act-route", title: `chosen by ${s.route.how}` }, s.route.label) : null,
@@ -768,8 +791,8 @@ function activityList(progress) {
       s.turn > 1 ? h("span", { class: "act-progress" }, `${s.turn} turns`) : null,
       s.warnings?.length ? h("span", { class: "act-warning", title: s.warnings.join("\n") }, `⚠ ${s.warnings.length}`) : null,
       h("span", { class: "secs" }, `${s.elapsed.toFixed(1)}s`)));
-    for (const w of s.warnings || []) list.append(h("div", { class: "tl-warning act-indent" }, "⚠ ", w));
-    if (s.thinking) list.append(thoughts(s.thinking, s.thoughtSecs, s));
+    for (const w of s.warnings || []) out.append(h("div", { class: "tl-warning act-indent" }, "⚠ ", w));
+    if (s.thinking) out.append(thoughts(s.thinking, s.thoughtSecs, s));
   }
   return list;
 }
@@ -814,6 +837,7 @@ function morph(current, next) {
 // What a working step is doing, in a few words
 function doing(s) {
   if (s.retry) return `failed, trying again (attempt ${s.retry.attempt})…`;
+  if (s.subflow) return `is running flow ${s.subflow}…`;
   if (s.tool) return `is calling ${s.tool}…`;
   if (!s.agent) return s.log ? `${s.log}…` : `is running (${s.type})…`;
   return s.text ? "is writing…" : "is thinking…";

@@ -17,7 +17,7 @@ api_key = "@env:OPENAI_API_KEY"
 # Local models via Ollama (no API key needed). Uncomment to use.
 # [provider.local]
 # type = "ollama"
-# base_url = "http://localhost:11434"
+# base_url = "http://192.168.1.114:11434"
 
 [llm.claude-opus-4-1]
 provider = "anthropic"

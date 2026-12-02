@@ -569,3 +569,43 @@ routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit
                                                                      ("v", "same answer as its round 1"),
                                                                      ("v", "same answer as its round 2")}
     assert "warnings" in result.trace[2]
+
+
+def test_a_loop_out_of_rounds_goes_to_on_max_rounds():
+    team = agents(w=["draft 1", "draft 2"], v=["no\nROUTE: again"] * 2)
+    text = '''
+[flow]
+start = "w"
+max_rounds = 2
+on_max_rounds = "explain"
+
+[step.w]
+agent = "w"
+next = ["v"]
+
+[step.v]
+agent = "v"
+routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit", when = "ok" }]
+
+[step.explain]
+type = "template"
+template = "Gave up. Last draft: {from.w}. Last review: {input}"
+'''
+    flow = Flow(TomlParser().parse_flow_text("f", text), team, load_node_types())
+    # Not a start step, though nothing leads to it
+    assert flow.starts == ["w"]
+    result = flow.run("q")
+    assert [e["step"] for e in result.trace] == ["w", "v", "w", "v", "explain"]
+    assert result.trace[3]["gave_up"] == "explain" and result.trace[3]["dropped"] == ["w"]
+    assert result.output == "Gave up. Last draft: draft 2. Last review: no"
+
+
+def test_verify_checks_on_max_rounds(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml":
+                                           '[flow]\non_max_rounds = "nope"\n[step.a]\nagent = "x"'})
+    assert any("on_max_rounds names step 'nope'" in p for p in problems), problems
+    (tmp_path / "ok").mkdir()
+    fine = project_problems(tmp_path / "ok", {"agents/x.toml": AGENT, "flows/f.toml":
+                                       '[flow]\non_max_rounds = "b"\nstart = "a"\n[step.a]\nagent = "x"\n[step.b]\nagent = "x"'})
+    assert fine == [], fine

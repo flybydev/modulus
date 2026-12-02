@@ -1,0 +1,35 @@
+[agent]
+description = "Reads a request and picks the flow that handles it: a question, or a change"
+prompt = "@file:prompts/router.prompt"
+llm = "qwen"
+memory = "session"
+
+[provider.ollama-local]
+type = "ollama"
+base_url = "http://192.168.1.114:11434"
+
+# The same model and num_ctx as the other agents, so Ollama keeps one copy loaded for every step
+# (a different num_ctx makes it load the model again). Picking a route takes one short reply.
+[llm.qwen]
+provider = "ollama-local"
+model = "qwen3:14b"
+temperature = 0
+max_tokens = 64
+think = false
+num_ctx = 12288
+
+# To use Claude instead, uncomment these and set llm = "claude" above (needs ANTHROPIC_API_KEY)
+# [provider.anthropic]
+# type = "anthropic"
+# api_key = "@env:ANTHROPIC_API_KEY"
+#
+# [llm.claude]
+# provider = "anthropic"
+# model = "claude-haiku-5-5"
+# max_tokens = 64
+
+# The recent requests in each chat, so a follow-up ("now add a test for it") is read in context
+[memory.session]
+type = "conversation"
+max_turns = 10
+ttl_minutes = 120

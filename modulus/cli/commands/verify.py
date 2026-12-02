@@ -13,6 +13,7 @@ from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import PROJECT_FILE, Project, load_project, relative_path
 from modulus.core.resources.agent import REMEMBER_MODES
 from modulus.core.nodes import load_node_types
+from modulus.core.nodes.text import check_template
 from modulus.core.resources.flow import edge_targets, starts_of
 from modulus.core.resources.registry import BACKENDS
 from modulus.core.resources.tool import TOOL_NAME_PATTERN
@@ -211,6 +212,37 @@ def verify_condition(condition, where: str) -> Iterator[str]:
             yield f"{where}: 'function' points to {module}.py, which doesn't exist"
 
 
+def flow_path(start: str, target: str, project: Project, seen=None) -> List[str]:
+    """The flows from `start` to `target` through flow steps, or [] if its flow steps never get there."""
+    if start == target:
+        return [start]
+    seen = (seen or set()) | {start}
+    flow = project.flows.get(start)
+    for step in flow.steps.values() if flow else []:
+        if step.is_flow and step.flow not in seen:
+            rest = flow_path(step.flow, target, project, seen)
+            if rest:
+                return [start] + rest
+    return []
+
+
+def verify_flow_step(flow, step, project: Project) -> Iterator[str]:
+    if step.flow not in project.flows:
+        yield f"runs flow '{step.flow}', which doesn't exist (flows/{step.flow}.toml)"
+        return
+    circle = flow_path(step.flow, flow.name, project)
+    if circle:
+        yield f"runs flow '{step.flow}', which leads back here ({' → '.join([flow.name] + circle)}), so it would never end"
+    template = step.params.get("input")
+    if template is not None:
+        problem = check_template(str(template))
+        if problem:
+            yield f"has a problem in its 'input' template: {problem}"
+    for key in step.params:
+        if key != "input":
+            yield f"has '{key}', which a flow step doesn't take (it takes 'flow' and 'input')"
+
+
 def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
     if not flow.steps:
         yield "The flow has no steps yet: add an agent"
@@ -219,15 +251,19 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
 
     if flow.max_rounds < 1:
         yield "max_rounds must be at least 1"
+    if flow.on_max_rounds is not None and flow.on_max_rounds not in flow.steps:
+        yield f"on_max_rounds names step '{flow.on_max_rounds}', which doesn't exist"
 
     for name, step in flow.steps.items():
         where = f"Step '{name}'"
         if step.is_agent:
             if step.agent not in project.agents:
                 yield f"{where} uses agent '{step.agent}', which doesn't exist (agents/{step.agent}.toml)"
+        elif step.is_flow:
+            yield from (f"{where} {p}" for p in verify_flow_step(flow, step, project))
         elif step.type not in node_types:
             yield (f"{where} has type '{step.type}', which isn't a node type "
-                   f"(available: agent, {', '.join(sorted(node_types.types))})")
+                   f"(available: agent, flow, {', '.join(sorted(node_types.types))})")
         else:
             yield from (f"{where} ({step.type}) {p}" for p in node_types.get(step.type).check(step.params))
         if step.next and step.routes:
@@ -278,7 +314,9 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
         yield "Every step has another leading into it, so the flow can't tell where to begin: set 'start'"
         return
 
-    reached, todo = set(starts), list(starts)
+    # The on_max_rounds step is reached when a loop runs out of rounds
+    first = starts + [flow.on_max_rounds] if flow.on_max_rounds in flow.steps else starts
+    reached, todo = set(first), list(first)
     while todo:
         for target in edge_targets(flow.steps[todo.pop()]):
             if target in flow.steps and target not in reached:

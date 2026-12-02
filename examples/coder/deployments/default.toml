@@ -1,6 +1,11 @@
 [deployment]
 port = 8100
 
+# One chat for both: a router agent sends questions to the ask flow and changes to the code flow
+[chat.main]
+title = "Assistant"
+input = "assistant"
+
 # A chat that changes the code in workspace/: plan, code, test, review
 [chat.coder]
 title = "Coder"
@@ -10,6 +15,9 @@ input = "code"
 [chat.questions]
 title = "Ask about the code"
 input = "ask"
+
+[chat.chat]
+input = "test"
 
 # POST /change {"message": "add a median function", "session_id": "..."}: the same as the Coder
 # chat, for scripts and CI. With trace = true, the response shows what every step did.
@@ -26,3 +34,11 @@ input = ["coder", "change"]
 [flow.ask]
 flow = "ask"
 input = "questions"
+
+[flow.assistant]
+flow = "assistant"
+input = "main"
+
+[flow.test]
+flow = "test"
+input = "chat"

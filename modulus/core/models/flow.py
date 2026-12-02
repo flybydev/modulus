@@ -9,6 +9,8 @@ EXIT = "@exit"
 DEFAULT_MAX_ROUNDS = 3
 # A step's `type` when it runs an agent; any other type is a node type (see modulus.core.nodes)
 AGENT_STEP = "agent"
+# A step's `type` when it runs another flow of the project, as if it were one step
+FLOW_STEP = "flow"
 
 
 @dataclass
@@ -79,6 +81,7 @@ class RouteConfig:
 class StepConfig:
     name: str
     agent: str = ""                                          # the agent a step of type "agent" runs
+    flow: str = ""                                           # the flow a step of type "flow" runs
     next: List[Union[str, EdgeConfig]] = field(default_factory=list)   # all whose condition holds run
     routes: List[RouteConfig] = field(default_factory=list)  # exactly one is taken
     params: Dict[str, Any] = field(default_factory=dict)     # a node type's settings
@@ -97,6 +100,10 @@ class StepConfig:
     def is_agent(self) -> bool:
         return self.type == AGENT_STEP
 
+    @property
+    def is_flow(self) -> bool:
+        return self.type == FLOW_STEP
+
 
 @dataclass
 class FlowConfig:
@@ -104,5 +111,7 @@ class FlowConfig:
     description: str = ""
     start: List[str] = field(default_factory=list)  # empty: every step nothing points to
     max_rounds: int = DEFAULT_MAX_ROUNDS
+    # Where a loop cut off by max_rounds goes, instead of ending the flow with whatever came last
+    on_max_rounds: Optional[str] = None
     steps: Dict[str, StepConfig] = field(default_factory=dict)
     params: Dict[str, Any] = field(default_factory=dict)

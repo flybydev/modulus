@@ -7,15 +7,15 @@ max_tool_iterations = 15
 
 [provider.ollama-local]
 type = "ollama"
-base_url = "http://localhost:11434"
+base_url = "http://192.168.1.114:11434"
 
 [llm.qwen]
 provider = "ollama-local"
-model = "qwen3:8b"
+model = "qwen3:14b"
 temperature = 0.2
 max_tokens = 2048
 think = false
-num_ctx = 16384
+num_ctx = 12288   # the most that keeps qwen3:14b all on the GPU of a 16 GB Mac (check with `ollama ps`)
 
 # To use Claude instead, uncomment these and set llm = "claude" above (needs ANTHROPIC_API_KEY)
 # [provider.anthropic]

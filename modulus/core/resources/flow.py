@@ -3,8 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Runs a flow: agents and nodes (http, function, template, ...) wired into a graph, with branches,
-joins and loops.
+Runs a flow: agents, nodes (http, function, template, ...) and other flows wired into a graph, with
+branches, joins and loops.
 
 Steps with `next` pass their output to every step listed whose condition holds: entries without
 an `if` always, `if = {...}` entries when the output passes the test, and `else = true` entries
@@ -19,6 +19,9 @@ Edges that lead back to a step that's still upstream (found by a depth-first wal
 steps) are loops; each may be followed at most max_rounds - 1 times. The other edges form a DAG,
 and a step only runs once no other pending step can still reach it through them, so a step that
 several branches lead to waits for all of them.
+
+A `flow` step runs another flow of the project on what it receives, and its output is that flow's.
+With an agent step whose routes lead to flow steps, an agent can choose which flow handles a request.
 """
 import json
 import os
@@ -37,6 +40,8 @@ from modulus.core.nodes.text import as_text, json_path, loads_loose
 from modulus.core.resources.agent import Agent, Stopped
 
 MAX_STEP_RUNS = 200
+# How deep flow steps may nest (a flow running a flow running a flow ...)
+MAX_FLOW_DEPTH = 8
 INPUT = "@input"
 # "ROUTE: approved", also inside the Markdown models like to add (**ROUTE: approved**, `ROUTE: approved`)
 ROUTE_LINE = re.compile(r"^[\s>*_`#-]*ROUTE\s*:\s*[*_`\"']*([A-Za-z0-9_-]+)[*_`\"'.]*\s*$", re.IGNORECASE | re.MULTILINE)
@@ -140,7 +145,7 @@ def starts_of(flow: FlowConfig) -> List[str]:
     """The steps the flow's input goes to: `start`, or every step nothing points to."""
     if flow.start:
         return list(flow.start)
-    targets = {t for s in flow.steps.values() for t in edge_targets(s)}
+    targets = {t for s in flow.steps.values() for t in edge_targets(s)} | {flow.on_max_rounds}
     return [name for name in flow.steps if name not in targets]
 
 
@@ -268,11 +273,16 @@ class Arrival:
 
 class Flow:
     def __init__(self, config: FlowConfig, agents: Dict[str, Agent], node_types: Optional[NodeTypes] = None,
-                 root: Path = Path("."), vars: Optional[Dict[str, Any]] = None):
-        """`agents` maps the agent names the steps use to built agents; `node_types` has the other steps' types."""
+                 root: Path = Path("."), vars: Optional[Dict[str, Any]] = None,
+                 flows: Optional[Dict[str, "Flow"]] = None):
+        """
+        `agents` maps the agent names the steps use to built agents; `node_types` has the node steps'
+        types, and `flows` the flows that flow steps run (it may be filled in after this one is built).
+        """
         self.name = config.name
         self.config = config
         self.agents = agents
+        self.flows = flows if flows is not None else {}
         self.node_types = node_types or NodeTypes()
         self.root = root
         self.vars = vars or {}
@@ -301,16 +311,25 @@ class Flow:
             visit(name)
         return list(reversed(order))
 
-    def agent_names(self) -> List[str]:
-        return list(dict.fromkeys(step.agent for step in self.config.steps.values() if step.is_agent))
+    def agent_names(self, seen: Optional[Set[str]] = None) -> List[str]:
+        """The agents the steps run, including the ones in flows that flow steps run."""
+        seen = (seen or set()) | {self.name}
+        names = []
+        for step in self.config.steps.values():
+            if step.is_agent:
+                names.append(step.agent)
+            elif step.is_flow and step.flow in self.flows and step.flow not in seen:
+                names.extend(self.flows[step.flow].agent_names(seen))
+        return list(dict.fromkeys(names))
 
     def run(self, input_text: str, session_id: Optional[str] = None, query: Optional[str] = None,
             on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
-            cancel: Optional[threading.Event] = None) -> FlowResult:
+            cancel: Optional[threading.Event] = None, depth: int = 0) -> FlowResult:
         """
         Run the flow on `input_text`. `on_event` is called as it goes: {"event": "step"} when a
         step starts, "tool" when its agent calls a tool, "retry" when it failed and runs again,
-        and "step_done" with where its answer (or error) went.
+        and "step_done" with where its answer (or error) went. Events from a flow that a flow step
+        runs come through too, with "depth" set to how deeply it's nested.
 
         Raises FlowError when a step fails and has no `on_error`, or (with stopped=True) when
         `cancel` is set: the flow stops between steps, or inside an agent at its next token.
@@ -320,6 +339,9 @@ class Flow:
         if not self.starts:
             what = "has no steps: add an agent to it" if not self.config.steps else "has no start step"
             raise FlowError(f"Flow '{self.name}' {what} (flows/{self.name}.toml)", self.name, None, [])
+        if depth > MAX_FLOW_DEPTH:
+            raise FlowError(f"Flow '{self.name}' is nested more than {MAX_FLOW_DEPTH} flows deep: "
+                            f"do its flow steps run each other in a circle?", self.name, None, [])
         pending: Dict[str, List[Arrival]] = {name: [Arrival(INPUT, input_text)] for name in self.starts}
         last_output: Dict[str, str] = {}
         runs: Dict[str, int] = {}
@@ -328,6 +350,8 @@ class Flow:
         trace: List[Dict[str, Any]] = []
         # Each agent step's latest run, saved to its agent's memory when the flow ends
         final: Dict[str, Tuple[Agent, str, bool, list, Dict[str, Any]]] = {}
+
+        gave_up = []
 
         def deliver(name: str, targets: List[str], text: str, entry: Dict[str, Any], error: bool = False) -> List[str]:
             delivered = []
@@ -338,6 +362,13 @@ class Flow:
                     count = loop_counts.get((name, target), 0)
                     if count + 1 >= self.config.max_rounds:
                         entry["dropped"].append(target)
+                        # The first loop to run out of rounds goes to on_max_rounds, if the flow has one
+                        fallback = self.config.on_max_rounds
+                        if fallback in self.config.steps and not gave_up and fallback != name:
+                            gave_up.append(name)
+                            pending.setdefault(fallback, []).append(Arrival(name, text))
+                            delivered.append(fallback)
+                            entry["gave_up"] = fallback
                         continue
                     loop_counts[(name, target)] = count + 1
                 pending.setdefault(target, []).append(Arrival(name, text, error))
@@ -358,12 +389,15 @@ class Flow:
             started = time.monotonic()
             where = {"flow": self.name, "step": name, "agent": agent.name if agent else None, "type": step.type,
                      "round": runs.get(name, 0) + 1}
-            emit({"event": "step", **where, "from": [a.source for a in inbox if a.source != INPUT]})
+            emit({"event": "step", **where, "from": [a.source for a in inbox if a.source != INPUT],
+                  **({"subflow": step.flow} if step.is_flow else {})})
             entry: Dict[str, Any] = {
                 "step": name, "type": step.type, "agent": agent.name if agent else None,
                 "model": agent.llm.get_model() if agent else None, "round": runs.get(name, 0) + 1,
                 "tool_calls": [], "memory": [], "route": None, "next": [], "skipped": [], "dropped": [], "exit": False,
             }
+            if step.is_flow:
+                entry.update(flow=step.flow, trace=[])
 
             reply, failure, attempts = None, None, 0
             while True:
@@ -372,6 +406,9 @@ class Flow:
                     if agent is not None:
                         reply = self._run_agent(agent, step, input_text, inbox, last_output.get(name), session_id,
                                                 query, emit if on_event else None, where, cancel)
+                    elif step.is_flow:
+                        reply = self._run_subflow(step, input_text, inbox, last_output, session_id, query,
+                                                  emit if on_event else None, cancel, depth, entry)
                     else:
                         reply = self._run_node(step, input_text, inbox, last_output, session_id, emit, where, cancel)
                     break
@@ -494,6 +531,64 @@ class Flow:
             agent.on_event = None
             agent.cancel = None
 
+    def _run_subflow(self, step: StepConfig, input_text: str, inbox: List[Arrival], outputs: Dict[str, str],
+                     session_id: Optional[str], query: str, emit, cancel: Optional[threading.Event],
+                     depth: int, entry: Dict[str, Any]) -> str:
+        """
+        Run the flow a flow step names. It gets what an agent step would (the request, and what led
+        here), or its `input` template filled in; `query` (what memories save) stays the user's.
+        """
+        flow = self.flows.get(step.flow)
+        if flow is None:
+            raise NodeError(f"there's no flow '{step.flow}' (flows/{step.flow}.toml)", retry=False)
+        template = step.params.get("input")
+        if template is not None:
+            ctx = NodeContext(flow=self.name, step=step.name, request=input_text,
+                              inputs=[(a.source, a.text) for a in inbox], outputs=dict(outputs),
+                              session_id=session_id, root=self.root, vars=self.vars, input=self._node_input(inbox))
+            text = ctx.render(str(template))
+        else:
+            text = self._compose(input_text, inbox, outputs.get(step.name))
+        nested = (lambda event: emit({**event, "depth": event.get("depth", 0) + 1})) if emit else None
+
+        def run(stop: Optional[threading.Event]) -> str:
+            try:
+                result = flow.run(text, session_id=session_id, query=query, on_event=nested, cancel=stop,
+                                  depth=depth + 1)
+            except FlowError as e:
+                entry["trace"] = e.trace
+                if e.stopped:
+                    raise Stopped() from None
+                raise NodeError(str(e)) from None
+            entry["trace"] = result.trace
+            return result.output
+
+        if step.timeout is None:
+            return run(cancel)
+        # The flow stops at its next step (or token) once its time is up, or the request is stopped
+        stop = threading.Event()
+        result: Dict[str, Any] = {}
+
+        def work():
+            try:
+                result["output"] = run(stop)
+            except BaseException as e:
+                result["error"] = e
+
+        worker = threading.Thread(target=work, daemon=True)
+        worker.start()
+        deadline = time.monotonic() + step.timeout
+        while worker.is_alive() and time.monotonic() < deadline:
+            if cancel is not None and cancel.is_set():
+                stop.set()
+            worker.join(0.05)
+        if worker.is_alive():
+            stop.set()
+            raise TimeoutError(f"timed out after {step.timeout:g}s")
+        if "error" in result:
+            raise result["error"]
+        return result["output"]
+
     def _run_node(self, step: StepConfig, input_text: str, inbox: List[Arrival], outputs: Dict[str, str],
                   session_id: Optional[str], emit, where, cancel: Optional[threading.Event] = None) -> str:
         node_type = self.node_types.get(step.type)
@@ -551,7 +646,9 @@ class Flow:
     @staticmethod
     def _compose(input_text: str, inbox: List[Arrival], previous: Optional[str]) -> str:
         """What a step's agent is sent: the request alone, or the request with what led here."""
-        if previous is None and len(inbox) == 1 and inbox[0].source == INPUT:
+        # A step that answered with nothing (a router that only picked a route) adds nothing
+        inbox = [a for a in inbox if a.source == INPUT or a.error or a.text.strip()]
+        if previous is None and all(a.source == INPUT for a in inbox):
             return input_text
         parts = [f"## Request\n\n{input_text}"]
         if previous is not None:

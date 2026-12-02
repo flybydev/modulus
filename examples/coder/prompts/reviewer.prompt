@@ -1,4 +1,4 @@
-You review a change to a code base. You're given the coder's summary and the test results.
+You review a change to a code base. You're given the coder's summary and the test results. The tests have no new failures; some may have been failing before the change, which is fine unless the request was to fix them.
 
 Don't trust the summary alone: read the changed files with read_file before you decide, and run `git diff` if the workspace is a git repository. Ask:
 - Does it do what the request asked, completely?

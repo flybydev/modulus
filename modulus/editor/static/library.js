@@ -182,12 +182,13 @@ async function renameFile(kind, name) {
     history.replaceState(null, "", "#" + docKey(kept.kind, kept.name));
   }
   renderCrumbs();
-  toast(kind === "agent" ? `Renamed; flows that use it now use ${to}` : kind === "flow" ? `Renamed; deployments that run it now run ${to}` : "Renamed");
+  toast(kind === "agent" ? `Renamed; flows that use it now use ${to}` : kind === "flow" ? `Renamed; deployments and flows that run it now run ${to}` : "Renamed");
 }
 
 async function deleteFile(kind, name) {
   const uses = kind === "agent" ? library.flows.filter(f => (f.agents || []).includes(name)).map(f => `flow ${f.name}`)
-    : kind === "flow" ? library.deployments.filter(d => (d.nodes || []).some(n => n.flow === name)).map(d => `deployment ${d.name}`) : [];
+    : kind === "flow" ? [...library.flows.filter(f => (f.flows || []).includes(name)).map(f => `flow ${f.name}`),
+                         ...library.deployments.filter(d => (d.nodes || []).some(n => n.flow === name)).map(d => `deployment ${d.name}`)] : [];
   const warning = uses.length ? `\n\nIt's used by ${uses.join(", ")}.` : "";
   if (!confirm(`Delete ${kind} ${name}? This removes ${KIND_DEFS[kind].dir}/${name}.toml.${warning}`)) return;
   await api("/api/delete", { method: "POST", body: { kind, name } });

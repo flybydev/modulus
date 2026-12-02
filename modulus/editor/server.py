@@ -234,7 +234,8 @@ class Project:
         for name in list_names(self.root, "flow"):
             flow = project.flows.get(name)
             flows.append(entry("flow", name, description=flow.description if flow else "",
-                               agents=list(dict.fromkeys(s.agent for s in flow.steps.values() if s.is_agent)) if flow else []))
+                               agents=list(dict.fromkeys(s.agent for s in flow.steps.values() if s.is_agent)) if flow else [],
+                               flows=list(dict.fromkeys(s.flow for s in flow.steps.values() if s.is_flow)) if flow else []))
 
         deployments = []
         for name in list_names(self.root, "deployment"):
@@ -365,6 +366,8 @@ class Project:
             def runs_old(b):
                 return b["section"] == "flow" and (b["values"].get("flow") or b["name"]) == old
             self._update_refs("deployment", runs_old, lambda b: b["values"].__setitem__("flow", new))
+            self._update_refs("flow", lambda b: b["section"] == "step" and b["values"].get("flow") == old,
+                              lambda b: b["values"].__setitem__("flow", new))
         return None
 
     def _update_refs(self, kind: str, matches, update) -> None:

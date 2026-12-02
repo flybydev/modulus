@@ -212,7 +212,8 @@ function flowStarts() {
   const settings = byName("flow", "flow");
   const start = settings ? refNames(settings, fieldOf("flow", "start")) : [];
   if (start.length) return start;
-  const targets = new Set([...blocks.filter(b => b.section === "step").flatMap(b => [...stepNext(b), ...stepRoutes(b).map(r => r.to), b.values.on_error])]);
+  const targets = new Set([...blocks.filter(b => b.section === "step").flatMap(b => [...stepNext(b), ...stepRoutes(b).map(r => r.to), b.values.on_error]),
+                           settings?.values.on_max_rounds]);
   return blocks.filter(b => b.section === "step" && !targets.has(b.name)).map(b => b.name);
 }
 
@@ -268,7 +269,7 @@ function problems() {
       if (stepRoutes(b).length === 1) out.push({ id: b.id, text: `${keyOf(b)}: add a second route to choose between, or use next` });
       const onError = b.values.on_error;
       if (typeof onError === "string" && onError !== EXIT && !byName("step", onError)) out.push({ id: b.id, text: `${keyOf(b)}: on_error points to a step “${onError}” that doesn't exist` });
-      if (!isAgentStep(b) && !nodeType(stepTypeOf(b.values))) out.push({ id: b.id, text: `${keyOf(b)}: there's no node type “${stepTypeOf(b.values)}”` });
+      if (!isAgentStep(b) && stepTypeOf(b.values) !== FLOW_STEP && !nodeType(stepTypeOf(b.values))) out.push({ id: b.id, text: `${keyOf(b)}: there's no node type “${stepTypeOf(b.values)}”` });
     }
   }
   if (KIND === "flow" && blocks.some(b => b.section === "step") && !flowStarts().length) {
@@ -1824,9 +1825,10 @@ async function savePromptEditor(overwrite = false) {
 // What a step runs: an agent, or a node type. Switching drops the settings of the old type.
 function stepTypeEditor(b) {
   const current = stepTypeOf(b.values);
-  const known = current === AGENT_STEP || nodeType(current);
+  const known = current === AGENT_STEP || current === FLOW_STEP || nodeType(current);
   const sel = h("select", { class: "select" + (known ? "" : " missing") },
     h("option", { value: AGENT_STEP, selected: current === AGENT_STEP }, "An agent"),
+    h("option", { value: FLOW_STEP, selected: current === FLOW_STEP }, "Another flow"),
     h("optgroup", { label: "Nodes" }, nodeTypes().map(t => h("option", { value: t.name, selected: t.name === current },
       `${t.label || t.name}${t.builtin ? "" : ` (${t.source})`}`))),
     known ? null : h("option", { value: current, selected: true }, `${current} (missing)`),
@@ -1835,12 +1837,15 @@ function stepTypeEditor(b) {
     pushUndo();
     const type = sel.value;
     for (const f of fieldsOf("step")) if (f.nodeType && f.nodeType !== type && b.values[f.key] !== undefined && !(nodeType(type)?.fields || []).some(g => g.key === f.key)) delete b.values[f.key];
+    if (type !== FLOW_STEP) { delete b.values.flow; delete b.values.input; }
     if (type === AGENT_STEP) { delete b.values.type; b.values.agent = b.values.agent || ""; }
     else { b.values.type = type; delete b.values.agent; }
+    if (type === FLOW_STEP) b.values.flow = b.values.flow || "";
     changed({ inspector: true });
   });
   const t = nodeType(current);
-  return h("div", {}, sel, t ? h("div", { class: "hint" }, t.description) : null);
+  const hint = current === FLOW_STEP ? "Runs another flow of the project; its answer is this step's answer" : t?.description;
+  return h("div", {}, sel, hint ? h("div", { class: "hint" }, hint) : null);
 }
 
 // Where a step's error goes once its retries are used up
@@ -2068,6 +2073,11 @@ function menuItems(q) {
       const name = await createFile("agent", { open: false });
       if (name) add("step", { values: { agent: name }, name });
     } });
+    for (const f of libraryList("flow")) {
+      if (f.name !== doc.name && match(f.name, f.description)) {
+        items.push({ group: "Flows", section: "step", label: f.name, desc: f.description || "", run: () => add("step", { values: { type: FLOW_STEP, flow: f.name }, name: f.name }) });
+      }
+    }
     for (const t of nodeTypes()) {
       if (match(t.name, t.label, t.description)) {
         items.push({ group: "Nodes", section: "step", label: t.label || t.name, desc: t.description, run: () => add("step", { values: { type: t.name }, name: t.name }) });

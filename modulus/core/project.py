@@ -71,11 +71,21 @@ class Project:
         raise ValueError(f"Say which deployment to run: {', '.join(self.deployments)}")
 
     def deployment_flows(self, deployment: DeploymentConfig) -> List[str]:
-        return list(dict.fromkeys(n.flow for n in deployment.nodes.values() if n.type == "flow"))
+        """The flows a deployment runs, and the flows their steps run."""
+        return self.with_subflows(n.flow for n in deployment.nodes.values() if n.type == "flow")
+
+    def with_subflows(self, flow_names) -> List[str]:
+        """The flows named, followed by every flow their `flow` steps run, however deep."""
+        names = list(dict.fromkeys(flow_names))
+        for flow_name in names:   # grows as it goes
+            flow = self.flows.get(flow_name)
+            if flow is not None:
+                names.extend(s.flow for s in flow.steps.values() if s.is_flow and s.flow not in names)
+        return names
 
     def flow_agents(self, flow_names: List[str]) -> List[str]:
         names = []
-        for flow_name in flow_names:
+        for flow_name in self.with_subflows(flow_names):
             flow = self.flows.get(flow_name)
             if flow is not None:
                 names.extend(step.agent for step in flow.steps.values() if step.is_agent)

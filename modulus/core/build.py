@@ -269,7 +269,8 @@ def build_flows(project, flow_names: Iterable[str], reuse_memories: Optional[Dic
     from modulus.core.nodes import load_node_types
     from modulus.core.resources.flow import Flow
 
-    flow_names = list(flow_names)
+    # Flows that steps run are built too, and every flow can reach the others through `flows`
+    flow_names = project.with_subflows(flow_names)
     agents, memories = {}, {}
     for agent_name in project.flow_agents(flow_names):
         if agent_name not in project.agents:
@@ -282,5 +283,6 @@ def build_flows(project, flow_names: Iterable[str], reuse_memories: Optional[Dic
     for flow_name in flow_names:
         if flow_name not in project.flows:
             raise ValueError(f"No flow named '{flow_name}' (flows/{flow_name}.toml)")
-        flows[flow_name] = Flow(project.flows[flow_name], agents, node_types, project.root, project.vars.values)
+        flows[flow_name] = Flow(project.flows[flow_name], agents, node_types, project.root, project.vars.values,
+                                flows=flows)
     return flows, agents, memories

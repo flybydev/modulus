@@ -25,9 +25,10 @@ function agentMemories(v) {
   return list.map(n => byName("memory", n)?.values).filter(Boolean);
 }
 
-// A flow step runs an agent, or a node type: http, function, template, ... and the project's own
-// nodes/<name>/ folders. Each node type's fields come from its node.toml, through the library.
+// A flow step runs an agent, another flow, or a node type: http, function, template, ... and the
+// project's own nodes/<name>/ folders. Each node type's fields come from its node.toml, through the library.
 const AGENT_STEP = "agent";
+const FLOW_STEP = "flow";
 const stepTypeOf = v => (v && typeof v.type === "string" && v.type) || AGENT_STEP;
 const nodeTypes = () => (typeof library !== "undefined" && library.node_types) || [];
 const nodeType = name => nodeTypes().find(t => t.name === name);
@@ -37,9 +38,13 @@ function stepFields() {
   const types = nodeTypes();
   if (stepFieldsCache.types === types) return stepFieldsCache.fields;
   const isAgent = v => stepTypeOf(v) === AGENT_STEP;
+  const isFlow = v => stepTypeOf(v) === FLOW_STEP;
   const fields = [
     { key: "type", kind: "steptype" },
     { key: "agent", kind: "lib", lib: "agent", required: isAgent, show: isAgent },
+    { key: "flow", kind: "lib", lib: "flow", required: isFlow, show: isFlow },
+    { key: "input", kind: "text", show: isFlow, placeholder: "{request}",
+      hint: "What the flow gets. Leave empty to send what an agent here would get: the request, and the answers that led here. Fills in {placeholders}" },
   ];
   for (const t of types) {
     const own = v => stepTypeOf(v) === t.name;
@@ -151,7 +156,7 @@ const KIND_DEFS = {
     graph: true,
     schema: {
       step: {
-        desc: "A step in this flow: an agent, or a node that runs without a model",
+        desc: "A step in this flow: an agent, another flow, or a node that runs without a model",
         // Built on use: node types come from the project (see stepFields)
         get fields() { return stepFields(); },
         defaults: () => ({ agent: "", next: [] }),
@@ -165,6 +170,7 @@ const KIND_DEFS = {
           { key: "description", kind: "text", placeholder: "What this flow does" },
           { key: "start", kind: "refs", to: "step", scalar: true, noPort: true, hint: "Which steps get the flow's input. Leave empty to start at every step nothing leads to" },
           { key: "max_rounds", kind: "number", placeholder: "3", hint: "How many times each loop may run before the flow stops" },
+          { key: "on_max_rounds", kind: "ref", to: "step", noPort: true, hint: "The step that gets the last answer when a loop runs out of rounds (to explain what went wrong). Without one, the flow ends with that answer as it is" },
         ],
         defaults: () => ({}),
       },

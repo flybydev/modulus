@@ -184,7 +184,7 @@ When an agent runs, the model can call any of its tools. Modulus validates the a
 
 ## Flows
 
-A flow is a graph of steps. Each step runs an agent or a [node](#nodes) (an HTTP call, a Python function, a template, ...), and its answer goes to the steps it leads to. The flow has one input and one output: the input goes to the start steps, and the flow's output is the answer of the step where it ends.
+A flow is a graph of steps. Each step runs an agent, a [node](#nodes) (an HTTP call, a Python function, a template, ...) or [another flow](#flows-inside-flows-and-routers), and its answer goes to the steps it leads to. The flow has one input and one output: the input goes to the start steps, and the flow's output is the answer of the step where it ends.
 
 ```toml
 # flows/research.toml
@@ -265,6 +265,31 @@ next = ["analyst"]
 ```
 
 Without `on_error`, a failed step fails the request: an api node responds with HTTP 500 and `{"error", "flow", "step"}` (plus the trace of what ran, with `trace = true`), and the chat page shows the error with the trace. With `on_error`, the step it names gets `Step 'fetch' failed: ...` as its input (an agent sees it under `## Error from fetch`), and the flow carries on from there. Errors that retrying can't fix, like an HTTP 404 or a missing file, aren't retried. In the editor, every step has an **on error** port: drag from it to the step that handles the error.
+
+### Flows inside flows, and routers
+
+A step with `flow = "<name>"` runs another flow of the project as one step: it gets what an agent step would (the request, and the answers that led to it), and the flow's answer is its answer. Retries, `timeout`, `on_error`, `next` and `routes` work as for any step, and the chat's activity view and the trace show the steps of the inner flow under it.
+
+Together with routes, that makes a router: an agent that reads the request and picks the flow that handles it.
+
+```toml
+# flows/assistant.toml
+[step.router]
+agent = "router"     # a cheap model, no tools; its prompt says to reply with the ROUTE line only
+routes = [
+    { label = "ask", to = "ask", when = "A question about the code" },
+    { label = "code", to = "code", when = "A request to change the code" },
+]
+
+[step.ask]
+flow = "ask"
+
+[step.code]
+flow = "code"
+input = "{request}"  # optional: what the flow gets, as a template (see Nodes below)
+```
+
+A router that answers with the ROUTE line alone adds nothing, so the flow it picks gets the request exactly as it was sent; if it writes a note before it, the note goes along under `## From router`. If it doesn't name a route, the first route without a condition is taken, so put the safe choice first. Give the router a `conversation` memory so follow-ups ("now add a test for it") are read in context. A deployment runs the flows its flows run without listing them, and `modulus verify` catches flows that run each other in a circle.
 
 ### Nodes
 

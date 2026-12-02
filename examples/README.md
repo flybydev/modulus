@@ -7,7 +7,7 @@ Each folder is a self-contained Modulus project: `modulus.toml`, plus `agents/`,
 | [`ollama-tools/`](ollama-tools) | A local model calling a Python tool (`foo`, which prints `sup foo`) | Ollama |
 | [`memory/`](memory) | A field assistant with conversation memory, a read-only field guide, and notes it keeps | Ollama |
 | [`ieee/`](ieee) | The F-11 demo: an agent that aims the camera gimbal, takes pictures and records video | Ollama, grpcurl, the drone |
-| [`coder/`](coder) | A coding agent: a planner, a coder and a reviewer edit the code in `workspace/`, with the tests run between them (failures go back to the coder), and a read-only chat for questions about the code | Ollama (or Claude) |
+| [`coder/`](coder) | A coding agent: a planner, a coder and a reviewer edit the code in `workspace/`, with the tests run between them (failures go back to the coder), a read-only chat for questions about the code, and a router that sends each request to one or the other | Ollama (or Claude) |
 | [`deception-debate/`](deception-debate) | A loop between two providers: Claude argues something false, GPT tries to catch it, and Claude tries again until GPT is convinced or the rounds run out | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` |
 
 `modulus run` serves each example's deployments and opens the chat page (at `/` on the deployment's port) in your browser. `modulus config` opens the node editor to change agents, flows and deployments.
@@ -73,9 +73,11 @@ curl -s -X POST localhost:8080/analysis -H 'content-type: application/json' -d '
 
 ```bash
 cd examples/coder
-modulus run                       # serves :8100; pick "Coder" or "Ask about the code" in the chat page
+modulus run                       # serves :8100; pick "Assistant", "Coder" or "Ask about the code" in the chat page
 ```
 
 `workspace/` holds a tiny Python project with a bug its tests catch. Ask the Coder chat to "fix the failing test", or "add a median_word_length function with a test". The `code` flow runs planner → coder → tests (a `function` step, no model) → reviewer: failing tests go straight back to the coder, and the reviewer approves or sends it back, up to `max_rounds = 4`. Turn on Agent activity to watch each tool call.
 
-The agents' tools (`functions/workspace.py`) only read and write inside `workspace/` and only run the programs listed there (no shell, no package installs, read-only git). That guards against mistakes; it isn't a sandbox, since `python` runs whatever the agents wrote. Point them at your own repository with `CODER_WORKSPACE=/path/to/repo modulus run`, and set the test command in `modulus.toml` (`TEST_COMMAND`). With qwen3:8b expect small, well-specified changes to work; switch the agents to Claude (see the commented blocks in `agents/*.toml`) for real code bases.
+The Assistant chat does both: its `assistant` flow starts with a router agent that sends questions to the `ask` flow and changes to the `code` flow (see [Flows inside flows, and routers](../README.md#flows-inside-flows-and-routers)).
+
+The agents' tools (`functions/workspace.py`) only read and write inside `workspace/` and only run the programs listed there (no shell, no package installs, read-only git). That guards against mistakes; it isn't a sandbox, since `python` runs whatever the agents wrote. Point them at your own repository with `CODER_WORKSPACE=/path/to/repo modulus run`, and set the test command in `modulus.toml` (`TEST_COMMAND`). The agents use qwen3:14b (about 9 GB, so it fits a 16 GB Mac; use qwen3:8b on smaller machines). Expect small, well-specified changes to work; switch the agents to Claude (see the commented blocks in `agents/*.toml`) for real code bases.
