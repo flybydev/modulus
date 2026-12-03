@@ -609,3 +609,24 @@ def test_verify_checks_on_max_rounds(tmp_path, monkeypatch):
     fine = project_problems(tmp_path / "ok", {"agents/x.toml": AGENT, "flows/f.toml":
                                        '[flow]\non_max_rounds = "b"\nstart = "a"\n[step.a]\nagent = "x"\n[step.b]\nagent = "x"'})
     assert fine == [], fine
+
+
+def test_an_agent_in_a_loop_can_leave_out_its_previous_answer():
+    from modulus.core.nodes import load_node_types
+    team = agents(reader=["first part's facts", "second part's facts"])
+    text = '''
+[flow]
+start = "next"
+
+[step.next]
+type = "template"
+template = "part"
+next = ["reader"]
+
+[step.reader]
+agent = "reader"
+previous_answer = false
+routes = [{ label = "more", to = "next", contains = "first" }, { label = "done", to = "@exit", contains = "second" }]
+'''
+    Flow(TomlParser().parse_flow_text("f", text), team, load_node_types()).run("doc")
+    assert "Your previous answer" not in last_input(team["reader"])

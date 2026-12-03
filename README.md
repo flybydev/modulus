@@ -249,7 +249,7 @@ routes = [
 - **`start`**: the steps that get the flow's input. It defaults to every step nothing leads to. A flow that is all loop (like the one above) needs it.
 - A step with neither `next` nor `routes` ends the flow. If parallel branches end in different steps, the output has a section per step.
 
-What each agent is sent: the first step gets the request as it is. Every other step gets the request, the answers that led to it (`## From analyst`), and on later rounds of a loop its own previous answer, so a researcher sent back by a verifier sees both its draft and the critique. When a loop runs an agent several times, only its final answer is saved to its memory.
+What each agent is sent: the first step gets the request as it is. Every other step gets the request, the answers that led to it (`## From analyst`), and on later rounds of a loop its own previous answer, so a researcher sent back by a verifier sees both its draft and the critique. For a loop that hands the agent new work each round (the next part of a document), `previous_answer = false` leaves its previous answer out, so it doesn't repeat it. When a loop runs an agent several times, only its final answer is saved to its memory.
 
 The same agent can be placed in a flow more than once (`[step.second_opinion] agent = "analyst"`), and in any number of flows.
 
@@ -496,6 +496,23 @@ curl -X POST localhost:8080/_modulus/deployments/default/stop/<id>
 ```
 
 A stopped api request answers with HTTP 409 and `{"error", "stopped": true, "step"}`. A node that loops or waits can check `ctx.stopped()` to return early. OpenAI and Anthropic model requests aren't streamed yet, so they stop when the current request returns rather than mid-reply.
+
+### Pausing and resuming
+
+Every request is saved as it runs: after each step, its progress goes to `.modulus/runs/<deployment>/<id>.json` (which steps are waiting and with what, every step's latest answer, loop counts, and the trace so far; a flow step's flow is saved under it). So a run that stops part way can carry on later instead of starting over:
+
+- **Paused**: stopped with Ctrl+C in the terminal chat, the chat page's Stop, or the stop API.
+- **Failed**: a step failed with nothing to handle its error. Fix the cause (a model server that was down, a function's bug), then resume: the failed step runs again.
+- **Interrupted**: the process ended mid-run (killed, a crash, a closed terminal).
+
+Resuming carries on from the step that was running, which runs again from its start; steps that had finished aren't run again, flows that had finished give their saved answer, and loops keep their round counts.
+
+| Where | List | Resume |
+| --- | --- | --- |
+| Terminal chat | `/runs` | `/resume` (the latest), `/resume 2`, `/resume <id>` |
+| Command line | `modulus runs [deployment]` | `modulus resume <deployment> [number or id]` |
+
+A run that finishes removes its file; unfinished ones are kept for 14 days (the newest 50 per deployment). A node with side effects outside the flow (a function that advances a counter in a file, an HTTP call that posts something) does them again if it was the step that was running when the run stopped.
 
 ### Updating a running deployment
 

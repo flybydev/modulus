@@ -40,6 +40,8 @@ ACCENT = "#d97757"
 HELP = [
     ("/new", "start a new conversation (agents with conversation memory forget this one)"),
     ("/trace", "every step of the last reply: inputs, tool calls, outputs and routes"),
+    ("/runs", "runs that were paused (Ctrl+C), failed, or cut off when modulus stopped"),
+    ("/resume", "carry on with the latest of those runs from the step it was on (/resume <id or number> for another)"),
     ("/thinking", "show the models' thinking in full, or just how long they thought"),
     ("/help", "this list"),
     ("/quit", "leave (or Ctrl+D)"),
@@ -121,6 +123,8 @@ class Activity:
     def __init__(self, console: Console, show_thinking: bool = False):
         self.console = console
         self.show_thinking = show_thinking
+        # Not on screen (a log file): each step gets the time it started, to follow a long run
+        self.timestamps = not console.is_terminal
         self.running: List[Running] = []
         self.started = time.monotonic()
         self.steps = 0
@@ -178,7 +182,13 @@ class Activity:
             details.append(str(e.get("type")))
         if (e.get("round") or 1) > 1:
             details.append(f"round {e['round']}")
-        self._print(depth, ("⏺ ", ACCENT), (name, "bold"), ("  " + " · ".join(details) if details else "", "dim"))
+        when = time.strftime("%H:%M:%S ") if self.timestamps else ""
+        self._print(depth, (when, "dim"), ("⏺ ", ACCENT), (name, "bold"), ("  " + " · ".join(details) if details else "", "dim"))
+
+    def _on_resumed(self, e):
+        waiting = ", ".join(e.get("pending") or []) or "the end"
+        self._print(e.get("depth", 0), ("↻ ", ACCENT), (f"{e.get('flow')}", "bold"),
+                    (f"  carrying on: {e.get('done', 0)} step{'' if e.get('done') == 1 else 's'} done before, next {waiting}", "dim"))
 
     def _on_delta(self, e):
         state = self._find(e)
@@ -274,6 +284,11 @@ class Activity:
         if e.get("dropped"):
             extra.append("max_rounds reached")
         self._print(depth + 1, ("⎿  ", "dim"), *summary, ("  " + " · ".join(extra), "dim"))
+        # What a node step produced, in a line: "kept 15 facts", "GATE: PASS"
+        if state is not None and not state.is_agent and not e.get("error") and e.get("preview"):
+            first = next((l.strip() for l in str(e["preview"]).splitlines() if l.strip()), "")
+            if first:
+                self._print(depth + 2, (clip(first, 110), "dim"))
         # A step whose answer goes on to another step: the start of that answer, for following along
         passed_on = targets or (route and route.get("to") != "@exit")
         if state is not None and state.is_agent and passed_on and without_route(state.text):
@@ -358,7 +373,11 @@ class TerminalChat:
                              ("agents ", "dim"), ", ".join(dict.fromkeys(models)) or "—", "\n",
                              ("project ", "dim"), shorten_home(deployment.root.resolve()))
         self.console.print(Panel(body, border_style=ACCENT, padding=(0, 1), expand=False))
-        self.console.print(Text("  /help for commands · ctrl+c stops a reply · ctrl+d quits", style="dim"))
+        self.console.print(Text("  /help for commands · ctrl+c pauses a reply · ctrl+d quits", style="dim"))
+        unfinished = self._resumable()
+        if unfinished:
+            self.console.print(Text(f"  {len(unfinished)} unfinished run{'s' if len(unfinished) > 1 else ''}: /runs to "
+                                    f"see {'them' if len(unfinished) > 1 else 'it'}, /resume to carry on", style="yellow"))
         self.console.print()
 
     def _read(self) -> Optional[str]:
@@ -450,6 +469,11 @@ class TerminalChat:
                 self.console.print(Text(f"  Thinking is {'shown in full' if self.show_thinking else 'summarised'}", style="dim"))
             elif command == "/trace":
                 self.print_trace()
+            elif command == "/runs":
+                self.print_runs()
+            elif command == "/resume":
+                self.resume(text.split()[1] if len(text.split()) > 1 else None)
+                return True
             else:
                 self.console.print(Text(f"  Unknown command {command}: /help lists them", style="yellow"))
             self.console.print()
@@ -469,20 +493,68 @@ class TerminalChat:
             elif result.get("changed"):
                 self.console.print(Text(f"  Reloaded: {', '.join(result['changed'])}", style="dim"))
         deployment = self.deployment
-        activity = Activity(self.console, self.show_thinking)
         event = deployment.new_event(self.node)
-        worker = threading.Thread(target=deployment.push, args=(self.node, text, self.session_id, activity.on_event, event),
-                                  daemon=True)
+        return self._watch(event, lambda activity: deployment.push(self.node, text, self.session_id, activity.on_event, event))
+
+    def _resumable(self):
+        try:
+            return self.deployment.run_store.resumable()
+        except Exception:
+            return []
+
+    def print_runs(self) -> None:
+        runs = self._resumable()
+        if not runs:
+            self.console.print(Text("  No unfinished runs", style="dim"))
+            return
+        for n, record in enumerate(runs, 1):
+            info = record.describe()
+            when = time.strftime("%b %d %H:%M", time.localtime(info["started"] or 0))
+            self.console.print(Text.assemble((f"  {n}. ", "bold"), (info["id"][:8], ACCENT), (f"  {info['status']}", "yellow"),
+                                             (f"  {when}", "dim"), (f"  at {info['step']}" if info.get("step") else "", "dim")))
+            self.console.print(Text("     " + clip(info["text"], self.console.width - 8), style="dim"))
+        self.console.print(Text("  /resume to carry on with the first, /resume <number or id> for another", style="dim"))
+
+    def resume(self, which: Optional[str] = None):
+        """Carry on with a paused, failed or cut-off run, from the step it was on."""
+        record = self.deployment.run_store.find(which)
+        if record is None:
+            self.console.print(Text(f"  No unfinished run {which!r}: /runs lists them" if which else "  No unfinished runs",
+                                    style="yellow"))
+            self.console.print()
+            return None
+        info = record.describe()
+        self.console.print(Text.assemble(("  Resuming ", "dim"), (record.id[:8], ACCENT),
+                                         (f" from {info['step']}" if info.get("step") else "", "dim"), (": ", "dim"),
+                                         (clip(info["text"], self.console.width - 40), "")))
+        if record.data.get("session_id"):
+            self.session_id = record.data["session_id"]
+        deployment = self.deployment
+        event = deployment.new_event(record.data["node"])
+        return self._watch(event, lambda activity: deployment.resume(record.id, activity.on_event, event))
+
+    def _watch(self, event, start):
+        """Run start(activity) in the background, showing its progress, then the reply."""
+        activity = Activity(self.console, self.show_thinking)
+        worker = threading.Thread(target=start, args=(activity,), daemon=True)
         worker.start()
-        with Live(activity, console=self.console, refresh_per_second=10, transient=True,
-                  redirect_stdout=False, redirect_stderr=False) as live:
+
+        def wait():
             while worker.is_alive():
                 try:
                     worker.join(0.1)
                 except KeyboardInterrupt:
                     event.cancel.set()
                     activity.stopping = True
-            live.update(Text(""))
+
+        if self.console.is_terminal:
+            with Live(activity, console=self.console, refresh_per_second=10, transient=True,
+                      redirect_stdout=False, redirect_stderr=False) as live:
+                wait()
+                live.update(Text(""))
+        else:
+            # Into a file or a pipe: no status line, which would write a frame ten times a second
+            wait()
         self.last = event
         self.print_reply(event, activity)
         return event
@@ -490,11 +562,13 @@ class TerminalChat:
     def print_reply(self, event, activity: Activity) -> None:
         elapsed = time.monotonic() - activity.started
         if event.error and event.error.get("stopped"):
-            self.console.print(Text.assemble(("⏺ ", "yellow"), ("Stopped", "bold yellow"),
-                                              (f"  during {event.error['step']}" if event.error.get("step") else "", "dim")))
+            self.console.print(Text.assemble(("⏺ ", "yellow"), ("Paused", "bold yellow"),
+                                              (f" during {event.error['step']}" if event.error.get("step") else "", "dim"),
+                                              ("  /resume carries on from there", "dim")))
         elif event.error:
             where = f"  (flow {event.error['flow']}, step {event.error['step']})" if event.error.get("step") else ""
             self.console.print(Text.assemble(("⏺ ", "red"), (event.error["message"], "red"), (where, "dim")))
+            self.console.print(Text("  Fix the cause, then /resume runs it again from that step", style="dim"))
         elif not event.responded:
             self.console.print(Text.assemble(("⏺ ", "yellow"), ("No reply: nothing in the deployment leads back to "
                                                               f"the terminal node {self.node}", "yellow")))

@@ -11,6 +11,7 @@ their flow on it and pass the output on; console and file nodes write it out; wh
 the api, web or terminal node the request came in on, it becomes the response.
 """
 import json
+import os
 import secrets
 import sys
 import threading
@@ -44,6 +45,7 @@ class Event:
     started: float = field(default_factory=time.time)
     step: Optional[str] = None      # what's running now, for the list of runs
     waiting: bool = True            # queued behind another request
+    record: Any = None              # its run file, to pause and resume it (modulus.core.runs)
 
     def describe(self) -> Dict[str, Any]:
         return {"id": self.id, "node": self.origin, "query": (self.query or "")[:200], "started": self.started,
@@ -101,19 +103,45 @@ class Deployment:
         """An event to pass to handle/push, for a caller that needs its id (to stop it) before it runs."""
         return Event(origin)
 
+    @property
+    def run_store(self):
+        from modulus.core.runs import RunStore
+        return RunStore(self.root, self.name)
+
+    def resume(self, run_id: str, on_event=None, event: Optional[Event] = None) -> Event:
+        """
+        Carry on with a run that was stopped, failed, or whose process ended: from the step it was on.
+        Raises ValueError if there's no such run to resume.
+        """
+        record = self.run_store.find(run_id)
+        if record is None:
+            raise ValueError(f"There's no paused run {run_id!r} in deployment {self.name}")
+        event = event or Event(record.data["node"])
+        event.id, event.origin, event.record = record.id, record.data["node"], record
+        record.set(status="running", pid=os.getpid(), error=None)
+        return self.push(record.data["node"], record.data["text"], record.data.get("session_id"), on_event, event)
+
     def push(self, origin: str, text: str, session_id: Optional[str] = None, on_event=None,
              event: Optional[Event] = None) -> Event:
         """
         Send a value from node `origin` through the deployment. Failures don't raise: they end the
         event with `error` set, and the trace of what ran before. So does stopping it (see stop).
+        The run is checkpointed as it goes, so a stopped or failed one can be resumed (see resume).
         """
         event = event or Event(origin)
         event.session_id, event.query = session_id, text
+        if event.record is None:
+            try:
+                event.record = self.run_store.create(event.id, origin, text, session_id)
+            except OSError as e:   # a read-only project still runs, without pausing
+                print(f"[modulus] deployment {self.name}: runs can't be saved, so they can't be resumed: {e}", file=sys.stderr)
         watcher = on_event
 
         def track(progress: Dict[str, Any]) -> None:
             if progress.get("event") == "step":
                 event.step = progress.get("step")
+                if event.record is not None and not progress.get("depth"):
+                    event.record.data["step"] = event.step
             if watcher:
                 watcher(progress)
         event.on_event = track
@@ -137,6 +165,12 @@ class Deployment:
                 event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": None}
             finally:
                 self.lock.release()
+                if event.record is not None:
+                    if event.error is None:
+                        event.record.remove()       # done: nothing to resume
+                    else:
+                        event.record.set(status="paused" if event.error.get("stopped") else "failed",
+                                         error=event.error["message"], step=event.error.get("step") or event.step)
         finally:
             self.runs.pop(event.id, None)
         return event
@@ -203,7 +237,8 @@ class Deployment:
                 event.on_event({"event": "flow", "node": node.name, "flow": flow.name})
             try:
                 result = flow.run(value, session_id=event.session_id, query=event.query, on_event=event.on_event,
-                                  cancel=event.cancel)
+                                  cancel=event.cancel,
+                                  checkpoint=event.record.checkpoint(node.name) if event.record is not None else None)
             except FlowError as e:
                 event.trace.append({"node": node.name, "flow": flow.name, "input": value, "output": None,
                                     "steps": e.trace, "error": str(e), "elapsed": round(time.monotonic() - started, 3)})

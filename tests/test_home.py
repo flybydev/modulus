@@ -57,7 +57,8 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
         "modulus.toml", "agents/builder.toml", "flows/build.toml", "deployments/builder.toml",
-        "prompts/builder.prompt", "functions/builder.py", "functions/web.py", "functions/documents.py"}
+        "prompts/builder.prompt", "functions/builder.py", "functions/web.py", "functions/documents.py",
+        "functions/eng_calc.py"}
     assert 'OLLAMA_URL = "http://10.0.0.5:11434"' in (home / "modulus.toml").read_text()
 
     # From anywhere, verify checks the home project

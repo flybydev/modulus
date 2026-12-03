@@ -42,6 +42,7 @@ function stepFields() {
   const fields = [
     { key: "type", kind: "steptype" },
     { key: "agent", kind: "lib", lib: "agent", required: isAgent, show: isAgent },
+    { key: "previous_answer", kind: "bool", show: isAgent, hint: "In a loop, show the agent its previous answer (the default). Turn off when each round is new work, like the next part of a document" },
     { key: "flow", kind: "lib", lib: "flow", required: isFlow, show: isFlow },
     { key: "input", kind: "text", show: isFlow, placeholder: "{request}",
       hint: "What the flow gets. Leave empty to send what an agent here would get: the request, and the answers that led here. Fills in {placeholders}" },

@@ -40,6 +40,8 @@ from modulus.core.nodes.text import as_text, json_path, loads_loose
 from modulus.core.resources.agent import Agent, Stopped
 
 MAX_STEP_RUNS = 200
+# step_done events carry the start of the step's output, for watching a run
+PREVIEW_CHARS = 300
 # How deep flow steps may nest (a flow running a flow running a flow ...)
 MAX_FLOW_DEPTH = 8
 INPUT = "@input"
@@ -324,7 +326,7 @@ class Flow:
 
     def run(self, input_text: str, session_id: Optional[str] = None, query: Optional[str] = None,
             on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
-            cancel: Optional[threading.Event] = None, depth: int = 0) -> FlowResult:
+            cancel: Optional[threading.Event] = None, depth: int = 0, checkpoint=None) -> FlowResult:
         """
         Run the flow on `input_text`. `on_event` is called as it goes: {"event": "step"} when a
         step starts, "tool" when its agent calls a tool, "retry" when it failed and runs again,
@@ -333,6 +335,9 @@ class Flow:
 
         Raises FlowError when a step fails and has no `on_error`, or (with stopped=True) when
         `cancel` is set: the flow stops between steps, or inside an agent at its next token.
+
+        With a `checkpoint` (modulus.core.runs), the flow's progress is saved before each step, and a flow
+        that was stopped carries on from where it was: from the step that was running when it stopped.
         """
         query = query if query is not None else input_text
         emit = on_event or (lambda event: None)
@@ -352,6 +357,14 @@ class Flow:
         final: Dict[str, Tuple[Agent, str, bool, list, Dict[str, Any]]] = {}
 
         gave_up = []
+        if checkpoint is not None:
+            saved = checkpoint.load()
+            if saved and saved.get("done"):
+                # It finished before the run stopped: its answer, without running it again
+                return FlowResult(saved.get("output", ""), saved.get("trace", []))
+            if saved:
+                pending, last_output, runs, loop_counts, results, trace, final, gave_up = self._restore(saved)
+                emit({"event": "resumed", "flow": self.name, "done": len(trace), "pending": list(pending)})
 
         def deliver(name: str, targets: List[str], text: str, entry: Dict[str, Any], error: bool = False) -> List[str]:
             delivered = []
@@ -378,6 +391,8 @@ class Flow:
         for _ in range(MAX_STEP_RUNS):
             if not pending:
                 break
+            if checkpoint is not None:
+                checkpoint.save(self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up))
             if cancel is not None and cancel.is_set():
                 raise FlowError(f"Stopped before step '{self._next_ready(pending)}' of flow '{self.name}'",
                                 self.name, None, trace, stopped=True)
@@ -404,11 +419,14 @@ class Flow:
                 attempts += 1
                 try:
                     if agent is not None:
-                        reply = self._run_agent(agent, step, input_text, inbox, last_output.get(name), session_id,
+                        # In a loop an agent sees its previous answer, unless each round is a new piece of work
+                        previous = last_output.get(name) if step.params.get("previous_answer", True) else None
+                        reply = self._run_agent(agent, step, input_text, inbox, previous, session_id,
                                                 query, emit if on_event else None, where, cancel)
                     elif step.is_flow:
                         reply = self._run_subflow(step, input_text, inbox, last_output, session_id, query,
-                                                  emit if on_event else None, cancel, depth, entry)
+                                                  emit if on_event else None, cancel, depth, entry,
+                                                  checkpoint.child(name) if checkpoint is not None else None)
                     else:
                         reply = self._run_node(step, input_text, inbox, last_output, session_id, emit, where, cancel)
                     break
@@ -466,7 +484,7 @@ class Flow:
                     emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
                           "dropped": [], "exit": True, "error": message})
                     self._save(final, query, session_id)
-                    return FlowResult(error, trace)
+                    return self._finished(FlowResult(error, trace), checkpoint)
                 entry["next"] = deliver(name, [step.on_error], error, entry, error=True)
                 emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None,
                       "next": entry["next"], "dropped": entry["dropped"], "exit": False, "error": message})
@@ -497,13 +515,14 @@ class Flow:
             if EXIT in targets:
                 entry["exit"] = True
                 emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
-                      "next": [], "dropped": [], "exit": True})
+                      "next": [], "dropped": [], "exit": True, "preview": output[:PREVIEW_CHARS]})
                 self._save(final, query, session_id)
-                return FlowResult(output, trace)
+                return self._finished(FlowResult(output, trace), checkpoint)
 
             entry["next"] = deliver(name, targets, output, entry)
             emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
-                  "next": entry["next"], "skipped": entry["skipped"], "dropped": entry["dropped"], "exit": False})
+                  "next": entry["next"], "skipped": entry["skipped"], "dropped": entry["dropped"], "exit": False,
+                  "preview": output[:PREVIEW_CHARS]})
 
             if not entry["next"]:
                 results.append((name, output))
@@ -512,10 +531,11 @@ class Flow:
 
         self._save(final, query, session_id)
         if not results:
-            return FlowResult(trace[-1].get("output", "") if trace else "", trace)
+            return self._finished(FlowResult(trace[-1].get("output", "") if trace else "", trace), checkpoint)
         if len(results) == 1:
-            return FlowResult(results[0][1], trace)
-        return FlowResult("\n\n".join(f"## {name}\n\n{text}" for name, text in results), trace)
+            return self._finished(FlowResult(results[0][1], trace), checkpoint)
+        return self._finished(FlowResult("\n\n".join(f"## {name}\n\n{text}" for name, text in results), trace),
+                              checkpoint)
 
     def _run_agent(self, agent: Agent, step: StepConfig, input_text: str, inbox: List[Arrival],
                    previous: Optional[str], session_id: Optional[str], query: str, emit, where,
@@ -531,9 +551,47 @@ class Flow:
             agent.on_event = None
             agent.cancel = None
 
+    @staticmethod
+    def _finished(result: FlowResult, checkpoint) -> FlowResult:
+        if checkpoint is not None:
+            checkpoint.save({"done": True, "output": result.output, "trace": result.trace})
+        return result
+
+    @staticmethod
+    def _state(pending, last_output, runs, loop_counts, results, trace, final, gave_up) -> Dict[str, Any]:
+        """Everything run() needs to carry on, as JSON."""
+        return {
+            "done": False,
+            "pending": {name: [[a.source, a.text, a.error] for a in arrivals] for name, arrivals in pending.items()},
+            "last_output": last_output, "runs": runs,
+            "loop_counts": [[a, b, n] for (a, b), n in loop_counts.items()],
+            "results": results, "trace": trace, "gave_up": gave_up,
+            "final": {name: {"agent": agent.name, "output": output, "answered": answered,
+                             "tool_calls": [vars(c) for c in calls],
+                             "entry": next((i for i, e in enumerate(trace) if e is entry), None)}
+                      for name, (agent, output, answered, calls, entry) in final.items()},
+        }
+
+    def _restore(self, saved: Dict[str, Any]):
+        """run()'s state from _state(). Steps that are no longer in the flow are left out."""
+        from modulus.core.resources.agent import ToolCallRecord
+        steps = self.config.steps
+        trace = list(saved.get("trace", []))
+        pending = {name: [Arrival(*a) for a in arrivals] for name, arrivals in saved.get("pending", {}).items()
+                   if name in steps}
+        final = {}
+        for name, f in saved.get("final", {}).items():
+            agent, index = self.agents.get(f.get("agent")), f.get("entry")
+            if agent is not None and index is not None and index < len(trace):
+                final[name] = (agent, f["output"], f["answered"], [ToolCallRecord(**c) for c in f["tool_calls"]],
+                               trace[index])
+        return (pending, dict(saved.get("last_output", {})), dict(saved.get("runs", {})),
+                {(a, b): n for a, b, n in saved.get("loop_counts", [])}, [tuple(r) for r in saved.get("results", [])],
+                trace, final, list(saved.get("gave_up", [])))
+
     def _run_subflow(self, step: StepConfig, input_text: str, inbox: List[Arrival], outputs: Dict[str, str],
                      session_id: Optional[str], query: str, emit, cancel: Optional[threading.Event],
-                     depth: int, entry: Dict[str, Any]) -> str:
+                     depth: int, entry: Dict[str, Any], checkpoint=None) -> str:
         """
         Run the flow a flow step names. It gets what an agent step would (the request, and what led
         here), or its `input` template filled in; `query` (what memories save) stays the user's.
@@ -554,7 +612,7 @@ class Flow:
         def run(stop: Optional[threading.Event]) -> str:
             try:
                 result = flow.run(text, session_id=session_id, query=query, on_event=nested, cancel=stop,
-                                  depth=depth + 1)
+                                  depth=depth + 1, checkpoint=checkpoint)
             except FlowError as e:
                 entry["trace"] = e.trace
                 if e.stopped:

@@ -9,5 +9,6 @@ from .init import init, init_home
 from .new import new_deployment
 from .plan import plan
 from .run import run
+from .runs import resume, runs
 from .show import show
 from .verify import verify

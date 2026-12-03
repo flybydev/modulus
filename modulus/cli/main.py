@@ -78,6 +78,20 @@ def run(
         raise typer.Exit(1)
 
 
+@app.command(name="runs")
+def runs_command(deployment: Optional[str] = typer.Argument(None, help="Only this deployment's runs")) -> None:
+    """List runs that were paused (Ctrl+C), failed, or cut off when modulus stopped."""
+    commands.runs(deployment)
+
+
+@app.command()
+def resume(deployment: Optional[str] = typer.Argument(None, help="The deployment (default: choose from a list)"),
+           run: Optional[str] = typer.Argument(None, help="Which run: its number in `modulus runs`, or its id (default: the latest)")) -> None:
+    """Carry on with a paused, failed or cut-off run from the step it was on."""
+    if not commands.resume(deployment, run):
+        raise typer.Exit(1)
+
+
 @app.command()
 def show() -> None:
     """List the project's agents, flows and deployments."""

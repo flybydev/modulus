@@ -310,6 +310,8 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
     for name, step in flow.steps.items():
         where = f"Step '{name}'"
         if step.is_agent:
+            if not isinstance(step.params.get("previous_answer", True), bool):
+                yield f"{where} has invalid 'previous_answer': true (the default) or false"
             if step.agent not in project.agents:
                 yield (f"{where} uses agent '{step.agent}', which doesn't exist yet (agents/{step.agent}.toml): "
                        f"create it{one_of(project.agents)}")
