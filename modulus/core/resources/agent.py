@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import inspect
+import datetime
 import json
 import time
 from dataclasses import dataclass
@@ -25,8 +26,13 @@ NOTE_CHARS = 600
 TOOL_RESULT_CHARS = 300
 # Progress events show this much of a tool call's arguments and result
 EVENT_CHARS = 240
-# The same tool call, with the same result, this many times in one step: probably going round in circles
+# The same tool call, with the same result, this many times in one step: probably going round in circles.
+# The model is told so (not just the person watching), and after REPEAT_STOP times it has to answer.
 REPEAT_WARNING = 3
+REPEAT_STOP = 5
+REPEAT_NOTE = ("\n\n[modulus: this is the {n}th time you've made exactly this call and got exactly this result. "
+               "Doing it again won't change anything: read the result above, and fix what it says needs fixing "
+               "somewhere else, or try another approach.]")
 # Warn once a model's request fills this much of its context window
 CONTEXT_WARNING = 0.8
 
@@ -67,7 +73,8 @@ class MemoryEvent:
 
 class Agent:
     def __init__(self, name: str, llm: LLM, prompt: str = None, tools: Dict[str, Tool] = None,
-                 max_iter: int = DEFAULT_MAX_ITER, memories: List[Memory] = None, remember: str = "exchanges"):
+                 max_iter: int = DEFAULT_MAX_ITER, memories: List[Memory] = None, remember: str = "exchanges",
+                 today: bool = True):
         self.name = name
         self.llm = llm
         self.prompt = prompt
@@ -77,6 +84,8 @@ class Agent:
         self.memories = memories or []
         # "exchanges": save each request and answer to the agent's (writable) vector memories
         self.remember = remember
+        # Tell the model today's date: it doesn't know it, and takes its training year for "now"
+        self.today = today
         self.last_tool_calls: List[ToolCallRecord] = []
         self.last_memory_events: List[MemoryEvent] = []
         self.last_answered = False
@@ -92,7 +101,9 @@ class Agent:
         self.cancel = None
 
     def _system_prompt(self, injected_prompt: Optional[str], memory_context: Optional[str] = None) -> Optional[str]:
-        parts = [p for p in (self.prompt, injected_prompt, memory_context) if p]
+        # The date only, not the time, so the prompt (and a provider's prompt cache) changes once a day
+        date = f"Today is {datetime.date.today():%A, %-d %B %Y (%Y-%m-%d)}." if self.today else None
+        parts = [p for p in (self.prompt, injected_prompt, memory_context, date) if p]
         return "\n\n".join(parts) if parts else None
 
     # ----------------------------
@@ -298,6 +309,7 @@ class Agent:
             return response
 
         # Up to max_iter rounds of tool use, then one final turn without tools to force an answer
+        stuck = None
         for _ in range(self.max_iter):
             response = chat()
             messages.append(response.to_message())
@@ -319,19 +331,31 @@ class Agent:
                 repeats[key] = repeats.get(key, 0) + 1
                 if repeats[key] == REPEAT_WARNING:
                     warn(f"called {call.name}({_clip(arguments or '', 80)}) {REPEAT_WARNING} times with the same result")
+                if repeats[key] >= REPEAT_WARNING:
+                    result.content += REPEAT_NOTE.format(n=repeats[key])
+                if repeats[key] >= REPEAT_STOP:
+                    stuck = call.name
             for call, result in zip(response.tool_calls, results):
                 self.last_turns[-1]["calls"].append(len(self.last_tool_calls))
                 self.last_tool_calls.append(ToolCallRecord(call.name, call.arguments, result.content, result.is_error))
             messages.append(Message(role="tool", tool_results=results))
+            if stuck:
+                warn(f"stopped calling tools: it made the same {stuck} call {REPEAT_STOP} times with the same result")
+                break
 
-        # Out of tool budget: tools stay defined (providers require it when history contains tool
-        # calls), but we tell the model to stop calling them and ignore any further calls.
+        # Out of tool budget (or going round in circles): tools stay defined (providers require it
+        # when history contains tool calls), but we tell the model to stop calling them and ignore
+        # any further calls.
         messages.append(Message(role="user", content=(
+            f"You have made the same {stuck} call {REPEAT_STOP} times with the same result, so tools are "
+            "switched off. Answer now with what you have, and say plainly what didn't work and why."
+            if stuck else
             "You have reached the tool call limit. Do not call any more tools; "
             "answer now using the information you have."
         )))
         response = chat()
-        text = response.text or f"[{self.name} stopped after {self.max_iter} rounds of tool calls without answering]"
+        text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
+                                 f"[{self.name} stopped after {self.max_iter} rounds of tool calls without answering]")
         return text, bool(response.text)
 
 

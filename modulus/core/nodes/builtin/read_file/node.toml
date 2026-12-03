@@ -6,7 +6,7 @@
 name = "read_file"
 label = "Read file"
 version = "1.0.0"
-description = "Reads a file in the project. Its contents are the output."
+description = "Reads a file: text, a PDF or a Word file (.docx). Its text is the output."
 
 [[field]]
 key = "path"
@@ -14,7 +14,7 @@ kind = "string"
 required = true
 template = true
 placeholder = "data/{input}.md"
-hint = "Relative to the project; it can't point outside it"
+hint = "Relative to the project, or anywhere (~/Documents/report.pdf). A path built from {placeholders} must stay inside the project"
 
 [[field]]
 key = "missing"

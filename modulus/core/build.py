@@ -258,6 +258,7 @@ def build_agent(name: str, config_data: Dict[str, Any], reuse_memories: Optional
         max_iter=agent_config.params.get("max_tool_iterations", DEFAULT_MAX_ITER),
         memories=[memories[m] for m in agent_config.memory],
         remember=agent_config.params.get("remember", "exchanges"),
+        today=bool(agent_config.params.get("today", True)),
     )
     return agent, memories
 

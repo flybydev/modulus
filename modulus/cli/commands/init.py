@@ -76,7 +76,7 @@ input = "research"
 input_schema = { question = "string" }
 
 # A chat page at http://localhost:8080/chat, opened by `modulus run`
-[chat.chat]
+[web.chat]
 path = "/chat"
 input = "research"
 title = "Research"
@@ -167,21 +167,25 @@ def init(directory: str):
 HOME_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "home"
 
 
-def init_home(root=None, ollama_url=None) -> None:
+def init_home(root=None, ollama_url=None, update: bool = False) -> None:
     """
     Create the home project (~/.modulus, or $MODULUS_HOME) with the flow builder, or add the
-    builder's files to one that exists. Files already there are left as they are.
+    builder's files to one that exists. Files already there are left as they are, unless `update`:
+    then the builder's files are replaced with this version's (modulus.toml is still kept).
     """
     from modulus.core.project import home
 
     root = Path(root) if root else home()
     existed = (root / "modulus.toml").is_file()
-    added = []
+    added, updated = [], []
     for source in sorted(HOME_TEMPLATE.rglob("*")):
         if not source.is_file() or "__pycache__" in source.parts:
             continue
         target = root / source.relative_to(HOME_TEMPLATE)
         if target.exists():
+            if update and target.name != "modulus.toml" and target.read_bytes() != source.read_bytes():
+                shutil.copyfile(source, target)
+                updated.append(target.relative_to(root).as_posix())
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
@@ -191,12 +195,14 @@ def init_home(root=None, ollama_url=None) -> None:
         project_file.write_text(project_file.read_text(encoding="utf-8").replace(
             'OLLAMA_URL = "http://localhost:11434"', f'OLLAMA_URL = "{ollama_url}"'), encoding="utf-8")
 
-    if existed and not added:
-        print(f"{root} is already set up")
+    if existed and not added and not updated:
+        print(f"{root} is already set up" + (" and up to date" if update else " (--update brings the builder up to date)"))
         return
-    print(f"{'Added the flow builder to' if existed else 'Created'} {root}")
+    print(f"{'Updated the flow builder in' if existed else 'Created'} {root}")
     for path in added:
         print(f"  + {path}")
+    for path in updated:
+        print(f"  ~ {path}")
     print("  modulus run builder   describe an application, and the builder writes it here")
     print("  modulus run           pick a deployment to run")
     print("  modulus config        pick a deployment to edit")

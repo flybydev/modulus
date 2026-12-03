@@ -8,7 +8,7 @@ input = "analysis"
 input_schema = { question = "string" }
 trace = true
 
-[chat.chat]
+[web.chat]
 path = "/chat"
 input = "analysis"
 title = "Deception debate"

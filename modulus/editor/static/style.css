@@ -37,6 +37,7 @@
   --c-text: #8a6d3b;
   --c-api: #2f74b5;
   --c-chat: #1f8a7c;
+  --c-web: #1f8a7c;
   --c-terminal: #b5532f;
   --c-console: #6c737a;
   --c-file: #7f5fc0;
@@ -79,6 +80,7 @@
     --c-text: #c9a86a;
     --c-api: #5d9ddb;
     --c-chat: #4cb3a4;
+    --c-web: #4cb3a4;
     --c-terminal: #e0835f;
     --c-console: #9aa1a8;
     --c-file: #a48ad8;

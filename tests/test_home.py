@@ -57,13 +57,21 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
         "modulus.toml", "agents/builder.toml", "flows/build.toml", "deployments/builder.toml",
-        "prompts/builder.prompt", "functions/builder.py"}
+        "prompts/builder.prompt", "functions/builder.py", "functions/web.py", "functions/documents.py"}
     assert 'OLLAMA_URL = "http://10.0.0.5:11434"' in (home / "modulus.toml").read_text()
 
     # From anywhere, verify checks the home project
     result = runner.invoke(app, ["verify"])
     assert result.exit_code == 0 and "1 agents, 1 flows, 1 deployments" in result.output
     assert "already set up" in runner.invoke(app, ["init"]).output
+
+    # --update brings the builder's own files up to date, and keeps modulus.toml
+    (home / "prompts/builder.prompt").write_text("old")
+    (home / "functions/web.py").unlink()
+    result = runner.invoke(app, ["init", "--update"])
+    assert "~ prompts/builder.prompt" in result.output and "+ functions/web.py" in result.output
+    assert (home / "prompts/builder.prompt").read_text() != "old"
+    assert 'OLLAMA_URL = "http://10.0.0.5:11434"' in (home / "modulus.toml").read_text()
 
 
 def test_provider_settings_can_come_from_vars(tmp_path):
@@ -101,7 +109,7 @@ def test_choose_a_deployment(tmp_path, capsys):
     answers = iter(["9", "2"])
     assert choose_deployment(project, None, "run", ask=lambda _: next(answers), interactive=True) == "web"
     listing = capsys.readouterr().out
-    assert "terminal → f" in listing and "chat :9100 → f  On the web" in listing and "from 1 to 2" in listing
+    assert "terminal → f" in listing and "web :9100 → f  On the web" in listing and "from 1 to 2" in listing
     assert choose_deployment(project, None, "run", ask=lambda _: "", interactive=True) == "default"
     assert choose_deployment(project, None, "run", ask=lambda _: "web", interactive=True) == "web"
 
@@ -227,13 +235,16 @@ def test_the_builder_writes_files_and_hears_whats_wrong(builder_home):
     t = tools()
     before = t["baseline"]("")
     result = t["write_file"]("flows/quiz.toml", '[step.a]\nagent = "quizzer"')
-    assert result.startswith("Created flows/quiz.toml") and "agent 'quizzer', which doesn't exist" in result
+    # An agent that isn't written yet is for the next write, not a reason to write this file again
+    assert result.startswith("Created flows/quiz.toml.\nStill to write (writing this file again won't fix these")
+    assert "agent 'quizzer', which doesn't exist yet" in result
 
     class Ctx:
         outputs = {"baseline": before}
     verdict = json.loads(t["check"]("", Ctx()))
-    assert verdict["ok"] is False and verdict["problems"] == ["flows/quiz.toml: Step 'a' uses agent 'quizzer', "
-                                                              "which doesn't exist (agents/quizzer.toml)"]
+    assert verdict["ok"] is False and verdict["problems"] == [
+        "flows/quiz.toml: Step 'a' uses agent 'quizzer', which doesn't exist yet (agents/quizzer.toml): "
+        "create it, or use one of: builder"]
     assert t["write_file"]("agents/quizzer.toml", AGENT) == "Created agents/quizzer.toml."
     assert json.loads(t["check"]("", Ctx())) == {"ok": True}
     assert "quizzer" in t["list_project"]() and t["read_file"]("agents/quizzer.toml").startswith("\n[agent]")
@@ -253,3 +264,169 @@ def test_the_build_flow_sends_the_builder_back_until_its_work_checks_out(builder
     result = flows["build"].run("make a quiz")
     assert [e["step"] for e in result.trace] == ["baseline", "builder", "check", "builder", "check", "done"]
     assert result.output == "Added its agent too."
+
+
+def test_writing_the_same_mistake_again_is_pointed_out(builder_home):
+    write = tools()["write_file"]
+    first = write("flows/loop.toml", '[step.a]\nagent = "builder"\nnext = ["nowhere"]')
+    assert "Fix these in it, then write it again:\n- Step 'a' leads to step 'nowhere', which doesn't exist" in first
+    again = write("flows/loop.toml", '[step.a]\nagent = "builder"\nnext = ["nowhere"]')
+    assert "Writing it again didn't fix these" in again
+
+
+def test_create_agent_flow_and_deployment_write_a_working_app(builder_home):
+    t = {n: load_function(f"functions/builder.{n}") for n in ("create_agent", "create_flow", "create_deployment")}
+    result = t["create_agent"]("weather", "Tells the current weather", "You tell people the weather.",
+                               tools=["functions.web.http_get"])
+    assert "don't contain any URL" in result
+    result = t["create_agent"]("weather", "Tells the current weather",
+                               "Get it from https://api.open-meteo.com/v1/forecast?latitude=<lat>&longitude=<lon>",
+                               tools=["functions.web.http_get"])
+    assert result == "Replaced prompts/weather.prompt.\nReplaced agents/weather.toml."
+    agent = (builder_home / "agents/weather.toml").read_text()
+    assert 'function = "functions/web.http_get"' in agent and 'base_url = "@var:OLLAMA_URL"' in agent
+    assert 'model = "qwen3:14b"' in agent and "[memory.session]" in agent
+    assert t["create_flow"]("weather", "Answers weather questions", ["weather"]) == "Created flows/weather.toml."
+    result = t["create_deployment"]("weather", "Ask about the weather", "weather", title="Weather")
+    assert result == "Created deployments/weather.toml.\nStart it with: modulus run weather"
+    from modulus.cli.commands.verify import verify_project
+    assert verify_project(load_project(builder_home)) == []
+    deployment = load_project(builder_home).deployments["weather"]
+    assert {n.type for n in deployment.nodes.values()} == {"terminal", "flow"}
+
+    with pytest.raises(ValueError, match="needs a port"):
+        t["create_deployment"]("w2", "x", "weather", web=True)
+    with pytest.raises(ValueError, match="builder's own files"):
+        t["create_agent"]("builder", "x", "y")
+    # A tool whose file isn't written yet: the agent is written, and told what's still to write
+    result = t["create_agent"]("news", "News", "You read the news.", tools=["functions/news.headlines"])
+    assert "Still to write" in result and "functions/news.py doesn't exist yet" in result
+
+
+@pytest.mark.parametrize("ref, problem", [
+    ("functions.weather.get_weather", '"functions.weather.get_weather" should be a path, then the function: '
+                                      '"functions/weather.get_weather" (a / between the folder and the file)'),
+    ("functions/nope.get", "functions/nope.py doesn't exist yet: create it, with a function get in it"),
+    ("functions/web.get", "functions/web.py has no function get (it has: http_get)"),
+    ("functions/web.http_get", None),
+])
+def test_function_references_say_whats_wrong(builder_home, ref, problem):
+    from modulus.cli.commands.verify import function_problem
+    assert function_problem(ref) == problem
+
+
+def test_an_agent_repeating_itself_is_told_and_then_stopped():
+    from modulus.core.resources.agent import REPEAT_STOP
+
+    @function("Look something up")
+    def look(q: str) -> str:
+        return "nothing found"
+
+    llm = ScriptedLLM(*[tool_call("look", q="x")] * REPEAT_STOP, "I couldn't find it.")
+    agent = Agent("a", llm, tools={"look": Function("look", look)}, max_iter=10)
+    assert agent.message("find x") == "I couldn't find it."
+    results = [c.result for c in agent.last_tool_calls]
+    assert len(results) == REPEAT_STOP
+    assert "[modulus:" not in results[1] and "3th time" not in results[1] and "the 3th time" in results[2]
+    assert "switched off" in llm.messages[-1][-1].content
+    assert any("stopped calling tools" in w for w in agent.last_warnings)
+
+
+def test_a_tool_that_cant_load_is_reported_when_its_written(builder_home):
+    write = tools()["write_file"]
+    # The dice tool the builder once wrote: it uses Annotated without importing it
+    result = write("functions/dice.py", 'from modulus.core.resources.tool import function\n\n'
+                                        '@function("Roll dice")\ndef roll(dice: Annotated[str, "2d6"]) -> dict:\n'
+                                        '    return {}\n')
+    assert "loading it fails, so no agent using it can start: NameError: name 'Annotated' is not defined" in result
+    assert "on line 4" in result
+
+    result = write("functions/dice.py", 'import random\nfrom typing import Annotated\n'
+                                        'from modulus.core.resources.tool import function\n\n'
+                                        '@function("Roll a die")\ndef roll(sides: Annotated[int, "Sides"] = 6) -> int:\n'
+                                        '    return random.randint(1, sides)\n')
+    assert "Its tools: roll. Try each with try_tool" in result
+    assert "It returned: " in load_function("functions/builder.try_tool")("functions/dice.roll", '{"sides": 20}')
+
+
+def test_line_breaks_inside_strings_are_repaired(builder_home):
+    write = tools()["write_file"]
+    # What a model sends when the \n in "\n".join(...) arrives as a real line break
+    result = write("functions/lines.py", 'def join(items):\n    return "\n".join(items)\n')
+    assert "were real new lines" in result
+    assert load_function("functions/lines.join")(["a", "b"]) == "a\nb"
+    with pytest.raises(ValueError, match=r"syntax error on line 1 \(`def f\(:`\)"):
+        write("functions/bad.py", "def f(:\n    pass\n")
+
+
+def test_try_tool_shows_the_error_and_its_line(builder_home):
+    write, try_tool = tools()["write_file"], load_function("functions/builder.try_tool")
+    write("functions/calc.py", 'from modulus.core.resources.tool import function\n\n'
+                               '@function("Halve a number")\ndef halve(n: int) -> float:\n    return n / 0\n')
+    assert try_tool("functions/calc.halve", '{"n": 4}') == \
+        "It raised ZeroDivisionError: division by zero on line 5 (`return n / 0`)"
+    with pytest.raises(ValueError, match="no function nope"):
+        try_tool("functions/calc.nope")
+    with pytest.raises(ValueError, match="JSON object"):
+        try_tool("functions/calc.halve", "[1]")
+
+
+def test_the_build_check_catches_tools_that_wont_load(builder_home):
+    t = tools()
+    before = t["baseline"]("")
+    (builder_home / "functions/broken.py").write_text("import nonexistent_package\n\ndef go(x: str) -> str:\n    return x\n")
+    load_function("functions/builder.create_agent")("user", "Uses it", "Use go.", tools=["functions/broken.go"])
+
+    class Ctx:
+        outputs = {"baseline": before}
+    verdict = json.loads(t["check"]("", Ctx()))
+    assert verdict["ok"] is False
+    assert any(p.startswith("functions/broken.py: loading it fails") and "nonexistent_package" in p
+               for p in verdict["problems"]), verdict
+
+
+def test_a_web_node_was_once_called_chat():
+    parser = TomlParser()
+    old = parser.parse_deployment_text("d", '[deployment]\nport = 9\n[chat.page]\ninput = "f"\n[flow.f]\ninput = "page"')
+    new = parser.parse_deployment_text("d", '[deployment]\nport = 9\n[web.page]\ninput = "f"\n[flow.f]\ninput = "page"')
+    assert old.nodes["page"].type == new.nodes["page"].type == "web"
+
+
+def test_create_deployment_names_each_chat(builder_home):
+    create = load_function("functions/builder.create_deployment")
+    create("both", "x", "build", web=True, port=8300)
+    nodes = load_project(builder_home).deployments["both"].nodes
+    assert {(n.type, n.name) for n in nodes.values()} == {("terminal", "terminal"), ("web", "chat"), ("flow", "build")}
+    create("page", "x", "build", terminal=False, web=True, port=8301)
+    assert "[web.chat]" in (builder_home / "deployments/page.toml").read_text()
+
+
+def test_the_build_check_wants_new_tools_tried(builder_home):
+    t = tools()
+    before = t["baseline"]("")
+    t["write_file"]("functions/calc.py", 'from modulus.core.resources.tool import function\n\n'
+                                         '@function("Double a number")\ndef double(n: int) -> int:\n    return n * 2\n')
+    load_function("functions/builder.create_agent")("doubler", "Doubles", "Use double.", tools=["functions/calc.double"])
+
+    class Ctx:
+        outputs = {"baseline": before}
+    verdict = json.loads(t["check"]("", Ctx()))
+    assert verdict["problems"] == ["functions/calc.py: double hasn't been tried since it was written: call try_tool "
+                                   "with realistic arguments, check the result is right, and fix it if it isn't"]
+    assert load_function("functions/builder.try_tool")("functions/calc.double", '{"n": 4}') == "It returned: 8"
+    assert json.loads(t["check"]("", Ctx())) == {"ok": True}
+
+
+def test_new_creates_an_empty_deployment_to_build(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv(HOME_ENV, str(home))
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    runner.invoke(app, ["init"])
+    result = runner.invoke(app, ["new", "notes", "--description", 'Say "hi"'])
+    assert result.exit_code == 0 and "modulus config notes" in result.output
+    assert (home / "deployments/notes.toml").read_text() == '[deployment]\ndescription = "Say \\"hi\\""\n'
+    deployment = load_project(home).deployments["notes"]
+    assert deployment.nodes == {} and deployment.params["description"] == 'Say "hi"'
+    assert runner.invoke(app, ["new", "notes"]).exit_code == 1
+    assert "isn't a valid name" in runner.invoke(app, ["new", "bad name"]).output

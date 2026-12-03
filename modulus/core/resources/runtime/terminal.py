@@ -127,6 +127,8 @@ class Activity:
         self.output_tokens = 0
         self.stopping = False
         self.lock = threading.RLock()
+        # One spinner for the whole request: it animates by how long ago it was first drawn
+        self.spinner = Spinner("dots", style=ACCENT)
 
     # ---------- printing ----------
 
@@ -311,8 +313,8 @@ class Activity:
             if self.output_tokens:
                 details.append(f"↓ {tokens(self.output_tokens)} tokens")
             details.append("ctrl+c to stop")
-            line = Text.assemble((doing + "… ", ACCENT), (f"({' · '.join(details)})", "dim"))
-            parts.append(Spinner("dots", text=line, style=ACCENT))
+            self.spinner.update(text=Text.assemble((doing + "… ", ACCENT), (f"({' · '.join(details)})", "dim")))
+            parts.append(self.spinner)
             return Group(*parts)
 
 
@@ -360,29 +362,51 @@ class TerminalChat:
         self.console.print()
 
     def _read(self) -> Optional[str]:
-        """One message. In a terminal it's typed in a box between two rules, then shown as `> message`."""
+        """
+        One message. In a terminal it's typed under a rule, then shown as `> message`. With
+        prompt_toolkit installed, a second rule and the hint sit below the input and move down as it
+        wraps onto more lines; without it, nothing is drawn below the input, so wrapping can't
+        overwrite anything.
+        """
         if not self.interactive:
             line = sys.stdin.readline()
             return line.rstrip("\n") if line else None
-        try:
-            import readline  # noqa: F401  (line editing and history for input())
-        except ImportError:
-            pass
-        width = self.console.width
         self.console.print(Rule(style="dim"))
-        self.console.print()
-        self.console.print(Rule(style="dim"))
-        self.console.print(Text("  ? /help", style="dim"))
-        sys.stdout.write("\x1b[3A\r")
-        sys.stdout.flush()
-        text = input("> ")
+        session = self._prompt_session()
+        if session is not None:
+            # It erases what it drew when the message is sent, leaving the cursor under the top rule
+            text = session.prompt("> ", bottom_toolbar=lambda: self._box_bottom())
+            rows = 0
+        else:
+            text = input("> ")
+            rows = max(1, math.ceil((2 + len(text)) / max(self.console.width, 1)))
         # Replace the box with the message, as it will stay in the transcript
-        rows = max(1, math.ceil((2 + len(text)) / max(width, 1)))
         sys.stdout.write(f"\x1b[{rows + 1}A\r\x1b[J")
         sys.stdout.flush()
         if text.strip():
             self.console.print(Text("> " + text, style="bold"))
         return text
+
+    def _prompt_session(self):
+        """A prompt_toolkit session (it keeps the history between messages), or None if it isn't installed."""
+        if getattr(self, "_session", None) is None:
+            try:
+                from prompt_toolkit import PromptSession
+                from prompt_toolkit.styles import Style
+            except ImportError:
+                try:
+                    import readline  # noqa: F401  (line editing and history for input())
+                except ImportError:
+                    pass
+                self._session = False
+            else:
+                self._session = PromptSession(erase_when_done=True,
+                                              style=Style.from_dict({"bottom-toolbar": "noreverse"}))
+        return self._session or None
+
+    def _box_bottom(self):
+        from prompt_toolkit.formatted_text import ANSI
+        return ANSI(f"\x1b[2m{'─' * self.console.width}\n  ? /help · ctrl+c stops a reply · ctrl+d quits\x1b[0m")
 
     def run(self) -> None:
         self.banner()

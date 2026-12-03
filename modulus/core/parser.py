@@ -11,7 +11,7 @@ from tomlkit import parse
 from modulus.core.models import (AgentConfig, ConditionConfig, DeploymentConfig, EdgeConfig, EmbeddingConfig,
                                  FlowConfig, LLMConfig, MemoryConfig, NodeConfig, ProviderConfig, RouteConfig,
                                  StepConfig, ToolConfig, VarsConfig)
-from modulus.core.models.deployment import NODE_TYPES
+from modulus.core.models.deployment import NODE_ALIASES, NODE_TYPES
 from modulus.core.models.flow import AGENT_STEP, DEFAULT_MAX_ROUNDS, FLOW_STEP
 
 T = TypeVar('T')
@@ -371,12 +371,12 @@ class TomlParser():
             raise ValueError(f"[deployment] in {path} must be a table")
         nodes: Dict[str, NodeConfig] = {}
         for section, blocks in doc.items():
-            if section in NODE_TYPES:
+            if section in NODE_TYPES or section in NODE_ALIASES:
                 for node_name, block in blocks.items():
                     if node_name in nodes:
                         raise ValueError(f"{path}: [{section}.{node_name}] and [{nodes[node_name].type}.{node_name}] "
                                          f"have the same name; node names must be unique")
-                    nodes[node_name] = self.parse_node_block(section, node_name, block)
+                    nodes[node_name] = self.parse_node_block(NODE_ALIASES.get(section, section), node_name, block)
             elif section != "deployment":
                 _warn_unknown(section, ("deployment",) + NODE_TYPES, path)
 

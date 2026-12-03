@@ -8,7 +8,7 @@ input = "greet"
 input_schema = { message = "string" }
 trace = true
 
-[chat.chat]
+[web.chat]
 path = "/chat"
 input = "greet"
 title = "Greeter"

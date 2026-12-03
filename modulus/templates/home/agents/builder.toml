@@ -2,7 +2,8 @@
 description = "Writes agents, flows and deployments into this project from a description"
 prompt = "@file:prompts/builder.prompt"
 llm = "qwen"
-tools = ["list_project", "read_file", "write_file", "check_project"]
+tools = ["list_project", "read_file", "create_agent", "create_flow", "create_deployment", "write_file", "try_tool",
+         "check_project"]
 memory = ["session"]
 # Reading what exists, then writing a few files and fixing them, takes many tool calls
 max_tool_iterations = 24
@@ -35,9 +36,25 @@ function = "functions/builder.list_project"
 type = "function"
 function = "functions/builder.read_file"
 
+[tool.create_agent]
+type = "function"
+function = "functions/builder.create_agent"
+
+[tool.create_flow]
+type = "function"
+function = "functions/builder.create_flow"
+
+[tool.create_deployment]
+type = "function"
+function = "functions/builder.create_deployment"
+
 [tool.write_file]
 type = "function"
 function = "functions/builder.write_file"
+
+[tool.try_tool]
+type = "function"
+function = "functions/builder.try_tool"
 
 [tool.check_project]
 type = "function"

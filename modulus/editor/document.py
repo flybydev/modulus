@@ -26,7 +26,8 @@ from tomlkit.exceptions import ParseError
 KIND_SECTIONS = {
     "agent": ("agent", "provider", "llm", "embedding", "memory", "tool"),
     "flow": ("flow", "step"),
-    "deployment": ("deployment", "text", "api", "chat", "terminal", "flow", "console", "file"),
+    # "chat" is the earlier name of "web", kept so older files open
+    "deployment": ("deployment", "text", "api", "web", "chat", "terminal", "flow", "console", "file"),
     "project": ("vars",),
 }
 # Sections that are a single table ([agent], [flow], [vars]) rather than named blocks ([llm.qwen]).

@@ -4,6 +4,7 @@
 
 import errno
 import signal
+import sys
 import webbrowser
 from pathlib import Path
 
@@ -28,6 +29,21 @@ def config(port: int = 4815, open_browser: bool = True, host: str = "127.0.0.1",
         return
     focus = None
     project = load_project(".")
+    if deployment is not None and deployment not in project.deployments and \
+            f"deployments/{deployment}.toml" not in project.errors:
+        # A new application: offer to start it, rather than only saying it doesn't exist
+        from modulus.cli.commands.new import new_deployment
+        if not sys.stdin.isatty():
+            print(f"There's no deployment called {deployment}. Create it with: modulus new {deployment}")
+            return
+        try:
+            answer = input(f"There's no deployment called {deployment}. Create it? [Y/n] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if answer not in ("", "y", "yes") or not new_deployment(deployment):
+            return
+        project = load_project(".")
     if not everything and (project.deployments or deployment):
         focus = choose_deployment(project, deployment, "config")
         if focus is None:

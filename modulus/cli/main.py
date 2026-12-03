@@ -33,10 +33,20 @@ def main(ctx: typer.Context,
 @app.command()
 def init(ctx: typer.Context,
          directory: Optional[str] = typer.Argument(None, help="Where to create it (default: ~/.modulus, with the flow builder)"),
-         ollama: Optional[str] = typer.Option(None, help="The Ollama server the flow builder uses, e.g. http://192.168.1.10:11434")) -> None:
+         ollama: Optional[str] = typer.Option(None, help="The Ollama server the flow builder uses, e.g. http://192.168.1.10:11434"),
+         update: bool = typer.Option(False, "--update", help="Bring the flow builder's files in ~/.modulus up to date")) -> None:
     """Create a project: ~/.modulus with the flow builder, or a research example in another folder."""
     directory = directory or ctx.obj
-    commands.init(directory) if directory else commands.init_home(ollama_url=ollama)
+    commands.init(directory) if directory else commands.init_home(ollama_url=ollama, update=update)
+
+@app.command()
+def new(name: str = typer.Argument(..., help="The new deployment's name"),
+        description: str = typer.Option("", help="One line: what it's for")) -> None:
+    """Create an empty deployment, then build it with `modulus config <name>` (or `modulus run builder`)."""
+    if not commands.new_deployment(name, description):
+        raise typer.Exit(1)
+    typer.echo(f"  modulus config {name}   to build it as node graphs")
+
 
 @app.command()
 def verify(online: bool = typer.Option(False, help="Also check that Ollama servers are reachable and models are pulled")) -> None:

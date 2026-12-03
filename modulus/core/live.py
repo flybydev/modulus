@@ -160,7 +160,7 @@ class LiveDeployment:
                 new.config.port, new.config.host = old.port, old.host
             had_server = any(n.type in SERVER_NODES for n in old.nodes.values())
             if not had_server and new.serves_http:
-                notes.append("New api or chat nodes need a restart: this modulus run isn't serving HTTP")
+                notes.append("New api or web nodes need a restart: this modulus run isn't serving HTTP")
             self.deployment = new
             self.fingerprints = self._next_fingerprints
             self.version += 1
@@ -176,11 +176,11 @@ class LiveDeployment:
                 "changed": self.changed, "notes": self.notes}
 
     def summary(self) -> Dict[str, Any]:
-        """What the chat page lists for this deployment: its port, version and chat nodes."""
+        """What the chat page lists for this deployment: its port, version and web (chat page) nodes."""
         info = self.deployment.info()
         return {**self.status(), "port": info["port"], "serves_http": self.deployment.serves_http,
                 "chats": [{"name": n["name"], "title": n["title"], "path": n["path"], "flows": n["flows"]}
-                          for n in info["nodes"] if n["type"] == "chat"],
+                          for n in info["nodes"] if n["type"] == "web"],
                 "runs": [e.describe() for e in list(self.deployment.runs.values())]}
 
 

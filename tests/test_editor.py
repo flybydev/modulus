@@ -83,7 +83,8 @@ def test_doc_reports_problems_in_its_own_file(tmp_path, monkeypatch):
     init(".")
     (tmp_path / "flows/research.toml").write_text('[step.a]\nagent = "ghost"\n')
     doc = Project(tmp_path).doc("flow", "research")
-    assert doc["issues"] == ["Step 'a' uses agent 'ghost', which doesn't exist (agents/ghost.toml)"]
+    assert doc["issues"] == ["Step 'a' uses agent 'ghost', which doesn't exist yet (agents/ghost.toml): "
+                             "create it, or use one of: analyst, researcher, verifier"]
     assert Project(tmp_path).doc("deployment", "default")["issues"] == []
 
 

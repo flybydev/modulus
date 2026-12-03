@@ -218,12 +218,12 @@ function flowStarts() {
 }
 
 // Flag the edges that close a loop (they lead back to a node that's still upstream), as the runtime
-// does. In a deployment, wires into api and chat nodes carry responses back, so they count as loops.
+// does. In a deployment, wires into api, web and terminal nodes carry responses back, so they count as loops.
 function markLoops(list) {
   if (KIND !== "flow" && KIND !== "deployment") return;
   const out = new Map();
   for (const e of list) {
-    if (KIND === "deployment" && ["api", "chat", "terminal"].includes(e.to.section)) { e.loop = true; continue; }
+    if (KIND === "deployment" && ["api", "web", "chat", "terminal"].includes(e.to.section)) { e.loop = true; continue; }
     if (!out.has(e.from.id)) out.set(e.from.id, []);
     out.get(e.from.id).push(e);
   }
@@ -1258,7 +1258,7 @@ function renderInspector() {
       h("div", { class: "insp-title-big" }, SCHEMA[b.section].title || b.section),
       h("div", { class: "hint" }, KIND === "flow"
         ? "Place agents from the library, or nodes (HTTP, functions, templates) with A, then drag from a step's next or route port to the step it hands its answer to. Click a wire to give it a condition. Steps with routes choose one path; a route can loop back to an earlier step or end the flow. Drag from on error to handle a step's failures."
-        : "Add flows and connect them to inputs and outputs. An API or chat node sends each request to the node its output is wired to, and responds with what comes back into its response port. Run it with modulus run."),
+        : "Add flows and connect them to inputs and outputs. An API, web or terminal node sends each request to the node its output is wired to, and responds with what comes back into its response port. Run it with modulus run."),
     ));
   } else {
     const nameInput = h("input", {
@@ -2095,7 +2095,7 @@ function menuItems(q) {
         if (name) add("flow", { values: { flow: name }, name });
       } });
     }
-    for (const sec of ["api", "chat", "terminal", "text", "console", "file"]) {
+    for (const sec of ["api", "web", "terminal", "text", "console", "file"]) {
       if (fitsConnection(sec, m.connectFrom) && match(sec, SCHEMA[sec].desc)) {
         items.push({ group: "Inputs & outputs", section: sec, label: sec, desc: SCHEMA[sec].desc, run: () => add(sec) });
       }

@@ -23,7 +23,7 @@ from modulus.core.live import DEPLOYMENTS_ROUTE, RELOAD_ROUTE, START_ROUTE, TOKE
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.memory import ConversationMemory, Memory, VectorMemory
 
-# Routes the chat page uses. Under /_modulus so no api or chat node's path collides with them
+# Routes the chat page uses. Under /_modulus so no api or web node's path collides with them
 INFO_ROUTE = "/_modulus/info"
 VERSION_ROUTE = "/_modulus/version"
 MEMORY_ROUTE = "/_modulus/memory"
@@ -60,7 +60,7 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
               starter: Optional[Callable[[str], Dict[str, Any]]] = None) -> FastAPI:
     """
     Serve a Deployment, or a LiveDeployment (modulus.core.live) whose deployment can be swapped
-    while it runs. The api and chat routes look their node up on every request, so nodes added
+    while it runs. The api and web routes look their node up on every request, so nodes added
     or removed by a reload work right away. With a `token`, POST /_modulus/reload reloads it.
 
     `starter(name)` starts another deployment of the project (POST /_modulus/start, with the token),
@@ -68,8 +68,8 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
     started (name -> LiveDeployment), so the chat page on this port can talk to all of them:
 
         GET  /                                         the chat page
-        GET  /_modulus/deployments                     each deployment: port, version, chat nodes
-        POST /_modulus/deployments/<name>/chat/<node>  send to a chat node of any deployment
+        GET  /_modulus/deployments                     each deployment: port, version, web nodes
+        POST /_modulus/deployments/<name>/chat/<node>  send to a web node of any deployment
         POST /_modulus/deployments/<name>/stop[/<id>]  stop a request (or all of them)
 
     A request also stops when its client goes away (a closed or reloaded chat page, a cancelled
@@ -210,7 +210,7 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
 
     @app.get("/", include_in_schema=False)
     async def chat_page():
-        if find("/", "api", "chat") is not None and find("/", "chat") is None:
+        if find("/", "api", "web") is not None and find("/", "web") is None:
             raise HTTPException(405, "POST to this path")
         return FileResponse(STATIC_DIR / "chat.html", headers={"Cache-Control": "no-cache"})
 
@@ -225,8 +225,8 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
             raise HTTPException(404, f"No running deployment named '{name}'")
         deployment = other.deployment
         node = deployment.config.nodes.get(node_name)
-        if node is None or node.type != "chat":
-            raise HTTPException(404, f"Deployment {name} has no chat node named '{node_name}'")
+        if node is None or node.type != "web":
+            raise HTTPException(404, f"Deployment {name} has no web node named '{node_name}'")
         return await run_chat(deployment, node, request)
 
     @app.get(INFO_ROUTE)
@@ -263,15 +263,15 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
 
     add_memory_routes(app, lambda: live.deployment.memories)
 
-    # Last, so the routes above come first: api and chat nodes, by path
+    # Last, so the routes above come first: api and web nodes, by path
     @app.api_route("/{path:path}", methods=["GET", "POST"], include_in_schema=False)
     async def node_route(path: str, request: Request):
         deployment = live.deployment   # this request finishes on this version, even if a reload swaps it
         if request.method == "GET":
-            if find(path, "chat") is None:
+            if find(path, "web") is None:
                 raise HTTPException(404)
             return FileResponse(STATIC_DIR / "chat.html", headers={"Cache-Control": "no-cache"})
-        node = find(path, "api", "chat")
+        node = find(path, "api", "web")
         if node is None:
             raise HTTPException(404, f"Nothing in deployment {deployment.name} serves /{path.strip('/')}")
         return await (run_api if node.type == "api" else run_chat)(deployment, node, request)
@@ -347,7 +347,7 @@ logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
 
 
 class FastAPIServer:
-    """Serves a deployment's api and chat nodes in a background thread (see build_app)."""
+    """Serves a deployment's api and web nodes in a background thread (see build_app)."""
 
     def __init__(self, source, port: int, host: str = "0.0.0.0", token: Optional[str] = None,
                  hub: Optional[Dict[str, Any]] = None, starter: Optional[Callable[[str], Dict[str, Any]]] = None):

@@ -12,3 +12,5 @@
 [vars]
 # The Ollama server the agents use: base_url = "@var:OLLAMA_URL"
 OLLAMA_URL = "http://localhost:11434"
+# The model the flow builder gives the agents it creates
+APP_MODEL = "qwen3:14b"

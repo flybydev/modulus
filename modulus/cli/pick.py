@@ -17,11 +17,11 @@ def describe(config: DeploymentConfig) -> str:
     """What a deployment is, in a few words: how it's reached, and the flows it runs."""
     reached = []
     for node in config.nodes.values():
-        if node.type == "chat":
-            reached.append(f"chat :{config.port}" if config.port else "chat")
+        if node.type == "web":
+            reached.append(f"web :{config.port}" if config.port else "web")
         elif node.type == "api":
             reached.append(f"POST {node.path}")
-        elif node.type in ("terminal", "text"):
+        elif node.type in ("terminal", "text") or (node.type == "file" and not node.inputs):
             reached.append(node.type)
     flows = list(dict.fromkeys(n.flow for n in config.nodes.values() if n.type == "flow"))
     parts = [", ".join(dict.fromkeys(reached)), "→ " + ", ".join(flows) if flows else ""]

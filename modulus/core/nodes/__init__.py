@@ -75,6 +75,9 @@ class NodeContext:
     emit: Callable[[Dict[str, Any]], None] = lambda event: None
     input: str = ""
     cancel: Optional[threading.Event] = None      # set when the request is stopped
+    # The step's settings as written in the flow (with @var: and @env: filled in, but not {placeholders}):
+    # a node can tell a value the project chose from one built from the request
+    written: Dict[str, Any] = field(default_factory=dict)
 
     def stopped(self) -> bool:
         """Whether the request was stopped. A node that loops or waits should check it and return early."""
@@ -166,6 +169,7 @@ class NodeType:
         """Fill in template fields, call the node, and turn what it returns into text."""
         from modulus.core.nodes.text import as_text
         settings = {k: _resolve(v, ctx.vars) for k, v in {**self.defaults(), **config}.items()}
+        ctx.written = dict(settings)
         for f in self.fields:
             if f.get("template") and f["key"] in settings:
                 settings[f["key"]] = _render_all(settings[f["key"]], ctx)

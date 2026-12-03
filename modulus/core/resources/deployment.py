@@ -5,10 +5,10 @@
 """
 Runs a deployment: a graph of input/output nodes and flows.
 
-A value starts at a source node (a text node when the deployment starts, an api, chat or terminal
+A value starts at a source node (a text node when the deployment starts, an api, web or terminal
 node when a request arrives) and is passed to every node whose `input` is that node. Flow nodes run
 their flow on it and pass the output on; console and file nodes write it out; when it gets back to
-the api, chat or terminal node the request came in on, it becomes the response.
+the api, web or terminal node the request came in on, it becomes the response.
 """
 import json
 import secrets
@@ -93,7 +93,7 @@ class Deployment:
         return bool(self.nodes_of(*SERVER_NODES))
 
     def handle(self, origin: str, body: Any, on_event=None, event: Optional[Event] = None) -> Event:
-        """A request arrived at api/chat node `origin`: push it through and return the event with its response."""
+        """A request arrived at api/web node `origin`: push it through and return the event with its response."""
         text, session_id = request_text(body)
         return self.push(origin, text, session_id, on_event, event)
 
@@ -149,11 +149,28 @@ class Deployment:
         return [e.id for e in targets]
 
     def run_text_nodes(self) -> None:
-        for node in self.nodes_of("text"):
+        """Send each text node's text through once, and each file node without an input its file's text."""
+        from modulus.core.documents import DocumentError, read_document
+        for node in self.nodes_of("text", "file"):
+            if node.type == "file":
+                if node.inputs or not self.consumers.get(node.name):
+                    continue
+                try:
+                    text = read_document(self.file_path(node))
+                except DocumentError as e:
+                    print(f"[modulus] {node.name}: {e}", file=sys.stderr)
+                    continue
+            else:
+                text = str(node.params.get("text", ""))
             print(f"[modulus] {node.name}: running")
-            event = self.push(node.name, str(node.params.get("text", "")))
+            event = self.push(node.name, text)
             if event.error:
                 print(f"[modulus] {node.name}: {event.error['message']}", file=sys.stderr)
+
+    def file_path(self, node: NodeConfig) -> Path:
+        """A file node's file: its path (~ is your home folder), relative to the project unless it's absolute."""
+        path = Path(str(node.params.get("path") or f"{node.name}.txt")).expanduser()
+        return path if path.is_absolute() else self.root / path
 
     def _deliver_from(self, source: str, value: str, event: Event, depth: int) -> None:
         if depth > 50:
@@ -172,7 +189,7 @@ class Deployment:
             return
 
         if node.type == "file":
-            path = self.root / str(node.params.get("path") or f"{node.name}.txt")
+            path = self.file_path(node)
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("a" if node.params.get("append") else "w", encoding="utf-8") as f:
                 f.write(value + ("\n" if node.params.get("append") else ""))

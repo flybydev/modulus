@@ -4,7 +4,6 @@
 
 """Runs a Python function from the project, like a function tool but without a model choosing to call it."""
 import inspect
-import os
 
 from modulus.core.build import load_function
 
@@ -16,9 +15,11 @@ def run(input, config, ctx):
 
 
 def check(config):
+    # Imported here: the CLI package imports the node types
+    from modulus.cli.commands.verify import function_problem
+
     function = config.get("function")
     if isinstance(function, str):
-        if "." not in function:
-            yield "'function' should look like \"functions/file.fn\""
-        elif not os.path.isfile(function.rsplit(".", 1)[0] + ".py"):
-            yield f"'function' points to {function.rsplit('.', 1)[0]}.py, which doesn't exist"
+        problem = function_problem(function)
+        if problem:
+            yield f"'function' {problem}"

@@ -31,6 +31,7 @@ You can also use `pip` if you don't use `uv`.
 1. `modulus init --ollama http://localhost:11434` creates your home project, `~/.modulus`, with the flow builder in it (point `--ollama` at the Ollama server its agents should use).
 2. `modulus run builder` opens a chat with the builder in the terminal. Describe an application ("a science trivia quiz I can chat with"), and it writes the agents, flows and deployment into `~/.modulus`, checks them, and fixes what's wrong.
 3. `modulus run` asks which deployment to run, and runs it. `modulus config` asks which one to edit, and opens it as node graphs in the browser.
+4. To build one by hand instead, `modulus new <name>` creates an empty deployment, and `modulus config <name>` opens it (it offers to create one that doesn't exist yet).
 
 Or start from an example: `modulus init research` creates a project in `research/`, with three agents (researcher, analyst, verifier) in a loop and a deployment that serves it. Then `cd research`, `export OPENAI_API_KEY=...` (or point the agents at another provider, see [Providers](#providers)), and `modulus run` serves it on port 8080 and opens the chat page at `http://localhost:8080/`. Or call the API:
 
@@ -86,10 +87,10 @@ base_url = "@var:OLLAMA_URL"
 `modulus init` puts an application in `~/.modulus` that builds applications: `modulus run builder` chats with it in the terminal. Its `build` flow:
 
 1. notes the problems the project already has (`functions/builder.py`),
-2. runs the builder agent, which lists what the project has, then writes prompts, functions, agents, flows and a deployment with its tools. Each file is checked as it's written: one that can't be read isn't written, and the builder is told about any other problems so it can fix them,
+2. runs the builder agent, which lists what the project has, then writes the application. `create_agent`, `create_flow` and `create_deployment` write whole files from a few arguments (the model never types the boilerplate); `write_file` is for Python functions and flows with loops or routes. Each file is checked as it's written: one that can't be read isn't written, and the builder hears what's wrong, told apart into mistakes in that file and files it refers to that aren't written yet,
 3. checks the project like `modulus verify` and sends the builder back, up to three times, if its changes left new problems.
 
-It defaults to qwen3:14b on `OLLAMA_URL`. Its own files can't be changed through its tools. Follow-ups build on what it made ("now give it a chat page too"), and what it wrote is ordinary files, to edit in `modulus config` like any other.
+It defaults to qwen3:14b on `OLLAMA_URL`, and gives the agents it makes `APP_MODEL` from `modulus.toml`. When an app needs code a model can't stand in for (real randomness, exact dates or arithmetic, an API with a fixed recipe), the builder writes a tool in `functions/`. `write_file` loads it the way a running agent would and builds each tool's definition, so a missing import or an unsupported type hint is caught then, not when the app starts; a line break that a model sent inside a Python string is turned back into `\n`. `try_tool` runs a tool on example arguments, and the build check sends the builder back until every tool it wrote has been tried since its last change. Agents that need live data get `functions/web.http_get`, which fetches a URL, with the URLs of a public API written into their instructions (the builder knows a few that need no key: weather, Wikipedia, currency rates). Its own files can't be changed through its tools; `modulus init --update` brings them up to date with your version of Modulus, keeping `modulus.toml`. Follow-ups build on what it made ("now give it a chat page too"), and what it wrote is ordinary files, to edit in `modulus config` like any other.
 
 ## Agents
 
@@ -104,6 +105,7 @@ llm = "default"
 tools = ["search"]
 memory = ["session", "notes"]
 max_tool_iterations = 5
+today = true                # tell the model today's date (the default); it doesn't know it otherwise
 
 [provider.openai]
 type = "openai"
@@ -209,7 +211,7 @@ Modulus generates a JSON Schema from the function's type hints, `Annotated[...]`
 
 Supported types: `str`, `int`, `float`, `bool`, `list[T]`, `dict[str, T]`, `Optional[T]`, `Literal[...]`, and `Enum`. Tool names must match `^[a-zA-Z0-9_-]{1,64}$`.
 
-When an agent runs, the model can call any of its tools. Modulus validates the arguments against the schema, runs the function, and sends the result back (non-string results are JSON-encoded). Invalid arguments, unknown tools, and exceptions are returned to the model as errors so it can correct itself rather than crashing the task. This repeats until the model answers, up to `max_tool_iterations` rounds. The chat page, and API nodes with `trace = true`, show each tool call and its result.
+When an agent runs, the model can call any of its tools. Modulus validates the arguments against the schema, runs the function, and sends the result back (non-string results are JSON-encoded). Invalid arguments, unknown tools, and exceptions are returned to the model as errors so it can correct itself rather than crashing the task. This repeats until the model answers, up to `max_tool_iterations` rounds. The chat page, and API nodes with `trace = true`, show each tool call and its result. If the model makes exactly the same call with exactly the same result three times, the result it gets back says so; after five, its tools are switched off and it has to answer with what it has.
 
 ## Flows
 
@@ -329,7 +331,7 @@ A step with a `type` runs a node instead of an agent: no model call, just the no
 | `http` | Calls a URL. Its output is the response, or one field of it (`json_path`). With `output = "input"` it passes its input on unchanged, for pushing data out (webhooks, Slack, another service). | `url`, `method`, `headers`, `body` or `json`, `json_path`, `output` |
 | `function` | Runs a Python function on the input: `fn(text)`, or `fn(text, ctx)` to see earlier steps, the session and `[vars]`. What it returns is the output (non-text values become JSON). | `function = "functions/clean.strip_html"` |
 | `template` | Builds text from the input and earlier steps: combine answers, pull a field out of JSON, wrap text in instructions. | `template` |
-| `read_file` | Reads a file in the project. | `path`, `missing = "error" \| "empty"` |
+| `read_file` | Reads a file: text, a PDF or a Word file (.docx), whose text is the output (a PDF's pages marked `[Page N]`). A path written as it is can be anywhere (`~/Documents/report.pdf`); one built from `{placeholders}` must stay inside the project. | `path`, `missing = "error" \| "empty"` |
 | `write_file` | Writes its input to a file in the project, then passes the input on. | `path`, `append` |
 
 ```toml
@@ -404,7 +406,7 @@ input = "research"
 input_schema = { question = "string" }
 trace = false                 # true: respond {"output": ..., "trace": [what every step did]}
 
-[chat.chat]                   # chat with the flow in the chat page `modulus run` opens
+[web.chat]                    # chat with the flow in the chat page `modulus run` opens
 path = "/chat"
 input = "research"
 title = "Research"
@@ -417,16 +419,26 @@ input = ["ask", "chat"]       # each request from either runs the flow; the answ
 | Node | Output | Input |
 | --- | --- | --- |
 | `api` | each request's body | the response |
-| `chat` | each chat message | the reply |
+| `web` (`title`, `path`) | each message typed in the chat page | the reply |
 | `terminal` (`title`) | each message typed in the terminal | the reply |
 | `flow` | the flow's answer | runs the flow on what arrives |
 | `text` (`text = "Why is the sky blue?"`) | its text, once, when the deployment starts | |
 | `console` | | prints what arrives |
-| `file` (`path`, `append`) | | writes what arrives to a file |
+| `file` (`path`, `append`) | without an input: its file's text, once, when the deployment starts (a PDF's or Word file's too) | writes what arrives to a file |
 
-A `terminal` node is a chat in the terminal `modulus run` runs in, wired like a chat node (`[terminal.chat]` with `input = "<flow node>"`, and the flow node's `input = "chat"`). It doesn't need a port. See [Chatting in the terminal](#chatting-in-the-terminal).
+A `web` node is a chat page in the browser, and a `terminal` node is a chat in the terminal `modulus run` runs in. Both are wired the same way (`[terminal.chat]` with `input = "<flow node>"`, and the flow node's `input = "chat"`); only `web` needs a port. Files written before `web` was called that say `[chat.<name>]`, which still works. See [Chatting in the terminal](#chatting-in-the-terminal).
 
 Flows can be chained (`text → flow A → flow B → console`). A request body is turned into the flow's input like this: a plain-text body is used as it is, a JSON body with one string field becomes that string, and any other JSON body is passed on as JSON. A `session_id` field is taken out first and selects the conversation for agents with conversation memory.
+
+### Documents
+
+Agents can work with PDFs, Word files (.docx) and text files three ways:
+
+- **Ask about a file you name in the chat**: give the agent the tools `functions/documents.read_document` and `functions/documents.find_documents` (in the home project). `modulus run documents` in `~/.modulus` is such an app: "read ~/Downloads/report.pdf and tell me the main points", then ask follow-ups.
+- **The same file every time**: a `read_file` step before the agent (`path = "~/Documents/handbook.pdf"`, or `"@var:DOCUMENT"` to set it in `modulus.toml`), so every question arrives with the document's text.
+- **Many or long documents**: a vector memory with `sources = ["~/Documents/manuals/*.pdf"]`, so the agent is given the parts that match each question.
+
+PDFs are read with pypdf, or on macOS with the system's PDF reader when pypdf isn't installed. A scanned PDF has no text to read.
 
 ## Running
 
@@ -434,12 +446,12 @@ Flows can be chained (`text → flow A → flow B → console`). A request body 
 
 1. It checks the deployment. With `--all`, one with problems is skipped, with the reasons, and the others still start.
 2. It pulls any missing Ollama models its agents use.
-3. A deployment with `api` or `chat` nodes is served on its `port`, so its API endpoints are where its file says. Two deployments can't share a port, and `modulus verify` flags it if they do.
+3. A deployment with `api` or `web` nodes is served on its `port`, so its API endpoints are where its file says. Two deployments can't share a port, and `modulus verify` flags it if they do.
 4. It opens the chat page in your browser (`--no-open` to skip that).
 5. It sends each `text` node's text through its deployment once.
-6. With a `terminal` node, it chats in the terminal, while any `api` and `chat` nodes are served in the background. Leaving the chat stops the deployment.
+6. With a `terminal` node, it chats in the terminal, while any `api` and `web` nodes are served in the background. Leaving the chat stops the deployment.
 
-If the deployment has no `api`, `chat` or `terminal` nodes, it exits once the text has been processed, which makes deployments like `text → flow → file` batch jobs.
+If the deployment has no `api`, `web` or `terminal` nodes, it exits once the text has been processed, which makes deployments like `text → flow → file` batch jobs.
 
 ### Chatting in the terminal
 
@@ -456,7 +468,7 @@ Ctrl+C stops a reply (twice at the prompt to leave; Ctrl+D leaves too). Before e
 
 ### The chat page
 
-There's one chat page, at the root of any running deployment's port (`http://localhost:8080/`). The dropdown at its top left switches between the running deployments' chat nodes. A deployment with several chat nodes lists each one, and deployments without a chat node are shown but can't be selected. Each deployment keeps its own list of chats, and the page remembers the last one you used. A chat node's own path (`/chat`, `/chat_2`, ...) still opens the page with that chat selected, and still answers `POST` requests like an api node.
+There's one chat page, at the root of any running deployment's port (`http://localhost:8080/`). The dropdown at its top left switches between the running deployments' web nodes. A deployment with several web nodes lists each one, and deployments without one are shown but can't be selected. Each deployment keeps its own list of chats, and the page remembers the last one you used. A web node's own path (`/chat`, `/chat_2`, ...) still opens the page with that chat selected, and still answers `POST` requests like an api node.
 
 ### Seeing what a flow is doing
 
@@ -514,7 +526,7 @@ The sidebar lists the deployment, the flows it runs and their agents; the rest o
 
 - **Agent**: the agent and its providers, LLMs, embedding models, memories and tools, wired by reference. Prompts are kept in files. The agent's side panel previews its prompt; click it to edit it in a full-size editor (or **Write prompt** when it has none). Saving (`⌘S`) writes the agent's prompt file. For an agent without a prompt, that creates `prompts/<agent>.prompt` and points the agent at it. Prompts are optional, and duplicating an agent copies its prompt file.
 - **Flow**: agent steps. Double-click the canvas to place an agent from the library. Drag from a step's `next` port, or one of its route ports, to the step it passes its answer to. Loops are drawn dashed, with each route's label on its wire. Select nothing to see the flow's settings.
-- **Deployment**: flows from the library, plus `api`, `chat`, `terminal`, `text`, `console` and `file` nodes.
+- **Deployment**: flows from the library, plus `api`, `web`, `terminal`, `text`, `console` and `file` nodes.
 
 Double-click a step (or a deployment's flow node), or press `↵`, to open the agent (or flow) behind it. The breadcrumbs at the top lead back. Each file you've opened keeps its unsaved changes and undo history while you work on another, and the sidebar marks the ones with unsaved changes. Renaming an agent updates the flows that use it, and renaming a flow updates the deployments that run it.
 

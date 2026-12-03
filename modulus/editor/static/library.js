@@ -279,7 +279,7 @@ function libraryRow(kind, item, currentKey) {
   const dirty = current ? isDirty() : docCache.get(key)?.dirty;
   const sub = kind === "agent" ? [item.model, item.tools?.length ? `${item.tools.length} tool${item.tools.length > 1 ? "s" : ""}` : null].filter(Boolean).join(" · ")
     : kind === "flow" ? (item.agents || []).join(" → ")
-    : (item.nodes || []).filter(n => n.type === "api" || n.type === "chat").map(n => n.type).join(" · ") + (item.port ? ` :${item.port}` : "");
+    : (item.nodes || []).filter(n => ["api", "web", "terminal"].includes(n.type)).map(n => n.type).join(" · ") + (item.port ? ` :${item.port}` : "");
   const menuBtn = h("button", { class: "icon-btn lib-more", type: "button", title: "More", onclick: e => { e.stopPropagation(); fileMenu(kind, item.name, e.currentTarget); } },
     icon("M4 8h.01M8 8h.01M12 8h.01"));
   return h("div", {

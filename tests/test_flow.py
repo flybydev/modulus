@@ -330,6 +330,10 @@ def test_an_agent_needs_no_prompt(tmp_path):
     config = load_project(tmp_path).agent_resources("x")
     assert config["agent"].prompt == ""
     agent, _ = build_agent("x", config)
+    # Only the date, which the model doesn't know otherwise; `today = false` leaves it out
+    import datetime
+    assert agent._system_prompt(None) == f"Today is {datetime.date.today():%A, %-d %B %Y (%Y-%m-%d)}."
+    agent.today = False
     assert agent._system_prompt(None) is None
 
 

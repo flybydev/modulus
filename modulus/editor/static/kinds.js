@@ -66,11 +66,17 @@ function stepFields() {
 }
 
 // Deployment nodes whose output another node can take as its input
-const SOURCES = ["text", "api", "chat", "terminal", "flow"];
+const SOURCES = ["text", "api", "web", "chat", "terminal", "flow", "file"];
 const inputField = (extra = {}) => ({
   key: "input", kind: "refs", to: SOURCES, scalar: true, required: true,
   hint: "Each value that arrives here is handled on its own", ...extra,
 });
+
+const webFields = () => [
+  inputField({ label: "response", hint: "The node whose output is the chat's reply" }),
+  { key: "path", kind: "string", placeholder: "/<name>" },
+  { key: "title", kind: "string", placeholder: "Chat" },
+];
 
 const KIND_DEFS = {
   agent: {
@@ -197,13 +203,15 @@ const KIND_DEFS = {
         ],
         defaults: () => ({ input_schema: { message: "string" } }),
       },
+      web: {
+        desc: "A chat page in the browser, which `modulus run` opens",
+        fields: webFields(),
+        defaults: () => ({}),
+      },
+      // The earlier name of a web node: files that still say [chat.x] open as they are
       chat: {
-        desc: "A chat page that `modulus run` opens",
-        fields: [
-          inputField({ label: "response", hint: "The node whose output is the chat's reply" }),
-          { key: "path", kind: "string", placeholder: "/<name>" },
-          { key: "title", kind: "string", placeholder: "Chat" },
-        ],
+        desc: "A chat page in the browser (the earlier name of a web node)",
+        fields: webFields(),
         defaults: () => ({}),
       },
       terminal: {
@@ -228,9 +236,9 @@ const KIND_DEFS = {
         defaults: () => ({}),
       },
       file: {
-        desc: "Writes what arrives to a file",
+        desc: "Writes what arrives to a file. Without an input, reads the file (text, PDF or .docx) when the deployment starts",
         fields: [
-          inputField(),
+          inputField({ required: false, hint: "Leave empty to read the file instead, and send its text on when the deployment starts" }),
           { key: "path", kind: "string", placeholder: "out/<name>.txt" },
           { key: "append", kind: "bool" },
         ],
@@ -242,7 +250,7 @@ const KIND_DEFS = {
         title: "Deployment settings",
         desc: "Shown when nothing is selected",
         fields: [
-          { key: "port", kind: "number", placeholder: "8080", hint: "Where api and chat nodes are served" },
+          { key: "port", kind: "number", placeholder: "8080", hint: "Where api and web nodes are served" },
           { key: "host", kind: "string", placeholder: "0.0.0.0" },
         ],
         defaults: () => ({ port: { $toml: "8080" } }),

@@ -2,21 +2,21 @@
 port = 8100
 
 # One chat for both: a router agent sends questions to the ask flow and changes to the code flow
-[chat.main]
+[web.main]
 title = "Assistant"
 input = "assistant"
 
 # A chat that changes the code in workspace/: plan, code, test, review
-[chat.coder]
+[web.coder]
 title = "Coder"
 input = "code"
 
 # A chat that only answers questions about it
-[chat.questions]
+[web.questions]
 title = "Ask about the code"
 input = "ask"
 
-[chat.chat]
+[web.chat]
 input = "test"
 
 # POST /change {"message": "add a median function", "session_id": "..."}: the same as the Coder

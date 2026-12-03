@@ -130,11 +130,11 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
         everything: bool = False) -> bool:
     """
     Start a deployment (the named one, or one the user picks; with `everything`, all of them):
-    pull the Ollama models its agents need, serve its api and chat nodes, open the chat page, run
+    pull the Ollama models its agents need, serve its api and web nodes, open the chat page, run
     its text nodes once, and chat in the terminal if it has a terminal node. With `everything`, a
     deployment with problems is skipped and the others start. Returns False if none started.
 
-    They run in one process. Each serves its api and chat nodes on its own port, and every port
+    They run in one process. Each serves its api and web nodes on its own port, and every port
     serves the same chat page (at /), which can talk to any of them. While they run, `modulus
     apply` and the editor's Apply button reload them from the files on disk (see modulus.core.live),
     and start deployments that aren't running yet.
@@ -166,7 +166,7 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
         print("Fix the problems above (in `modulus config`, or the files), then press Apply or run "
               "`modulus apply` to start the rest.")
 
-    chat = next((live for live in runner.lives.values() if live.deployment.nodes_of("chat")), None)
+    chat = next((live for live in runner.lives.values() if live.deployment.nodes_of("web")), None)
     if chat is not None:
         chat_url = f"http://localhost:{chat.deployment.config.port}/"
         print(f"{Fore.GREEN}  chat: {chat_url}{Style.RESET_ALL}  (switch between deployments at the top left)")
@@ -179,7 +179,7 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
     for name in started:
         runner.lives[name].deployment.run_text_nodes()
 
-    # A terminal node: chat here, while any api and chat nodes are served in the background
+    # A terminal node: chat here, while any api and web nodes are served in the background
     terminals = [(name, node.name) for name in started for node in runner.lives[name].deployment.nodes_of("terminal")]
     if not runner.servers and not terminals:
         return True
