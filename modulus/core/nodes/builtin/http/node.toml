@@ -1,0 +1,55 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[node]
+name = "http"
+label = "HTTP request"
+version = "1.0.0"
+description = "Calls a URL. Fetch data into the flow (the response is the output), or push the flow's text out to a webhook or service (output = \"input\" passes the input on)."
+
+[[field]]
+key = "url"
+kind = "string"
+required = true
+template = true
+placeholder = "https://api.example.com/search?q={input|url}"
+
+[[field]]
+key = "method"
+kind = "enum"
+options = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+default = "GET"
+
+[[field]]
+key = "headers"
+kind = "dict"
+template = true
+hint = "e.g. { Authorization = \"Bearer {env.API_TOKEN}\" }"
+
+[[field]]
+key = "body"
+kind = "text"
+template = true
+placeholder = "{input}"
+hint = "Sent as is. Use json instead to send JSON"
+
+[[field]]
+key = "json"
+kind = "dict"
+template = true
+hint = "Sent as a JSON body, e.g. { text = \"{input}\" }"
+
+[[field]]
+key = "json_path"
+kind = "string"
+placeholder = "results.0.summary"
+hint = "Output just this field of a JSON response"
+
+[[field]]
+key = "output"
+kind = "enum"
+options = ["response", "input"]
+default = "response"
+hint = "input: pass the step's input on unchanged (for pushing data out)"
+

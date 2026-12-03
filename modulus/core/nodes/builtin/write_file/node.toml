@@ -1,0 +1,23 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[node]
+name = "write_file"
+label = "Write file"
+version = "1.0.0"
+description = "Writes the input to a file in the project, then passes the input on unchanged."
+
+[[field]]
+key = "path"
+kind = "string"
+required = true
+template = true
+placeholder = "out/{session_id}.md"
+hint = "Relative to the project; it can't point outside it"
+
+[[field]]
+key = "append"
+kind = "bool"
+default = false
+hint = "Add to the end of the file instead of replacing it"

@@ -1,0 +1,44 @@
+[deployment]
+port = 8100
+
+# One chat for both: a router agent sends questions to the ask flow and changes to the code flow
+[web.main]
+title = "Assistant"
+input = "assistant"
+
+# A chat that changes the code in workspace/: plan, code, test, review
+[web.coder]
+title = "Coder"
+input = "code"
+
+# A chat that only answers questions about it
+[web.questions]
+title = "Ask about the code"
+input = "ask"
+
+[web.chat]
+input = "test"
+
+# POST /change {"message": "add a median function", "session_id": "..."}: the same as the Coder
+# chat, for scripts and CI. With trace = true, the response shows what every step did.
+[api.change]
+path = "/change"
+input = "code"
+input_schema = { message = "string" }
+trace = true
+
+[flow.code]
+flow = "code"
+input = ["coder", "change"]
+
+[flow.ask]
+flow = "ask"
+input = "questions"
+
+[flow.assistant]
+flow = "assistant"
+input = "main"
+
+[flow.test]
+flow = "test"
+input = "chat"

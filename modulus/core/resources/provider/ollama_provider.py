@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 from typing import Optional
 
 import ollama
@@ -23,7 +27,14 @@ class OllamaProvider(Provider):
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
         self._client = ollama.Client(host=self.host, headers=headers)
 
-    def get_client(self):
+    def get_client(self, timeout: Optional[float] = None, own: bool = False):
+        """
+        The shared client, or a client of its own: with a `timeout` (seconds), one that gives up
+        after it; with own=True, one the caller may close to abort its request.
+        """
+        if timeout is not None or own:
+            headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
+            return ollama.Client(host=self.host, headers=headers, timeout=timeout)
         if self._client is None:
             self.connect()
 

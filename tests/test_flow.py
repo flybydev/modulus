@@ -1,0 +1,478 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Flow and deployment tests. Each agent gets a scripted LLM, so these run without models.
+"""
+import pytest
+
+from modulus.core.models import DeploymentConfig, FlowConfig, NodeConfig, RouteConfig, StepConfig
+from modulus.core.models.flow import EXIT
+from modulus.core.parser import TomlParser
+from modulus.core.resources.agent import Agent
+from modulus.core.resources.deployment import Deployment
+from modulus.core.resources.flow import Flow, pick_route
+
+from tests.test_memory import ScriptedLLM
+
+
+def agents(**replies):
+    """agent name -> Agent whose LLM replies with the given texts in order."""
+    return {name: Agent(name, ScriptedLLM(*texts)) for name, texts in replies.items()}
+
+
+def last_input(agent):
+    return agent.llm.messages[-1][-1].content
+
+
+def research_loop(max_rounds=3, verifier_routes=None):
+    routes = verifier_routes or [
+        RouteConfig("approved", EXIT, when="The answer is right"),
+        RouteConfig("revise", "researcher", when="Something is wrong"),
+    ]
+    return FlowConfig("research", start=["researcher"], max_rounds=max_rounds, steps={
+        "researcher": StepConfig("researcher", "researcher", next=["analyst"]),
+        "analyst": StepConfig("analyst", "analyst", next=["verifier"]),
+        "verifier": StepConfig("verifier", "verifier", routes=routes),
+    })
+
+
+def test_linear_flow_passes_the_request_and_the_previous_output():
+    team = agents(a=["from a"], b=["from b"])
+    flow = Flow(FlowConfig("f", steps={
+        "a": StepConfig("a", "a", next=["b"]),
+        "b": StepConfig("b", "b"),
+    }), team)
+
+    result = flow.run("why is the sky blue?")
+    assert result.output == "from b"
+    assert last_input(team["a"]) == "why is the sky blue?"
+    assert last_input(team["b"]) == "## Request\n\nwhy is the sky blue?\n\n## From a\n\nfrom a"
+    assert [t["step"] for t in result.trace] == ["a", "b"]
+
+
+def test_loop_runs_until_the_verifier_approves():
+    team = agents(
+        researcher=["draft 1", "draft 2"],
+        analyst=["analysis 1", "analysis 2"],
+        verifier=["Missing sources.\nROUTE: revise", "Final answer.\n**ROUTE: approved**"],
+    )
+    result = Flow(research_loop(), team).run("question")
+
+    assert result.output == "Final answer."
+    assert [t["step"] for t in result.trace] == ["researcher", "analyst", "verifier"] * 2
+    assert result.trace[2]["route"] == {"label": "revise", "to": "researcher", "how": "agent"}
+    assert result.trace[-1]["exit"] is True
+    # The second time round, the researcher sees its draft and the verifier's feedback (without the ROUTE line)
+    second = last_input(team["researcher"])
+    assert "## Your previous answer\n\ndraft 1" in second
+    assert "## From verifier\n\nMissing sources." in second
+    assert "ROUTE" not in second
+    # The verifier is told how to choose
+    assert "ROUTE: <label>" in team["verifier"].llm.systems[0]
+    assert "- approved: The answer is right" in team["verifier"].llm.systems[0]
+
+
+def test_max_rounds_stops_a_loop_that_never_approves():
+    team = agents(researcher=[], analyst=[], verifier=["no\nROUTE: revise"] * 5)
+    result = Flow(research_loop(max_rounds=2), team).run("question")
+
+    assert [t["step"] for t in result.trace].count("researcher") == 2
+    assert result.trace[-1]["dropped"] == ["researcher"]
+    assert result.output == "no"
+
+
+def test_a_matching_condition_beats_the_agents_choice():
+    routes = [
+        RouteConfig("approved", EXIT, contains="LGTM"),
+        RouteConfig("revise", "researcher", when="Something is wrong"),
+    ]
+    route, output, how = pick_route(routes, "LGTM, ship it\nROUTE: revise")
+    assert (route.label, output, how) == ("approved", "LGTM, ship it", "matched")
+
+    route, _, how = pick_route(routes, "needs work")
+    assert (route.label, how) == ("revise", "fallback")
+
+    route, _, how = pick_route([RouteConfig("a", EXIT, regex=r"^ok\b"), RouteConfig("b", EXIT)], "OK then")
+    assert (route.label, how) == ("a", "matched")
+
+
+def test_fan_out_waits_for_every_branch_before_joining():
+    team = agents(a=["A"], b=["B"], c=["C"], e=["E"], d=["D"])
+    flow = Flow(FlowConfig("f", steps={
+        "a": StepConfig("a", "a", next=["b", "c"]),
+        "b": StepConfig("b", "b", next=["d"]),
+        "c": StepConfig("c", "c", next=["e"]),
+        "e": StepConfig("e", "e", next=["d"]),
+        "d": StepConfig("d", "d"),
+    }), team)
+
+    result = flow.run("go")
+    steps = [t["step"] for t in result.trace]
+    assert steps.count("d") == 1 and steps[-1] == "d"
+    joined = last_input(team["d"])
+    assert "## From b\n\nB" in joined and "## From e\n\nE" in joined
+    assert result.output == "D"
+
+
+def test_parallel_ends_are_combined():
+    team = agents(a=["A"], b=["B"], c=["C"])
+    flow = Flow(FlowConfig("f", steps={
+        "a": StepConfig("a", "a", next=["b", "c"]),
+        "b": StepConfig("b", "b"),
+        "c": StepConfig("c", "c"),
+    }), team)
+    assert flow.run("go").output == "## b\n\nB\n\n## c\n\nC"
+
+
+def test_steps_with_no_incoming_edges_all_get_the_input():
+    team = agents(a=["A"], b=["B"], c=["C"])
+    flow = Flow(FlowConfig("f", steps={
+        "a": StepConfig("a", "a", next=["c"]),
+        "b": StepConfig("b", "b", next=["c"]),
+        "c": StepConfig("c", "c"),
+    }), team)
+    flow.run("go")
+    assert last_input(team["a"]) == last_input(team["b"]) == "go"
+
+
+def test_flow_file_parses_routes_and_start():
+    flow = TomlParser().parse_flow_text("research", """
+[flow]
+start = "researcher"
+max_rounds = 4
+
+[step.researcher]
+agent = "researcher"
+next = "analyst"
+
+[step.verifier]
+agent = "verifier"
+routes = [
+    { label = "approved", to = "@exit", when = "good" },
+    { label = "revise", to = "researcher", contains = "REVISE" },
+]
+""")
+    assert flow.start == ["researcher"] and flow.max_rounds == 4
+    assert [e.to for e in flow.steps["researcher"].next] == ["analyst"]
+    assert [r.label for r in flow.steps["verifier"].routes] == ["approved", "revise"]
+    assert flow.steps["verifier"].routes[1].deterministic
+
+
+# ----------------------------
+# Deployments
+# ----------------------------
+
+def research_deployment(team):
+    flow = Flow(research_loop(), team)
+    config = DeploymentConfig("default", 8080, nodes={
+        "ask": NodeConfig("ask", "api", ["research"], {"path": "/research", "trace": True}),
+        "chat": NodeConfig("chat", "chat", ["research"]),
+        "research": NodeConfig("research", "flow", ["ask", "chat"]),
+    })
+    return Deployment(config, {"research": flow})
+
+
+def approving_team():
+    return agents(researcher=[], analyst=[], verifier=["yes\nROUTE: approved"] * 4)
+
+
+def test_api_and_chat_nodes_serve_the_flow():
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+
+    client = TestClient(build_app(research_deployment(approving_team())))
+    body = client.post("/research", json={"question": "why?"}).json()
+    assert body["output"] == "yes"
+    assert [s["step"] for s in body["trace"][0]["steps"]] == ["researcher", "analyst", "verifier"]
+
+    reply = client.post("/chat", json={"message": "and?", "session_id": "s"}).json()
+    assert reply["output"] == "yes"
+    assert client.get("/chat").headers["content-type"].startswith("text/html")
+
+    info = client.get("/_modulus/info").json()
+    chat = next(n for n in info["nodes"] if n["name"] == "chat")
+    assert chat["path"] == "/chat" and chat["flows"] == ["research"]
+
+
+def test_plain_text_requests_and_bare_responses():
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+
+    team = agents(echo=["pong"])
+    flow = Flow(FlowConfig("echo", steps={"echo": StepConfig("echo", "echo")}), team)
+    config = DeploymentConfig("default", 8080, nodes={
+        "ping": NodeConfig("ping", "api", ["echo"]),
+        "echo": NodeConfig("echo", "flow", ["ping"]),
+    })
+    client = TestClient(build_app(Deployment(config, {"echo": flow})))
+    assert client.post("/ping", content="ping", headers={"content-type": "text/plain"}).json() == "pong"
+    assert last_input(team["echo"]) == "ping"
+
+
+def test_text_nodes_run_through_chained_flows_to_outputs(tmp_path, capsys):
+    team = agents(a=["first"], b=["second"])
+    flows = {
+        "one": Flow(FlowConfig("one", steps={"a": StepConfig("a", "a")}), team),
+        "two": Flow(FlowConfig("two", steps={"b": StepConfig("b", "b")}), team),
+    }
+    config = DeploymentConfig("batch", nodes={
+        "question": NodeConfig("question", "text", params={"text": "Why is the sky blue?"}),
+        "one": NodeConfig("one", "flow", ["question"]),
+        "two": NodeConfig("two", "flow", ["one"]),
+        "print": NodeConfig("print", "console", ["two"]),
+        "save": NodeConfig("save", "file", ["two"], {"path": "out/answer.md"}),
+    })
+    deployment = Deployment(config, flows, root=tmp_path)
+    assert not deployment.serves_http
+
+    deployment.run_text_nodes()
+    assert last_input(team["a"]) == "Why is the sky blue?"
+    assert last_input(team["b"]) == "first"
+    assert "[print] second" in capsys.readouterr().out
+    assert (tmp_path / "out/answer.md").read_text() == "second"
+
+
+# ----------------------------
+# Verify
+# ----------------------------
+
+def project_problems(tmp_path, files):
+    from modulus.cli.commands.verify import verify_project
+    from modulus.core.project import load_project
+
+    (tmp_path / "modulus.toml").write_text("")
+    (tmp_path / "prompts").mkdir()
+    (tmp_path / "prompts/p.prompt").write_text("hi")
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+    return verify_project(load_project(tmp_path))
+
+
+AGENT = """
+[agent]
+prompt = "hi"
+llm = "m"
+
+[provider.p]
+type = "ollama"
+
+[llm.m]
+provider = "p"
+model = "qwen3:8b"
+"""
+
+
+def test_init_creates_a_valid_project(tmp_path, monkeypatch):
+    from modulus.cli.commands.init import init
+    from modulus.cli.commands.verify import verify_project
+    from modulus.core.project import load_project
+
+    monkeypatch.chdir(tmp_path)
+    init(".")
+    project = load_project(".")
+    assert verify_project(project) == []
+    assert set(project.agents) == {"researcher", "analyst", "verifier"}
+    assert project.deployment().name == "default"
+
+
+@pytest.mark.parametrize("flow, message", [
+    ('[step.a]\nagent = "ghost"', "uses agent 'ghost'"),
+    ('[step.a]\nagent = "x"\nnext = ["b"]\n[step.b]\nagent = "x"\nnext = ["a"]', "set 'start'"),
+    ('[step.a]\nagent = "x"\n[step.b]\nagent = "x"\nroutes = [{ label = "l", to = "a" }, { label = "m", to = "@exit" }]\n'
+     '[flow]\nstart = "a"', "never reached"),
+    ('[step.a]\nagent = "x"\nroutes = [{ label = "l", to = "nope" }, { label = "m", to = "@exit" }]', "doesn't exist"),
+    ('[step.a]\nagent = "x"\nnext = ["a"]\nroutes = [{ label = "l", to = "@exit" }, { label = "m", to = "@exit" }]',
+     "both 'next' and 'routes'"),
+    ('[step.a]\nagent = "x"\nroutes = [{ label = "l", to = "@exit", regex = "(" }, { label = "m", to = "@exit" }]',
+     "invalid regex"),
+])
+def test_verify_flow_problems(tmp_path, flow, message):
+    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": flow})
+    assert any(message in p for p in problems), problems
+
+
+@pytest.mark.parametrize("deployment, message", [
+    ('[api.ask]\ninput = "f"\n[flow.f]\ninput = "q"\n[text.q]\ntext = "hi"', "never respond"),
+    ('[deployment]\nport = 1\n[console.out]\ninput = "nope"', "isn't a node"),
+    ('[api.ask]\ninput = "f"\n[flow.f]\ninput = "ask"', "Set a port"),
+    ('[deployment]\nport = 1\n[flow.g]\ninput = "q"\n[text.q]\ntext = "x"', "flow 'g', which doesn't exist"),
+    ('[deployment]\nport = 1\n[flow.f]\ninput = "f2"\n[flow.f2]\nflow = "f"\ninput = "f"', "feeds back into itself"),
+])
+def test_verify_deployment_problems(tmp_path, deployment, message):
+    problems = project_problems(tmp_path, {
+        "agents/x.toml": AGENT, "flows/f.toml": '[step.a]\nagent = "x"', "deployments/d.toml": deployment})
+    assert any(message in p for p in problems), problems
+
+
+def test_a_loop_saves_only_each_steps_final_answer():
+    from modulus.core.resources.memory import LocalConversationMemory
+
+    session = LocalConversationMemory("session")
+    team = agents(researcher=["draft 1", "draft 2"], analyst=[], verifier=["no\nROUTE: revise", "yes\nROUTE: approved"])
+    team["researcher"].memories = [session]
+    result = Flow(research_loop(), team).run("question", session_id="s1")
+
+    turns = session.history("s1", "researcher")
+    assert [(t.user, t.reply) for t in turns] == [("question", "draft 2")]
+    saves = [e for t in result.trace if t["step"] == "researcher" for e in t["memory"] if e["direction"] == "save"]
+    assert len(saves) == 1
+
+
+def test_an_agent_needs_no_prompt(tmp_path):
+    from modulus.core.build import build_agent
+    from modulus.core.project import load_project
+
+    problems = project_problems(tmp_path, {"agents/x.toml": AGENT.replace('prompt = "hi"\n', "")})
+    assert problems == []
+    config = load_project(tmp_path).agent_resources("x")
+    assert config["agent"].prompt == ""
+    agent, _ = build_agent("x", config)
+    # Only the date, which the model doesn't know otherwise; `today = false` leaves it out
+    import datetime
+    assert agent._system_prompt(None) == f"Today is {datetime.date.today():%A, %-d %B %Y (%Y-%m-%d)}."
+    agent.today = False
+    assert agent._system_prompt(None) is None
+
+
+def test_chat_can_stream_which_agent_is_working():
+    import json
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+
+    team = agents(researcher=[], analyst=[], verifier=["no\nROUTE: revise", "yes\nROUTE: approved"])
+    client = TestClient(build_app(research_deployment(team)))
+    with client.stream("POST", "/chat", json={"message": "why?", "stream": True}) as response:
+        assert response.headers["content-type"].startswith("application/x-ndjson")
+        events = [json.loads(line) for line in response.iter_lines() if line]
+
+    # Steps and flows only: agents also report each model call ("turn", "turn_done")
+    kinds = [(e["event"], e.get("step")) for e in events if e["event"] not in ("turn", "turn_done")]
+    assert kinds[0] == ("run", None) and events[0]["id"]
+    assert kinds[1] == ("flow", None)
+    assert kinds[2:5] == [("step", "researcher"), ("step_done", "researcher"), ("step", "analyst")]
+    verifier_done = [e for e in events if e["event"] == "step_done" and e["step"] == "verifier"]
+    assert [e["route"]["label"] for e in verifier_done] == ["revise", "approved"]
+    assert verifier_done[-1]["exit"] is True
+    second_researcher = [e for e in events if e["event"] == "step" and e["step"] == "researcher"][1]
+    assert second_researcher["round"] == 2 and second_researcher["from"] == ["verifier"]
+    assert events[-1]["event"] == "done" and events[-1]["output"] == "yes"
+    # The request itself isn't changed by asking for progress
+    assert last_input(team["researcher"]).startswith("## Request\n\nwhy?")
+
+
+def test_a_flow_without_steps_is_an_error_not_an_empty_answer():
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+
+    config = DeploymentConfig("default", 8080, nodes={
+        "chat": NodeConfig("chat", "chat", ["empty"]),
+        "empty": NodeConfig("empty", "flow", ["chat"]),
+    })
+    client = TestClient(build_app(Deployment(config, {"empty": Flow(FlowConfig("empty"), {})})), raise_server_exceptions=False)
+    assert client.post("/chat", json={"message": "hi"}).status_code == 500
+    lines = [l for l in client.post("/chat", json={"message": "hi", "stream": True}).text.splitlines() if l]
+    assert "has no steps" in lines[-1] and '"error"' in lines[-1]
+
+
+def test_run_refuses_a_deployment_with_problems(tmp_path, monkeypatch, capsys):
+    from modulus.cli.commands.init import init
+    from modulus.cli.commands.run import run
+
+    monkeypatch.chdir(tmp_path)
+    init(".")
+    (tmp_path / "flows/research.toml").write_text('[flow]\ndescription = ""\n')
+    (tmp_path / "flows/unused.toml").write_text('[step.a]\nagent = "ghost"\n')   # not in the deployment: ignored
+    assert run(open_browser=False, pull=False) is False
+    out = capsys.readouterr().out
+    assert "flows/research.toml: The flow has no steps yet" in out and "unused" not in out
+
+
+class ThinkingLLM:
+    """Thinks, then answers, streaming both when asked (like Ollama with think = true)."""
+
+    def __init__(self, thinking, text, stop_reason="end_turn"):
+        self.thinking, self.text, self.stop_reason = thinking, text, stop_reason
+        self.streamed = False
+
+    def get_model(self):
+        return "thinker"
+
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        from modulus.core.resources.llm.messages import LLMResponse
+        if on_delta:
+            self.streamed = True
+            for word in self.thinking.split(" "):
+                on_delta("thinking", word + " ")
+            on_delta("text", self.text)
+        return LLMResponse(text=self.text, thinking=self.thinking, stop_reason=self.stop_reason)
+
+
+def test_thinking_streams_live_and_is_kept_in_the_trace():
+    import json
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+
+    verifier = Agent("verifier", ThinkingLLM("check the claim against the evidence", "Looks right.\nROUTE: approved"))
+    team = {**agents(researcher=[], analyst=[]), "verifier": verifier}
+    client = TestClient(build_app(research_deployment(team)))
+    with client.stream("POST", "/chat", json={"message": "why?", "stream": True}) as response:
+        events = [json.loads(line) for line in response.iter_lines() if line]
+
+    deltas = [e for e in events if e["event"] == "delta"]
+    assert {e["step"] for e in deltas} == {"verifier"}
+    assert "".join(e["text"] for e in deltas if e["kind"] == "thinking").strip() == "check the claim against the evidence"
+    assert [e["text"] for e in deltas if e["kind"] == "text"] == ["Looks right.\nROUTE: approved"]
+    done = events[-1]
+    step = done["trace"][0]["steps"][-1]
+    assert done["output"] == "Looks right." and step["thinking"] == "check the claim against the evidence"
+    assert "truncated" not in step
+
+    # An API request streams too (so it can be stopped between tokens), and keeps the thinking in its trace
+    body = client.post("/research", json={"question": "why?"}).json()
+    assert body["output"] == "Looks right." and body["trace"][0]["steps"][-1]["thinking"]
+
+
+def test_a_reply_cut_off_by_max_tokens_is_flagged():
+    agent = Agent("verifier", ThinkingLLM("thinking for a long time", "", stop_reason="max_tokens"))
+    result = Flow(FlowConfig("f", steps={"v": StepConfig("v", "verifier")}), {"verifier": agent}).run("q")
+    assert result.trace[0]["truncated"] is True
+
+
+def test_verify_flags_deployments_sharing_a_port(tmp_path):
+    chat = '[deployment]\nport = 8080\n[chat.c]\ninput = "f"\n[flow.f]\ninput = "c"'
+    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": '[step.a]\nagent = "x"',
+                                           "deployments/a.toml": chat, "deployments/b.toml": chat})
+    assert problems == ["deployments/b.toml: port 8080 is also used by deployment a; "
+                        "modulus run starts every deployment, so give it another port"]
+
+
+def test_one_chat_page_reaches_every_running_deployment():
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+    from modulus.core.resources.runtime.fastapi_runtime import _Fixed
+
+    def deployment(name, port, reply, chats):
+        team = agents(echo=[reply] * 5)
+        flow = Flow(FlowConfig("f", steps={"echo": StepConfig("echo", "echo")}), team)
+        nodes = {c: NodeConfig(c, "chat", ["f"], {"title": c.upper()}) for c in chats}
+        nodes["f"] = NodeConfig("f", "flow", list(chats))
+        return Deployment(DeploymentConfig(name, port, nodes=nodes), {"f": flow})
+
+    a = deployment("default", 8090, "from default", ["chat"])
+    b = deployment("research_station", 8091, "from research", ["chat", "chat_2"])
+    hub = {"default": _Fixed(a), "research_station": _Fixed(b)}
+    client = TestClient(build_app(a, hub=hub))   # the server on default's port
+
+    assert client.get("/").headers["content-type"].startswith("text/html")
+    listed = {d["deployment"]: d for d in client.get("/_modulus/deployments").json()}
+    assert listed["default"]["home"] and not listed["research_station"]["home"]
+    assert listed["research_station"]["port"] == 8091
+    assert [c["name"] for c in listed["research_station"]["chats"]] == ["chat", "chat_2"]
+
+    assert client.post("/_modulus/deployments/research_station/chat/chat_2", json={"message": "hi"}).json()["output"] == "from research"
+    assert client.post("/_modulus/deployments/default/chat/chat", json={"message": "hi"}).json()["output"] == "from default"
+    assert client.post("/_modulus/deployments/nope/chat/chat", json={"message": "hi"}).status_code == 404
+    assert client.post("/_modulus/deployments/default/chat/f", json={"message": "hi"}).status_code == 404

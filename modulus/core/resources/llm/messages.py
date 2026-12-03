@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """
 Provider-neutral conversation types. Each LLM adapter translates these to and from its
 provider's wire format (OpenAI Responses items, Anthropic content blocks, Ollama messages).
@@ -47,6 +51,11 @@ class LLMResponse:
     tool_calls: List[ToolCall] = field(default_factory=list)
     # Normalized: "end_turn", "tool_use", "max_tokens", or the provider's raw value
     stop_reason: Optional[str] = None
+    # A reasoning model's thinking, when the provider returns it (Ollama with think = true)
+    thinking: str = ""
+    # Tokens in the request (the whole conversation so far) and in the reply, when the provider says
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
 
     def to_message(self) -> Message:
         return Message(role="assistant", content=self.text, tool_calls=list(self.tool_calls))

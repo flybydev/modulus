@@ -6,6 +6,8 @@ authors = [
     {name = "Micky Abir",email = "micky.abir@gmail.com"}
 ]
 readme = "README.md"
+license = "MPL-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.9,<4.0"
 dependencies = [
     "tomlkit (>=0.13.3,<0.14.0)",
@@ -19,6 +21,8 @@ dependencies = [
     "numpy>=2.0.2",
     "anthropic>=0.64.0",
     "ollama>=0.4.0",
+    "prompt_toolkit>=3.0",
+    "pypdf>=4.0",
 ]
 
 
@@ -31,3 +35,7 @@ build-backend = "poetry.core.masonry.api"
 
 [project.scripts]
 modulus = "modulus.main:main"
+
+[tool.pytest.ini_options]
+# examples/coder/workspace has a deliberately failing test, for the coding agent to fix
+testpaths = ["tests"]

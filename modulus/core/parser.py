@@ -1,11 +1,31 @@
-import difflib
-from pathlib import Path
-from tomlkit import parse
-from typing import Callable, Type, TypeVar, Any, Dict, cast
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from modulus.core.models import AgentConfig, DeploymentConfig, LLMConfig, MemoryConfig, EmbeddingConfig, TaskConfig, ToolConfig, VarsConfig, ProviderConfig
+import difflib
+import re
+from typing import Callable, Type, TypeVar, Any, Dict, List, cast
+
+from tomlkit import parse
+
+from modulus.core.models import (AgentConfig, ConditionConfig, DeploymentConfig, EdgeConfig, EmbeddingConfig,
+                                 FlowConfig, LLMConfig, MemoryConfig, NodeConfig, ProviderConfig, RouteConfig,
+                                 StepConfig, ToolConfig, VarsConfig)
+from modulus.core.models.deployment import NODE_ALIASES, NODE_TYPES
+from modulus.core.models.flow import AGENT_STEP, DEFAULT_MAX_ROUNDS, FLOW_STEP
 
 T = TypeVar('T')
+
+NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+
+# Comparisons a condition can make on a JSON field
+CONDITION_OPS = ("==", "!=", ">", ">=", "<", "<=", "contains", "in", "exists")
+CONDITION_KEYS = {"contains", "regex", "json", "op", "value", "function", "not"}
+# Settings every step has, whatever its type; the rest of a step's keys belong to its type
+STEP_SETTINGS = {"type", "agent", "flow", "next", "routes", "retries", "retry_delay", "timeout", "on_error"}
+
+# The named blocks an agent file can hold besides its [agent] table. Their names are local to the file.
+AGENT_SECTIONS = ("provider", "llm", "embedding", "memory", "tool")
 
 
 def _get_required_opt_typed(
@@ -27,18 +47,31 @@ def _get_required_opt_typed(
     return cast(T, value)
 
 
+def _names(value: Any, owner: str, key: str) -> List[str]:
+    """A name or a list of names (agent.memory, flow.start, step.next)."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return [str(v) for v in value]
+    raise ValueError(f"{owner} has invalid type for '{key}': expected a name or a list of names")
+
+
+def _warn_unknown(section: str, known, path: str) -> None:
+    suggestion = difflib.get_close_matches(section, known, n=1)
+    hint = f" (did you mean [{suggestion[0]}.…]?)" if suggestion else ""
+    print(f"[modulus] warning: ignoring unknown section [{section}] in {path}{hint}")
+
+
 class TomlParser():
     def __init__(self) -> None:
         self.resource_parsers: Dict[str, Callable[[str, Dict[str, Any]], Any]] = {
-            "agent": self.parse_agent_block,
-            "deployment": self.parse_deployment_block,
             "embedding": self.parse_embedding_block,
             "llm": self.parse_llm_block,
             "memory": self.parse_memory_block,
             "provider": self.parse_provider_block,
-            "task": self.parse_task_block,
             "tool": self.parse_tool_block,
-            "vars": lambda name, block: self.parse_vars_block(block),
         }
 
     def parse_provider_block(self, name: str, block: Dict[str, Any]) -> ProviderConfig:
@@ -115,28 +148,6 @@ class TomlParser():
             params=params
         )
 
-    def parse_task_block(self, name: str, block: Dict[str, Any]) -> TaskConfig:
-        """
-        Parse a single [task.name] block into an TaskConfig instance.
-        """
-        description = block.get("description", "")
-        flow: list[str] = _get_required_opt_typed("task", name, "flow", block, list)
-        input_schema: Dict[str, str] = _get_required_opt_typed("task", name, "input_schema", block, dict)
-        output_schema: Dict[str, str] = _get_required_opt_typed("task", name, "output_schema", block, dict)
-        output_intermediate: bool = block.get("output_intermediate", False)
-        known_keys = {"description", "flow", "input_schema", "output_schema"}
-        params = {k: v for k, v in block.items() if k not in known_keys}
-
-        return TaskConfig(
-            name=name,
-            description=description,
-            flow=flow,
-            input_schema=input_schema,
-            output_schema=output_schema,
-            output_intermediate=output_intermediate,
-            params=params
-        )
-
     def parse_tool_block(self, name: str, block: Dict[str, Any]) -> ToolConfig:
         """
         Parse a single [tool.name] block into an ToolConfig instance.
@@ -151,96 +162,261 @@ class TomlParser():
             params=params
         )
 
-    def parse_agent_block(self, name: str, block: Dict[str, Any]) -> AgentConfig:
-        """
-        Parse a single [agent.name] block into an AgentConfig instance.
-        """
-        prompt: str = _get_required_opt_typed("agent", name, "prompt", block, str)
-        llm: str = _get_required_opt_typed("agent", name, "llm", block, str)
-        tools: list[str] = _get_required_opt_typed("agent", name, "tools", block, list)
-        # One memory or a list of them (e.g. a conversation plus a vector store)
-        memory = block.get("memory")
-        if isinstance(memory, str):
-            memory = [memory]
-        elif memory is not None and not isinstance(memory, list):
-            raise ValueError(f"agent.{name} has invalid type for 'memory': expected a name or a list of names")
-
-        known_keys = {"prompt", "llm", "tools", "memory"}
-        params = {k: v for k, v in block.items() if k not in known_keys}
-
-        return AgentConfig(
-            name=name,
-            prompt=prompt,
-            llm=llm,
-            tools=tools,
-            memory=[str(m) for m in memory or []],
-            params=params
-        )
-
-    def parse_deployment_block(self, name: str, block: Dict[str, Any]) -> DeploymentConfig:
-        """
-        Parse a single [tool.name] block into an ToolConfig instance.
-        """
-        runtime: str = _get_required_opt_typed("deployment", name, "runtime", block, str)
-        expose: list[str] = _get_required_opt_typed("deployment", name, "expose", block, list)
-        port: int = _get_required_opt_typed("deployment", name, "port", block, int)
-
-        return DeploymentConfig(
-            name=name,
-            runtime=runtime,
-            expose=expose,
-            port=port,
-        )
-
     def parse_vars_block(self, block: Dict[str, Any]) -> VarsConfig:
         """
         Parse the [vars] block (treated as a single-entry config).
         """
         return VarsConfig(values=dict(block))
 
-    def parse(self, toml_path: str) -> Dict[str, Dict[str, Any]]:
-        """
-        Parse the TOML file and dispatch to resource-specific parsers.
-        Returns a dict of resource type -> dict of resource name -> resource instance.
-        Example:
-        {
-            "llm": {
-                "default": LLMConfig(...),
-                "retriever": LLMConfig(...)
-            },
-            "tool": {
-                ...
-            }
-        }
-        """
-        toml_content = Path(toml_path).read_text(encoding="utf-8")
-        return self.parse_text(toml_content, toml_path)
 
-    def parse_text(self, toml_content: str, toml_path: str = "modulus.toml") -> Dict[str, Dict[str, Any]]:
+    def parse_agent_block(self, name: str, block: Dict[str, Any]) -> AgentConfig:
         """
-        Same as `parse`, but from TOML text already in memory. `toml_path` is only used in messages.
+        Parse the [agent] table of agents/<name>.toml into an AgentConfig instance.
         """
-        doc = parse(toml_content)
+        # Optional: an agent without a prompt answers with just its model's defaults
+        prompt = block.get("prompt", "")
+        if not isinstance(prompt, str):
+            raise ValueError(f"agent {name} has invalid type for 'prompt': expected text or \"@file:<path>\"")
+        llm: str = _get_required_opt_typed("agent", name, "llm", block, str)
+        tools = block.get("tools", [])
+        if not isinstance(tools, list):
+            raise ValueError(f"agent {name} has invalid type for 'tools': expected a list of names")
+        # One memory or a list of them (e.g. a conversation plus a vector store)
+        memory = _names(block.get("memory"), f"agent {name}", "memory")
 
-        results = {}
+        known_keys = {"prompt", "llm", "tools", "memory", "description"}
+        params = {k: v for k, v in block.items() if k not in known_keys}
 
-        for resource_type, resource_blocks in doc.items():
-            if resource_type not in self.resource_parsers:
-                suggestion = difflib.get_close_matches(resource_type, self.resource_parsers, n=1)
-                hint = f" (did you mean [{suggestion[0]}.…]?)" if suggestion else ""
-                print(f"[modulus] warning: ignoring unknown section [{resource_type}] in {toml_path}{hint}")
+        return AgentConfig(
+            name=name,
+            prompt=prompt,
+            llm=llm,
+            tools=[str(t) for t in tools],
+            memory=memory,
+            description=str(block.get("description", "")),
+            params=params
+        )
+
+    def parse_condition(self, owner: str, block: Any) -> ConditionConfig:
+        """An `if = { ... }` table (see ConditionConfig)."""
+        if not isinstance(block, dict) or not block:
+            raise ValueError(f"{owner}: 'if' should be a table like {{ contains = \"text\" }}")
+        unknown = set(block) - CONDITION_KEYS
+        if unknown:
+            raise ValueError(f"{owner}: 'if' has unknown key(s) {', '.join(sorted(unknown))} "
+                             f"(use {', '.join(sorted(CONDITION_KEYS))})")
+        if not any(k in block for k in ("contains", "regex", "json", "function")):
+            raise ValueError(f"{owner}: 'if' needs contains, regex, json or function")
+        op = block.get("op")
+        if op is not None and op not in CONDITION_OPS:
+            raise ValueError(f"{owner}: 'op' is '{op}'; use one of {' '.join(CONDITION_OPS)}")
+        if op is not None and "json" not in block:
+            raise ValueError(f"{owner}: 'op' compares a JSON field, so it needs 'json' (the field's path)")
+        for key in ("contains", "regex", "json", "function"):
+            if key in block and not isinstance(block[key], str):
+                raise ValueError(f"{owner}: '{key}' in 'if' should be text")
+        return ConditionConfig(
+            contains=block.get("contains"), regex=block.get("regex"), json=block.get("json"),
+            op=op, value=block.get("value"), function=block.get("function"), negate=bool(block.get("not", False)),
+        )
+
+    def parse_edge(self, owner: str, edge: Any) -> EdgeConfig:
+        """An entry of `next`: a step name, or { to = "...", if = { ... } }, or { to = "...", else = true }."""
+        if isinstance(edge, str):
+            return EdgeConfig(edge)
+        if not isinstance(edge, dict):
+            raise ValueError(f"{owner}: each entry of 'next' is a step name or {{ to = \"step\", if = {{ ... }} }}")
+        to = edge.get("to")
+        if not isinstance(to, str) or not to:
+            raise ValueError(f"{owner}: an entry of 'next' is missing 'to' (the step it leads to)")
+        unknown = set(edge) - {"to", "if", "else"}
+        if unknown:
+            raise ValueError(f"{owner}: the edge to '{to}' has unknown key(s) {', '.join(sorted(unknown))} (use to, if, else)")
+        if "if" in edge and edge.get("else"):
+            raise ValueError(f"{owner}: the edge to '{to}' has both 'if' and 'else'; use one")
+        return EdgeConfig(
+            to=to,
+            condition=self.parse_condition(f"{owner} edge to '{to}'", edge["if"]) if "if" in edge else None,
+            otherwise=bool(edge.get("else", False)),
+        )
+
+    def parse_route(self, owner: str, route: Any) -> RouteConfig:
+        if not isinstance(route, dict):
+            raise ValueError(f"{owner} has an invalid route: expected {{ label = \"...\", to = \"...\" }}")
+        label = route.get("label")
+        to = route.get("to")
+        if not isinstance(label, str) or not label:
+            raise ValueError(f"{owner} has a route without a 'label'")
+        if not isinstance(to, str) or not to:
+            raise ValueError(f"{owner} route '{label}' is missing 'to' (a step name, or \"@exit\")")
+        condition = None
+        if "if" in route:
+            condition = self.parse_condition(f"{owner} route '{label}'", route["if"])
+        return RouteConfig(
+            label=label,
+            to=to,
+            when=str(route.get("when", "")),
+            contains=str(route["contains"]) if route.get("contains") else None,
+            regex=str(route["regex"]) if route.get("regex") else None,
+            condition=condition,
+        )
+
+    def parse_step_block(self, name: str, block: Dict[str, Any]) -> StepConfig:
+        """
+        Parse a [step.<name>] block of a flow file into a StepConfig instance. A step runs an agent
+        (`agent = "..."`), another flow (`flow = "..."`) or a node type (`type = "http"`, with that
+        type's settings).
+        """
+        owner = f"step.{name}"
+        step_type = block.get("type", FLOW_STEP if "flow" in block and "agent" not in block else AGENT_STEP)
+        if not isinstance(step_type, str) or not step_type:
+            raise ValueError(f"{owner} has invalid 'type': expected a node type's name")
+        if step_type == AGENT_STEP:
+            agent: str = _get_required_opt_typed("step", name, "agent", block, str)
+            if "flow" in block:
+                raise ValueError(f"{owner} has both 'agent' and 'flow': a step runs one or the other")
+        else:
+            if "agent" in block:
+                raise ValueError(f"{owner} is a {step_type} step, so it doesn't take an 'agent'")
+            agent = ""
+        flow = ""
+        if step_type == FLOW_STEP:
+            flow = _get_required_opt_typed("step", name, "flow", block, str)
+        elif "flow" in block:
+            raise ValueError(f"{owner} is a {step_type} step, so it doesn't take a 'flow'")
+        routes = block.get("routes", [])
+        if not isinstance(routes, list):
+            raise ValueError(f"{owner} has invalid type for 'routes': expected a list")
+        next_ = block.get("next", [])
+        if isinstance(next_, (str, dict)):
+            next_ = [next_]
+        if not isinstance(next_, list):
+            raise ValueError(f"{owner} has invalid type for 'next': expected a list")
+
+        retries = block.get("retries", 0)
+        if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+            raise ValueError(f"{owner} has invalid 'retries': expected a whole number, 0 or more")
+        numbers = {}
+        for key in ("retry_delay", "timeout"):
+            value = block.get(key)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0):
+                raise ValueError(f"{owner} has invalid '{key}': expected a number of seconds")
+            numbers[key] = value
+        on_error = block.get("on_error")
+        if on_error is not None and (not isinstance(on_error, str) or not on_error):
+            raise ValueError(f"{owner} has invalid 'on_error': expected a step name, or \"@exit\"")
+
+        return StepConfig(
+            name=name,
+            agent=agent,
+            flow=flow,
+            next=[self.parse_edge(owner, e) for e in next_],
+            routes=[self.parse_route(owner, r) for r in routes],
+            params={k: v for k, v in block.items() if k not in STEP_SETTINGS},
+            type=step_type,
+            retries=retries,
+            retry_delay=float(numbers["retry_delay"]) if numbers["retry_delay"] is not None else 1.0,
+            timeout=float(numbers["timeout"]) if numbers["timeout"] else None,
+            on_error=on_error,
+        )
+
+    def parse_flow_text(self, name: str, text: str, path: str = "flow") -> FlowConfig:
+        """
+        Parse flows/<name>.toml: a [flow] table and [step.<name>] blocks.
+        """
+        doc = parse(text).unwrap()
+        settings = doc.get("flow", {})
+        if not isinstance(settings, dict):
+            raise ValueError(f"[flow] in {path} must be a table")
+        steps = {}
+        for section, blocks in doc.items():
+            if section == "step":
+                for step_name, block in blocks.items():
+                    steps[step_name] = self.parse_step_block(step_name, block)
+            elif section != "flow":
+                _warn_unknown(section, ("flow", "step"), path)
+
+        max_rounds = settings.get("max_rounds", DEFAULT_MAX_ROUNDS)
+        if isinstance(max_rounds, bool) or not isinstance(max_rounds, int):
+            raise ValueError(f"flow {name} has invalid 'max_rounds': expected a whole number")
+        on_max_rounds = settings.get("on_max_rounds")
+        if on_max_rounds is not None and (not isinstance(on_max_rounds, str) or not on_max_rounds):
+            raise ValueError(f"flow {name} has invalid 'on_max_rounds': expected a step name")
+        known_keys = {"description", "start", "max_rounds", "on_max_rounds"}
+        return FlowConfig(
+            name=name,
+            description=str(settings.get("description", "")),
+            start=_names(settings.get("start"), f"flow {name}", "start"),
+            max_rounds=max_rounds,
+            on_max_rounds=on_max_rounds,
+            steps=steps,
+            params={k: v for k, v in settings.items() if k not in known_keys},
+        )
+
+    def parse_node_block(self, node_type: str, name: str, block: Dict[str, Any]) -> NodeConfig:
+        return NodeConfig(
+            name=name,
+            type=node_type,
+            inputs=_names(block.get("input"), f"{node_type}.{name}", "input"),
+            params={k: v for k, v in block.items() if k != "input"},
+        )
+
+    def parse_deployment_text(self, name: str, text: str, path: str = "deployment") -> DeploymentConfig:
+        """
+        Parse deployments/<name>.toml: a [deployment] table and node blocks ([api.x], [flow.x], ...).
+        """
+        doc = parse(text).unwrap()
+        settings = doc.get("deployment", {})
+        if not isinstance(settings, dict):
+            raise ValueError(f"[deployment] in {path} must be a table")
+        nodes: Dict[str, NodeConfig] = {}
+        for section, blocks in doc.items():
+            if section in NODE_TYPES or section in NODE_ALIASES:
+                for node_name, block in blocks.items():
+                    if node_name in nodes:
+                        raise ValueError(f"{path}: [{section}.{node_name}] and [{nodes[node_name].type}.{node_name}] "
+                                         f"have the same name; node names must be unique")
+                    nodes[node_name] = self.parse_node_block(NODE_ALIASES.get(section, section), node_name, block)
+            elif section != "deployment":
+                _warn_unknown(section, ("deployment",) + NODE_TYPES, path)
+
+        port = settings.get("port")
+        if port is not None and (isinstance(port, bool) or not isinstance(port, int)):
+            raise ValueError(f"deployment {name} has invalid 'port': expected a number")
+        known_keys = {"port", "host"}
+        return DeploymentConfig(
+            name=name,
+            port=port,
+            host=str(settings.get("host", "0.0.0.0")),
+            nodes=nodes,
+            params={k: v for k, v in settings.items() if k not in known_keys},
+        )
+
+    def parse_agent_text(self, name: str, text: str, path: str = "agent") -> Dict[str, Any]:
+        """
+        Parse agents/<name>.toml. Returns {"agent": AgentConfig, "provider": {...}, "llm": {...}, ...}
+        (the same shape the build functions take, one dict of blocks per section).
+        """
+        doc = parse(text).unwrap()
+        if "agent" not in doc or not isinstance(doc["agent"], dict):
+            raise ValueError(f"{path} has no [agent] table")
+        results: Dict[str, Any] = {"agent": self.parse_agent_block(name, doc["agent"])}
+        for section, blocks in doc.items():
+            if section == "agent":
                 continue
-
-            parser_fn = self.resource_parsers[resource_type]
-            parsed_resources = {}
-
-            if resource_type == "vars":
-                results[resource_type] = {
-                    "vars": parser_fn("", resource_blocks)
-                }
-            else:
-                for resource_name, block in resource_blocks.items():
-                    parsed_resources[resource_name] = parser_fn(resource_name, block)
-                results[resource_type] = parsed_resources
-
+            if section not in self.resource_parsers:
+                _warn_unknown(section, ("agent",) + AGENT_SECTIONS, path)
+                continue
+            results[section] = {block_name: self.resource_parsers[section](block_name, block)
+                                for block_name, block in blocks.items()}
         return results
+
+    def parse_project_text(self, text: str, path: str = "modulus.toml") -> VarsConfig:
+        """
+        Parse the project file, modulus.toml. It holds [vars] (values for @var:NAME).
+        """
+        doc = parse(text).unwrap()
+        for section in doc:
+            if section != "vars":
+                _warn_unknown(section, ("vars",), path)
+        return self.parse_vars_block(doc.get("vars", {}))

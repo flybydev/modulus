@@ -1,33 +1,47 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """
 Local HTTP server behind `modulus config`.
 
-Serves the node editor and a small JSON API over the modulus.toml in the working directory:
+Serves the node editor and a small JSON API over the project in the working directory. A file
+is named by its kind ("agent", "flow", "deployment", or "project" for modulus.toml) and name:
 
-    GET  /api/state     blocks, raw text, layout and issues for the file on disk
-    POST /api/preview   the TOML text (and issues) that saving a set of blocks would produce
-    POST /api/save      write blocks to disk; 409 if the file changed since the editor loaded it
-    PUT  /api/layout    remember node positions in .modulus.layout.json
+    GET  /api/project              the library: every agent, flow and deployment, with a summary of each
+    GET  /api/mtimes               modification times of the project's files, to notice outside edits
+    GET  /api/doc?kind=&name=      blocks, raw text, layout and issues for one file on disk
+    POST /api/preview              {kind, name, blocks, renames}: the text (and issues) saving would produce
+    POST /api/save                 write blocks to disk; 409 if the file changed since the editor loaded it
+    POST /api/create               {kind, name, copy?}: a new file (copy: duplicate another file of that kind)
+    POST /api/rename               {kind, from, to}: rename a file, and the flows/deployments that use it
+    POST /api/delete               {kind, name}
+    PUT  /api/layout               {kind, name, layout}: remember node positions in .modulus.layout.json
+    GET  /api/file?path=           a text file in the project, e.g. a prompt loaded with @file:
+    POST /api/file                 {path, text, mtime}: write it; 409 if it changed since it was read
+    GET  /api/running              deployments `modulus run` is serving from this project
+    POST /api/apply                {deployment?}: reload running deployments from the saved files, and
+                                   start the project's deployments that aren't running yet
 
-    GET  /api/run       state and new log lines of the `modulus run` process (?since=<line>)
-    POST /api/run       {"action": "start" | "stop" | "restart" | "apply"}; start = apply, then run
-    POST /api/chat      send {task, body} to the running deployment
-    POST /api/memory    {method, path, body}: read or edit the running deployment's memories
+The editor only edits files. `modulus run` runs deployments; Apply asks a running one to reload
+the saved files (see modulus.core.live).
 """
-import contextlib
-import io
 import ipaddress
 import json
-import os
 import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qs
 
 from tomlkit.exceptions import ParseError
 
+from modulus.core.live import apply_running, running_deployments
+from modulus.core.nodes import load_node_types
+from modulus.core.parser import NAME_PATTERN
+from modulus.core.project import KIND_DIRS, KINDS, LAYOUT_FILE, PROJECT_FILE, list_names, load_project, relative_path
 from modulus.editor.document import read_blocks, write_blocks
-from modulus.editor.runner import Runner
 
 STATIC_DIR = Path(__file__).parent / "static"
 CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml"}
@@ -73,58 +87,323 @@ def _is_loopback(listen_host: str) -> bool:
         return False
 
 
-def check_text(text: str) -> List[str]:
-    """Run the same parser and checks as `modulus verify` and return what they report."""
+def check(root: Path, kind: str, name: str, text: Optional[str] = None) -> List[str]:
+    """
+    Run `modulus verify` on the project (with `text` in place of this file, if given) and return
+    the problems in this file.
+    """
     # Imported here so the editor doesn't pull in the CLI package at import time
-    from modulus.cli.commands.verify import verify_config
-    from modulus.core.parser import TomlParser
+    from modulus.cli.commands.verify import verify_project
 
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
+    overrides = {} if text is None else {(kind, name): text}
+    prefix = relative_path(kind, name) + ": "
+    return [p[len(prefix):] for p in verify_project(load_project(root, overrides)) if p.startswith(prefix)]
+
+
+def _first_provider_and_llm(root: Path) -> Optional[tuple]:
+    """
+    The [provider] and [llm] blocks of an existing agent as TOML text, and the LLM's name, so a new
+    agent starts on the same model.
+    """
+    for name in list_names(root, "agent"):
+        text = (root / relative_path("agent", name)).read_text(encoding="utf-8")
         try:
-            verify_config(TomlParser().parse_text(text))
-        except (ValueError, ParseError) as e:
-            print(e)
-    return [line.strip() for line in out.getvalue().splitlines() if line.strip()]
+            blocks = read_blocks(text, "agent")
+        except ParseError:
+            continue
+        agent = next((b for b in blocks if b["section"] == "agent"), None)
+        llm = next((b for b in blocks if b["section"] == "llm" and agent and b["name"] == agent["values"].get("llm")),
+                   None)
+        provider = llm and next((b for b in blocks if b["section"] == "provider"
+                                 and b["name"] == llm["values"].get("provider")), None)
+        if llm and provider:
+            return write_blocks("", [provider, llm], [], "agent"), llm["name"]
+    return None
 
 
-class ConfigFiles:
-    def __init__(self, config_path: Path):
-        self.config_path = config_path
-        self.layout_path = config_path.with_name(".modulus.layout.json")
+NEW_AGENT = """[agent]
+description = ""
+llm = "{llm}"
+tools = []
+
+{models}"""
+
+DEFAULT_MODELS = """[provider.openai]
+type = "openai"
+api_key = "@env:OPENAI_API_KEY"
+
+[llm.default]
+provider = "openai"
+model = "gpt-4o"
+"""
+
+NEW_FILES = {
+    "flow": '[flow]\ndescription = ""\n',
+    "deployment": "[deployment]\nport = 8080\n",
+}
+
+
+class Project:
+    """The project's files, as the editor reads and writes them."""
+
+    def __init__(self, root: Path, focus: Optional[str] = None):
+        self.root = root
+        # The deployment the editor works on (`modulus config <deployment>`), if it's limited to one
+        self.focus = focus
+        self.layout_path = root / LAYOUT_FILE
         self.lock = threading.Lock()
 
-    def mtime(self) -> float:
-        return self.config_path.stat().st_mtime if self.config_path.exists() else 0.0
+    def path(self, kind: str, name: str = "") -> Path:
+        return self.root / relative_path(kind, name)
 
-    def text(self) -> str:
-        return self.config_path.read_text(encoding="utf-8") if self.config_path.exists() else ""
+    def mtime(self, kind: str, name: str = "") -> float:
+        path = self.path(kind, name)
+        return path.stat().st_mtime if path.exists() else 0.0
 
-    def layout(self) -> Dict[str, Any]:
+    def text(self, kind: str, name: str = "") -> str:
+        path = self.path(kind, name)
+        return path.read_text(encoding="utf-8") if path.exists() else ""
+
+    def mtimes(self) -> Dict[str, float]:
+        times = {PROJECT_FILE: self.mtime("project")}
+        for kind in KINDS:
+            for name in list_names(self.root, kind):
+                times[relative_path(kind, name)] = self.mtime(kind, name)
+        return times
+
+    def layouts(self) -> Dict[str, Any]:
         try:
-            return json.loads(self.layout_path.read_text(encoding="utf-8"))
+            data = json.loads(self.layout_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
+        # One entry per file; older editors saved a single flat layout
+        return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
 
-    def state(self) -> Dict[str, Any]:
+    def save_layout(self, kind: str, name: str, layout: Dict[str, Any]) -> None:
         with self.lock:
-            text, mtime = self.text(), self.mtime()
+            layouts = self.layouts()
+            layouts[relative_path(kind, name)] = layout
+            self.layout_path.write_text(json.dumps(layouts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    def doc(self, kind: str, name: str = "") -> Dict[str, Any]:
+        with self.lock:
+            text, mtime = self.text(kind, name), self.mtime(kind, name)
         state = {
-            "file": self.config_path.name,
-            "directory": self.config_path.parent.name,
+            "kind": kind,
+            "name": name,
+            "file": relative_path(kind, name),
+            "exists": self.path(kind, name).exists(),
             "mtime": mtime,
             "text": text,
-            "layout": self.layout(),
+            "layout": self.layouts().get(relative_path(kind, name), {}),
         }
         try:
-            state["blocks"] = read_blocks(text)
-            state["issues"] = check_text(text)
+            state["blocks"] = read_blocks(text, kind)
+            state["issues"] = check(self.root, kind, name)
         except ParseError as e:
             state["error"] = str(e)
         return state
 
+    def library(self) -> Dict[str, Any]:
+        """Every agent, flow and deployment, with what the editor shows about each in its sidebar and menus."""
+        # Imported here so the editor doesn't pull in the CLI package at import time
+        from modulus.cli.commands.verify import verify_project
 
-def make_handler(files: ConfigFiles, runner: Runner, host_check: HostCheck):
+        project = load_project(self.root)
+        node_types = load_node_types(self.root)
+        counts: Dict[str, int] = {}
+        for problem in verify_project(project):
+            path = problem.split(": ", 1)[0]
+            counts[path] = counts.get(path, 0) + 1
+
+        def entry(kind: str, name: str, **summary) -> Dict[str, Any]:
+            path = relative_path(kind, name)
+            return {"name": name, "file": path, "issues": counts.get(path, 0),
+                    "error": project.errors.get(path), **summary}
+
+        agents = []
+        for name in list_names(self.root, "agent"):
+            config = project.agents.get(name)
+            if config is None:
+                agents.append(entry("agent", name))
+                continue
+            agent = config["agent"]
+            llm = config.get("llm", {}).get(agent.llm)
+            agents.append(entry("agent", name, description=agent.description, model=llm.model if llm else None,
+                                tools=agent.tools, memory=agent.memory))
+
+        flows = []
+        for name in list_names(self.root, "flow"):
+            flow = project.flows.get(name)
+            flows.append(entry("flow", name, description=flow.description if flow else "",
+                               agents=list(dict.fromkeys(s.agent for s in flow.steps.values() if s.is_agent)) if flow else [],
+                               flows=list(dict.fromkeys(s.flow for s in flow.steps.values() if s.is_flow)) if flow else []))
+
+        deployments = []
+        for name in list_names(self.root, "deployment"):
+            deployment = project.deployments.get(name)
+            deployments.append(entry("deployment", name, port=deployment.port if deployment else None,
+                                     nodes=[{"name": n.name, "type": n.type, "flow": n.flow if n.type == "flow" else None}
+                                            for n in deployment.nodes.values()] if deployment else []))
+
+        focus = None
+        if self.focus:
+            # The deployment's own files: it, the flows it runs (and the flows they run), and their agents
+            config = project.deployments.get(self.focus)
+            flows_used = project.deployment_flows(config) if config else []
+            focus = {"deployment": self.focus, "flows": flows_used, "agents": project.flow_agents(flows_used)}
+
+        return {
+            "directory": self.root.name,
+            "focus": focus,
+            "agents": agents,
+            "flows": flows,
+            "deployments": deployments,
+            "project_issues": counts.get(PROJECT_FILE, 0),
+            "vars": sorted(project.vars.values),
+            # Steps a flow can run besides agents: what the editor builds their forms from
+            "node_types": [t.to_dict() for t in node_types.types.values()],
+            "node_errors": node_types.errors,
+        }
+
+    # ----------------------------
+    # Other files (prompts)
+    # ----------------------------
+
+    def text_file(self, path: str) -> Optional[Path]:
+        """
+        A file the editor may read and write directly: inside the project, and not one of the files
+        it edits as graphs (those go through /api/save, which keeps their comments).
+        """
+        try:
+            resolved = (self.root / path).resolve()
+            relative = resolved.relative_to(self.root.resolve())
+        except (ValueError, OSError):
+            return None
+        if not relative.parts or relative.parts[0] in (*KIND_DIRS.values(), ".git", ".modulus") \
+                or relative.name in (PROJECT_FILE, LAYOUT_FILE) or resolved.is_dir():
+            return None
+        return resolved
+
+    def read_text_file(self, path: str) -> Optional[Dict[str, Any]]:
+        resolved = self.text_file(path)
+        if resolved is None:
+            return None
+        exists = resolved.is_file()
+        return {"path": path, "exists": exists, "mtime": resolved.stat().st_mtime if exists else 0.0,
+                "text": resolved.read_text(encoding="utf-8", errors="replace") if exists else ""}
+
+    # ----------------------------
+    # Files
+    # ----------------------------
+
+    def create(self, kind: str, name: str, copy: Optional[str] = None) -> Optional[str]:
+        """Returns an error message, or None once the file exists."""
+        if kind not in KINDS:
+            return f"Unknown kind '{kind}'"
+        if not NAME_PATTERN.match(name or ""):
+            return "Use letters, digits, - and _ only."
+        path = self.path(kind, name)
+        if path.exists():
+            return f"There's already {'an' if kind == 'agent' else 'a'} {kind} called “{name}”."
+        if copy:
+            text = self.text(kind, copy)
+            if kind == "agent":
+                text = self._copy_prompt(text, name)
+        elif kind == "agent":
+            models = _first_provider_and_llm(self.root)
+            text = NEW_AGENT.format(llm=models[1], models=models[0]) if models else \
+                NEW_AGENT.format(llm="default", models=DEFAULT_MODELS)
+        else:
+            text = NEW_FILES[kind]
+        with self.lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        if copy:
+            layouts = self.layouts()
+            if relative_path(kind, copy) in layouts:
+                self.save_layout(kind, name, layouts[relative_path(kind, copy)])
+        return None
+
+    def _copy_prompt(self, text: str, name: str) -> str:
+        """
+        A duplicated agent gets its own copy of the prompt file (prompts/<name>.prompt), so editing
+        one agent's prompt doesn't change the other's. Returns the new agent file's text.
+        """
+        try:
+            blocks = read_blocks(text, "agent")
+        except ParseError:
+            return text
+        agent = next((b for b in blocks if b["section"] == "agent"), None)
+        prompt = agent and agent["values"].get("prompt")
+        if not isinstance(prompt, str) or not prompt.startswith("@file:"):
+            return text
+        source = self.text_file(prompt[len("@file:"):].strip())
+        target_path = f"prompts/{name}.prompt"
+        target = self.text_file(target_path)
+        if source is None or target is None or not source.is_file() or target.exists():
+            return text
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+        agent["values"]["prompt"] = f"@file:{target_path}"
+        return write_blocks(text, blocks, [], "agent")
+
+    def delete(self, kind: str, name: str) -> None:
+        with self.lock:
+            self.path(kind, name).unlink(missing_ok=True)
+        with self.lock:
+            layouts = self.layouts()
+            if layouts.pop(relative_path(kind, name), None) is not None:
+                self.layout_path.write_text(json.dumps(layouts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    def rename(self, kind: str, old: str, new: str) -> Optional[str]:
+        """Rename a file and update what refers to it: flow steps that use an agent, deployments that run a flow."""
+        if not NAME_PATTERN.match(new or ""):
+            return "Use letters, digits, - and _ only."
+        if self.path(kind, new).exists():
+            return f"There's already {'an' if kind == 'agent' else 'a'} {kind} called “{new}”."
+        with self.lock:
+            self.path(kind, old).rename(self.path(kind, new))
+            layouts = self.layouts()
+            if relative_path(kind, old) in layouts:
+                layouts[relative_path(kind, new)] = layouts.pop(relative_path(kind, old))
+                self.layout_path.write_text(json.dumps(layouts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+        if kind == "agent":
+            self._update_refs("flow", lambda b: b["section"] == "step" and b["values"].get("agent") == old,
+                              lambda b: b["values"].__setitem__("agent", new))
+        elif kind == "flow":
+            def runs_old(b):
+                return b["section"] == "flow" and (b["values"].get("flow") or b["name"]) == old
+            self._update_refs("deployment", runs_old, lambda b: b["values"].__setitem__("flow", new))
+            self._update_refs("flow", lambda b: b["section"] == "step" and b["values"].get("flow") == old,
+                              lambda b: b["values"].__setitem__("flow", new))
+        return None
+
+    def _update_refs(self, kind: str, matches, update) -> None:
+        for name in list_names(self.root, kind):
+            with self.lock:
+                text = self.text(kind, name)
+                try:
+                    blocks = read_blocks(text, kind)
+                except ParseError:
+                    continue
+                hits = [b for b in blocks if matches(b)]
+                if not hits:
+                    continue
+                for b in hits:
+                    update(b)
+                self.path(kind, name).write_text(write_blocks(text, blocks, [], kind), encoding="utf-8")
+
+
+def make_handler(project: Project, host_check: HostCheck):
+    def doc_key(data: Dict[str, Any]):
+        kind = data.get("kind", "")
+        name = data.get("name", "") if kind != "project" else ""
+        if kind != "project" and (kind not in KINDS or not NAME_PATTERN.match(name or "")):
+            raise ValueError("bad file")
+        return kind, name
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass
@@ -156,13 +435,26 @@ def make_handler(files: ConfigFiles, runner: Runner, host_check: HostCheck):
             if not self._local():
                 return
             path, _, query = self.path.partition("?")
-            if path == "/api/run":
-                since = int(query.partition("since=")[2] or 0) if "since=" in query else 0
-                return self._json(runner.status(since))
-            if path == "/api/state":
-                return self._json(files.state())
-            if path == "/api/mtime":
-                return self._json({"mtime": files.mtime()})
+            if path == "/api/project":
+                return self._json(project.library())
+            if path == "/api/mtimes":
+                return self._json(project.mtimes())
+            if path == "/api/running":
+                return self._json([{"deployment": r["deployment"], "port": r["port"]}
+                                   for r in running_deployments(project.root)])
+            if path == "/api/file":
+                params = {k: v[0] for k, v in parse_qs(query).items()}
+                data = project.read_text_file(params.get("path", ""))
+                if data is None:
+                    return self._json({"error": "That file can't be opened here"}, HTTPStatus.BAD_REQUEST)
+                return self._json(data)
+            if path == "/api/doc":
+                params = {k: v[0] for k, v in parse_qs(query).items()}
+                try:
+                    kind, name = doc_key(params)
+                except ValueError:
+                    return self._json({"error": "bad file"}, HTTPStatus.BAD_REQUEST)
+                return self._json(project.doc(kind, name))
 
             asset = STATIC_DIR / ("index.html" if path == "/" else path.lstrip("/"))
             if asset.resolve().parent != STATIC_DIR.resolve() or not asset.is_file():
@@ -173,35 +465,58 @@ def make_handler(files: ConfigFiles, runner: Runner, host_check: HostCheck):
             if not self._local():
                 return
             body = self._body()
+            try:
+                kind, name = doc_key(body) if self.path in ("/api/preview", "/api/save", "/api/create",
+                                                            "/api/delete") else (body.get("kind"), None)
+            except ValueError:
+                return self._json({"error": "bad file"}, HTTPStatus.BAD_REQUEST)
 
             if self.path == "/api/preview":
-                text = write_blocks(files.text(), body["blocks"], body.get("renames", []))
-                return self._json({"text": text, "issues": check_text(text)})
+                text = write_blocks(project.text(kind, name), body["blocks"], body.get("renames", []), kind)
+                return self._json({"text": text, "issues": check(project.root, kind, name, text)})
 
             if self.path == "/api/save":
-                with files.lock:
-                    if not body.get("force") and files.mtime() != body.get("mtime"):
+                with project.lock:
+                    if not body.get("force") and project.mtime(kind, name) != body.get("mtime"):
                         return self._json({"conflict": True}, HTTPStatus.CONFLICT)
-                    text = write_blocks(files.text(), body["blocks"], body.get("renames", []))
-                    files.config_path.write_text(text, encoding="utf-8")
-                return self._json(files.state())
+                    text = write_blocks(project.text(kind, name), body["blocks"], body.get("renames", []), kind)
+                    project.path(kind, name).parent.mkdir(parents=True, exist_ok=True)
+                    project.path(kind, name).write_text(text, encoding="utf-8")
+                return self._json(project.doc(kind, name))
 
-            if self.path == "/api/run":
-                if body.get("action") == "stop":
-                    runner.stop()
-                    return self._json(runner.status())
-                if body.get("action") == "restart":
-                    runner.stop()
-                error = runner.apply() if body.get("action") == "apply" else runner.start()
+            if self.path == "/api/create":
+                error = project.create(kind, name, body.get("copy"))
                 if error:
                     return self._json({"error": error}, HTTPStatus.CONFLICT)
-                return self._json(runner.status())
+                return self._json(project.doc(kind, name))
 
-            if self.path == "/api/chat":
-                return self._json(runner.send(body["task"], body.get("body", {})))
+            if self.path == "/api/rename":
+                if kind not in KINDS or not NAME_PATTERN.match(body.get("from") or ""):
+                    return self._json({"error": "bad file"}, HTTPStatus.BAD_REQUEST)
+                error = project.rename(kind, body["from"], body.get("to", ""))
+                if error:
+                    return self._json({"error": error}, HTTPStatus.CONFLICT)
+                return self._json({"ok": True})
 
-            if self.path == "/api/memory":
-                return self._json(runner.memory(body.get("method", "GET"), body.get("path", ""), body.get("body")))
+            if self.path == "/api/file":
+                path = str(body.get("path", ""))
+                resolved = project.text_file(path)
+                if resolved is None or len(body.get("text", "")) > 1_000_000:
+                    return self._json({"error": "That file can't be written here"}, HTTPStatus.BAD_REQUEST)
+                with project.lock:
+                    mtime = resolved.stat().st_mtime if resolved.is_file() else 0.0
+                    if not body.get("force") and mtime != body.get("mtime", 0.0):
+                        return self._json({"conflict": True}, HTTPStatus.CONFLICT)
+                    resolved.parent.mkdir(parents=True, exist_ok=True)
+                    resolved.write_text(str(body.get("text", "")), encoding="utf-8")
+                return self._json(project.read_text_file(path))
+
+            if self.path == "/api/apply":
+                return self._json({"results": apply_running(project.root, body.get("deployment"))})
+
+            if self.path == "/api/delete":
+                project.delete(kind, name)
+                return self._json({"ok": True})
 
             self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
 
@@ -209,22 +524,24 @@ def make_handler(files: ConfigFiles, runner: Runner, host_check: HostCheck):
             if not self._local():
                 return
             if self.path == "/api/layout":
-                files.layout_path.write_text(json.dumps(self._body(), indent=2) + "\n", encoding="utf-8")
+                body = self._body()
+                try:
+                    kind, name = doc_key(body)
+                except ValueError:
+                    return self._json({"error": "bad file"}, HTTPStatus.BAD_REQUEST)
+                project.save_layout(kind, name, body.get("layout", {}))
                 return self._json({"ok": True})
             self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
 
     return Handler
 
 
-def serve(config_path: Path, port: int, host: str = "127.0.0.1", allowed_hosts=()) -> ThreadingHTTPServer:
+def serve(root: Path, port: int, host: str = "127.0.0.1", allowed_hosts=(), focus: Optional[str] = None) -> ThreadingHTTPServer:
     """
     Serve the editor on host:port. The default, 127.0.0.1, is reachable only from this machine;
-    0.0.0.0 makes it reachable from the network, where anyone who can reach it can edit the
-    config and start or stop the deployment.
+    0.0.0.0 makes it reachable from the network, where anyone who can reach it can edit the project.
+    With `focus`, the sidebar shows that deployment's files first, and folds the rest away.
     """
-    files = ConfigFiles(config_path.resolve())
-    runner = Runner(files.config_path)
-    server = ThreadingHTTPServer((host, port), make_handler(files, runner, HostCheck(host, allowed_hosts)))
+    server = ThreadingHTTPServer((host, port), make_handler(Project(root.resolve(), focus), HostCheck(host, allowed_hosts)))
     server.daemon_threads = True
-    server.runner = runner
     return server

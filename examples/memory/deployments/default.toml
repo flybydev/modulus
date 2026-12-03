@@ -1,0 +1,19 @@
+[deployment]
+port = 8091
+
+# POST /ask {"message": "...", "session_id": "..."}
+[api.ask_api]
+path = "/ask"
+input = "ask"
+input_schema = { message = "string" }
+trace = true
+
+# A chat page at http://localhost:8091/chat, with a panel showing what's in each memory
+[web.chat]
+path = "/chat"
+input = "ask"
+title = "Field assistant"
+
+[flow.ask]
+flow = "ask"
+input = ["ask_api", "chat"]

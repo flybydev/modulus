@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 from typing import Any, Dict, List, Optional
 
 from anthropic import NOT_GIVEN
@@ -73,12 +77,14 @@ class AnthropicLLM(LLM):
         return [{"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools]
 
     def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None) -> LLMResponse:
+             tools: Optional[List[ToolSpec]] = None, on_delta=None, timeout=None) -> LLMResponse:
+        # Not streamed yet: on_delta is never called (see LLM.chat)
         max_tokens = self.params.get('max_tokens')
         if max_tokens is None:
             max_tokens = 1024
 
         response = self.provider.get_client().messages.create(
+            timeout=timeout if timeout is not None else NOT_GIVEN,
             messages=self._to_messages(messages),
             system=system or NOT_GIVEN,
             tools=self._to_tools(tools) if tools else NOT_GIVEN,
@@ -96,4 +102,6 @@ class AnthropicLLM(LLM):
                                            arguments=block.input if isinstance(block.input, dict) else None,
                                            raw_arguments=None))
 
-        return LLMResponse(text="".join(text_parts), tool_calls=tool_calls, stop_reason=response.stop_reason)
+        usage = getattr(response, "usage", None)
+        return LLMResponse(text="".join(text_parts), tool_calls=tool_calls, stop_reason=response.stop_reason,
+                           input_tokens=getattr(usage, "input_tokens", None), output_tokens=getattr(usage, "output_tokens", None))

@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 # Runs a Modulus example natively on a Mac (no Docker), the same way the container does:
 # starts Ollama if the example needs it, pulls its models, then runs `modulus run`.
 # Ollama runs natively here, so it uses the Apple GPU (Metal) and is much faster than Docker.
 #
 #   scripts/run-local.sh                      # runs examples/ieee
 #   scripts/run-local.sh ollama-tools
-#   scripts/run-local.sh --editor             # opens the visual editor (`modulus config`) instead;
-#   scripts/run-local.sh ollama-tools --editor  # press Run in it to start the deployment, then Chat
+#   scripts/run-local.sh --editor             # also opens the node editor (`modulus config`)
+#   scripts/run-local.sh ollama-tools --editor
 #
-# With --editor, the editor starts `modulus run` itself (its Chat only talks to a deployment it
-# started), so this script just prepares Ollama and the models, then hands over to the editor.
+# `modulus run` serves the example's deployments and opens the chat page in the browser. With --editor, the node editor runs beside it for editing the project; it doesn't run
+# anything itself, so stop this script and run it again to serve what you saved.
 # EDITOR_PORT sets the editor's port (default 4815).
 #
 # Needs: brew install ollama grpcurl uv   (grpcurl only for examples that call it, like ieee)
@@ -61,20 +65,23 @@ echo "==> Example: ${EXAMPLE}"
 
 # --- What does this example need? (local Ollama? which port?) ---
 read -r uses_local_ollama port < <(python - <<'EOF'
+import glob
+from pathlib import Path
 from urllib.parse import urlparse
 import tomlkit
 
-with open("modulus.toml") as f:
-    config = tomlkit.parse(f.read())
-
 local = "no"
-for provider in config.get("provider", {}).values():
-    if provider.get("type") == "ollama":
-        host = urlparse(provider.get("base_url", "http://localhost:11434")).hostname
-        if host in ("localhost", "127.0.0.1", "0.0.0.0"):
-            local = "yes"
+for path in glob.glob("agents/*.toml"):
+    config = tomlkit.parse(Path(path).read_text())
+    for provider in config.get("provider", {}).values():
+        if provider.get("type") == "ollama":
+            host = urlparse(provider.get("base_url", "http://localhost:11434")).hostname
+            if host in ("localhost", "127.0.0.1", "0.0.0.0"):
+                local = "yes"
 
-port = config.get("deployment", {}).get("default", {}).get("port", 8080)
+deployment = Path("deployments/default.toml")
+config = tomlkit.parse(deployment.read_text()) if deployment.is_file() else {}
+port = config.get("deployment", {}).get("port", 8080)
 print(local, port)
 EOF
 )
@@ -123,14 +130,17 @@ if [ "${uses_local_ollama}" = "yes" ]; then
     fi
 
     echo "==> Pulling models (first run can take a while)"
-    # Keep going if a pull fails: the editor's Run applies again and shows why in its console
-    modulus apply || echo "==> WARNING: modulus apply failed (see above); requests using a missing model will fail" >&2
+    # Keep going if a pull fails: `modulus run` tries again and says why it can't start
+    modulus apply || echo "==> WARNING: modulus apply failed (see above)" >&2
 fi
 
 if [ "${USE_EDITOR}" = "1" ]; then
-    echo "==> Opening the editor. Press Run to serve on port ${port}, then Chat to send commands (Ctrl-C to stop)"
-    modulus config --port "${EDITOR_PORT:-4815}"
-else
-    echo "==> Starting modulus on http://localhost:${port} (Ctrl-C to stop)"
-    modulus run
+    echo "==> Opening the editor on http://localhost:${EDITOR_PORT:-4815} (edits only: run this script again to serve changes)"
+    modulus config --port "${EDITOR_PORT:-4815}" &
+    editor_pid=$!
+    stop_editor() { kill "${editor_pid}" 2> /dev/null || true; wait "${editor_pid}" 2> /dev/null || true; cleanup; }
+    trap stop_editor EXIT
 fi
+
+echo "==> Starting modulus on http://localhost:${port} (Ctrl-C to stop)"
+modulus run

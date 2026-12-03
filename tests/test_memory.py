@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """
 Memory tests. A deterministic bag-of-words embedder and a scripted LLM stand in for real models,
 so these run without Ollama or API keys:
@@ -17,7 +21,9 @@ from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.memory import LocalConversationMemory, LocalMemory, Turn
 from modulus.core.resources.memory.local import chunk_text
 from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool
-from modulus.core.resources.task import Task
+from modulus.core.models import DeploymentConfig, FlowConfig, NodeConfig, StepConfig
+from modulus.core.resources.deployment import Deployment
+from modulus.core.resources.flow import Flow
 from modulus.core.resources.tool import Function
 
 
@@ -58,7 +64,7 @@ class ScriptedLLM:
     def get_model(self):
         return "scripted"
 
-    def chat(self, messages, system=None, tools=None):
+    def chat(self, messages, system=None, tools=None, on_delta=None):
         self.systems.append(system or "")
         self.messages.append(list(messages))
         response = self.responses.pop(0) if self.responses else "ok"
@@ -276,18 +282,25 @@ def test_memory_tools():
 # Tasks
 # ----------------------------
 
-def test_task_takes_session_id_out_of_the_input_and_reports_memory():
+def test_deployment_takes_session_id_out_of_the_input_and_reports_memory():
     session = LocalConversationMemory("session")
     llm = ScriptedLLM("first", "second")
     agent = Agent("f11", llm, memories=[session])
-    task = Task("control", [agent], {"message": "string"}, {}, output_intermediate=True)
+    flow = Flow(FlowConfig("control", steps={"f11": StepConfig("f11", "f11")}), {"f11": agent})
+    config = DeploymentConfig("default", 8080, nodes={
+        "control": NodeConfig("control", "api", ["run"]),
+        "run": NodeConfig("run", "flow", ["control"], {"flow": "control"}),
+    })
+    deployment = Deployment(config, {"control": flow})
 
-    task.start({"message": "point left", "session_id": "s1"})
-    out = task.start({"message": "and take a picture", "session_id": "s1"})
+    deployment.handle("control", {"message": "point left", "session_id": "s1"})
+    event = deployment.handle("control", {"message": "and take a picture", "session_id": "s1"})
     assert all("session_id" not in m.content for m in llm.messages[1])
     assert roles(llm.messages[1])[0] == ("user", "point left")
-    assert "MEMORY: session -> 1 earlier turns\n" in out
-    assert "MEMORY: session <- saved turn\n" in out
+    assert event.response == "second"
+    memory = event.trace[0]["steps"][0]["memory"]
+    assert {"memory": "session", "direction": "recall", "detail": "1 earlier turns", "is_error": False} in memory
+    assert {"memory": "session", "direction": "save", "detail": "saved turn", "is_error": False} in memory
 
 
 # ----------------------------
@@ -295,6 +308,13 @@ def test_task_takes_session_id_out_of_the_input_and_reports_memory():
 # ----------------------------
 
 BASE = """
+[agent]
+prompt = "hi"
+llm = "qwen"
+tools = TOOLS
+memory = MEMORY
+remember = REMEMBER
+
 [provider.local]
 type = "ollama"
 
@@ -308,31 +328,23 @@ model = "qwen3:8b"
 """
 
 
-def verify_text(text, capsys):
-    from modulus.cli.commands.verify import verify_config
-    ok = verify_config(TomlParser().parse_text(BASE + text))
-    return ok, capsys.readouterr().out
+def agent_text(text, tools="[]", memory="[]", remember='"exchanges"'):
+    return BASE.replace("TOOLS", tools).replace("MEMORY", memory).replace("REMEMBER", remember) + text
+
+
+def verify_text(text, **agent):
+    from modulus.cli.commands.verify import verify_agent_file
+    problems = list(verify_agent_file(TomlParser().parse_agent_text("f11", agent_text(text, **agent)), "f11"))
+    return not problems, "\n".join(problems)
 
 
 def test_agent_memory_accepts_a_name_or_a_list():
-    config = TomlParser().parse_text(BASE + """
-[agent.a]
-prompt = "hi"
-llm = "qwen"
-tools = []
-memory = "one"
-
-[agent.b]
-prompt = "hi"
-llm = "qwen"
-tools = []
-memory = ["one", "two"]
-""")
-    assert config["agent"]["a"].memory == ["one"]
-    assert config["agent"]["b"].memory == ["one", "two"]
+    parser = TomlParser()
+    assert parser.parse_agent_text("a", agent_text("", memory='"one"'))["agent"].memory == ["one"]
+    assert parser.parse_agent_text("b", agent_text("", memory='["one", "two"]'))["agent"].memory == ["one", "two"]
 
 
-def test_verify_accepts_a_valid_memory_setup(capsys):
+def test_verify_accepts_a_valid_memory_setup():
     ok, out = verify_text("""
 [memory.session]
 type = "conversation"
@@ -346,34 +358,26 @@ sources = ["docs/*.md"]
 [tool.search]
 type = "vector_lookup"
 memory = "notes"
-
-[agent.f11]
-prompt = "hi"
-llm = "qwen"
-tools = ["search"]
-memory = ["session", "notes"]
-remember = "exchanges"
-""", capsys)
+""", tools='["search"]', memory='["session", "notes"]')
     assert ok, out
 
 
-@pytest.mark.parametrize("text, message", [
-    ('[memory.m]\ntype = "chroma"\nembedding = "nomic"', "unsupported type"),
-    ('[memory.m]\ntype = "local"', "needs an 'embedding'"),
-    ('[memory.m]\ntype = "local"\nembedding = "ada"', "non-existent embedding"),
-    ('[memory.m]\ntype = "local"\nembedding_model = "x"', "no longer supported"),
-    ('[memory.m]\ntype = "conversation"\nembedding = "nomic"', "doesn't use an embedding"),
-    ('[memory.m]\ntype = "local"\nembedding = "nomic"\ntop_k = "4"', "invalid 'top_k'"),
+@pytest.mark.parametrize("text, message, agent", [
+    ('[memory.m]\ntype = "chroma"\nembedding = "nomic"', "unsupported type", {}),
+    ('[memory.m]\ntype = "local"', "needs an 'embedding'", {}),
+    ('[memory.m]\ntype = "local"\nembedding = "ada"', "non-existent embedding", {}),
+    ('[memory.m]\ntype = "local"\nembedding_model = "x"', "no longer supported", {}),
+    ('[memory.m]\ntype = "conversation"\nembedding = "nomic"', "doesn't use an embedding", {}),
+    ('[memory.m]\ntype = "local"\nembedding = "nomic"\ntop_k = "4"', "invalid 'top_k'", {}),
     ('[memory.a]\ntype = "local"\nembedding = "nomic"\npath = "x"\n'
-     '[memory.b]\ntype = "local"\nembedding = "nomic"\npath = "x"', "both store"),
-    ('[memory.m]\ntype = "conversation"\n[tool.t]\ntype = "vector_lookup"\nmemory = "m"', "needs a vector memory"),
-    ('[tool.t]\ntype = "memory_write"', "needs a 'memory'"),
-    ('[agent.a]\nprompt = "hi"\nllm = "qwen"\ntools = []\nmemory = "nope"', "non-existent memory"),
-    ('[memory.m]\ntype = "conversation"\n[agent.a]\nprompt = "hi"\nllm = "qwen"\ntools = []\n'
-     'memory = "m"\nremember = "always"', "invalid 'remember'"),
+     '[memory.b]\ntype = "local"\nembedding = "nomic"\npath = "x"', "both store", {}),
+    ('[memory.m]\ntype = "conversation"\n[tool.t]\ntype = "vector_lookup"\nmemory = "m"', "needs a vector memory", {}),
+    ('[tool.t]\ntype = "memory_write"', "needs a 'memory'", {}),
+    ('', "non-existent memory", {"memory": '"nope"'}),
+    ('[memory.m]\ntype = "conversation"', "invalid 'remember'", {"memory": '"m"', "remember": '"always"'}),
 ])
-def test_verify_rejects_bad_memory_config(text, message, capsys):
-    ok, out = verify_text(text, capsys)
+def test_verify_rejects_bad_memory_config(text, message, agent):
+    ok, out = verify_text(text, **agent)
     assert not ok
     assert message in out
 
@@ -391,15 +395,17 @@ def test_memory_routes():
     session = LocalConversationMemory("session")
     session.append("s1", "f11", Turn("q", "a"))
     app = FastAPI()
-    add_memory_routes(app, {"notes": notes, "session": session})
+    add_memory_routes(app, {"f11": {"notes": notes, "session": session}})
     client = TestClient(app)
 
-    assert {m["name"] for m in client.get("/_modulus/memory").json()} == {"notes", "session"}
-    item_id = client.post("/_modulus/memory/notes", json={"text": "props in blue case"}).json()["id"]
-    assert client.get("/_modulus/memory/notes").json()["total"] == 1
-    assert client.get("/_modulus/memory/notes", params={"q": "blue case"}).json()["items"][0]["id"] == item_id
-    assert client.delete(f"/_modulus/memory/notes/{item_id}").status_code == 200
-    assert client.get("/_modulus/memory/session").json()["sessions"][0]["session_id"] == "s1"
-    assert client.delete("/_modulus/memory/session/s1").status_code == 200
-    assert client.post("/_modulus/memory/session", json={"text": "x"}).status_code == 400
-    assert client.get("/_modulus/memory/nope").status_code == 404
+    listed = client.get("/_modulus/memory").json()
+    assert {(m["agent"], m["name"]) for m in listed} == {("f11", "notes"), ("f11", "session")}
+    item_id = client.post("/_modulus/memory/f11/notes", json={"text": "props in blue case"}).json()["id"]
+    assert client.get("/_modulus/memory/f11/notes").json()["total"] == 1
+    assert client.get("/_modulus/memory/f11/notes", params={"q": "blue case"}).json()["items"][0]["id"] == item_id
+    assert client.delete(f"/_modulus/memory/f11/notes/{item_id}").status_code == 200
+    assert client.get("/_modulus/memory/f11/session").json()["sessions"][0]["session_id"] == "s1"
+    assert client.delete("/_modulus/memory/f11/session/s1").status_code == 200
+    assert client.post("/_modulus/memory/f11/session", json={"text": "x"}).status_code == 400
+    assert client.get("/_modulus/memory/f11/nope").status_code == 404
+    assert client.get("/_modulus/memory/other/notes").status_code == 404

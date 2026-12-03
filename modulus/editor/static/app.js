@@ -1,108 +1,25 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 "use strict";
 
-// Every [section.name] block in modulus.toml is a node. Reference fields (llm.provider,
-// agent.tools, task.flow, ...) are input ports, and every node has one output port that other
-// blocks can reference it through. Values that the parser doesn't know about are kept as
-// "parameters" and round-trip untouched.
+// The file being edited is a node graph: see kinds.js for what each kind of file holds. These
+// globals describe the current file's kind; useKind() switches them. Values that the parser
+// doesn't know about are kept as "parameters" and round-trip untouched.
 
-const SCHEMA = {
-  provider: {
-    desc: "API access for models",
-    fields: [
-      { key: "type", kind: "enum", options: ["openai", "anthropic", "ollama"], required: true },
-      { key: "api_key", kind: "string", placeholder: "@env:OPENAI_API_KEY", hint: "Use @env:NAME or @var:NAME to keep secrets out of the file" },
-      { key: "base_url", kind: "string", placeholder: "http://localhost:11434", show: v => v.type === "ollama" },
-    ],
-    defaults: () => ({ type: "openai", api_key: "@env:OPENAI_API_KEY" }),
-  },
-  llm: {
-    desc: "A model and its parameters",
-    fields: [
-      { key: "provider", kind: "ref", to: "provider", required: true },
-      { key: "model", kind: "string", required: true, placeholder: "gpt-4o" },
-      { key: "temperature", kind: "number", placeholder: "0.7" },
-      { key: "max_tokens", kind: "number", placeholder: "1024" },
-    ],
-    defaults: () => ({ provider: "", model: "" }),
-  },
-  embedding: {
-    desc: "An embedding model",
-    fields: [
-      { key: "provider", kind: "ref", to: "provider", required: true },
-      { key: "model", kind: "string", required: true, placeholder: "text-embedding-3-small" },
-    ],
-    defaults: () => ({ provider: "", model: "" }),
-  },
-  memory: {
-    desc: "Notes or conversation history",
-    fields: [
-      { key: "type", kind: "enum", options: ["local", "conversation"], required: true },
-      { key: "embedding", kind: "ref", to: "embedding", required: isVectorMemory, show: isVectorMemory },
-      { key: "top_k", kind: "number", placeholder: "4", show: isVectorMemory, hint: "How many notes to recall per request" },
-      { key: "min_score", kind: "number", placeholder: "0.3", show: isVectorMemory, hint: "Skip notes less similar than this (0 to 1)" },
-      { key: "sources", kind: "list", show: isVectorMemory, hint: "Files to load into memory at startup, e.g. [\"docs/*.md\"]" },
-      { key: "read_only", kind: "bool", show: isVectorMemory },
-      { key: "persist", kind: "bool", default: true, show: isVectorMemory },
-      { key: "path", kind: "string", placeholder: ".modulus/memory/<name>", show: isVectorMemory },
-      { key: "namespace", kind: "string", placeholder: "main", show: isVectorMemory },
-      { key: "max_items", kind: "number", placeholder: "5000", show: isVectorMemory },
-      { key: "max_turns", kind: "number", placeholder: "20", show: v => v.type === "conversation", hint: "Turns of history the agent sees" },
-      { key: "ttl_minutes", kind: "number", placeholder: "60", show: v => v.type === "conversation", hint: "Forget sessions idle this long" },
-    ],
-    defaults: () => ({ type: "local", embedding: "" }),
-  },
-  tool: {
-    desc: "A Python function or API",
-    fields: [
-      { key: "type", kind: "enum", options: ["function", "api", "vector_lookup", "memory_write"], required: true },
-      { key: "function", kind: "string", placeholder: "functions/file.fn", show: v => v.type === "function", hint: "Path to the .py file without the extension, then the function name" },
-      { key: "description", kind: "text", placeholder: "Overrides the docstring" },
-      { key: "memory", kind: "ref", to: "memory", required: usesMemory, show: usesMemory },
-    ],
-    defaults: () => ({ type: "function", function: "functions/" }),
-  },
-  agent: {
-    desc: "A prompt, an LLM and tools",
-    fields: [
-      { key: "llm", kind: "ref", to: "llm", required: true },
-      { key: "tools", kind: "refs", to: "tool", required: true },
-      { key: "memory", kind: "refs", to: "memory", scalar: true },
-      { key: "remember", kind: "enum", options: ["exchanges", "none"], show: v => agentMemories(v).some(isVectorMemory), hint: "exchanges: save each request and answer to the agent's vector memories (the default)" },
-      { key: "prompt", kind: "text", required: true, placeholder: "@file:prompts/agent.prompt", hint: "Inline text, or @file:path to load it from a file" },
-      { key: "max_tool_iterations", kind: "number", placeholder: "5" },
-    ],
-    defaults: () => ({ prompt: "", llm: "", tools: [] }),
-  },
-  task: {
-    desc: "A flow of agents with a schema",
-    fields: [
-      { key: "flow", kind: "refs", to: "agent", ordered: true, required: true },
-      { key: "description", kind: "text", placeholder: "What this task does" },
-      { key: "input_schema", kind: "dict", required: true },
-      { key: "output_schema", kind: "dict", required: true },
-      { key: "output_intermediate", kind: "bool" },
-    ],
-    defaults: () => ({ description: "", flow: [], input_schema: { message: "string" }, output_schema: { reply: "string" } }),
-  },
-  deployment: {
-    desc: "Serves tasks over HTTP",
-    fields: [
-      { key: "expose", kind: "refs", to: "task", prefix: "task.", required: true },
-      { key: "runtime", kind: "enum", options: ["fastapi"], required: true },
-      { key: "port", kind: "number", required: true, placeholder: "8080" },
-    ],
-    defaults: () => ({ runtime: "fastapi", expose: [], port: { $toml: "8080" } }),
-  },
-  vars: {
-    desc: "Values for @var: references",
-    fields: [],
-    defaults: () => ({}),
-  },
-};
-const SECTIONS = Object.keys(SCHEMA);
-// Tools sit beside LLMs rather than between them and the agents, so no wire runs behind a node.
-// Memory gets its own column so its wires to tools (vector_lookup) and agents run left to right.
-const COLUMNS = [["provider", "vars"], ["embedding"], ["memory"], ["llm", "tool"], ["agent"], ["task"], ["deployment"]];
+let KIND = "agent";
+let SCHEMA = KIND_DEFS.agent.schema;
+let SECTIONS = Object.keys(SCHEMA);
+let COLUMNS = KIND_DEFS.agent.columns;
+
+function useKind(kind) {
+  KIND = kind;
+  SCHEMA = KIND_DEFS[kind].schema;
+  SECTIONS = Object.keys(SCHEMA);
+  COLUMNS = KIND_DEFS[kind].columns || [];
+}
+
 const NODE_W = 256;
 const COL_GAP = 104;
 const ROW_GAP = 28;
@@ -112,7 +29,7 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 
 // ---------- state ----------
 
-let doc = { file: "modulus.toml", directory: "", mtime: 0, text: "", blocks: [] };
+let doc = { kind: "project", name: "", file: "modulus.toml", mtime: 0, text: "", blocks: [] };
 let blocks = [];               // {id, section, name, orig, values, x, y}
 let nextId = 1;
 let savedSig = "";
@@ -163,20 +80,18 @@ const ICON_X = "M4.5 4.5l7 7M11.5 4.5l-7 7";
 
 // ---------- schema helpers ----------
 
-function isVectorMemory(v) { return !!v && v.type !== "conversation"; }
-function usesMemory(v) { return v.type === "vector_lookup" || v.type === "memory_write"; }
-// The memory blocks an agent references (memory can be one name or a list)
-function agentMemories(v) {
-  const list = Array.isArray(v.memory) ? v.memory : typeof v.memory === "string" ? [v.memory] : [];
-  return list.map(n => byName("memory", n)?.values).filter(Boolean);
-}
 // `required` can depend on the block's other values (memory.embedding only for vector memories)
 function isRequired(f, values) { return typeof f.required === "function" ? f.required(values) : !!f.required; }
+// The sections a ref field can point to
+const targetsOf = f => Array.isArray(f.to) ? f.to : [f.to];
+const isRefField = f => (f.kind === "ref" || f.kind === "refs") && !f.noPort;
+const isSingle = section => !!SCHEMA[section]?.single;
+const isHidden = section => !!SCHEMA[section]?.hidden;
 
 // ---------- values ----------
 
 const isNum = v => v !== null && typeof v === "object" && !Array.isArray(v) && "$toml" in v;
-const typeColor = section => `var(--c-${section})`;
+const typeColor = section => `var(--c-${KIND === "deployment" && section === "flow" ? "dflow" : section})`;
 const keyOf = b => `${b.section}.${b.name}`;
 const clone = v => JSON.parse(JSON.stringify(v));
 
@@ -184,6 +99,40 @@ function fieldsOf(section) { return SCHEMA[section]?.fields || []; }
 function fieldOf(section, key) { return fieldsOf(section).find(f => f.key === key); }
 function byName(section, name) { return blocks.find(b => b.section === section && b.name === name); }
 function byId(id) { return blocks.find(b => b.id === id); }
+// The block a ref field's name points to, in any of the sections it allows
+function refTarget(f, name) {
+  for (const sec of targetsOf(f)) { const b = byName(sec, name); if (b) return b; }
+  return null;
+}
+// Blocks drawn on the canvas ([flow] and [deployment] settings live in the inspector instead)
+const visibleBlocks = () => blocks.filter(b => !isHidden(b.section));
+// Deployment node names are shared by every node section, since inputs refer to nodes by name alone
+const nameScope = section => KIND === "deployment" ? SECTIONS.filter(sec => !isSingle(sec)) : [section];
+const nameTaken = (section, name) => nameScope(section).some(sec => byName(sec, name));
+
+// A step's `next` entries as in the file: step names, or { to, if = {...} } / { to, else = true }
+const nextEntries = b => Array.isArray(b.values.next) ? b.values.next : b.values.next != null ? [b.values.next] : [];
+const edgeTo = entry => typeof entry === "string" ? entry : entry && typeof entry === "object" && typeof entry.to === "string" ? entry.to : null;
+const stepNext = b => nextEntries(b).map(edgeTo).filter(Boolean);
+const isAgentStep = b => stepTypeOf(b.values) === AGENT_STEP;
+const stepRoutes = b => (Array.isArray(b.values.routes) ? b.values.routes : []).filter(r => r && typeof r === "object");
+
+// A short description of an edge's condition, for its label
+function conditionText(c) {
+  if (!c || typeof c !== "object") return "";
+  const num = v => isNum(v) ? v.$toml : typeof v === "string" ? `"${v}"` : JSON.stringify(toEditable(v));
+  const parts = [];
+  if (c.contains != null) parts.push(`“${c.contains}”`);
+  if (c.regex != null) parts.push(`/${c.regex}/`);
+  if (c.json != null) {
+    const op = c.op || (c.value !== undefined ? "==" : "exists");
+    parts.push(op === "exists" ? `${c.json} exists` : `${c.json} ${op} ${num(c.value)}`);
+  }
+  if (c.function != null) parts.push(`${String(c.function).split(".").pop()}()`);
+  const text = parts.join(" & ") || "?";
+  return c.not === true ? `not ${text}` : text;
+}
+const edgeLabel = entry => typeof entry !== "object" || !entry ? "" : entry.else === true ? "else" : entry.if ? conditionText(entry.if) : "";
 
 function refNames(b, field) {
   const v = b.values[field.key];
@@ -217,41 +166,122 @@ function fromEditable(v) {
 
 // ---------- graph ----------
 
+// Ports: every node has an "@self" output when something in its file can reference it, and an
+// input per reference field. Flow steps also have an "@in" input, a "next" output, and a
+// "route:<i>" output per route. An edge joins an output port to an input port.
+
+function hasSelfPort(b) {
+  return SECTIONS.some(sec => fieldsOf(sec).some(f => isRefField(f) && targetsOf(f).includes(b.section)));
+}
+
 function edges() {
   const list = [];
   for (const b of blocks) {
+    if (isHidden(b.section)) continue;
     for (const f of fieldsOf(b.section)) {
-      if (f.kind !== "ref" && f.kind !== "refs") continue;
+      if (!isRefField(f)) continue;
       refNames(b, f).forEach((name, i) => {
-        const src = byName(f.to, name);
-        if (src) list.push({ id: `${src.id}>${b.id}.${f.key}.${i}`, from: src, to: b, field: f, name, index: i });
+        const src = refTarget(f, name);
+        if (src && !isHidden(src.section)) list.push({
+          id: `${src.id}>${b.id}.${f.key}.${i}`, from: src, fromPort: "@self", to: b, toPort: f.key,
+          field: f, index: i, kind: "ref",
+        });
+      });
+    }
+    if (b.section === "step") {
+      nextEntries(b).forEach((entry, i) => {
+        const dst = edgeTo(entry) && byName("step", edgeTo(entry));
+        if (dst) list.push({ id: `${b.id}.next.${i}>${dst.id}`, from: b, fromPort: "next", to: dst, toPort: "@in", index: i, kind: "next",
+                             label: edgeLabel(entry), cond: !!edgeLabel(entry) });
+      });
+      const onError = b.values.on_error;
+      const errorDst = typeof onError === "string" && onError !== EXIT && byName("step", onError);
+      if (errorDst) list.push({ id: `${b.id}.error>${errorDst.id}`, from: b, fromPort: "error", to: errorDst, toPort: "@in", kind: "error", label: "error" });
+      stepRoutes(b).forEach((r, i) => {
+        const dst = r.to !== EXIT && byName("step", r.to);
+        if (dst) list.push({ id: `${b.id}.route.${i}>${dst.id}`, from: b, fromPort: `route:${i}`, to: dst, toPort: "@in", index: i, kind: "route", label: r.label });
       });
     }
   }
+  markLoops(list);
   return list;
+}
+
+// Steps the flow's input goes to: [flow] start, or every step nothing leads to
+function flowStarts() {
+  const settings = byName("flow", "flow");
+  const start = settings ? refNames(settings, fieldOf("flow", "start")) : [];
+  if (start.length) return start;
+  const targets = new Set([...blocks.filter(b => b.section === "step").flatMap(b => [...stepNext(b), ...stepRoutes(b).map(r => r.to), b.values.on_error]),
+                           settings?.values.on_max_rounds]);
+  return blocks.filter(b => b.section === "step" && !targets.has(b.name)).map(b => b.name);
+}
+
+// Flag the edges that close a loop (they lead back to a node that's still upstream), as the runtime
+// does. In a deployment, wires into api, web and terminal nodes carry responses back, so they count as loops.
+function markLoops(list) {
+  if (KIND !== "flow" && KIND !== "deployment") return;
+  const out = new Map();
+  for (const e of list) {
+    if (KIND === "deployment" && ["api", "web", "chat", "terminal"].includes(e.to.section)) { e.loop = true; continue; }
+    if (!out.has(e.from.id)) out.set(e.from.id, []);
+    out.get(e.from.id).push(e);
+  }
+  const state = new Map();   // id -> 1 on the current path, 2 done
+  const visit = b => {
+    state.set(b.id, 1);
+    for (const e of out.get(b.id) || []) {
+      const s = state.get(e.to.id);
+      if (s === 1) e.loop = true;
+      else if (!s) visit(e.to);
+    }
+    state.set(b.id, 2);
+  };
+  const roots = KIND === "flow" ? flowStarts().map(n => byName("step", n)).filter(Boolean) : blocks.filter(b => SOURCES.includes(b.section) && b.section !== "flow");
+  for (const b of [...roots, ...visibleBlocks()]) if (!state.has(b.id)) visit(b);
 }
 
 function problems() {
   const out = [];
   for (const b of blocks) {
     for (const f of fieldsOf(b.section)) {
-      if ((f.kind === "ref" || f.kind === "refs")) {
+      if (f.nodeType && !f.show(b.values)) continue;
+      const shown = !f.show || f.show(b.values);
+      if (f.kind === "ref" || f.kind === "refs") {
         for (const name of refNames(b, f)) {
-          if (!byName(f.to, name)) out.push({ id: b.id, text: `${keyOf(b)}: ${f.key} points to a ${f.to} named “${name}” that doesn't exist` });
+          if (!refTarget(f, name)) out.push({ id: b.id, text: `${keyOf(b)}: ${f.label || f.key} points to “${name}”, which doesn't exist` });
         }
-        if (isRequired(f, b.values) && f.kind === "ref" && !refNames(b, f).length) out.push({ id: b.id, text: `${keyOf(b)}: connect a ${f.to} to ${f.key}` });
-      } else if (isRequired(f, b.values) && (!f.show || f.show(b.values)) && (b.values[f.key] === undefined || b.values[f.key] === "")) {
+        if (isRequired(f, b.values) && shown && !refNames(b, f).length) out.push({ id: b.id, text: `${keyOf(b)}: connect ${f.kind === "ref" ? `a ${f.to}` : "something"} to ${f.label || f.key}` });
+      } else if (f.kind === "lib") {
+        if (!shown) continue;
+        const name = b.values[f.key];
+        if (!name) out.push({ id: b.id, text: `${keyOf(b)}: choose ${f.lib === "agent" ? "an agent" : "a flow"}` });
+        else if (!libraryHas(f.lib, name)) out.push({ id: b.id, text: `${keyOf(b)}: there's no ${f.lib} called “${name}”` });
+      } else if (isRequired(f, b.values) && shown && (b.values[f.key] === undefined || b.values[f.key] === "")) {
         out.push({ id: b.id, text: `${keyOf(b)}: ${f.key} is required` });
       }
     }
+    if (b.section === "step") {
+      for (const name of stepNext(b)) if (!byName("step", name)) out.push({ id: b.id, text: `${keyOf(b)}: next points to a step “${name}” that doesn't exist` });
+      for (const r of stepRoutes(b)) {
+        if (r.to !== EXIT && !byName("step", r.to)) out.push({ id: b.id, text: `${keyOf(b)}: route “${r.label}” leads nowhere` });
+      }
+      if (stepRoutes(b).length === 1) out.push({ id: b.id, text: `${keyOf(b)}: add a second route to choose between, or use next` });
+      const onError = b.values.on_error;
+      if (typeof onError === "string" && onError !== EXIT && !byName("step", onError)) out.push({ id: b.id, text: `${keyOf(b)}: on_error points to a step “${onError}” that doesn't exist` });
+      if (!isAgentStep(b) && stepTypeOf(b.values) !== FLOW_STEP && !nodeType(stepTypeOf(b.values))) out.push({ id: b.id, text: `${keyOf(b)}: there's no node type “${stepTypeOf(b.values)}”` });
+    }
+  }
+  if (KIND === "flow" && blocks.some(b => b.section === "step") && !flowStarts().length) {
+    out.push({ id: null, text: "Every step has another leading into it: mark one as the start" });
   }
   return out;
 }
 
 function uniqueName(section, base) {
   base = (base || section).replace(/[^A-Za-z0-9_-]/g, "_") || section;
-  if (!byName(section, base)) return base;
-  for (let i = 2; ; i++) if (!byName(section, `${base}_${i}`)) return `${base}_${i}`;
+  if (!nameTaken(section, base)) return base;
+  for (let i = 2; ; i++) if (!nameTaken(section, `${base}_${i}`)) return `${base}_${i}`;
 }
 
 // ---------- history ----------
@@ -280,19 +310,33 @@ function redo() { if (redoStack.length) { undoStack.push(snapshot()); restore(re
 
 // Call after any change to blocks. Re-renders what depends on them and refreshes the TOML preview.
 function changed({ inspector = false, layout = false } = {}) {
-  if (chat.open && !isLive()) renderChat();
   renderNodes();
   renderEdges();
   if (inspector) renderInspector();
   renderChrome();
+  renderLibrary();
   schedulePreview();
   if (layout) scheduleLayoutSave();
 }
 
 // ---------- mutations ----------
 
+// Single-table sections ([flow], [deployment]) may not be in the file yet: the inspector edits a
+// stand-in block that joins the file on its first change
+function settingsBlock(section) {
+  return byName(section, section) || { id: -1, section, name: section, orig: null, values: {}, x: null, y: null, standIn: true };
+}
+
+function adopt(b) {
+  if (!b.standIn) return;
+  delete b.standIn;
+  b.id = nextId++;
+  blocks.push(b);
+}
+
 function setValue(b, key, value, coalesceKey) {
   pushUndo(coalesceKey);
+  adopt(b);
   if (value === undefined) delete b.values[key];
   else b.values[key] = value;
   changed();
@@ -303,12 +347,17 @@ function renameBlock(b, name) {
   if (old === name) return;
   for (const other of blocks) {
     for (const f of fieldsOf(other.section)) {
-      if (f.to !== b.section) continue;
+      if (!(f.kind === "ref" || f.kind === "refs") || !targetsOf(f).includes(b.section)) continue;
       const pre = f.prefix || "";
       const v = other.values[f.key];
       if (f.kind === "ref" && v === pre + old) other.values[f.key] = pre + name;
       if (f.kind === "refs" && Array.isArray(v)) other.values[f.key] = v.map(x => x === pre + old || x === old ? pre + name : x);
       if (f.kind === "refs" && f.scalar && v === old) other.values[f.key] = name;
+    }
+    if (b.section === "step" && other.section === "step") {
+      if (stepNext(other).includes(old)) other.values.next = nextEntries(other).map(x => edgeTo(x) !== old ? x : typeof x === "string" ? name : { ...x, to: name });
+      if (other.values.on_error === old) other.values.on_error = name;
+      if (stepRoutes(other).some(r => r.to === old)) other.values.routes = stepRoutes(other).map(r => r.to === old ? { ...r, to: name } : r);
     }
   }
   b.name = name;
@@ -323,74 +372,131 @@ function writeRefs(b, field, list) {
   }
 }
 
-function connect(src, dst, field) {
-  const value = (field.prefix || "") + src.name;
-  if (field.kind === "refs") {
-    if (refNames(dst, field).includes(src.name)) return;
-    pushUndo();
-    writeRefs(dst, field, [...refNames(dst, field).map(n => (field.prefix || "") + n), value]);
-  } else {
-    if (dst.values[field.key] === value) return;
-    pushUndo();
-    dst.values[field.key] = value;
-  }
-  changed({ inspector: ui.selected.has(dst.id) });
+// Can output port `fromPort` of `from` be wired to input port `toPort` of `to`?
+function canLink(from, fromPort, to, toPort) {
+  if (from === to) return false;
+  if (toPort === "@in") return to.section === "step" && from.section === "step" && fromPort !== "@self";
+  const f = fieldOf(to.section, toPort);
+  return fromPort === "@self" && !!f && isRefField(f) && targetsOf(f).includes(from.section);
 }
 
+// Wire an output to an input. Returns false if nothing changed.
+function link(from, fromPort, to, toPort) {
+  if (toPort === "@in") {
+    if (fromPort === "next") {
+      if (stepNext(from).includes(to.name)) return false;
+      pushUndo();
+      from.values.next = [...nextEntries(from), to.name];
+    } else if (fromPort === "error") {
+      if (from.values.on_error === to.name) return false;
+      pushUndo();
+      from.values.on_error = to.name;
+    } else {
+      const i = Number(fromPort.split(":")[1]);
+      const routes = stepRoutes(from);
+      if (!routes[i] || routes[i].to === to.name) return false;
+      pushUndo();
+      from.values.routes = routes.map((r, j) => j === i ? { ...r, to: to.name } : r);
+    }
+    changed({ inspector: ui.selected.has(from.id) });
+    return true;
+  }
+  const field = fieldOf(to.section, toPort);
+  const value = (field.prefix || "") + from.name;
+  if (field.kind === "refs") {
+    if (refNames(to, field).includes(from.name)) return false;
+    pushUndo();
+    writeRefs(to, field, [...refNames(to, field).map(n => (field.prefix || "") + n), value]);
+  } else {
+    if (to.values[field.key] === value) return false;
+    pushUndo();
+    to.values[field.key] = value;
+  }
+  changed({ inspector: ui.selected.has(to.id) });
+  return true;
+}
+
+// Remove an edge (callers push the undo step)
 function disconnect(e) {
-  const v = e.to.values[e.field.key];
-  if (e.field.kind === "refs") writeRefs(e.to, e.field, (Array.isArray(v) ? v : [v]).filter((_, i) => i !== e.index));
-  else delete e.to.values[e.field.key];
+  if (e.kind === "next") {
+    e.from.values.next = nextEntries(e.from).filter((_, i) => i !== e.index);
+  } else if (e.kind === "error") {
+    delete e.from.values.on_error;
+  } else if (e.kind === "route") {
+    // A route always leads somewhere: unwired, it ends the flow
+    e.from.values.routes = stepRoutes(e.from).map((r, i) => i === e.index ? { ...r, to: EXIT } : r);
+  } else {
+    const v = e.to.values[e.field.key];
+    if (e.field.kind === "refs") writeRefs(e.to, e.field, (Array.isArray(v) ? v : [v]).filter((_, i) => i !== e.index));
+    else delete e.to.values[e.field.key];
+  }
 }
 
 function removeBlocks(ids) {
+  ids = new Set([...ids].filter(id => id > 0));
   if (!ids.size) return;
   pushUndo();
-  for (const e of edges()) if (ids.has(e.from.id) && !ids.has(e.to.id)) disconnect(e);
+  // Disconnect in reverse so the indexes of a node's remaining wires stay right
+  for (const e of edges().reverse()) if (ids.has(e.from.id) !== ids.has(e.to.id)) {
+    if (e.kind === "ref" ? !ids.has(e.to.id) : !ids.has(e.from.id)) disconnect(e);
+  }
+  const gone = new Set(blocks.filter(b => ids.has(b.id)).map(b => b.name));
+  const settings = byName("flow", "flow");
+  const start = settings && fieldOf("flow", "start");
+  if (start) writeRefs(settings, start, refNames(settings, start).filter(n => !gone.has(n)));
   blocks = blocks.filter(b => !ids.has(b.id));
   ui.selected.clear();
   ui.edge = null;
   changed({ inspector: true, layout: true });
 }
 
-function addBlock(section, at, connectFrom) {
-  if (section === "vars" && byName("vars", "vars")) { select(byName("vars", "vars").id); return; }
+// Add a block. `connectFrom` ({node, dir, port}) is the port a wire was dragged from; `values`
+// and `name` override the defaults (e.g. a step for a library agent).
+function addBlock(section, at, connectFrom, { values: preset, name } = {}) {
+  if (isSingle(section) && byName(section, section)) { select(byName(section, section).id); return; }
   pushUndo();
   at = freeSpot(at);
-  const values = SCHEMA[section].defaults();
+  let values = { ...SCHEMA[section].defaults(), ...(preset || {}) };
+  // A node step names its type first, and has no agent
+  if (section === "step" && stepTypeOf(values) !== AGENT_STEP) { delete values.agent; values = { type: values.type, ...values }; }
   // Pre-fill single references when there's exactly one sensible choice
   for (const f of fieldsOf(section)) {
-    if (f.kind !== "ref" || !isRequired(f, values)) continue;
+    if (f.kind !== "ref" || !isRequired(f, values) || values[f.key]) continue;
     const options = blocks.filter(b => b.section === f.to);
     if (options.length === 1) values[f.key] = options[0].name;
   }
   const b = {
     id: nextId++, section, orig: null, values,
-    name: section === "vars" ? "vars" : uniqueName(section),
+    name: isSingle(section) ? section : uniqueName(section, name),
     x: Math.round(at.x), y: Math.round(at.y),
   };
   blocks.push(b);
   if (connectFrom) {
-    const { node, field, dir } = connectFrom;
+    const { node, dir, port } = connectFrom;
+    // link() records its own undo step; this addition already has one
+    const quiet = fn => { const before = undoStack.length; fn(); undoStack.length = before; };
     if (dir === "out") {
-      const f = fieldsOf(section).find(f => f.to === node.section);
-      if (f) {
-        const v = (f.prefix || "") + node.name;
-        b.values[f.key] = f.kind === "refs" && !f.scalar ? [v] : v;
+      if (port === "@self") {
+        const f = fieldsOf(section).find(f => isRefField(f) && targetsOf(f).includes(node.section));
+        if (f) quiet(() => link(node, "@self", b, f.key));
+      } else if (section === "step") {
+        quiet(() => link(node, port, b, "@in"));
       }
+    } else if (port === "@in") {
+      if (section === "step") quiet(() => link(b, "next", node, "@in"));
     } else {
-      if (field.kind === "refs") writeRefs(node, field, [...refNames(node, field).map(n => (field.prefix || "") + n), (field.prefix || "") + b.name]);
-      else node.values[field.key] = (field.prefix || "") + b.name;
+      quiet(() => link(b, "@self", node, port));
     }
   }
   ui.selected = new Set([b.id]);
   ui.edge = null;
   changed({ inspector: true, layout: true });
-  if (section !== "vars") {
+  if (!isSingle(section)) {
     const input = els.inspector.querySelector(".insp-name");
     input?.focus();
     input?.select();
   }
+  return b;
 }
 
 // Nearest spot to `at` where a new node doesn't overlap an existing one
@@ -403,18 +509,110 @@ function freeSpot(at, height = 150) {
   return candidates.find(c => !overlaps(c.x, c.y)) || at;
 }
 
-function duplicateSelected() {
-  const picked = blocks.filter(b => ui.selected.has(b.id) && b.section !== "vars");
-  if (!picked.length) return;
-  pushUndo();
-  const fresh = new Set();
-  for (const b of picked) {
-    const copy = { ...clone(b), id: nextId++, orig: null, name: uniqueName(b.section, b.name), x: b.x + 32, y: b.y + 32 };
-    blocks.push(copy);
-    fresh.add(copy.id);
+// ---------- copy & paste ----------
+
+// Copied nodes, with their positions relative to each other. Kept in localStorage too, so they
+// can be pasted into another file (of the same kind) or another editor tab.
+const CLIPBOARD_KEY = "modulus-editor:clipboard";
+let clipboard = null;
+
+function readClipboard() {
+  try { return JSON.parse(localStorage.getItem(CLIPBOARD_KEY)) || clipboard; } catch (_) { return clipboard; }
+}
+
+// The selected nodes as a clipboard payload. Single-table sections ([agent], [flow]) stay behind:
+// a file has exactly one of each.
+function selectionPayload() {
+  const picked = visibleBlocks().filter(b => ui.selected.has(b.id) && !isSingle(b.section));
+  if (!picked.length) return null;
+  const x0 = Math.min(...picked.map(b => b.x)), y0 = Math.min(...picked.map(b => b.y));
+  return {
+    kind: KIND, from: doc.file,
+    blocks: picked.map(b => ({ section: b.section, name: b.name, values: clone(b.values), dx: b.x - x0, dy: b.y - y0 })),
+  };
+}
+
+function copySelection({ cut = false } = {}) {
+  const payload = selectionPayload();
+  if (!payload) { toast(ui.selected.size ? "That can't be copied (a file has only one)" : "Select nodes to copy"); return; }
+  clipboard = payload;
+  try { localStorage.setItem(CLIPBOARD_KEY, JSON.stringify(payload)); } catch (_) { /* this tab only */ }
+  const n = payload.blocks.length;
+  if (cut) removeBlocks(new Set(visibleBlocks().filter(b => ui.selected.has(b.id) && !isSingle(b.section)).map(b => b.id)));
+  toast(`${cut ? "Cut" : "Copied"} ${n} node${n > 1 ? "s" : ""}`);
+}
+
+// Where pasted nodes go: under the pointer if it's over the canvas, else the middle of the view
+let pointerWorld = null;
+els.canvas.addEventListener("pointermove", e => { pointerWorld = toWorld(e.clientX, e.clientY); });
+els.canvas.addEventListener("pointerleave", () => { pointerWorld = null; });
+
+function pasteClipboard() {
+  const payload = readClipboard();
+  if (!payload?.blocks?.length) { toast("Nothing to paste"); return; }
+  if (payload.kind !== KIND) {
+    toast(`Those nodes are from ${payload.kind === "agent" ? "an agent" : `a ${payload.kind}`}; paste them into one`, 3000);
+    return;
   }
-  ui.selected = fresh;
+  const r = els.canvas.getBoundingClientRect();
+  const at = pointerWorld || toWorld(r.left + r.width / 2 - NODE_W / 2, r.top + r.height / 3);
+  insertBlocks(payload.blocks, at);
+}
+
+function duplicateSelected() {
+  const payload = selectionPayload();
+  if (!payload) return;
+  const x0 = Math.min(...visibleBlocks().filter(b => ui.selected.has(b.id)).map(b => b.x));
+  const y0 = Math.min(...visibleBlocks().filter(b => ui.selected.has(b.id)).map(b => b.y));
+  insertBlocks(payload.blocks, { x: x0 + 32, y: y0 + 32 });
+}
+
+// Add copies of `items` ({section, name, values, dx, dy}) at `at`, as one undo step. Copies get
+// free names; references between them follow the renames, references to nodes outside the copy
+// are kept if this file has a node by that name and dropped otherwise.
+function insertBlocks(items, at) {
+  pushUndo();
+  const renamed = new Map();   // "section.oldName" -> new name
+  const added = [];
+  for (const item of items) {
+    const name = uniqueName(item.section, item.name);
+    renamed.set(`${item.section}.${item.name}`, name);
+    const b = { id: nextId++, section: item.section, name, orig: null, values: clone(item.values),
+                x: Math.round(at.x + item.dx), y: Math.round(at.y + item.dy) };
+    blocks.push(b);   // in place now, so later copies don't take its name
+    added.push(b);
+  }
+  // A name a pasted reference points to: a renamed copy, an existing node, or nothing
+  const resolve = (sections, name) => {
+    for (const sec of sections) if (renamed.has(`${sec}.${name}`)) return renamed.get(`${sec}.${name}`);
+    return sections.some(sec => blocks.some(o => o.section === sec && o.name === name && !added.includes(o))) ? name : null;
+  };
+  for (const b of added) {
+    for (const f of fieldsOf(b.section)) {
+      if (f.kind !== "ref" && f.kind !== "refs") continue;
+      const pre = f.prefix || "";
+      const names = refNames(b, f).map(n => resolve(targetsOf(f), n)).filter(Boolean);
+      if (f.kind === "ref") { if (names.length) b.values[f.key] = pre + names[0]; else if (b.values[f.key] !== undefined) delete b.values[f.key]; }
+      else if (b.values[f.key] !== undefined) writeRefs(b, f, names.map(n => pre + n));
+    }
+    if (b.section === "step") {
+      if (b.values.next !== undefined) {
+        b.values.next = nextEntries(b).map(x => {
+          const to = edgeTo(x) && resolve(["step"], edgeTo(x));
+          return !to ? null : typeof x === "string" ? to : { ...x, to };
+        }).filter(Boolean);
+      }
+      if (typeof b.values.on_error === "string" && b.values.on_error !== EXIT) {
+        const to = resolve(["step"], b.values.on_error);
+        if (to) b.values.on_error = to; else delete b.values.on_error;
+      }
+      if (b.values.routes !== undefined) b.values.routes = stepRoutes(b).map(r => r.to === EXIT ? r : { ...r, to: resolve(["step"], r.to) || EXIT });
+    }
+  }
+  ui.selected = new Set(added.map(b => b.id));
+  ui.edge = null;
   changed({ inspector: true, layout: true });
+  toast(`Pasted ${added.length} node${added.length > 1 ? "s" : ""}`);
 }
 
 // ---------- loading & saving ----------
@@ -430,6 +628,7 @@ async function api(path, options = {}) {
 }
 
 const payload = () => ({
+  kind: doc.kind, name: doc.name,
   blocks: blocks.map(b => ({ section: b.section, name: b.name, values: b.values })),
   renames: blocks.filter(b => b.orig && b.orig !== b.name).map(b => ({ section: b.section, from: b.orig, to: b.name })),
 });
@@ -437,13 +636,15 @@ const signature = () => JSON.stringify(payload());
 const isDirty = () => !fileError && signature() !== savedSig;
 
 function applyState(state, { fit = false } = {}) {
+  const sameDoc = doc.kind === state.kind && doc.name === state.name;
+  useKind(state.kind);
   doc = state;
   fileError = state.error || null;
   diskIssues = state.issues || [];
   preview = { text: state.text, issues: diskIssues };
 
-  // Keep ids (and with them selection) stable across reloads
-  const previous = new Map(blocks.map(b => [keyOf(b), b]));
+  // Keep ids (and with them selection) stable across reloads of the same file
+  const previous = sameDoc ? new Map(blocks.map(b => [keyOf(b), b])) : new Map();
   const layout = state.layout || {};
   blocks = (state.blocks || []).map(raw => {
     const key = `${raw.section}.${raw.name}`;
@@ -469,7 +670,7 @@ function applyState(state, { fit = false } = {}) {
 }
 
 async function load(opts) {
-  const { ok, data } = await api("/api/state");
+  const { ok, data } = await api(`/api/doc?kind=${doc.kind}&name=${encodeURIComponent(doc.name)}`);
   if (ok) applyState(data, opts);
 }
 
@@ -477,19 +678,18 @@ async function save(force = false) {
   if (!isDirty() && !force) return true;
   const { ok, status, data } = await api("/api/save", { method: "POST", body: { ...payload(), mtime: doc.mtime, force } });
   if (status === 409) {
-    showBanner("modulus.toml changed on disk since you opened it.", [
+    showBanner(`${doc.file} changed on disk since you opened it.`, [
       ["Overwrite", () => save(true)],
-      ["Discard mine", () => load()],
+      ["Discard mine", () => { hideBanner(); load(); }],
     ]);
     return false;
   }
-  if (!ok) { toast("Couldn't save modulus.toml"); return false; }
+  if (!ok) { toast(`Couldn't save ${doc.file}`); return false; }
   hideBanner();
   applyState(data);
   scheduleLayoutSave();
   toast(data.issues?.length ? `Saved with ${data.issues.length} issue${data.issues.length > 1 ? "s" : ""}` : "Saved");
-  renderRun();
-  renderChat();
+  refreshLibrary();
   return true;
 }
 
@@ -503,10 +703,11 @@ function schedulePreview() {
     renderChrome();
     return;
   }
+  const at = `${doc.kind}/${doc.name}`;
   previewTimer = setTimeout(async () => {
     const seq = ++previewSeq;
     const { ok, data } = await api("/api/preview", { method: "POST", body: payload() });
-    if (!ok || seq !== previewSeq) return;
+    if (!ok || seq !== previewSeq || at !== `${doc.kind}/${doc.name}`) return;
     preview = data;
     renderPreview();
     renderChrome();
@@ -516,44 +717,42 @@ function schedulePreview() {
 let layoutTimer = null;
 function scheduleLayoutSave() {
   clearTimeout(layoutTimer);
-  layoutTimer = setTimeout(() => {
-    const layout = {};
-    for (const b of blocks) if (b.x != null) layout[keyOf(b)] = [Math.round(b.x), Math.round(b.y)];
-    api("/api/layout", { method: "PUT", body: layout });
-  }, 400);
-}
-
-// Pick up edits made to modulus.toml outside the editor
-async function poll() {
-  try {
-    const { ok, data } = await api("/api/mtime");
-    if (ok && data.mtime !== doc.mtime && !ui.banner) {
-      if (isDirty()) {
-        showBanner("modulus.toml changed on disk.", [
-          ["Reload", () => { hideBanner(); load(); }],
-          ["Keep mine", () => { doc.mtime = data.mtime; hideBanner(); }],
-        ]);
-      } else {
-        const wasBroken = !!fileError;
-        await load();
-        if (!wasBroken && !fileError) toast("Reloaded from disk");
-      }
-    }
-  } catch (_) { /* server stopped; keep the page as it is */ }
-  setTimeout(poll, 1200);
+  const { kind, name } = doc;
+  const layout = {};
+  for (const b of blocks) if (b.x != null) layout[keyOf(b)] = [Math.round(b.x), Math.round(b.y)];
+  layoutTimer = setTimeout(() => api("/api/layout", { method: "PUT", body: { kind, name, layout } }), 400);
 }
 
 // ---------- layout ----------
 
 function columnOf(section) { return COLUMNS.findIndex(c => c.includes(section)); }
 
+// Agent files place each section in its own column. Flows and deployments are laid out by where
+// nodes sit in the graph: each one column right of the furthest node that leads to it.
+function columnsFor(list) {
+  if (!KIND_DEFS[KIND].graph) return new Map(list.map(b => [b.id, columnOf(b.section)]));
+  const forward = edges().filter(e => !e.loop);
+  const depth = new Map(list.map(b => [b.id, 0]));
+  for (let pass = 0; pass < list.length; pass++) {
+    let moved = false;
+    for (const e of forward) {
+      const d = (depth.get(e.from.id) ?? 0) + 1;
+      if (depth.has(e.to.id) && d > depth.get(e.to.id)) { depth.set(e.to.id, d); moved = true; }
+    }
+    if (!moved) break;
+  }
+  return depth;
+}
+
 function layoutBlocks(list) {
-  const used = [...new Set(list.map(b => columnOf(b.section)))].sort((a, b) => a - b);
+  list = list.filter(b => !isHidden(b.section));
+  const column = columnsFor(list);
+  const used = [...new Set(list.map(b => column.get(b.id)))].sort((a, b) => a - b);
   const placed = new Map();
   const all = edges();
   let maxH = 0;
   const cols = used.map(c => {
-    const members = list.filter(b => columnOf(b.section) === c);
+    const members = list.filter(b => column.get(b.id) === c);
     // Order each column by where the nodes it references ended up, to keep wires short
     members.forEach((b, i) => {
       const ys = all.filter(e => e.to === b && placed.has(e.from.id)).map(e => placed.get(e.from.id));
@@ -583,20 +782,22 @@ function layoutBlocks(list) {
 function nodeHeight(b) { return nodeEls.get(b.id)?.offsetHeight || 120; }
 
 function placeUnpositioned() {
-  const missing = blocks.filter(b => b.x == null);
+  const shown = visibleBlocks();
+  const missing = shown.filter(b => b.x == null);
   if (!missing.length) return;
-  if (missing.length === blocks.length) { layoutBlocks(blocks); return; }
+  if (missing.length === shown.length) { layoutBlocks(shown); return; }
   // Put new blocks under the others in their column
+  const column = columnsFor(shown);
   for (const b of missing) {
-    const peers = blocks.filter(o => o.x != null && columnOf(o.section) === columnOf(b.section));
-    const anyX = blocks.filter(o => o.x != null).map(o => o.x);
-    b.x = peers.length ? peers[0].x : Math.min(...anyX) + columnOf(b.section) * (NODE_W + COL_GAP);
+    const peers = shown.filter(o => o.x != null && column.get(o.id) === column.get(b.id));
+    const anyX = shown.filter(o => o.x != null).map(o => o.x);
+    b.x = peers.length ? peers[0].x : Math.min(...anyX) + column.get(b.id) * (NODE_W + COL_GAP);
     b.y = peers.length ? Math.max(...peers.map(o => o.y + nodeHeight(o))) + ROW_GAP : 0;
   }
 }
 
 function tidy() {
-  if (!blocks.length) return;
+  if (!visibleBlocks().length) return;
   pushUndo();
   layoutBlocks(blocks);
   changed({ layout: true });
@@ -647,7 +848,7 @@ function animateView(target) {
 }
 
 function fitView(animate = true, only) {
-  const list = only || blocks;
+  const list = only || visibleBlocks();
   const r = els.canvas.getBoundingClientRect();
   if (!list.length) {
     const target = { x: r.width / 2, y: r.height / 3, k: 1 };
@@ -671,12 +872,17 @@ function nodeRows(b) {
   const known = new Set();
   for (const f of fieldsOf(b.section)) {
     known.add(f.key);
+    if (f.nodeType && !f.show(b.values)) continue;
     const v = b.values[f.key];
-    const isRef = f.kind === "ref" || f.kind === "refs";
-    if (isRef) {
+    if (f.kind === "steptype" || f.kind === "onerror") continue;
+    if (isRefField(f)) {
       // Unset references still get a row so there's a port to wire them up through
       if (v === undefined && f.show && !f.show(b.values)) continue;
-      rows.push({ key: f.key, field: f, ref: true });
+      rows.push({ key: f.label || f.key, field: f, ref: true });
+    } else if (f.kind === "lib") {
+      if (!f.show || f.show(b.values)) rows.push({ key: f.key, field: f, lib: true });
+    } else if (f.kind === "next" || f.kind === "routes" || f.noPort) {
+      continue;
     } else if (v !== undefined && v !== "") {
       rows.push({ key: f.key, value: v });
     }
@@ -691,33 +897,87 @@ function refValueEl(b, f) {
   const parts = [];
   names.forEach((n, i) => {
     if (i) parts.push(f.ordered ? h("span", { class: "arrow" }, "→") : ", ");
-    parts.push(byName(f.to, n) ? n : h("span", { class: "missing" }, n));
+    parts.push(refTarget(f, n) ? n : h("span", { class: "missing" }, n));
   });
-  const missing = names.some(n => !byName(f.to, n));
+  const missing = names.some(n => !refTarget(f, n));
   return h("span", { class: "row-val" + (missing ? " missing" : ""), title: names.join(f.ordered ? " → " : ", ") }, parts);
 }
 
-function buildNode(b) {
-  const el = h("div", { class: "node", "data-id": b.id, style: { "--tc": typeColor(b.section) } });
-  const head = h("div", { class: "node-head" },
-    h("span", { class: "node-kind" }, b.section),
-    h("span", { class: "node-name", title: b.name }, b.section === "vars" ? "" : b.name),
-  );
-  if (SECTIONS.some(sec => fieldsOf(sec).some(f => f.to === b.section))) {
-    head.append(h("span", { class: "port out", "data-dir": "out", style: { "--pc": typeColor(b.section) } }));
+// A step's agent or a flow node's flow, with what the library knows about it
+function libValueEl(b, f) {
+  const name = b.values[f.key];
+  if (!name) return h("span", { class: "row-val missing" }, "choose…");
+  const item = libraryItem(f.lib, name);
+  if (!item) return h("span", { class: "row-val missing", title: `No ${f.lib} called ${name}` }, name);
+  const detail = f.lib === "agent" ? item.model : (item.agents || []).join(" · ");
+  return h("span", { class: "row-val lib", title: item.description || "" }, h("b", {}, name), detail ? h("span", { class: "detail" }, detail) : null);
+}
+
+function outPort(port, color) {
+  return h("span", { class: "port out", "data-dir": "out", "data-port": port, style: { "--pc": color } });
+}
+
+function stepRows(b, body) {
+  const color = typeColor("step");
+  const routes = stepRoutes(b);
+  if (routes.length) {
+    routes.forEach((r, i) => {
+      const exit = r.to === EXIT;
+      const missing = !exit && !byName("step", r.to);
+      const how = [r.when, r.contains && `contains “${r.contains}”`, r.regex && `matches /${r.regex}/`].filter(Boolean).join(" · ");
+      body.append(h("div", { class: "row route", title: how },
+        h("span", { class: "row-key" }, h("span", { class: "route-label" }, r.label || "?")),
+        exit ? h("span", { class: "pill exit" }, "⏎ exit") : h("span", { class: "row-val" + (missing ? " missing" : "") }, "→ " + r.to),
+        outPort(`route:${i}`, color)));
+    });
+  } else {
+    const next = nextEntries(b).map(x => edgeLabel(x) ? `${edgeTo(x)} (${edgeLabel(x)})` : edgeTo(x)).filter(Boolean);
+    body.append(h("div", { class: "row next" },
+      h("span", { class: "row-key" }, "next"),
+      next.length ? h("span", { class: "row-val", title: next.join("\n") }, next.join(", ")) : h("span", { class: "pill out" }, "⏎ output"),
+      outPort("next", color)));
   }
+  // Where the step's error goes when it fails (after its retries)
+  const onError = b.values.on_error;
+  const retries = isNum(b.values.retries) && Number(b.values.retries.$toml) > 0 ? `retry ${b.values.retries.$toml}×, then ` : "";
+  body.append(h("div", { class: "row error-row", title: "Drag from this port to the step that handles this step's errors" },
+    h("span", { class: "row-key" }, "on error"),
+    onError === EXIT ? h("span", { class: "pill exit" }, retries + "⏎ exit")
+      : typeof onError === "string" ? h("span", { class: "row-val" + (byName("step", onError) ? "" : " missing") }, retries + "→ " + onError)
+      : h("span", { class: "row-val dim" }, retries + "fail"),
+    outPort("error", "var(--c-error)")));
+}
+
+function buildNode(b) {
+  const nodeStep = b.section === "step" && !isAgentStep(b);
+  const el = h("div", { class: "node" + (b.section === "step" ? " step" : "") + (nodeStep ? " node-step" : ""), "data-id": b.id,
+                        style: { "--tc": nodeStep ? "var(--c-node)" : typeColor(b.section) } });
+  const head = h("div", { class: "node-head" },
+    h("span", { class: "node-kind", title: nodeStep ? nodeType(stepTypeOf(b.values))?.description || "" : null },
+      nodeStep ? stepTypeOf(b.values) : b.section),
+    h("span", { class: "node-name", title: b.name }, isSingle(b.section) ? (b.section === "agent" ? doc.name : "") : b.name),
+  );
+  if (b.section === "step") {
+    head.prepend(h("span", { class: "port in", "data-dir": "in", "data-port": "@in", style: { "--pc": typeColor("step") } }));
+    if (flowStarts().includes(b.name)) head.append(h("span", { class: "pill start", title: "Gets the flow's input" }, "▶ start"));
+  }
+  if (hasSelfPort(b)) head.append(outPort("@self", typeColor(b.section)));
   const body = h("div", { class: "node-body" });
   for (const row of nodeRows(b)) {
     const r = h("div", { class: "row" + (row.ref ? " ref" : "") }, h("span", { class: "row-key" }, row.key));
     if (row.ref) {
       r.append(refValueEl(b, row.field));
-      r.prepend(h("span", { class: "port in", "data-dir": "in", "data-field": row.key, style: { "--pc": typeColor(row.field.to) } }));
+      const color = typeColor(targetsOf(row.field).length > 1 ? "dflow" : row.field.to);
+      r.prepend(h("span", { class: "port in", "data-dir": "in", "data-port": row.field.key, style: { "--pc": color } }));
+    } else if (row.lib) {
+      r.append(libValueEl(b, row.field));
     } else {
       const text = display(row.value);
       r.append(h("span", { class: "row-val", title: text }, text));
     }
     body.append(r);
   }
+  if (b.section === "step") stepRows(b, body);
   el.append(head, body);
   return el;
 }
@@ -725,11 +985,12 @@ function buildNode(b) {
 function renderNodes() {
   const live = new Set();
   const linked = new Set();
-  for (const e of edges()) { linked.add(`${e.from.id}:out`); linked.add(`${e.to.id}:${e.field.key}`); }
+  for (const e of edges()) { linked.add(`${e.from.id}:out:${e.fromPort}`); linked.add(`${e.to.id}:in:${e.toPort}`); }
+  const starts = KIND === "flow" ? flowStarts().join("|") : "";
 
-  for (const b of blocks) {
+  for (const b of visibleBlocks()) {
     live.add(b.id);
-    const sig = JSON.stringify([b.section, b.name, b.values, blocks.length, linked.size, problemsSig()]);
+    const sig = JSON.stringify([KIND, b.section, b.name, b.values, blocks.length, linked.size, problemsSig(), starts, librarySig()]);
     let el = nodeEls.get(b.id);
     if (!el || el._sig !== sig) {
       const fresh = buildNode(b);
@@ -740,13 +1001,17 @@ function renderNodes() {
     }
     el.classList.toggle("selected", ui.selected.has(b.id));
     el.querySelectorAll(".port").forEach(p => {
-      p.classList.toggle("linked", linked.has(`${b.id}:${p.dataset.dir === "out" ? "out" : p.dataset.field}`));
+      p.classList.toggle("linked", linked.has(`${b.id}:${p.dataset.dir}:${p.dataset.port}`));
     });
     if (b.x != null) el.style.transform = `translate(${b.x}px, ${b.y}px)`;
   }
   for (const [id, el] of nodeEls) if (!live.has(id)) { el.remove(); nodeEls.delete(id); }
   measurePorts();
-  $("empty").hidden = blocks.length > 0 || !!fileError;
+  const empty = $("empty");
+  empty.hidden = visibleBlocks().length > 0 || !!fileError;
+  empty.querySelector(".empty-hint").textContent = KIND === "flow" ? "Double-click anywhere, or press A, to place an agent."
+    : KIND === "deployment" ? "Double-click anywhere, or press A, to add a flow, an API endpoint or a chat page."
+    : "Double-click anywhere, or press A, to add one.";
 }
 
 // Node bodies show names of referenced blocks, so they need a refresh when any name changes
@@ -754,24 +1019,22 @@ function problemsSig() { return blocks.map(keyOf).join("|"); }
 
 function measurePorts() {
   portCache.clear();
-  for (const b of blocks) {
+  for (const b of visibleBlocks()) {
     const el = nodeEls.get(b.id);
     if (!el) continue;
-    const entry = { in: {} };
+    const entry = { in: {}, out: {} };
     el.querySelectorAll(".port").forEach(p => {
       let x = p.offsetLeft + p.offsetWidth / 2;
       let y = p.offsetTop + p.offsetHeight / 2;
       for (let n = p.offsetParent; n && n !== el; n = n.offsetParent) { x += n.offsetLeft; y += n.offsetTop; }
-      if (p.dataset.dir === "out") entry.out = { x, y };
-      else entry.in[p.dataset.field] = { x, y };
+      entry[p.dataset.dir][p.dataset.port] = { x, y };
     });
     portCache.set(b.id, entry);
   }
 }
 
-function portPos(b, dir, field) {
-  const entry = portCache.get(b.id);
-  const local = entry && (dir === "out" ? entry.out : entry.in[field]);
+function portPos(b, dir, port) {
+  const local = portCache.get(b.id)?.[dir]?.[port];
   if (!local) return null;
   return { x: b.x + local.x, y: b.y + local.y };
 }
@@ -783,22 +1046,35 @@ function curve(a, b) {
   return `M${a.x},${a.y} C${a.x + dx},${a.y} ${b.x - dx},${b.y} ${b.x},${b.y}`;
 }
 
+// Wires that run backwards (loops) arc below both ends instead of crossing the nodes
+function loopCurve(a, b) {
+  const drop = Math.max(a.y, b.y) + 90 + Math.abs(a.x - b.x) * 0.08;
+  return `M${a.x},${a.y} C${a.x + 140},${a.y} ${a.x + 60},${drop} ${(a.x + b.x) / 2},${drop} S${b.x - 140},${b.y} ${b.x},${b.y}`;
+}
+
 function renderEdges() {
   const svg = els.edges;
   const temp = svg.querySelector(".edge-temp");
   svg.replaceChildren();
   const focus = ui.selected.size ? ui.selected : null;
   for (const e of edges()) {
-    const a = portPos(e.from, "out");
-    const b = portPos(e.to, "in", e.field.key);
+    const a = portPos(e.from, "out", e.fromPort);
+    const b = portPos(e.to, "in", e.toPort);
     if (!a || !b) continue;
-    const d = curve(a, b);
-    const g = s("g", { class: "edge-group", "data-edge": e.id });
+    const backwards = e.loop && b.x < a.x + 40;
+    const d = backwards ? loopCurve(a, b) : curve(a, b);
+    const g = s("g", { class: "edge-group" + (e.loop ? " loop" : "") + (e.cond ? " cond" : "") + (e.kind === "error" ? " error" : ""), "data-edge": e.id });
     if (ui.edge === e.id) g.classList.add("selected");
     if (focus) g.classList.add(focus.has(e.from.id) || focus.has(e.to.id) ? "lit" : "dim");
     const path = s("path", { class: "edge", d });
     path.style.setProperty("--ec", typeColor(e.from.section));
     g.append(path, s("path", { class: "edge-hit", d }));
+    if (e.label) {
+      const mid = backwards ? { x: (a.x + b.x) / 2, y: Math.max(a.y, b.y) + 90 + Math.abs(a.x - b.x) * 0.08 } : { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const label = s("text", { class: "edge-label", x: mid.x, y: mid.y - 5, "text-anchor": "middle" });
+      label.textContent = e.label;
+      g.append(label);
+    }
     svg.append(g);
   }
   if (temp) svg.append(temp);
@@ -815,14 +1091,13 @@ function allIssues() {
 
 function renderChrome() {
   const dirty = isDirty();
-  $("crumb-dir").textContent = doc.directory;
-  $("crumb-file").textContent = doc.file;
+  renderCrumbs();
   $("edited").hidden = !dirty;
   const btn = $("save-btn");
   btn.disabled = !dirty;
   btn.replaceChildren(dirty ? "Save" : "Saved");
   if (dirty) btn.append(h("kbd", {}, isMac ? "⌘S" : "Ctrl S"));
-  document.title = (dirty ? "● " : "") + `${doc.directory}/${doc.file}`;
+  document.title = (dirty ? "● " : "") + `${doc.file} · ${library.directory || "modulus"}`;
 
   const { local, server } = allIssues();
   const n = Math.max(local.length, server.length);
@@ -842,11 +1117,11 @@ function renderIssues() {
   const { local, server } = allIssues();
   pop.replaceChildren();
   for (const p of local) {
-    pop.append(h("button", { class: "issue", type: "button", onclick: () => { select(p.id); focusNode(p.id); } }, p.text));
+    pop.append(h("button", { class: "issue", type: "button", onclick: () => { if (p.id != null) { select(p.id); focusNode(p.id); } } }, p.text));
   }
   // `modulus verify` messages that the graph doesn't already explain
   if (!local.length) for (const text of server) pop.append(h("div", { class: "issue" }, text));
-  if (!pop.children.length) pop.append(h("div", { class: "issue ok" }, "modulus verify passes for this config."));
+  if (!pop.children.length) pop.append(h("div", { class: "issue ok" }, `modulus verify passes for ${doc.file}.`));
 }
 
 // ---------- rendering: TOML preview ----------
@@ -894,7 +1169,7 @@ function highlightRest(text, push) {
 
 function blockLineRange(lines, b) {
   if (!b) return null;
-  const want = b.section === "vars" ? ["vars"] : [b.section, b.name];
+  const want = isSingle(b.section) ? [b.section] : [b.section, b.name];
   const start = lines.findIndex(l => {
     const m = l.match(/^\s*\[([^\]]+)\]/);
     if (!m || l.trim().startsWith("[[")) return false;
@@ -962,46 +1237,73 @@ function focusNode(id) {
 
 function renderInspector() {
   const panel = els.inspector;
-  const b = ui.selected.size === 1 ? byId([...ui.selected][0]) : null;
+  let b = ui.selected.size === 1 ? byId([...ui.selected][0]) : null;
+  // With nothing selected, a flow or deployment shows its settings
+  panel.classList.remove("edge-insp");
+  if (!b && ui.edge && KIND === "flow") {
+    const e = edges().find(x => x.id === ui.edge);
+    if (e) { renderEdgeInspector(panel, e); return; }
+  }
+  const settings = !b && !ui.selected.size && !ui.edge && !fileError && SECTIONS.find(sec => isHidden(sec));
+  if (settings) b = settingsBlock(settings);
   panel.hidden = !b;
   if (!b) { panel.replaceChildren(); return; }
   const scroll = panel.scrollTop;
   panel.replaceChildren();
   panel.style.setProperty("--tc", typeColor(b.section));
 
-  const nameInput = h("input", {
-    class: "insp-name", value: b.section === "vars" ? "vars" : b.name, spellcheck: false,
-    readOnly: b.section === "vars", "aria-label": "Block name",
-  });
-  const note = h("div", { class: "insp-note", hidden: true });
-  nameInput.addEventListener("input", () => {
-    const name = nameInput.value.trim();
-    const clash = name !== b.name && byName(b.section, name);
-    const bad = !name || /[.\s\[\]"']/.test(name) || clash || (b.section === "tool" && !NAME_RE.test(name));
-    nameInput.classList.toggle("invalid", !!bad);
-    note.hidden = !bad;
-    note.textContent = !name ? "A name is required." : clash ? `Another ${b.section} is already called “${name}”.` : "Use letters, digits, - and _ only.";
-    if (bad) return;
-    pushUndo(`name:${b.id}`);
-    renameBlock(b, name);
-    changed();
-  });
-  nameInput.addEventListener("blur", () => { if (nameInput.classList.contains("invalid")) { nameInput.value = b.name; nameInput.classList.remove("invalid"); note.hidden = true; } });
-  nameInput.addEventListener("keydown", e => { if (e.key === "Enter") nameInput.blur(); });
+  if (isHidden(b.section)) {
+    panel.append(h("div", { class: "insp-head" },
+      h("div", { class: "insp-kind" }, h("span", {}, KIND_DEFS[KIND].label), h("em", {}, doc.file)),
+      h("div", { class: "insp-title-big" }, SCHEMA[b.section].title || b.section),
+      h("div", { class: "hint" }, KIND === "flow"
+        ? "Place agents from the library, or nodes (HTTP, functions, templates) with A, then drag from a step's next or route port to the step it hands its answer to. Click a wire to give it a condition. Steps with routes choose one path; a route can loop back to an earlier step or end the flow. Drag from on error to handle a step's failures."
+        : "Add flows and connect them to inputs and outputs. An API, web or terminal node sends each request to the node its output is wired to, and responds with what comes back into its response port. Run it with modulus run."),
+    ));
+  } else {
+    const nameInput = h("input", {
+      class: "insp-name", value: isSingle(b.section) ? (b.section === "agent" ? doc.name : b.section) : b.name, spellcheck: false,
+      readOnly: isSingle(b.section), "aria-label": "Block name",
+      title: b.section === "agent" ? "Rename the agent from the library" : null,
+    });
+    const note = h("div", { class: "insp-note", hidden: true });
+    nameInput.addEventListener("input", () => {
+      const name = nameInput.value.trim();
+      const clash = name !== b.name && nameTaken(b.section, name);
+      const bad = !name || /[.\s\[\]"']/.test(name) || clash || ((b.section === "tool" || KIND !== "agent") && !NAME_RE.test(name));
+      nameInput.classList.toggle("invalid", !!bad);
+      note.hidden = !bad;
+      note.textContent = !name ? "A name is required." : clash ? `Another node is already called “${name}”.` : "Use letters, digits, - and _ only.";
+      if (bad) return;
+      pushUndo(`name:${b.id}`);
+      renameBlock(b, name);
+      changed();
+    });
+    nameInput.addEventListener("blur", () => { if (nameInput.classList.contains("invalid")) { nameInput.value = b.name; nameInput.classList.remove("invalid"); note.hidden = true; } });
+    nameInput.addEventListener("keydown", e => { if (e.key === "Enter") nameInput.blur(); });
 
-  panel.append(h("div", { class: "insp-head" },
-    h("div", { class: "insp-kind" }, h("span", {}, b.section), h("em", {}, SCHEMA[b.section].desc)),
-    nameInput, note,
-  ));
-
-  const schemaFields = fieldsOf(b.section).filter(f => !f.show || f.show(b.values) || b.values[f.key] !== undefined);
-  if (schemaFields.length) {
-    const sec = h("div", { class: "insp-section" });
-    for (const f of schemaFields) sec.append(fieldEditor(b, f));
-    panel.append(sec);
+    panel.append(h("div", { class: "insp-head" },
+      h("div", { class: "insp-kind" }, h("span", {}, b.section), h("em", {}, SCHEMA[b.section].desc)),
+      nameInput, note,
+    ));
   }
 
-  if (b.section === "memory") panel.append(memoryContents(b));
+  if (b.section === "step") panel.append(startSwitch(b));
+
+  // Fields of another node type share keys with this one's (a step's type decides which apply)
+  const schemaFields = fieldsOf(b.section).filter(f => f.nodeType ? f.show(b.values) : !f.show || f.show(b.values) || b.values[f.key] !== undefined);
+  const main = schemaFields.filter(f => !f.group);
+  if (main.length) {
+    const sec = h("div", { class: "insp-section" });
+    for (const f of main) { const el = fieldEditor(b, f); if (el) sec.append(el); }
+    panel.append(sec);
+  }
+  const errors = schemaFields.filter(f => f.group === "errors");
+  if (errors.length) {
+    const sec = h("div", { class: "insp-section" }, h("div", { class: "insp-title" }, "When it fails"));
+    for (const f of errors) { const el = fieldEditor(b, f); if (el) sec.append(el); }
+    panel.append(sec);
+  }
 
   const known = new Set(fieldsOf(b.section).map(f => f.key));
   const extra = Object.keys(b.values).filter(k => !known.has(k));
@@ -1010,17 +1312,45 @@ function renderInspector() {
   params.append(addParamRow(b));
   panel.append(params);
 
-  if (b.section !== "vars") {
+  if (!isSingle(b.section)) {
     panel.append(h("div", { class: "insp-foot" },
       h("button", { class: "btn", type: "button", onclick: duplicateSelected }, "Duplicate"),
       h("button", { class: "btn danger", type: "button", onclick: () => removeBlocks(new Set([b.id])) }, "Delete"),
     ));
-  } else {
+  } else if (b.section === "vars" && !b.standIn) {
     panel.append(h("div", { class: "insp-foot" },
       h("button", { class: "btn danger", type: "button", onclick: () => removeBlocks(new Set([b.id])) }, "Remove [vars]"),
     ));
   }
   panel.scrollTop = scroll;
+}
+
+// "Start here": whether the flow's input goes to this step
+function startSwitch(b) {
+  const settings = settingsBlock("flow");
+  const field = fieldOf("flow", "start");
+  const explicit = refNames(settings, field);
+  const on = explicit.includes(b.name);
+  const implicit = !explicit.length && flowStarts().includes(b.name);
+  const wrap = h("div", { class: "insp-section" });
+  const row = h("div", { class: "field inline" });
+  const label = h("div", { class: "field-label" }, h("span", {}, "start here"));
+  label.style.flex = "1";
+  row.append(label, h("button", {
+    class: "switch" + (on || implicit ? " on" : ""), type: "button", role: "switch", "aria-checked": String(on || implicit), "aria-label": "start here",
+    onclick: () => {
+      pushUndo();
+      adopt(settings);
+      // Turning on an implicit start pins it, so the other implicit starts stay as they were
+      const base = explicit.length ? explicit : flowStarts();
+      writeRefs(settings, field, on || implicit ? base.filter(n => n !== b.name) : [...base, b.name]);
+      changed({ inspector: true });
+    },
+  }));
+  wrap.append(row, h("div", { class: "hint" }, implicit
+    ? "Gets the flow's input, because no step leads to it."
+    : on ? "Gets the flow's input." : "Turn on to send the flow's input here (needed when every step is part of a loop)."));
+  return wrap;
 }
 
 function guessKind(v) {
@@ -1136,7 +1466,23 @@ function fieldEditor(b, f) {
       if (!choices.length) wrap.append(h("div", { class: "hint" }, `No ${f.to} blocks yet. Drag from this node's ${f.key} port to create one.`));
       break;
     }
-    case "refs": wrap.append(labelFor(b, f), refsEditor(b, f)); break;
+    case "refs": wrap.append(labelFor(b, f), refsEditor(b, f)); if (f.hint) wrap.append(h("div", { class: "hint" }, f.hint)); break;
+    case "lib": wrap.append(labelFor(b, f), libEditor(b, f)); break;
+    case "steptype": wrap.append(h("div", { class: "field-label" }, h("span", {}, "runs")), stepTypeEditor(b)); break;
+    case "onerror": wrap.append(h("div", { class: "field-label" }, h("span", {}, "then")), onErrorEditor(b)); break;
+    case "prompt": wrap.append(labelFor(b, f), promptField(b, f)); break;
+    case "next": {
+      if (stepRoutes(b).length) return null;
+      wrap.append(labelFor(b, f), nextEditor(b));
+      wrap.append(h("div", { class: "hint" }, "Every step listed gets this step's answer, unless its edge has a condition that doesn't hold. Click a step (or its wire) to set a condition. Leave empty to make this the flow's output."));
+      wrap.append(h("button", { class: "add-link", type: "button", onclick: () => addRoute(b) }, "+ Choose between paths instead (routes)"));
+      break;
+    }
+    case "routes": {
+      if (!stepRoutes(b).length) return null;
+      wrap.append(labelFor(b, f), routesEditor(b));
+      break;
+    }
     case "dict": wrap.append(labelFor(b, f), dictEditor(b, f)); break;
     default: {
       wrap.append(labelFor(b, f));
@@ -1161,16 +1507,17 @@ function fieldEditor(b, f) {
 
 function refsEditor(b, f) {
   const names = refNames(b, f);
-  const box = h("div", { class: "chips", style: { "--tc": typeColor(f.to) } });
+  const box = h("div", { class: "chips", style: { "--tc": typeColor(targetsOf(f)[0]) } });
   const write = list => {
     pushUndo();
+    adopt(b);
     writeRefs(b, f, list.map(n => (f.prefix || "") + n));
     changed({ inspector: true });
   };
   let dragFrom = null;
 
   names.forEach((n, i) => {
-    const row = h("div", { class: "chip-row" + (byName(f.to, n) ? "" : " missing"), draggable: f.ordered && names.length > 1 ? "true" : null },
+    const row = h("div", { class: "chip-row" + (refTarget(f, n) ? "" : " missing"), draggable: f.ordered && names.length > 1 ? "true" : null },
       f.ordered ? h("span", { class: "idx" }, i + 1) : h("span", { class: "dot" }),
       h("span", { class: "label", title: n }, n),
       h("button", { class: "icon-btn", type: "button", title: "Remove", onclick: () => write(names.filter((_, j) => j !== i)) }, icon(ICON_X)),
@@ -1198,18 +1545,423 @@ function refsEditor(b, f) {
     box.append(row);
   });
 
-  const remaining = blocks.filter(o => o.section === f.to && !names.includes(o.name));
+  const remaining = blocks.filter(o => targetsOf(f).includes(o.section) && o !== b && !names.includes(o.name));
+  const what = targetsOf(f).length > 1 ? "node" : f.to;
   if (remaining.length) {
     const sel = h("select", { class: "select" },
-      h("option", { value: "" }, `Add ${f.to}…`),
+      h("option", { value: "" }, `Add ${what}…`),
       remaining.map(o => h("option", { value: o.name }, o.name)),
     );
     sel.addEventListener("change", () => sel.value && write([...names, sel.value]));
     box.append(sel);
   } else if (!names.length) {
-    box.append(h("div", { class: "hint" }, `No ${f.to} blocks yet.`));
+    box.append(h("div", { class: "hint" }, `No ${what}s to choose from yet.`));
   }
   if (f.ordered && names.length > 1) box.append(h("div", { class: "hint" }, "Runs top to bottom. Drag to reorder."));
+  return box;
+}
+
+// A step's `next` list. Entries keep their conditions; clicking one opens its edge.
+function nextEditor(b) {
+  const entries = nextEntries(b);
+  const box = h("div", { class: "chips", style: { "--tc": typeColor("step") } });
+  const write = list => { pushUndo(); b.values.next = list; changed({ inspector: true }); };
+  entries.forEach((entry, i) => {
+    const to = edgeTo(entry);
+    const label = edgeLabel(entry);
+    const dst = to && byName("step", to);
+    box.append(h("div", { class: "chip-row" + (dst ? "" : " missing") },
+      h("span", { class: "dot" }),
+      h("button", { class: "label link", type: "button", title: "Edit this edge's condition",
+                    onclick: () => { if (dst) selectEdge(`${b.id}.next.${i}>${dst.id}`); } },
+        to || "?", label ? h("span", { class: "detail" }, ` if ${label}`.replace(" if else", " otherwise")) : null),
+      h("button", { class: "icon-btn", type: "button", title: "Remove", onclick: () => write(entries.filter((_, j) => j !== i)) }, icon(ICON_X)),
+    ));
+  });
+  const remaining = blocks.filter(o => o.section === "step" && o !== b && !stepNext(b).includes(o.name));
+  if (remaining.length) {
+    const sel = h("select", { class: "select" }, h("option", { value: "" }, "Add step…"), remaining.map(o => h("option", { value: o.name }, o.name)));
+    sel.addEventListener("change", () => sel.value && write([...entries, sel.value]));
+    box.append(sel);
+  }
+  return box;
+}
+
+function selectEdge(id) {
+  ui.selected.clear();
+  ui.edge = id;
+  typingKey = null;
+  renderNodes(); renderEdges(); renderInspector();
+}
+
+// ---------- edge inspector ----------
+
+const CONDITION_OPS = ["==", "!=", ">", ">=", "<", "<=", "contains", "in", "exists"];
+
+// A typed value from a text box: numbers and true/false as such, [..] as a JSON list, else text
+function parseValue(text) {
+  const t = text.trim();
+  if (NUMBER_RE.test(t)) return { $toml: t };
+  if (t === "true" || t === "false") return t === "true";
+  if (t.startsWith("[")) { try { return fromEditable(JSON.parse(t)); } catch (_) { /* text */ } }
+  return text;
+}
+const valueText = v => v === undefined ? "" : isNum(v) ? v.$toml : typeof v === "string" ? v : JSON.stringify(toEditable(v));
+
+function renderEdgeInspector(panel, e) {
+  panel.hidden = false;
+  panel.replaceChildren();
+  panel.classList.add("edge-insp");
+  panel.style.setProperty("--tc", e.kind === "error" ? "var(--c-error)" : typeColor("step"));
+  const what = e.kind === "error" ? "error edge" : e.kind === "route" ? "route" : "edge";
+  panel.append(h("div", { class: "insp-head" },
+    h("div", { class: "insp-kind" }, h("span", {}, what), h("em", {}, doc.file)),
+    h("div", { class: "insp-title-big" }, `${e.from.name} → ${e.to.name}`)));
+  const sec = h("div", { class: "insp-section" });
+  panel.append(sec);
+  const remove = h("div", { class: "insp-foot" }, h("button", { class: "btn danger", type: "button", onclick: () => {
+    pushUndo(); disconnect(e); ui.edge = null; changed({ inspector: true });
+  } }, "Remove"));
+
+  if (e.kind === "error") {
+    sec.append(h("div", { class: "hint" }, `When ${e.from.name} fails (after its retries), ${e.to.name} gets the error instead of the flow failing. It's sent as “Error from ${e.from.name}”.`));
+    panel.append(remove);
+    return;
+  }
+  if (e.kind === "route") {
+    sec.append(h("div", { class: "hint" }, `Route “${e.label}” of ${e.from.name}. Routes are edited with the step.`),
+      h("button", { class: "btn", type: "button", onclick: () => select(e.from.id) }, `Edit ${e.from.name}'s routes`));
+    return;
+  }
+
+  const entries = nextEntries(e.from);
+  const entry = entries[e.index];
+  const cond = typeof entry === "object" && entry && entry.if && typeof entry.if === "object" ? entry.if : null;
+  const mode = typeof entry === "object" && entry?.else === true ? "else" : cond ? "if" : "always";
+  const write = (next, coalesce) => {
+    pushUndo(coalesce);
+    const list = [...nextEntries(e.from)];
+    list[e.index] = next;
+    e.from.values.next = list;
+    changed();
+  };
+  // Read the condition as it is now: several fields edit it without re-rendering the panel
+  const currentCond = () => {
+    const x = nextEntries(e.from)[e.index];
+    return x && typeof x === "object" && x.if && typeof x.if === "object" ? x.if : {};
+  };
+  const writeCond = (key, value, coalesce) => {
+    const c = { ...currentCond() };
+    if (value === undefined || value === "") delete c[key]; else c[key] = value;
+    if (key === "json" && value === undefined) { delete c.op; delete c.value; }
+    write({ to: e.to.name, if: c }, coalesce);
+  };
+
+  const modeField = h("div", { class: "field" }, h("div", { class: "field-label" }, h("span", {}, "taken")),
+    h("div", { class: "segmented" }, [["always", "always"], ["if", "if…"], ["else", "otherwise"]].map(([m, label]) => h("button", {
+      type: "button", class: m === mode ? "on" : "",
+      onclick: () => {
+        if (m === mode) return;
+        write(m === "always" ? e.to.name : m === "else" ? { to: e.to.name, else: true } : { to: e.to.name, if: {} });
+        renderInspector();
+      },
+    }, label))));
+  sec.append(modeField);
+
+  if (mode === "always") sec.append(h("div", { class: "hint" }, `${e.to.name} always gets ${e.from.name}'s answer.`));
+  if (mode === "else") sec.append(h("div", { class: "hint" }, `Taken when none of ${e.from.name}'s “if” edges are.`));
+  if (mode === "if") {
+    const text = (key, placeholder, hint) => {
+      const input = h("input", { class: "input", spellcheck: false, placeholder, value: cond?.[key] ?? "" });
+      input.addEventListener("input", () => writeCond(key, input.value === "" ? undefined : input.value, `${e.id}:${key}`));
+      return h("div", { class: "field" }, h("div", { class: "field-label" }, h("span", {}, key)), input, hint ? h("div", { class: "hint" }, hint) : null);
+    };
+    sec.append(h("div", { class: "hint" }, "Taken when the answer passes every test you fill in."));
+    sec.append(text("contains", "APPROVED", "The answer contains this (any case)"));
+    sec.append(text("regex", "^yes\\b", "The answer matches this regular expression"));
+
+    const json = h("input", { class: "input", spellcheck: false, placeholder: "risk", value: cond?.json ?? "" });
+    const op = h("select", { class: "select" }, CONDITION_OPS.map(o => h("option", { value: o, selected: o === (cond?.op || (cond?.value !== undefined ? "==" : "exists")) }, o)));
+    const value = h("input", { class: "input", spellcheck: false, placeholder: "0.8", value: valueText(cond?.value) });
+    json.addEventListener("input", () => writeCond("json", json.value || undefined, `${e.id}:json`));
+    op.addEventListener("change", () => {
+      const c = { ...currentCond(), json: json.value, op: op.value };
+      if (op.value === "exists") delete c.value;
+      write({ to: e.to.name, if: c });
+      renderInspector();
+    });
+    value.addEventListener("input", () => writeCond("value", value.value === "" ? undefined : parseValue(value.value), `${e.id}:value`));
+    sec.append(h("div", { class: "field" }, h("div", { class: "field-label" }, h("span", {}, "json field")),
+      h("div", { class: "cond-grid" }, json, op, value),
+      h("div", { class: "hint" }, "Reads the answer as JSON (also inside ```json fences): a dotted path like verdict or items.0.score")));
+    sec.append(text("function", "functions/checks.urgent", "A Python function given the answer; taken when it returns something truthy"));
+
+    const negate = cond?.not === true;
+    sec.append(h("div", { class: "field inline" },
+      Object.assign(h("div", { class: "field-label" }, h("span", {}, "not")), { style: "flex:1" }),
+      h("button", { class: "switch" + (negate ? " on" : ""), type: "button", role: "switch", "aria-checked": String(negate), "aria-label": "not",
+                    onclick: () => { writeCond("not", negate ? undefined : true); renderInspector(); } })));
+    const empty = !cond || !["contains", "regex", "json", "function"].some(k => cond[k] !== undefined && cond[k] !== "");
+    if (empty) sec.append(h("div", { class: "hint bad" }, "Fill in at least one test."));
+  }
+  panel.append(remove);
+}
+
+// ---------- prompt editor ----------
+
+// An agent's prompt is inline text, or "@file:<path>" to load it from a file in the project.
+// The editor edits either: a file is saved straight to disk, inline text with the agent's file.
+
+const promptFile = v => typeof v === "string" && v.startsWith("@file:") ? v.slice(6).trim() : null;
+const promptFiles = new Map();   // path -> {text, exists, mtime}, for previews
+let promptEdit = null;           // {b, file, mtime, original}
+
+async function readPromptFile(path) {
+  const { ok, data } = await api(`/api/file?path=${encodeURIComponent(path)}`);
+  if (!ok) return null;
+  promptFiles.set(path, data);
+  return data;
+}
+
+// Prompts live in files: an agent's prompt is "@file:<path>", normally prompts/<agent>.prompt.
+// The inspector shows a preview, and the editor writes the file; for an agent without one yet,
+// saving creates prompts/<agent>.prompt and points the agent at it.
+const promptTarget = b => promptFile(b.values.prompt) || `prompts/${doc.name}.prompt`;
+
+function promptField(b, f) {
+  const v = b.values[f.key];
+  const file = promptFile(v);
+  const inline = !file && typeof v === "string" && v ? v : null;
+  if (file && !promptFiles.has(file)) {
+    readPromptFile(file).then(data => { if (data && ui.selected.has(b.id)) renderInspector(); });
+  }
+  const loaded = file ? promptFiles.get(file) : null;
+  const text = file ? loaded?.text : inline;
+  // No prompt yet (or its file is missing or empty): say so, with a button that opens the editor
+  if (!text && !(file && !loaded)) {
+    const why = !file ? "No prompt yet." : !loaded.exists ? "Its file doesn't exist yet." : "Its file is empty.";
+    return h("div", {},
+      h("div", { class: "prompt-none" },
+        h("span", {}, why),
+        h("button", { class: "btn", type: "button", onclick: () => openPromptEditor(b) }, "Write prompt")),
+      h("div", { class: "prompt-source" }, h("span", {}, `Saved to ${promptTarget(b)}`)),
+    );
+  }
+  const preview = h("button", { class: "prompt-preview" + (text ? "" : " empty"), type: "button", onclick: () => openPromptEditor(b) },
+    text ? text.split("\n").slice(0, 8).join("\n") : "Loading…");
+  return h("div", {},
+    preview,
+    h("div", { class: "prompt-source" },
+      h("span", {}, file || (inline ? `inline; saving moves it to ${promptTarget(b)}` : promptTarget(b))),
+      h("button", { class: "add-link", type: "button", onclick: () => openPromptEditor(b) }, file || inline ? "Edit" : "Write")),
+  );
+}
+
+// The prompt editor. It edits the agent's prompt file; saving writes the file and, when the
+// agent didn't use that file yet, points the agent at it and saves the agent.
+async function openPromptEditor(b) {
+  if (!b || b.section !== "agent") return;
+  const file = promptTarget(b);
+  const data = await readPromptFile(file);
+  if (!data) { toast(`Can't open ${file} here`, 3000); return; }
+  const linked = promptFile(b.values.prompt) === file;
+  const inline = !promptFile(b.values.prompt) && typeof b.values.prompt === "string" ? b.values.prompt : "";
+  const text = linked || !inline ? data.text : inline;
+  promptEdit = { b, file, mtime: data.mtime, original: text, link: !linked };
+  $("prompt-title").textContent = `Prompt · ${doc.name}`;
+  $("prompt-source").textContent = data.exists ? file : `${file} (created when you save)`;
+  $("prompt-note").hidden = true;
+  const ta = $("prompt-text");
+  ta.value = text;
+  updatePromptMeta();
+  $("prompt-editor").hidden = false;
+  ta.focus();
+  ta.setSelectionRange(0, 0);
+  ta.scrollTop = 0;
+}
+
+function updatePromptMeta() {
+  const text = $("prompt-text").value;
+  const lines = text ? text.split("\n").length : 0;
+  const changed = promptEdit && text !== promptEdit.original;
+  $("prompt-meta").textContent = `${lines} line${lines === 1 ? "" : "s"} · ${text.length} characters${changed ? " · edited" : ""}`;
+}
+
+function closePromptEditor(force = false) {
+  if (!promptEdit) return;
+  if (!force && $("prompt-text").value !== promptEdit.original && !confirm("Discard your changes to the prompt?")) return;
+  promptEdit = null;
+  $("prompt-editor").hidden = true;
+  els.canvas.focus({ preventScroll: true });
+}
+
+async function savePromptEditor(overwrite = false) {
+  if (!promptEdit) return;
+  const { file, mtime } = promptEdit;
+  const text = $("prompt-text").value;
+  const { ok, status, data } = await api("/api/file", { method: "POST", body: { path: file, text, mtime, force: overwrite } });
+  if (status === 409) {
+    const note = $("prompt-note");
+    note.replaceChildren(`${file} changed on disk since you opened it. `,
+      h("button", { class: "link", type: "button", onclick: () => savePromptEditor(true) }, "Overwrite it"));
+    note.hidden = false;
+    return;
+  }
+  if (!ok) { toast(data.error || `Couldn't save ${file}`, 3000); return; }
+  promptFiles.set(file, data);
+  const { b, link } = promptEdit;
+  closePromptEditor(true);
+  if (link) {
+    // Point the agent at its prompt file, and save the agent so the reference is on disk too
+    setValue(b, "prompt", `@file:${file}`);
+    if (await save()) toast(`Saved ${file} and ${doc.file}`);
+  } else {
+    toast(`Saved ${file}`);
+  }
+  renderInspector();
+}
+
+// A step's agent or a flow node's flow: a name from the library, and a way to open it
+// What a step runs: an agent, or a node type. Switching drops the settings of the old type.
+function stepTypeEditor(b) {
+  const current = stepTypeOf(b.values);
+  const known = current === AGENT_STEP || current === FLOW_STEP || nodeType(current);
+  const sel = h("select", { class: "select" + (known ? "" : " missing") },
+    h("option", { value: AGENT_STEP, selected: current === AGENT_STEP }, "An agent"),
+    h("option", { value: FLOW_STEP, selected: current === FLOW_STEP }, "Another flow"),
+    h("optgroup", { label: "Nodes" }, nodeTypes().map(t => h("option", { value: t.name, selected: t.name === current },
+      `${t.label || t.name}${t.builtin ? "" : ` (${t.source})`}`))),
+    known ? null : h("option", { value: current, selected: true }, `${current} (missing)`),
+  );
+  sel.addEventListener("change", () => {
+    pushUndo();
+    const type = sel.value;
+    for (const f of fieldsOf("step")) if (f.nodeType && f.nodeType !== type && b.values[f.key] !== undefined && !(nodeType(type)?.fields || []).some(g => g.key === f.key)) delete b.values[f.key];
+    if (type !== FLOW_STEP) { delete b.values.flow; delete b.values.input; }
+    if (type === AGENT_STEP) { delete b.values.type; b.values.agent = b.values.agent || ""; }
+    else { b.values.type = type; delete b.values.agent; }
+    if (type === FLOW_STEP) b.values.flow = b.values.flow || "";
+    changed({ inspector: true });
+  });
+  const t = nodeType(current);
+  const hint = current === FLOW_STEP ? "Runs another flow of the project; its answer is this step's answer" : t?.description;
+  return h("div", {}, sel, hint ? h("div", { class: "hint" }, hint) : null);
+}
+
+// Where a step's error goes once its retries are used up
+function onErrorEditor(b) {
+  const value = b.values.on_error;
+  const others = blocks.filter(o => o.section === "step" && o !== b);
+  const sel = h("select", { class: "select" + (typeof value === "string" && value !== EXIT && !byName("step", value) ? " missing" : "") },
+    h("option", { value: "", selected: value === undefined }, "Fail the flow (the request gets the error)"),
+    h("option", { value: EXIT, selected: value === EXIT }, "End the flow, answering with the error"),
+    h("optgroup", { label: "Send the error to a step" }, others.map(o => h("option", { value: o.name, selected: o.name === value }, o.name))),
+  );
+  sel.addEventListener("change", () => { setValue(b, "on_error", sel.value || undefined); renderInspector(); });
+  return h("div", {}, sel, h("div", { class: "hint" }, "Or drag from the step's on error port to the step that should handle it."));
+}
+
+function libEditor(b, f) {
+  const name = b.values[f.key] || "";
+  const items = libraryList(f.lib);
+  const missing = name && !items.some(i => i.name === name);
+  const sel = h("select", { class: "select" + (missing ? " missing" : "") },
+    h("option", { value: "" }, `Choose ${f.lib === "agent" ? "an agent" : "a flow"}…`),
+    items.map(i => h("option", { value: i.name, selected: i.name === name }, i.name)),
+    missing ? h("option", { value: name, selected: true }, `${name} (missing)`) : null,
+    h("option", { value: "@new" }, `New ${f.lib}…`),
+  );
+  sel.addEventListener("change", async () => {
+    let value = sel.value;
+    if (value === "@new") {
+      value = await createFile(f.lib, { open: false });
+      if (!value) { renderInspector(); return; }
+    }
+    pushUndo();
+    const old = b.values[f.key];
+    b.values[f.key] = value;
+    // A node named after what it runs follows it to the new choice
+    if (old && (b.name === old || b.name.startsWith(old + "_")) && !nameTaken(b.section, value)) renameBlock(b, value);
+    changed({ inspector: true });
+  });
+  const item = libraryItem(f.lib, name);
+  return h("div", { class: "lib-field" },
+    h("div", { class: "lib-pick" }, sel,
+      h("button", { class: "btn", type: "button", disabled: !item, onclick: () => openDoc(f.lib, name, { from: true }) }, "Open")),
+    item?.description ? h("div", { class: "hint" }, item.description) : null,
+    f.lib === "agent" && item ? h("div", { class: "hint mono" }, [item.model, ...(item.tools || [])].filter(Boolean).join(" · ")) : null,
+  );
+}
+
+function addRoute(b) {
+  pushUndo();
+  const next = stepNext(b);
+  // Existing next steps become the first routes, so no wires are lost
+  const routes = next.map(n => ({ label: n, to: n }));
+  for (const label of ["done", "retry"]) {
+    if (routes.length < 2 && !routes.some(r => r.label === label)) routes.push({ label, to: EXIT });
+  }
+  delete b.values.next;
+  b.values.routes = routes;
+  changed({ inspector: true });
+}
+
+function writeRoutes(b, routes, coalesce) {
+  pushUndo(coalesce);
+  if (routes.length) b.values.routes = routes;
+  else { delete b.values.routes; b.values.next = []; }
+  changed(coalesce ? {} : { inspector: true });
+}
+
+function routesEditor(b) {
+  const box = h("div", { class: "routes" });
+  const routes = stepRoutes(b);
+  const steps = blocks.filter(o => o.section === "step" && o !== b);
+  const clean = r => Object.fromEntries(Object.entries(r).filter(([k, v]) => k === "label" || k === "to" || (v !== "" && v != null)));
+  const update = (i, key, value, coalesce) => writeRoutes(b, routes.map((r, j) => j === i ? clean({ ...r, [key]: value }) : r), coalesce);
+
+  routes.forEach((r, i) => {
+    const label = h("input", { class: "input route-name", value: r.label || "", spellcheck: false, placeholder: "label" });
+    label.addEventListener("input", () => {
+      const v = label.value.trim();
+      const ok = NAME_RE.test(v) && !routes.some((o, j) => j !== i && o.label?.toLowerCase() === v.toLowerCase());
+      label.classList.toggle("invalid", !ok);
+      if (ok) update(i, "label", v, `${b.id}:route:${i}:label`);
+    });
+    const target = h("select", { class: "select" },
+      h("option", { value: EXIT, selected: r.to === EXIT }, "⏎ End the flow"),
+      steps.map(o => h("option", { value: o.name, selected: o.name === r.to }, `→ ${o.name}`)),
+      r.to !== EXIT && !byName("step", r.to) ? h("option", { value: r.to, selected: true }, `${r.to} (missing)`) : null,
+    );
+    target.addEventListener("change", () => update(i, "to", target.value));
+    const when = h("textarea", { class: "textarea", rows: 2, spellcheck: true, placeholder: "When should this path be taken? The agent reads this to decide." });
+    when.value = r.when || "";
+    when.addEventListener("input", () => update(i, "when", when.value, `${b.id}:route:${i}:when`));
+    const contains = h("input", { class: "input", value: r.contains || "", spellcheck: false, placeholder: "contains (optional)" });
+    contains.addEventListener("input", () => update(i, "contains", contains.value, `${b.id}:route:${i}:contains`));
+    const regex = h("input", { class: "input", value: r.regex || "", spellcheck: false, placeholder: "regex (optional)" });
+    regex.addEventListener("input", () => {
+      let ok = true;
+      try { new RegExp(regex.value); } catch (_) { ok = false; }
+      regex.classList.toggle("invalid", !ok);
+      if (ok) update(i, "regex", regex.value, `${b.id}:route:${i}:regex`);
+    });
+    box.append(h("div", { class: "route-card" },
+      h("div", { class: "route-top" }, label, target,
+        h("button", { class: "icon-btn", type: "button", title: "Remove route", onclick: () => writeRoutes(b, routes.filter((_, j) => j !== i)) }, icon(ICON_X))),
+      when,
+      h("div", { class: "route-match" }, contains, regex),
+    ));
+  });
+  box.append(h("button", {
+    class: "add-link", type: "button",
+    onclick: () => {
+      let label = "route", n = 2;
+      while (routes.some(r => r.label === label)) label = `route_${n++}`;
+      writeRoutes(b, [...routes, { label, to: EXIT }]);
+    },
+  }, "+ Add route"));
+  box.append(h("div", { class: "hint" }, "One route is taken after each answer: the first whose contains/regex matches the answer, otherwise the one the agent picks from the descriptions, otherwise the first route without a contains/regex."));
   return box;
 }
 
@@ -1272,15 +2024,10 @@ function addParamRow(b) {
 function openMenu({ clientX, clientY, world, mode = "add", connectFrom = null }) {
   const menu = $("menu");
   const search = $("menu-search");
-  let sections = SECTIONS.filter(sec => sec !== "vars" || !byName("vars", "vars"));
-  if (connectFrom) {
-    sections = connectFrom.dir === "out"
-      ? sections.filter(sec => fieldsOf(sec).some(f => f.to === connectFrom.node.section))
-      : [connectFrom.field.to];
-  }
-  ui.menu = { mode, world, connectFrom, sections, active: 0, items: [] };
+  ui.menu = { mode, world, connectFrom, active: 0, items: [] };
   search.value = "";
-  search.placeholder = mode === "command" ? "Add a block, jump to one, or run a command…" : connectFrom ? "Connect to a new…" : "Add a block…";
+  search.placeholder = mode === "command" ? "Open a file, jump to a node, or run a command…"
+    : KIND === "flow" ? "Place an agent…" : connectFrom ? "Connect to a new…" : "Add…";
   menu.hidden = false;
   const w = 300, hgt = 400;
   menu.style.left = Math.min(window.innerWidth - w - 12, Math.max(12, clientX)) + "px";
@@ -1294,31 +2041,94 @@ function closeMenu() {
   ui.menu = null;
 }
 
+// Could a new block of `section` be wired to the port a drag started from?
+function fitsConnection(section, from) {
+  if (!from) return true;
+  if (from.dir === "out") {
+    if (from.port !== "@self") return section === "step";
+    return fieldsOf(section).some(f => isRefField(f) && targetsOf(f).includes(from.node.section));
+  }
+  if (from.port === "@in") return section === "step";
+  const f = fieldOf(from.node.section, from.port);
+  return !!f && targetsOf(f).includes(section) && SECTIONS.some(sec => fieldsOf(sec).some(g => isRefField(g) && targetsOf(g).includes(section)));
+}
+
 function menuItems(q) {
   const m = ui.menu;
-  const match = text => text.toLowerCase().includes(q.toLowerCase());
+  const match = (...texts) => texts.some(t => t && t.toLowerCase().includes(q.toLowerCase()));
   const items = [];
   const at = m.world || (() => {
     const r = els.canvas.getBoundingClientRect();
     return toWorld(r.left + r.width / 2 - NODE_W / 2, r.top + r.height / 2 - 60);
   })();
-  for (const sec of m.sections) {
-    if (match(sec) || match(SCHEMA[sec].desc)) {
-      items.push({ group: "New block", section: sec, label: sec, desc: SCHEMA[sec].desc, run: () => addBlock(sec, at, m.connectFrom) });
+  const add = (section, opts) => addBlock(section, at, m.connectFrom, opts);
+
+  if (KIND === "flow" && fitsConnection("step", m.connectFrom)) {
+    for (const a of libraryList("agent")) {
+      if (match(a.name, a.description, a.model)) {
+        items.push({ group: "Agents", section: "step", label: a.name, desc: a.description || a.model || "", run: () => add("step", { values: { agent: a.name }, name: a.name }) });
+      }
+    }
+    if (match("new agent")) items.push({ group: "Agents", label: "New agent…", desc: "Create one in agents/", run: async () => {
+      const name = await createFile("agent", { open: false });
+      if (name) add("step", { values: { agent: name }, name });
+    } });
+    for (const f of libraryList("flow")) {
+      if (f.name !== doc.name && match(f.name, f.description)) {
+        items.push({ group: "Flows", section: "step", label: f.name, desc: f.description || "", run: () => add("step", { values: { type: FLOW_STEP, flow: f.name }, name: f.name }) });
+      }
+    }
+    for (const t of nodeTypes()) {
+      if (match(t.name, t.label, t.description)) {
+        items.push({ group: "Nodes", section: "step", label: t.label || t.name, desc: t.description, run: () => add("step", { values: { type: t.name }, name: t.name }) });
+      }
+    }
+  } else if (KIND === "deployment") {
+    if (fitsConnection("flow", m.connectFrom)) {
+      for (const f of libraryList("flow")) {
+        if (match(f.name, f.description)) {
+          items.push({ group: "Flows", section: "flow", label: f.name, desc: f.description || (f.agents || []).join(" · "), run: () => add("flow", { values: { flow: f.name }, name: f.name }) });
+        }
+      }
+      if (match("new flow")) items.push({ group: "Flows", label: "New flow…", desc: "Create one in flows/", run: async () => {
+        const name = await createFile("flow", { open: false });
+        if (name) add("flow", { values: { flow: name }, name });
+      } });
+    }
+    for (const sec of ["api", "web", "terminal", "text", "console", "file"]) {
+      if (fitsConnection(sec, m.connectFrom) && match(sec, SCHEMA[sec].desc)) {
+        items.push({ group: "Inputs & outputs", section: sec, label: sec, desc: SCHEMA[sec].desc, run: () => add(sec) });
+      }
+    }
+  } else if (KIND !== "flow") {
+    for (const sec of SECTIONS) {
+      if (isHidden(sec) || (isSingle(sec) && byName(sec, sec)) || !fitsConnection(sec, m.connectFrom)) continue;
+      if (match(sec, SCHEMA[sec].desc)) items.push({ group: "New block", section: sec, label: sec, desc: SCHEMA[sec].desc, run: () => add(sec) });
     }
   }
+
   if (m.mode === "command") {
-    for (const b of blocks) {
-      if (q && (match(b.name) || match(keyOf(b)))) {
+    for (const b of visibleBlocks()) {
+      if (q && match(b.name, keyOf(b))) {
         items.push({ group: "Go to", section: b.section, label: b.name, desc: b.section, run: () => { select(b.id); focusNode(b.id); } });
+      }
+    }
+    for (const kind of ["deployment", "flow", "agent"]) {
+      for (const item of libraryList(kind)) {
+        if (q && match(item.name, kind)) items.push({ group: "Open", label: item.name, desc: kind, run: () => openDoc(kind, item.name) });
       }
     }
     const commands = [
       ["Save", isMac ? "⌘S" : "Ctrl S", () => save()],
-      [isLive() ? "Stop deployment" : "Run deployment", isMac ? "⌘↵" : "Ctrl ↵", () => runAction()],
-      ["Pull models (modulus apply)", "", () => runAction("apply")],
-      ["Toggle chat", "C", () => toggleChat()],
-      ["Toggle console", "`", () => toggleConsole()],
+      ["Apply to the running deployment", isMac ? "⌘↵" : "Ctrl ↵", applyRunning],
+      ["New agent…", "", () => createFile("agent")],
+      ["New flow…", "", () => createFile("flow")],
+      ["New deployment…", "", () => createFile("deployment")],
+      ["Edit variables (modulus.toml)", "", () => openDoc("project", "")],
+      ["Copy selection", isMac ? "⌘C" : "Ctrl C", () => copySelection()],
+      ["Cut selection", isMac ? "⌘X" : "Ctrl X", () => copySelection({ cut: true })],
+      ["Paste", isMac ? "⌘V" : "Ctrl V", pasteClipboard],
+      ["Select all", isMac ? "⌘A" : "Ctrl A", () => { ui.selected = new Set(visibleBlocks().map(b => b.id)); renderNodes(); renderEdges(); renderInspector(); }],
       ["Toggle TOML preview", "T", () => togglePreview()],
       ["Fit to screen", "F", () => fitView()],
       ["Tidy up layout", "", tidy],
@@ -1393,26 +2203,22 @@ function toast(text, ms = 1800) {
 let gesture = null;
 
 function compatibleTargets(from) {
-  // Ports a connection that started at `from` may end on
+  // Ports a connection that started at `from` ({node, dir, port}) may end on
   const list = [];
-  for (const b of blocks) {
+  for (const b of visibleBlocks()) {
     const el = nodeEls.get(b.id);
     if (!el || b === from.node) continue;
-    if (from.dir === "out") {
-      el.querySelectorAll(".port.in").forEach(p => {
-        const f = fieldOf(b.section, p.dataset.field);
-        if (f && f.to === from.node.section) list.push({ el: p, node: b, field: f, dir: "in" });
-      });
-    } else {
-      const p = el.querySelector(".port.out");
-      if (p && b.section === from.field.to) list.push({ el: p, node: b, dir: "out" });
-    }
+    const dir = from.dir === "out" ? "in" : "out";
+    el.querySelectorAll(`.port.${dir}`).forEach(p => {
+      const ok = from.dir === "out" ? canLink(from.node, from.port, b, p.dataset.port) : canLink(b, p.dataset.port, from.node, from.port);
+      if (ok) list.push({ el: p, node: b, dir, port: p.dataset.port });
+    });
   }
   return list;
 }
 
-function startConnect(e, node, dir, field) {
-  const from = { node, dir, field };
+function startConnect(e, node, dir, port) {
+  const from = { node, dir, port };
   const targets = compatibleTargets(from);
   targets.forEach(t => t.el.classList.add("target"));
   els.canvas.classList.add("connecting");
@@ -1427,7 +2233,7 @@ function moveConnect(e) {
   const p = toWorld(e.clientX, e.clientY);
   let best = null, bestD = 28 / view.k;
   for (const t of g.targets) {
-    const pos = portPos(t.node, t.dir, t.field?.key);
+    const pos = portPos(t.node, t.dir, t.port);
     if (!pos) continue;
     const d = Math.hypot(pos.x - p.x, pos.y - p.y);
     if (d < bestD) { best = t; bestD = d; }
@@ -1437,8 +2243,8 @@ function moveConnect(e) {
     best?.el.classList.add("hot");
     g.hot = best;
   }
-  const anchor = portPos(g.from.node, g.from.dir, g.from.field?.key);
-  const end = best ? portPos(best.node, best.dir, best.field?.key) : p;
+  const anchor = portPos(g.from.node, g.from.dir, g.from.port);
+  const end = best ? portPos(best.node, best.dir, best.port) : p;
   g.temp.setAttribute("d", g.from.dir === "out" ? curve(anchor, end) : curve(end, anchor));
 }
 
@@ -1447,8 +2253,8 @@ function endConnect(e, g) {
   els.canvas.classList.remove("connecting");
   g.temp.remove();
   if (g.hot) {
-    if (g.from.dir === "out") connect(g.from.node, g.hot.node, g.hot.field);
-    else connect(g.hot.node, g.from.node, g.from.field);
+    if (g.from.dir === "out") link(g.from.node, g.from.port, g.hot.node, g.hot.port);
+    else link(g.hot.node, g.hot.port, g.from.node, g.from.port);
   } else if (e.target.closest && !e.target.closest(".node")) {
     // Dropped on empty canvas: offer to create something to connect to
     const p = toWorld(e.clientX, e.clientY);
@@ -1458,6 +2264,12 @@ function endConnect(e, g) {
     });
   }
   renderEdges();
+}
+
+// Double-clicking a step opens its agent; a deployment's flow node opens its flow
+function openFromNode(b) {
+  const f = fieldsOf(b.section).find(f => f.kind === "lib");
+  if (f && b.values[f.key] && libraryItem(f.lib, b.values[f.key])) openDoc(f.lib, b.values[f.key], { from: true });
 }
 
 els.canvas.addEventListener("pointerdown", e => {
@@ -1472,18 +2284,17 @@ els.canvas.addEventListener("pointerdown", e => {
   if (port && nodeEl) {
     e.stopPropagation();
     const node = byId(Number(nodeEl.dataset.id));
-    if (port.dataset.dir === "out") return startConnect(e, node, "out");
-    const field = fieldOf(node.section, port.dataset.field);
+    if (port.dataset.dir === "out") return startConnect(e, node, "out", port.dataset.port);
     // Grabbing a wired input picks the (last) wire up again, like unplugging a cable
-    const wired = edges().filter(x => x.to === node && x.field === field);
+    const wired = edges().filter(x => x.to === node && x.toPort === port.dataset.port);
     if (wired.length) {
       const last = wired[wired.length - 1];
       pushUndo();
       disconnect(last);
-      changed({ inspector: ui.selected.has(node.id) });
-      return startConnect(e, last.from, "out");
+      changed({ inspector: ui.selected.has(node.id) || ui.selected.has(last.from.id) });
+      return startConnect(e, last.from, "out", last.fromPort);
     }
-    return startConnect(e, node, "in", field);
+    return startConnect(e, node, "in", port.dataset.port);
   }
 
   if (nodeEl) {
@@ -1505,11 +2316,13 @@ els.canvas.addEventListener("pointerdown", e => {
     return;
   }
 
-  if (e.shiftKey) {
-    gesture = { type: "marquee", startX: e.clientX, startY: e.clientY, base: new Set(ui.selected) };
-  } else {
+  if (spaceDown || e.button === 1) {
+    e.preventDefault();
     gesture = { type: "pan", startX: e.clientX, startY: e.clientY, vx: view.x, vy: view.y, moved: false };
     els.canvas.classList.add("panning");
+  } else {
+    // Drag on empty canvas to select a box of nodes; Shift adds to the selection
+    gesture = { type: "marquee", startX: e.clientX, startY: e.clientY, base: e.shiftKey ? new Set(ui.selected) : new Set(), moved: false };
   }
 });
 
@@ -1547,9 +2360,10 @@ window.addEventListener("pointermove", e => {
     box.hidden = false;
     const a = toWorld(x1, y1), b2 = toWorld(x2, y2);
     ui.selected = new Set(g.base);
-    for (const b of blocks) {
+    for (const b of visibleBlocks()) {
       if (b.x < b2.x && b.x + NODE_W > a.x && b.y < b2.y && b.y + nodeHeight(b) > a.y) ui.selected.add(b.id);
     }
+    ui.edge = null;
     renderNodes(); renderEdges();
   }
 });
@@ -1568,11 +2382,30 @@ window.addEventListener("pointerup", e => {
     if (ui.selected.size || ui.edge) select(null);
   } else if (g.type === "marquee") {
     $("marquee").hidden = true;
-    renderInspector();
+    // A click on empty canvas (no box) clears the selection
+    if (!g.moved && !e.shiftKey) select(null);
+    else renderInspector();
   }
 });
 
+// Hold Space to pan by dragging
+let spaceDown = false;
+window.addEventListener("keydown", e => {
+  if (e.code !== "Space" || e.repeat || e.target.closest?.("input, textarea, select, button, [contenteditable]") || promptEdit) return;
+  e.preventDefault();
+  spaceDown = true;
+  els.canvas.classList.add("pan-ready");
+});
+window.addEventListener("keyup", e => {
+  if (e.code !== "Space") return;
+  spaceDown = false;
+  els.canvas.classList.remove("pan-ready");
+});
+window.addEventListener("blur", () => { spaceDown = false; els.canvas.classList.remove("pan-ready"); });
+
 els.canvas.addEventListener("dblclick", e => {
+  const nodeEl = e.target.closest(".node");
+  if (nodeEl && !e.target.closest(".port")) { openFromNode(byId(Number(nodeEl.dataset.id))); return; }
   if (e.target.closest(".node, .zoom, .banner")) return;
   const p = toWorld(e.clientX, e.clientY);
   openMenu({ clientX: e.clientX, clientY: e.clientY, world: { x: p.x - NODE_W / 2, y: p.y - 18 } });
@@ -1628,10 +2461,15 @@ document.addEventListener("pointerdown", e => {
 
 window.addEventListener("keydown", e => {
   const mod = isMac ? e.metaKey : e.ctrlKey;
-  const typing = e.target.closest("input, textarea, select, [contenteditable]");
+  const typing = e.target.closest?.("input, textarea, select, [contenteditable]");
 
+  if (promptEdit) {
+    if (mod && (e.key.toLowerCase() === "s" || e.key === "Enter")) { e.preventDefault(); savePromptEditor(); }
+    else if (e.key === "Escape") { e.preventDefault(); closePromptEditor(); }
+    return;
+  }
   if (mod && e.key.toLowerCase() === "s") { e.preventDefault(); save(); return; }
-  if (mod && e.key === "Enter") { e.preventDefault(); runAction(); return; }
+  if (mod && e.key === "Enter") { e.preventDefault(); applyRunning(); return; }
   if (mod && e.key.toLowerCase() === "k") { e.preventDefault(); ui.menu ? closeMenu() : openMenu({ clientX: window.innerWidth / 2 - 150, clientY: 120, mode: "command" }); return; }
   if (typing) {
     if (e.key === "Escape") e.target.blur();
@@ -1640,7 +2478,10 @@ window.addEventListener("keydown", e => {
   if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (mod && e.key.toLowerCase() === "y") { e.preventDefault(); redo(); return; }
   if (mod && e.key.toLowerCase() === "d") { e.preventDefault(); duplicateSelected(); return; }
-  if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); ui.selected = new Set(blocks.map(b => b.id)); renderNodes(); renderEdges(); renderInspector(); return; }
+  if (mod && e.key.toLowerCase() === "c") { e.preventDefault(); copySelection(); return; }
+  if (mod && e.key.toLowerCase() === "x") { e.preventDefault(); copySelection({ cut: true }); return; }
+  if (mod && e.key.toLowerCase() === "v") { e.preventDefault(); pasteClipboard(); return; }
+  if (mod && e.key.toLowerCase() === "a") { e.preventDefault(); ui.selected = new Set(visibleBlocks().map(b => b.id)); renderNodes(); renderEdges(); renderInspector(); return; }
   if (mod && (e.key === "=" || e.key === "+")) { e.preventDefault(); zoomAt(view.k * 1.2); return; }
   if (mod && e.key === "-") { e.preventDefault(); zoomAt(view.k / 1.2); return; }
   if (mod && e.key === "0") { e.preventDefault(); zoomAt(1); return; }
@@ -1660,11 +2501,8 @@ window.addEventListener("keydown", e => {
     fitView(true, ui.selected.size ? blocks.filter(b => ui.selected.has(b.id)) : undefined);
   } else if (e.key === "t" || e.key === "T") {
     togglePreview();
-  } else if (e.key === "c" || e.key === "C") {
-    e.preventDefault();
-    toggleChat();
-  } else if (e.key === "`") {
-    toggleConsole();
+  } else if (e.key === "Enter" && ui.selected.size === 1) {
+    openFromNode(byId([...ui.selected][0]));
   } else if (e.key === "a" || e.key === "A" || e.key === "/") {
     e.preventDefault();
     const r = els.canvas.getBoundingClientRect();
@@ -1672,587 +2510,10 @@ window.addEventListener("keydown", e => {
   }
 });
 
-window.addEventListener("beforeunload", e => { if (isDirty()) { e.preventDefault(); e.returnValue = ""; } });
+window.addEventListener("beforeunload", e => { if (anyDirty()) { e.preventDefault(); e.returnValue = ""; } });
 window.addEventListener("resize", () => renderEdges());
-
-// ---------- run ----------
-
-const run = { state: "idle", code: null, port: null, endpoints: [], configMtime: 0, logTotal: 0, busy: false };
-const consoleUi = { open: false, dismissed: false };
-
-async function pollRun() {
-  try {
-    const { ok, data } = await api(`/api/run?since=${run.logTotal}`);
-    if (ok) {
-      const before = run.state;
-      if (data.log_reset) $("console-log").replaceChildren();
-      appendLogs(data.logs);
-      Object.assign(run, {
-        state: data.state, code: data.code, phase: data.phase, port: data.port, endpoints: data.endpoints,
-        configMtime: data.config_mtime, logTotal: data.log_total,
-      });
-      if (isStarting(before) && run.state === "running") toast(`Deployment running on localhost:${run.port}`);
-      if (isStarting(before) && run.state === "idle" && run.phase === "apply") toast("Models are ready");
-      if ((isStarting(before) || before === "running") && run.state === "exited" && !run.busy) {
-        toast(run.phase === "apply" ? "modulus apply failed, so the deployment didn't start"
-          : `modulus run exited${run.code ? ` with code ${run.code}` : ""}`, 4000);
-        toggleConsole(true);
-      }
-      if (before !== run.state) { renderChat(); loadMemory(); }
-      renderRun();
-    }
-  } catch (_) { /* editor server stopped */ }
-  setTimeout(pollRun, isStarting(run.state) ? 400 : 1000);
-}
-
-function appendLogs(lines) {
-  if (!lines.length) return;
-  const log = $("console-log");
-  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
-  for (const line of lines) {
-    let cls = "";
-    if (line.startsWith("$ ")) cls = "l-cmd";
-    else if (/^\[modulus\]|^INFO:/.test(line)) cls = "l-meta";
-    else if (/Traceback|Error|ERROR|Exception/.test(line)) cls = "l-err";
-    log.append(h("span", { class: cls }, line + "\n"));
-  }
-  while (log.childNodes.length > 5000) log.firstChild.remove();
-  if (atBottom) log.scrollTop = log.scrollHeight;
-}
-
-// "pulling": `modulus apply` is downloading models before the deployment starts
-const isStarting = state => state === "starting" || state === "pulling";
-const isLive = () => run.state === "running" || isStarting(run.state);
-const needsRestart = () => isLive() && doc.mtime > run.configMtime + 0.001;
-
-function renderRun() {
-  const btn = $("run-btn");
-  btn.classList.toggle("starting", isStarting(run.state));
-  btn.classList.toggle("running", run.state === "running");
-  btn.disabled = run.busy;
-  $("run-label").textContent = { starting: "Starting", pulling: "Pulling models", running: "Stop" }[run.state] || "Run";
-  btn.title = isLive() ? `Stop the deployment on localhost:${run.port}`
-    : "Pull any missing models (modulus apply), then start the deployment with modulus run (⌘↵)";
-  $("restart-btn").hidden = !needsRestart();
-  $("console-btn").classList.toggle("on", consoleUi.open);
-  const st = $("console-state");
-  st.className = "console-state " + run.state;
-  st.textContent = {
-    idle: "not running",
-    starting: "starting…",
-    pulling: "pulling models…",
-    running: `running on localhost:${run.port}`,
-    stopped: "stopped",
-    exited: `exited${run.code != null ? ` (code ${run.code})` : ""}`,
-  }[run.state];
-}
-
-async function runAction(action) {
-  if (run.busy) return;
-  action = action || (isLive() ? "stop" : "start");
-  if (action !== "stop" && isDirty()) {
-    // modulus run reads the file on disk, so run what's on screen
-    if (!(await save())) return;
-  }
-  run.busy = true;
-  renderRun();
-  const { ok, data } = await api("/api/run", { method: "POST", body: { action } });
-  run.busy = false;
-  if (!ok) {
-    toast(data.error || "Couldn't start modulus run", 4000);
-  } else {
-    if (action === "start" || action === "restart" || action === "apply") {
-      run.logTotal = 0;
-      $("console-log").replaceChildren();
-      if (!consoleUi.dismissed) toggleConsole(true);
-    }
-    Object.assign(run, { state: data.state, port: data.port, endpoints: data.endpoints, configMtime: data.config_mtime });
-  }
-  renderRun();
-  renderChat();
-}
-
-function toggleConsole(open = !consoleUi.open) {
-  if (!open && consoleUi.open) consoleUi.dismissed = true;
-  consoleUi.open = open;
-  $("console").hidden = !open;
-  els.canvas.classList.toggle("console-open", open);
-  if (open) { const log = $("console-log"); log.scrollTop = log.scrollHeight; }
-  renderRun();
-}
-
-$("run-btn").addEventListener("click", () => runAction());
-$("restart-btn").addEventListener("click", () => runAction("restart"));
-$("console-btn").addEventListener("click", () => toggleConsole());
-$("console-close").addEventListener("click", () => toggleConsole(false));
-$("console-clear").addEventListener("click", () => $("console-log").replaceChildren());
-
-// ---------- memory inspector ----------
-
-// What's in the selected memory node, read from the running deployment
-const memView = { name: null, query: "", data: null, error: null, loading: false, seq: 0, open: new Set() };
-
-function selectedMemory() {
-  const b = ui.selected.size === 1 ? byId([...ui.selected][0]) : null;
-  return b && b.section === "memory" ? b : null;
-}
-
-async function memoryRequest(method, path, body) {
-  const { data } = await api("/api/memory", { method: "POST", body: { method, path, body } });
-  return data;
-}
-
-async function loadMemory() {
-  const b = selectedMemory();
-  if (!b || !isLive()) { renderMemoryContents(); return; }
-  if (memView.name !== b.name) Object.assign(memView, { name: b.name, query: "", data: null, error: null });
-  const seq = ++memView.seq;
-  memView.loading = true;
-  renderMemoryContents();
-  const q = memView.query.trim();
-  const data = await memoryRequest("GET", `/_modulus/memory/${encodeURIComponent(b.name)}${q ? `?q=${encodeURIComponent(q)}` : ""}`);
-  if (seq !== memView.seq) return;  // a newer request is on its way
-  memView.loading = false;
-  memView.data = data.error ? null : data.result;
-  memView.error = data.error || null;
-  renderMemoryContents();
-}
-
-function memoryContents(b) {
-  const sec = h("div", { class: "insp-section mem", id: "mem-contents" });
-  if (memView.name !== b.name) {
-    Object.assign(memView, { name: null, query: "", data: null, error: null });
-    queueMicrotask(loadMemory);
-  }
-  fillMemoryContents(sec, b);
-  return sec;
-}
-
-function renderMemoryContents() {
-  const sec = $("mem-contents");
-  const b = selectedMemory();
-  if (sec && b) fillMemoryContents(sec, b);
-}
-
-function ago(seconds) {
-  const d = Date.now() / 1000 - seconds;
-  if (d < 60) return "just now";
-  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
-  if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
-  return `${Math.floor(d / 86400)}d ago`;
-}
-
-function fillMemoryContents(sec, b) {
-  const head = h("div", { class: "insp-title mem-title" }, h("span", {}, "Contents"));
-  const body = h("div", { class: "mem-body" });
-
-  if (!isLive()) {
-    body.append(h("div", { class: "hint" }, "Run the deployment to see and edit what's in this memory."));
-  } else if (memView.error) {
-    body.append(h("div", { class: "hint bad" }, memView.error.includes("No memory named")
-      ? "The running deployment doesn't have this memory yet. Save and restart to load it." : memView.error));
-  } else if (!memView.data) {
-    body.append(h("div", { class: "hint" }, "Loading…"));
-  } else if (memView.data.sessions) {
-    fillConversation(body, b, memView.data);
-  } else {
-    fillVector(body, b, memView.data);
-  }
-
-  if (isLive()) {
-    head.append(h("button", {
-      class: "icon-btn" + (memView.loading ? " spin" : ""), type: "button", title: "Refresh", onclick: loadMemory,
-    }, icon("M13 8a5 5 0 1 1-1.5-3.55M13 3v3h-3")));
-  }
-  sec.replaceChildren(head, body);
-}
-
-function fillVector(body, b, data) {
-  const info = data.memory;
-  body.append(h("div", { class: "mem-stats" },
-    h("span", {}, h("b", {}, String(info.count)), info.count === 1 ? " item" : " items"),
-    h("span", { title: "Embedding model" }, info.embedding),
-    info.read_only ? h("span", {}, "read-only") : null,
-    info.path ? null : h("span", { title: "persist = false" }, "not saved to disk"),
-  ));
-
-  const search = h("input", { class: "input", placeholder: "Search by meaning…", value: memView.query, spellcheck: false });
-  let timer = null;
-  search.addEventListener("input", () => {
-    memView.query = search.value;
-    clearTimeout(timer);
-    timer = setTimeout(loadMemory, 350);
-  });
-  search.addEventListener("keydown", e => { if (e.key === "Escape" && search.value) { e.stopPropagation(); search.value = ""; memView.query = ""; loadMemory(); } });
-  body.append(search);
-  if (document.activeElement?.dataset?.memSearch) requestAnimationFrame(() => { search.focus(); search.setSelectionRange(search.value.length, search.value.length); });
-  search.dataset.memSearch = "1";
-
-  const searching = data.query != null;
-  const list = h("div", { class: "mem-list" });
-  for (const item of data.items) {
-    const meta = item.metadata || {};
-    const kind = meta.kind === "source" ? `${meta.source}` : meta.kind || "item";
-    const recalled = searching && item.score >= data.min_score;
-    const row = h("div", { class: "mem-item" + (memView.open.has(item.id) ? " open" : "") },
-      h("div", { class: "mem-text", onclick: () => { memView.open.has(item.id) ? memView.open.delete(item.id) : memView.open.add(item.id); row.classList.toggle("open"); } }, item.text),
-      h("div", { class: "mem-meta" },
-        searching ? h("span", { class: "score" + (recalled ? " hit" : ""), title: recalled ? "Would be recalled" : `Below min_score (${data.min_score})` }, item.score.toFixed(2)) : null,
-        h("span", { class: "kind" }, kind),
-        h("span", {}, ago(item.created)),
-        h("button", {
-          class: "icon-btn", type: "button", title: "Delete",
-          onclick: async () => {
-            const r = await memoryRequest("DELETE", `/_modulus/memory/${encodeURIComponent(b.name)}/${item.id}`);
-            r.error ? toast(r.error, 3000) : loadMemory();
-          },
-        }, icon(ICON_X)),
-      ),
-    );
-    list.append(row);
-  }
-  if (!data.items.length) list.append(h("div", { class: "hint" }, searching ? "Nothing matches." : "Empty. Agents save their exchanges here, or add a note below."));
-  body.append(list);
-  if (!searching && data.total > data.items.length) body.append(h("div", { class: "hint" }, `Newest ${data.items.length} of ${data.total}. Search to find older ones.`));
-
-  if (!info.read_only) {
-    const note = h("textarea", { class: "textarea", rows: 2, placeholder: "Add a note, e.g. “The spare props are in the blue case.”" });
-    const add = async () => {
-      const text = note.value.trim();
-      if (!text) return;
-      const r = await memoryRequest("POST", `/_modulus/memory/${encodeURIComponent(b.name)}`, { text });
-      if (r.error) { toast(r.error, 3000); return; }
-      note.value = "";
-      loadMemory();
-    };
-    note.addEventListener("keydown", e => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); add(); } });
-    body.append(h("div", { class: "mem-add" }, note, h("button", { class: "btn", type: "button", onclick: add }, "Add note")));
-  }
-}
-
-function fillConversation(body, b, data) {
-  const mine = new Set(Object.values(chat.sessions));
-  body.append(h("div", { class: "mem-stats" },
-    h("span", {}, h("b", {}, String(data.sessions.length)), data.sessions.length === 1 ? " session" : " sessions"),
-    h("span", {}, `last ${data.memory.max_turns} turns`),
-    h("span", {}, `forgotten after ${data.memory.ttl_minutes} min idle`),
-  ));
-  const list = h("div", { class: "mem-list" });
-  for (const sess of data.sessions) {
-    const id = sess.session_id;
-    const turns = h("div", { class: "mem-turns" });
-    for (const [agent, agentTurns] of Object.entries(sess.agents)) {
-      for (const t of agentTurns) {
-        turns.append(h("div", { class: "turn" },
-          h("div", { class: "u" }, t.user),
-          t.tools.length ? h("div", { class: "t" }, t.tools.map(x => x.name).join(", ")) : null,
-          h("div", { class: "r" }, h("b", {}, agent + ": "), t.reply)));
-      }
-    }
-    const row = h("div", { class: "mem-item session" + (memView.open.has(id) ? " open" : "") },
-      h("div", { class: "mem-meta" },
-        h("button", { class: "sess-id", type: "button", onclick: () => { memView.open.has(id) ? memView.open.delete(id) : memView.open.add(id); row.classList.toggle("open"); } }, id),
-        mine.has(id) ? h("span", { class: "score hit" }, "this chat") : null,
-        h("span", {}, `${sess.turns} turn${sess.turns === 1 ? "" : "s"}`),
-        h("span", {}, ago(sess.last_used)),
-        h("button", {
-          class: "icon-btn", type: "button", title: "Forget this session",
-          onclick: async () => {
-            const r = await memoryRequest("DELETE", `/_modulus/memory/${encodeURIComponent(b.name)}/${encodeURIComponent(id)}`);
-            r.error ? toast(r.error, 3000) : loadMemory();
-          },
-        }, icon(ICON_X)),
-      ),
-      turns,
-    );
-    list.append(row);
-  }
-  if (!data.sessions.length) list.append(h("div", { class: "hint" }, "No live sessions. Requests that include a session_id show up here."));
-  body.append(list);
-}
-
-// ---------- chat ----------
-
-const chat = { open: false, task: null, threads: {}, inputs: {}, sessions: {} };
-
-// What the chat can talk to: the running deployment's tasks, or the ones the config would serve
-function chatEndpoints() {
-  if (isLive() && run.endpoints.length) return { port: run.port, list: run.endpoints };
-  const dep = byName("deployment", "default");
-  if (!dep) return { port: null, list: [] };
-  const list = refNames(dep, fieldOf("deployment", "expose")).map(name => byName("task", name)).filter(Boolean).map(t => ({
-    task: t.name,
-    path: `/${t.name}`,
-    flow: Array.isArray(t.values.flow) ? t.values.flow : [],
-    input_schema: t.values.input_schema && typeof t.values.input_schema === "object" ? t.values.input_schema : {},
-  }));
-  return { port: isNum(dep.values.port) ? dep.values.port.$toml : null, list };
-}
-
-function currentEndpoint() {
-  const { list } = chatEndpoints();
-  if (!list.some(e => e.task === chat.task)) chat.task = list[0]?.task || null;
-  return list.find(e => e.task === chat.task) || null;
-}
-
-// Which kinds of memory the agents in an endpoint's flow use
-function flowMemory(ep) {
-  const memories = (ep?.flow || []).flatMap(n => { const a = byName("agent", n); return a ? agentMemories(a.values) : []; });
-  return { conversation: memories.some(m => m.type === "conversation"), vector: memories.some(isVectorMemory) };
-}
-
-// Endpoints with conversation memory get a session id per chat thread, so follow-ups work
-function sessionFor(task) {
-  return chat.sessions[task] ||= "editor-" + Math.random().toString(36).slice(2, 10);
-}
-
-// The schema key the message box fills: the first string field, else the first field
-function primaryKey(schema) {
-  const keys = Object.keys(schema || {});
-  return keys.find(k => schema[k] === "string") || keys[0] || "message";
-}
-
-function coerce(value, type) {
-  if (type === "number" || type === "integer" || type === "float") return value === "" ? null : Number(value);
-  if (type === "boolean" || type === "bool") return /^(true|1|yes)$/i.test(value);
-  if (type === "array" || type === "object" || type === "list" || type === "dict") {
-    try { return JSON.parse(value); } catch (_) { return value; }
-  }
-  return value;
-}
-
-function toggleChat(open = !chat.open) {
-  chat.open = open;
-  $("chat").hidden = !open;
-  $("chat-btn").classList.toggle("on", open);
-  if (open) { renderChat(); $("composer-input").focus(); }
-}
-
-function renderChat() {
-  if (!chat.open) return;
-  const { port, list } = chatEndpoints();
-  const ep = currentEndpoint();
-
-  const sel = $("chat-endpoint");
-  sel.replaceChildren(...(list.length
-    ? list.map(e => h("option", { value: e.task, selected: e.task === chat.task }, e.path))
-    : [h("option", { value: "" }, "No endpoints")]));
-  sel.disabled = !list.length;
-
-  const sub = $("chat-sub");
-  sub.replaceChildren();
-  const mem = flowMemory(ep);
-  if (ep) {
-    sub.append(h("span", { class: "method" }, "POST"), `localhost:${port ?? "?"}${ep.path}`);
-    if (ep.flow.length) sub.append(h("span", { class: "flow", title: ep.flow.join(" → ") }, ep.flow.join(" → ")));
-    if (mem.conversation) sub.append(h("span", { class: "session", title: "Sent as session_id: the agents see this conversation's earlier turns" }, sessionFor(ep.task)));
-  } else {
-    sub.append("Expose a task from deployment.default to chat with it");
-  }
-
-  // Extra schema fields get their own inputs; the message box fills the primary one
-  const fields = $("composer-fields");
-  const schema = ep?.input_schema || {};
-  const main = primaryKey(schema);
-  const values = chat.inputs[chat.task] ||= {};
-  fields.replaceChildren();
-  for (const [key, type] of Object.entries(schema)) {
-    if (key === main) continue;
-    const input = h("input", { class: "input", value: values[key] ?? "", placeholder: String(type), spellcheck: false });
-    input.addEventListener("input", () => { values[key] = input.value; });
-    fields.append(h("label", {}, key), input);
-  }
-  $("chat-clear").title = mem.conversation ? "New conversation (new session_id)" : "Clear conversation";
-  const box = $("composer-input");
-  box.placeholder = ep ? `Message ${ep.path}  (${main})` : "Nothing to send to yet";
-  box.disabled = !ep;
-  updateSend();
-  renderThread();
-}
-
-function updateSend() {
-  const thread = chat.threads[chat.task] || [];
-  const pending = thread.some(m => m.pending);
-  $("send-btn").disabled = !chat.task || pending || !$("composer-input").value.trim();
-}
-
-function renderThread() {
-  const log = $("chat-log");
-  const thread = chat.threads[chat.task] || [];
-  log.replaceChildren();
-
-  if (!thread.length) {
-    const empty = h("div", { class: "chat-empty" });
-    if (!chat.task) {
-      empty.append("Add a task to deployment.default's expose list to talk to it here.");
-    } else if (!isLive()) {
-      empty.append(
-        h("div", {}, "Start the deployment to send requests to ", h("b", {}, `/${chat.task}`), "."),
-        h("button", { class: "btn", type: "button", onclick: () => runAction("start") }, "Run deployment"),
-      );
-    } else {
-      const mem = flowMemory(currentEndpoint());
-      empty.append(mem.conversation
-        ? `Each message is a POST to /${chat.task} with session_id ${sessionFor(chat.task)}, so the agents see the earlier turns of this conversation. The trash button starts a new one.`
-        : `Each message is a separate POST to /${chat.task}. Tasks don't remember earlier messages.`);
-      if (mem.vector) empty.append(h("div", { class: "dim" }, "Agents in this flow recall related notes from their vector memory and save each exchange."));
-    }
-    log.append(empty);
-    return;
-  }
-
-  for (const m of thread) log.append(m.role === "user" ? userMessage(m) : botMessage(m));
-  log.scrollTop = log.scrollHeight;
-}
-
-function userMessage(m) {
-  const el = h("div", { class: "msg-user" }, m.text);
-  const extra = Object.entries(m.body).filter(([k]) => k !== m.main && k !== "session_id");
-  if (extra.length) el.append(h("div", { class: "fields" }, extra.map(([k, v]) => h("span", {}, `${k}: ${JSON.stringify(v)}`))));
-  return el;
-}
-
-// Tasks with output_intermediate return "AGENT: / MODEL: / MEMORY: / TOOL CALL:" sections
-function parseSteps(text) {
-  if (!/^AGENT: /.test(text)) return null;
-  const steps = [];
-  for (const line of text.split("\n")) {
-    const tool = line.match(/^TOOL CALL: ([^(]+)\((.*)\) -> \[(OK|ERROR)\] ?(.*)$/);
-    const mem = line.match(/^MEMORY: (\S+) (->|<-) (\[ERROR\] )?(.*)$/);
-    if (line.startsWith("AGENT: ")) steps.push({ agent: line.slice(7), model: "", events: [], lines: [] });
-    else if (!steps.length) return null;
-    else if (line.startsWith("MODEL: ") && !steps.at(-1).model) steps.at(-1).model = line.slice(7);
-    else if (tool) steps.at(-1).events.push({ tool: true, name: tool[1], args: tool[2], ok: tool[3] === "OK", result: tool[4] });
-    else if (mem) steps.at(-1).events.push({ memory: true, name: mem[1], save: mem[2] === "<-", ok: !mem[3], detail: mem[4] });
-    else steps.at(-1).lines.push(line);
-  }
-  return steps;
-}
-
-function botMessage(m) {
-  const el = h("div", { class: "msg-bot" });
-  if (m.pending) {
-    const secs = h("span", { class: "secs" }, "0s");
-    el.append(h("div", { class: "thinking" },
-      h("span", { class: "dots" }, h("i"), h("i"), h("i")),
-      m.flow.length ? `Running ${m.flow.join(" → ")}` : "Waiting for a response",
-      secs));
-    // The element isn't in the page yet when this runs, so start ticking on the next timer;
-    // stop once a re-render replaces it
-    const tick = () => {
-      secs.textContent = Math.floor((Date.now() - m.started) / 1000) + "s";
-      if (secs.isConnected) setTimeout(tick, 500);
-    };
-    secs.textContent = Math.floor((Date.now() - m.started) / 1000) + "s";
-    setTimeout(tick, 500);
-    return el;
-  }
-
-  const r = m.response;
-  if (r.error) {
-    el.append(h("div", { class: "msg-error" }, r.error));
-  } else if (r.status >= 400) {
-    el.append(h("div", { class: "msg-error" },
-      `HTTP ${r.status}: ${typeof r.result === "string" ? r.result : JSON.stringify(r.result)}\n`,
-      h("button", { class: "link", type: "button", onclick: () => toggleConsole(true) }, "See the console"), " for the traceback."));
-  } else if (typeof r.result === "string") {
-    const steps = parseSteps(r.result);
-    if (steps) {
-      for (const st of steps) {
-        const step = h("div", { class: "step" }, h("div", { class: "step-head" },
-          h("span", { class: "agent" }, st.agent), h("span", { class: "model" }, st.model)));
-        for (const t of st.events) {
-          if (t.memory) {
-            step.append(h("div", { class: "mem-event" + (t.ok ? "" : " error") + (t.save ? " save" : "") },
-              h("span", { class: "sig" }, h("b", {}, t.name), t.save ? " ← " : " → "),
-              h("span", { class: "res", title: t.detail }, t.detail)));
-            continue;
-          }
-          step.append(h("div", { class: "tool-call" + (t.ok ? "" : " error") },
-            h("span", { class: "sig" }, h("b", {}, t.name), `(${t.args})`),
-            h("span", { class: "res", title: t.result }, t.result)));
-        }
-        const text = st.lines.join("\n").trim();
-        if (text) step.append(h("div", { class: "msg-text" }, text));
-        el.append(step);
-      }
-    } else {
-      el.append(h("div", { class: "msg-text" }, r.result));
-    }
-  } else {
-    el.append(h("pre", { class: "msg-json" }, JSON.stringify(r.result, null, 2)));
-  }
-
-  const curl = h("pre", { class: "curl", hidden: true }, r.curl || "");
-  const meta = h("div", { class: "msg-meta" });
-  if (r.elapsed != null) meta.append(h("span", {}, `${r.elapsed.toFixed(1)}s`));
-  if (r.status) meta.append(h("span", {}, String(r.status)));
-  if (r.curl) {
-    meta.append(
-      h("button", { type: "button", onclick: () => { curl.hidden = !curl.hidden; } }, "curl"),
-      h("button", { type: "button", onclick: () => { navigator.clipboard?.writeText(r.curl.replace(/ \\\n\s+/g, " ")); toast("Copied curl command"); } }, "copy"),
-    );
-  }
-  el.append(meta, curl);
-  return el;
-}
-
-async function sendMessage() {
-  const ep = currentEndpoint();
-  const box = $("composer-input");
-  const text = box.value.trim();
-  if (!ep || !text) return;
-  if (!isLive()) { toast("Start the deployment first"); return; }
-
-  const schema = ep.input_schema || {};
-  const main = primaryKey(schema);
-  const values = chat.inputs[ep.task] || {};
-  const body = { [main]: coerce(text, schema[main]) };
-  for (const [key, type] of Object.entries(schema)) if (key !== main && values[key] !== undefined && values[key] !== "") body[key] = coerce(values[key], type);
-  if (flowMemory(ep).conversation) body.session_id = sessionFor(ep.task);
-
-  const thread = chat.threads[ep.task] ||= [];
-  const pending = { role: "bot", pending: true, started: Date.now(), flow: ep.flow };
-  thread.push({ role: "user", text, body, main }, pending);
-  box.value = "";
-  fitComposer();
-  renderThread();
-  updateSend();
-
-  const { data } = await api("/api/chat", { method: "POST", body: { task: ep.task, body } });
-  delete pending.pending;
-  pending.response = data;
-  if (chat.task === ep.task) { renderThread(); updateSend(); }
-  loadMemory();
-}
-
-function fitComposer() {
-  const box = $("composer-input");
-  box.style.height = "auto";
-  box.style.height = Math.min(160, box.scrollHeight) + "px";
-}
-
-$("chat-btn").addEventListener("click", () => toggleChat());
-$("chat-close").addEventListener("click", () => toggleChat(false));
-$("chat-clear").addEventListener("click", () => {
-  delete chat.threads[chat.task];
-  delete chat.sessions[chat.task];
-  renderChat();
-});
-$("chat-endpoint").addEventListener("change", e => { chat.task = e.target.value; renderChat(); $("composer-input").focus(); });
-$("composer").addEventListener("submit", e => { e.preventDefault(); sendMessage(); });
-$("composer-input").addEventListener("input", () => { fitComposer(); updateSend(); });
-$("composer-input").addEventListener("keydown", e => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); }
-});
-for (const id of ["chat", "console"]) {
-  $(id).addEventListener("pointerdown", e => e.stopPropagation());
-  $(id).addEventListener("dblclick", e => e.stopPropagation());
-  $(id).addEventListener("wheel", e => e.stopPropagation());
-}
 
 // ---------- boot ----------
 
+// library.js (loaded after this file) opens the first file
 applyView();
-load({ fit: true }).then(() => setTimeout(poll, 1200));
-pollRun();

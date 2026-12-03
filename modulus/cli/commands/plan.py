@@ -1,23 +1,36 @@
-import os
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 from colorama import Fore, Style, init as colorama_init
-from modulus.core.parser import TomlParser
-from modulus.core.util import flatten_resources
+from modulus.core.project import load_project
 
 colorama_init()
 
 STATE_FILE = ".modulus.state.toml"
-CONFIG_FILE = "modulus.toml"
+
+
+def flatten_project(project):
+    """Every resource in the project, keyed (type, name). An agent's blocks are named agent/<block>."""
+    flat = {}
+    for agent_name, config in project.agents.items():
+        for section, blocks in config.items():
+            if section == "agent":
+                flat[("agent", agent_name)] = blocks
+            else:
+                for name, block in blocks.items():
+                    flat[(section, f"{agent_name}/{name}")] = block
+    for name, flow in project.flows.items():
+        flat[("flow", name)] = flow
+    for name, deployment in project.deployments.items():
+        flat[("deployment", name)] = deployment
+    return flat
 
 def plan():
-    parser = TomlParser()
-    config_data = parser.parse(CONFIG_FILE)
-    config_resources = flatten_resources(config_data)
+    config_resources = flatten_project(load_project("."))
 
-    if os.path.isfile(STATE_FILE):
-        state_data = parser.parse(STATE_FILE)
-        state_resources = flatten_resources(state_data)
-    else:
-        state_resources = {}
+    # TODO: `apply` doesn't record state yet, so everything is planned as new
+    state_resources = {}
 
     planned_add = []
     planned_change = []

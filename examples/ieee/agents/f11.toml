@@ -1,0 +1,78 @@
+# ----------------------------
+# An agent that controls the F11: aims/sweeps the gimbal, takes pictures, records video
+# ----------------------------
+[agent]
+description = "Aims and sweeps the gimbal, takes pictures and records video"
+prompt = "@file:prompts/f11.prompt"
+llm = "qwen"
+tools = ["get_gimbal_attitude", "set_gimbal_position", "set_gimbal_speed", "take_picture", "start_video_recording", "stop_video_recording"]
+max_tool_iterations = 6   # e.g. point, start recording, sweep, stop recording
+memory = ["session", "memory"]
+remember = "exchanges"
+
+# ----------------------------
+# A local Ollama server
+# ----------------------------
+[provider.ollama-local]
+type = "ollama"
+base_url = "http://192.168.1.114:11434"
+
+[llm.qwen]
+provider = "ollama-local"
+model = "qwen3:8b"
+temperature = 0.2
+max_tokens = 512
+think = false       # qwen3 reasons before every reply by default: on a laptop that's
+                    # 1-2 minutes per turn, often hitting max_tokens before it answers
+num_ctx = 8192
+
+[embedding.embedding]
+provider = "ollama-local"
+model = "nomic-embed-text"
+
+# ----------------------------
+# Memory
+# ----------------------------
+
+# The recent turns of each session, so follow-ups work ("now a bit more", "go back to where
+# you were"). Only used when a request includes "session_id"; the chat page sends one.
+[memory.session]
+type = "conversation"
+max_turns = 10
+
+# Notes kept between conversations. The path is set explicitly so notes saved before agents had
+# their own files (in .modulus/memory/memory) still load.
+[memory.memory]
+type = "local"
+embedding = "embedding"
+path = ".modulus/memory/memory"
+
+# ----------------------------
+# Tools
+# ----------------------------
+
+# Points the camera gimbal over gRPC (functions/gimbal.py, uses grpcurl)
+[tool.set_gimbal_position]
+type = "function"
+function = "functions/gimbal.set_gimbal_position"
+
+[tool.get_gimbal_attitude]
+type = "function"
+function = "functions/gimbal.get_gimbal_attitude"
+
+[tool.set_gimbal_speed]
+type = "function"
+function = "functions/gimbal.set_gimbal_speed"
+
+# Camera control
+[tool.take_picture]
+type = "function"
+function = "functions/camera.take_picture"
+
+[tool.start_video_recording]
+type = "function"
+function = "functions/camera.start_video_recording"
+
+[tool.stop_video_recording]
+type = "function"
+function = "functions/camera.stop_video_recording"

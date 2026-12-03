@@ -1,0 +1,632 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Conditional edges, error handling (retries, on_error, timeouts) and node types (steps that aren't agents).
+"""
+import time
+
+import pytest
+
+from modulus.core.models import ConditionConfig, DeploymentConfig, EdgeConfig, FlowConfig, NodeConfig, StepConfig
+from modulus.core.models.flow import EXIT
+from modulus.core.nodes import NodeContext, load_node_types
+from modulus.core.nodes.text import check_template, loads_loose
+from modulus.core.parser import TomlParser
+from modulus.core.resources.agent import Agent
+from modulus.core.resources.deployment import Deployment
+from modulus.core.resources.flow import Flow, FlowError, condition_holds
+from modulus.core.resources.llm.messages import LLMResponse
+
+from tests.test_flow import AGENT, agents, last_input, project_problems
+from tests.test_memory import ScriptedLLM, tool_call
+
+
+def step(name, agent=None, **kw):
+    return StepConfig(name, agent or name, **kw)
+
+
+def node(name, type, **params):
+    settings = {k: params.pop(k) for k in ("next", "routes", "retries", "retry_delay", "timeout", "on_error") if k in params}
+    return StepConfig(name, type=type, params=params, **settings)
+
+
+# ----------------------------
+# Conditional edges
+# ----------------------------
+
+@pytest.mark.parametrize("condition, output, holds", [
+    (ConditionConfig(contains="claim"), "One CLAIM here", True),
+    (ConditionConfig(regex=r"^ok\b"), "OK then", True),
+    (ConditionConfig(json="risk", op=">", value=0.8), '{"risk": 0.9}', True),
+    (ConditionConfig(json="risk", op=">", value=0.8), 'Here you go:\n```json\n{"risk": 0.2}\n```', False),
+    (ConditionConfig(json="verdict", value="Approved"), '{"verdict": "approved "}', True),
+    (ConditionConfig(json="tags", op="contains", value="urgent"), '{"tags": ["urgent", "x"]}', True),
+    (ConditionConfig(json="items.0.id", op="exists"), '{"items": [{"id": 1}]}', True),
+    (ConditionConfig(json="risk", op=">", value=0.8), "not json at all", False),
+    (ConditionConfig(contains="error", negate=True), "all fine", True),
+    (ConditionConfig(contains="a", regex="b"), "a only", False),
+])
+def test_conditions(condition, output, holds):
+    assert condition_holds(condition, output) is holds
+
+
+def triage(output):
+    team = agents(analyst=[output], logger=["logged"], verifier=["verified"], alert=["alerted"], writer=["written"])
+    flow = Flow(FlowConfig("triage", steps={
+        "analyst": step("analyst", next=[
+            EdgeConfig("logger"),
+            EdgeConfig("verifier", ConditionConfig(contains="CLAIM")),
+            EdgeConfig("alert", ConditionConfig(json="risk", op=">", value=0.8)),
+            EdgeConfig("writer", otherwise=True),
+        ]),
+        "logger": step("logger"), "verifier": step("verifier"), "alert": step("alert"),
+        "writer": step("writer"),
+    }), team)
+    return flow.run("q")
+
+
+def test_every_edge_whose_condition_holds_is_taken():
+    result = triage('CLAIM: {"risk": 0.95}')
+    first = result.trace[0]
+    assert first["next"] == ["logger", "verifier", "alert"] and first["skipped"] == ["writer"]
+    assert {e["step"] for e in result.trace[1:]} == {"logger", "verifier", "alert"}
+
+
+def test_else_is_taken_when_no_condition_holds():
+    result = triage('{"risk": 0.1}')
+    assert result.trace[0]["next"] == ["logger", "writer"]
+    assert result.trace[0]["skipped"] == ["verifier", "alert"]
+    assert result.output == "## logger\n\nlogged\n\n## writer\n\nwritten"
+
+
+def test_a_join_only_waits_for_branches_that_were_taken():
+    team = agents(a=['{"ok": true}'], b=["from b"], c=["never"], d=["joined"])
+    flow = Flow(FlowConfig("f", steps={
+        "a": step("a", next=[EdgeConfig("b"), EdgeConfig("c", ConditionConfig(json="ok", value=False))]),
+        "b": step("b", next=["d"]), "c": step("c", next=["d"]), "d": step("d"),
+    }), team)
+    result = flow.run("q")
+    assert [e["step"] for e in result.trace] == ["a", "b", "d"] and result.output == "joined"
+
+
+def test_routes_take_an_if_condition_too():
+    team = agents(v=['{"verdict": "revise"}', '{"verdict": "approved"}'], w=["draft", "draft 2"])
+    parser = TomlParser()
+    flow = Flow(parser.parse_flow_text("f", '''
+[flow]
+start = "w"
+
+[step.w]
+agent = "w"
+next = ["v"]
+
+[step.v]
+agent = "v"
+routes = [
+    { label = "done", to = "@exit", if = { json = "verdict", value = "approved" } },
+    { label = "again", to = "w", if = { json = "verdict", value = "revise" } },
+]
+'''), team)
+    result = flow.run("q")
+    assert [e["step"] for e in result.trace] == ["w", "v", "w", "v"]
+    assert result.trace[-1]["route"]["how"] == "matched"
+
+
+def test_next_entries_parse_as_edges():
+    parsed = TomlParser().parse_flow_text("f", '''
+[step.a]
+agent = "a"
+next = [
+    "b",
+    { to = "c", if = { json = "risk", op = ">=", value = 0.8, not = true } },
+    { to = "d", else = true },
+]
+''').steps["a"]
+    assert parsed.next == [EdgeConfig("b"), EdgeConfig("c", ConditionConfig(json="risk", op=">=", value=0.8, negate=True)),
+                           EdgeConfig("d", otherwise=True)]
+
+
+@pytest.mark.parametrize("text, message", [
+    ('next = [{ to = "b", if = { contains = "x" }, else = true }]', "both 'if' and 'else'"),
+    ('next = [{ to = "b", if = { json = "x", op = "~" } }]', "'op' is '~'"),
+    ('next = [{ to = "b", if = { size = 3 } }]', "unknown key"),
+    ('next = [{ if = { contains = "x" } }]', "missing 'to'"),
+    ('retries = -1', "invalid 'retries'"),
+])
+def test_bad_edges_and_settings_are_parse_errors(text, message):
+    with pytest.raises(ValueError, match=message):
+        TomlParser().parse_flow_text("f", f'[step.a]\nagent = "a"\n{text}\n[step.b]\nagent = "a"\n')
+
+
+@pytest.mark.parametrize("flow, message", [
+    ('[step.a]\nagent = "x"\nnext = [{ to = "b", else = true }]\n[step.b]\nagent = "x"', "no conditional"),
+    ('[step.a]\nagent = "x"\nnext = [{ to = "b", if = { json = "r", op = ">", value = "high" } }]\n[step.b]\nagent = "x"',
+     "isn't a number"),
+    ('[step.a]\nagent = "x"\non_error = "nope"', "sends errors to step 'nope'"),
+    ('[step.a]\ntype = "template"\nnext = ["b"]\n[step.b]\nagent = "x"', "needs 'template'"),
+    ('[step.a]\ntype = "template"\ntemplate = "{nope}"', "unknown placeholder"),
+    ('[step.a]\ntype = "http"\nurl = "x"\ncolour = "red"', "'colour' isn't a setting"),
+    ('[step.a]\ntype = "teleport"', "isn't a node type"),
+    ('[step.a]\ntype = "template"\ntemplate = "x"\nroutes = [{ label = "l", to = "@exit", when = "w" }, '
+     '{ label = "m", to = "@exit", contains = "m" }]', "no agent to choose"),
+])
+def test_verify_new_flow_problems(tmp_path, monkeypatch, flow, message):
+    monkeypatch.chdir(tmp_path)
+    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": flow})
+    assert any(message in p for p in problems), problems
+
+
+# ----------------------------
+# Errors
+# ----------------------------
+
+class FailingLLM(ScriptedLLM):
+    """Raises for its first `failures` calls, then replies like ScriptedLLM."""
+
+    def __init__(self, failures, *responses):
+        super().__init__(*responses)
+        self.failures = failures
+
+    def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None):
+        if self.failures:
+            self.failures -= 1
+            raise ConnectionError("model server went away")
+        return super().chat(messages, system, tools, on_delta)
+
+
+def test_a_step_is_retried_before_it_fails():
+    team = {"a": Agent("a", FailingLLM(2, "fine"))}
+    events = []
+    flow = Flow(FlowConfig("f", steps={"a": step("a", retries=2, retry_delay=0)}), team)
+    result = flow.run("q", on_event=events.append)
+    assert result.output == "fine" and result.trace[0]["attempts"] == 3
+    assert [e["attempt"] for e in events if e["event"] == "retry"] == [2, 3]
+
+
+def test_an_unhandled_error_fails_the_flow_with_what_ran():
+    team = {"a": Agent("a", ScriptedLLM("first")), "b": Agent("b", FailingLLM(5))}
+    flow = Flow(FlowConfig("f", steps={"a": step("a", next=["b"]), "b": step("b", retries=1, retry_delay=0)}), team)
+    with pytest.raises(FlowError) as raised:
+        flow.run("q")
+    assert raised.value.step == "b" and "model server went away" in str(raised.value)
+    assert [e["step"] for e in raised.value.trace] == ["a", "b"] and raised.value.trace[1]["attempts"] == 2
+
+
+def test_on_error_sends_the_error_to_another_step():
+    team = {"a": Agent("a", FailingLLM(1)), "fallback": Agent("fallback", ScriptedLLM("sorry, try later"))}
+    flow = Flow(FlowConfig("f", steps={"a": step("a", on_error="fallback"), "fallback": step("fallback")}), team)
+    result = flow.run("q")
+    assert result.output == "sorry, try later"
+    assert "## Error from a\n\nStep 'a' failed: ConnectionError: model server went away" in last_input(team["fallback"])
+    assert result.trace[0]["error"] == "ConnectionError: model server went away"
+
+
+def test_on_error_exit_ends_the_flow_with_the_error():
+    team = {"a": Agent("a", FailingLLM(1)), "b": Agent("b", ScriptedLLM())}
+    flow = Flow(FlowConfig("f", steps={"a": step("a", on_error=EXIT, next=["b"]), "b": step("b")}), team)
+    result = flow.run("q")
+    assert result.output.startswith("Step 'a' failed") and [e["step"] for e in result.trace] == ["a"]
+
+
+class SlowToolLLM(ScriptedLLM):
+    def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None):
+        time.sleep(0.15)
+        return tool_call("ping")
+
+
+def test_an_agent_that_runs_out_of_time_fails():
+    from modulus.core.resources.tool import Function
+
+    def ping() -> str:
+        """Ping."""
+        return "pong"
+
+    agent = Agent("a", SlowToolLLM(), tools={"ping": Function("ping", ping)})
+    flow = Flow(FlowConfig("f", steps={"a": step("a", timeout=0.1)}), {"a": agent})
+    with pytest.raises(FlowError, match="timed out after 0.1s"):
+        flow.run("q")
+
+
+def test_a_failed_request_answers_with_the_error_and_the_step():
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+
+    team = {"a": Agent("a", FailingLLM(9))}
+    flow = Flow(FlowConfig("f", steps={"a": step("a")}), team)
+    config = DeploymentConfig("d", 8080, nodes={
+        "ask": NodeConfig("ask", "api", ["f"], {"trace": True}),
+        "chat": NodeConfig("chat", "chat", ["f"]),
+        "f": NodeConfig("f", "flow", ["ask", "chat"]),
+    })
+    client = TestClient(build_app(Deployment(config, {"f": flow})))
+    response = client.post("/ask", json={"message": "hi"})
+    assert response.status_code == 500
+    body = response.json()
+    assert body["step"] == "a" and body["flow"] == "f" and "model server went away" in body["error"]
+    assert body["trace"][0]["steps"][0]["error"]
+
+    lines = client.post("/chat", json={"message": "hi", "stream": True}).text.splitlines()
+    import json
+    last = json.loads(lines[-1])
+    assert last["event"] == "error" and last["step"] == "a" and last["trace"][0]["steps"][0]["step"] == "a"
+
+
+# ----------------------------
+# Node types
+# ----------------------------
+
+def project(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return load_node_types(tmp_path)
+
+
+def test_builtin_node_types_load():
+    types = load_node_types()
+    assert {"function", "http", "template", "read_file", "write_file"} <= set(types.types)
+    assert all(t.builtin and t.description for t in types.types.values())
+    assert types.get("http").to_dict()["fields"][0]["key"] == "url"
+
+
+def test_template_nodes_combine_earlier_outputs(tmp_path, monkeypatch):
+    team = agents(researcher=['{"title": "Sky", "facts": ["blue"]}'], writer=["done"])
+    flow = Flow(FlowConfig("f", steps={
+        "researcher": step("researcher", next=["brief"]),
+        "brief": node("brief", "template", template="Write about {input.title} ({from.researcher.facts.0}) "
+                                                   "for {vars.audience}. Request: {request}", next=["writer"]),
+        "writer": step("writer"),
+    }), team, project(tmp_path, monkeypatch), tmp_path, {"audience": "pilots"})
+    result = flow.run("why?")
+    assert result.trace[1]["output"] == "Write about Sky (blue) for pilots. Request: why?"
+    assert result.trace[1]["type"] == "template" and result.trace[1]["agent"] is None
+    assert last_input(team["writer"]).endswith("## From brief\n\nWrite about Sky (blue) for pilots. Request: why?")
+
+
+def test_function_and_file_nodes(tmp_path, monkeypatch):
+    types = project(tmp_path, monkeypatch)
+    (tmp_path / "functions").mkdir()
+    (tmp_path / "functions/text.py").write_text(
+        "def shout(text):\n    return text.upper()\n\n"
+        "def stats(text, ctx):\n    return {'chars': len(text), 'step': ctx.step}\n")
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data/note.md").write_text("hello")
+    flow = Flow(FlowConfig("f", steps={
+        "read": node("read", "read_file", path="data/{input}.md", next=["shout"]),
+        "shout": node("shout", "function", function="functions/text.shout", next=["save"]),
+        "save": node("save", "write_file", path="out/{session_id}.md", next=["stats"]),
+        "stats": node("stats", "function", function="functions/text.stats"),
+    }), {}, types, tmp_path)
+    result = flow.run("note", session_id="s1")
+    assert (tmp_path / "out/s1.md").read_text() == "HELLO"
+    assert loads_loose(result.output) == {"chars": 5, "step": "stats"}
+
+
+def test_file_nodes_stay_inside_the_project(tmp_path, monkeypatch):
+    flow = Flow(FlowConfig("f", steps={"read": node("read", "read_file", path="{input}")}), {},
+                project(tmp_path, monkeypatch), tmp_path)
+    with pytest.raises(FlowError, match="outside the project"):
+        flow.run("../../etc/passwd")
+
+
+def test_http_nodes_fetch_and_push(tmp_path, monkeypatch):
+    import httpx
+    calls = []
+
+    def fake_request(method, url, **kw):
+        calls.append((method, url, kw))
+        if "missing" in url:
+            return httpx.Response(404, text="<html>Not Found</html>", headers={"content-type": "text/html"})
+        if "fail" in url:
+            return httpx.Response(503, text="down")
+        return httpx.Response(200, json={"results": [{"summary": "sunny"}]})
+
+    monkeypatch.setattr(httpx, "request", fake_request)
+    monkeypatch.setenv("HOOK_TOKEN", "secret")
+    types = project(tmp_path, monkeypatch)
+    flow = Flow(FlowConfig("f", steps={
+        "fetch": node("fetch", "http", url="https://api.test/weather?city={input|url}", json_path="results.0.summary",
+                      next=["push"]),
+        "push": node("push", "http", url="https://hooks.test/x", method="POST", json={"text": "Weather: {input}"},
+                     headers={"Authorization": "Bearer {env.HOOK_TOKEN}"}, output="input"),
+    }), {}, types, tmp_path)
+    assert flow.run("New York").output == "sunny"
+    assert calls[0][1] == "https://api.test/weather?city=New%20York"
+    assert calls[1][2]["json"] == {"text": "Weather: sunny"}
+    assert calls[1][2]["headers"] == {"Authorization": "Bearer secret"}
+
+    broken = Flow(FlowConfig("f", steps={"fetch": node("fetch", "http", url="https://fail.test", retries=1,
+                                                        retry_delay=0)}), {}, types, tmp_path)
+    with pytest.raises(FlowError, match="returned HTTP 503 Service Unavailable: down"):
+        broken.run("x")
+    assert len([c for c in calls if "fail" in c[1]]) == 2
+
+    # Retrying a 404 can't help
+    missing = Flow(FlowConfig("f", steps={"fetch": node("fetch", "http", url="https://missing.test", retries=3,
+                                                         retry_delay=0)}), {}, types, tmp_path)
+    with pytest.raises(FlowError, match=r"HTTP 404 Not Found$"):
+        missing.run("x")
+    assert len([c for c in calls if "missing" in c[1]]) == 1
+
+
+def test_a_slow_node_times_out(tmp_path, monkeypatch):
+    types = project(tmp_path, monkeypatch)
+    (tmp_path / "functions").mkdir()
+    (tmp_path / "functions/slow.py").write_text("import time\n\ndef wait(text):\n    time.sleep(1)\n    return text\n")
+    flow = Flow(FlowConfig("f", steps={
+        "wait": node("wait", "function", function="functions/slow.wait", timeout=0.1, on_error="explain"),
+        "explain": node("explain", "template", template="Sorry: {input}"),
+    }), {}, types, tmp_path)
+    assert flow.run("x").output == "Sorry: Step 'wait' failed: timed out after 0.1s"
+
+
+CUSTOM_NODE = '''
+[node]
+name = "reverse"
+version = "0.1.0"
+description = "Reverses text"
+
+[[field]]
+key = "times"
+kind = "number"
+default = 1
+
+[[field]]
+key = "suffix"
+kind = "string"
+'''
+
+
+def test_a_project_can_add_its_own_node_types(tmp_path, monkeypatch):
+    folder = tmp_path / "nodes/reverse"
+    folder.mkdir(parents=True)
+    (folder / "node.toml").write_text(CUSTOM_NODE)
+    (folder / "node.py").write_text(
+        "def run(input, config, ctx):\n"
+        "    for _ in range(int(config['times'])):\n        input = input[::-1]\n"
+        "    ctx.log('reversed')\n    return input + config.get('suffix', '')\n")
+    (tmp_path / "nodes/http").mkdir()
+    (tmp_path / "nodes/http/node.toml").write_text('[node]\nname = "http"\n')
+    (tmp_path / "nodes/broken").mkdir()
+    (tmp_path / "nodes/broken/node.toml").write_text('[node]\nname = "other"\n')
+
+    types = project(tmp_path, monkeypatch)
+    assert types.get("reverse").version == "0.1.0" and not types.get("reverse").builtin
+    assert "built-in" in types.errors["nodes/http"] and "must match" in types.errors["nodes/broken"]
+
+    events = []
+    monkeypatch.setenv("SUFFIX", "!")
+    flow = Flow(FlowConfig("f", steps={"r": node("r", "reverse", suffix="@env:SUFFIX")}), {}, types, tmp_path)
+    assert flow.run("abc", on_event=events.append).output == "cba!"
+    assert {"event": "log", "text": "reversed", "step": "r"}.items() <= next(e for e in events if e["event"] == "log").items()
+
+    problems = project_problems(tmp_path, {"flows/f.toml": '[step.r]\ntype = "reverse"\ntimes = "twice"'})
+    assert any("'times' should be a number" in p for p in problems), problems
+    assert any(p.startswith("nodes/broken:") for p in problems)
+
+
+def test_templates_are_checked():
+    assert check_template("{input} and {from.a.b|url} {{literal}}") is None
+    assert "unknown placeholder" in check_template("{nope}")
+    assert "needs a name" in check_template("{vars}")
+    assert "unknown filter" in check_template("{input|base64}")
+    assert "isn't part of a placeholder" in check_template("{ input }")
+
+
+def test_node_context_render(tmp_path):
+    ctx = NodeContext("f", "s", "req", [], {"a": '{"x": [1, 2]}'}, "sid", tmp_path, {"v": "V"}, input="in")
+    assert ctx.render('{input}|{request}|{from.a.x.1}|{vars.v}|{session_id}|{from.missing}|{input|json}') == \
+        "in|req|2|V|sid||in"
+
+
+# ----------------------------
+# Stopping
+# ----------------------------
+
+class SlowStreamLLM(ScriptedLLM):
+    """Streams a long reply a word at a time, slowly."""
+
+    def __init__(self):
+        super().__init__()
+        self.words_sent = 0
+
+    def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None):
+        for _ in range(200):
+            time.sleep(0.01)
+            if on_delta:
+                on_delta("text", "word ")
+            self.words_sent += 1
+        return LLMResponse(text="word " * 200)
+
+
+def test_a_stopped_flow_stops_inside_the_agent():
+    import threading
+    llm = SlowStreamLLM()
+    team = {"a": Agent("a", llm), "b": Agent("b", ScriptedLLM())}
+    flow = Flow(FlowConfig("f", steps={"a": step("a", next=["b"], retries=3, on_error="b"), "b": step("b")}), team)
+    cancel = threading.Event()
+    threading.Timer(0.1, cancel.set).start()
+    with pytest.raises(FlowError) as raised:
+        flow.run("q", cancel=cancel)
+    # Neither retried nor handed to on_error: it was stopped, it didn't fail
+    assert raised.value.stopped and raised.value.step == "a" and llm.words_sent < 50
+    assert team["b"].llm.messages == [] and raised.value.trace[0]["error"] == "Stopped"
+
+
+def test_requests_can_be_stopped_by_id_and_free_the_deployment():
+    import json
+    import threading
+    from fastapi.testclient import TestClient
+    from modulus.core.resources.runtime import build_app
+
+    team = {"a": Agent("a", SlowStreamLLM())}
+    config = DeploymentConfig("d", 8080, nodes={
+        "ask": NodeConfig("ask", "api", ["f"]), "chat": NodeConfig("chat", "chat", ["f"]),
+        "f": NodeConfig("f", "flow", ["ask", "chat"]),
+    })
+    deployment = Deployment(config, {"f": Flow(FlowConfig("f", steps={"a": step("a")}), team)})
+    client = TestClient(build_app(deployment))
+
+    # A queued API request (waiting behind the chat below) can be stopped too
+    queued = {}
+    def ask():
+        queued["response"] = client.post("/ask", json={"message": "second"})
+
+    with client.stream("POST", "/chat", json={"message": "first", "stream": True}) as response:
+        lines = response.iter_lines()
+        run = json.loads(next(lines))
+        assert run["event"] == "run"
+        waiter = threading.Thread(target=ask)
+        waiter.start()
+        time.sleep(0.3)
+        listed = client.get("/_modulus/deployments").json()[0]["runs"]
+        assert {r["id"] for r in listed} >= {run["id"]} and any(r["waiting"] for r in listed)
+        assert client.post(f"/_modulus/deployments/d/stop/{run['id']}").json() == {"stopped": [run["id"]]}
+        events = [json.loads(line) for line in lines if line]
+    assert events[-1]["event"] == "stopped" and events[-1]["step"] == "a"
+
+    # The queued request then runs; stop everything that's left
+    time.sleep(0.2)
+    assert client.post("/_modulus/deployments/d/stop").json()["stopped"]
+    waiter.join(5)
+    assert queued["response"].status_code == 409 and queued["response"].json()["stopped"]
+    assert deployment.runs == {}
+    assert client.post("/_modulus/deployments/d/stop/nope").status_code == 404
+
+
+# ----------------------------
+# Progress details
+# ----------------------------
+
+class CountingLLM(ScriptedLLM):
+    """ScriptedLLM that reports token counts, with an 8k context."""
+
+    def __init__(self, *responses, input_tokens=1000):
+        super().__init__(*responses)
+        self.input_tokens = input_tokens
+
+    def context_window(self):
+        return 8192
+
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        response = super().chat(messages, system, tools, on_delta)
+        response.input_tokens, response.output_tokens = self.input_tokens, 50
+        self.input_tokens += 3000
+        return response
+
+
+def test_agents_report_turns_tool_calls_tokens_and_warnings():
+    from modulus.core.resources.tool import Function
+
+    def look(path: str) -> str:
+        """Look at a file."""
+        return "same content"
+
+    thinking_aloud = LLMResponse(text="Let me look at the file.", tool_calls=tool_call("look", path="a.py").tool_calls)
+    llm = CountingLLM(thinking_aloud, tool_call("look", path="a.py"), tool_call("look", path="a.py"), "done")
+    agent = Agent("a", llm, tools={"look": Function("look", look)}, max_iter=5)
+    events = []
+    result = Flow(FlowConfig("f", steps={"a": step("a")}), {"a": agent}).run("q", on_event=events.append)
+
+    kinds = [e["event"] for e in events if e["event"] in ("turn", "turn_done", "tool", "tool_done")]
+    assert kinds[:4] == ["turn", "turn_done", "tool", "tool_done"]
+    first_tool = next(e for e in events if e["event"] == "tool")
+    assert first_tool["arguments"] == '{"path": "a.py"}' and first_tool["step"] == "a"
+    assert next(e for e in events if e["event"] == "tool_done")["result"] == "same content"
+    assert next(e for e in events if e["event"] == "turn")["max"] == 6
+
+    warnings = [e["text"] for e in events if e["event"] == "warning"]
+    assert any("3 times with the same result" in w for w in warnings)
+    assert any("fills 85% of the model's context" in w for w in warnings)   # 7000 of 8192
+
+    entry = result.trace[0]
+    assert [t["turn"] for t in entry["turns"]] == [1, 2, 3, 4]
+    assert entry["turns"][0]["text"] == "Let me look at the file." and entry["turns"][0]["calls"] == [0]
+    assert entry["tokens"] == {"input": 1000 + 4000 + 7000 + 10000, "output": 200, "context_used": 10000, "context": 8192}
+    assert len(entry["warnings"]) == 2
+
+
+def test_a_loop_that_repeats_itself_is_flagged():
+    team = agents(w=["draft", "draft", "draft"], v=["no\nROUTE: again"] * 3)
+    flow = Flow(TomlParser().parse_flow_text("f", '''
+[flow]
+start = "w"
+max_rounds = 3
+
+[step.w]
+agent = "w"
+next = ["v"]
+
+[step.v]
+agent = "v"
+routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit", when = "ok" }]
+'''), team)
+    events = []
+    result = flow.run("q", on_event=events.append)
+    flagged = [e for e in events if e["event"] == "warning"]
+    assert {(e["step"], e["text"].split(":")[0]) for e in flagged} == {("w", "same answer as its round 1"),
+                                                                     ("w", "same answer as its round 2"),
+                                                                     ("v", "same answer as its round 1"),
+                                                                     ("v", "same answer as its round 2")}
+    assert "warnings" in result.trace[2]
+
+
+def test_a_loop_out_of_rounds_goes_to_on_max_rounds():
+    team = agents(w=["draft 1", "draft 2"], v=["no\nROUTE: again"] * 2)
+    text = '''
+[flow]
+start = "w"
+max_rounds = 2
+on_max_rounds = "explain"
+
+[step.w]
+agent = "w"
+next = ["v"]
+
+[step.v]
+agent = "v"
+routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit", when = "ok" }]
+
+[step.explain]
+type = "template"
+template = "Gave up. Last draft: {from.w}. Last review: {input}"
+'''
+    flow = Flow(TomlParser().parse_flow_text("f", text), team, load_node_types())
+    # Not a start step, though nothing leads to it
+    assert flow.starts == ["w"]
+    result = flow.run("q")
+    assert [e["step"] for e in result.trace] == ["w", "v", "w", "v", "explain"]
+    assert result.trace[3]["gave_up"] == "explain" and result.trace[3]["dropped"] == ["w"]
+    assert result.output == "Gave up. Last draft: draft 2. Last review: no"
+
+
+def test_verify_checks_on_max_rounds(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml":
+                                           '[flow]\non_max_rounds = "nope"\n[step.a]\nagent = "x"'})
+    assert any("on_max_rounds names step 'nope'" in p for p in problems), problems
+    (tmp_path / "ok").mkdir()
+    fine = project_problems(tmp_path / "ok", {"agents/x.toml": AGENT, "flows/f.toml":
+                                       '[flow]\non_max_rounds = "b"\nstart = "a"\n[step.a]\nagent = "x"\n[step.b]\nagent = "x"'})
+    assert fine == [], fine
+
+
+def test_an_agent_in_a_loop_can_leave_out_its_previous_answer():
+    from modulus.core.nodes import load_node_types
+    team = agents(reader=["first part's facts", "second part's facts"])
+    text = '''
+[flow]
+start = "next"
+
+[step.next]
+type = "template"
+template = "part"
+next = ["reader"]
+
+[step.reader]
+agent = "reader"
+previous_answer = false
+routes = [{ label = "more", to = "next", contains = "first" }, { label = "done", to = "@exit", contains = "second" }]
+'''
+    Flow(TomlParser().parse_flow_text("f", text), team, load_node_types()).run("doc")
+    assert "Your previous answer" not in last_input(team["reader"])

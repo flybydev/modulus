@@ -1,0 +1,24 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[node]
+name = "read_file"
+label = "Read file"
+version = "1.0.0"
+description = "Reads a file: text, a PDF or a Word file (.docx). Its text is the output."
+
+[[field]]
+key = "path"
+kind = "string"
+required = true
+template = true
+placeholder = "data/{input}.md"
+hint = "Relative to the project, or anywhere (~/Documents/report.pdf). A path built from {placeholders} must stay inside the project"
+
+[[field]]
+key = "missing"
+kind = "enum"
+options = ["error", "empty"]
+default = "error"
+hint = "When the file doesn't exist: fail the step, or output nothing"

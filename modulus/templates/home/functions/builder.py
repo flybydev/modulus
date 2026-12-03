@@ -1,0 +1,505 @@
+"""
+The flow builder's tools (agents/builder.toml) and the checks its flow runs (flows/build.toml).
+
+The tools read and write this project's files: agents, flows, deployments, prompts and functions.
+Every file is checked as it's written, the same way `modulus verify` checks it, and the builder is
+told what's wrong so it can fix it. The builder's own files can't be changed through them.
+"""
+import ast
+import json
+import time
+from pathlib import Path
+from typing import Annotated, Any, Dict, List, Optional
+
+from modulus.core.resources.tool import function
+
+ROOT = Path(__file__).resolve().parent.parent
+WRITABLE = ("agents", "flows", "deployments", "prompts", "functions")
+TOML_KINDS = {"agents": "agent", "flows": "flow", "deployments": "deployment"}
+# Changing these while the builder runs would change it under its own feet
+PROTECTED = {"agents/builder.toml", "flows/build.toml", "deployments/builder.toml", "prompts/builder.prompt",
+             "functions/builder.py"}
+MAX_READ = 20000
+# Tools try_tool ran without an error, with when their file last changed: the build check wants every
+# tool written during a request tried after its last change
+TRIED = ROOT / ".modulus" / "builder" / "tried.json"
+
+
+def _problems(overrides=None) -> List[str]:
+    """Every problem in the project, as `modulus verify` reports them ("path: what's wrong")."""
+    from modulus.cli.commands.verify import verify_project
+    from modulus.core.project import load_project
+    return verify_project(load_project(ROOT, overrides))
+
+
+def _relative(path: str) -> str:
+    """A path inside the project, relative to it. Raises ValueError for anything outside it."""
+    target = (ROOT / path.strip().lstrip("/")).resolve()
+    if target == ROOT or ROOT not in target.parents:
+        raise ValueError(f"'{path}' isn't inside the project")
+    relative = target.relative_to(ROOT).as_posix()
+    if relative.startswith(".") or "/." in relative:
+        raise ValueError(f"'{path}' is one of Modulus's own files")
+    return relative
+
+
+def _functions_in(path: Path) -> List[str]:
+    """The top-level functions in a Python file, with the first line of their docs (without running it)."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError) as e:
+        return [f"(can't read: {e})"]
+    found = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and not node.name.startswith("_"):
+            doc = (ast.get_docstring(node) or "").strip().splitlines()
+            for decorator in node.decorator_list:
+                if isinstance(decorator, ast.Call) and decorator.args and isinstance(decorator.args[0], ast.Constant):
+                    doc = [str(decorator.args[0].value)]
+            found.append(f"{node.name}: {doc[0]}" if doc else node.name)
+    return found
+
+
+@function("List what this project has: agents, flows, deployments, node types, functions and prompts")
+def list_project() -> str:
+    from modulus.core.nodes import load_node_types
+    from modulus.core.project import load_project
+
+    project = load_project(ROOT)
+    lines = [f"Project: {ROOT}", "", "## Agents"]
+    for name, blocks in sorted(project.agents.items()):
+        agent = blocks["agent"]
+        llm = blocks.get("llm", {}).get(agent.llm)
+        lines.append(f"- {name}: {agent.description or '(no description)'} "
+                     f"[model {llm.model if llm else '?'}; tools: {', '.join(agent.tools) or 'none'}]")
+    lines += ["", "## Flows"]
+    for name, flow in sorted(project.flows.items()):
+        steps = [f"{s.name} ({s.agent if s.is_agent else 'flow ' + s.flow if s.is_flow else s.type})"
+                 for s in flow.steps.values()]
+        lines.append(f"- {name}: {flow.description or '(no description)'} [steps: {', '.join(steps)}]")
+    lines += ["", "## Deployments"]
+    for name, deployment in sorted(project.deployments.items()):
+        nodes = [f"{n.type}.{n.name}" + (f"={n.flow}" if n.type == "flow" else "") for n in deployment.nodes.values()]
+        description = deployment.params.get("description") or "(no description)"
+        lines.append(f"- {name}: {description} [nodes: {', '.join(nodes)}]")
+    lines += ["", "## Node types (for flow steps with `type = ...`)"]
+    for node_type in load_node_types(ROOT).types.values():
+        lines.append(f"- {node_type.name}: {node_type.description}")
+    lines += ["", "## Python functions (functions/*.py, for tools and function steps)"]
+    for path in sorted((ROOT / "functions").glob("*.py")):
+        if path.name == "builder.py":
+            continue
+        for entry in _functions_in(path):
+            lines.append(f"- functions/{path.stem}.{entry}")
+    lines += ["", "## Prompts", *[f"- prompts/{p.name}" for p in sorted((ROOT / "prompts").glob("*.prompt"))]]
+    if project.errors:
+        lines += ["", "## Files that can't be read", *[f"- {path}: {error}" for path, error in project.errors.items()]]
+    return "\n".join(lines)
+
+
+@function("Read a file of this project, e.g. agents/researcher.toml or prompts/researcher.prompt")
+def read_file(path: Annotated[str, "Path inside the project"]) -> str:
+    target = ROOT / _relative(path)
+    if not target.is_file():
+        raise ValueError(f"There's no file {path}")
+    text = target.read_text(encoding="utf-8")
+    return text if len(text) <= MAX_READ else text[:MAX_READ] + f"\n... ({len(text) - MAX_READ} more characters)"
+
+
+@function("Create or replace a file: agents/<name>.toml, flows/<name>.toml, deployments/<name>.toml, "
+          "prompts/<name>.prompt or functions/<name>.py. The file is checked, and its problems are returned. "
+          "For new agents, simple flows and deployments, create_agent, create_flow and create_deployment are easier")
+def write_file(path: Annotated[str, "Where, e.g. functions/weather.py"],
+               content: Annotated[str, "The whole content of the file"]) -> str:
+    return _write(_checked_path(path), content)
+
+
+def _checked_path(path: str) -> str:
+    """The project-relative path a file may be written to. Raises ValueError for any other."""
+    from modulus.core.parser import NAME_PATTERN
+
+    relative = _relative(path)
+    folder, _, filename = relative.partition("/")
+    if folder not in WRITABLE or "/" in filename:
+        raise ValueError(f"Files go directly in one of: {', '.join(f + '/' for f in WRITABLE)}")
+    if relative in PROTECTED:
+        raise ValueError(f"{relative} is one of the builder's own files; it can't be changed from here")
+    stem, dot, extension = filename.rpartition(".")
+    expected = {"prompts": "prompt", "functions": "py"}.get(folder, "toml")
+    if not dot or extension != expected:
+        raise ValueError(f"Files in {folder}/ end in .{expected}")
+    if not NAME_PATTERN.match(stem):
+        raise ValueError(f"'{stem}' isn't a valid name: use letters, digits, - and _")
+    return relative
+
+
+# What each file's last write was told was wrong with it, to notice when writing it again didn't help
+_last_problems: Dict[str, List[str]] = {}
+
+
+def _write(relative: str, content: str) -> str:
+    """Check and write one file, and say what's still wrong: in it, or in files it needs that aren't written yet."""
+    folder, _, filename = relative.partition("/")
+    stem = filename.rsplit(".", 1)[0]
+    if folder in TOML_KINDS:
+        # A file that can't be read isn't written at all, so nothing that worked before breaks
+        from modulus.core.project import load_project
+        error = load_project(ROOT, {(TOML_KINDS[folder], stem): content}).errors.get(relative)
+        if error:
+            raise ValueError(f"Not written: {relative} can't be read: {error}")
+    elif folder == "prompts" and content.lstrip().startswith(("[agent]", "[flow]", "[step.", "[deployment]")):
+        raise ValueError(f"Not written: that's a TOML file, not a prompt. A prompt is plain text: the "
+                         f"agent's instructions. The agent's own file goes in agents/{stem}.toml")
+    elif folder == "functions":
+        content, repaired = _repair_line_breaks(content, relative)
+        try:
+            compile(content, relative, "exec")
+        except SyntaxError as e:
+            raise ValueError(f"Not written: {relative} has a syntax error {_where(content, e.lineno)}: {e.msg}") from None
+
+    target = ROOT / relative
+    existed = target.exists()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content if content.endswith("\n") else content + "\n", encoding="utf-8")
+    result = f"{'Replaced' if existed else 'Created'} {relative}."
+    if folder == "functions" and repaired:
+        result += (f" (Line breaks inside strings on line(s) {', '.join(map(str, repaired))} were real new lines, "
+                   f"which Python doesn't allow; they're now \\n.)")
+
+    mine = [p.split(": ", 1)[1] for p in _problems() if p.startswith(relative + ": ")]
+    if folder == "functions":
+        mine += _tool_problems(relative)
+        if not mine:
+            tools = [name for name, fn in _tools_in(_load(relative)).items()]
+            result += (f" Its tools: {', '.join(tools)}. Try each with try_tool before an agent uses it." if tools else
+                       " It has no tools: mark each function agents should call with @function(\"what it does\").")
+    # A file it refers to that isn't written yet is fixed by writing that file, not this one again
+    pending = [p for p in mine if "doesn't exist yet" in p]
+    wrong = [p for p in mine if p not in pending]
+    if wrong:
+        again = _last_problems.get(relative) == wrong
+        result += ("\nWriting it again didn't fix these; read them closely and change what they say:" if again
+                   else "\nFix these in it, then write it again:") + "".join(f"\n- {p}" for p in wrong)
+    if pending:
+        result += ("\nStill to write (writing this file again won't fix these; write the files they name):"
+                   + "".join(f"\n- {p}" for p in pending))
+    _last_problems[relative] = wrong
+    return result
+
+
+def _where(content: str, line: int) -> str:
+    """'on line 16 (`code`)', to show which line a problem is on."""
+    lines = content.splitlines()
+    code = lines[line - 1].strip() if line and 0 < line <= len(lines) else ""
+    return f"on line {line}" + (f" (`{code[:120]}`)" if code else "")
+
+
+def _repair_line_breaks(content: str, relative: str):
+    """
+    Models often send a "\\n" inside a Python string as a real line break, which Python doesn't allow
+    in a quoted string. Join such lines back with \\n. Returns the content and the lines repaired.
+    """
+    repaired = []
+    for _ in range(50):
+        try:
+            compile(content, relative, "exec")
+            return content, repaired
+        except SyntaxError as e:
+            if "unterminated string" not in str(e.msg) or not e.lineno:
+                return content, repaired
+            lines = content.split("\n")
+            if e.lineno >= len(lines):
+                return content, repaired
+            candidate = "\n".join(lines[:e.lineno - 1] + [lines[e.lineno - 1] + "\\n" + lines[e.lineno]] + lines[e.lineno + 1:])
+            content = candidate
+            repaired.append(e.lineno)
+    return content, repaired
+
+
+def _load(relative: str):
+    """Load a functions/ file as a fresh module, the way a running agent loads its tools."""
+    import importlib.util
+    path = ROOT / relative
+    spec = importlib.util.spec_from_file_location(f"_builder_{path.stem}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _tools_in(module) -> Dict[str, object]:
+    """The functions a module marks as tools (@function), and the ones agents' tools refer to."""
+    tools = {name: fn for name, fn in vars(module).items()
+             if callable(fn) and hasattr(fn, "_tool_description") and getattr(fn, "__module__", None) == module.__name__}
+    for name in _referenced_functions().get(f"functions/{Path(module.__file__).stem}", []):
+        if callable(getattr(module, name, None)):
+            tools.setdefault(name, getattr(module, name))
+    return tools
+
+
+def _referenced_functions() -> Dict[str, List[str]]:
+    """'functions/<file>' -> the function names agents' function tools call in it."""
+    from modulus.core.project import load_project
+    found: Dict[str, List[str]] = {}
+    for blocks in load_project(ROOT).agents.values():
+        for tool in blocks.get("tool", {}).values():
+            ref = tool.params.get("function")
+            if tool.type == "function" and isinstance(ref, str) and "." in ref:
+                module, name = ref.rsplit(".", 1)
+                found.setdefault(module, []).append(name)
+    return found
+
+
+def _error_text(error: BaseException, relative: str) -> str:
+    """An exception, with the line of the given file it happened on."""
+    import traceback
+    path = str(ROOT / relative)
+    frames = [f for f in traceback.extract_tb(error.__traceback__) if f.filename == path]
+    where = f" on line {frames[-1].lineno} (`{(frames[-1].line or '').strip()[:120]}`)" if frames else ""
+    return f"{type(error).__name__}: {error}{where}"
+
+
+def _tool_problems(relative: str) -> List[str]:
+    """What stops a functions/ file's tools from working when an agent starts: loading it, or describing them."""
+    from modulus.core.resources.tool import Function
+    try:
+        module = _load(relative)
+    except Exception as e:
+        return [f"loading it fails, so no agent using it can start: {_error_text(e, relative)}"]
+    problems = []
+    for name, fn in _tools_in(module).items():
+        try:
+            Function(name, fn).spec()
+        except Exception as e:
+            problems.append(f"{name} can't be a tool: {type(e).__name__}: {e}")
+    return problems
+
+
+@function("Run a tool from functions/ on example arguments, to check it works before an agent relies on it. "
+          "Returns what it returned, or the error and the line it happened on")
+def try_tool(function_name: Annotated[str, "The tool, as \"functions/<file>.<function>\""],
+             arguments: Annotated[Any, "Its arguments: an object like {\"dice\": \"2d6+3\"}"] = None) -> str:
+    from modulus.core.resources.tool import Function
+    ref = _function_ref(function_name)
+    module_path, name = ref.rsplit(".", 1)
+    relative = _relative(module_path + ".py")
+    if not (ROOT / relative).is_file():
+        raise ValueError(f"{relative} doesn't exist yet: write it first")
+    try:
+        values = json.loads(arguments or "{}") if isinstance(arguments, str) or arguments is None else arguments
+    except ValueError as e:
+        raise ValueError(f"arguments isn't a JSON object: {e}") from None
+    if not isinstance(values, dict):
+        raise ValueError("arguments should be a JSON object, like {\"city\": \"Paris\"}")
+    try:
+        module = _load(relative)
+    except Exception as e:
+        raise ValueError(f"Loading {relative} fails: {_error_text(e, relative)}") from None
+    fn = getattr(module, name, None)
+    if not callable(fn):
+        raise ValueError(f"{relative} has no function {name}")
+    tool = Function(name, fn)
+    try:
+        result = tool.run(values)
+    except Exception as e:
+        return f"It raised {_error_text(e, relative)}"
+    tried = _tried()
+    tried[ref] = (ROOT / relative).stat().st_mtime
+    TRIED.parent.mkdir(parents=True, exist_ok=True)
+    TRIED.write_text(json.dumps(tried, indent=1), encoding="utf-8")
+    text = result if isinstance(result, str) else json.dumps(result, ensure_ascii=False, default=str)
+    return f"It returned: {text[:4000]}"
+
+
+def _default_model() -> str:
+    """The model new agents use: APP_MODEL in modulus.toml's [vars], else qwen3:14b."""
+    from modulus.core.project import load_project
+    return str(load_project(ROOT).vars.values.get("APP_MODEL") or "qwen3:14b")
+
+
+def _function_ref(ref: str) -> str:
+    """ "functions/weather.get_weather" from that, "functions.weather.get_weather" or "weather.get_weather"."""
+    ref = ref.strip().removesuffix(".py")
+    if "/" in ref:
+        return ref
+    parts = ref.split(".")
+    if parts[0] == "functions":
+        parts = parts[1:]
+    if len(parts) < 2:
+        raise ValueError(f"'{ref}' should name a file in functions/ and a function in it, "
+                         f"like \"functions/web.http_get\"")
+    return "functions/" + "/".join(parts[:-1]) + "." + parts[-1]
+
+
+def _toml_string(text: str) -> str:
+    return json.dumps(text, ensure_ascii=False)
+
+
+@function("Create (or replace) an agent: writes its instructions to prompts/<name>.prompt and the agent to "
+          "agents/<name>.toml, using the project's Ollama server")
+def create_agent(name: Annotated[str, "Lowercase, e.g. weather"],
+                 description: Annotated[str, "One line: what it does"],
+                 instructions: Annotated[str, "Its prompt: who it is, what it does, how it answers, and which "
+                                              "tools to use when (with any URLs they should call)"],
+                 tools: Annotated[Optional[List[str]], "Python functions it can call, as \"functions/<file>.<function>\", "
+                                             "e.g. [\"functions/web.http_get\"]"] = None,
+                 remember_conversation: Annotated[bool, "Remember earlier messages of the chat"] = True,
+                 temperature: Annotated[float, "Lower for exact answers, higher for creative ones"] = 0.3,
+                 think: Annotated[bool, "Reason before answering: slower, better at hard problems"] = False) -> str:
+    _checked_path(f"agents/{name}.toml")
+    refs = [_function_ref(t) for t in tools or []]
+    tool_names = [ref.rsplit(".", 1)[1] for ref in refs]
+    if len(set(tool_names)) != len(tool_names):
+        raise ValueError("Two tools have the same function name; use functions with different names")
+    lines = [
+        "[agent]",
+        f"description = {_toml_string(description)}",
+        f'prompt = "@file:prompts/{name}.prompt"',
+        'llm = "default"',
+        f"tools = {json.dumps(tool_names)}",
+        f'memory = {json.dumps(["session"] if remember_conversation else [])}',
+        "max_tool_iterations = 8",
+        "",
+        "[provider.ollama]",
+        'type = "ollama"',
+        'base_url = "@var:OLLAMA_URL"',
+        "",
+        "[llm.default]",
+        'provider = "ollama"',
+        f"model = {_toml_string(_default_model())}",
+        f"temperature = {float(temperature)}",
+        "max_tokens = 4096",
+        "num_ctx = 16384",
+        f"think = {'true' if think else 'false'}",
+    ]
+    if remember_conversation:
+        lines += ["", "[memory.session]", 'type = "conversation"', "max_turns = 10"]
+    for tool_name, ref in zip(tool_names, refs):
+        lines += ["", f"[tool.{tool_name}]", 'type = "function"', f'function = "{ref}"']
+    prompt = _write(_checked_path(f"prompts/{name}.prompt"), instructions.strip())
+    result = prompt + "\n" + _write(f"agents/{name}.toml", "\n".join(lines))
+    if "functions/web.http_get" in refs and "http" not in instructions:
+        # It can't guess an API's URLs: it calls ones that don't exist, and every answer fails
+        result += ("\nIts instructions don't contain any URL, but it fetches with http_get: it can't know an API's "
+                   "URLs by itself. Call create_agent again with the exact URLs to call (with placeholders like "
+                   "<city>) written into its instructions.")
+    return result
+
+
+@function("Create (or replace) a flow in which agents work one after another, each getting the answer before "
+          "it; the last one's answer is the reply. For loops, routes or branches, use write_file instead")
+def create_flow(name: Annotated[str, "Lowercase, e.g. weather"],
+                description: Annotated[str, "One line: what it does"],
+                agents: Annotated[List[str], "The agents, in order. Often just one"]) -> str:
+    _checked_path(f"flows/{name}.toml")
+    if not agents:
+        raise ValueError("A flow needs at least one agent")
+    lines = ["[flow]", f"description = {_toml_string(description)}"]
+    seen: Dict[str, int] = {}
+    steps = []
+    for agent in agents:
+        seen[agent] = seen.get(agent, 0) + 1
+        steps.append(agent if seen[agent] == 1 else f"{agent}_{seen[agent]}")
+    for i, (step, agent) in enumerate(zip(steps, agents)):
+        lines += ["", f"[step.{step}]", f"agent = {_toml_string(agent)}"]
+        if i + 1 < len(steps):
+            lines.append(f"next = [{_toml_string(steps[i + 1])}]")
+    return _write(f"flows/{name}.toml", "\n".join(lines))
+
+
+@function("Create (or replace) a deployment: how people reach a flow. By default a chat in the terminal "
+          "(`modulus run <name>`); a chat web page or an HTTP endpoint can be added")
+def create_deployment(name: Annotated[str, "Lowercase, e.g. weather"],
+                      description: Annotated[str, "One line: what this application is"],
+                      flow: Annotated[str, "The flow it runs"],
+                      title: Annotated[str, "The chat's title"] = "",
+                      terminal: Annotated[bool, "Chat in the terminal"] = True,
+                      web: Annotated[bool, "A chat page in the browser too (needs a port)"] = False,
+                      api_path: Annotated[str, "An HTTP endpoint too, e.g. /ask (needs a port)"] = "",
+                      port: Annotated[int, "For a web chat or endpoint: from 8200 up, unused by others"] = 0) -> str:
+    _checked_path(f"deployments/{name}.toml")
+    # Each chat is called "chat"; with both, the terminal one is "terminal" (node names must differ)
+    terminal_node = "terminal" if web else "chat"
+    sources = [n for n, on in ((terminal_node, terminal), ("chat", web), ("api", bool(api_path))) if on]
+    if not sources:
+        raise ValueError("Turn on at least one of terminal, web or api_path, or nothing can reach it")
+    if (web or api_path) and not port:
+        raise ValueError("A web chat or HTTP endpoint needs a port: pick one from 8200 up")
+    node = flow if flow not in sources else f"{flow}_flow"
+    lines = ["[deployment]", f"description = {_toml_string(description)}"]
+    if port:
+        lines.append(f"port = {int(port)}")
+    if terminal:
+        lines += ["", f"[terminal.{terminal_node}]", f"title = {_toml_string(title or name)}", f'input = "{node}"']
+    if web:
+        lines += ["", "[web.chat]", f"title = {_toml_string(title or name)}", f'input = "{node}"']
+    if api_path:
+        path = api_path if api_path.startswith("/") else "/" + api_path
+        lines += ["", "[api.api]", f'path = "{path}"', f'input = "{node}"', 'input_schema = { message = "string" }']
+    lines += ["", f"[flow.{node}]", f'flow = "{flow}"', f"input = {json.dumps(sources)}"]
+    result = _write(f"deployments/{name}.toml", "\n".join(lines))
+    return result + f"\nStart it with: modulus run {name}"
+
+
+@function("Check the whole project, like `modulus verify`. Returns every problem, or that there are none")
+def check_project() -> str:
+    problems = _problems()
+    return "No problems." if not problems else "\n".join(f"- {p}" for p in problems)
+
+
+# ----------------------------
+# The build flow's checks
+# ----------------------------
+
+def baseline(text: str) -> str:
+    """The problems the project has before the builder starts, so only the ones it causes count."""
+    return json.dumps({"problems_before": _all_problems(), "started": time.time(),
+                       "note": "Problems the project already had. They aren't yours to fix unless the user asks."},
+                      indent=1)
+
+
+def _tried() -> Dict[str, float]:
+    try:
+        return json.loads(TRIED.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _untried(since: float) -> List[str]:
+    """Tools agents use whose file changed since `since`, and that try_tool hasn't run since the change."""
+    tried = _tried()
+    problems = []
+    for module, names in _referenced_functions().items():
+        path = ROOT / (module + ".py")
+        if not path.is_file() or path.name == "builder.py" or path.stat().st_mtime < since:
+            continue
+        for name in dict.fromkeys(names):
+            ref = f"{module}.{name}"
+            if tried.get(ref, 0) < path.stat().st_mtime:
+                problems.append(f"{module}.py: {name} hasn't been tried since it was written: call try_tool "
+                                f"with realistic arguments, check the result is right, and fix it if it isn't")
+    return problems
+
+
+def _all_problems() -> List[str]:
+    """`modulus verify`'s problems, and tools that won't load when an agent starts."""
+    problems = _problems()
+    for module in _referenced_functions():
+        relative = module + ".py"
+        if (ROOT / relative).is_file() and relative != "functions/builder.py":
+            problems += [f"{relative}: {p}" for p in _tool_problems(relative)]
+    return problems
+
+
+def check(text: str, ctx) -> str:
+    """JSON with "ok": true when the builder's changes left no new problems, else the new ones."""
+    try:
+        baseline = json.loads(ctx.outputs.get("baseline") or "{}")
+    except ValueError:
+        baseline = {}
+    before = set(baseline.get("problems_before", []))
+    new = [p for p in _all_problems() if p not in before] + _untried(baseline.get("started", time.time()))
+    if not new:
+        return json.dumps({"ok": True})
+    return json.dumps({"ok": False, "problems": new,
+                       "note": "These problems appeared after your changes. Fix each one with write_file, "
+                               "then give your summary again."}, indent=1)

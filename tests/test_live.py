@@ -1,0 +1,162 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Reloading a running deployment from the files on disk (modulus.core.live).
+"""
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from modulus.core.live import LiveDeployment, running_deployments, write_run_file, remove_run_file
+from modulus.core.resources.runtime import build_app
+
+AGENT = """[agent]
+prompt = "@file:prompts/helper.prompt"
+llm = "m"
+memory = "session"
+
+[provider.p]
+type = "ollama"
+
+[llm.m]
+provider = "p"
+model = "qwen3:8b"
+
+[memory.session]
+type = "conversation"
+"""
+
+DEPLOYMENT = """[deployment]
+port = 8123
+
+[chat.chat]
+input = "f"
+
+[flow.f]
+input = "chat"
+"""
+
+
+def project(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    files = {
+        "modulus.toml": "",
+        "agents/helper.toml": AGENT,
+        "prompts/helper.prompt": "Be helpful.",
+        "flows/f.toml": '[step.helper]\nagent = "helper"\n',
+        "deployments/default.toml": DEPLOYMENT,
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+    return tmp_path
+
+
+def test_reload_swaps_in_changes_and_keeps_conversations(tmp_path, monkeypatch):
+    root = project(tmp_path, monkeypatch)
+    live = LiveDeployment("default", root)
+    first = live.start()
+    client = TestClient(build_app(live, token="secret"))
+    session = first.memories["helper"]["session"]
+
+    assert client.post("/_modulus/reload").status_code == 403
+    reload = lambda: client.post("/_modulus/reload", headers={"X-Modulus-Token": "secret"})
+    assert reload().json() == {"ok": True, "changed": [], "version": 1, "notes": []}
+
+    # A prompt edit and a new chat page: both live after the reload, no restart
+    (root / "prompts/helper.prompt").write_text("Be brief.")
+    (root / "deployments/default.toml").write_text(DEPLOYMENT.replace('[chat.chat]\ninput = "f"',
+        '[chat.chat]\ninput = "f"\n\n[chat.second]\ninput = "f"').replace('input = "chat"', 'input = ["chat", "second"]'))
+    assert client.get("/second").status_code == 404
+    result = reload().json()
+    assert result["ok"] and result["version"] == 2
+    assert result["changed"] == ["deployments/default.toml", "prompts/helper.prompt"]
+    assert live.deployment is not first
+    assert live.deployment.flows["f"].agents["helper"].prompt == "Be brief."
+    assert client.get("/second").status_code == 200
+    assert client.get("/_modulus/version").json()["version"] == 2
+    # The conversation memory's settings didn't change, so its sessions carry over
+    assert live.deployment.memories["helper"]["session"] is session
+
+    # Changing the memory's settings gives a fresh one
+    (root / "agents/helper.toml").write_text(AGENT + "max_turns = 5\n")
+    assert reload().json()["ok"]
+    assert live.deployment.memories["helper"]["session"] is not session
+
+
+def test_a_broken_change_keeps_the_running_version(tmp_path, monkeypatch):
+    root = project(tmp_path, monkeypatch)
+    live = LiveDeployment("default", root)
+    first = live.start()
+    client = TestClient(build_app(live, token="secret"))
+
+    (root / "flows/f.toml").write_text('[step.helper]\nagent = "ghost"\n')
+    response = client.post("/_modulus/reload", headers={"X-Modulus-Token": "secret"})
+    assert response.status_code == 422
+    assert any("ghost" in p for p in response.json()["problems"])
+    assert live.deployment is first and live.version == 1
+
+
+def test_port_changes_wait_for_a_restart(tmp_path, monkeypatch):
+    root = project(tmp_path, monkeypatch)
+    live = LiveDeployment("default", root)
+    live.start()
+    (root / "deployments/default.toml").write_text(DEPLOYMENT.replace("8123", "9000"))
+    result = live.reload()
+    assert result["ok"] and "restarts" in result["notes"][0]
+    assert live.deployment.config.port == 8123
+
+
+def test_run_files_find_running_deployments(tmp_path):
+    info = write_run_file(tmp_path, "default", 8123)
+    assert [r["deployment"] for r in running_deployments(tmp_path)] == ["default"]
+    assert (tmp_path / ".modulus/run/default.json").stat().st_mode & 0o077 == 0   # the token is private
+    remove_run_file(tmp_path, "default")
+    assert running_deployments(tmp_path) == []
+    # A file left by a process that's gone is cleaned up
+    write_run_file(tmp_path, "old", 1)
+    path = tmp_path / ".modulus/run/old.json"
+    path.write_text(path.read_text().replace(f'"pid": {info["pid"]}', '"pid": 999999'))
+    assert running_deployments(tmp_path) == [] and not path.exists()
+
+
+def free_port() -> int:
+    import socket
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def test_apply_starts_deployments_that_werent_running(tmp_path, monkeypatch):
+    import json
+    import urllib.request
+
+    from modulus.cli.commands.run import Runner
+    from modulus.core.live import apply_running
+
+    root = project(tmp_path, monkeypatch)
+    first, second = free_port(), free_port()
+    (root / "deployments/default.toml").write_text(DEPLOYMENT.replace("8123", str(first)))
+    runner = Runner(pull=False)
+    try:
+        assert runner.start("default")["ok"]
+        # Added while it runs, next to one that can't start
+        (root / "deployments/extra.toml").write_text(DEPLOYMENT.replace("8123", str(second)))
+        (root / "deployments/broken.toml").write_text('[chat.chat]\ninput = "nope"\n')
+
+        results = {r["deployment"]: r for r in apply_running(root)}
+        assert results["default"]["ok"] and not results["default"].get("started")
+        assert results["extra"]["started"] and results["extra"]["ok"] and results["extra"]["port"] == second
+        assert results["broken"]["started"] and not results["broken"]["ok"]
+        assert any("isn't a node" in p for p in results["broken"]["problems"])
+
+        # The chat page on either port lists both
+        with urllib.request.urlopen(f"http://127.0.0.1:{first}/_modulus/deployments") as response:
+            assert {d["deployment"] for d in json.loads(response.read())} == {"default", "extra"}
+        # Applying again doesn't start it twice
+        again = {r["deployment"]: r for r in apply_running(root)}
+        assert not again["extra"].get("started") and again["extra"]["ok"]
+    finally:
+        runner.stop()

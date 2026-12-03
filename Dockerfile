@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+#
 # Runs one Modulus example, plus a local Ollama server when the example needs one.
 #
 #   docker build --build-arg EXAMPLE=ieee -t modulus-ieee .
@@ -18,12 +22,13 @@
 # Vector memories save to .modulus/memory next to the example's modulus.toml. Mount a volume
 # there to keep them across container restarts: -v modulus-memory:/app/examples/ieee/.modulus
 #
-# By default the container runs the node editor (`modulus config`, port 4815) and has it start
-# the deployment (port 8090 for ieee; set in its modulus.toml), so both the API and the editor's
-# Chat work. With --network host the editor is at http://<host IP>:4815, open to anyone on that
-# network; EDITOR_HOST=127.0.0.1 limits it to the host itself (reach it over an SSH tunnel).
-# EDITOR_AUTORUN=0 leaves starting the deployment to the editor's Run button, and
-# MODULUS_MODE=serve runs plain `modulus run` with no editor.
+# By default the container runs `modulus run`, which serves every deployment in the example's
+# deployments/ folder: their API endpoints, and the chat page at http://<host>:<port>/ (port 8090
+# for ieee; set under [deployment] in each file). MODULUS_MODE=editor also starts the node editor (`modulus config`,
+# port 4815) for editing the project; the editor doesn't run or chat with anything, so restart the
+# container to run what was saved. With --network host the editor is at http://<host IP>:4815,
+# open to anyone on that network; EDITOR_HOST=127.0.0.1 limits it to the host itself (reach it
+# over an SSH tunnel).
 #
 # Build with --build-arg MODELS="qwen3:8b" (space-separated) to bake Ollama models into the image,
 # so the container can start with no internet access. They're pulled in their own stage that
@@ -48,6 +53,9 @@ RUN set -e; mkdir -p /root/.ollama/models; \
 FROM ollama/ollama:0.12.6
 
 ARG EXAMPLE=ieee
+
+LABEL org.opencontainers.image.title="modulus" \
+      org.opencontainers.image.licenses="MPL-2.0"
 
 # Models first: an unchanged model layer keeps the same digest, so pushes skip it
 COPY --from=models /root/.ollama/models /root/.ollama/models

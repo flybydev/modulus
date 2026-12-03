@@ -1,8 +1,14 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 from .apply import apply
 from .config import config
 from .destroy import destroy
-from .init import init
+from .init import init, init_home
+from .new import new_deployment
 from .plan import plan
 from .run import run
+from .runs import resume, runs
 from .show import show
 from .verify import verify

@@ -1,64 +1,105 @@
-import os
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from modulus.core.build import (CONVERSATION_MEMORY_TYPES, MEMORY_TYPES, VECTOR_MEMORY_TYPES, build_providers,
-                                memory_path, ollama_models)
-from modulus.core.parser import TomlParser
+import ast
+import os
+import re
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
+
+from modulus.core.build import CONVERSATION_MEMORY_TYPES, MEMORY_TYPES, VECTOR_MEMORY_TYPES, memory_path, ollama_servers
+from modulus.core.models.deployment import INPUT_NODES, OUTPUT_NODES, REPLY_NODES, SERVER_NODES
+from modulus.core.models.flow import EXIT
+from modulus.core.parser import NAME_PATTERN
+from modulus.core.project import PROJECT_FILE, Project, load_project, relative_path
 from modulus.core.resources.agent import REMEMBER_MODES
+from modulus.core.nodes import load_node_types
+from modulus.core.nodes.text import check_template
+from modulus.core.resources.flow import edge_targets, starts_of
 from modulus.core.resources.registry import BACKENDS
 from modulus.core.resources.tool import TOOL_NAME_PATTERN
 
+# Each check yields the problems it finds, as sentences
 
-def verify_provider(resources, config):
+
+def one_of(names, limit: int = 8) -> str:
+    """", or use one of: a, b, c" when there are any, to end a message about a name that doesn't exist."""
+    names = sorted(names)
+    if not names:
+        return ""
+    shown = ", ".join(names[:limit]) + (f" (and {len(names) - limit} more)" if len(names) > limit else "")
+    return f", or use one of: {shown}"
+
+
+def function_problem(function: str) -> Optional[str]:
+    """
+    What's wrong with a "functions/<file>.<function>" reference, if anything: its form, a file that
+    doesn't exist yet, or a file without that function (found without running the file).
+    """
+    if "." not in function:
+        return f'should name a file and a function, like "functions/tools.{function or "fn"}"'
+    module, name = function.rsplit(".", 1)
+    if "/" not in module and "." in module:
+        # functions.weather.get_weather: the file is a path, so its folders are separated by /
+        return (f'"{function}" should be a path, then the function: "{module.replace(".", "/")}.{name}" '
+                f'(a / between the folder and the file)')
+    if not os.path.isfile(module + ".py"):
+        return f"{module}.py doesn't exist yet: create it, with a function {name} in it"
+    try:
+        tree = ast.parse(Path(module + ".py").read_text(encoding="utf-8"))
+    except (OSError, SyntaxError) as e:
+        return f"{module}.py can't be read: {e}"
+    defined = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    defined += [t.id for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)]
+    if name not in defined and not any(isinstance(n, (ast.Import, ast.ImportFrom)) and
+                                       any((a.asname or a.name) == name for a in n.names) for n in tree.body):
+        has = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and not n.name.startswith("_")]
+        return f"{module}.py has no function {name}" + (f" (it has: {', '.join(has)})" if has else "")
+    return None
+
+
+def verify_provider(resources, config) -> Iterator[str]:
     for resource_name, resource in resources.items():
         backend = BACKENDS.get(resource.type)
         if backend is None:
-            print(f"Provider '{resource_name}' has unsupported type '{resource.type}' "
-                  f"(available: {', '.join(BACKENDS)})")
-            return False
+            yield (f"Provider '{resource_name}' has unsupported type '{resource.type}' "
+                   f"(available: {', '.join(BACKENDS)})")
+        elif backend.requires_api_key and not resource.api_key:
+            yield f"Provider '{resource_name}' of type '{resource.type}' requires an 'api_key'"
+        defined = config.get("vars", {}).get("vars")
+        for key, value in resource.params.items():
+            if isinstance(value, str) and value.startswith("@var:") and defined is not None and \
+                    value[len("@var:"):] not in defined.values:
+                yield (f"Provider '{resource_name}' sets {key} = \"{value}\", but modulus.toml's [vars] "
+                       f"has no {value[len('@var:'):]}")
 
-        if backend.requires_api_key and not resource.api_key:
-            print(f"Provider '{resource_name}' of type '{resource.type}' requires an 'api_key'")
-            return False
 
-    return True
-
-
-def verify_llm(resources, config):
-    for resource_name in resources:
-        resource = resources.get(resource_name)
-
+def verify_llm(resources, config) -> Iterator[str]:
+    for resource_name, resource in resources.items():
         provider = config.get("provider", {}).get(resource.provider)
         if provider is None:
-            print(f"LLM '{resource_name}' references non-existent provider '{resource.provider}'")
-            return False
-
+            yield (f"LLM '{resource_name}' references non-existent provider '{resource.provider}': add a "
+                   f"[provider.{resource.provider}] block{one_of(config.get('provider', {}))}")
+            continue
         backend = BACKENDS.get(provider.type)
         if backend is not None and backend.llm is None:
-            print(f"LLM '{resource_name}' uses provider '{resource.provider}', "
-                  f"but type '{provider.type}' does not support llms")
-            return False
-
-    return True
+            yield (f"LLM '{resource_name}' uses provider '{resource.provider}', "
+                   f"but type '{provider.type}' does not support llms")
 
 
-def verify_embedding(resources, config):
-    for resource_name in resources:
-        resource = resources.get(resource_name)
-
+def verify_embedding(resources, config) -> Iterator[str]:
+    for resource_name, resource in resources.items():
         provider = config.get("provider", {}).get(resource.provider)
         if provider is None:
-            print(f"Embedding '{resource_name}' references non-existent provider '{resource.provider}'")
-            return False
-
+            yield (f"Embedding '{resource_name}' references non-existent provider '{resource.provider}': add a "
+                   f"[provider.{resource.provider}] block{one_of(config.get('provider', {}))}")
+            continue
         backend = BACKENDS.get(provider.type)
         if backend is not None and backend.embedding is None:
-            print(f"Embedding '{resource_name}' uses provider '{resource.provider}', "
-                  f"but type '{provider.type}' does not support embeddings")
-            return False
-
-    return True
-
-    return True
+            yield (f"Embedding '{resource_name}' uses provider '{resource.provider}', "
+                   f"but type '{provider.type}' does not support embeddings")
 
 
 MEMORY_NUMBERS = {
@@ -67,102 +108,85 @@ MEMORY_NUMBERS = {
 }
 
 
-def verify_memory(resources, config):
-    if resources is None:
-        return True
-
-    paths = {}
-    for resource_name in resources:
-        resource = resources.get(resource_name)
-
+def verify_memory(resources, config, agent: str = "", paths=None) -> Iterator[str]:
+    # Folders vector memories store data in, across every agent: two memories can't share one
+    paths = {} if paths is None else paths
+    for resource_name, resource in resources.items():
         if resource.type not in MEMORY_TYPES:
-            print(f"Memory '{resource_name}' has unsupported type '{resource.type}' "
-                  f"(available: {', '.join(sorted(MEMORY_TYPES))})")
-            return False
+            yield (f"Memory '{resource_name}' has unsupported type '{resource.type}' "
+                   f"(available: {', '.join(sorted(MEMORY_TYPES))})")
+            continue
 
         if "embedding_model" in resource.params:
-            print(f"Memory '{resource_name}' uses 'embedding_model', which is no longer supported: "
-                  f"define an [embedding.<name>] block and set embedding = \"<name>\"")
-            return False
+            yield (f"Memory '{resource_name}' uses 'embedding_model', which is no longer supported: "
+                   f"define an [embedding.<name>] block and set embedding = \"<name>\"")
+            continue
 
-        for key, expected in MEMORY_NUMBERS[resource.type].items():
-            value = resource.params.get(key)
-            if value is not None and (isinstance(value, bool) or not isinstance(value, expected) or value < 0):
-                print(f"Memory '{resource_name}' has invalid '{key}': expected a positive number")
-                return False
+        bad_number = next((key for key, expected in MEMORY_NUMBERS[resource.type].items()
+                           if (value := resource.params.get(key)) is not None
+                           and (isinstance(value, bool) or not isinstance(value, expected) or value < 0)), None)
+        if bad_number:
+            yield f"Memory '{resource_name}' has invalid '{bad_number}': expected a positive number"
+            continue
 
         if resource.type in CONVERSATION_MEMORY_TYPES:
             if resource.embedding is not None:
-                print(f"Memory '{resource_name}' is a conversation memory, which doesn't use an embedding")
-                return False
+                yield f"Memory '{resource_name}' is a conversation memory, which doesn't use an embedding"
             continue
 
         embedding = resource.embedding
-
         if embedding is None:
-            print(f"Memory '{resource_name}' needs an 'embedding' (the name of an [embedding.<name>] block)")
-            return False
-
+            yield f"Memory '{resource_name}' needs an 'embedding' (the name of an [embedding.<name>] block)"
+            continue
         if config.get("embedding", {}).get(embedding) is None:
-            print(f"Memory '{resource_name}' references non-existent embedding '{embedding}'")
-            return False
+            yield f"Memory '{resource_name}' references non-existent embedding '{embedding}'"
+            continue
 
         sources = resource.params.get("sources")
         if sources is not None and (not isinstance(sources, list) or not all(isinstance(x, str) for x in sources)):
-            print(f"Memory '{resource_name}' has invalid 'sources': expected a list of file paths or globs")
-            return False
+            yield f"Memory '{resource_name}' has invalid 'sources': expected a list of file paths or globs"
+            continue
 
-        path = memory_path(resource)
+        path = memory_path(resource, agent)
         if path is not None:
-            other = paths.setdefault(os.path.normpath(path), resource_name)
-            if other != resource_name:
-                print(f"Memories '{other}' and '{resource_name}' would both store their data in '{path}'; "
-                      f"give one a different 'path' or 'namespace'")
-                return False
+            owner = f"{agent}/{resource_name}" if agent else resource_name
+            other = paths.setdefault(os.path.normpath(path), owner)
+            if other != owner:
+                yield (f"Memories '{other}' and '{owner}' would both store their data in '{path}'; "
+                       f"give one a different 'path' or 'namespace'")
 
-    return True
 
-def verify_tool(resources, config):
-    if resources is None:
-        return True
-
-    for resource_name in resources:
-        resource = resources.get(resource_name)
-
+def verify_tool(resources, config) -> Iterator[str]:
+    for resource_name, resource in resources.items():
         if not TOOL_NAME_PATTERN.match(resource_name):
-            print(f"Tool '{resource_name}' has an invalid name: tool names may only contain "
-                  f"letters, digits, '_' and '-' (max 64 characters)")
-            return False
+            yield (f"Tool '{resource_name}' has an invalid name: tool names may only contain "
+                   f"letters, digits, '_' and '-' (max 64 characters)")
+            continue
 
         if resource.type not in ["function", "api", "vector_lookup", "memory_write"]:
-            print(f"Tool '{resource_name}' references unavailable type '{resource.type}'")
-            return False
+            yield f"Tool '{resource_name}' references unavailable type '{resource.type}'"
+            continue
 
         if resource.type == "function":
             function = resource.params.get("function")
             if not isinstance(function, str) or "." not in function:
-                print(f"Tool '{resource_name}' needs a 'function' like \"functions/foo.foofn\"")
-                return False
-            module_path = function.rsplit(".", 1)[0]
-            if not function.startswith("@builtin:") and not os.path.isfile(module_path + ".py"):
-                print(f"Tool '{resource_name}' references missing file '{module_path}.py'")
-                return False
+                yield f"Tool '{resource_name}' needs a 'function' like \"functions/foo.foofn\""
+                continue
+            problem = None if function.startswith("@builtin:") else function_problem(function)
+            if problem:
+                yield f"Tool '{resource_name}' runs {function}, but {problem}"
 
         if resource.type in ("vector_lookup", "memory_write"):
             memory = resource.params.get("memory")
             if memory is None:
-                print(f"Tool '{resource_name}' of type '{resource.type}' needs a 'memory'")
-                return False
+                yield f"Tool '{resource_name}' of type '{resource.type}' needs a 'memory'"
+                continue
             memory_config = config.get("memory", {}).get(memory)
             if memory_config is None:
-                print(f"Tool '{resource_name}' references non-existent memory '{memory}'")
-                return False
-            if memory_config.type not in VECTOR_MEMORY_TYPES:
-                print(f"Tool '{resource_name}' of type '{resource.type}' needs a vector memory, "
-                      f"but '{memory}' is a {memory_config.type} memory")
-                return False
-
-    return True
+                yield f"Tool '{resource_name}' references non-existent memory '{memory}'"
+            elif memory_config.type not in VECTOR_MEMORY_TYPES:
+                yield (f"Tool '{resource_name}' of type '{resource.type}' needs a vector memory, "
+                       f"but '{memory}' is a {memory_config.type} memory")
 
 
 def verify_prompt(prompt: str) -> bool:
@@ -172,145 +196,319 @@ def verify_prompt(prompt: str) -> bool:
     return True
 
 
-def verify_agent(resources, config):
-    if resources is None:
-        return True
+def verify_agent(resource, config) -> Iterator[str]:
+    if config.get("llm", {}).get(resource.llm) is None:
+        yield (f"Agent references non-existent LLM '{resource.llm}': add an [llm.{resource.llm}] block"
+               f"{one_of(config.get('llm', {}))}")
 
-    for resource_name in resources:
-        resource = resources.get(resource_name)
+    for tool in resource.tools:
+        if config.get("tool", {}).get(tool) is None:
+            yield f"Agent references non-existent tool '{tool}': add a [tool.{tool}] block, or take it out of tools"
 
-        llm = resource.llm
+    conversations = 0
+    for memory in resource.memory:
+        memory_config = config.get("memory", {}).get(memory)
+        if memory_config is None:
+            yield (f"Agent references non-existent memory '{memory}': add a [memory.{memory}] block "
+                   f"(type = \"conversation\" to remember the chat), or take it out of memory")
+            continue
+        conversations += memory_config.type in CONVERSATION_MEMORY_TYPES
+    if conversations > 1:
+        yield "Agent has more than one conversation memory; use one"
 
-        if config.get("llm", {}).get(llm) is None:
-            print(f"Agent '{resource_name}' references non-existent LLM '{llm}'")
-            return False
+    remember = resource.params.get("remember")
+    if remember is not None and remember not in REMEMBER_MODES:
+        yield (f"Agent has invalid 'remember' value '{remember}' "
+               f"(use {' or '.join(repr(m) for m in REMEMBER_MODES)})")
 
-        tools = resource.tools
+    if not isinstance(resource.params.get("today", True), bool):
+        yield "Agent has invalid 'today': true (the default) tells the model today's date, false doesn't"
 
-        for tool in tools:
-            if config.get("tool", {}).get(tool) is None:
-                print(f"Agent '{resource_name}' references non-existent tool '{tool}'")
-                return False
-
-        conversations = 0
-        for memory in resource.memory:
-            memory_config = config.get("memory", {}).get(memory)
-            if memory_config is None:
-                print(f"Agent '{resource_name}' references non-existent memory '{memory}'")
-                return False
-            conversations += memory_config.type in CONVERSATION_MEMORY_TYPES
-
-        if conversations > 1:
-            print(f"Agent '{resource_name}' has more than one conversation memory; use one")
-            return False
-
-        remember = resource.params.get("remember")
-        if remember is not None and remember not in REMEMBER_MODES:
-            print(f"Agent '{resource_name}' has invalid 'remember' value '{remember}' "
-                  f"(use {' or '.join(repr(m) for m in REMEMBER_MODES)})")
-            return False
-
-        prompt = resource.prompt
-        if not verify_prompt(prompt):
-            print(f"Agent '{resource_name}' has invalid prompt: {prompt}")
-            return False
-
-    return True
+    if not verify_prompt(resource.prompt):
+        path = resource.prompt[len("@file:"):]
+        yield (f"The prompt file {path} doesn't exist yet: create it, or write the instructions inline "
+               f"(prompt = \"...\")")
 
 
-def verify_task(resources, config):
-    if resources is None:
-        return True
-
-    for resource_name in resources:
-        resource = resources.get(resource_name)
-
-        flow = resource.flow
-
-        for agent in flow:
-            if config.get("agent", {}).get(agent) is None:
-                print(f"Task '{resource_name}' references non-existent agent '{agent}'")
-                return False
-
-    return True
+AGENT_CHECKS = {
+    "provider": verify_provider,
+    "llm": verify_llm,
+    "embedding": verify_embedding,
+    "tool": verify_tool,
+}
 
 
-def verify_deployment(resources, config):
-    if resources is None:
-        return True
-
-    for resource_name in resources:
-        resource = resources.get(resource_name)
-
-        expose = resource.expose
-
-        for task in expose:
-            task = task.removeprefix("task.")
-            if config.get("task", {}).get(task) is None:
-                print(f"Deployment '{resource_name}' references non-existent expose task '{task}'")
-                return False
-
-    return True
+def verify_agent_file(config: Dict[str, Any], agent: str = "", memory_paths=None) -> Iterator[str]:
+    """Check one agent file's blocks (as returned by TomlParser.parse_agent_text)."""
+    for section, check in AGENT_CHECKS.items():
+        yield from check(config.get(section, {}), config)
+    yield from verify_memory(config.get("memory", {}), config, agent, memory_paths)
+    yield from verify_agent(config["agent"], config)
 
 
-def verify_ollama_online(config) -> bool:
-    """Check that every Ollama server is reachable and has the models the config uses."""
-    wanted = ollama_models(config)
-    if not wanted:
-        return True
+def verify_condition(condition, where: str) -> Iterator[str]:
+    if condition.regex:
+        try:
+            re.compile(condition.regex)
+        except re.error as e:
+            yield f"{where} has an invalid regex: {e}"
+    op = condition.op or ("==" if condition.value is not None else "exists")
+    if condition.json is not None and op in (">", ">=", "<", "<=") and (
+            isinstance(condition.value, bool) or not isinstance(condition.value, (int, float))):
+        yield f"{where} compares {condition.json} {op} with something that isn't a number"
+    if condition.json is not None and op == "in" and not isinstance(condition.value, list):
+        yield f"{where} uses op = \"in\", so 'value' should be a list"
+    if condition.function is not None:
+        problem = function_problem(condition.function)
+        if problem:
+            yield f"{where}: 'function' {problem}"
 
-    providers = build_providers(config)
-    ok = True
-    for provider_name, models in wanted.items():
-        provider = providers[provider_name]
+
+def flow_path(start: str, target: str, project: Project, seen=None) -> List[str]:
+    """The flows from `start` to `target` through flow steps, or [] if its flow steps never get there."""
+    if start == target:
+        return [start]
+    seen = (seen or set()) | {start}
+    flow = project.flows.get(start)
+    for step in flow.steps.values() if flow else []:
+        if step.is_flow and step.flow not in seen:
+            rest = flow_path(step.flow, target, project, seen)
+            if rest:
+                return [start] + rest
+    return []
+
+
+def verify_flow_step(flow, step, project: Project) -> Iterator[str]:
+    if step.flow not in project.flows:
+        yield (f"runs flow '{step.flow}', which doesn't exist yet (flows/{step.flow}.toml): create it"
+               f"{one_of(n for n in project.flows if n != flow.name)}")
+        return
+    circle = flow_path(step.flow, flow.name, project)
+    if circle:
+        yield f"runs flow '{step.flow}', which leads back here ({' → '.join([flow.name] + circle)}), so it would never end"
+    template = step.params.get("input")
+    if template is not None:
+        problem = check_template(str(template))
+        if problem:
+            yield f"has a problem in its 'input' template: {problem}"
+    for key in step.params:
+        if key != "input":
+            yield f"has '{key}', which a flow step doesn't take (it takes 'flow' and 'input')"
+
+
+def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
+    if not flow.steps:
+        yield "The flow has no steps yet: add an agent"
+        return
+    node_types = node_types if node_types is not None else load_node_types(project.root)
+
+    if flow.max_rounds < 1:
+        yield "max_rounds must be at least 1"
+    if flow.on_max_rounds is not None and flow.on_max_rounds not in flow.steps:
+        yield f"on_max_rounds names step '{flow.on_max_rounds}', which doesn't exist{one_of(flow.steps)}"
+
+    for name, step in flow.steps.items():
+        where = f"Step '{name}'"
+        if step.is_agent:
+            if not isinstance(step.params.get("previous_answer", True), bool):
+                yield f"{where} has invalid 'previous_answer': true (the default) or false"
+            if step.agent not in project.agents:
+                yield (f"{where} uses agent '{step.agent}', which doesn't exist yet (agents/{step.agent}.toml): "
+                       f"create it{one_of(project.agents)}")
+        elif step.is_flow:
+            yield from (f"{where} {p}" for p in verify_flow_step(flow, step, project))
+        elif step.type not in node_types:
+            yield (f"{where} has type '{step.type}', which isn't a node type "
+                   f"(available: agent, flow, {', '.join(sorted(node_types.types))})")
+        else:
+            yield from (f"{where} ({step.type}) {p}" for p in node_types.get(step.type).check(step.params))
+        if step.next and step.routes:
+            yield f"{where} has both 'next' and 'routes': use routes alone to choose between paths"
+        targets = set()
+        for edge in step.next:
+            if edge.to == EXIT:
+                yield f"{where}: leave 'next' empty to finish the flow there (\"@exit\" is for routes)"
+            elif edge.to not in flow.steps:
+                yield f"{where} leads to step '{edge.to}', which doesn't exist: add a [step.{edge.to}] block{one_of(flow.steps)}"
+            elif edge.to in targets:
+                yield f"{where} leads to '{edge.to}' twice; combine the conditions, or use one edge"
+            targets.add(edge.to)
+            if edge.condition is not None:
+                yield from verify_condition(edge.condition, f"{where} edge to '{edge.to}'")
+        if any(e.otherwise for e in step.next) and not any(e.conditional for e in step.next):
+            yield f"{where} has an 'else' edge but no conditional ('if') edges for it to be the alternative to"
+        labels = set()
+        for route in step.routes:
+            if not NAME_PATTERN.match(route.label):
+                yield f"{where} has a route with an invalid label '{route.label}' (letters, digits, - and _ only)"
+            elif route.label.lower() in labels:
+                yield f"{where} has two routes labelled '{route.label}'"
+            labels.add(route.label.lower())
+            if route.to != EXIT and route.to not in flow.steps:
+                yield (f"{where} route '{route.label}' leads to step '{route.to}', which doesn't exist: add a "
+                       f"[step.{route.to}] block, or lead to \"@exit\" to end the flow{one_of(flow.steps)}")
+            if route.condition is not None:
+                yield from verify_condition(route.condition, f"{where} route '{route.label}'")
+            if not step.is_agent and route.when and route.condition is None:
+                yield (f"{where} route '{route.label}' is chosen by 'when', but a {step.type} step has no agent "
+                       f"to choose: give it a condition (if, contains or regex)")
+        if len(step.routes) == 1:
+            yield f"{where} has a single route: add another to choose between, or use 'next'"
+        if step.on_error is not None:
+            if step.on_error == name:
+                yield f"{where} sends its errors to itself; use 'retries' to try it again"
+            elif step.on_error != EXIT and step.on_error not in flow.steps:
+                yield f"{where} sends errors to step '{step.on_error}', which doesn't exist"
+        if step.timeout is not None and step.timeout <= 0:
+            yield f"{where} has timeout {step.timeout:g}; leave it out for no limit"
+
+    for name in flow.start:
+        if name not in flow.steps:
+            yield f"start names step '{name}', which doesn't exist"
+
+    starts = [s for s in starts_of(flow) if s in flow.steps]
+    if not starts:
+        yield "Every step has another leading into it, so the flow can't tell where to begin: set 'start'"
+        return
+
+    # The on_max_rounds step is reached when a loop runs out of rounds
+    first = starts + [flow.on_max_rounds] if flow.on_max_rounds in flow.steps else starts
+    reached, todo = set(first), list(first)
+    while todo:
+        for target in edge_targets(flow.steps[todo.pop()]):
+            if target in flow.steps and target not in reached:
+                reached.add(target)
+                todo.append(target)
+    for name in flow.steps:
+        if name not in reached:
+            yield f"Step '{name}' is never reached from the start"
+
+
+def verify_deployment(deployment, project: Project) -> Iterator[str]:
+    nodes = deployment.nodes
+    if not nodes:
+        yield "The deployment has no nodes yet"
+        return
+
+    servers = [n for n in nodes.values() if n.type in SERVER_NODES]
+    if servers and deployment.port is None:
+        yield "Set a port under [deployment] to serve its api and web nodes"
+    terminals = [n.name for n in nodes.values() if n.type == "terminal"]
+    if len(terminals) > 1:
+        yield f"It has {len(terminals)} terminal nodes ({', '.join(terminals)}); a deployment can only chat in one terminal"
+
+    paths: Dict[str, str] = {}
+    consumers: Dict[str, List[str]] = {}
+    for node in nodes.values():
+        where = f"{node.type}.{node.name}"
+        if node.type in INPUT_NODES:
+            if not node.inputs and node.type != "file":
+                yield f"{where} isn't connected: set its input"
+            for source in node.inputs:
+                if source not in nodes:
+                    yield f"{where} takes its input from '{source}', which isn't a node in this deployment"
+                elif nodes[source].type not in OUTPUT_NODES or (nodes[source].type == "file" and nodes[source].inputs):
+                    what = "writes to its file and has no output" if nodes[source].type == "file" else "has no output"
+                    yield f"{where} takes its input from {nodes[source].type}.{source}, which {what}"
+                else:
+                    consumers.setdefault(source, []).append(node.name)
+        elif node.inputs:
+            yield f"{where} doesn't take an input"
+
+        if node.type == "flow" and node.flow not in project.flows:
+            yield (f"{where} runs flow '{node.flow}', which doesn't exist yet (flows/{node.flow}.toml): "
+                   f"create it{one_of(project.flows)}")
+        if node.type == "text" and not str(node.params.get("text", "")).strip():
+            yield f"{where} has no text"
+        if node.type == "file" and not node.inputs:
+            # An input: it reads its file when the deployment starts
+            if not node.params.get("path"):
+                yield f"{where} has no input, so it reads a file when the deployment starts: set its path"
+            else:
+                path = Path(str(node.params["path"])).expanduser()
+                path = path if path.is_absolute() else project.root / path
+                if not path.is_file():
+                    yield f"{where} reads {node.params['path']}, which doesn't exist"
+                elif not any(node.name in n.inputs for n in nodes.values()):
+                    yield f"{where} reads {node.params['path']}, but no node takes it as input"
+        if node.type in SERVER_NODES:
+            if node.path.startswith("/_modulus"):
+                yield f"{where}: paths under /_modulus are reserved"
+            elif node.path in paths:
+                yield f"{where} and {paths[node.path]} both use the path {node.path}"
+            paths[node.path] = where
+
+    def downstream(start: str) -> set:
+        seen, todo = set(), [start]
+        while todo:
+            for name in consumers.get(todo.pop(), []):
+                if name not in seen:
+                    seen.add(name)
+                    # A value that reaches an api, web or terminal node becomes a response there; it goes no further
+                    if nodes[name].type not in REPLY_NODES:
+                        todo.append(name)
+        return seen
+
+    for node in (n for n in nodes.values() if n.type in REPLY_NODES):
+        if node.inputs and node.name not in downstream(node.name):
+            yield (f"{node.type}.{node.name}: its requests never come back to it, so it would never respond. "
+                   f"Connect its output to the flow whose output is its input")
+    for node in nodes.values():
+        if node.type == "flow" and node.name in downstream(node.name):
+            yield f"flow.{node.name} feeds back into itself; to repeat agents, use a loop inside the flow"
+
+
+def verify_project(project: Project) -> List[str]:
+    """Every problem in the project, each starting with the file it's in."""
+    problems = [f"{path}: {error}" for path, error in project.errors.items()]
+    memory_paths: Dict[str, str] = {}
+    for name in project.agents:
+        problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(project.agent_resources(name), name, memory_paths)]
+    node_types = load_node_types(project.root)
+    problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
+    for name, flow in project.flows.items():
+        problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project, node_types)]
+    ports: Dict[int, str] = {}
+    for name, deployment in project.deployments.items():
+        problems += [f"{relative_path('deployment', name)}: {p}" for p in verify_deployment(deployment, project)]
+        # `modulus run` starts every deployment, so two can't share a port
+        if deployment.port is not None and any(n.type in SERVER_NODES for n in deployment.nodes.values()):
+            other = ports.setdefault(deployment.port, name)
+            if other != name:
+                problems.append(f"{relative_path('deployment', name)}: port {deployment.port} is also used by "
+                                f"deployment {other}; modulus run starts every deployment, so give it another port")
+    return problems
+
+
+def verify_ollama_online(project: Project) -> List[str]:
+    """Check that every Ollama server is reachable and has the models the agents use."""
+    problems = []
+    for provider, models, users in ollama_servers(project, project.agents):
         try:
             available = provider.list_models()
         except Exception as e:
-            print(f"Provider '{provider_name}': cannot reach Ollama at {provider.host} ({e})")
-            ok = False
+            problems.append(f"Cannot reach Ollama at {provider.host} ({', '.join(users)}): {e}")
             continue
-
         for model in sorted(models - available):
-            print(f"Provider '{provider_name}': model '{model}' is not pulled (run `modulus apply`)")
-            ok = False
-
-    return ok
+            problems.append(f"Ollama at {provider.host}: model '{model}' is not pulled (run `modulus apply`)")
+    return problems
 
 
-def verify_config(config) -> bool:
-    """Run every offline check against a parsed config, printing the first problem in each section."""
-    verified = True
-    for resource_type, resources in config.items():
-        if resource_type == "llm":
-            verified = verified and verify_llm(resources, config)
-        elif resource_type == "memory":
-            verified = verified and verify_memory(resources, config)
-        elif resource_type == "embedding":
-            verified = verified and verify_embedding(resources, config)
-        elif resource_type == "tool":
-            verified = verified and verify_tool(resources, config)
-        elif resource_type == "agent":
-            verified = verified and verify_agent(resources, config)
-        elif resource_type == "task":
-            verified = verified and verify_task(resources, config)
-        elif resource_type == "deployment":
-            verified = verified and verify_deployment(resources, config)
-        elif resource_type == "provider":
-            verified = verified and verify_provider(resources, config)
+def verify(online: bool = False) -> bool:
+    if not os.path.isfile(PROJECT_FILE):
+        print(f"No {PROJECT_FILE} in this directory. Run `modulus init` first.")
+        return False
+    project = load_project(".")
+    problems = verify_project(project)
 
-    return verified
+    if not problems and online:
+        problems = verify_ollama_online(project)
 
-
-def verify(online: bool = False):
-    config_file = "modulus.toml"
-    parser = TomlParser()
-    config = parser.parse(config_file)
-    verified = verify_config(config)
-
-    if verified and online:
-        verified = verify_ollama_online(config)
-
-    if not verified:
-        print("\nModulus config file is not valid")
-    else:
-        print("\nModulus config file is valid")
+    for problem in problems:
+        print(problem)
+    if problems:
+        print("\nThe Modulus project is not valid")
+        return False
+    print(f"\nThe Modulus project is valid ({len(project.agents)} agents, {len(project.flows)} flows, "
+          f"{len(project.deployments)} deployments)")
+    return True

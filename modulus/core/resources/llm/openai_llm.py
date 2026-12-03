@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 import json
 from typing import Any, Dict, List, Optional
 
@@ -60,8 +64,10 @@ class OpenAILLM(LLM):
         ]
 
     def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None) -> LLMResponse:
+             tools: Optional[List[ToolSpec]] = None, on_delta=None, timeout=None) -> LLMResponse:
+        # Not streamed yet: on_delta is never called (see LLM.chat)
         response = self.provider.get_client().responses.create(
+            timeout=timeout if timeout is not None else NOT_GIVEN,
             input=self._to_input(messages),
             model=self.model,
             instructions=system or NOT_GIVEN,
@@ -90,4 +96,6 @@ class OpenAILLM(LLM):
         else:
             stop_reason = "end_turn"
 
-        return LLMResponse(text=response.output_text or "", tool_calls=tool_calls, stop_reason=stop_reason)
+        usage = getattr(response, "usage", None)
+        return LLMResponse(text=response.output_text or "", tool_calls=tool_calls, stop_reason=stop_reason,
+                           input_tokens=getattr(usage, "input_tokens", None), output_tokens=getattr(usage, "output_tokens", None))

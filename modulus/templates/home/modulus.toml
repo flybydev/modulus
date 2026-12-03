@@ -1,0 +1,16 @@
+# ============================
+# Your Modulus home (~/.modulus)
+# ============================
+# Every agent, flow and deployment lives here, so any application can use any of them.
+#
+#   modulus run builder   describe an application and the flow builder writes it here
+#   modulus run           pick a deployment to run
+#   modulus config        pick a deployment to edit as node graphs
+#
+# Paths in the files (prompts, functions) are relative to this folder.
+
+[vars]
+# The Ollama server the agents use: base_url = "@var:OLLAMA_URL"
+OLLAMA_URL = "http://localhost:11434"
+# The model the flow builder gives the agents it creates
+APP_MODEL = "qwen3:14b"

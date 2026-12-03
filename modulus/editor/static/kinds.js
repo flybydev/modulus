@@ -1,0 +1,274 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+"use strict";
+
+// What the editor knows about each kind of file in a project. Every [section.name] block is a node
+// (single-table sections like [agent] and [flow] are one block named after the section). Reference
+// fields are input ports; a node has an output port when some field in its file can reference it.
+//
+// Field kinds: string, number, text, bool, enum, list, dict, ref (one name), refs (names), and:
+//   lib     the name of another file in the project (a step's agent, a deployment's flow)
+//   next    a step's unconditional successors: an output port wired to other steps' inputs
+//   routes  a step's conditional successors: one output port per route
+// A ref field's `to` may be one section or a list of them. `hidden` sections aren't drawn on the
+// canvas; they show in the inspector when nothing is selected.
+
+const EXIT = "@exit";
+
+const isVectorMemoryValues = v => !!v && v.type !== "conversation";
+const usesMemory = v => v.type === "vector_lookup" || v.type === "memory_write";
+// The memory blocks an agent references (memory can be one name or a list)
+function agentMemories(v) {
+  const list = Array.isArray(v.memory) ? v.memory : typeof v.memory === "string" ? [v.memory] : [];
+  return list.map(n => byName("memory", n)?.values).filter(Boolean);
+}
+
+// A flow step runs an agent, another flow, or a node type: http, function, template, ... and the
+// project's own nodes/<name>/ folders. Each node type's fields come from its node.toml, through the library.
+const AGENT_STEP = "agent";
+const FLOW_STEP = "flow";
+const stepTypeOf = v => (v && typeof v.type === "string" && v.type) || AGENT_STEP;
+const nodeTypes = () => (typeof library !== "undefined" && library.node_types) || [];
+const nodeType = name => nodeTypes().find(t => t.name === name);
+
+let stepFieldsCache = { types: null, fields: [] };
+function stepFields() {
+  const types = nodeTypes();
+  if (stepFieldsCache.types === types) return stepFieldsCache.fields;
+  const isAgent = v => stepTypeOf(v) === AGENT_STEP;
+  const isFlow = v => stepTypeOf(v) === FLOW_STEP;
+  const fields = [
+    { key: "type", kind: "steptype" },
+    { key: "agent", kind: "lib", lib: "agent", required: isAgent, show: isAgent },
+    { key: "previous_answer", kind: "bool", show: isAgent, hint: "In a loop, show the agent its previous answer (the default). Turn off when each round is new work, like the next part of a document" },
+    { key: "flow", kind: "lib", lib: "flow", required: isFlow, show: isFlow },
+    { key: "input", kind: "text", show: isFlow, placeholder: "{request}",
+      hint: "What the flow gets. Leave empty to send what an agent here would get: the request, and the answers that led here. Fills in {placeholders}" },
+  ];
+  for (const t of types) {
+    const own = v => stepTypeOf(v) === t.name;
+    for (const f of t.fields) {
+      fields.push({ ...f, nodeType: t.name, show: own, required: f.required ? own : false,
+                    hint: [f.hint, f.template ? "Fills in {placeholders}" : null].filter(Boolean).join(". ") || undefined });
+    }
+  }
+  fields.push(
+    { key: "next", kind: "next" },
+    { key: "routes", kind: "routes" },
+    { key: "retries", kind: "number", group: "errors", placeholder: "0", hint: "Run the step again this many times if it fails" },
+    { key: "retry_delay", kind: "number", group: "errors", placeholder: "1", hint: "Seconds before the first retry; doubles after each", show: v => v.retries !== undefined },
+    { key: "timeout", kind: "number", group: "errors", placeholder: "no limit", hint: "Seconds the step may take" },
+    { key: "on_error", kind: "onerror", group: "errors" },
+  );
+  stepFieldsCache = { types, fields };
+  return fields;
+}
+
+// Deployment nodes whose output another node can take as its input
+const SOURCES = ["text", "api", "web", "chat", "terminal", "flow", "file"];
+const inputField = (extra = {}) => ({
+  key: "input", kind: "refs", to: SOURCES, scalar: true, required: true,
+  hint: "Each value that arrives here is handled on its own", ...extra,
+});
+
+const webFields = () => [
+  inputField({ label: "response", hint: "The node whose output is the chat's reply" }),
+  { key: "path", kind: "string", placeholder: "/<name>" },
+  { key: "title", kind: "string", placeholder: "Chat" },
+];
+
+const KIND_DEFS = {
+  agent: {
+    label: "Agent",
+    dir: "agents",
+    columns: [["provider"], ["embedding"], ["memory"], ["llm", "tool"], ["agent"]],
+    schema: {
+      agent: {
+        single: true,
+        desc: "The agent: its prompt, model, tools and memory",
+        fields: [
+          { key: "llm", kind: "ref", to: "llm", required: true },
+          { key: "tools", kind: "refs", to: "tool" },
+          { key: "memory", kind: "refs", to: "memory", scalar: true },
+          { key: "remember", kind: "enum", options: ["exchanges", "none"], show: v => agentMemories(v).some(isVectorMemoryValues), hint: "exchanges: save each request and answer to the agent's vector memories (the default)" },
+          { key: "prompt", kind: "prompt" },
+          { key: "description", kind: "text", placeholder: "What this agent does", hint: "Shown in the library and when placing the agent in a flow" },
+          { key: "max_tool_iterations", kind: "number", placeholder: "5" },
+        ],
+        defaults: () => ({ llm: "", tools: [] }),
+      },
+      provider: {
+        desc: "API access for models",
+        fields: [
+          { key: "type", kind: "enum", options: ["openai", "anthropic", "ollama"], required: true },
+          { key: "api_key", kind: "string", placeholder: "@env:OPENAI_API_KEY", hint: "Use @env:NAME or @var:NAME to keep secrets out of the file" },
+          { key: "base_url", kind: "string", placeholder: "http://localhost:11434", show: v => v.type === "ollama" },
+        ],
+        defaults: () => ({ type: "openai", api_key: "@env:OPENAI_API_KEY" }),
+      },
+      llm: {
+        desc: "A model and its parameters",
+        fields: [
+          { key: "provider", kind: "ref", to: "provider", required: true },
+          { key: "model", kind: "string", required: true, placeholder: "gpt-4o" },
+          { key: "temperature", kind: "number", placeholder: "0.7" },
+          { key: "max_tokens", kind: "number", placeholder: "1024" },
+        ],
+        defaults: () => ({ provider: "", model: "" }),
+      },
+      embedding: {
+        desc: "An embedding model",
+        fields: [
+          { key: "provider", kind: "ref", to: "provider", required: true },
+          { key: "model", kind: "string", required: true, placeholder: "text-embedding-3-small" },
+        ],
+        defaults: () => ({ provider: "", model: "" }),
+      },
+      memory: {
+        desc: "Notes or conversation history",
+        fields: [
+          { key: "type", kind: "enum", options: ["local", "conversation"], required: true },
+          { key: "embedding", kind: "ref", to: "embedding", required: isVectorMemoryValues, show: isVectorMemoryValues },
+          { key: "top_k", kind: "number", placeholder: "4", show: isVectorMemoryValues, hint: "How many notes to recall per request" },
+          { key: "min_score", kind: "number", placeholder: "0.3", show: isVectorMemoryValues, hint: "Skip notes less similar than this (0 to 1)" },
+          { key: "sources", kind: "list", show: isVectorMemoryValues, hint: "Files to load into memory at startup, e.g. [\"docs/*.md\"]" },
+          { key: "read_only", kind: "bool", show: isVectorMemoryValues },
+          { key: "persist", kind: "bool", default: true, show: isVectorMemoryValues },
+          { key: "path", kind: "string", placeholder: ".modulus/memory/<agent>/<name>", show: isVectorMemoryValues },
+          { key: "namespace", kind: "string", placeholder: "main", show: isVectorMemoryValues },
+          { key: "max_items", kind: "number", placeholder: "5000", show: isVectorMemoryValues },
+          { key: "max_turns", kind: "number", placeholder: "20", show: v => v.type === "conversation", hint: "Turns of history the agent sees" },
+          { key: "ttl_minutes", kind: "number", placeholder: "60", show: v => v.type === "conversation", hint: "Forget sessions idle this long" },
+        ],
+        defaults: () => ({ type: "local", embedding: "" }),
+      },
+      tool: {
+        desc: "A Python function or API",
+        fields: [
+          { key: "type", kind: "enum", options: ["function", "api", "vector_lookup", "memory_write"], required: true },
+          { key: "function", kind: "string", placeholder: "functions/file.fn", show: v => v.type === "function", hint: "Path to the .py file without the extension, then the function name" },
+          { key: "description", kind: "text", placeholder: "Overrides the docstring" },
+          { key: "memory", kind: "ref", to: "memory", required: usesMemory, show: usesMemory },
+        ],
+        defaults: () => ({ type: "function", function: "functions/" }),
+      },
+    },
+  },
+
+  flow: {
+    label: "Flow",
+    dir: "flows",
+    graph: true,
+    schema: {
+      step: {
+        desc: "A step in this flow: an agent, another flow, or a node that runs without a model",
+        // Built on use: node types come from the project (see stepFields)
+        get fields() { return stepFields(); },
+        defaults: () => ({ agent: "", next: [] }),
+      },
+      flow: {
+        single: true,
+        hidden: true,
+        title: "Flow settings",
+        desc: "Shown when nothing is selected",
+        fields: [
+          { key: "description", kind: "text", placeholder: "What this flow does" },
+          { key: "start", kind: "refs", to: "step", scalar: true, noPort: true, hint: "Which steps get the flow's input. Leave empty to start at every step nothing leads to" },
+          { key: "max_rounds", kind: "number", placeholder: "3", hint: "How many times each loop may run before the flow stops" },
+          { key: "on_max_rounds", kind: "ref", to: "step", noPort: true, hint: "The step that gets the last answer when a loop runs out of rounds (to explain what went wrong). Without one, the flow ends with that answer as it is" },
+        ],
+        defaults: () => ({}),
+      },
+    },
+  },
+
+  deployment: {
+    label: "Deployment",
+    dir: "deployments",
+    graph: true,
+    schema: {
+      text: {
+        desc: "Text sent through once when the deployment starts",
+        fields: [{ key: "text", kind: "text", required: true, placeholder: "Why is the sky blue?" }],
+        defaults: () => ({ text: "" }),
+      },
+      api: {
+        desc: "An HTTP endpoint: requests go out, responses come back in",
+        fields: [
+          inputField({ label: "response", hint: "The node whose output is sent back as the response" }),
+          { key: "path", kind: "string", placeholder: "/<name>" },
+          { key: "input_schema", kind: "dict", hint: "Documents the request body" },
+          { key: "trace", kind: "bool", hint: "Respond with {output, trace}: what every agent did" },
+        ],
+        defaults: () => ({ input_schema: { message: "string" } }),
+      },
+      web: {
+        desc: "A chat page in the browser, which `modulus run` opens",
+        fields: webFields(),
+        defaults: () => ({}),
+      },
+      // The earlier name of a web node: files that still say [chat.x] open as they are
+      chat: {
+        desc: "A chat page in the browser (the earlier name of a web node)",
+        fields: webFields(),
+        defaults: () => ({}),
+      },
+      terminal: {
+        desc: "A chat in the terminal that `modulus run` starts",
+        fields: [
+          inputField({ label: "response", hint: "The node whose output is the chat's reply" }),
+          { key: "title", kind: "string", placeholder: "Chat" },
+        ],
+        defaults: () => ({}),
+      },
+      flow: {
+        desc: "Runs a flow",
+        fields: [
+          { key: "flow", kind: "lib", lib: "flow", required: true },
+          inputField(),
+        ],
+        defaults: () => ({ flow: "" }),
+      },
+      console: {
+        desc: "Prints what arrives",
+        fields: [inputField()],
+        defaults: () => ({}),
+      },
+      file: {
+        desc: "Writes what arrives to a file. Without an input, reads the file (text, PDF or .docx) when the deployment starts",
+        fields: [
+          inputField({ required: false, hint: "Leave empty to read the file instead, and send its text on when the deployment starts" }),
+          { key: "path", kind: "string", placeholder: "out/<name>.txt" },
+          { key: "append", kind: "bool" },
+        ],
+        defaults: () => ({ path: "out/answer.md" }),
+      },
+      deployment: {
+        single: true,
+        hidden: true,
+        title: "Deployment settings",
+        desc: "Shown when nothing is selected",
+        fields: [
+          { key: "port", kind: "number", placeholder: "8080", hint: "Where api and web nodes are served" },
+          { key: "host", kind: "string", placeholder: "0.0.0.0" },
+        ],
+        defaults: () => ({ port: { $toml: "8080" } }),
+      },
+    },
+  },
+
+  project: {
+    label: "Variables",
+    columns: [["vars"]],
+    schema: {
+      vars: {
+        single: true,
+        desc: "Values for @var:NAME references in any file",
+        fields: [],
+        defaults: () => ({}),
+      },
+    },
+  },
+};

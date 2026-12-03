@@ -1,0 +1,17 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[node]
+name = "template"
+label = "Template"
+version = "1.0.0"
+description = "Builds text from the input and earlier steps, with no model call. Use it to combine outputs, pull a field out of JSON, or wrap text in instructions."
+
+[[field]]
+key = "template"
+kind = "text"
+required = true
+template = true
+placeholder = "Summarize this for a pilot:\n\n{from.researcher}"
+hint = "{input}, {request}, {from.<step>}, {input.<json.path>}, {vars.<NAME>}"

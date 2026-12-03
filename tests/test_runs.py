@@ -1,0 +1,203 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Pausing and resuming runs: checkpoints after every step, so a stopped, failed or cut-off run carries on
+from the step it was on.
+"""
+import io
+import json
+import threading
+
+import pytest
+from rich.console import Console
+
+from modulus.core.parser import TomlParser
+from modulus.core.resources.deployment import Deployment
+from modulus.core.resources.flow import Flow, FlowError
+from modulus.core.resources.runtime.terminal import TerminalChat
+from modulus.core.runs import RunStore
+
+from tests.test_flow import agents, last_input
+
+CHAIN = '[step.a]\nagent = "a"\nnext = ["b"]\n[step.b]\nagent = "b"\nnext = ["c"]\n[step.c]\nagent = "c"'
+
+
+def stop_at(step_name, cancel):
+    """An on_event that stops the run when `step_name` starts."""
+    def watch(event):
+        if event["event"] == "step" and event["step"] == step_name:
+            cancel.set()
+    return watch
+
+
+def store(tmp_path):
+    return RunStore(tmp_path, "d").create("run1", "chat", "go", None)
+
+
+def test_a_stopped_flow_carries_on_from_the_step_it_was_on(tmp_path):
+    team = agents(a=["A"], b=["B"], c=["C"])
+    flow = Flow(TomlParser().parse_flow_text("f", CHAIN), team)
+    record = store(tmp_path)
+    cancel = threading.Event()
+    with pytest.raises(FlowError) as stopped:
+        flow.run("go", on_event=stop_at("b", cancel), cancel=cancel, checkpoint=record.checkpoint("f"))
+    assert stopped.value.stopped and stopped.value.step == "b"
+    assert team["b"].llm.messages == []
+
+    events = []
+    result = flow.run("go", on_event=events.append, checkpoint=record.checkpoint("f"))
+    assert result.output == "C"
+    assert len(team["a"].llm.messages) == 1          # a isn't run again
+    assert last_input(team["b"]) == "## Request\n\ngo\n\n## From a\n\nA"
+    assert [e["step"] for e in result.trace] == ["a", "b", "c"]
+    assert events[0] == {"event": "resumed", "flow": "f", "done": 1, "pending": ["b"]}
+    # Finished: a run that resumes again gets the saved answer without running anything
+    assert flow.run("go", checkpoint=record.checkpoint("f")).output == "C" and len(team["c"].llm.messages) == 1
+
+
+def test_a_loop_keeps_its_rounds_across_a_pause(tmp_path):
+    text = '''
+[flow]
+start = "w"
+max_rounds = 3
+
+[step.w]
+agent = "w"
+next = ["v"]
+
+[step.v]
+agent = "v"
+routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit", when = "ok" }]
+'''
+    team = agents(w=["d1", "d2", "d3"], v=["no\nROUTE: again"] * 3)
+    flow = Flow(TomlParser().parse_flow_text("f", text), team)
+    record = store(tmp_path)
+    cancel = threading.Event()
+    seen = []
+
+    def watch(event):
+        if event["event"] == "step":
+            seen.append(event["step"])
+            if seen.count("w") == 2:
+                cancel.set()
+    with pytest.raises(FlowError):
+        flow.run("q", on_event=watch, cancel=cancel, checkpoint=record.checkpoint("f"))
+    result = flow.run("q", checkpoint=record.checkpoint("f"))
+    # Three rounds in all, as max_rounds says, not three more after the pause
+    assert [e["step"] for e in result.trace] == ["w", "v", "w", "v", "w", "v"]
+
+
+def test_a_flow_inside_a_flow_carries_on_too(tmp_path):
+    team = agents(router=["ROUTE: inner"], a=["A"], b=["B"])
+    flows = {}
+    parser = TomlParser()
+    flows["outer"] = Flow(parser.parse_flow_text("outer", '''
+[step.router]
+agent = "router"
+routes = [{ label = "inner", to = "inner", when = "x" }, { label = "no", to = "@exit", when = "y" }]
+[step.inner]
+flow = "inner"'''), team, flows=flows)
+    flows["inner"] = Flow(parser.parse_flow_text("inner", '[step.a]\nagent = "a"\nnext = ["b"]\n[step.b]\nagent = "b"'),
+                          team, flows=flows)
+    record = store(tmp_path)
+    cancel = threading.Event()
+    with pytest.raises(FlowError):
+        flows["outer"].run("go", on_event=stop_at("b", cancel), cancel=cancel, checkpoint=record.checkpoint("outer"))
+    assert set(record.data["flows"]) == {"outer", "outer/inner"}
+    result = flows["outer"].run("go", checkpoint=record.checkpoint("outer"))
+    assert result.output == "B"
+    assert len(team["router"].llm.messages) == 1 and len(team["a"].llm.messages) == 1
+
+
+def deployment_with(team, tmp_path, flow_text=CHAIN):
+    parser = TomlParser()
+    flows = {"f": Flow(parser.parse_flow_text("f", flow_text), team)}
+    config = parser.parse_deployment_text("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
+    return Deployment(config, flows, root=tmp_path)
+
+
+def test_a_deployment_keeps_paused_and_failed_runs_and_resumes_them(tmp_path):
+    team = agents(a=["A"], b=["B"], c=["C"])
+    deployment = deployment_with(team, tmp_path)
+    event = deployment.new_event("chat")
+    paused = deployment.push("chat", "go", "s1", on_event=stop_at("b", event.cancel), event=event)
+    assert paused.error["stopped"]
+    [record] = deployment.run_store.resumable()
+    assert record.id == paused.id and record.status == "paused" and record.data["step"] == "b"
+
+    resumed = deployment.resume(record.id[:4])
+    assert resumed.response == "C" and resumed.id == paused.id and resumed.session_id == "s1"
+    assert deployment.run_store.list() == []        # finished runs leave nothing behind
+
+    # A failing step: the run is kept as failed, and resumes once the cause is fixed
+    broken = agents(a=["A"], b=[], c=["C"])
+    broken["b"].llm.chat = lambda *a, **k: (_ for _ in ()).throw(ConnectionError("model is down"))
+    deployment = deployment_with(broken, tmp_path)
+    failed = deployment.push("chat", "go")
+    assert deployment.run_store.find().status == "failed"
+    del broken["b"].llm.chat
+    broken["b"].llm.responses = ["B again"]
+    assert deployment.resume(failed.id).response == "C"
+    with pytest.raises(ValueError, match="no paused run"):
+        deployment.resume(failed.id)
+
+
+def test_a_run_whose_process_ended_can_be_resumed(tmp_path):
+    record = RunStore(tmp_path, "d").create("abc", "chat", "go", None)
+    assert record.status == "running"
+    record.set(pid=999999)             # a process that's gone
+    assert RunStore(tmp_path, "d").find().status == "interrupted"
+
+
+def test_the_terminal_chat_lists_and_resumes_runs(tmp_path):
+    team = agents(a=["A"], b=["B"], c=["C"])
+    deployment = deployment_with(team, tmp_path)
+    event = deployment.new_event("chat")
+    deployment.push("chat", "please go", on_event=stop_at("b", event.cancel), event=event)
+
+    class Source:
+        pass
+    Source.deployment = deployment
+    out = io.StringIO()
+    chat = TerminalChat(Source(), "chat", console=Console(file=out, width=100, color_system=None))
+    chat.banner()
+    assert "1 unfinished run: /runs to see it, /resume to carry on" in out.getvalue()
+    chat.handle("/runs")
+    assert "1. " + event.id[:8] in out.getvalue() and "paused" in out.getvalue() and "please go" in out.getvalue()
+    chat.handle("/resume")
+    text = out.getvalue()
+    assert "Resuming " + event.id[:8] + " from b" in text and "↻ f  carrying on: 1 step done before, next b" in text
+    assert "C" in text.splitlines()[-3] or "⏺ C" in text
+    chat.handle("/resume")
+    assert "No unfinished runs" in out.getvalue()
+
+
+def test_modulus_runs_and_resume(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from modulus.cli.main import app
+
+    files = {
+        "modulus.toml": "",
+        "functions/steps.py": "import os\n\ndef check(text):\n    if not os.path.exists('ready'):\n"
+                              "        raise RuntimeError('not ready yet')\n    return text + ' checked'\n",
+        "flows/f.toml": '[step.first]\ntype = "template"\ntemplate = "{input} once"\nnext = ["second"]\n'
+                        '[step.second]\ntype = "function"\nfunction = "functions/steps.check"',
+        "deployments/d.toml": '[text.go]\ntext = "data"\n[flow.f]\ninput = "go"\n[file.out]\npath = "out.txt"\ninput = "f"',
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+    monkeypatch.chdir(tmp_path)
+    runner = CliRunner()
+    runner.invoke(app, ["run", "d", "--no-pull", "--no-open"])
+    import re
+    listing = re.sub(r"\x1b\[[0-9;]*m", "", runner.invoke(app, ["runs"]).output)
+    assert "d\n  1. " in listing and "failed at second" in listing
+
+    (tmp_path / "ready").write_text("")
+    result = runner.invoke(app, ["resume", "d"])
+    assert result.exit_code == 0, result.output
+    assert (tmp_path / "out.txt").read_text() == "data once checked"
+    assert "No unfinished runs" in runner.invoke(app, ["runs"]).output

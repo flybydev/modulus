@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """
 Vector memory kept in numpy, optionally persisted to a folder:
 
@@ -20,6 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 
+from modulus.core.documents import DocumentError, read_document
 from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.memory.memory import MemoryItem, VectorMemory
 
@@ -181,7 +186,7 @@ class LocalMemory(VectorMemory):
         files = {}
         for pattern in patterns:
             pattern = pattern[len("@file:"):] if pattern.startswith("@file:") else pattern
-            for match in sorted(glob.glob(pattern, recursive=True)):
+            for match in sorted(glob.glob(os.path.expanduser(pattern), recursive=True)):
                 if os.path.isfile(match):
                     files[os.path.normpath(match)] = None
 
@@ -193,7 +198,11 @@ class LocalMemory(VectorMemory):
                     known[item.metadata["source"]] = item.metadata.get("hash", "")
 
             for path in files:
-                text = Path(path).read_text(encoding="utf-8", errors="replace")
+                try:
+                    text = read_document(path)   # text, or a PDF's or Word file's text
+                except DocumentError as e:
+                    print(f"[modulus] memory {self.name}: skipping {path}: {e}")
+                    continue
                 # Includes how files are chunked, so changing that re-indexes them
                 digest = hashlib.sha256(f"{CHUNKING}:{text}".encode("utf-8")).hexdigest()[:16]
                 if known.get(path) == digest:

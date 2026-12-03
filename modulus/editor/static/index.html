@@ -1,9 +1,12 @@
 <!doctype html>
+<!-- This Source Code Form is subject to the terms of the Mozilla Public
+     License, v. 2.0. If a copy of the MPL was not distributed with this
+     file, You can obtain one at https://mozilla.org/MPL/2.0/. -->
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>modulus config</title>
+  <title>Modulus editor</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='1.5' y='1.5' width='5' height='5' rx='1' fill='none' stroke='%23888' stroke-width='1.4'/%3E%3Crect x='9.5' y='9.5' width='5' height='5' rx='1' fill='%23888'/%3E%3Cpath d='M6.5 4h3.5a2 2 0 0 1 2 2v3.5' fill='none' stroke='%23888' stroke-width='1.4'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -13,32 +16,31 @@
       <svg class="mark" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.5" y="1.5" width="5" height="5" rx="1"/><rect class="solid" x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M6.5 4h3.5a2 2 0 0 1 2 2v3.5"/></svg>
       <span class="crumb dim" id="crumb-dir"></span>
       <span class="crumb-sep">/</span>
-      <span class="crumb" id="crumb-file">modulus.toml</span>
+      <nav class="crumbs-trail" id="crumbs-trail" aria-label="Files"></nav>
       <span class="edited" id="edited" hidden>Edited</span>
     </div>
     <div class="actions">
       <button class="chip" id="issues-btn" type="button"></button>
-      <button class="btn ghost" id="add-btn" type="button" title="Add block (double-click the canvas)">
+      <button class="btn ghost" id="add-btn" type="button" title="Add a node (double-click the canvas)">
         <svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg>Add
       </button>
       <button class="btn ghost" id="toml-btn" type="button" title="Show the TOML this graph writes">
         TOML <kbd>T</kbd>
       </button>
       <span class="divider"></span>
-      <button class="btn run" id="run-btn" type="button" title="Pull any missing models (modulus apply), then start the deployment with modulus run (⌘↵)">
-        <svg class="run-icon" viewBox="0 0 16 16"><path d="M5 3.5v9l7-4.5z"/></svg><span class="run-dot"></span><span id="run-label">Run</span>
+      <button class="btn apply" id="apply-btn" type="button" title="Save, then update the running deployment (⌘↵)">
+        <span class="run-dot" id="apply-dot"></span>Apply
       </button>
-      <button class="btn ghost restart" id="restart-btn" type="button" title="The saved config changed since the deployment started" hidden>Restart</button>
-      <button class="btn ghost icon-only" id="console-btn" type="button" title="Console (`)">
-        <svg viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><path d="M4.5 6.5l2 1.5-2 1.5M8 10h3"/></svg>
-      </button>
-      <button class="btn ghost" id="chat-btn" type="button" title="Chat with an endpoint">Chat <kbd>C</kbd></button>
-      <span class="divider"></span>
       <button class="btn primary" id="save-btn" type="button" disabled>Saved</button>
     </div>
   </header>
 
   <main class="workspace" id="workspace">
+    <aside class="library" id="library">
+      <div class="library-list" id="library-list"></div>
+      <div class="library-foot">Edit here, then <code>modulus run</code> to serve a deployment.</div>
+    </aside>
+
     <section class="canvas" id="canvas" tabindex="-1">
       <div class="world" id="world">
         <svg class="edges" id="edges"></svg>
@@ -46,11 +48,11 @@
       </div>
       <div class="marquee" id="marquee" hidden></div>
       <div class="empty" id="empty" hidden>
-        <p>No blocks yet.</p>
-        <p class="dim">Double-click anywhere, or press <kbd>⌘</kbd><kbd>K</kbd>, to add one.</p>
+        <p>Nothing here yet.</p>
+        <p class="dim empty-hint"></p>
       </div>
       <div class="file-error" id="file-error" hidden>
-        <p class="title">modulus.toml couldn't be parsed</p>
+        <p class="title">This file couldn't be parsed</p>
         <pre id="file-error-text"></pre>
         <p class="dim">Fix the file and the editor will reload it.</p>
       </div>
@@ -64,33 +66,6 @@
       </div>
       <div class="banner" id="banner" hidden></div>
 
-      <div class="console" id="console" hidden>
-        <div class="console-head">
-          <span>modulus run</span>
-          <span class="console-state" id="console-state"></span>
-          <span class="spacer"></span>
-          <button class="icon-btn" id="console-clear" type="button" title="Clear"><svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg></button>
-          <button class="icon-btn" id="console-close" type="button" title="Close"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>
-        </div>
-        <pre class="console-log" id="console-log"></pre>
-      </div>
-
-      <div class="chat" id="chat" hidden>
-        <div class="chat-head">
-          <select class="chat-endpoint" id="chat-endpoint" aria-label="Endpoint"></select>
-          <button class="icon-btn" id="chat-clear" type="button" title="Clear conversation"><svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5"/></svg></button>
-          <button class="icon-btn" id="chat-close" type="button" title="Close (C)"><svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>
-        </div>
-        <div class="chat-sub" id="chat-sub"></div>
-        <div class="chat-log" id="chat-log"></div>
-        <form class="composer" id="composer">
-          <div class="composer-fields" id="composer-fields"></div>
-          <div class="composer-box">
-            <textarea id="composer-input" rows="1" spellcheck="true"></textarea>
-            <button class="send" id="send-btn" type="submit" title="Send (Enter)" disabled><svg viewBox="0 0 16 16"><path d="M8 13V3.5M4 7l4-4 4 4"/></svg></button>
-          </div>
-        </form>
-      </div>
     </section>
 
     <aside class="panel inspector" id="inspector" hidden></aside>
@@ -109,8 +84,39 @@
     <input class="menu-search" id="menu-search" type="text" spellcheck="false" autocomplete="off">
     <div class="menu-list" id="menu-list"></div>
   </div>
+  <div class="popover file-menu" id="file-menu" hidden></div>
   <div class="toast" id="toast" hidden></div>
 
+  <div class="dialog-backdrop" id="dialog" hidden>
+    <form class="dialog" id="dialog-form" autocomplete="off">
+      <div class="dialog-title" id="dialog-title"></div>
+      <input class="input" id="dialog-input" spellcheck="false" aria-label="Name">
+      <div class="insp-note" id="dialog-note" hidden></div>
+      <div class="dialog-actions">
+        <button class="btn ghost" id="dialog-cancel" type="button">Cancel</button>
+        <button class="btn primary" id="dialog-ok" type="submit">Create</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="dialog-backdrop" id="prompt-editor" hidden>
+    <div class="dialog prompt-dialog" role="dialog" aria-labelledby="prompt-title">
+      <div class="prompt-head">
+        <div class="dialog-title" id="prompt-title">Prompt</div>
+        <span class="prompt-file" id="prompt-source"></span>
+      </div>
+      <textarea class="textarea prompt-text" id="prompt-text" spellcheck="true" aria-label="Prompt"></textarea>
+      <div class="insp-note" id="prompt-note" hidden></div>
+      <div class="dialog-actions">
+        <span class="hint" id="prompt-meta"></span>
+        <button class="btn ghost" id="prompt-cancel" type="button">Cancel</button>
+        <button class="btn primary" id="prompt-save" type="button" title="Write the file (⌘S)">Save file</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/kinds.js"></script>
   <script src="/app.js"></script>
+  <script src="/library.js"></script>
 </body>
 </html>

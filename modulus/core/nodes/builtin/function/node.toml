@@ -1,0 +1,16 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[node]
+name = "function"
+label = "Function"
+version = "1.0.0"
+description = "Runs a Python function on the input: fn(input) or fn(input, ctx). What it returns is the output."
+
+[[field]]
+key = "function"
+kind = "string"
+required = true
+placeholder = "functions/clean.strip_html"
+hint = "Path to the .py file without the extension, then the function name"

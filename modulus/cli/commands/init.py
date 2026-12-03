@@ -1,106 +1,93 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 import os
+import shutil
+from pathlib import Path
 
-example_config = """# ============================
-# Modulus TOML Schema v0.1
+PROJECT = """# ============================
+# Modulus project
 # ============================
-
-# ----------------------------
-# [openai.<name>]
-# Defines a model provider
-# ----------------------------
-[provider.openai]
-type = "openai"
-api_key = "@env:OPENAI_API_KEY" # use @var:OPENAI_API_KEY if it is defined as a variable below
-
-# ----------------------------
-# [llm.<name>]
-# Defines a language model
-# ----------------------------
-[llm.default]
-provider = "openai"
-model = "gpt-4o"
-temperature = 0.7
-max_tokens = 2048
-
-[llm.fast]
-provider = "openai"
-model = "gpt-3.5-turbo"
-temperature = 0.0
-
-# ----------------------------
-# [embedding.<name>]
-# Defines an embedding model
-# ----------------------------
-[embedding.ada]
-provider = "openai"
-model = "text-embedding-ada-002"
-
-# ----------------------------
-# [memory.<name>]
-# Vector memory: notes recalled by meaning, saved in .modulus/memory/<name>.
-# Agents recall related notes before answering and save each exchange afterwards.
-# ----------------------------
-[memory.vectorstore]
-type = "local"
-embedding = "ada"
-
-# Conversation memory: the recent turns of a session (send "session_id" with each request)
-# [memory.session]
-# type = "conversation"
-# max_turns = 20
-
-# ----------------------------
-# [[tool]]
-# External API, function, or memory lookup
-# ----------------------------
-[tool.foo]
-type = "function"
-function = "functions/foo.foofn"
-
-# ----------------------------
-# [[agent]]
-# Defines an AI persona
-# ----------------------------
-[agent.researcher]
-prompt = "@file:prompts/researcher.prompt"
-llm = "default"
-tools = []
-memory = "vectorstore"
-
-[agent.analyst]
-prompt = "@file:prompts/analyst.prompt"
-llm = "fast"
-tools = []
-memory = "vectorstore"
-
-# ----------------------------
-# [task.<name>]
-# Pipeline or multi-agent orchestration
-# ----------------------------
-[task.qa]
-description = "Full question answering pipeline"
-flow = ["researcher", "analyst"]
-input_schema = { question = "string" }
-output_schema = { answer = "string", citations = "array" }
-
-# ----------------------------
-# [deployment.<name>]
-# Hosting configuration
-# ----------------------------
-[deployment.default]
-runtime = "fastapi"
-expose = ["task.qa"]
-port = 8080
+#   agents/        one file per agent: its prompt, LLM, tools and memory
+#   flows/         how agents pass work to each other
+#   deployments/   how flows are reached: API endpoints, chat pages, text inputs and outputs
+#
+#   modulus config   edit everything as node graphs
+#   modulus run      run deployments/default.toml
 
 # ----------------------------
 # [vars]
-# Secrets and environment substitutions
+# Values for @var:NAME references in any file
 # ----------------------------
 [vars]
-API_KEY = "API_KEY"
+# OPENAI_API_KEY = "sk-..."   # then api_key = "@var:OPENAI_API_KEY"
 """
 
-example_function = """from modulus.core.resources.tool import function
+AGENT = """[agent]
+description = "{description}"
+prompt = "@file:prompts/{name}.prompt"
+llm = "default"
+tools = []
+
+# ----------------------------
+# The model this agent thinks with
+# ----------------------------
+[provider.openai]
+type = "openai"
+api_key = "@env:OPENAI_API_KEY"   # use @var:NAME for a value from modulus.toml's [vars]
+
+[llm.default]
+provider = "openai"
+model = "gpt-4o"
+temperature = {temperature}
+"""
+
+FLOW = """# Research a question, analyse what was found, and check it. The verifier either approves the
+# answer (the flow ends) or sends it back to the researcher with what to fix, up to max_rounds times.
+[flow]
+description = "Research a question until the verifier approves the answer"
+start = "researcher"
+max_rounds = 3
+
+[step.researcher]
+agent = "researcher"
+next = ["analyst"]
+
+[step.analyst]
+agent = "analyst"
+next = ["verifier"]
+
+[step.verifier]
+agent = "verifier"
+routes = [
+    { label = "approved", to = "@exit", when = "The answer is correct, complete and supported by the evidence" },
+    { label = "revise", to = "researcher", when = "Something is missing, wrong or unsupported" },
+]
+"""
+
+DEPLOYMENT = """[deployment]
+port = 8080
+
+# POST /research {"question": "..."} runs the flow and responds with its answer
+[api.ask]
+path = "/research"
+input = "research"
+input_schema = { question = "string" }
+
+# A chat page at http://localhost:8080/chat, opened by `modulus run`
+[web.chat]
+path = "/chat"
+input = "research"
+title = "Research"
+
+# The flow. Each request from either of its inputs runs it, and the answer goes back to whichever sent it
+[flow.research]
+flow = "research"
+input = ["ask", "chat"]
+"""
+
+FUNCTION = """from modulus.core.resources.tool import function
 
 
 @function("Returns true if x is even")
@@ -112,48 +99,110 @@ def foofn(x: int) -> bool:
     return x % 2 == 0
 """
 
-example_prompt_researcher = """You are a PhD level researcher.
+PROMPTS = {
+    "researcher": """You are a PhD level researcher.
 
-You should be clear, concise, and professional in your responses.
+Answer the request with clear, well-organized findings, and give the evidence for each claim.
+Do not make information up.
 
-Do not make information up, always give your evidence for claims, and make everything coherent.
-"""
+If you are given your previous answer and feedback from a verifier, fix exactly what the verifier
+asked for and return the complete, improved answer.
+""",
+    "analyst": """You are a PhD level analyst.
 
-example_prompt_analyst = """You are a PhD level analyst.
+You are given a request and a researcher's findings. Analyze the findings: weigh the evidence,
+point out weak or unsupported claims, and write the best answer to the request that the evidence supports.
 
-Analyze the results and claims you are given, and provide your expert opinions based on facts and logic about what you have received.
+Be clear and concise, and do not make anything up.
+""",
+    "verifier": """You are a meticulous fact checker.
 
-Be clear and concise, and do not make anything up or hallucinate.
+You are given a request and a proposed answer. Check that the answer is correct, complete, and
+supported by the evidence given.
 
-Use your best judgement and provide clear thoughts.
-"""
+If it is, repeat the final answer as it should be given to the user.
+If it isn't, list exactly what is missing, wrong or unsupported, so the researcher can fix it.
+""",
+}
+
+AGENTS = {
+    "researcher": ("Finds evidence and drafts an answer", "0.7"),
+    "analyst": ("Weighs the evidence and writes the answer", "0.3"),
+    "verifier": ("Checks the answer, and approves it or sends it back", "0.0"),
+}
+
+
+def _write(path: str, text: str) -> None:
+    if os.path.exists(path):
+        return
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
 
 def init(directory: str):
-    if not os.path.exists(directory):
-        os.makedirs(directory)
-
-    config_filename = "modulus.toml"
-    config_filepath = os.path.join(directory, config_filename)
-    if os.path.isfile(config_filepath):
+    os.makedirs(directory, exist_ok=True)
+    if os.path.isfile(os.path.join(directory, "modulus.toml")):
         print("Modulus is already initialized")
-    else:
-        with open(config_filepath, "w") as f:
-            f.write(example_config)
+        return
 
-    if not os.path.isdir("functions"):
-        os.mkdir("functions")
+    files = {
+        "modulus.toml": PROJECT,
+        "flows/research.toml": FLOW,
+        "deployments/default.toml": DEPLOYMENT,
+        "functions/foo.py": FUNCTION,
+    }
+    for name, (description, temperature) in AGENTS.items():
+        files[f"agents/{name}.toml"] = AGENT.format(name=name, description=description, temperature=temperature)
+        files[f"prompts/{name}.prompt"] = PROMPTS[name]
 
-    if not os.path.isdir("prompts"):
-        os.mkdir("prompts")
+    for path, text in files.items():
+        _write(os.path.join(directory, path), text)
+    print(f"Created a Modulus project in {os.path.abspath(directory)}")
+    print("  modulus config   edit agents, flows and deployments")
+    print("  modulus run      serve deployments/default.toml (needs OPENAI_API_KEY)")
 
-    if not os.path.isfile("functions/foo.py"):
-        with open("functions/foo.py", "w") as f:
-            f.write(example_function)
 
-    if not os.path.isfile("prompts/analyst.prompt"):
-        with open("prompts/analyst.prompt", "w") as f:
-            f.write(example_prompt_analyst)
+# The files `modulus init` puts in ~/.modulus: the flow builder
+HOME_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "home"
 
-    if not os.path.isfile("prompts/researcher.prompt"):
-        with open("prompts/researcher.prompt", "w") as f:
-            f.write(example_prompt_researcher)
+
+def init_home(root=None, ollama_url=None, update: bool = False) -> None:
+    """
+    Create the home project (~/.modulus, or $MODULUS_HOME) with the flow builder, or add the
+    builder's files to one that exists. Files already there are left as they are, unless `update`:
+    then the builder's files are replaced with this version's (modulus.toml is still kept).
+    """
+    from modulus.core.project import home
+
+    root = Path(root) if root else home()
+    existed = (root / "modulus.toml").is_file()
+    added, updated = [], []
+    for source in sorted(HOME_TEMPLATE.rglob("*")):
+        if not source.is_file() or "__pycache__" in source.parts:
+            continue
+        target = root / source.relative_to(HOME_TEMPLATE)
+        if target.exists():
+            if update and target.name != "modulus.toml" and target.read_bytes() != source.read_bytes():
+                shutil.copyfile(source, target)
+                updated.append(target.relative_to(root).as_posix())
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        added.append(target.relative_to(root).as_posix())
+    if ollama_url and "modulus.toml" in added:
+        project_file = root / "modulus.toml"
+        project_file.write_text(project_file.read_text(encoding="utf-8").replace(
+            'OLLAMA_URL = "http://localhost:11434"', f'OLLAMA_URL = "{ollama_url}"'), encoding="utf-8")
+
+    if existed and not added and not updated:
+        print(f"{root} is already set up" + (" and up to date" if update else " (--update brings the builder up to date)"))
+        return
+    print(f"{'Updated the flow builder in' if existed else 'Created'} {root}")
+    for path in added:
+        print(f"  + {path}")
+    for path in updated:
+        print(f"  ~ {path}")
+    print("  modulus run builder   describe an application, and the builder writes it here")
+    print("  modulus run           pick a deployment to run")
+    print("  modulus config        pick a deployment to edit")
