@@ -128,3 +128,8 @@ def test_a_request_that_stalls_before_answering_is_sent_again(monkeypatch):
     config = models.requests[0]["config"]
     # Not through the SDK's timeout (Google would apply it as a deadline for the whole reply)
     assert config.http_options is None and config.thinking_config.include_thoughts
+
+
+def test_a_request_never_ends_with_a_model_turn():
+    contents = GeminiLLM._to_contents([Message(role="user", content="hi"), Message(role="assistant", content="Let me")])
+    assert contents[-1].role == "user" and contents[-1].parts[0].text == "Carry on."

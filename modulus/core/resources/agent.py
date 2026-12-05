@@ -536,6 +536,8 @@ class Agent:
         )))
         response = chat()
         text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
+                                 f"[{self.name} stopped: its budget of {money(broke.limit)} is used up "
+                                 f"({money(broke.spent)} spent)]" if broke is not None else
                                  f"[{self.name} stopped after {self.max_iter} rounds of tool calls without answering]")
         return text, bool(response.text)
 

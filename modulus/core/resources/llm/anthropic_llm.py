@@ -79,7 +79,11 @@ class AnthropicLLM(LLM):
                         for r in msg.tool_results
                     ],
                 })
-        return AnthropicLLM._merge_consecutive(out)
+        out = AnthropicLLM._merge_consecutive(out)
+        # Current Claude models refuse a request that ends with an assistant turn (a prefill)
+        if out and out[-1]["role"] == "assistant":
+            out.append({"role": "user", "content": "Carry on."})
+        return out
 
     @staticmethod
     def _merge_consecutive(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

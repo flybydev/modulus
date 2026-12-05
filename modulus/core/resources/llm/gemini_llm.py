@@ -32,6 +32,9 @@ LOCAL_ID_PREFIX = "gemini_"
 SKIP_SIGNATURE = b"skip_thought_signature_validator"
 
 
+CARRY_ON = "Carry on."
+
+
 class _Stalled(Exception):
     """No part of the reply arrived within the stall timeout."""
 
@@ -86,6 +89,10 @@ class GeminiLLM(LLM):
                 out[-1] = types.Content(role=role, parts=list(out[-1].parts) + parts)
             else:
                 out.append(types.Content(role=role, parts=parts))
+        # Gemini refuses a request that ends with a model turn ("Requests ending with a model turn are not
+        # supported"); whatever led here, ask it to carry on rather than fail the step
+        if out and out[-1].role == "model":
+            out.append(types.Content(role="user", parts=[types.Part(text=CARRY_ON)]))
         return out
 
     @staticmethod
