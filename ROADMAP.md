@@ -13,7 +13,9 @@ A project is a directory (see the README):
 - `flows/<name>.toml` holds steps that run agents or nodes (`type = "http"`, ...), wired with `next` (with optional conditions) and `routes`; loops are capped by `max_rounds`. Steps take `retries`, `retry_delay`, `timeout` and `on_error`.
 - `nodes/<name>/` (optional) holds a project's own node types: `node.toml` (manifest) and `node.py`.
 - `deployments/<name>.toml` holds api, chat, text, console and file nodes wired to flows.
-- `modulus.toml` holds `[vars]` only.
+- `modulus.toml` holds `[vars]` (also usable for a provider's `type` and an LLM's `model`) and `[prices]`.
+- Agents can hand tasks to other agents (`[tool.x] type = "agent"`), have budgets (`max_cost`), compact long requests (`compact_at`) and get per-request context (`context`).
+- The home template (`modulus/templates/home/`) holds the coder (`modulus run coder`) and the flow builder.
 
 `modulus config` only edits. `modulus run [deployment]` checks, pulls models and serves.
 
@@ -21,7 +23,9 @@ A project is a directory (see the README):
 | --- | --- |
 | Config models and parsing | `modulus/core/models/`, `modulus/core/parser.py`, `modulus/core/project.py` |
 | Building runtime objects | `modulus/core/build.py` |
-| Agent: tool loop, memory recall and save, progress events | `modulus/core/resources/agent.py` |
+| Agent: tool loop, memory recall and save, agent tools, budgets, compaction, progress events | `modulus/core/resources/agent.py` |
+| Prices and costs; asking the person running a request | `modulus/core/resources/llm/prices.py`, `modulus/core/resources/human.py` |
+| The coder and the flow builder | `modulus/templates/home/` (`functions/code.py`, `functions/builder.py`, their agents, flows and prompts) |
 | Flow engine: scheduler, joins, conditions, routes, loops, retries and errors, progress events | `modulus/core/resources/flow.py` |
 | Node types: manifest loading, NodeContext, templates; built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
 | Deployment graph and HTTP server | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/fastapi_runtime.py` |
@@ -30,7 +34,7 @@ A project is a directory (see the README):
 | Editor server (file API, line-level TOML patching) | `modulus/editor/server.py`, `modulus/editor/document.py` |
 | Editor UI | `modulus/editor/static/kinds.js` (schemas per file kind), `app.js` (canvas), `library.js` (sidebar, navigation, file cache) |
 | Providers, LLMs, embeddings (OpenAI, Anthropic, Ollama, Gemini and Vertex AI) | `modulus/core/resources/{provider,llm,embedding}/`, `modulus/core/resources/registry.py` |
-| Tests | `tests/test_flow.py`, `tests/test_nodes.py`, `tests/test_editor.py`, `tests/test_memory.py`, `tests/test_live.py`, `tests/test_gemini.py` |
+| Tests | `tests/test_*.py`, one file per area (see AGENTS.md) |
 
 Run the tests with `pytest`, from a venv with `pip install -e '.[dev]'`. The editor and chat page
 have only been driven in jsdom, never checked in a real browser (see [Browser check](#browser-check-of-the-ui)).
@@ -109,9 +113,8 @@ run after changing a prompt.
   `.modulus/runs/<date>/<id>.json` with the deployment, the node it came in on, the input, the
   session_id, the trace (already rich: steps, routes, tool calls, memory events, timings), the
   output and any error.
-- **Token counts:** add input/output tokens per LLM call. The providers return usage; `LLMResponse`
-  needs a `usage` field, and the agent sums it per step.
-- **Cost:** an optional `price_per_mtok_in/out` on `[llm.x]`.
+- **Token counts and cost:** done. Each agent step's trace entry has `tokens` and `cost` (see
+  `modulus/core/resources/llm/prices.py`); runs only need to be kept.
 - **Viewing:** `modulus runs [--deployment] [--failed]` lists runs; `modulus runs show <id>` prints
   one. Optionally a "Runs" page served by `modulus run` at `/_modulus/runs`, reusing the trace view.
 - **Replay:** `modulus replay <id> [--flow other]` reruns the stored input against the current files
@@ -235,15 +238,15 @@ and pasting steps, and the copies drift apart.
 **Touches:** new `modulus/cli/commands/test.py`, reuses `build_flows()`. Would pair well with the
 editor's test pane ("Run evals" button).
 
-### Token streaming in chat (Ollama and Gemini done)
+### Token streaming in chat (all but OpenAI done)
 
-**Done for Ollama and Gemini:** `OllamaLLM.chat(on_delta=...)` and `GeminiLLM.chat(on_delta=...)` stream thinking and text when a chat is watching. The chat page shows the thinking live, folds it into "Thought for Xs" when the step is done, and streams the reply. **Still open:** the OpenAI and Anthropic adapters accept `on_delta` but don't stream yet, and don't request thinking either (Anthropic's extended thinking, OpenAI reasoning summaries).
+**Done for Ollama, Gemini and Anthropic:** their adapters' `chat(on_delta=...)` stream thinking and text when a chat is watching. The chat page shows the thinking live, folds it into "Thought for Xs" when the step is done, and streams the reply. **Still open:** the OpenAI adapter accepts `on_delta` but doesn't stream yet, and doesn't request reasoning summaries. The Anthropic adapter hasn't been run against the live API yet, only against a stand-in: check it with a real key.
 
 **Why.** Agent activity shows who's working, but the final answer still arrives all at once.
 
 **Sketch.**
 
-- **Providers:** stream in the OpenAI and Anthropic adapters the way the Ollama and Gemini ones do (both APIs support it).
+- **Providers:** stream in the OpenAI adapter the way the others do.
 - **Agent:** emits `{"event": "token", "text"}` through `on_event` for the step whose output becomes
   the flow output. That's only knowable for the last step, so stream every step's tokens and let
   the page show them under that step in the activity list, then the final answer.
@@ -283,10 +286,19 @@ Apply in the editor, and `modulus apply`, reload a running deployment in place
 
 ### Human approval step
 
-A step `type = "approval"` that pauses the flow until a person approves, rejects or edits the text,
-in the chat page or through `POST /_modulus/approvals/<id>`. Routes: `approved` / `rejected`.
-Useful on the F-11 before moving the gimbal or recording. Needs flows to suspend and resume, so
-it's easier once runs are stored (see [Run history](#run-history)).
+Tools can already ask the person running a request and wait (`modulus.core.resources.human.ask_user`),
+in the terminal chat. Still open: the same in the chat page (a question event the page answers, with
+the request waiting), and a step `type = "approval"` that pauses the flow until a person approves,
+rejects or edits the text. Routes: `approved` / `rejected`.
+
+### The coder: what's next
+
+- Run it against Claude (the tiers in `modulus.toml`) and compare cost per finished task with Gemini.
+- Commands that ask for approval block the request; a command running long can't be stopped until its
+  timeout. Poll the request's stop flag while a command runs.
+- Parallel tool calls run one after another; reading several files at once could run them together.
+- Server-side context editing for Claude instead of client-side compaction (keeps thinking blocks valid
+  without rebuilding turns).
 
 ### Pasting api and chat nodes
 

@@ -3,9 +3,11 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 # modulus/core/models/vars.py
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict
 
 @dataclass
 class VarsConfig:
     values: Dict[str, str]
+    # [prices]: model name -> dollars per million tokens ({"input", "output", "cached_input", "cache_write"})
+    prices: Dict[str, Dict[str, float]] = field(default_factory=dict)

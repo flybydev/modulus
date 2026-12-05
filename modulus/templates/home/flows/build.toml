@@ -1,9 +1,11 @@
 [flow]
-description = "Write the agents, flows and deployment a request describes, and check them until they work"
+description = "Write the agents, flows and deployment a request describes, check them until they work, and review them"
 start = "baseline"
-# How many times the builder is sent back to fix problems in what it wrote
+# How many times the builder is sent back, by the checks or by the reviewer
 max_rounds = 3
 on_max_rounds = "give_up"
+# The most one request may cost, in dollars, across the builder, the reviewer and the flows they try
+max_cost = 8.0
 
 # The problems the project already had, so only the ones the builder causes count
 [step.baseline]
@@ -15,13 +17,22 @@ next = ["builder"]
 agent = "builder"
 next = ["check"]
 
-# Checks the project like `modulus verify`; JSON with "ok": true when nothing new is wrong
+# Checks the project like `modulus verify`, and that every tool written was tried; JSON with "ok": true
+# when nothing new is wrong
 [step.check]
 type = "function"
 function = "functions/builder.check"
 next = [
-    { to = "done", if = { json = "ok", value = true } },
+    { to = "review", if = { json = "ok", value = true } },
     { to = "builder", else = true },
+]
+
+# Reads the application against the request (and can try it) before it's reported
+[step.review]
+agent = "builder_review"
+routes = [
+    { label = "approved", to = "done", when = "It does what was asked, robustly enough to use" },
+    { label = "revise", to = "builder", when = "Something asked for is missing or wrong, or it would break or cost far too much in use" },
 ]
 
 [step.done]
@@ -35,6 +46,8 @@ template = """{from.builder}
 
 ---
 
-These problems are still there after 3 rounds of fixing. Tell me how to fix them, or fix them in `modulus config`:
+This still isn't right after 3 rounds of fixing:
 
-{input.problems}"""
+{input}
+
+Tell me how to proceed, or fix it in `modulus config`."""

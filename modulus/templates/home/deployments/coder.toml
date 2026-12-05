@@ -1,0 +1,12 @@
+[deployment]
+description = "A coding agent for the repository you start it in, like Claude Code: `modulus run coder`"
+
+# Chat with it in the terminal. It works on the folder `modulus run coder` was started in
+# (or CODER_WORKSPACE); see functions/code.py for what it may do without asking
+[terminal.coder]
+title = "Coder"
+input = "code"
+
+[flow.code]
+flow = "code"
+input = "coder"

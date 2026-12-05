@@ -28,10 +28,13 @@ You can also use `pip` if you don't use `uv`.
 
 ## Quickstart
 
-1. `modulus init --ollama http://localhost:11434` creates your home project, `~/.modulus`, with the flow builder in it (point `--ollama` at the Ollama server its agents should use).
-2. `modulus run builder` opens a chat with the builder in the terminal. Describe an application ("a science trivia quiz I can chat with"), and it writes the agents, flows and deployment into `~/.modulus`, checks them, and fixes what's wrong.
-3. `modulus run` asks which deployment to run, and runs it. `modulus config` asks which one to edit, and opens it as node graphs in the browser.
-4. To build one by hand instead, `modulus new <name>` creates an empty deployment, and `modulus config <name>` opens it (it offers to create one that doesn't exist yet).
+1. `modulus init` creates your home project, `~/.modulus`, with a coding agent and the flow builder in it. They use Gemini on Vertex AI by default: set `GCP_PROJECT` in `~/.modulus/modulus.toml` and sign in with `gcloud auth application-default login`, or switch `PROVIDER` to `gemini` (`GEMINI_API_KEY`) or `anthropic` (`ANTHROPIC_API_KEY`) and set the three `MODEL_*` tiers to match.
+2. `modulus run coder`, from inside a repository, opens a coding agent for it in the terminal (see [The coder](#the-coder)).
+3. `modulus run builder` opens a chat with the builder. Describe an application ("a science trivia quiz I can chat with"), and it writes the agents, flows and deployment into `~/.modulus`, tries them, and fixes what's wrong.
+4. `modulus run` asks which deployment to run, and runs it. `modulus config` asks which one to edit, and opens it as node graphs in the browser.
+5. To build one by hand instead, `modulus new <name>` creates an empty deployment, and `modulus config <name>` opens it (it offers to create one that doesn't exist yet).
+
+`modulus init --update` brings the coder's and the builder's files up to date with your version of Modulus. It keeps your `modulus.toml`, adding only settings it doesn't have yet.
 
 Or start from an example: `modulus init research` creates a project in `research/`, with three agents (researcher, analyst, verifier) in a loop and a deployment that serves it. Then `cd research`, `export OPENAI_API_KEY=...` (or point the agents at another provider, see [Providers](#providers)), and `modulus run` serves it on port 8080 and opens the chat page at `http://localhost:8080/`. Or call the API:
 
@@ -84,15 +87,49 @@ type = "ollama"
 base_url = "@var:OLLAMA_URL"
 ```
 
+A provider's `type` and an LLM's `model` can come from `[vars]` too, so one line switches every agent that uses them. The home project's agents work this way, with three tiers of model:
+
+```toml
+# modulus.toml
+[vars]
+PROVIDER = "vertex"
+MODEL_CHEAP = "gemini-4-hydrogen"
+MODEL_MID = "gemini-4-neon"
+MODEL_STRONG = "gemini-4-carbon"
+
+# agents/<name>.toml
+[provider.main]
+type = "@var:PROVIDER"
+
+[llm.default]
+provider = "main"
+model = "@var:MODEL_STRONG"
+```
+
+### The coder
+
+`modulus run coder` is a coding agent for the repository you start it in (or `CODER_WORKSPACE`), in the terminal, in the style of Claude Code. It reads and searches the code, edits files, runs commands and tests, and keeps a todo list for longer work. Several agents share the work, each on the cheapest model that does its part well:
+
+1. A leading `@ask`, `@quick` or `@task` picks the route outright. Otherwise a cheap triage agent answers with a route and how sure it is. A route it isn't sure of, or an answer that can't be read, goes to the lead agent: a routing mistake costs a little money rather than a wrong answer.
+2. Questions go to an agent that reads the code but doesn't change it.
+3. Small, fully specified changes go to an agent on the mid tier. When its change makes tests fail, or it finds the job isn't small, the lead agent takes over.
+4. Everything else goes to the lead agent, on the strongest model. It hands searches, mechanical changes and second opinions to cheaper agents, as tools ([agents handing work to agents](#agents-handing-work-to-agents)).
+5. The tests run before the change and after it, and only failures the change caused count: they send the lead back, up to three times. A change of `REVIEW_LINES` lines or more (30 by default) is read by a reviewer agent first, which can send it back too.
+
+It can read anything in the workspace and change files freely when the workspace is a git repository (git is the undo; outside one, it asks first). Reading, searching, read-only git, tests and linters run straight away; any other command asks you, with the option to stop asking for that program. The repository's `AGENTS.md` (or `CLAUDE.md`), its branch and its uncommitted changes are in the agents' prompts on every request. `TEST_COMMAND` in `modulus.toml` sets how to run the tests (otherwise it's found from the repository's files). Each request has a $5 budget (`max_cost` in `flows/code.toml`), and the terminal shows what each step and each reply cost.
+
+The pieces are ordinary files (`agents/coder*.toml`, `flows/code.toml`, `functions/code.py`, `prompts/coder*.prompt`), so the coder can be changed like any application, or used as the starting point for another.
+
 ### The flow builder
 
-`modulus init` puts an application in `~/.modulus` that builds applications: `modulus run builder` chats with it in the terminal. Its `build` flow:
+`modulus run builder` chats with an application that builds applications. Its `build` flow:
 
 1. notes the problems the project already has (`functions/builder.py`),
-2. runs the builder agent, which lists what the project has, then writes the application. `create_agent`, `create_flow` and `create_deployment` write whole files from a few arguments (the model never types the boilerplate); `write_file` is for Python functions and flows with loops or routes. Each file is checked as it's written: one that can't be read isn't written, and the builder hears what's wrong, told apart into mistakes in that file and files it refers to that aren't written yet,
-3. checks the project like `modulus verify` and sends the builder back, up to three times, if its changes left new problems.
+2. runs the builder agent (on the strongest tier), which lists what the project has, plans, and writes the application. `create_agent`, `create_flow` and `create_deployment` write whole files from a few arguments (the model never types the boilerplate): `create_agent` picks a model tier (`cheap`, `mid`, `strong`, or `local` for Ollama), other agents it can hand work to, and a budget. `write_file` and `edit_file` are for Python functions, flows with loops, routes or checks, and changes. Each file is checked as it's written, and the builder hears what's wrong, told apart into mistakes in that file and files it refers to that aren't written yet. `try_tool` runs a tool on example arguments, and `try_flow` runs a flow on an example message (with real models, at most $0.50 a run) and shows what each step did,
+3. checks the project like `modulus verify`, and that every tool it wrote was tried since its last change, and sends the builder back if not,
+4. has a reviewer agent read the application against the request (and try it), which approves it or sends the builder back, up to three rounds in all.
 
-It defaults to qwen3:14b on `OLLAMA_URL`, and gives the agents it makes `APP_MODEL` from `modulus.toml`. When an app needs code a model can't stand in for (real randomness, exact dates or arithmetic, an API with a fixed recipe), the builder writes a tool in `functions/`. `write_file` loads it the way a running agent would and builds each tool's definition, so a missing import or an unsupported type hint is caught then, not when the app starts; a line break that a model sent inside a Python string is turned back into `\n`. `try_tool` runs a tool on example arguments, and the build check sends the builder back until every tool it wrote has been tried since its last change. Agents that need live data get `functions/web.http_get`, which fetches a URL, with the URLs of a public API written into their instructions (the builder knows a few that need no key: weather, Wikipedia, currency rates). Its own files can't be changed through its tools; `modulus init --update` brings them up to date with your version of Modulus, keeping `modulus.toml`. Follow-ups build on what it made ("now give it a chat page too"), and what it wrote is ordinary files, to edit in `modulus config` like any other.
+The builder's prompt covers how to choose tiers, split work between agents, route reliably, check work without a model, and build a coding agent on the coder's design. When an app needs code a model can't stand in for (real randomness, exact dates or arithmetic, an API with a fixed recipe), the builder writes a tool in `functions/`, loaded the way a running agent would load it, so a missing import or an unsupported type hint is caught when it's written. Agents that need live data get `functions/web.http_get`, with a public API's URLs written into their instructions. The builder's and the coder's files can't be changed through its tools: a new coding agent is built beside the coder, under new names. Follow-ups build on what it made ("now give it a chat page too"), and what it wrote is ordinary files, to edit in `modulus config` like any other.
 
 ## Agents
 
@@ -126,9 +163,35 @@ function = "functions/search.search"
 type = "conversation"
 ```
 
+| `[agent]` setting | |
+| --- | --- |
+| `max_tool_iterations` | Rounds of tool calls before it must answer (default 5). |
+| `max_cost` | The most one request may cost, in dollars, with the agents it hands work to. When it's spent, its tools are switched off and it answers with what it has. |
+| `compact_at` | Once a model call's prompt has this many tokens, older work in the request is shortened: old tool results are cleared first, then the work so far is summarized, keeping the last few rounds as they were. |
+| `context` | A function (`"functions/<file>.<fn>"`) whose text joins the prompt on every request, like the coder's workspace, git status and repository guide. |
+| `remember` | `"exchanges"` (the default) saves each request and answer to its vector memories; `"none"` doesn't. |
+
+### Agents handing work to agents
+
+An agent tool hands a task to another agent and returns its answer:
+
+```toml
+# agents/lead.toml
+[tool.explore]
+type = "agent"
+agent = "explorer"     # agents/explorer.toml
+description = "Hand a search to a fast, cheap agent and get a short report back"
+```
+
+The other agent starts from the task alone, with its own model, prompt and tools, so a lead on a strong model can hand reading-heavy or well-specified work to agents on cheaper ones and keep its own context for the decisions. Its activity shows nested under the lead in the terminal and the chat page, and what it spends counts toward the lead's `max_cost`. `modulus verify` checks that the agent exists and that agent tools never lead back to an agent that's waiting on them. Flows build the agents that tools hand work to, however deep.
+
 ### Providers
 
-Providers manage access to model APIs. Supported provider types are `openai`, `anthropic` (LLMs only), `gemini`, and `ollama` for local models. Gemini takes a key from Google AI Studio, and its LLMs also accept `top_k`, `seed`, `stop`, `thinking_level` and `thinking_budget`:
+Providers manage access to model APIs. Supported provider types are `openai`, `anthropic` (LLMs only), `gemini`, `vertex`, and `ollama` for local models. A provider without an `api_key` uses its SDK's own environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`).
+
+Anthropic requests use prompt caching (each request in a tool loop reads the ones before it from the cache), adaptive thinking (streamed as a summary when a chat is watching; `thinking = "off"` for models that don't take it), `effort` (`"low"` to `"max"`), and on the current Opus and Sonnet models, server-side fallbacks: a request the model declines is retried on the model Anthropic recommends for that kind of refusal (`fallbacks = "off"` turns it off). Sampling parameters (`temperature`, `top_p`, `top_k`) aren't sent: the API rejects them.
+
+Gemini takes a key from Google AI Studio, and its LLMs also accept `top_k`, `seed`, `stop`, `thinking_level` and `thinking_budget`:
 
 ```toml
 [provider.google]
@@ -137,7 +200,7 @@ api_key = "@env:GEMINI_API_KEY"
 
 [llm.gemini]
 provider = "google"
-model = "gemini-3.5-flash"
+model = "gemini-4-neon"
 
 [embedding.gemini]
 provider = "google"
@@ -177,7 +240,19 @@ model = "nomic-embed-text"
 
 ### LLMs
 
-LLMs are defined by a provider, a model, and parameters like temperature and max tokens.
+LLMs are defined by a provider, a model, and parameters like `max_tokens` (and `temperature`, for providers that take it).
+
+### What it costs
+
+`modulus run` shows what each step and each reply cost, and traces record each agent step's `cost`, for models whose price it knows. Claude's prices are built in. Others come from `[prices]` in `modulus.toml`, in dollars per million tokens (the home project lists Gemini's), or from `price_input` and `price_output` on an `[llm]` block:
+
+```toml
+# modulus.toml
+[prices]
+"gemini-4-neon" = { input = 3.00, output = 15.00, cached_input = 0.30 }
+```
+
+Input read from a provider's prompt cache counts at `cached_input`, and input written to it at `cache_write`. `max_cost` limits what a request may spend: on an agent (with the agents it hands work to) or under `[flow]` (every agent in one run).
 
 ### Tools
 
@@ -186,16 +261,16 @@ Modulus allows you to register your own Python functions as tools, glue together
 Example:
 
 ```toml
+# agents/assistant.toml
+[agent]
+prompt = "You help people plan their day."
+llm = "default"
+tools = ["get_weather"]
+
 [tool.get_weather]
 type = "function"
 function = "functions/weather.get_weather"
 description = "Optional: overrides the description from the decorator/docstring"
-
-[agent.assistant]
-prompt = "You help people plan their day."
-llm = "claude-opus-4-1"
-tools = ["get_weather"]
-max_tool_iterations = 5   # optional, default 5
 ```
 
 ```python
@@ -217,7 +292,7 @@ def get_weather(city: Annotated[str, "City name, e.g. Paris"], unit: Unit = Unit
     return {"city": city, "unit": unit.value, "forecast": ["sunny"] * days}
 ```
 
-Modulus generates a JSON Schema from the function's type hints, `Annotated[...]` descriptions, defaults, and Google-style docstring, and describes the tool to the model in the provider-neutral shape OpenAI, Anthropic, and Ollama all use:
+Modulus generates a JSON Schema from the function's type hints, `Annotated[...]` descriptions, defaults, and Google-style docstring, and describes the tool to the model in a provider-neutral shape that each provider's adapter translates:
 
 ```json
 {
@@ -240,6 +315,20 @@ Supported types: `str`, `int`, `float`, `bool`, `list[T]`, `dict[str, T]`, `Opti
 
 When an agent runs, the model can call any of its tools. Modulus validates the arguments against the schema, runs the function, and sends the result back (non-string results are JSON-encoded). Invalid arguments, unknown tools, and exceptions are returned to the model as errors so it can correct itself rather than crashing the task. This repeats until the model answers, up to `max_tool_iterations` rounds. The chat page, and API nodes with `trace = true`, show each tool call and its result. If the model makes exactly the same call with exactly the same result three times, the result it gets back says so; after five, its tools are switched off and it has to answer with what it has.
 
+Tools from the same file share its module, loaded once and again only when the file changes, so module-level state (what one tool read, for another to check) carries over between calls. A tool can ask the person running the request a question and wait for the answer, to approve an action or settle something only they know:
+
+```python
+from modulus.core.resources.human import ask_user
+
+@function("Delete a branch")
+def delete_branch(name: str) -> str:
+    if ask_user(f"Delete branch {name}?", ["yes", "no"]) != "yes":
+        return "The user said no"
+    ...
+```
+
+The terminal chat pauses its status line and asks. A request from somewhere no one can answer (an API call, a text node) raises `NoOneToAsk`, which the agent sees as a tool error.
+
 ## Flows
 
 A flow is a graph of steps. Each step runs an agent, a [node](#nodes) (an HTTP call, a Python function, a template, ...) or [another flow](#flows-inside-flows-and-routers), and its answer goes to the steps it leads to. The flow has one input and one output: the input goes to the start steps, and the flow's output is the answer of the step where it ends.
@@ -250,6 +339,7 @@ A flow is a graph of steps. Each step runs an agent, a [node](#nodes) (an HTTP c
 description = "Research a question until the verifier approves the answer"
 start = "researcher"
 max_rounds = 3
+max_cost = 2.00     # optional: the most one run may cost, in dollars, across every agent
 
 [step.researcher]
 agent = "researcher"
@@ -482,9 +572,16 @@ If the deployment has no `api`, `web` or `terminal` nodes, it exits once the tex
 
 ### Chatting in the terminal
 
-A deployment with a `terminal` node chats in the terminal, in the style of Claude Code. Type a message at the `>` prompt, and as the flows work you see each step (`⏺ planner`), each tool its agent calls and the start of what came back (`⏺ read_file(textstats.py)`, `⎿ ...`), how long it thought (`✻ Thought for 4s`), and where its answer went (`⎿ approved → done`). Steps of a flow that a flow step runs are indented under it. A status line below shows what's running, for how long, and the tokens written so far. The reply is rendered as Markdown.
+A deployment with a `terminal` node chats in the terminal, in the style of Claude Code. Type a message at the `>` prompt, and as the flows work you see each step (`⏺ planner`), each tool its agent calls and the start of what came back (`⏺ read_file(textstats.py)`, `⎿ ...`), how long it thought (`✻ Thought for 4s`), and where its answer went (`⎿ approved → done`). Steps of a flow that a flow step runs are indented under it. A status line below shows what's running, for how long, the tokens written and the cost so far. The reply is rendered as Markdown.
 
 Ctrl+C stops a reply (twice at the prompt to leave; Ctrl+D leaves too). Before each message, files you've changed are reloaded, so edits take effect without a restart.
+
+In terminals that support them, such as [Rex](https://www.superlogical.com/rex), the chat also reports its status and how to restart it:
+
+- **Status** ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)): `working` while a reply is on its way, with what's running ("coder is calling run_tests"), `blocked` while a tool waits for your approval or answer, then `done` with the reply's first line, or `error`. The terminal can show it on the tab and notify you, so a chat in a background tab says when it needs you or has finished.
+- **Restart** ([OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume)): the command that opens the chat again, in the folder it was started in, so a terminal that restarts (after a reboot or an update) can bring it back. Quitting the chat clears it. Rex asks before running a restart command unless a trust rule in its configuration allows it.
+
+Other terminals ignore these sequences, and they're only written to an interactive terminal. `MODULUS_TERMINAL_STATUS=0` turns them off.
 
 | Command | |
 | --- | --- |
@@ -522,7 +619,7 @@ curl -X POST localhost:8080/_modulus/deployments/default/stop    # stop every re
 curl -X POST localhost:8080/_modulus/deployments/default/stop/<id>
 ```
 
-A stopped api request answers with HTTP 409 and `{"error", "stopped": true, "step"}`. A node that loops or waits can check `ctx.stopped()` to return early. OpenAI and Anthropic model requests aren't streamed yet, so they stop when the current request returns rather than mid-reply.
+A stopped api request answers with HTTP 409 and `{"error", "stopped": true, "step"}`. A node that loops or waits can check `ctx.stopped()` to return early. OpenAI model requests aren't streamed yet, so they stop when the current request returns rather than mid-reply.
 
 ### Pausing and resuming
 
@@ -603,7 +700,11 @@ Agents can remember two kinds of things. Memories are defined in the agent's fil
 type = "conversation"
 max_turns = 20      # turns of history the agent sees (default 20)
 ttl_minutes = 60    # sessions idle this long are forgotten (default 60)
+tool_result_chars = 300   # how much of each tool result a turn keeps for later requests (default 300)
+shared = "myapp"    # optional: every agent whose memory has this name sees one history of the session
 ```
+
+Each agent keeps its own history within a session, unless the memory is `shared`: then agents that take turns answering the same person (a quick agent and a lead, say) all see the whole conversation. Give each of them the same block.
 
 A session is whatever `session_id` the request includes. Requests without one behave as before, with no history:
 
@@ -687,11 +788,14 @@ In Docker, mount a volume at the memory folder (for the memory example, `-v modu
 - [ ] Testing agents and flows from the editor
 - [x] Conditional edges, retries, timeouts and error handling in flows
 - [x] Node steps in flows (HTTP, functions, templates, files) and project node types
+- [x] Agents handing work to agents, with model tiers set from one place
+- [x] Costs per step and request, and budgets that stop a runaway request
+- [x] A coding agent (`modulus run coder`) and a builder that can build more
+- [x] Streaming replies (Ollama, Gemini and Anthropic)
 - [ ] Parallel branches in flows
 - [ ] A repository of nodes and flows to download
-- [ ] Run history, token counts and replay
+- [ ] Run history and replay
 - [ ] Deployment nodes that pull and push data outside Modulus (schedules, webhooks, MQTT)
-- [ ] Streaming message support
 
 See [ROADMAP.md](ROADMAP.md) for the details of each item, with design sketches and where to start in the code.
 

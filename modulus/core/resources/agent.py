@@ -11,8 +11,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
+from modulus.core.resources.llm.prices import cost, money
 from modulus.core.resources.memory import ConversationMemory, Memory, Turn, VectorMemory
-from modulus.core.resources.tool import Tool, ToolArgumentError
+from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
 
 DEFAULT_MAX_ITER = 5
 REMEMBER_MODES = ("exchanges", "none")
@@ -35,6 +36,46 @@ REPEAT_NOTE = ("\n\n[modulus: this is the {n}th time you've made exactly this ca
                "somewhere else, or try another approach.]")
 # Warn once a model's request fills this much of its context window
 CONTEXT_WARNING = 0.8
+# How deep agents may hand tasks to agents (lead -> worker -> helper ...)
+MAX_AGENT_DEPTH = 4
+# Compacting a long request (compact_at): tool results older than the last few rounds are cleared first,
+# and if that isn't enough, the work so far is summarized, keeping the last few rounds as they were
+KEEP_ROUNDS = 3
+CLEARED = "[cleared to keep the conversation short: call the tool again if you need this]"
+SUMMARY_REQUEST = (
+    "The conversation is getting long, so it will be shortened. Write a summary of the work so far that "
+    "lets you carry on without it: the task, what you found out (files, functions, line numbers and facts "
+    "that matter), every change made so far and where, commands and tests run and their results, decisions "
+    "and why, and what's left to do. Be specific and complete; leave out what no longer matters. Don't call "
+    "any tools: answer with the summary only.")
+
+
+class Budget:
+    """
+    Dollars a request may spend (`max_cost`), with the budgets it's part of: an agent's is inside
+    the flow's, and an agent it hands a task to spends from both. Every model call is charged all
+    the way up, so a limit anywhere in the chain stops the work under it.
+    """
+
+    def __init__(self, limit: Optional[float] = None, parent: Optional["Budget"] = None):
+        self.limit = limit
+        self.parent = parent
+        self.spent = 0.0
+
+    def charge(self, dollars: float) -> None:
+        budget = self
+        while budget is not None:
+            budget.spent += dollars
+            budget = budget.parent
+
+    def exceeded(self) -> Optional["Budget"]:
+        """The innermost budget that's used up, or None."""
+        budget = self
+        while budget is not None:
+            if budget.limit is not None and budget.spent >= budget.limit:
+                return budget
+            budget = budget.parent
+        return None
 
 
 class Stopped(Exception):
@@ -56,10 +97,10 @@ class ToolCallRecord:
         args = json.dumps(self.arguments) if self.arguments is not None else "?"
         return f"{self.name}({args}) -> {'ERROR ' if self.is_error else ''}{_clip(self.result, TOOL_RESULT_CHARS)}"
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self, result_chars: int = TOOL_RESULT_CHARS) -> Dict[str, Any]:
         """For conversation memory: enough to replay the call later, with the result shortened."""
         return {"name": self.name, "arguments": self.arguments or {},
-                "result": _clip(self.result, TOOL_RESULT_CHARS), "is_error": self.is_error}
+                "result": _clip(self.result, result_chars), "is_error": self.is_error}
 
 
 @dataclass
@@ -74,7 +115,8 @@ class MemoryEvent:
 class Agent:
     def __init__(self, name: str, llm: LLM, prompt: str = None, tools: Dict[str, Tool] = None,
                  max_iter: int = DEFAULT_MAX_ITER, memories: List[Memory] = None, remember: str = "exchanges",
-                 today: bool = True):
+                 today: bool = True, max_cost: Optional[float] = None,
+                 context: Optional[Callable[[], str]] = None, compact_at: Optional[int] = None):
         self.name = name
         self.llm = llm
         self.prompt = prompt
@@ -86,6 +128,11 @@ class Agent:
         self.remember = remember
         # Tell the model today's date: it doesn't know it, and takes its training year for "now"
         self.today = today
+        # A function whose text joins the system prompt on every request (`context` in the agent's file):
+        # what it should know about where it works right now, like a repository's branch and guide
+        self.context = context
+        # Once a model call's prompt has this many tokens, older work in the request is shortened (see _compact)
+        self.compact_at = compact_at
         self.last_tool_calls: List[ToolCallRecord] = []
         self.last_memory_events: List[MemoryEvent] = []
         self.last_answered = False
@@ -99,11 +146,29 @@ class Agent:
         self.on_event: Optional[Callable[[Dict[str, Any]], None]] = None
         # Set while a request runs; once it's set, the agent stops at the next model call, tool or token
         self.cancel = None
+        # How many agents up the chain handed this one its task (0: a flow step runs it)
+        self.depth = 0
+        # True while a request runs, so an agent tool can't hand a task to an agent that's waiting on it
+        self.busy = False
+        # Dollars one request may spend, including what agents it hands tasks to spend; None: no limit
+        self.max_cost = max_cost
+        # The budget of whatever runs this agent (its flow, or the agent that handed it the task)
+        self.parent_budget: Optional[Budget] = None
+        self.budget = Budget()
 
     def _system_prompt(self, injected_prompt: Optional[str], memory_context: Optional[str] = None) -> Optional[str]:
         # The date only, not the time, so the prompt (and a provider's prompt cache) changes once a day
         date = f"Today is {datetime.date.today():%A, %-d %B %Y (%Y-%m-%d)}." if self.today else None
-        parts = [p for p in (self.prompt, injected_prompt, memory_context, date) if p]
+        context = None
+        if self.context is not None:
+            try:
+                context = str(self.context() or "").strip() or None
+            except Exception as e:
+                # Without it the agent knows less, but can still work (and find out with its tools)
+                self.last_warnings.append(f"its context function failed: {type(e).__name__}: {e}")
+                if self.on_event:
+                    self.on_event({"event": "warning", "text": self.last_warnings[-1]})
+        parts = [p for p in (self.prompt, injected_prompt, context, memory_context, date) if p]
         return "\n\n".join(parts) if parts else None
 
     # ----------------------------
@@ -158,7 +223,8 @@ class Agent:
             try:
                 if isinstance(memory, ConversationMemory):
                     if session_id:
-                        tools = [record.to_dict() for record in self.last_tool_calls]
+                        chars = getattr(memory, "tool_result_chars", TOOL_RESULT_CHARS)
+                        tools = [record.to_dict(chars) for record in self.last_tool_calls]
                         memory.append(session_id, self.name, Turn(query, reply, tools, time.time()))
                         self.last_memory_events.append(MemoryEvent(memory.name, "save", "saved turn"))
                 elif isinstance(memory, VectorMemory) and self.remember == "exchanges" and not memory.read_only:
@@ -187,7 +253,10 @@ class Agent:
             return ToolResult(call.id, call.name, content, is_error=True)
 
         try:
-            return ToolResult(call.id, call.name, tool.call(call.arguments))
+            result = tool.call(call.arguments, caller=self) if isinstance(tool, AgentTool) else tool.call(call.arguments)
+            return ToolResult(call.id, call.name, result)
+        except Stopped:
+            raise
         except ToolArgumentError as e:
             return ToolResult(call.id, call.name, f"Error: invalid arguments: {e}", is_error=True)
         except Exception as e:
@@ -203,7 +272,16 @@ class Agent:
         the exchange isn't saved to memory (see `save`). With a `timeout` (seconds), raises
         TimeoutError once the model calls have taken that long.
         """
+        self.busy = True
+        try:
+            return self._message(input_text, injected_prompt, session_id, query, save, timeout)
+        finally:
+            self.busy = False
+
+    def _message(self, input_text: str, injected_prompt: Optional[str], session_id: Optional[str],
+                 query: Optional[str], save: bool, timeout: Optional[float]) -> str:
         query = query if query is not None else input_text
+        self.budget = Budget(self.max_cost, self.parent_budget)
         self.last_tool_calls = []
         self.last_memory_events = []
         self.last_thinking = []
@@ -222,6 +300,44 @@ class Agent:
         if save:
             self._save(query, reply, session_id, self.last_answered)
         return reply
+
+    def _compact(self, messages: List[Message], start: int, cleared: bool, chat_raw, warn, tokens: int) -> bool:
+        """
+        Shorten this request's work in `messages` (everything after index `start`, the request) in place.
+        The first time, clear the results of tool calls older than the last KEEP_ROUNDS rounds; if the
+        prompt is still too long after that (cleared=True), summarize everything but those last rounds
+        into the request. Returns whether results were cleared since the last summary.
+        """
+        rounds = [i for i in range(start + 1, len(messages)) if messages[i].role == "assistant"]
+        if len(rounds) <= KEEP_ROUNDS:
+            return cleared
+        keep_from = rounds[-KEEP_ROUNDS]
+        if not cleared:
+            count = 0
+            for message in messages[start + 1:keep_from]:
+                for result in message.tool_results:
+                    if result.content != CLEARED and len(result.content) > len(CLEARED):
+                        result.content = CLEARED
+                        count += 1
+            if count:
+                _rebuild(messages)
+                warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): cleared {count} older tool results")
+                return True
+        summary = chat_raw(messages[:keep_from] + [Message(role="user", content=SUMMARY_REQUEST)]).text.strip()
+        if not summary:
+            return cleared
+        request = messages[start]
+        messages[start] = Message(role="user", content=(
+            f"{request.content}\n\n## Your work on this so far (summarized to keep the conversation short)\n\n{summary}"))
+        del messages[start + 1:keep_from]
+        _rebuild(messages)
+        warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): summarized the work so far")
+        return False
+
+    @property
+    def last_cost(self) -> float:
+        """Dollars the last request spent, with the agents it handed tasks to (0 when prices are unknown)."""
+        return self.budget.spent
 
     def save(self, query: str, reply: str, session_id: Optional[str], answered: bool,
              tool_calls: List[ToolCallRecord]) -> List[MemoryEvent]:
@@ -293,14 +409,20 @@ class Agent:
             if response.thinking:
                 self.last_thinking.append(response.thinking)
             self.last_stop_reason = response.stop_reason
+            dollars = cost(getattr(self.llm, "price", None), response.input_tokens, response.output_tokens,
+                           response.cached_input_tokens, response.cache_write_tokens)
+            if dollars:
+                self.budget.charge(dollars)
             turn.update(elapsed=round(time.monotonic() - started, 3), input_tokens=response.input_tokens,
-                        output_tokens=response.output_tokens)
+                        output_tokens=response.output_tokens, cached_input_tokens=response.cached_input_tokens,
+                        cost=dollars)
             # What the model wrote next to its tool calls ("the test fails because..."): its reasoning, for
             # models that don't think out loud. A final answer is the step's output instead.
             if response.tool_calls and response.text.strip():
                 turn["text"] = response.text.strip()
             emit({"event": "turn_done", "turn": turn["turn"], "max": max_turns, "elapsed": turn["elapsed"],
                   "input_tokens": response.input_tokens, "output_tokens": response.output_tokens, "context": context,
+                  "cached_input_tokens": response.cached_input_tokens, "cost": dollars,
                   "text": turn["text"] or None, "tools": [c.name for c in response.tool_calls]})
             full = not any("of the model's context" in w for w in self.last_warnings)
             if full and context and response.input_tokens and response.input_tokens >= CONTEXT_WARNING * context:
@@ -308,8 +430,29 @@ class Agent:
                      f"({response.input_tokens} of num_ctx = {context} tokens): it may lose track of the start")
             return response
 
+        def chat_raw(history: List[Message]):
+            check()
+            response = self.llm.chat(history, system=system, tools=tool_specs or None)
+            dollars = cost(getattr(self.llm, "price", None), response.input_tokens, response.output_tokens,
+                           response.cached_input_tokens, response.cache_write_tokens)
+            if dollars:
+                self.budget.charge(dollars)
+            emit({"event": "turn_done", "turn": len(self.last_turns), "max": max_turns, "elapsed": 0,
+                  "input_tokens": None, "output_tokens": response.output_tokens, "context": context,
+                  "cost": dollars, "text": None, "tools": []})
+            return response
+
+        # Nothing left to spend before it starts (the flow, or the agent that handed it this task, used it up)
+        spent = self.budget.exceeded()
+        if spent is not None:
+            return (f"[{self.name} didn't start: the budget of {money(spent.limit)} is used up "
+                    f"({money(spent.spent)} spent)]"), False
+
         # Up to max_iter rounds of tool use, then one final turn without tools to force an answer
         stuck = None
+        broke = None
+        start = len(messages) - 1   # the request; what comes after it is this request's work
+        cleared = False
         for _ in range(self.max_iter):
             response = chat()
             messages.append(response.to_message())
@@ -342,6 +485,13 @@ class Agent:
             if stuck:
                 warn(f"stopped calling tools: it made the same {stuck} call {REPEAT_STOP} times with the same result")
                 break
+            broke = self.budget.exceeded()
+            if broke is not None:
+                warn(f"stopped calling tools: spent {money(broke.spent)} of its {money(broke.limit)} budget (max_cost)")
+                break
+            # Between rounds (never inside one: a tool call and its result stay together)
+            if self.compact_at and (response.input_tokens or 0) >= self.compact_at:
+                cleared = self._compact(messages, start, cleared, chat_raw, warn, response.input_tokens)
 
         # Out of tool budget (or going round in circles): tools stay defined (providers require it
         # when history contains tool calls), but we tell the model to stop calling them and ignore
@@ -350,6 +500,9 @@ class Agent:
             f"You have made the same {stuck} call {REPEAT_STOP} times with the same result, so tools are "
             "switched off. Answer now with what you have, and say plainly what didn't work and why."
             if stuck else
+            f"The budget for this request ({money(broke.limit)}) is used up, so tools are switched off. Answer "
+            "now: say what you finished, what's left to do, and how to carry on."
+            if broke is not None else
             "You have reached the tool call limit. Do not call any more tools; "
             "answer now using the information you have."
         )))
@@ -357,6 +510,88 @@ class Agent:
         text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
                                  f"[{self.name} stopped after {self.max_iter} rounds of tool calls without answering]")
         return text, bool(response.text)
+
+
+class AgentTool(Tool):
+    """
+    Another agent as a tool (`[tool.x] type = "agent"`): the calling agent hands it a task, it works
+    on it with its own model, prompt and tools, starting from nothing but the task, and its answer is
+    the tool's result. A lead agent on a strong model can hand simple, well-described work to agents
+    on cheaper ones, and keep its own context for the decisions.
+
+    The agent is set by build_flows once every agent is built (`agent_name` names its file).
+    """
+
+    def __init__(self, name: str, agent_name: str, description: Optional[str] = None):
+        super().__init__(name)
+        self.agent_name = agent_name
+        self.description = description
+        self.agent: Optional[Agent] = None
+
+    def spec(self) -> ToolSpec:
+        about = self.description or (
+            f"Hand a task to the {self.agent_name} agent and get its answer back. It sees nothing of this "
+            "conversation, only the task you write, so include what it needs: the goal, the files and facts "
+            "involved, constraints, and what to report back.")
+        return ToolSpec(name=self.name, description=about, parameters={
+            "type": "object",
+            "properties": {"task": {"type": "string", "description": (
+                "The complete task: what to do, the context it needs (files, names, decisions made), "
+                "and what its answer should contain")}},
+            "required": ["task"],
+            "additionalProperties": False,
+        })
+
+    def run(self, arguments: Dict[str, Any]) -> Any:
+        raise RuntimeError(f"agent tool '{self.name}' runs through call(), from an agent")
+
+    def call(self, arguments: Dict[str, Any], caller: Optional[Agent] = None) -> str:
+        from modulus.core.resources.tool import validate_arguments
+
+        task = validate_arguments(arguments, self.spec().parameters)["task"]
+        agent = self.agent
+        if agent is None:
+            raise RuntimeError(f"agent tool '{self.name}': agent '{self.agent_name}' wasn't built")
+        depth = (caller.depth if caller is not None else 0) + 1
+        if depth > MAX_AGENT_DEPTH:
+            raise ValueError(f"agents can hand tasks on at most {MAX_AGENT_DEPTH} levels deep: do this one yourself")
+        if agent.busy:
+            raise ValueError(f"{agent.name} is already working on a task higher up the chain: do this one yourself")
+
+        emit = caller.on_event if caller is not None else None
+        where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1}
+        if emit:
+            emit({"event": "step", **where, "depth": 1, "from": [caller.name]})
+        # Its events show nested under the caller; ones from agents it hands work to keep their own names
+        agent.on_event = (lambda event: emit({**where, **event, "depth": event.get("depth", 0) + 1})) if emit else None
+        agent.cancel = caller.cancel if caller is not None else None
+        agent.depth = depth
+        # It spends from the caller's budget, and the caller's sees what it spent
+        agent.parent_budget = caller.budget if caller is not None else None
+        deadline = getattr(caller, "_deadline", None)
+        remaining = None if deadline is None else max(0.001, deadline - time.monotonic())
+        started = time.monotonic()
+        error = None
+        try:
+            return agent.message(task, save=False, timeout=remaining)
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"
+            raise
+        finally:
+            agent.on_event, agent.cancel, agent.depth, agent.parent_budget = None, None, 0, None
+            if emit:
+                emit({"event": "step_done", **where, "depth": 1, "elapsed": round(time.monotonic() - started, 3),
+                      "route": None, "next": [], "cost": agent.last_cost or None, **({"error": error} if error else {})})
+
+
+def _rebuild(messages: List[Message]) -> None:
+    """
+    After earlier messages were edited: send every turn rebuilt from its text and tool calls, not as the
+    provider returned it. Claude's thinking blocks are only valid after the exact conversation that
+    produced them, so turns that keep them after an edit would be refused.
+    """
+    for message in messages:
+        message.raw = None
 
 
 def _replay(turns: List[Turn]) -> List[Message]:

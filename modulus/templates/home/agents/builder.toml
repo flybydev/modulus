@@ -1,32 +1,36 @@
+# The flow builder: describe an application, and it writes the agents, flows, deployment and tools.
+# See prompts/builder.prompt for how it works, and flows/build.toml for the checks around it.
 [agent]
-description = "Writes agents, flows and deployments into this project from a description"
+description = "Writes agents, flows and deployments into this project from a description, and tries them"
 prompt = "@file:prompts/builder.prompt"
-llm = "qwen"
-tools = ["list_project", "read_file", "create_agent", "create_flow", "create_deployment", "write_file", "try_tool",
-         "check_project"]
+llm = "strong"
+tools = ["list_project", "read_file", "search", "create_agent", "create_flow", "create_deployment", "write_file",
+         "edit_file", "try_tool", "try_flow", "check_project"]
 memory = ["session"]
-# Reading what exists, then writing a few files and fixing them, takes many tool calls
-max_tool_iterations = 24
+# Reading what exists, then writing several files, trying them and fixing them, takes many tool calls
+max_tool_iterations = 60
+# Once a request's prompt reaches this many tokens, older work in it is shortened
+compact_at = 150000
+# The most one request may cost, in dollars (try_flow runs count too)
+max_cost = 4.0
 
-[provider.ollama]
-type = "ollama"
-base_url = "@var:OLLAMA_URL"   # set in modulus.toml
+# The provider and model come from modulus.toml's [vars] (PROVIDER, MODEL_STRONG)
+[provider.main]
+type = "@var:PROVIDER"
+project = "@var:GCP_PROJECT"
+location = "@var:GCP_LOCATION"
 
-[llm.qwen]
-provider = "ollama"
-model = "qwen3:14b"
-temperature = 0.2
-# Thinking counts against max_tokens, so leave room for it and the files it writes
-max_tokens = 8192
-num_ctx = 32768
-# Thinking before every tool call made a small app take 16 minutes instead of one, and didn't build it better
-think = false
+[llm.strong]
+provider = "main"
+model = "@var:MODEL_STRONG"
+max_tokens = 32768
 
 # The conversation so far, so follow-ups ("now give it a chat page") build on what it made
 [memory.session]
 type = "conversation"
-max_turns = 10
-ttl_minutes = 240
+max_turns = 20
+ttl_minutes = 480
+tool_result_chars = 1500
 
 [tool.list_project]
 type = "function"
@@ -35,6 +39,10 @@ function = "functions/builder.list_project"
 [tool.read_file]
 type = "function"
 function = "functions/builder.read_file"
+
+[tool.search]
+type = "function"
+function = "functions/builder.search"
 
 [tool.create_agent]
 type = "function"
@@ -52,9 +60,17 @@ function = "functions/builder.create_deployment"
 type = "function"
 function = "functions/builder.write_file"
 
+[tool.edit_file]
+type = "function"
+function = "functions/builder.edit_file"
+
 [tool.try_tool]
 type = "function"
 function = "functions/builder.try_tool"
+
+[tool.try_flow]
+type = "function"
+function = "functions/builder.try_flow"
 
 [tool.check_project]
 type = "function"

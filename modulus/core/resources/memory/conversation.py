@@ -6,8 +6,10 @@
 Conversation memory: the last `max_turns` turns of each session, kept in RAM.
 
 A session is whatever `session_id` the caller sends with a request. Each agent keeps its own
-history within a session, so a flow of several agents doesn't mix their turns. Sessions idle for
-longer than `ttl_minutes` are forgotten.
+history within a session, so a flow of several agents doesn't mix their turns, unless the memory
+is shared (`shared = "<name>"`): then every agent whose memory has that name sees one history, the
+session's turns in order, whichever agent answered them. Sessions idle for longer than
+`ttl_minutes` are forgotten.
 """
 import threading
 import time
@@ -16,12 +18,19 @@ from typing import Any, Deque, Dict, List, Tuple
 
 from modulus.core.resources.memory.memory import ConversationMemory, Turn
 
+# The history's key in a shared memory, in place of an agent's name
+SHARED = "*"
+
 
 class LocalConversationMemory(ConversationMemory):
     type = "conversation"
 
-    def __init__(self, name: str, max_turns: int = 20, ttl_minutes: float = 60):
+    def __init__(self, name: str, max_turns: int = 20, ttl_minutes: float = 60, shared: bool = False,
+                 tool_result_chars: int = 300):
         super().__init__(name)
+        self.shared = shared
+        # How much of each tool call's result a turn keeps, for the agent to see in later requests
+        self.tool_result_chars = tool_result_chars
         self.max_turns = max_turns
         self.ttl = ttl_minutes * 60
         self.lock = threading.Lock()
@@ -39,14 +48,17 @@ class LocalConversationMemory(ConversationMemory):
             del self._turns[key]
         return self._last_used.pop(session_id, None) is not None or bool(keys)
 
+    def _key(self, session_id: str, agent: str) -> Tuple[str, str]:
+        return (session_id, SHARED if self.shared else agent)
+
     def history(self, session_id: str, agent: str) -> List[Turn]:
         with self.lock:
             self._expire()
-            return list(self._turns.get((session_id, agent), ()))
+            return list(self._turns.get(self._key(session_id, agent), ()))
 
     def append(self, session_id: str, agent: str, turn: Turn) -> None:
         with self.lock:
-            self._turns.setdefault((session_id, agent), deque(maxlen=self.max_turns)).append(turn)
+            self._turns.setdefault(self._key(session_id, agent), deque(maxlen=self.max_turns)).append(turn)
             self._last_used[session_id] = time.time()
 
     def sessions(self) -> List[Dict[str, Any]]:

@@ -12,9 +12,29 @@ from modulus.core.resources.llm.messages import Message, LLMResponse, ToolCall
 from modulus.core.resources.tool import ToolSpec
 
 SAMPLING_PARAMS = ("temperature", "top_p", "top_k")
+DEFAULT_MAX_TOKENS = 16000
+# Models whose refusals the API can retry on another model itself (`fallbacks: "default"`)
+FALLBACK_MODELS = ("claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5")
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Blocks from before a mid-reply fallback that aren't sent back (the model that took over never saw them)
+BEFORE_FALLBACK_DROPPED = ("thinking", "redacted_thinking", "tool_use", "server_tool_use")
 
 
 class AnthropicLLM(LLM):
+    """
+    Claude through the Messages API.
+
+    - Prompt caching is on: each request marks its end as cacheable, so the next request in a tool
+      loop reads everything before it from the cache.
+    - Thinking is adaptive. When someone watches (on_delta), the reply streams with a summary of the
+      thinking; `thinking = "off"` sends no thinking setting (for models that don't take adaptive).
+      `effort` ("low" ... "max") sets how hard it thinks.
+    - An assistant turn goes back to the API exactly as it came (Message.raw), thinking blocks included,
+      as the API requires within a request.
+    - On models that support it, a refusal is retried server-side on the model Anthropic recommends for
+      that kind of refusal (`fallbacks = "default"`, the default; `fallbacks = "off"` turns it off).
+    """
+
     def __init__(self, provider: AnthropicProvider, model: str, params: dict = {}):
         super().__init__(provider, model, params)
         self.model = model
@@ -39,6 +59,9 @@ class AnthropicLLM(LLM):
             if msg.role == "user":
                 out.append({"role": "user", "content": msg.content})
             elif msg.role == "assistant":
+                if msg.raw and msg.raw.get("provider") == "anthropic":
+                    out.append({"role": "assistant", "content": msg.raw["content"]})
+                    continue
                 blocks: List[Dict[str, Any]] = []
                 if msg.content:
                     blocks.append({"type": "text", "text": msg.content})
@@ -76,32 +99,92 @@ class AnthropicLLM(LLM):
     def _to_tools(tools: List[ToolSpec]) -> List[Dict[str, Any]]:
         return [{"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools]
 
+    def _fallbacks(self) -> bool:
+        setting = self.params.get("fallbacks", "default")
+        return setting not in ("off", False) and self.model in FALLBACK_MODELS and \
+            getattr(self.provider, "first_party", True)
+
+    def build_request(self, messages: List[Message], system: Optional[str], tools: Optional[List[ToolSpec]],
+                      stream: bool, timeout: Optional[float]) -> Dict[str, Any]:
+        request: Dict[str, Any] = dict(
+            model=self.model,
+            max_tokens=self.params.get("max_tokens") or DEFAULT_MAX_TOKENS,
+            messages=self._to_messages(messages),
+            # The end of each request becomes a cache entry the next request in the loop reads from
+            cache_control={"type": "ephemeral"},
+        )
+        if system:
+            request["system"] = system
+        if tools:
+            request["tools"] = self._to_tools(tools)
+        if timeout is not None:
+            request["timeout"] = timeout
+        if self.params.get("thinking") not in ("off", False):
+            # Summarized when someone watches, so the thinking can be shown as it's written
+            request["thinking"] = {"type": "adaptive", **({"display": "summarized"} if stream else {})}
+        if self.params.get("effort"):
+            request["output_config"] = {"effort": self.params["effort"]}
+        if self._fallbacks():
+            request["betas"] = [FALLBACK_BETA]
+            request["fallbacks"] = "default"
+        return request
+
     def chat(self, messages: List[Message], system: Optional[str] = None,
              tools: Optional[List[ToolSpec]] = None, on_delta=None, timeout=None) -> LLMResponse:
-        # Not streamed yet: on_delta is never called (see LLM.chat)
-        max_tokens = self.params.get('max_tokens')
-        if max_tokens is None:
-            max_tokens = 1024
+        request = self.build_request(messages, system, tools, on_delta is not None, timeout)
+        client = self.provider.get_client()
+        api = client.beta.messages if "betas" in request else client.messages
+        if on_delta is None:
+            return self._read(api.create(**request))
+        # Leaving the `with` closes the connection, also when on_delta raises (the request was stopped)
+        with api.stream(**request) as stream:
+            for event in stream:
+                if event.type == "content_block_delta":
+                    if event.delta.type == "thinking_delta" and event.delta.thinking:
+                        on_delta("thinking", event.delta.thinking)
+                    elif event.delta.type == "text_delta" and event.delta.text:
+                        on_delta("text", event.delta.text)
+            return self._read(stream.get_final_message())
 
-        response = self.provider.get_client().messages.create(
-            timeout=timeout if timeout is not None else NOT_GIVEN,
-            messages=self._to_messages(messages),
-            system=system or NOT_GIVEN,
-            tools=self._to_tools(tools) if tools else NOT_GIVEN,
-            model=self.model,
-            max_tokens=max_tokens,
-        )
+    @staticmethod
+    def _read(response) -> LLMResponse:
+        content = list(response.content)
+        # After a fallback mid-reply, what came before the switch is kept only as text
+        last_fallback = max((i for i, b in enumerate(content) if b.type == "fallback"), default=None)
+        if last_fallback is not None:
+            content = [b for i, b in enumerate(content)
+                       if i > last_fallback or b.type not in BEFORE_FALLBACK_DROPPED + ("fallback",)]
 
-        text_parts = []
-        tool_calls = []
-        for block in response.content:
+        text_parts, thinking_parts, tool_calls = [], [], []
+        for block in content:
             if block.type == "text":
                 text_parts.append(block.text)
+            elif block.type == "thinking" and getattr(block, "thinking", ""):
+                thinking_parts.append(block.thinking)
             elif block.type == "tool_use":
                 tool_calls.append(ToolCall(id=block.id, name=block.name,
                                            arguments=block.input if isinstance(block.input, dict) else None,
                                            raw_arguments=None))
 
+        stop_reason = response.stop_reason
+        text = "".join(text_parts)
+        if stop_reason == "refusal":
+            details = getattr(response, "stop_details", None)
+            category = getattr(details, "category", None)
+            text = text or f"[The model declined this request{f' ({category})' if category else ''}]"
+            tool_calls = []
+        elif stop_reason == "max_tokens" and tool_calls:
+            # A tool call cut off by max_tokens may have incomplete arguments: don't run it
+            tool_calls = []
+
         usage = getattr(response, "usage", None)
-        return LLMResponse(text="".join(text_parts), tool_calls=tool_calls, stop_reason=response.stop_reason,
-                           input_tokens=getattr(usage, "input_tokens", None), output_tokens=getattr(usage, "output_tokens", None))
+        cached = getattr(usage, "cache_read_input_tokens", None) or 0
+        written = getattr(usage, "cache_creation_input_tokens", None) or 0
+        uncached = getattr(usage, "input_tokens", None)
+        # input_tokens is only the part not read from or written to the cache: the prompt is all three
+        prompt = None if uncached is None else uncached + cached + written
+        raw = {"provider": "anthropic",
+               "content": [b.model_dump(mode="json", exclude_none=True) for b in content]}
+        return LLMResponse(text=text, tool_calls=tool_calls, stop_reason=stop_reason, thinking="\n\n".join(thinking_parts),
+                           input_tokens=prompt, output_tokens=getattr(usage, "output_tokens", None),
+                           cached_input_tokens=cached, cache_write_tokens=written, raw=raw)

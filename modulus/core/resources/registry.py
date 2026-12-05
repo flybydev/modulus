@@ -9,7 +9,7 @@ To add a backend: implement a Provider, and optionally an LLM and/or EmbeddingMo
 then register them here. `None` means the backend does not support that resource.
 """
 from dataclasses import dataclass
-from typing import Optional, Type
+from typing import Optional, Tuple, Type
 
 from modulus.core.resources.provider import Provider, OpenAIProvider, AnthropicProvider, OllamaProvider, GeminiProvider, VertexProvider
 from modulus.core.resources.llm import LLM, OpenAILLM, AnthropicLLM, OllamaLLM, GeminiLLM
@@ -22,13 +22,15 @@ class Backend:
     llm: Optional[Type[LLM]] = None
     embedding: Optional[Type[EmbeddingModel]] = None
     requires_api_key: bool = True
+    # Environment variables the provider's SDK reads its key from when the block sets no api_key
+    key_env: Tuple[str, ...] = ()
 
 
 BACKENDS = {
-    "openai": Backend(OpenAIProvider, OpenAILLM, OpenAIEmbeddingModel),
-    "anthropic": Backend(AnthropicProvider, AnthropicLLM, None),
+    "openai": Backend(OpenAIProvider, OpenAILLM, OpenAIEmbeddingModel, key_env=("OPENAI_API_KEY",)),
+    "anthropic": Backend(AnthropicProvider, AnthropicLLM, None, key_env=("ANTHROPIC_API_KEY",)),
     "ollama": Backend(OllamaProvider, OllamaLLM, OllamaEmbeddingModel, requires_api_key=False),
-    "gemini": Backend(GeminiProvider, GeminiLLM, GeminiEmbeddingModel),
+    "gemini": Backend(GeminiProvider, GeminiLLM, GeminiEmbeddingModel, key_env=("GEMINI_API_KEY", "GOOGLE_API_KEY")),
     "vertex": Backend(VertexProvider, GeminiLLM, GeminiEmbeddingModel, requires_api_key=False),
 }
 

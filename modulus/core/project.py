@@ -71,6 +71,14 @@ class Project:
     # Files that couldn't be read: relative path -> what's wrong
     errors: Dict[str, str] = field(default_factory=dict)
 
+    def resolve(self, value: Any) -> Any:
+        """`@env:NAME` and `@var:NAME` resolved (None when unset); anything else as it is."""
+        if isinstance(value, str) and value.startswith("@env:"):
+            return os.environ.get(value[len("@env:"):])
+        if isinstance(value, str) and value.startswith("@var:"):
+            return self.vars.values.get(value[len("@var:"):])
+        return value
+
     def agent_resources(self, name: str) -> Dict[str, Any]:
         """An agent's blocks plus the project's [vars], in the shape the build functions take."""
         return {**self.agents[name], "vars": {"vars": self.vars}}
@@ -108,7 +116,14 @@ class Project:
             flow = self.flows.get(flow_name)
             if flow is not None:
                 names.extend(step.agent for step in flow.steps.values() if step.is_agent)
-        return list(dict.fromkeys(names))
+        names = list(dict.fromkeys(names))
+        # And the agents their agent tools hand tasks to, however deep
+        for name in names:   # grows as it goes
+            for tool in self.agents.get(name, {}).get("tool", {}).values():
+                target = tool.params.get("agent") if tool.type == "agent" else None
+                if isinstance(target, str) and target not in names:
+                    names.append(target)
+        return names
 
 
 def load_project(root: Union[str, Path] = ".", overrides: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
@@ -158,5 +173,15 @@ def load_project(root: Union[str, Path] = ".", overrides: Optional[Dict[Tuple[st
             else:
                 attempt(kind, name, lambda text, where, n=name: project.deployments.__setitem__(
                     n, parser.parse_deployment_text(n, text, where)))
+
+    # A provider's type and a model can come from [vars] or the environment, so one line in
+    # modulus.toml switches every agent that uses it (model = "@var:MODEL_STRONG"). A reference
+    # that can't be resolved stays as written, for `modulus verify` to point out.
+    for blocks in project.agents.values():
+        for config in blocks.get("provider", {}).values():
+            config.type = project.resolve(config.type) or config.type
+        for section in ("llm", "embedding"):
+            for config in blocks.get(section, {}).values():
+                config.model = project.resolve(config.model) or config.model
 
     return project

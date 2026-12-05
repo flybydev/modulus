@@ -1,0 +1,82 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Asking the person who sent a request a question while it runs, and waiting for the answer: to
+approve a command, or to settle something only they know.
+
+The runtime that took the request (the terminal chat) sets an asker for it with `asking(...)`;
+tools call `ask_user(...)`. A request that came from somewhere no one is watching (an API call, a
+text node) has no asker, and ask_user raises NoOneToAsk, which an agent sees as a tool error.
+
+    from modulus.core.resources.human import ask_user
+
+    @function("Delete a branch")
+    def delete_branch(name: str) -> str:
+        if ask_user(f"Delete branch {name}?", ["yes", "no"]) != "yes":
+            return "The user said no"
+        ...
+
+The asker is a context variable, so it follows the request into the threads a flow starts for step
+timeouts (they run with a copy of the context), and not into other requests.
+"""
+import contextvars
+from contextlib import contextmanager
+from typing import Callable, Iterator, List, Optional
+
+# (question, choices or None) -> the answer: one of the choices, or what the person typed instead
+Asker = Callable[[str, Optional[List[str]]], str]
+
+_asker: contextvars.ContextVar[Optional[Asker]] = contextvars.ContextVar("modulus_asker", default=None)
+
+
+class NoOneToAsk(Exception):
+    """The request didn't come from anywhere a person can answer (an API call, a text node)."""
+
+    def __init__(self):
+        super().__init__("no one can answer questions here: this request didn't come from a terminal chat")
+
+
+def can_ask() -> bool:
+    return _asker.get() is not None
+
+
+def ask_user(question: str, choices: Optional[List[str]] = None) -> str:
+    """
+    Ask the person running this request, and wait for the answer. With `choices`, the answer is
+    one of them, unless they typed something else (an explanation, "no, do X instead"), which
+    comes back as typed. Raises NoOneToAsk when no one is there.
+    """
+    asker = _asker.get()
+    if asker is None:
+        raise NoOneToAsk()
+    return asker(question, list(choices) if choices else None)
+
+
+@contextmanager
+def asking(asker: Optional[Asker]) -> Iterator[None]:
+    """Let the code run inside ask the person through `asker` (None: no one to ask)."""
+    token = _asker.set(asker)
+    try:
+        yield
+    finally:
+        _asker.reset(token)
+
+
+def pick(answer: str, choices: Optional[List[str]]) -> str:
+    """
+    Read a typed answer against the choices: a number ("2"), a choice ("yes"), or the start of one
+    ("y"). Anything else is returned as typed, so the person can explain instead of choosing.
+    """
+    text = answer.strip()
+    if not choices:
+        return text
+    if text.isdigit() and 1 <= int(text) <= len(choices):
+        return choices[int(text) - 1]
+    lowered = text.lower()
+    exact = [c for c in choices if c.lower() == lowered]
+    if exact:
+        return exact[0]
+    starts = [c for c in choices if lowered and c.lower().startswith(lowered)]
+    return starts[0] if len(starts) == 1 else text

@@ -116,6 +116,33 @@ def test_fan_out_waits_for_every_branch_before_joining():
     assert result.output == "D"
 
 
+def test_a_gate_that_can_send_branches_back_still_waits_for_all_of_them():
+    text = '''
+[step.plan]
+agent = "plan"
+next = ["a", "b", "c"]
+[step.a]
+agent = "a"
+next = ["gate"]
+[step.b]
+agent = "b"
+next = ["gate"]
+[step.c]
+agent = "c"
+next = ["gate"]
+[step.gate]
+agent = "gate"
+routes = [{ label = "ok", to = "@exit", when = "x" }, { label = "a", to = "a", when = "y" },
+          { label = "b", to = "b", when = "y" }, { label = "c", to = "c", when = "y" }]
+'''
+    team = agents(plan=["P"], a=["A"], b=["B"], c=["C"], gate=["ROUTE: ok"])
+    flow = Flow(TomlParser().parse_flow_text("f", text), team)
+    result = flow.run("go")
+    assert [t["step"] for t in result.trace] == ["plan", "a", "b", "c", "gate"]
+    assert all(f"## From {x}" in last_input(team["gate"]) for x in "abc")
+    assert flow.loops == {("gate", "a"), ("gate", "b"), ("gate", "c")}
+
+
 def test_parallel_ends_are_combined():
     team = agents(a=["A"], b=["B"], c=["C"])
     flow = Flow(FlowConfig("f", steps={

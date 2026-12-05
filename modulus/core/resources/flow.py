@@ -23,6 +23,7 @@ several branches lead to waits for all of them.
 A `flow` step runs another flow of the project on what it receives, and its output is that flow's.
 With an agent step whose routes lead to flow steps, an agent can choose which flow handles a request.
 """
+import contextvars
 import json
 import os
 import re
@@ -37,7 +38,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from modulus.core.models.flow import EXIT, ConditionConfig, EdgeConfig, FlowConfig, RouteConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.nodes.text import as_text, json_path, loads_loose
-from modulus.core.resources.agent import Agent, Stopped
+from modulus.core.resources.agent import Agent, Budget, Stopped
 
 MAX_STEP_RUNS = 200
 # step_done events carry the start of the step's output, for watching a run
@@ -189,15 +190,47 @@ def take_edges(edges: List[EdgeConfig], output: str) -> Tuple[List[str], List[st
 
 
 def back_edges(flow: FlowConfig, starts: List[str]) -> Set[Tuple[str, str]]:
-    """Edges (from, to) that close a loop: they lead to a step still on the depth-first path."""
-    found: Set[Tuple[str, str]] = set()
+    """
+    Edges (from, to) that close a loop. First the edges that lead back nearer the start, to a step that
+    leads here: in plan → [a, b] → gate, with gate sending a or b back, gate → a and gate → b close the
+    loops and a → gate and b → gate stay forward, so the gate waits for both (a depth-first walk would
+    decide by which branch it saw first). Any loop that's left closes where a depth-first walk meets it.
+    """
+    targets = {name: [t for t in edge_targets(step) if t in flow.steps] for name, step in flow.steps.items()}
+    depth: Dict[str, int] = {}
+    layer = [name for name in starts if name in flow.steps]
+    for name in layer:
+        depth[name] = 0
+    while layer:
+        following = []
+        for name in layer:
+            for target in targets[name]:
+                if target not in depth:
+                    depth[target] = depth[name] + 1
+                    following.append(target)
+        layer = following
+
+    def reaches(start: str, goal: str) -> bool:
+        seen, stack = {start}, [start]
+        while stack:
+            for target in targets[stack.pop()]:
+                if target == goal:
+                    return True
+                if target not in seen:
+                    seen.add(target)
+                    stack.append(target)
+        return False
+
+    found: Set[Tuple[str, str]] = {(name, target) for name in targets for target in targets[name]
+                                   if name in depth and target in depth and depth[target] < depth[name]
+                                   and reaches(target, name)}
     done: Set[str] = set()
     on_path: Set[str] = set()
 
     def visit(name: str) -> None:
         on_path.add(name)
-        for target in edge_targets(flow.steps[name]):
-            if target not in flow.steps:
+        for target in targets[name]:
+            if (name, target) in found:
                 continue
             if target in on_path:
                 found.add((name, target))
@@ -326,7 +359,8 @@ class Flow:
 
     def run(self, input_text: str, session_id: Optional[str] = None, query: Optional[str] = None,
             on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
-            cancel: Optional[threading.Event] = None, depth: int = 0, checkpoint=None) -> FlowResult:
+            cancel: Optional[threading.Event] = None, depth: int = 0, checkpoint=None,
+            budget: Optional[Budget] = None) -> FlowResult:
         """
         Run the flow on `input_text`. `on_event` is called as it goes: {"event": "step"} when a
         step starts, "tool" when its agent calls a tool, "retry" when it failed and runs again,
@@ -338,8 +372,12 @@ class Flow:
 
         With a `checkpoint` (modulus.core.runs), the flow's progress is saved before each step, and a flow
         that was stopped carries on from where it was: from the step that was running when it stopped.
+
+        `max_cost` under [flow] limits what one run's model calls may cost, in dollars; `budget` is the
+        budget of the flow step running this flow, which this run spends from too.
         """
         query = query if query is not None else input_text
+        budget = Budget(self.config.params.get("max_cost"), budget)
         emit = on_event or (lambda event: None)
         if not self.starts:
             what = "has no steps: add an agent to it" if not self.config.steps else "has no start step"
@@ -422,11 +460,12 @@ class Flow:
                         # In a loop an agent sees its previous answer, unless each round is a new piece of work
                         previous = last_output.get(name) if step.params.get("previous_answer", True) else None
                         reply = self._run_agent(agent, step, input_text, inbox, previous, session_id,
-                                                query, emit if on_event else None, where, cancel)
+                                                query, emit if on_event else None, where, cancel, budget)
                     elif step.is_flow:
                         reply = self._run_subflow(step, input_text, inbox, last_output, session_id, query,
                                                   emit if on_event else None, cancel, depth, entry,
-                                                  checkpoint.child(name) if checkpoint is not None else None)
+                                                  checkpoint.child(name) if checkpoint is not None else None,
+                                                  budget)
                     else:
                         reply = self._run_node(step, input_text, inbox, last_output, session_id, emit, where, cancel)
                     break
@@ -461,6 +500,8 @@ class Flow:
                 entry["turns"] = [dict(t) for t in agent.last_turns]
                 entry["warnings"] = list(agent.last_warnings)
                 entry["tokens"] = token_totals(agent.last_turns, agent.llm)
+                if agent.last_cost:
+                    entry["cost"] = round(agent.last_cost, 6)
             entry["elapsed"] = round(time.monotonic() - started, 3)
             trace.append(entry)
 
@@ -539,17 +580,20 @@ class Flow:
 
     def _run_agent(self, agent: Agent, step: StepConfig, input_text: str, inbox: List[Arrival],
                    previous: Optional[str], session_id: Optional[str], query: str, emit, where,
-                   cancel: Optional[threading.Event] = None) -> str:
+                   cancel: Optional[threading.Event] = None, budget: Optional[Budget] = None) -> str:
         message = self._compose(input_text, inbox, previous)
         # Only when someone is watching: it also makes the agent stream its reply
-        agent.on_event = (lambda event: emit({**event, **where})) if emit else None
+        # The event's own step and agent win: an agent it hands a task to reports under its own name
+        agent.on_event = (lambda event: emit({**where, **event})) if emit else None
         agent.cancel = cancel
+        agent.parent_budget = budget
         try:
             return agent.message(message, injected_prompt=route_prompt(step.routes), session_id=session_id,
                                  query=query, save=False, timeout=step.timeout)
         finally:
             agent.on_event = None
             agent.cancel = None
+            agent.parent_budget = None
 
     @staticmethod
     def _finished(result: FlowResult, checkpoint) -> FlowResult:
@@ -591,7 +635,7 @@ class Flow:
 
     def _run_subflow(self, step: StepConfig, input_text: str, inbox: List[Arrival], outputs: Dict[str, str],
                      session_id: Optional[str], query: str, emit, cancel: Optional[threading.Event],
-                     depth: int, entry: Dict[str, Any], checkpoint=None) -> str:
+                     depth: int, entry: Dict[str, Any], checkpoint=None, budget: Optional[Budget] = None) -> str:
         """
         Run the flow a flow step names. It gets what an agent step would (the request, and what led
         here), or its `input` template filled in; `query` (what memories save) stays the user's.
@@ -612,7 +656,7 @@ class Flow:
         def run(stop: Optional[threading.Event]) -> str:
             try:
                 result = flow.run(text, session_id=session_id, query=query, on_event=nested, cancel=stop,
-                                  depth=depth + 1, checkpoint=checkpoint)
+                                  depth=depth + 1, checkpoint=checkpoint, budget=budget)
             except FlowError as e:
                 entry["trace"] = e.trace
                 if e.stopped:
@@ -633,7 +677,8 @@ class Flow:
             except BaseException as e:
                 result["error"] = e
 
-        worker = threading.Thread(target=work, daemon=True)
+        # With a copy of the context, so tools in it can still ask the person running the request (human.py)
+        worker = threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True)
         worker.start()
         deadline = time.monotonic() + step.timeout
         while worker.is_alive() and time.monotonic() < deadline:
@@ -669,7 +714,8 @@ class Flow:
             except BaseException as e:
                 result["error"] = e
 
-        worker = threading.Thread(target=work, daemon=True)
+        # With a copy of the context, so tools in it can still ask the person running the request (human.py)
+        worker = threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True)
         worker.start()
         worker.join(step.timeout)
         if worker.is_alive():

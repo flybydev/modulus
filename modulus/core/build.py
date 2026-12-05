@@ -15,10 +15,14 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from modulus.core.resources.registry import get_backend
 from modulus.core.resources.provider import Provider
 from modulus.core.resources.llm import LLM
+from modulus.core.resources.llm.prices import price_for
 from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.memory import LocalConversationMemory, LocalMemory, Memory
 from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool
 from modulus.core.resources.tool import Function, Tool
+
+# Conversation memories that agents share (`shared = "<name>"`), by that name, across every agent built
+_shared_conversations: Dict[str, Any] = {}
 
 VECTOR_MEMORY_TYPES = {"local"}
 CONVERSATION_MEMORY_TYPES = {"conversation"}
@@ -70,6 +74,8 @@ def build_llms(config_data: Dict[str, Any], providers: Dict[str, Provider]) -> D
 
         main_params = {"temperature": llm_config.temperature, "max_tokens": llm_config.max_tokens}
         llms[name] = backend.llm(providers[llm_config.provider], llm_config.model, main_params | llm_config.params)
+        vars_config = config_data.get("vars", {}).get("vars")
+        llms[name].price = price_for(llm_config.model, llm_config.params, vars_config.prices if vars_config else None)
     return llms
 
 
@@ -117,11 +123,20 @@ def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingM
             memories[name] = previous
             continue
         if memory_config.type in CONVERSATION_MEMORY_TYPES:
+            shared = params.get("shared")
+            existing = _shared_conversations.get(str(shared)) if shared else None
+            if existing is not None and existing.signature == signature:
+                memories[name] = existing
+                continue
             memories[name] = LocalConversationMemory(
                 name,
                 max_turns=int(params.get("max_turns", 20)),
                 ttl_minutes=float(params.get("ttl_minutes", 60)),
+                shared=bool(shared),
+                tool_result_chars=int(params.get("tool_result_chars", 300)),
             )
+            if shared:
+                _shared_conversations[str(shared)] = memories[name]
         elif memory_config.type in VECTOR_MEMORY_TYPES:
             embedder = embeddings.get(memory_config.embedding or "")
             if embedder is None:
@@ -198,6 +213,10 @@ def load_prompt(value: str) -> str:
     return value
 
 
+# Loaded function files: real path -> (modification time, module)
+_function_modules: Dict[str, Tuple[int, Any]] = {}
+
+
 def load_function(function_path: str):
     """
     Load a function given a path like 'functions/foo.foofn' relative to the project directory,
@@ -205,13 +224,24 @@ def load_function(function_path: str):
     """
     module_path_str, fn_name = function_path.rsplit('.', 1)
     module_file_path = os.path.join(*module_path_str.replace('.', '/').split('/')) + ".py"
+    if module_path_str.startswith("/"):
+        module_file_path = "/" + module_file_path
 
     if not os.path.isfile(module_file_path):
         raise FileNotFoundError(f"Module file not found at: {module_file_path}")
 
-    spec = importlib.util.spec_from_file_location("_modulus_dynamic_module", module_file_path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # One module per file, loaded again only when the file changes: tools from the same file share
+    # its module-level state (what a file-reading tool read, for the editing tool to check)
+    key = os.path.realpath(module_file_path)
+    stamp = os.stat(key).st_mtime_ns
+    cached = _function_modules.get(key)
+    if cached is not None and cached[0] == stamp:
+        module = cached[1]
+    else:
+        spec = importlib.util.spec_from_file_location("_modulus_dynamic_module", module_file_path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _function_modules[key] = (stamp, module)
 
     fn = getattr(module, fn_name, None)
     if fn is None:
@@ -228,6 +258,10 @@ def build_tools(config_data: Dict[str, Any], memories: Dict[str, Memory]) -> Dic
             if function.startswith("@builtin:"):
                 raise NotImplementedError(f"Tool {name} calling builtin functions, not implemented")
             tools[name] = Function(name, load_function(function), description=description)
+        elif tool_config.type == "agent":
+            # Linked to the built agent by build_flows, once every agent exists
+            from modulus.core.resources.agent import AgentTool
+            tools[name] = AgentTool(name, tool_config.params.get("agent"), description=description)
         elif tool_config.type in ("vector_lookup", "memory_write"):
             tool_class = VectorLookupTool if tool_config.type == "vector_lookup" else MemoryWriteTool
             tools[name] = tool_class(name, memories[tool_config.params.get("memory")], description=description)
@@ -259,6 +293,9 @@ def build_agent(name: str, config_data: Dict[str, Any], reuse_memories: Optional
         memories=[memories[m] for m in agent_config.memory],
         remember=agent_config.params.get("remember", "exchanges"),
         today=bool(agent_config.params.get("today", True)),
+        max_cost=agent_config.params.get("max_cost"),
+        context=load_function(agent_config.params["context"]) if agent_config.params.get("context") else None,
+        compact_at=agent_config.params.get("compact_at"),
     )
     return agent, memories
 
@@ -280,6 +317,13 @@ def build_flows(project, flow_names: Iterable[str], reuse_memories: Optional[Dic
             raise ValueError(f"No agent named '{agent_name}' (agents/{agent_name}.toml)")
         agents[agent_name], memories[agent_name] = build_agent(
             agent_name, project.agent_resources(agent_name), (reuse_memories or {}).get(agent_name))
+
+    # Agents that agent tools hand tasks to (flow_agents includes them)
+    from modulus.core.resources.agent import AgentTool
+    for agent in agents.values():
+        for tool in agent.tools.values():
+            if isinstance(tool, AgentTool):
+                tool.agent = agents[tool.agent_name]
 
     node_types = load_node_types(project.root)
     flows = {}

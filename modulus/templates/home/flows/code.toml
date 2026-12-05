@@ -1,0 +1,114 @@
+[flow]
+description = "Answer questions about the code, or change it: a cheap agent picks who handles each request, and changes are tested"
+start = "rules"
+# How many times the lead agent is sent back when the tests fail after its change
+max_rounds = 3
+on_max_rounds = "give_up"
+# The most one request may cost, in dollars, across every agent in it
+max_cost = 5.0
+
+# A leading @ask, @quick or @task (@deep) picks the route without asking a model
+[step.rules]
+type = "function"
+function = "functions/code.route_rules"
+next = [
+    { to = "triage", if = { json = "route", value = "triage" } },
+    { to = "route", else = true },
+]
+
+# A cheap model picks the route: JSON with the route and how sure it is
+[step.triage]
+agent = "coder_triage"
+retries = 1
+next = ["route"]
+# If it fails anyway, the lead agent takes the request
+on_error = "route"
+
+# Settles the route: the rules' or the triage agent's, but anything unreadable, unknown or unsure goes
+# to the lead agent ("task"), so a routing mistake costs money rather than a wrong answer
+[step.route]
+type = "function"
+function = "functions/code.route"
+next = [
+    { to = "ask", if = { json = "route", value = "ask" } },
+    { to = "baseline", else = true },
+]
+
+# Questions: answered without changing anything
+[step.ask]
+agent = "coder_ask"
+
+# Before a change: the tests' results on the files as they are, so only new failures count
+[step.baseline]
+type = "function"
+function = "functions/code.baseline"
+timeout = 900
+next = [
+    { to = "quick", if = { json = "route", value = "quick" } },
+    { to = "lead", else = true },
+]
+
+# Small, fully specified changes, on a mid-priced model. It hands the request to the lead agent
+# (ESCALATE:) when it turns out not to be small
+[step.quick]
+agent = "coder_quick"
+next = [
+    { to = "lead", if = { regex = "^\\s*ESCALATE:" } },
+    { to = "check_quick", else = true },
+]
+
+[step.check_quick]
+type = "function"
+function = "functions/code.check"
+timeout = 900
+next = [
+    { to = "quick_done", if = { json = "verdict", value = "done" } },
+    # The tests fail after the quick change: the lead agent takes over, with the change still in place
+    { to = "lead", else = true },
+]
+
+[step.quick_done]
+type = "template"
+template = "{from.quick}"
+
+# Everything else: the lead agent, on the strongest model, which hands work to cheaper agents itself
+[step.lead]
+agent = "coder"
+next = ["check"]
+
+# After the lead's change: new test failures send it back (up to max_rounds), and a change of
+# REVIEW_LINES lines or more goes to the reviewer first
+[step.check]
+type = "function"
+function = "functions/code.check"
+timeout = 900
+next = [
+    { to = "done", if = { json = "verdict", value = "done" } },
+    { to = "review", if = { json = "verdict", value = "review" } },
+    { to = "lead", else = true },
+]
+
+# A careful read of the change (the diff since the baseline) against the request, on the strongest model
+[step.review]
+agent = "coder_review"
+routes = [
+    { label = "approved", to = "done", when = "No problems that need fixing before the change is reported" },
+    { label = "revise", to = "lead", when = "Real problems: a bug, a missed requirement, a broken convention or test" },
+]
+
+[step.done]
+type = "template"
+template = "{from.lead}"
+
+# The tests still fail after max_rounds: the lead's last summary, and what's still failing
+[step.give_up]
+type = "template"
+template = """{from.lead}
+
+---
+
+The tests still fail after 3 rounds of fixing (`{input.command}`): {input.summary}
+
+New failures: {input.new_failures}
+
+The changes are still in the workspace (`git diff` shows them). Tell me how to proceed."""

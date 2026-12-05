@@ -413,10 +413,21 @@ class TomlParser():
 
     def parse_project_text(self, text: str, path: str = "modulus.toml") -> VarsConfig:
         """
-        Parse the project file, modulus.toml. It holds [vars] (values for @var:NAME).
+        Parse the project file, modulus.toml. It holds [vars] (values for @var:NAME) and [prices]
+        (what models cost, see modulus.core.resources.llm.prices).
         """
+        from modulus.core.resources.llm.prices import PRICE_KEYS
+
         doc = parse(text).unwrap()
         for section in doc:
-            if section != "vars":
-                _warn_unknown(section, ("vars",), path)
-        return self.parse_vars_block(doc.get("vars", {}))
+            if section not in ("vars", "prices"):
+                _warn_unknown(section, ("vars", "prices"), path)
+        config = self.parse_vars_block(doc.get("vars", {}))
+        for model, price in doc.get("prices", {}).items():
+            numbers = isinstance(price, dict) and all(
+                isinstance(v, (int, float)) and not isinstance(v, bool) for v in price.values())
+            if not numbers or not {"input", "output"} <= set(price) or not set(price) <= set(PRICE_KEYS):
+                raise ValueError(f'[prices] "{model}" must be like {{ input = 0.5, output = 3.0 }} (dollars per '
+                                 f"million tokens; also cached_input and cache_write)")
+            config.prices[model] = {k: float(v) for k, v in price.items()}
+        return config

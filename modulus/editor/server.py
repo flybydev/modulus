@@ -357,7 +357,7 @@ class Project:
                 self.layout_path.write_text(json.dumps(layouts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     def rename(self, kind: str, old: str, new: str) -> Optional[str]:
-        """Rename a file and update what refers to it: flow steps that use an agent, deployments that run a flow."""
+        """Rename a file and update what refers to it: flow steps and agent tools that use an agent, deployments that run a flow."""
         if not NAME_PATTERN.match(new or ""):
             return "Use letters, digits, - and _ only."
         if self.path(kind, new).exists():
@@ -372,6 +372,9 @@ class Project:
         if kind == "agent":
             self._update_refs("flow", lambda b: b["section"] == "step" and b["values"].get("agent") == old,
                               lambda b: b["values"].__setitem__("agent", new))
+            # Agent tools in other agents that hand tasks to it
+            self._update_refs("agent", lambda b: b["section"] == "tool" and b["values"].get("type") == "agent"
+                              and b["values"].get("agent") == old, lambda b: b["values"].__setitem__("agent", new))
         elif kind == "flow":
             def runs_old(b):
                 return b["section"] == "flow" and (b["values"].get("flow") or b["name"]) == old

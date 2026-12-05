@@ -1,0 +1,832 @@
+"""
+The coding agents' tools, and the steps of their flow that run without a model.
+
+Everything works in one folder, the workspace: CODER_WORKSPACE if it's set, else the folder
+`modulus run coder` was started in. Paths are relative to it and can't leave it.
+
+What runs without asking (the coder's permissions):
+- Reading anything in the workspace, and editing files in it when it's a git repository (git is
+  the undo). Outside a git repository, it asks once before the first change.
+- Commands in SAFE_COMMANDS: reading, searching, git's read-only commands, tests, linters and
+  type checkers. Any other command, or one using redirects or command substitution, asks first.
+
+These are guardrails against mistakes, not a sandbox: tests run whatever code the workspace holds,
+which the agents write. Work on code you trust, or run Modulus in a container.
+"""
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Annotated, Dict, List, Optional, Tuple
+
+from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
+from modulus.core.resources.tool import function
+
+SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+             "dist", "build", ".next", "target", ".tox", ".idea", ".DS_Store"}
+MAX_READ_LINES = 2000
+MAX_LINE_CHARS = 2000
+MAX_OUTPUT = 20000
+COMMAND_TIMEOUT = 120
+TEST_TIMEOUT = 900
+GUIDES = ("AGENTS.md", "CLAUDE.md")
+GUIDE_CHARS = 16000
+
+# Programs that run without asking: None for any arguments, else a check on the arguments
+GIT_READ = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "grep", "describe", "shortlog",
+            "reflog", "cat-file", "merge-base", "whatchanged"}
+TEST_WORDS = {"test", "tests", "lint", "typecheck", "check", "build", "vet", "fmt", "clippy"}
+
+
+def _git_safe(args: List[str]) -> bool:
+    if not args:
+        return False
+    if args[0] in GIT_READ:
+        return True
+    # Listing branches, remotes and stashes, not changing them
+    if args[0] == "branch":
+        return all(a in ("-a", "-r", "-v", "-vv", "--list", "--show-current", "--all") for a in args[1:])
+    if args[0] == "remote":
+        return all(a in ("-v", "show") for a in args[1:2])
+    if args[0] == "stash":
+        return args[1:2] in (["list"], ["show"])
+    return False
+
+
+def _python_safe(args: List[str]) -> bool:
+    # Tests and compile checks; running a script or `-c` code is anything at all, so it asks
+    return args[:2] in (["-m", "pytest"], ["-m", "unittest"], ["-m", "py_compile"], ["-m", "compileall"],
+                        ["-m", "mypy"], ["-m", "ruff"]) or args[:1] == ["--version"]
+
+
+SAFE_COMMANDS = {
+    **{name: None for name in ("ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "rg", "diff", "sort", "uniq",
+                               "cut", "tr", "which", "file", "stat", "tree", "du", "true", "basename", "dirname",
+                               "pytest", "ruff", "mypy", "pyright", "tsc", "eslint", "date", "cd", "nl")},
+    "find": lambda a: not {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fls"} & set(a),
+    "sed": lambda a: not any(x == "-i" or x.startswith("-i") or x.startswith("--in-place") for x in a),
+    "git": _git_safe,
+    "python": _python_safe,
+    "python3": _python_safe,
+    "npm": lambda a: a[:1] == ["test"] or (a[:1] == ["run"] and a[1:2] and a[1] in TEST_WORDS),
+    "go": lambda a: a[:1] and a[0] in ("test", "build", "vet", "fmt"),
+    "cargo": lambda a: a[:1] and a[0] in ("test", "build", "check", "clippy", "fmt"),
+    "uv": lambda a: a[:1] == ["run"] and _segment_safe(a[1:]),
+    "modulus": lambda a: a[:1] and a[0] in ("verify", "show", "plan", "--help"),
+}
+
+# Commands the person said not to ask about again, for as long as modulus runs
+_approved: set = set()
+# Files read in this session, with the modification time they had: editing needs a fresh read
+_read: Dict[Path, int] = {}
+# Whether edits outside a git repository were allowed (asked once)
+_edits_allowed: Dict[Path, bool] = {}
+# The todo list, one per workspace
+_todos: Dict[Path, List[str]] = {}
+# Test results before the current change: workspace -> {"state", "failing", "summary", ...}
+_baseline: Dict[Path, dict] = {}
+# The last test results, by the state of the files they ran on: a baseline that's already known
+_results: Dict[Tuple[Path, str], dict] = {}
+
+
+# ---------------------------------------------------------------------------
+# The workspace
+# ---------------------------------------------------------------------------
+
+def workspace() -> Path:
+    root = Path(os.environ.get("CODER_WORKSPACE") or os.environ.get("MODULUS_CWD") or os.getcwd()).resolve()
+    if root == Path.home().resolve() or root == Path(root.anchor):
+        raise ValueError(f"the workspace is {root}, which is too broad to work in: start `modulus run coder` "
+                         f"from inside a project folder, or set CODER_WORKSPACE")
+    return root
+
+
+def _resolve(path: str) -> Path:
+    """A path inside the workspace (relative to it, or absolute). Raises for one outside it."""
+    root = workspace()
+    full = (root / os.path.expanduser(path)).resolve()
+    if full != root and root not in full.parents:
+        raise ValueError(f"{path} is outside the workspace ({root}); paths are relative to it")
+    return full
+
+
+def _rel(path: Path) -> str:
+    return path.relative_to(workspace()).as_posix() or "."
+
+
+def _run(args: List[str], timeout: float = 30) -> Tuple[int, str]:
+    try:
+        done = subprocess.run(args, cwd=workspace(), capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat"})
+        return done.returncode, done.stdout + done.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def _is_git() -> bool:
+    return _run(["git", "rev-parse", "--is-inside-work-tree"], 10)[1].strip() == "true"
+
+
+def _clip_middle(text: str, limit: int = MAX_OUTPUT) -> str:
+    """Long output with its middle cut: commands put what matters at the start and the end."""
+    if len(text) <= limit:
+        return text
+    head, tail = limit // 4, limit - limit // 4
+    return f"{text[:head]}\n[... {len(text) - limit} characters cut ...]\n{text[-tail:]}"
+
+
+def _tree_state() -> str:
+    """A fingerprint of the workspace's files: changes when any tracked or new file changes."""
+    if not _is_git():
+        return ""
+    digest = hashlib.sha256()
+    for args in (["git", "rev-parse", "HEAD"], ["git", "status", "--porcelain", "--untracked-files=all"],
+                 ["git", "diff", "HEAD", "--binary"]):
+        digest.update(_run(args, 60)[1].encode())
+    for line in _run(["git", "ls-files", "--others", "--exclude-standard"], 30)[1].splitlines():
+        file = workspace() / line
+        if file.is_file():
+            digest.update(line.encode() + file.read_bytes())
+    return digest.hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Reading and finding
+# ---------------------------------------------------------------------------
+
+@function("Read a text file in the workspace. Lines come numbered (the numbers aren't part of the file). "
+          "Read part of a long file with offset and limit.")
+def read_file(path: Annotated[str, "File, relative to the workspace"],
+              offset: Annotated[int, "First line to read (1 is the first line)"] = 1,
+              limit: Annotated[int, f"How many lines to read (0: up to {MAX_READ_LINES})"] = 0) -> str:
+    file = _resolve(path)
+    if file.is_dir():
+        raise ValueError(f"{path} is a folder: use list_files")
+    if not file.is_file():
+        raise ValueError(f"{path} doesn't exist" + _did_you_mean(path))
+    try:
+        lines = file.read_text(encoding="utf-8").splitlines()
+    except UnicodeDecodeError:
+        raise ValueError(f"{path} isn't a text file")
+    _read[file] = file.stat().st_mtime_ns
+    start = max(1, offset)
+    count = limit if limit > 0 else MAX_READ_LINES
+    end = min(len(lines), start + count - 1)
+    shown = []
+    for n in range(start, end + 1):
+        line = lines[n - 1]
+        if len(line) > MAX_LINE_CHARS:
+            line = line[:MAX_LINE_CHARS] + f" [... {len(line) - MAX_LINE_CHARS} more characters]"
+        shown.append(f"{n:>6}\t{line}")
+    if not lines:
+        return f"({path} is empty)"
+    more = f"\n[{len(lines) - end} more lines: read on with offset={end + 1}]" if end < len(lines) else ""
+    return "\n".join(shown) + more
+
+
+def _did_you_mean(path: str) -> str:
+    name = Path(path).name
+    matches = [f for f in _files() if Path(f).name == name][:5]
+    return f". Files with that name: {', '.join(matches)}" if matches else ""
+
+
+def _files() -> List[str]:
+    """Every file in the workspace, git's ignored files left out, relative paths."""
+    if _is_git():
+        code, out = _run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], 60)
+        if code == 0:
+            return sorted({line for line in out.splitlines() if line and (workspace() / line).is_file()})
+    found = []
+    root = workspace()
+    for current, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+        found += [(Path(current) / f).relative_to(root).as_posix() for f in files]
+        if len(found) > 50000:
+            break
+    return sorted(found)
+
+
+def _glob_regex(pattern: str) -> "re.Pattern":
+    """A glob as a regex over relative paths: ** any folders (or none), * and ? within one name."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    # A bare name or *.py matches at any depth, like most people expect
+    return re.compile(out if "/" in pattern else "(?:.*/)?" + out)
+
+
+@function("Find files in the workspace by a glob pattern, like **/*.py or src/**/test_*.py. Files git ignores "
+          "are left out.")
+def list_files(pattern: Annotated[str, "Glob pattern; ** matches any folders"] = "**/*",
+               path: Annotated[str, "Folder to look in, relative to the workspace"] = ".") -> str:
+    base = _resolve(path)
+    prefix = "" if base == workspace() else _rel(base) + "/"
+    regex = _glob_regex(pattern)
+    matched = [f for f in _files() if f.startswith(prefix) and regex.fullmatch(f[len(prefix):])]
+    if not matched:
+        return f"No files match {pattern} in {path}"
+    shown = matched[:500]
+    more = f"\n[... and {len(matched) - 500} more: use a narrower pattern]" if len(matched) > 500 else ""
+    return "\n".join(shown) + more
+
+
+@function("Search the workspace's files for a regular expression. Returns path:line: text for each match.")
+def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|class Agent"],
+           path: Annotated[str, "Folder or file to search, relative to the workspace"] = ".",
+           glob: Annotated[str, "Only files matching this glob, e.g. *.py"] = "",
+           ignore_case: Annotated[bool, "Match regardless of case"] = False,
+           context: Annotated[int, "Lines to show before and after each match"] = 0) -> str:
+    target = _resolve(path)
+    re.compile(pattern)   # a bad pattern fails here, with Python's message
+    rel = _rel(target)
+    if shutil.which("rg"):
+        args = ["rg", "--line-number", "--no-heading", "--color", "never", "--max-columns", "400"]
+        args += ["-i"] if ignore_case else []
+        args += ["-C", str(context)] if context else []
+        args += ["--glob", glob] if glob else []
+        code, out = _run(args + ["-e", pattern, "--", rel], 60)
+    elif _is_git():
+        args = ["git", "grep", "--line-number", "--untracked", "-E"] + (["-i"] if ignore_case else [])
+        args += ["-C", str(context)] if context else []
+        code, out = _run(args + ["-e", pattern, "--", f"{rel}/{glob}" if glob and target.is_dir() else rel], 60)
+    else:
+        code, out = _python_search(pattern, target, glob, ignore_case)
+    lines = out.splitlines()
+    if code not in (0, 1) and not lines:
+        raise ValueError(out.strip() or "search failed")
+    if not lines or code == 1:
+        return "No matches."
+    if len(lines) > 200:
+        return "\n".join(lines[:200]) + f"\n[... {len(lines) - 200} more lines: narrow the pattern, path or glob]"
+    return "\n".join(lines)
+
+
+def _python_search(pattern: str, target: Path, glob: str, ignore_case: bool) -> Tuple[int, str]:
+    regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+    files = [target] if target.is_file() else [workspace() / f for f in _files()
+                                               if (workspace() / f).is_relative_to(target)]
+    out = []
+    for file in files:
+        if glob and not file.match(glob):
+            continue
+        try:
+            for n, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
+                if regex.search(line):
+                    out.append(f"{_rel(file)}:{n}:{line[:400]}")
+        except (UnicodeDecodeError, OSError):
+            continue
+    return (0 if out else 1), "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
+# Changing files
+# ---------------------------------------------------------------------------
+
+def _may_edit(file: Path, creating: bool) -> None:
+    """Raise unless this file may be changed now: it was read since it last changed, and edits are allowed."""
+    root = workspace()
+    if root not in _edits_allowed:
+        if _is_git():
+            _edits_allowed[root] = True
+        else:
+            try:
+                answer = ask_person(f"{root} isn't a git repository, so changes here can't be undone with git. "
+                                    f"Let the coder change files in it?", ["yes", "no"])
+            except NoOneToAsk:
+                answer = "no"
+            _edits_allowed[root] = answer == "yes"
+    if not _edits_allowed[root]:
+        raise ValueError("changing files in this workspace isn't allowed (it isn't a git repository and the "
+                         "person said no): describe the change instead")
+    if creating:
+        return
+    if file not in _read:
+        raise ValueError(f"read {_rel(file)} with read_file before changing it (cat in run_command doesn't count), "
+                         f"so the change is based on what's there")
+    if file.stat().st_mtime_ns != _read[file]:
+        raise ValueError(f"{_rel(file)} changed since you read it (someone or something else edited it): "
+                         f"read it again first")
+
+
+def _snippet(text: str, at: int, new: str) -> str:
+    """The lines around a change, numbered, to check it landed where it should."""
+    first = text[:at].count("\n")
+    last = first + new.count("\n")
+    lines = text.splitlines()
+    lo, hi = max(0, first - 3), min(len(lines), last + 4)
+    return "\n".join(f"{n + 1:>6}\t{lines[n]}" for n in range(lo, hi))
+
+
+@function("Change part of a file: replace the exact text `old` with `new`. `old` must appear exactly once "
+          "(include surrounding lines to make it unique), unless replace_all is true. Read the file first; "
+          "copy `old` from it exactly, without the line numbers.")
+def edit_file(path: Annotated[str, "File, relative to the workspace"],
+              old: Annotated[str, "Exact text to replace, copied from the file"],
+              new: Annotated[str, "Text to put in its place (can be empty to delete)"],
+              replace_all: Annotated[bool, "Replace every occurrence instead of exactly one"] = False) -> str:
+    file = _resolve(path)
+    if not file.is_file():
+        raise ValueError(f"{path} doesn't exist: create it with write_file" + _did_you_mean(path))
+    _may_edit(file, creating=False)
+    if old == new:
+        raise ValueError("old and new are the same: nothing would change")
+    text = file.read_text(encoding="utf-8")
+    count = text.count(old) if old else 0
+    if count == 0:
+        hint = ""
+        stripped = old.strip()
+        if stripped and stripped in text:
+            hint = " (it's there with different whitespace or indentation: copy it exactly)"
+        elif re.search(r"^\s*\d+\t", old, re.MULTILINE):
+            hint = " (it looks like it includes line numbers from read_file: leave them out)"
+        raise ValueError(f"`old` isn't in {path}{hint}. Read the file again and copy the text exactly")
+    if count > 1 and not replace_all:
+        raise ValueError(f"`old` appears {count} times in {path}: include more surrounding lines so it's "
+                         f"unique, or set replace_all")
+    at = text.index(old)
+    updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+    file.write_text(updated, encoding="utf-8")
+    _read[file] = file.stat().st_mtime_ns
+    what = f"Replaced {count} occurrences in {path}" if replace_all else f"Edited {path}"
+    return f"{what}:\n{_snippet(updated, at, new)}"
+
+
+@function("Create a file, or replace all of an existing one (read it first). For changing part of a file, "
+          "use edit_file.")
+def write_file(path: Annotated[str, "File, relative to the workspace"],
+               content: Annotated[str, "The file's complete contents"]) -> str:
+    file = _resolve(path)
+    if file.is_dir():
+        raise ValueError(f"{path} is a folder")
+    existed = file.is_file()
+    _may_edit(file, creating=not existed)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(content, encoding="utf-8")
+    _read[file] = file.stat().st_mtime_ns
+    return f"{'Replaced' if existed else 'Created'} {path} ({len(content.splitlines())} lines)"
+
+
+# ---------------------------------------------------------------------------
+# Commands
+# ---------------------------------------------------------------------------
+
+# Shell features that do more than run the listed programs: they need a person to look
+RISKY_TOKENS = {">", ">>", "<", "<<", "&", "(", ")", ">|", "&>", "<(", ">("}
+SEPARATORS = {"&&", "||", ";", "|", ";;"}
+
+
+# Environment variables that change which code runs: a command setting them asks first
+RISKY_ENV = re.compile(r"^(LD_|DYLD_|PATH=|PYTHONSTARTUP=|BASH_ENV=|ENV=|PROMPT_COMMAND=)")
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _program(tokens: List[str]) -> Tuple[Optional[str], List[str]]:
+    """The program a command segment runs and its arguments, after any VAR=value settings (None: risky ones)."""
+    while tokens and ASSIGNMENT.match(tokens[0]):
+        if RISKY_ENV.match(tokens[0]):
+            return None, []
+        tokens = tokens[1:]
+    return (os.path.basename(tokens[0]), tokens[1:]) if tokens else (None, [])
+
+
+def _segment_safe(tokens: List[str]) -> bool:
+    program, args = _program(tokens)
+    if program is None:
+        return False
+    if program in _approved:
+        return True
+    rule = SAFE_COMMANDS.get(program, False)
+    if rule is False:
+        return False
+    return True if rule is None else bool(rule(args))
+
+
+def command_is_safe(command: str) -> bool:
+    """True when every program in the command is one that runs without asking, with no redirects or substitution."""
+    cleaned = command.replace("2>&1", " ").replace("2>/dev/null", " ")
+    if "`" in cleaned or "$(" in cleaned:
+        return False
+    try:
+        lexer = shlex.shlex(cleaned, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    segment: List[str] = []
+    for token in tokens + [";"]:
+        if token in RISKY_TOKENS:
+            return False
+        if token in SEPARATORS:
+            if segment and not _segment_safe(segment):
+                return False
+            segment = []
+        else:
+            segment.append(token)
+    return True
+
+
+def _approve(command: str) -> Optional[str]:
+    """Ask the person to approve a command. Returns None when approved, else what to tell the agent."""
+    try:
+        program = _program(shlex.split(command))[0] or ""
+    except ValueError:
+        program = ""
+    choices = ["yes", f"yes, and don't ask again for {program}", "no"] if program else ["yes", "no"]
+    try:
+        answer = ask_person(f"Run this command in {workspace()}?\n\n  $ {command}", choices)
+    except NoOneToAsk:
+        return ("this command needs a person's approval, and no one can approve it here. Allowed without "
+                "asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)")
+    if answer == "yes":
+        return None
+    if answer.startswith("yes, and"):
+        _approved.add(program)
+        return None
+    if answer == "no":
+        return "the person declined to run this command. Ask them what to do instead, or do without it"
+    return f"the person didn't run it, and said: {answer}"
+
+
+@function("Run a shell command in the workspace (bash), e.g. `git diff`, `python -m pytest tests/test_x.py -q`. "
+          "Reading, searching, read-only git, tests and linters run straight away; anything else asks the "
+          "person first. Output is cut in the middle when it's long.")
+def run_command(command: Annotated[str, "The command line"],
+                timeout: Annotated[int, f"Seconds before it's stopped (default {COMMAND_TIMEOUT}, at most {TEST_TIMEOUT})"]
+                = COMMAND_TIMEOUT) -> str:
+    if not command.strip():
+        raise ValueError("the command is empty")
+    if not command_is_safe(command):
+        refused = _approve(command)
+        if refused:
+            raise ValueError(refused)
+    seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
+    try:
+        done = subprocess.run(["bash", "-c", command], cwd=workspace(), capture_output=True, text=True,
+                              timeout=seconds, stdin=subprocess.DEVNULL,
+                              env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1"})
+    except subprocess.TimeoutExpired as e:
+        partial = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        raise ValueError(f"stopped after {seconds}s without finishing. Output so far:\n{_clip_middle(partial, 4000)}")
+    output = (done.stdout + done.stderr).rstrip()
+    if done.returncode == 0:
+        _note_reads(command)
+    return f"exit code {done.returncode}\n{_clip_middle(output) if output else '(no output)'}"
+
+
+READING = {"cat", "head", "tail", "nl", "sed"}
+
+
+def _note_reads(command: str) -> None:
+    """Files a command printed (cat, head, tail, sed -n) count as read, so editing them doesn't need read_file first."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return
+    if not tokens or os.path.basename(tokens[0]) not in READING or any(t in SEPARATORS for t in tokens):
+        return
+    for token in tokens[1:]:
+        if token.startswith("-"):
+            continue
+        try:
+            file = _resolve(token)
+        except ValueError:
+            continue
+        if file.is_file():
+            _read[file] = file.stat().st_mtime_ns
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+def test_command() -> Optional[str]:
+    """The command that runs the workspace's tests: TEST_COMMAND if set, else one found from its files."""
+    configured = os.environ.get("CODER_TEST_COMMAND") or _var("TEST_COMMAND")
+    if configured:
+        return configured
+    root = workspace()
+    if (root / "pyproject.toml").is_file() or (root / "pytest.ini").is_file() or (root / "tests").is_dir() \
+            or (root / "setup.py").is_file():
+        # The repository's own virtualenv, else pytest on the PATH, else the Python that runs Modulus
+        venv = next((str(p) for p in (root / ".venv/bin/python", root / "venv/bin/python") if p.is_file()), None)
+        if venv is None and shutil.which("pytest"):
+            return "pytest -q -p no:cacheprovider"
+        return f"{shlex.quote(venv or sys.executable)} -m pytest -q -p no:cacheprovider"
+    if (root / "package.json").is_file():
+        try:
+            if json.loads((root / "package.json").read_text()).get("scripts", {}).get("test"):
+                return "npm test --silent"
+        except ValueError:
+            pass
+    if (root / "go.mod").is_file():
+        return "go test ./..."
+    if (root / "Cargo.toml").is_file():
+        return "cargo test -q"
+    if (root / "Makefile").is_file() and re.search(r"^test:", (root / "Makefile").read_text(), re.MULTILINE):
+        return "make test"
+    return None
+
+
+def _var(name: str) -> Optional[str]:
+    """A value from the coder's project [vars] (modulus.toml in the folder modulus runs in)."""
+    try:
+        import tomllib
+        with open("modulus.toml", "rb") as f:
+            return (tomllib.load(f).get("vars", {}).get(name) or None)
+    except (OSError, ValueError):
+        return None
+
+
+PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.MULTILINE)
+PYTEST_SUMMARY = re.compile(r"^=*\s*(.*\d+ (?:passed|failed|error|errors|skipped).*?)\s*=*$", re.MULTILINE)
+
+
+def _test_run() -> dict:
+    """Run the tests on the files as they are now, or reuse the result for this exact state of the files."""
+    command = test_command()
+    if command is None:
+        return {"command": None, "ok": True, "failing": [], "summary": "no test command found (set TEST_COMMAND)",
+                "output": ""}
+    state = _tree_state()
+    key = (workspace(), state)
+    if state and key in _results:
+        return _results[key]
+    try:
+        done = subprocess.run(["bash", "-c", command], cwd=workspace(), capture_output=True, text=True,
+                              timeout=TEST_TIMEOUT, stdin=subprocess.DEVNULL, env={**os.environ, "CI": "1"})
+        output, code = (done.stdout + done.stderr).rstrip(), done.returncode
+    except subprocess.TimeoutExpired:
+        output, code = f"the tests didn't finish in {TEST_TIMEOUT}s", 124
+    failing = sorted(set(PYTEST_FAILED.findall(output)))
+    summaries = PYTEST_SUMMARY.findall(output)
+    summary = summaries[-1] if summaries else ("passed" if code == 0 else f"failed (exit code {code})")
+    result = {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
+              "output": _clip_middle(output, 6000)}
+    if state:
+        _results[key] = result
+    return result
+
+
+@function("Run the workspace's tests (the project's test command) and report what passed and failed, "
+          "compared with before the current change.")
+def run_tests() -> str:
+    result = _test_run()
+    if result["command"] is None:
+        return result["summary"]
+    before = _baseline.get(workspace())
+    lines = [f"$ {result['command']}", f"Result: {result['summary']}"]
+    if before is not None and before.get("command") == result["command"]:
+        new = sorted(set(result["failing"]) - set(before["failing"]))
+        fixed = sorted(set(before["failing"]) - set(result["failing"]))
+        if new:
+            lines.append("New failures (not failing before the change): " + ", ".join(new))
+        if fixed:
+            lines.append("Fixed by the change: " + ", ".join(fixed))
+        if before["failing"] and set(before["failing"]) & set(result["failing"]):
+            lines.append("Failing before the change too: " + ", ".join(sorted(set(before["failing"]) & set(result["failing"]))))
+    lines.append(result["output"])
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Planning and asking
+# ---------------------------------------------------------------------------
+
+TODO_LINE = re.compile(r"^\s*\[( |>|x|X)\]\s*(.+)$")
+
+
+@function("Write your todo list for this task: the whole list each time. Mark each item \"[ ] \" to do, "
+          "\"[>] \" in progress (one at a time), or \"[x] \" done. Use it for work with 3 or more steps, and "
+          "keep it current as you go.")
+def todo_write(items: Annotated[List[str], "Every item, like \"[x] Read the parser\", \"[>] Add the check\", \"[ ] Run the tests\""]) -> str:
+    parsed = []
+    for item in items:
+        match = TODO_LINE.match(item)
+        if not match:
+            raise ValueError(f"start each item with [ ], [>] or [x]: {item!r}")
+        parsed.append((match.group(1).lower(), match.group(2).strip()))
+    if sum(1 for mark, _ in parsed if mark == ">") > 1:
+        raise ValueError("mark one item in progress ([>]) at a time")
+    _todos[workspace()] = [f"[{mark}] {text}" for mark, text in parsed]
+    done = sum(1 for mark, _ in parsed if mark == "x")
+    now = next((text for mark, text in parsed if mark == ">"), None)
+    head = f"{done}/{len(parsed)} done" + (f" · now: {now}" if now else "")
+    return head + "\n" + "\n".join(_todos[workspace()])
+
+
+@function("Ask the person a question and wait for the answer: for a decision only they can make, or when the "
+          "request is unclear in a way that changes what you'd do. Not for things you can find out yourself.")
+def ask_user(question: Annotated[str, "The question, with the context needed to answer it"],
+             choices: Annotated[List[str], "Answers to pick from, if it's a choice (they can still type something else)"]
+             = None) -> str:
+    try:
+        return ask_person(question, choices or None)
+    except NoOneToAsk:
+        raise ValueError("no one can answer questions here: make the most sensible choice, and say what you assumed")
+
+
+# ---------------------------------------------------------------------------
+# The flow's steps without a model, and the agents' context
+# ---------------------------------------------------------------------------
+
+PREFIXES = {"@ask": "ask", "@quick": "quick", "@task": "task", "@deep": "task"}
+
+
+def route_rules(text: str) -> str:
+    """
+    The route a request's own words settle: a leading @ask, @quick or @task (@deep) picks it; anything else
+    goes to the triage agent. JSON: {"route": "ask" | "quick" | "task" | "triage", "how": ...}.
+    """
+    first = text.strip().split(maxsplit=1)[0].lower() if text.strip() else ""
+    if first in PREFIXES:
+        return json.dumps({"route": PREFIXES[first], "how": f"the request starts with {first}"})
+    return json.dumps({"route": "triage", "how": "no prefix: the triage agent decides"})
+
+
+ROUTES = ("ask", "quick", "task")
+# The triage agent must be at least this sure to send a request to a smaller route than "task"
+MIN_CONFIDENCE = 0.6
+
+
+def _json(text: Optional[str]) -> dict:
+    from modulus.core.nodes.text import loads_loose
+
+    try:
+        value = loads_loose(text or "")
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        return {}
+
+
+def route(text: str, ctx) -> str:
+    """
+    The route to take, from the rules (a prefix) or the triage agent. Anything that can't be read, an
+    unknown route, a triage agent that failed, or one that isn't sure enough goes to the lead agent.
+    JSON: {"route": "ask" | "quick" | "task", "how": why}.
+    """
+    rules = _json(ctx.outputs.get("rules"))
+    if rules.get("route") in ROUTES:
+        return json.dumps({"route": rules["route"], "how": rules.get("how", "rules")})
+    answer = ctx.outputs.get("triage")
+    if not answer:
+        return json.dumps({"route": "task", "how": "the triage agent failed, so the lead agent takes it"})
+    triage = _json(answer)
+    picked = str(triage.get("route", "")).lower()
+    if picked not in ROUTES:
+        return json.dumps({"route": "task", "how": f"couldn't read the triage agent's answer: {answer[:200]!r}"})
+    try:
+        confidence = float(triage.get("confidence", 0))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    if picked != "task" and confidence < MIN_CONFIDENCE:
+        return json.dumps({"route": "task", "how": f"triage said {picked} but only {confidence:.2f} sure"})
+    return json.dumps({"route": picked, "how": f"triage: {triage.get('reason', '')}".strip(), "confidence": confidence})
+
+
+def _route_from(ctx) -> str:
+    """The route the route step settled on (task when it can't be read)."""
+    picked = _json(ctx.outputs.get("route")).get("route")
+    return picked if picked in ROUTES else "task"
+
+
+def baseline(text: str, ctx) -> str:
+    """
+    Before a change: note the state of the files, and the tests' results on it (reused when nothing has
+    changed since they last ran), so only failures the change causes count. JSON with the route to take.
+    """
+    route = _route_from(ctx)
+    root = workspace()
+    result = _test_run() if (_var("TEST_BASELINE") or "true").lower() != "false" else None
+    _baseline[root] = {"state": _tree_state(), "command": result["command"] if result else None,
+                       "failing": result["failing"] if result else [], "summary": result["summary"] if result else None,
+                       "snapshot": _snapshot(), "untracked": _untracked()}
+    tests = "not run (TEST_BASELINE = false)" if result is None else result["summary"]
+    if result and result["failing"]:
+        tests += f"; failing already: {', '.join(result['failing'][:20])}"
+    return json.dumps({"route": route, "tests_before_the_change": tests})
+
+
+# Changes of at least this many lines are reviewed before the coder reports (REVIEW_LINES in [vars]; 0: never)
+REVIEW_LINES = 30
+
+
+def _snapshot() -> Optional[str]:
+    """A commit of the working tree as it is, made without changing anything (git stash create), or HEAD."""
+    if not _is_git():
+        return None
+    code, out = _run(["git", "stash", "create"], 30)
+    if code == 0 and out.strip():
+        return out.strip()
+    code, out = _run(["git", "rev-parse", "HEAD"], 10)
+    return out.strip() if code == 0 else None
+
+
+def _untracked() -> List[str]:
+    return _run(["git", "ls-files", "--others", "--exclude-standard"], 30)[1].splitlines() if _is_git() else []
+
+
+def changes_since_baseline() -> Tuple[Optional[str], List[str], int]:
+    """How to see what changed since the baseline: the git diff command, new files, and how many lines changed."""
+    before = _baseline.get(workspace(), {})
+    snapshot = before.get("snapshot")
+    if not snapshot:
+        return None, [], 0
+    new_files = sorted(set(_untracked()) - set(before.get("untracked", [])))
+    lines = 0
+    for row in _run(["git", "diff", "--numstat", snapshot], 30)[1].splitlines():
+        added, removed = (row.split("\t") + ["0", "0"])[:2]
+        lines += int(added) if added.isdigit() else 0
+        lines += int(removed) if removed.isdigit() else 0
+    for name in new_files:
+        try:
+            lines += len((workspace() / name).read_text(encoding="utf-8").splitlines())
+        except (OSError, UnicodeDecodeError):
+            pass
+    return f"git diff {snapshot}", new_files, lines
+
+
+def check(text: str, ctx) -> str:
+    """
+    After a change: run the tests if any file changed, and compare with the baseline. JSON with "passed": true
+    when nothing fails that didn't fail before (or nothing changed), and what failed otherwise.
+    """
+    root = workspace()
+    before = _baseline.get(root, {})
+    state = _tree_state()
+    changed = _run(["git", "status", "--porcelain"], 30)[1].splitlines() if state else []
+    if state and before.get("state") == state:
+        return json.dumps({"passed": True, "summary": "no files changed", "changed": [], "verdict": "done"})
+    result = _test_run()
+    if result["command"] is None:
+        return json.dumps({"passed": True, "summary": result["summary"], "changed": changed[:50], "verdict": "done"})
+    new = sorted(set(result["failing"]) - set(before.get("failing", [])))
+    if result["failing"] or not result["ok"]:
+        # Without names for what failed (not pytest), only a run that failed before too is a pass
+        passed = not new and bool(result["failing"] or not before.get("summary") or before.get("failing")
+                                  or before.get("summary") == result["summary"])
+    else:
+        passed = True
+    report = {"passed": passed, "command": result["command"], "summary": result["summary"], "new_failures": new,
+              "changed": changed[:50], "output": "" if passed else result["output"]}
+    report["verdict"] = "done" if passed else "fix"
+    if passed and ctx is not None and ctx.step == "check":
+        diff, new_files, lines = changes_since_baseline()
+        threshold = int(_var("REVIEW_LINES") or REVIEW_LINES)
+        if diff:
+            report.update(changed_lines=lines, diff_command=diff, new_files=new_files)
+        if threshold and diff and lines >= threshold:
+            # A change this size is read by the reviewer before the coder reports it
+            report["verdict"] = "review"
+            report["what_the_coder_said"] = (ctx.outputs.get("lead") or "")[:3000]
+    if not passed and ctx is not None and ctx.step == "check_quick":
+        report["note"] = ("The quick agent's change (still in the working tree) makes these tests fail. Take over: "
+                          "check its change with git diff, then fix or redo it. What it said: "
+                          + (ctx.outputs.get("quick") or "")[:1500])
+    return json.dumps(report)
+
+
+def environment() -> str:
+    """What the coding agents should know about where they work, for their system prompt on each request."""
+    root = workspace()
+    parts = ["## Where you're working", f"Workspace: {root}"]
+    if _is_git():
+        branch = _run(["git", "branch", "--show-current"], 10)[1].strip() or "(detached HEAD)"
+        status = _run(["git", "status", "--short"], 30)[1].splitlines()
+        parts.append(f"A git repository on branch {branch}. "
+                     + (f"{len(status)} changed or new file(s) not committed:" if status else "No uncommitted changes."))
+        if status:
+            parts.append("\n".join(status[:30]) + (f"\n[... {len(status) - 30} more]" if len(status) > 30 else ""))
+        log = _run(["git", "log", "--oneline", "-8"], 10)[1].strip()
+        if log:
+            parts.append("Recent commits:\n" + log)
+    else:
+        parts.append("Not a git repository: changes can't be undone with git.")
+    command = test_command()
+    parts.append(f"Test command: {command}" if command else "No test command found (TEST_COMMAND isn't set).")
+    for name in GUIDES:
+        guide = root / name
+        if guide.is_file():
+            text = guide.read_text(encoding="utf-8", errors="replace")
+            if text.strip().startswith("@") and len(text.strip().splitlines()) == 1:
+                continue   # CLAUDE.md that only imports AGENTS.md
+            cut = f"\n[... cut at {GUIDE_CHARS} characters: read {name} for the rest]" if len(text) > GUIDE_CHARS else ""
+            parts.append(f"## The repository's guide ({name}): follow it\n\n{text[:GUIDE_CHARS]}{cut}")
+            break
+    todos = _todos.get(root)
+    if todos:
+        parts.append("## Your todo list so far\n" + "\n".join(todos))
+    return "\n\n".join(parts)

@@ -1,0 +1,39 @@
+# Reads what the builder made against the request before it's reported, and sends it back when it falls short
+[agent]
+description = "Reviews an application the builder wrote against the request: design, prompts, tools, routing, cost"
+prompt = "@file:prompts/builder_review.prompt"
+llm = "strong"
+tools = ["list_project", "read_file", "search", "try_tool", "try_flow"]
+max_tool_iterations = 30
+compact_at = 150000
+max_cost = 1.5
+
+[provider.main]
+type = "@var:PROVIDER"
+project = "@var:GCP_PROJECT"
+location = "@var:GCP_LOCATION"
+
+[llm.strong]
+provider = "main"
+model = "@var:MODEL_STRONG"
+max_tokens = 16384
+
+[tool.list_project]
+type = "function"
+function = "functions/builder.list_project"
+
+[tool.read_file]
+type = "function"
+function = "functions/builder.read_file"
+
+[tool.search]
+type = "function"
+function = "functions/builder.search"
+
+[tool.try_tool]
+type = "function"
+function = "functions/builder.try_tool"
+
+[tool.try_flow]
+type = "function"
+function = "functions/builder.try_flow"

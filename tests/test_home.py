@@ -55,15 +55,18 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
 
     result = runner.invoke(app, ["init", "--ollama", "http://10.0.0.5:11434"])
     assert result.exit_code == 0, result.output
+    coders = ["coder", "coder_ask", "coder_explore", "coder_quick", "coder_review", "coder_triage", "coder_worker"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
         "modulus.toml", "agents/builder.toml", "flows/build.toml", "deployments/builder.toml",
         "prompts/builder.prompt", "functions/builder.py", "functions/web.py", "functions/documents.py",
-        "functions/eng_calc.py"}
+        "functions/eng_calc.py", "functions/code.py", "flows/code.toml", "deployments/coder.toml",
+        "agents/builder_review.toml", "prompts/builder_review.prompt",
+        *(f"agents/{n}.toml" for n in coders), *(f"prompts/{n}.prompt" for n in coders)}
     assert 'OLLAMA_URL = "http://10.0.0.5:11434"' in (home / "modulus.toml").read_text()
 
     # From anywhere, verify checks the home project
     result = runner.invoke(app, ["verify"])
-    assert result.exit_code == 0 and "1 agents, 1 flows, 1 deployments" in result.output
+    assert result.exit_code == 0 and "9 agents, 2 flows, 2 deployments" in result.output
     assert "already set up" in runner.invoke(app, ["init"]).output
 
     # --update brings the builder's own files up to date, and keeps modulus.toml
@@ -219,7 +222,8 @@ def tools():
 
 
 @pytest.mark.parametrize("path, content, message", [
-    ("agents/builder.toml", "x", "builder's own files"),
+    ("agents/builder.toml", "x", "builder's or the coder's own files"),
+    ("functions/code.py", "x", "builder's or the coder's own files"),
     ("../elsewhere.toml", "x", "isn't inside the project"),
     ("notes/x.txt", "x", "Files go directly in one of"),
     ("agents/bad name.toml", "x", "isn't a valid name"),
@@ -245,7 +249,8 @@ def test_the_builder_writes_files_and_hears_whats_wrong(builder_home):
     verdict = json.loads(t["check"]("", Ctx()))
     assert verdict["ok"] is False and verdict["problems"] == [
         "flows/quiz.toml: Step 'a' uses agent 'quizzer', which doesn't exist yet (agents/quizzer.toml): "
-        "create it, or use one of: builder"]
+        "create it, or use one of: builder, builder_review, coder, coder_ask, coder_explore, coder_quick, coder_review, "
+        "coder_triage (and 1 more)"]
     assert t["write_file"]("agents/quizzer.toml", AGENT) == "Created agents/quizzer.toml."
     assert json.loads(t["check"]("", Ctx())) == {"ok": True}
     assert "quizzer" in t["list_project"]() and t["read_file"]("agents/quizzer.toml").startswith("\n[agent]")
@@ -261,10 +266,14 @@ def test_the_build_flow_sends_the_builder_back_until_its_work_checks_out(builder
     agent_toml = (Path(__file__).parent / "test_flow.py").read_text().split('AGENT = """')[1].split('"""')[0]
     built["builder"].llm = ScriptedLLM(
         tool_call("write_file", path="flows/quiz.toml", content='[step.a]\nagent = "quizzer"'), "Made a quiz flow.",
-        tool_call("write_file", path="agents/quizzer.toml", content=agent_toml), "Added its agent too.")
+        tool_call("write_file", path="agents/quizzer.toml", content=agent_toml), "Added its agent too.",
+        "Gave it a better prompt.")
+    built["builder_review"].llm = ScriptedLLM("The quizzer's prompt is one word.\n\nROUTE: revise",
+                                              "It does what was asked.\n\nROUTE: approved")
     result = flows["build"].run("make a quiz")
-    assert [e["step"] for e in result.trace] == ["baseline", "builder", "check", "builder", "check", "done"]
-    assert result.output == "Added its agent too."
+    assert [e["step"] for e in result.trace] == ["baseline", "builder", "check", "builder", "check", "review",
+                                                 "builder", "check", "review", "done"]
+    assert result.output == "Gave it a better prompt."
 
 
 def test_writing_the_same_mistake_again_is_pointed_out(builder_home):
@@ -282,11 +291,18 @@ def test_create_agent_flow_and_deployment_write_a_working_app(builder_home):
     assert "don't contain any URL" in result
     result = t["create_agent"]("weather", "Tells the current weather",
                                "Get it from https://api.open-meteo.com/v1/forecast?latitude=<lat>&longitude=<lon>",
-                               tools=["functions.web.http_get"])
+                               tools=["functions.web.http_get"], model="local")
     assert result == "Replaced prompts/weather.prompt.\nReplaced agents/weather.toml."
     agent = (builder_home / "agents/weather.toml").read_text()
     assert 'function = "functions/web.http_get"' in agent and 'base_url = "@var:OLLAMA_URL"' in agent
     assert 'model = "qwen3:14b"' in agent and "[memory.session]" in agent
+
+    # On the project's provider, at a tier, handing work to another agent
+    t["create_agent"]("forecaster", "Writes a forecast", "You write forecasts.", model="strong",
+                      hands_work_to=["weather"], max_cost=0.5)
+    forecaster = (builder_home / "agents/forecaster.toml").read_text()
+    assert 'type = "@var:PROVIDER"' in forecaster and 'model = "@var:MODEL_STRONG"' in forecaster
+    assert '[tool.ask_weather]\ntype = "agent"\nagent = "weather"' in forecaster and "max_cost = 0.5" in forecaster
     assert t["create_flow"]("weather", "Answers weather questions", ["weather"]) == "Created flows/weather.toml."
     result = t["create_deployment"]("weather", "Ask about the weather", "weather", title="Weather")
     assert result == "Created deployments/weather.toml.\nStart it with: modulus run weather"
@@ -297,7 +313,7 @@ def test_create_agent_flow_and_deployment_write_a_working_app(builder_home):
 
     with pytest.raises(ValueError, match="needs a port"):
         t["create_deployment"]("w2", "x", "weather", web=True)
-    with pytest.raises(ValueError, match="builder's own files"):
+    with pytest.raises(ValueError, match="builder's or the coder's own files"):
         t["create_agent"]("builder", "x", "y")
     # A tool whose file isn't written yet: the agent is written, and told what's still to write
     result = t["create_agent"]("news", "News", "You read the news.", tools=["functions/news.headlines"])

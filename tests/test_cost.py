@@ -1,0 +1,94 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""What model calls cost: prices, cost per call and per step, and budgets (max_cost) that stop a request."""
+import pytest
+
+from modulus.core.models import FlowConfig, StepConfig
+from modulus.core.parser import TomlParser
+from modulus.core.resources.agent import Agent, AgentTool, Budget
+from modulus.core.resources.flow import Flow
+from modulus.core.resources.llm.messages import LLMResponse, ToolCall
+from modulus.core.resources.llm.prices import cost, money, price_for
+from modulus.core.resources.tool import Function
+
+from tests.test_memory import ScriptedLLM
+
+PRICE = {"input": 1.0, "output": 10.0, "cached_input": 0.1}
+
+
+class PricedLLM(ScriptedLLM):
+    """Every reply used 1M input tokens (half of them cached) and 100k output tokens: $0.55 + $1.00."""
+    price = PRICE
+
+    def chat(self, *args, **kwargs):
+        response = super().chat(*args, **kwargs)
+        response.input_tokens, response.cached_input_tokens, response.output_tokens = 1_000_000, 500_000, 100_000
+        return response
+
+
+def call(name="look"):
+    return LLMResponse(text="", tool_calls=[ToolCall(id="1", name=name, arguments={})])
+
+
+def test_prices_come_from_the_llm_block_then_the_project_then_the_defaults():
+    project = {"m": {"input": 2.0, "output": 4.0}}
+    assert price_for("m", {}, project) == {"input": 2.0, "output": 4.0}
+    assert price_for("m", {"price_input": 1, "price_output": 3}, project) == {"input": 1, "output": 3}
+    assert price_for("unknown", {}, project) is None
+
+
+def test_cached_tokens_cost_less_and_cache_writes_more():
+    assert cost(PRICE, 1_000_000, 100_000) == pytest.approx(2.0)
+    assert cost(PRICE, 1_000_000, 100_000, cached_input_tokens=500_000) == pytest.approx(1.55)
+    written = {**PRICE, "cache_write": 1.25}
+    assert cost(written, 1_000_000, 0, cache_write_tokens=1_000_000) == pytest.approx(1.25)
+    assert cost(None, 10, 10) is None
+    assert money(0.004213) == "$0.0042" and money(12.5) == "$12.50"
+
+
+def test_an_agent_adds_up_its_calls_and_stops_when_its_budget_is_spent():
+    tool = Function("look", lambda: "seen")
+    agent = Agent("a", PricedLLM(call(), call(), "wrapped up"), tools={"look": tool}, max_iter=10,
+                  max_cost=2.0)
+    events = []
+    agent.on_event = events.append
+    assert agent.message("go") == "wrapped up"
+    # Two calls ($3.10) pass the $2 limit after the second; the third call is the answer without tools
+    assert agent.last_cost == pytest.approx(1.55 * 3)
+    assert any("of its $2.00 budget" in w for w in agent.last_warnings)
+    assert "budget for this request ($2.00) is used up" in agent.llm.messages[-1][-1].content
+    assert [e["cost"] for e in events if e["event"] == "turn_done"] == [pytest.approx(1.55)] * 3
+
+
+def test_a_worker_spends_from_the_callers_budget_and_doesnt_start_when_it_is_gone():
+    worker = Agent("worker", PricedLLM("done"))
+    tool = AgentTool("delegate", "worker")
+    tool.agent = worker
+    lead = Agent("lead", PricedLLM(LLMResponse(text="", tool_calls=[ToolCall("1", "delegate", {"task": "t"})]),
+                                   "finished"), tools={"delegate": tool})
+    lead.message("go")
+    assert lead.last_cost == pytest.approx(1.55 * 3)    # its two calls and the worker's one
+
+    spent = Budget(1.0)
+    spent.charge(1.0)
+    worker.parent_budget = spent
+    assert "didn't start: the budget of $1.00 is used up" in worker.message("t")
+
+
+def test_a_flow_records_each_steps_cost_and_shares_its_budget():
+    agents = {"a": Agent("a", PricedLLM("first")), "b": Agent("b", PricedLLM("second"))}
+    config = FlowConfig("f", steps={"a": StepConfig("a", agent="a", next=["b"]), "b": StepConfig("b", agent="b")},
+                        params={"max_cost": 1.0})
+    result = Flow(config, agents).run("go")
+    assert result.trace[0]["cost"] == pytest.approx(1.55)
+    # a used up the flow's $1, so b doesn't start
+    assert "didn't start" in result.output
+
+
+def test_modulus_toml_holds_prices():
+    config = TomlParser().parse_project_text('[vars]\nX = "1"\n\n[prices]\n"m" = { input = 0.5, output = 3 }\n')
+    assert config.prices == {"m": {"input": 0.5, "output": 3.0}}
+    with pytest.raises(ValueError, match="must be like"):
+        TomlParser().parse_project_text('[prices]\n"m" = { input = 0.5 }\n')

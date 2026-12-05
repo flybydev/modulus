@@ -3,22 +3,32 @@ The flow builder's tools (agents/builder.toml) and the checks its flow runs (flo
 
 The tools read and write this project's files: agents, flows, deployments, prompts and functions.
 Every file is checked as it's written, the same way `modulus verify` checks it, and the builder is
-told what's wrong so it can fix it. The builder's own files can't be changed through them.
+told what's wrong so it can fix it. try_flow runs a flow it built on an example, to see it work.
+The builder's and the coder's own files can't be changed through them (copy them to new names).
 """
 import ast
 import json
+import re
 import time
 from pathlib import Path
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
 from modulus.core.resources.tool import function
 
 ROOT = Path(__file__).resolve().parent.parent
 WRITABLE = ("agents", "flows", "deployments", "prompts", "functions")
 TOML_KINDS = {"agents": "agent", "flows": "flow", "deployments": "deployment"}
-# Changing these while the builder runs would change it under its own feet
-PROTECTED = {"agents/builder.toml", "flows/build.toml", "deployments/builder.toml", "prompts/builder.prompt",
-             "functions/builder.py"}
+# Changing these while the builder runs would change it under its own feet; the coder's are protected so
+# a new coding agent is built beside it (coder2), and the one that works stays as it is
+_CODERS = ("coder", "coder_ask", "coder_explore", "coder_quick", "coder_review", "coder_triage", "coder_worker")
+PROTECTED = {"agents/builder.toml", "agents/builder_review.toml", "flows/build.toml", "deployments/builder.toml",
+             "prompts/builder.prompt", "prompts/builder_review.prompt", "functions/builder.py", "functions/code.py",
+             "flows/code.toml", "deployments/coder.toml",
+             *(f"agents/{n}.toml" for n in _CODERS), *(f"prompts/{n}.prompt" for n in _CODERS)}
+# Model tiers agents can use, from modulus.toml's [vars]
+TIERS = {"cheap": "MODEL_CHEAP", "mid": "MODEL_MID", "strong": "MODEL_STRONG"}
+# What one try_flow run may cost, in dollars
+TRY_FLOW_COST = 0.50
 MAX_READ = 20000
 # Tools try_tool ran without an error, with when their file last changed: the build check wants every
 # tool written during a request tried after its last change
@@ -123,7 +133,8 @@ def _checked_path(path: str) -> str:
     if folder not in WRITABLE or "/" in filename:
         raise ValueError(f"Files go directly in one of: {', '.join(f + '/' for f in WRITABLE)}")
     if relative in PROTECTED:
-        raise ValueError(f"{relative} is one of the builder's own files; it can't be changed from here")
+        raise ValueError(f"{relative} is one of the builder's or the coder's own files; it can't be changed from "
+                         f"here. To build on it, copy it to a new name (read it, then write the copy)")
     stem, dot, extension = filename.rpartition(".")
     expected = {"prompts": "prompt", "functions": "py"}.get(folder, "toml")
     if not dot or extension != expected:
@@ -311,9 +322,15 @@ def try_tool(function_name: Annotated[str, "The tool, as \"functions/<file>.<fun
 
 
 def _default_model() -> str:
-    """The model new agents use: APP_MODEL in modulus.toml's [vars], else qwen3:14b."""
+    """The model new agents use on Ollama: APP_MODEL in modulus.toml's [vars], else qwen3:14b."""
     from modulus.core.project import load_project
     return str(load_project(ROOT).vars.values.get("APP_MODEL") or "qwen3:14b")
+
+
+def _description_of(agent: str) -> str:
+    from modulus.core.project import load_project
+    blocks = load_project(ROOT).agents.get(agent)
+    return blocks["agent"].description if blocks else ""
 
 
 def _function_ref(ref: str) -> str:
@@ -335,46 +352,59 @@ def _toml_string(text: str) -> str:
 
 
 @function("Create (or replace) an agent: writes its instructions to prompts/<name>.prompt and the agent to "
-          "agents/<name>.toml, using the project's Ollama server")
+          "agents/<name>.toml. It runs on the project's provider at the model tier you pick, or on the local Ollama server")
 def create_agent(name: Annotated[str, "Lowercase, e.g. weather"],
                  description: Annotated[str, "One line: what it does"],
                  instructions: Annotated[str, "Its prompt: who it is, what it does, how it answers, and which "
                                               "tools to use when (with any URLs they should call)"],
                  tools: Annotated[Optional[List[str]], "Python functions it can call, as \"functions/<file>.<function>\", "
                                              "e.g. [\"functions/web.http_get\"]"] = None,
+                 model: Annotated[Literal["cheap", "mid", "strong", "local"],
+                                  "cheap: routing, classifying, searching, simple lookups. mid: most work. strong: hard "
+                                  "reasoning, planning, coding, reviewing. local: the Ollama model (free, weaker)"] = "mid",
+                 hands_work_to: Annotated[Optional[List[str]], "Other agents it can hand tasks to as tools (each starts "
+                                                               "from the task alone and answers back)"] = None,
                  remember_conversation: Annotated[bool, "Remember earlier messages of the chat"] = True,
-                 temperature: Annotated[float, "Lower for exact answers, higher for creative ones"] = 0.3,
-                 think: Annotated[bool, "Reason before answering: slower, better at hard problems"] = False) -> str:
+                 max_tool_iterations: Annotated[int, "Most rounds of tool calls per request"] = 12,
+                 max_cost: Annotated[float, "Most one request may cost, in dollars (0: no limit)"] = 0,
+                 think: Annotated[bool, "For model=local: reason before answering (slower, better at hard problems)"] = False) -> str:
     _checked_path(f"agents/{name}.toml")
     refs = [_function_ref(t) for t in tools or []]
     tool_names = [ref.rsplit(".", 1)[1] for ref in refs]
-    if len(set(tool_names)) != len(tool_names):
-        raise ValueError("Two tools have the same function name; use functions with different names")
+    helpers = [h.strip() for h in hands_work_to or []]
+    helper_tools = [f"ask_{h.replace('-', '_')}" for h in helpers]
+    if name in helpers:
+        raise ValueError("An agent can't hand work to itself")
+    if len(set(tool_names + helper_tools)) != len(tool_names + helper_tools):
+        raise ValueError("Two tools have the same name; use functions with different names")
     lines = [
         "[agent]",
         f"description = {_toml_string(description)}",
         f'prompt = "@file:prompts/{name}.prompt"',
         'llm = "default"',
-        f"tools = {json.dumps(tool_names)}",
+        f"tools = {json.dumps(tool_names + helper_tools)}",
         f'memory = {json.dumps(["session"] if remember_conversation else [])}',
-        "max_tool_iterations = 8",
-        "",
-        "[provider.ollama]",
-        'type = "ollama"',
-        'base_url = "@var:OLLAMA_URL"',
-        "",
-        "[llm.default]",
-        'provider = "ollama"',
-        f"model = {_toml_string(_default_model())}",
-        f"temperature = {float(temperature)}",
-        "max_tokens = 4096",
-        "num_ctx = 16384",
-        f"think = {'true' if think else 'false'}",
+        f"max_tool_iterations = {int(max_tool_iterations)}",
     ]
+    if max_cost:
+        lines.append(f"max_cost = {float(max_cost)}")
+    if model == "local":
+        lines += ["", "[provider.ollama]", 'type = "ollama"', 'base_url = "@var:OLLAMA_URL"', "",
+                  "[llm.default]", 'provider = "ollama"', f"model = {_toml_string(_default_model())}",
+                  "max_tokens = 4096", "num_ctx = 16384", f"think = {'true' if think else 'false'}"]
+    else:
+        lines += ["", "# The provider and model come from modulus.toml's [vars]", "[provider.main]",
+                  'type = "@var:PROVIDER"', 'project = "@var:GCP_PROJECT"', 'location = "@var:GCP_LOCATION"', "",
+                  "[llm.default]", 'provider = "main"', f'model = "@var:{TIERS[model]}"', "max_tokens = 16384"]
     if remember_conversation:
         lines += ["", "[memory.session]", 'type = "conversation"', "max_turns = 10"]
     for tool_name, ref in zip(tool_names, refs):
         lines += ["", f"[tool.{tool_name}]", 'type = "function"', f'function = "{ref}"']
+    for helper, tool_name in zip(helpers, helper_tools):
+        about = _description_of(helper)
+        lines += ["", f"[tool.{tool_name}]", 'type = "agent"', f"agent = {_toml_string(helper)}"]
+        if about:
+            lines.append(f"description = {_toml_string(f'Hand a task to {helper}: {about}. It sees only the task you write, so include what it needs.')}")
     prompt = _write(_checked_path(f"prompts/{name}.prompt"), instructions.strip())
     result = prompt + "\n" + _write(f"agents/{name}.toml", "\n".join(lines))
     if "functions/web.http_get" in refs and "http" not in instructions:
@@ -438,6 +468,75 @@ def create_deployment(name: Annotated[str, "Lowercase, e.g. weather"],
     lines += ["", f"[flow.{node}]", f'flow = "{flow}"', f"input = {json.dumps(sources)}"]
     result = _write(f"deployments/{name}.toml", "\n".join(lines))
     return result + f"\nStart it with: modulus run {name}"
+
+
+@function("Change part of a file: replace the exact text `old` with `new` (it must appear exactly once). The file "
+          "is checked like write_file checks it. Read the file first")
+def edit_file(path: Annotated[str, "The file, e.g. flows/quiz.toml"],
+              old: Annotated[str, "Exact text to replace, copied from the file"],
+              new: Annotated[str, "Text to put in its place"]) -> str:
+    relative = _checked_path(path)
+    target = ROOT / relative
+    if not target.is_file():
+        raise ValueError(f"There's no file {path}: create it with write_file")
+    text = target.read_text(encoding="utf-8")
+    count = text.count(old) if old else 0
+    if count != 1:
+        raise ValueError(f"`old` appears {count} times in {path}; copy it exactly from the file, with enough "
+                         f"around it to be unique")
+    return _write(relative, text.replace(old, new, 1))
+
+
+@function("Search this project's files (agents, flows, deployments, prompts, functions) for a regular expression")
+def search(pattern: Annotated[str, "Regular expression, e.g. http_get|max_cost"]) -> str:
+    regex = re.compile(pattern)
+    found = []
+    for folder in WRITABLE:
+        for file in sorted((ROOT / folder).glob("*")):
+            if not file.is_file() or file.suffix not in (".toml", ".prompt", ".py"):
+                continue
+            for n, line in enumerate(file.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                if regex.search(line):
+                    found.append(f"{folder}/{file.name}:{n}: {line.strip()[:200]}")
+    if len(found) > 150:
+        return "\n".join(found[:150]) + f"\n[... {len(found) - 150} more]"
+    return "\n".join(found) or "No matches."
+
+
+@function("Run a flow on an example message, the way a person would use it, and see what each step did and what "
+          f"it answered. Its models are really called (at most ${TRY_FLOW_COST:.2f} per run). Use it on what you built")
+def try_flow(flow: Annotated[str, "The flow, e.g. weather"],
+             message: Annotated[str, "A realistic message, like one from the user's request"]) -> str:
+    from modulus.core.build import build_flows
+    from modulus.core.project import load_project
+    from modulus.core.resources.agent import Budget
+    from modulus.core.resources.flow import FlowError
+
+    project = load_project(ROOT)
+    if flow not in project.flows:
+        raise ValueError(f"There's no flow {flow}")
+    if flow == "build" or "coder" in project.flow_agents([flow]) or "builder" in project.flow_agents([flow]):
+        raise ValueError("The builder's and the coder's flows can't be tried from here")
+    flows, _, _ = build_flows(project, [flow])
+    try:
+        result = flows[flow].run(message, session_id="builder-try", budget=Budget(TRY_FLOW_COST))
+        trace, output, error = result.trace, result.output, None
+    except FlowError as e:
+        trace, output, error = e.trace, "", str(e)
+    lines = []
+    for entry in trace:
+        what = entry.get("agent") or entry.get("type")
+        lines.append(f"- {entry.get('step')} ({what})" + (f": ERROR {entry['error']}" if entry.get("error") else ""))
+        for call in entry.get("tool_calls", []):
+            mark = "ERROR " if call.get("is_error") else ""
+            lines.append(f"    {call['name']}({json.dumps(call.get('arguments'))[:150]}) -> {mark}{str(call.get('result'))[:200]}")
+        if entry.get("route"):
+            lines.append(f"    route: {entry['route'].get('label')} -> {entry['route'].get('to')}")
+        for warning in entry.get("warnings", []):
+            lines.append(f"    warning: {warning}")
+    cost = sum(e.get("cost", 0) for e in trace)
+    head = f"Failed: {error}" if error else f"Answer:\n{output[:3000]}"
+    return f"{head}\n\nSteps:\n" + "\n".join(lines) + (f"\n\nCost: ${cost:.4f}" if cost else "")
 
 
 @function("Check the whole project, like `modulus verify`. Returns every problem, or that there are none")

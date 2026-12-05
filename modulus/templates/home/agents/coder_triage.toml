@@ -1,0 +1,30 @@
+# Picks a route for each request. It answers with JSON only; anything it gets wrong in a way the flow
+# can't read goes to the lead agent, so a mistake costs money rather than a bad answer.
+[agent]
+description = "Reads a coding request and picks who handles it: a quick answer, a small change, or the lead agent"
+prompt = "@file:prompts/coder_triage.prompt"
+llm = "cheap"
+memory = ["triage"]
+max_tool_iterations = 1
+
+# The provider and models come from modulus.toml's [vars]: PROVIDER and MODEL_CHEAP / MODEL_MID /
+# MODEL_STRONG. Its key comes from the environment (GEMINI_API_KEY, ANTHROPIC_API_KEY); Vertex AI signs
+# in with `gcloud auth application-default login`.
+[provider.main]
+type = "@var:PROVIDER"
+project = "@var:GCP_PROJECT"
+location = "@var:GCP_LOCATION"
+
+[llm.cheap]
+provider = "main"
+model = "@var:MODEL_CHEAP"
+max_tokens = 2048
+# Gemini: think briefly, a route is a small decision (other providers ignore this)
+thinking_level = "low"
+
+# The requests so far, so a follow-up ("now add a test for it") is read in context. Its own memory:
+# routing decisions don't belong in the coding agents' conversation.
+[memory.triage]
+type = "conversation"
+max_turns = 10
+ttl_minutes = 720

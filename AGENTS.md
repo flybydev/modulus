@@ -19,15 +19,19 @@ prompts/  functions/  nodes/<type>/   prompt files, Python tools, the project's 
 ```
 
 File names are the names things are referred to by. Paths inside the files are relative to the
-project folder, and the CLI changes into that folder before doing anything (`modulus/cli/main.py`).
-Without a `modulus.toml` in the current folder, commands use the home project, `~/.modulus` (or
-`$MODULUS_HOME`), which `modulus init` creates from `modulus/templates/home/`.
+project folder, and the CLI changes into that folder before doing anything (`modulus/cli/main.py`),
+after saving the folder it started in as `MODULUS_CWD`. Without a `modulus.toml` in the current
+folder, commands use the home project, `~/.modulus` (or `$MODULUS_HOME`), which `modulus init`
+creates from `modulus/templates/home/`: the coder (`modulus run coder`, a coding agent for the
+repository it's started in) and the flow builder (`modulus run builder`). Both are ordinary Modulus
+applications built from the features below, and the best worked example of them.
 
 ## How a request runs
 
 1. **Parse.** `core/project.py` (`load_project`) reads every file with `core/parser.py`
    (`TomlParser`) into the dataclasses in `core/models/`. A file that can't be parsed is recorded
-   in `project.errors` rather than stopping the load.
+   in `project.errors` rather than stopping the load. `@var:` and `@env:` in a provider's `type`
+   and an LLM's or embedding's `model` are resolved here, so everything after sees real values.
 2. **Check.** `cli/commands/verify.py` holds every config check. `modulus verify`, `modulus run`,
    the editor's issues badge and the flow builder all use it.
 3. **Build.** `core/build.py` turns configs into runtime objects. `registry.py` maps a provider
@@ -39,8 +43,11 @@ Without a `modulus.toml` in the current folder, commands use the home project, `
    by `max_rounds`, retries, `on_error`, and subflows. `core/runs.py` checkpoints after every step so
    a stopped run can resume.
 6. **Run an agent.** `core/resources/agent.py` runs the tool loop: recall memories, call the LLM,
-   run tools, save the exchange, emit progress events. LLM adapters only translate the neutral types
-   in `core/resources/llm/messages.py` to and from their provider's format.
+   run tools, save the exchange, emit progress events. It charges each call's cost to a `Budget`
+   chain (agent inside the flow, sub-agent inside its caller) and stops at `max_cost`, shortens long
+   requests at `compact_at`, and runs agent tools (`AgentTool`: another agent as a tool, its events
+   nested under the caller's). LLM adapters only translate the neutral types in
+   `core/resources/llm/messages.py` to and from their provider's format.
 
 ## Where things live
 
@@ -51,17 +58,20 @@ Without a `modulus.toml` in the current folder, commands use the home project, `
 | Config checks | `modulus/cli/commands/verify.py` |
 | Building runtime objects | `modulus/core/build.py`, `modulus/core/resources/registry.py` |
 | Providers, LLMs, embeddings | `modulus/core/resources/{provider,llm,embedding}/` |
-| Agent loop | `modulus/core/resources/agent.py` |
+| Agent loop, agent tools, budgets, compaction | `modulus/core/resources/agent.py` |
+| Prices and cost | `modulus/core/resources/llm/prices.py` (built-in prices; `[prices]` in modulus.toml) |
+| Asking the person running a request | `modulus/core/resources/human.py` (`ask_user`; the terminal chat answers) |
 | Tools from Python functions (JSON Schema from type hints) | `modulus/core/resources/tool.py` |
 | Memory (conversation, numpy vector store, memory tools) | `modulus/core/resources/memory/` |
 | Flow engine | `modulus/core/resources/flow.py` |
 | Node types (manifest loading, templates) and built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
 | Deployment graph, HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/` |
+| Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
 | Live reload, pause and resume | `modulus/core/live.py`, `modulus/core/runs.py` |
 | Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf.py` |
 | Node editor server (file API, comment-preserving TOML patching) | `modulus/editor/server.py`, `modulus/editor/document.py` |
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `app.js` (canvas, inspector, dialogs), `library.js` (sidebar, file cache, wiring of buttons) |
-| Home project template and the flow builder | `modulus/templates/home/` |
+| Home project template: the coder and the flow builder | `modulus/templates/home/` (`functions/code.py`, `functions/builder.py`, `agents/coder*.toml`, `agents/builder*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
 | Example project | `examples/memory/` (see `examples/README.md`) |
 | Container | `Dockerfile`, `docker/entrypoint.sh`, `docker/flyby-service/` |
 | Running an example natively on a Mac | `scripts/run-local.sh` |
@@ -75,11 +85,16 @@ cd examples/memory && modulus verify      # check a project without running it
 ```
 
 - Tests never call a real model or network service. They use fakes: a scripted LLM and a
-  bag-of-words embedder in `tests/test_memory.py`, a fake Gemini client in `tests/test_gemini.py`,
-  and a temporary folder for run checkpoints (`tests/conftest.py`). Follow that pattern.
+  bag-of-words embedder in `tests/test_memory.py`, fake Gemini and Anthropic clients (and a local
+  stand-in for the Anthropic API) in `tests/test_gemini.py` and `tests/test_anthropic.py`, a
+  temporary git repository for the coder in `tests/test_coder.py`, and a temporary folder for run
+  checkpoints (`tests/conftest.py`). Follow that pattern. Live model runs cost money: do them only
+  when asked, against a copy of a repository, not the working tree.
 - One test file per area: `test_flow.py`, `test_nodes.py`, `test_subflows.py`, `test_editor.py`,
-  `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py`, `test_documents.py`,
-  `test_pdf.py`, `test_gemini.py`.
+  `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and builder),
+  `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
+  `test_vars.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_gemini.py`,
+  `test_anthropic.py`.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
 - The `modulus` command on a developer's machine may be installed into a different Python than
@@ -120,12 +135,27 @@ cd examples/memory && modulus verify      # check a project without running it
    timeout)` translates `Message`/`ToolCall`/`ToolResult` to the provider's format and returns an
    `LLMResponse` with `stop_reason` normalized to `end_turn`, `tool_use` or `max_tokens`. Stream
    and call `on_delta(kind, text)` when it's given: the agent raises from it to stop a request.
-   Opaque per-call state the provider needs back (Gemini's thought signatures) goes in
-   `ToolCall.signature`.
+   Report `input_tokens` as the whole prompt, with `cached_input_tokens` and `cache_write_tokens`
+   as parts of it, so costs come out right. Opaque per-call state the provider needs back goes in
+   `ToolCall.signature` (Gemini's thought signatures) or, for a whole turn, `LLMResponse.raw` /
+   `Message.raw` (Claude's content blocks, thinking included). Give the client a timeout and
+   retries if its SDK has none by default: a stalled connection otherwise hangs the request.
 3. Optionally `core/resources/embedding/<name>_embedding.py` with `embed` and `embed_batch`.
-4. Register it in `core/resources/registry.py` (`requires_api_key=False` if it has another way to
-   sign in), add the type to the provider `type` options in `editor/static/kinds.js`, add the SDK
-   to `pyproject.toml`, document it under "Providers" in the README, and add a test with a fake client.
+4. Register it in `core/resources/registry.py` (`key_env` for the SDK's own key variables,
+   `requires_api_key=False` if it has another way to sign in), add the type to the provider `type`
+   options in `editor/static/kinds.js`, add the SDK to `pyproject.toml`, its models' prices to
+   `DEFAULT_PRICES` (or the home template's `[prices]`) when they're published, document it under
+   "Providers" in the README, and add a test with a fake client.
+
+### Change the coder or the builder
+
+They live in `modulus/templates/home/`, and `modulus init --update` copies them into a home project
+(adding new `[vars]` to its modulus.toml without touching the user's values). The coder's tools,
+permissions and test comparison are in `functions/code.py`; its routing is `flows/code.toml` plus
+`route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/coder*.prompt`. Test changes
+with `tests/test_coder.py` (scripted models against a temporary git repository), and check prompt
+changes with a live run on a copy of a repository. The builder's tools are `functions/builder.py`;
+it writes agents on the `[vars]` model tiers and can run what it built with `try_flow`.
 
 ### Add a config key or block type
 
@@ -162,11 +192,15 @@ command in `cli/main.py` that calls it. Document it in the README.
 - **Python 3.9+** with dataclasses, type hints and `typing`. Threads (not asyncio) run flows and
   agents. The FastAPI server is the only async code.
 - **TOML** and how `tomlkit` keeps formatting: needed for the parser and anything in `editor/document.py`.
-- **LLM APIs**: tool calling, streaming and stop reasons in the OpenAI Responses API, the Anthropic
-  Messages API, Ollama's chat API and Google's `google-genai` SDK (Gemini API and Vertex AI). Read
-  the provider's current docs rather than relying on memory: these APIs change often. For example,
-  the Anthropic API now rejects sampling parameters, and Gemini 3 rejects tool calls sent back
-  without their thought signatures.
+- **LLM APIs**: tool calling, streaming, prompt caching and stop reasons in the OpenAI Responses
+  API, the Anthropic Messages API, Ollama's chat API and Google's `google-genai` SDK (Gemini API and
+  Vertex AI). Read the provider's current docs rather than relying on memory: these APIs change
+  often, and new models arrive every few weeks. For example, the Anthropic API rejects sampling
+  parameters, current Claude models reject edited history under their thinking blocks (so
+  compaction drops `Message.raw` and rebuilds turns), and Gemini 3 and later reject tool calls sent
+  back without their thought signatures.
+- **Cost and model choice**: the price of a request is mostly its prompt tokens times its turns, so
+  caching, compaction and handing work to cheaper agents matter more than shaving output.
 - **JSON Schema**: tools describe their parameters with schemas generated from Python type hints
   in `core/resources/tool.py`.
 - **Graph scheduling**: the flow engine's DAG-plus-loops model (described in `flow.py`'s docstring)
@@ -182,6 +216,13 @@ command in `cli/main.py` that calls it. Document it in the README.
   `@env:NAME` and `@var:NAME` keep secrets and shared settings out of agent files.
 - `modulus run` contacts every Ollama server its agents use before serving, to pull missing models.
   An unreachable server fails that check after a timeout.
+- Function files are loaded once per file (again only when the file changes), so tools from the same
+  file share module state. The coder's edit check relies on that.
+- Agents are shared between flows and requests run one at a time per deployment, so per-request
+  state on an `Agent` (`last_*`, `budget`, `busy`) is safe; an agent tool refuses to hand a task to
+  an agent that's already working (`busy`), which is what stops loops.
+- Conversation memory is per agent unless `shared = "<name>"`: the coder's agents share one so a
+  follow-up makes sense whichever agent answered before.
 - Vector memory stores remember which embedding model built them and refuse to load with another.
 - Conversation memory lives in RAM. Vector memory and run checkpoints live under `.modulus/`.
 - The chat page's progress, the terminal chat and API traces are all driven by the same progress

@@ -45,6 +45,10 @@ class Message:
     content: str = ""
     tool_calls: List[ToolCall] = field(default_factory=list)
     tool_results: List[ToolResult] = field(default_factory=list)
+    # An assistant turn exactly as its provider returned it, {"provider": ..., "content": ...}, for the
+    # adapter that made it to send back unchanged (Claude needs its thinking blocks back as they were).
+    # Dropped when earlier messages are edited (compaction), so the turn is rebuilt from the fields above.
+    raw: Optional[Dict[str, Any]] = None
 
 
 @dataclass
@@ -58,6 +62,11 @@ class LLMResponse:
     # Tokens in the request (the whole conversation so far) and in the reply, when the provider says
     input_tokens: Optional[int] = None
     output_tokens: Optional[int] = None
+    # The parts of input_tokens read from and written to the provider's prompt cache (they cost less / more)
+    cached_input_tokens: Optional[int] = None
+    cache_write_tokens: Optional[int] = None
+    # The reply as the provider returned it, for Message.raw
+    raw: Optional[Dict[str, Any]] = None
 
     def to_message(self) -> Message:
-        return Message(role="assistant", content=self.text, tool_calls=list(self.tool_calls))
+        return Message(role="assistant", content=self.text, tool_calls=list(self.tool_calls), raw=self.raw)

@@ -150,6 +150,8 @@ class GeminiLLM(LLM):
         output_tokens = None
         if usage is not None and usage.candidates_token_count is not None:
             output_tokens = usage.candidates_token_count + (usage.thoughts_token_count or 0)
+        # prompt_token_count includes the part read from Gemini's (implicit) prompt cache
         return LLMResponse(text=text, tool_calls=tool_calls, stop_reason=stop_reason, thinking=thinking,
                            input_tokens=usage.prompt_token_count if usage is not None else None,
-                           output_tokens=output_tokens)
+                           output_tokens=output_tokens,
+                           cached_input_tokens=usage.cached_content_token_count if usage is not None else None)

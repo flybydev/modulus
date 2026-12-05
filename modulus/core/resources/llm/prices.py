@@ -1,0 +1,62 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+What model calls cost, in US dollars per million tokens.
+
+A model's price comes from, in order: price_input / price_output (and price_cached_input,
+price_cache_write) on its [llm] block, the [prices] table in modulus.toml, then DEFAULT_PRICES.
+Prices change: set them in modulus.toml when these are out of date, or for a model that isn't here.
+
+    [prices]
+    "gemini-3.5-flash" = { input = 0.5, output = 3.0, cached_input = 0.05 }
+"""
+from typing import Any, Dict, Optional
+
+PRICE_KEYS = ("input", "output", "cached_input", "cache_write")
+
+# Anthropic's first-party prices (October 2026). Cache writes are the 5-minute rate, 1.25x input; cache reads
+# are Anthropic's published rate where it gives one, else 0.1x input. Claude on Vertex AI or Bedrock is
+# priced by those platforms: set [prices] for it.
+DEFAULT_PRICES: Dict[str, Dict[str, float]] = {
+    "claude-fable-5-1": {"input": 10.0, "output": 50.0, "cached_input": 0.25, "cache_write": 12.5},
+    "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cached_input": 0.20, "cache_write": 5.0},
+    "claude-opus-5": {"input": 5.0, "output": 25.0, "cached_input": 0.50, "cache_write": 6.25},
+    "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cached_input": 0.20, "cache_write": 2.5},
+    "claude-sonnet-5": {"input": 2.0, "output": 10.0, "cached_input": 0.20, "cache_write": 2.5},
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cached_input": 0.01, "cache_write": 0.125},
+}
+
+
+def price_for(model: str, params: Dict[str, Any], prices: Optional[Dict[str, Dict[str, float]]] = None
+              ) -> Optional[Dict[str, float]]:
+    """The model's prices per million tokens ({"input", "output", ...}), or None when unknown."""
+    own = {k: params[f"price_{k}"] for k in PRICE_KEYS if isinstance(params.get(f"price_{k}"), (int, float))}
+    if "input" in own and "output" in own:
+        return own
+    found = (prices or {}).get(model) or DEFAULT_PRICES.get(model)
+    return {**found, **own} if found else None
+
+
+def cost(price: Optional[Dict[str, float]], input_tokens: Optional[int], output_tokens: Optional[int],
+         cached_input_tokens: Optional[int] = None, cache_write_tokens: Optional[int] = None) -> Optional[float]:
+    """
+    Dollars for one model call. `input_tokens` is the whole prompt; the cached and cache-write
+    tokens are the parts of it read from or written to the provider's prompt cache.
+    """
+    if price is None or input_tokens is None:
+        return None
+    cached, written = cached_input_tokens or 0, cache_write_tokens or 0
+    fresh = max(0, input_tokens - cached - written)
+    total = (fresh * price["input"] + (output_tokens or 0) * price["output"]
+             + cached * price.get("cached_input", price["input"])
+             + written * price.get("cache_write", price["input"]))
+    return total / 1_000_000
+
+
+def money(dollars: Optional[float]) -> str:
+    """$0.0042, $0.31, $12.50: enough digits to tell small calls apart."""
+    if dollars is None:
+        return "?"
+    return f"${dollars:.4f}" if dollars < 0.1 else f"${dollars:.2f}"

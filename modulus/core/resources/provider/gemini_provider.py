@@ -7,6 +7,9 @@ from google.genai import types
 
 from modulus.core.resources.provider import Provider
 
+# Seconds a request may wait for the next part of a reply
+DEFAULT_TIMEOUT = 300
+
 
 class GeminiProvider(Provider):
     def __init__(self, api_key: str, params: dict = {}):
@@ -16,11 +19,20 @@ class GeminiProvider(Provider):
         self._client = None
         self.params = params
 
+    def http_options(self) -> types.HttpOptions:
+        """
+        A timeout and retries the SDK doesn't have by default: without them a stalled connection waits
+        forever. The timeout (`timeout`, seconds) is per read, so it ends a stalled stream, not a long reply.
+        """
+        return types.HttpOptions(
+            base_url=self.params.get("base_url") or None,
+            timeout=int(float(self.params.get("timeout", DEFAULT_TIMEOUT)) * 1000),
+            retry_options=types.HttpRetryOptions(attempts=int(self.params.get("max_retries", 4)) + 1),
+        )
+
     def connect(self):
         super().connect()
-        base_url = self.params.get("base_url")
-        http_options = types.HttpOptions(base_url=base_url) if base_url else None
-        self._client = genai.Client(api_key=self.api_key, http_options=http_options)
+        self._client = genai.Client(api_key=self.api_key, http_options=self.http_options())
 
     def get_client(self):
         if self._client is None:
@@ -37,11 +49,11 @@ class VertexProvider(GeminiProvider):
 
     def connect(self):
         Provider.connect(self)
-        base_url = self.params.get("base_url")
-        http_options = types.HttpOptions(base_url=base_url) if base_url else None
+        http_options = self.http_options()
         if self.api_key:
             self._client = genai.Client(vertexai=True, api_key=self.api_key, http_options=http_options)
         else:
             # Unset project/location fall back to GOOGLE_CLOUD_PROJECT / GOOGLE_CLOUD_LOCATION
-            self._client = genai.Client(vertexai=True, project=self.params.get("project"),
-                                        location=self.params.get("location"), http_options=http_options)
+            # An empty value (project = "@var:GCP_PROJECT" with GCP_PROJECT = "") is unset too
+            self._client = genai.Client(vertexai=True, project=self.params.get("project") or None,
+                                        location=self.params.get("location") or None, http_options=http_options)

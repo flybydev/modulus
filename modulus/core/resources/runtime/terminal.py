@@ -15,6 +15,8 @@ restarting.
 """
 import json
 import math
+import os
+import queue
 import re
 import secrets
 import sys
@@ -35,6 +37,9 @@ from rich.table import Table
 from rich.text import Text
 
 from modulus.core.resources.flow import ROUTE_LINE
+from modulus.core.resources.human import asking, pick
+from modulus.core.resources.llm.prices import money
+from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
 
 ACCENT = "#d97757"
 HELP = [
@@ -112,6 +117,8 @@ class Running:
     max_turns: int = 0
     context_used: int = 0
     output_tokens: int = 0
+    # Dollars its own model calls cost (agents it hands tasks to count under their own steps)
+    cost: float = 0.0
 
 
 class Activity:
@@ -120,15 +127,19 @@ class Activity:
     below them (it's the renderable of a rich Live). Events come from the thread running the request.
     """
 
-    def __init__(self, console: Console, show_thinking: bool = False):
+    def __init__(self, console: Console, show_thinking: bool = False, reports: Optional[TerminalReports] = None):
         self.console = console
         self.show_thinking = show_thinking
+        # The terminal's tab status (OSC 7501), kept up to date with what's running
+        self.reports = reports
         # Not on screen (a log file): each step gets the time it started, to follow a long run
         self.timestamps = not console.is_terminal
         self.running: List[Running] = []
         self.started = time.monotonic()
         self.steps = 0
         self.output_tokens = 0
+        # Dollars the request's model calls cost so far, for models with known prices
+        self.cost = 0.0
         self.stopping = False
         self.lock = threading.RLock()
         # One spinner for the whole request: it animates by how long ago it was first drawn
@@ -165,6 +176,11 @@ class Activity:
             handler = getattr(self, "_on_" + str(e.get("event")), None)
             if handler is not None:
                 handler(e)
+            if self.reports is not None and e.get("event") in ("step", "tool", "tool_done", "step_done"):
+                state = self.running[-1] if self.running else None
+                if state is not None:
+                    doing = f"{state.name} is calling {state.tool}" if state.tool else f"{state.name} is working"
+                    self.reports.status("working", doing)
 
     def _on_step(self, e):
         depth = e.get("depth", 0)
@@ -215,6 +231,8 @@ class Activity:
         state.context_used = e.get("input_tokens") or state.context_used
         state.output_tokens += e.get("output_tokens") or 0
         self.output_tokens += e.get("output_tokens") or 0
+        state.cost += e.get("cost") or 0
+        self.cost += e.get("cost") or 0
         self._thoughts(state)
         if e.get("text"):
             # What the model wrote next to its tool calls: its reasoning, for models that don't think out loud
@@ -281,6 +299,9 @@ class Activity:
         extra = [f"{e.get('elapsed', 0):.1f}s"]
         if state is not None and state.output_tokens:
             extra.append(f"{tokens(state.output_tokens)} tokens")
+        # With what agents it handed tasks to cost (the step_done of an agent tool says), else its own calls
+        if e.get("cost") or (state is not None and state.cost):
+            extra.append(money(e.get("cost") or state.cost))
         if e.get("dropped"):
             extra.append("max_rounds reached")
         self._print(depth + 1, ("⎿  ", "dim"), *summary, ("  " + " · ".join(extra), "dim"))
@@ -327,6 +348,8 @@ class Activity:
                 details.append(f"turn {state.turn}/{state.max_turns}")
             if self.output_tokens:
                 details.append(f"↓ {tokens(self.output_tokens)} tokens")
+            if self.cost:
+                details.append(money(self.cost))
             details.append("ctrl+c to stop")
             self.spinner.update(text=Text.assemble((doing + "… ", ACCENT), (f"({' · '.join(details)})", "dim")))
             parts.append(self.spinner)
@@ -349,6 +372,8 @@ class TerminalChat:
         self.show_thinking = False
         self.last = None            # the last request's Event, for /trace
         self.interactive = sys.stdin.isatty() and self.console.is_terminal
+        # Tab status and restart for terminals that support them (Rex), written only to a real terminal
+        self.reports = TerminalReports(self.console.file)
 
     @property
     def deployment(self):
@@ -429,6 +454,21 @@ class TerminalChat:
 
     def run(self) -> None:
         self.banner()
+        deployment = self.deployment
+        node = deployment.config.nodes.get(self.node)
+        self.reports.title = str(node.params.get("title") or self.node) if node else self.node
+        # So a terminal that restarts can open this chat again, in the folder it was started in
+        self.reports.resume(restart_command(str(deployment.root), deployment.name), os.environ.get("MODULUS_CWD"))
+        self.reports.status("idle")
+        try:
+            if self._loop():
+                # Left on purpose (not the terminal closing): nothing to start again
+                self.reports.clear_resume()
+        finally:
+            self.reports.clear_status()
+
+    def _loop(self) -> bool:
+        """Read and handle messages until the user leaves. True when they chose to."""
         interrupted = 0.0
         while True:
             try:
@@ -436,7 +476,7 @@ class TerminalChat:
             except KeyboardInterrupt:
                 if time.monotonic() - interrupted < 2:
                     self.console.print()
-                    return
+                    return True
                 interrupted = time.monotonic()
                 self.console.print(Text("\n  Press Ctrl+C again to quit", style="dim"))
                 continue
@@ -444,9 +484,9 @@ class TerminalChat:
                 text = None
             if text is None:
                 self.console.print()
-                return
+                return True
             if not self.handle(text.strip()):
-                return
+                return True
 
     # ---------- messages and commands ----------
 
@@ -535,14 +575,30 @@ class TerminalChat:
 
     def _watch(self, event, start):
         """Run start(activity) in the background, showing its progress, then the reply."""
-        activity = Activity(self.console, self.show_thinking)
-        worker = threading.Thread(target=start, args=(activity,), daemon=True)
+        activity = Activity(self.console, self.show_thinking, self.reports)
+        self.reports.status("working", "Working", force=True)
+        questions: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+
+        def ask(question: str, choices: Optional[List[str]]) -> str:
+            # From the request's thread: the main thread asks (it owns the screen and the keyboard)
+            asked = {"question": question, "choices": choices, "answer": None, "done": threading.Event()}
+            questions.put(asked)
+            asked["done"].wait()
+            return asked["answer"]
+
+        def work(activity):
+            with asking(ask):
+                start(activity)
+
+        worker = threading.Thread(target=work, args=(activity,), daemon=True)
         worker.start()
 
-        def wait():
+        def wait(live=None):
             while worker.is_alive():
                 try:
                     worker.join(0.1)
+                    while not questions.empty():
+                        self._answer(questions.get(), live, activity, event)
                 except KeyboardInterrupt:
                     event.cancel.set()
                     activity.stopping = True
@@ -550,7 +606,7 @@ class TerminalChat:
         if self.console.is_terminal:
             with Live(activity, console=self.console, refresh_per_second=10, transient=True,
                       redirect_stdout=False, redirect_stderr=False) as live:
-                wait()
+                wait(live)
                 live.update(Text(""))
         else:
             # Into a file or a pipe: no status line, which would write a frame ten times a second
@@ -559,8 +615,54 @@ class TerminalChat:
         self.print_reply(event, activity)
         return event
 
+    def _answer(self, asked: Dict[str, Any], live, activity: Activity, event) -> None:
+        """Ask the person a question a tool asked (human.ask_user), with the status line paused."""
+        if live is not None:
+            live.stop()
+        choices = asked["choices"]
+        # Waiting for the person: an approval when it's yes or no, else a question
+        approval = bool(choices) and any(c.lower().startswith("yes") for c in choices)
+        first = next((l.strip() for l in str(asked["question"]).splitlines() if l.strip()), "A question")
+        command = next((l.strip() for l in str(asked["question"]).splitlines() if l.strip().startswith("$ ")), "")
+        self.reports.status("blocked", f"{first} {command}".strip(), kind="permission" if approval else "question",
+                            force=True)
+        self.console.print(Text.assemble(("⏺ ", "yellow"), ("Question", "bold yellow")))
+        for line in str(asked["question"]).strip().splitlines():
+            self.console.print(Text("  " + line))
+        if choices:
+            listed = "  ".join(f"{n}. {c}" for n, c in enumerate(choices, 1))
+            self.console.print(Text(f"  {listed}   (or type what to do instead)", style="dim"))
+        try:
+            if not self.interactive:
+                line = sys.stdin.readline()
+                if not line:
+                    raise EOFError
+                typed = line.rstrip("\n")
+            else:
+                session = self._prompt_session()
+                typed = session.prompt("  › ") if session is not None else input("  › ")
+            answer = pick(typed, choices) or "(no answer)"
+        except (KeyboardInterrupt, EOFError):
+            # Ctrl+C here stops the request, as it does anywhere else while it runs
+            event.cancel.set()
+            activity.stopping = True
+            answer = "(the person stopped the request instead of answering)"
+        self.console.print(Text.assemble(("  ⎿  ", "dim"), (answer, "bold")))
+        asked["answer"] = answer
+        asked["done"].set()
+        self.reports.status("working", "Working", force=True)
+        if live is not None:
+            live.start()
+
     def print_reply(self, event, activity: Activity) -> None:
         elapsed = time.monotonic() - activity.started
+        if event.error and event.error.get("stopped"):
+            self.reports.status("idle", "Paused", force=True)
+        elif event.error:
+            self.reports.status("error", str(event.error.get("message", "Failed")), force=True)
+        else:
+            reply = next((l.strip(" #*") for l in str(event.response or "").splitlines() if l.strip()), "Done")
+            self.reports.status("done", reply, force=True)
         if event.error and event.error.get("stopped"):
             self.console.print(Text.assemble(("⏺ ", "yellow"), ("Paused", "bold yellow"),
                                               (f" during {event.error['step']}" if event.error.get("step") else "", "dim"),
@@ -581,6 +683,8 @@ class TerminalChat:
         footer = [f"{elapsed:.1f}s", f"{activity.steps} step{'s' if activity.steps != 1 else ''}"]
         if activity.output_tokens:
             footer.append(f"{tokens(activity.output_tokens)} tokens written")
+        if activity.cost:
+            footer.append(money(activity.cost))
         footer.append("/trace for every step")
         self.console.print(Text("  " + " · ".join(footer), style="dim"))
         self.console.print()

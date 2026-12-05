@@ -5,6 +5,7 @@
 import os
 import shutil
 from pathlib import Path
+from typing import List, Optional, Tuple
 
 PROJECT = """# ============================
 # Modulus project
@@ -167,6 +168,64 @@ def init(directory: str):
 HOME_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "home"
 
 
+def _section(text: str, name: str) -> Optional[Tuple[int, int]]:
+    """The [name] table's lines in text, as (first line after its header, line after its end), or None."""
+    lines = text.splitlines()
+    start = next((i for i, l in enumerate(lines) if l.strip() == f"[{name}]"), None)
+    if start is None:
+        return None
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    # Comments just above the next table belong to it
+    while end > start + 1 and lines[end - 1].lstrip().startswith("#"):
+        end -= 1
+    return start + 1, end
+
+
+def merge_settings(current: str, template: str) -> Optional[Tuple[str, List[str]]]:
+    """
+    Add what a newer home template's modulus.toml has and this one lacks: each [vars] entry (with
+    the comment above it), and the [prices] table. Values already set are kept as they are.
+    Returns the new text and what was added, or None when nothing is missing.
+    """
+    import tomlkit
+
+    have = tomlkit.parse(current)
+    want = tomlkit.parse(template)
+    lines = current.rstrip("\n").splitlines()
+    template_lines = template.splitlines()
+    added: List[str] = []
+
+    missing = [k for k in want.get("vars", {}) if k not in have.get("vars", {})]
+    if missing:
+        block = []
+        for key in missing:
+            at = next(i for i, l in enumerate(template_lines) if l.split("=")[0].strip().strip('"') == key)
+            first = at
+            while first > 0 and template_lines[first - 1].lstrip().startswith("#"):
+                first -= 1
+            block += template_lines[first:at + 1]
+        span = _section("\n".join(lines), "vars")
+        if span is None:
+            lines += ["", "[vars]"] + block
+        else:
+            end = span[1]
+            while end > span[0] and not lines[end - 1].strip():
+                end -= 1
+            lines[end:end] = block
+        added += missing
+
+    if "prices" in want and "prices" not in have:
+        span = _section(template, "prices")
+        header = template_lines.index("[prices]")
+        first = header
+        while first > 0 and template_lines[first - 1].lstrip().startswith("#"):
+            first -= 1
+        lines += [""] + template_lines[first:span[1]]
+        added.append("[prices]")
+
+    return ("\n".join(lines).rstrip("\n") + "\n", added) if added else None
+
+
 def init_home(root=None, ollama_url=None, update: bool = False) -> None:
     """
     Create the home project (~/.modulus, or $MODULUS_HOME) with the flow builder, or add the
@@ -190,6 +249,13 @@ def init_home(root=None, ollama_url=None, update: bool = False) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         added.append(target.relative_to(root).as_posix())
+    if update and "modulus.toml" not in added and (root / "modulus.toml").is_file():
+        merged = merge_settings((root / "modulus.toml").read_text(encoding="utf-8"),
+                                (HOME_TEMPLATE / "modulus.toml").read_text(encoding="utf-8"))
+        if merged is not None:
+            text, names = merged
+            (root / "modulus.toml").write_text(text, encoding="utf-8")
+            updated.append(f"modulus.toml (added {', '.join(names)})")
     if ollama_url and "modulus.toml" in added:
         project_file = root / "modulus.toml"
         project_file.write_text(project_file.read_text(encoding="utf-8").replace(

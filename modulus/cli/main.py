@@ -21,6 +21,9 @@ def main(ctx: typer.Context,
     if ctx.invoked_subcommand == "init":
         ctx.obj = project
         return
+    # The folder the command was started in, before moving to the project: tools like the coder's
+    # work on it ("the repository you ran `modulus run coder` in")
+    os.environ["MODULUS_CWD"] = os.getcwd()
     # Paths in the project's files are relative to it, so every command runs from there
     root = find_root(project)
     if not (root / PROJECT_FILE).is_file():

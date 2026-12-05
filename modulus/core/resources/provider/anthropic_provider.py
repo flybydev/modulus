@@ -17,7 +17,15 @@ class AnthropicProvider(Provider):
 
     def connect(self):
         super().connect()
-        self._client = anthropic.Anthropic(api_key=self.api_key, base_url=self.params.get("base_url"))
+        # Without an api_key the SDK finds one itself (ANTHROPIC_API_KEY, or an `ant auth login` profile).
+        # Overloaded and rate-limited requests are retried with backoff, a few more times than the SDK's 2
+        self._client = anthropic.Anthropic(api_key=self.api_key, base_url=self.params.get("base_url"),
+                                           max_retries=int(self.params.get("max_retries", 4)))
+
+    @property
+    def first_party(self) -> bool:
+        """Talking to Anthropic's own API (not a proxy or gateway at another base_url)."""
+        return not self.params.get("base_url")
 
     def get_client(self):
         if self._client is None:

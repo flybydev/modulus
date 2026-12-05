@@ -60,14 +60,31 @@ def function_problem(function: str) -> Optional[str]:
     return None
 
 
+def positive_number(value) -> bool:
+    """True for a number above 0, and for no value at all (the setting is optional)."""
+    return value is None or (isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0)
+
+
+def unresolved(value) -> Optional[str]:
+    """Why a `@var:` / `@env:` reference left as written (project.resolve couldn't) has no value, or None."""
+    if isinstance(value, str) and value.startswith("@var:"):
+        return f"modulus.toml's [vars] has no {value[len('@var:'):]}"
+    if isinstance(value, str) and value.startswith("@env:"):
+        return f"the environment variable {value[len('@env:'):]} isn't set"
+    return None
+
+
 def verify_provider(resources, config) -> Iterator[str]:
     for resource_name, resource in resources.items():
         backend = BACKENDS.get(resource.type)
-        if backend is None:
+        if unresolved(resource.type):
+            yield f"Provider '{resource_name}' sets type = \"{resource.type}\", but {unresolved(resource.type)}"
+        elif backend is None:
             yield (f"Provider '{resource_name}' has unsupported type '{resource.type}' "
                    f"(available: {', '.join(BACKENDS)})")
-        elif backend.requires_api_key and not resource.api_key:
-            yield f"Provider '{resource_name}' of type '{resource.type}' requires an 'api_key'"
+        elif backend.requires_api_key and not resource.api_key and not any(os.environ.get(k) for k in backend.key_env):
+            also = f" (or set {' or '.join(backend.key_env)} in the environment)" if backend.key_env else ""
+            yield f"Provider '{resource_name}' of type '{resource.type}' requires an 'api_key'{also}"
         defined = config.get("vars", {}).get("vars")
         for key, value in resource.params.items():
             if isinstance(value, str) and value.startswith("@var:") and defined is not None and \
@@ -78,6 +95,8 @@ def verify_provider(resources, config) -> Iterator[str]:
 
 def verify_llm(resources, config) -> Iterator[str]:
     for resource_name, resource in resources.items():
+        if unresolved(resource.model):
+            yield f"LLM '{resource_name}' sets model = \"{resource.model}\", but {unresolved(resource.model)}"
         provider = config.get("provider", {}).get(resource.provider)
         if provider is None:
             yield (f"LLM '{resource_name}' references non-existent provider '{resource.provider}': add a "
@@ -91,6 +110,8 @@ def verify_llm(resources, config) -> Iterator[str]:
 
 def verify_embedding(resources, config) -> Iterator[str]:
     for resource_name, resource in resources.items():
+        if unresolved(resource.model):
+            yield f"Embedding '{resource_name}' sets model = \"{resource.model}\", but {unresolved(resource.model)}"
         provider = config.get("provider", {}).get(resource.provider)
         if provider is None:
             yield (f"Embedding '{resource_name}' references non-existent provider '{resource.provider}': add a "
@@ -163,7 +184,7 @@ def verify_tool(resources, config) -> Iterator[str]:
                    f"letters, digits, '_' and '-' (max 64 characters)")
             continue
 
-        if resource.type not in ["function", "api", "vector_lookup", "memory_write"]:
+        if resource.type not in ["function", "api", "vector_lookup", "memory_write", "agent"]:
             yield f"Tool '{resource_name}' references unavailable type '{resource.type}'"
             continue
 
@@ -215,6 +236,19 @@ def verify_agent(resource, config) -> Iterator[str]:
         conversations += memory_config.type in CONVERSATION_MEMORY_TYPES
     if conversations > 1:
         yield "Agent has more than one conversation memory; use one"
+
+    context = resource.params.get("context")
+    if context is not None:
+        problem = "it should be \"functions/<file>.<function>\"" if not isinstance(context, str) or "." not in context \
+            else function_problem(context)
+        if problem:
+            yield f"Agent's context = {context!r} can't be used: {problem}"
+
+    if not positive_number(resource.params.get("max_cost")):
+        yield "Agent has invalid 'max_cost': expected the most one request may cost, in dollars, like 0.50"
+    compact_at = resource.params.get("compact_at")
+    if compact_at is not None and (not isinstance(compact_at, int) or isinstance(compact_at, bool) or compact_at < 1000):
+        yield "Agent has invalid 'compact_at': expected a number of tokens, like 150000"
 
     remember = resource.params.get("remember")
     if remember is not None and remember not in REMEMBER_MODES:
@@ -304,6 +338,8 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
 
     if flow.max_rounds < 1:
         yield "max_rounds must be at least 1"
+    if not positive_number(flow.params.get("max_cost")):
+        yield "invalid 'max_cost': expected the most one run may cost, in dollars, like 2.00"
     if flow.on_max_rounds is not None and flow.on_max_rounds not in flow.steps:
         yield f"on_max_rounds names step '{flow.on_max_rounds}', which doesn't exist{one_of(flow.steps)}"
 
@@ -458,12 +494,53 @@ def verify_deployment(deployment, project: Project) -> Iterator[str]:
             yield f"flow.{node.name} feeds back into itself; to repeat agents, use a loop inside the flow"
 
 
+def verify_agent_tools(project: Project) -> List[str]:
+    """Agent tools (`type = "agent"`) name an agent that exists, and never lead back to the agent using them."""
+    problems = []
+    targets: Dict[str, List[str]] = {}
+    for name, blocks in project.agents.items():
+        for tool_name, tool in blocks.get("tool", {}).items():
+            if tool.type != "agent":
+                continue
+            where = f"{relative_path('agent', name)}: Tool '{tool_name}'"
+            target = tool.params.get("agent")
+            if not isinstance(target, str) or not target:
+                problems.append(f"{where} of type 'agent' needs an 'agent': the name of a file in agents/")
+            elif target not in project.agents:
+                problems.append(f"{where} hands tasks to agent '{target}', but there's no agents/{target}.toml"
+                                f"{one_of(project.agents)}")
+            else:
+                targets.setdefault(name, []).append(target)
+
+    def chain(start: str) -> Optional[List[str]]:
+        """A path of agent tools from start back to start, if there is one."""
+        stack = [(start, [start])]
+        seen = set()
+        while stack:
+            current, path = stack.pop()
+            for nxt in targets.get(current, []):
+                if nxt == start:
+                    return path + [start]
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append((nxt, path + [nxt]))
+        return None
+
+    for name in sorted(targets):
+        loop = chain(name)
+        if loop:
+            problems.append(f"{relative_path('agent', name)}: agent tools lead back to {name} ({' -> '.join(loop)}); "
+                            f"an agent can't hand a task to one that's waiting on it")
+    return problems
+
+
 def verify_project(project: Project) -> List[str]:
     """Every problem in the project, each starting with the file it's in."""
     problems = [f"{path}: {error}" for path, error in project.errors.items()]
     memory_paths: Dict[str, str] = {}
     for name in project.agents:
         problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(project.agent_resources(name), name, memory_paths)]
+    problems += verify_agent_tools(project)
     node_types = load_node_types(project.root)
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
     for name, flow in project.flows.items():
