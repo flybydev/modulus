@@ -116,15 +116,17 @@ The first time, `modulus code` asks a few questions, and `modulus code --setup` 
 - **Keys**: where each key is. `modulus.toml` records only that, never the key: an environment variable you already have, a file you already have (one holding only the key, or a variable in a `.env` file), or a key you type once, hidden, which is saved to `~/.modulus/.secrets/`, readable only by you. Each key is checked by listing the provider's models, which costs nothing, and goes only to its provider.
 - **Models**: the model for each tier (strong, mid and cheap), with a suggestion for each provider.
 
-The answers are ordinary settings in `~/.modulus/modulus.toml` (`PROVIDER_STRONG`, `MODEL_STRONG`, `ANTHROPIC_API_KEY = "@file:..."`, ...), so they can be changed there too. It reads and searches the code, edits files, runs commands and tests, and keeps a todo list for longer work. Several agents share the work, each on the cheapest model that does its part well:
+The answers are ordinary settings in `~/.modulus/modulus.toml` (`PROVIDER_STRONG`, `MODEL_STRONG`, `ANTHROPIC_API_KEY = "@file:..."`, ...), so they can be changed there too.
+
+The conversation is kept on disk for a week: `modulus code --continue` (`-c`) carries on the last one in the folder you're in. `modulus code -p "fix the flaky auth test"` runs one request without a chat and prints the answer, for scripts and CI: text piped in is added to the request (`git diff | modulus code -p "review this"`), `--output-format json` prints the answer with its cost, session and trace, and `--max-cost` limits what it may spend. With no one there to approve them, commands that would ask aren't run. It reads and searches the code, edits files, runs commands and tests, and keeps a todo list for longer work. Several agents share the work, each on the cheapest model that does its part well:
 
 1. A leading `@ask`, `@quick` or `@task` picks the route outright. Otherwise a cheap triage agent answers with a route and how sure it is. A route it isn't sure of, or an answer that can't be read, goes to the lead agent: a routing mistake costs a little money rather than a wrong answer.
 2. Questions go to an agent that reads the code but doesn't change it.
 3. Small, fully specified changes go to an agent on the mid tier. When its change makes tests fail, or it finds the job isn't small, the lead agent takes over.
 4. Everything else goes to the lead agent, on the strongest model. It hands searches, mechanical changes and second opinions to cheaper agents, as tools ([agents handing work to agents](#agents-handing-work-to-agents)).
-5. The tests run before the change and after it, and only failures the change caused count: they send the lead back, up to three times. A change of `REVIEW_LINES` lines or more (30 by default) is read by a reviewer agent first, which can send it back too.
+5. The tests run after the change, and only failures the change caused count: they send the lead back, up to three times. A change of `REVIEW_LINES` lines or more (30 by default) is read by a reviewer agent first, which gets the diff with its task and can send it back too. Sent back, the lead carries on its own conversation, with what it already read, rather than starting over.
 
-It can read anything in the workspace and change files freely when the workspace is a git repository (git is the undo; outside one, it asks first), except files that hold secrets (keys, `.env` files, SSH and cloud credentials): reading one would send it to the model's provider, so it asks you first, whether by `read_file` or a command. Reading, searching, read-only git, tests and linters run straight away; any other command asks you, with the option to stop asking for that program. The repository's `AGENTS.md` (or `CLAUDE.md`), its branch and its uncommitted changes are in the agents' prompts on every request. `TEST_COMMAND` in `modulus.toml` sets how to run the tests (otherwise it's found from the repository's files). Each request has a $5 budget (`max_cost` in `flows/code.toml`; `/budget` changes it for a chat, and `/budget session 20` caps the whole chat), and the terminal shows what each step and each reply cost, with `/cost` for the chat so far.
+Its tools: `read_file`, `outline`, `list_files`, `search`, `edit_file` and `multi_edit` (several changes to a file, all or none), `write_file`, `run_command`, `run_tests`, `todo_write` and `ask_user`. Ctrl+C stops a running command and everything it started right away. It can read anything in the workspace and change files freely when the workspace is a git repository (git is the undo; outside one, it asks first), except files that hold secrets (keys, `.env` files, SSH and cloud credentials): reading one would send it to the model's provider, so it asks you first, whether by `read_file` or a command. Reading, searching, read-only git, tests and linters run straight away; any other command asks you, with the option to stop asking for that command (the program and its subcommand: `npm install`, not every `npm` command). The repository's `AGENTS.md` (or `CLAUDE.md`), its branch and its uncommitted changes are in the agents' prompts on every request. `TEST_COMMAND` in `modulus.toml` sets how to run the tests (otherwise it's found from the repository's files). Each request has a $5 budget (`max_cost` in `flows/code.toml`; `/budget` changes it for a chat, and `/budget session 20` caps the whole chat), and the terminal shows what each step and each reply cost, with `/cost` for the chat so far.
 
 Most of its time goes to the strong tier thinking before each step, so `EFFORT_STRONG` (and `EFFORT_MID`, `EFFORT_CHEAP`) in `modulus.toml` is the main speed control: `low`, `medium` or `high`. It finds before it reads, because everything it reads is sent again with each later step: `search` (ripgrep) can list just the files that match or count matches, `outline` shows a file's functions and classes with line numbers, and `read_file` reads 400 lines at a time unless asked for more. Older tool results are cleared once a request's prompt reaches 60K tokens (`compact_at`). It also works to keep turns few: read-only tool calls asked for in the same turn run at the same time, and the tests run once after a change, and on a snapshot of the files from before it (in a temporary git worktree) only when something fails, to tell new failures from old ones.
 
@@ -179,6 +181,7 @@ type = "conversation"
 | `max_cost` | The most one request may cost, in dollars, with the agents it hands work to. When it's spent, its tools are switched off and it answers with what it has. |
 | `compact_at` | Once a model call's prompt has this many tokens, older work in the request is shortened: old tool results are cleared first, then the work so far is summarized, keeping the last few rounds as they were. |
 | `context` | A function (`"functions/<file>.<fn>"`) whose text joins the prompt on every request, like the coder's workspace, git status and repository guide. |
+| `compact_llm` | An `[llm.<name>]` block in the agent's file that writes the summaries `compact_at` asks for, so a cheaper model does it. |
 | `remember` | `"exchanges"` (the default) saves each request and answer to its vector memories; `"none"` doesn't. |
 
 ### Agents handing work to agents
@@ -406,6 +409,10 @@ Every edge whose condition holds is taken, so a condition can start several bran
 | `not = true` | flips the result |
 
 Routes take the same `if` table (`{ label = "approved", to = "@exit", if = { json = "verdict", value = "approved" } }`), as an alternative to `contains` and `regex`. In the editor, click a wire to set its condition: conditional wires are dotted and labeled with their test.
+
+### Steps that go round a loop
+
+In a loop, an agent step sees its previous answer next to what came back (`previous_answer = false` turns that off, for steps where each round is new work). With `keep_context = true` it carries on its whole conversation instead: what it read and did in the last round stays, and it's sent only what came back since, with the same system prompt, so the provider's prompt cache still covers the rest. The coder's lead and the builder work this way.
 
 ### When a step fails
 
@@ -713,6 +720,7 @@ type = "conversation"
 max_turns = 20      # turns of history the agent sees (default 20)
 ttl_minutes = 60    # sessions idle this long are forgotten (default 60)
 tool_result_chars = 300   # how much of each tool result a turn keeps for later requests (default 300)
+persist = true      # optional: keep each session in a file under .modulus/memory/conversations/, so it survives a restart
 shared = "myapp"    # optional: every agent whose memory has this name sees one history of the session
 ```
 
@@ -725,7 +733,7 @@ curl -X POST http://localhost:8091/ask -H "Content-Type: application/json" \
      -d '{"message": "Where do we land?", "session_id": "operator-1"}'
 ```
 
-`session_id` is taken out of the request before the agents see it, and the chat page sends one for each chat. Each agent sees its own earlier turns in the session, including a short summary of the tools it called and what they returned. Conversation memory lives in the deployment's RAM and is lost when it restarts.
+`session_id` is taken out of the request before the agents see it, and the chat page sends one for each chat. Each agent sees its own earlier turns in the session, including a short summary of the tools it called and what they returned. Conversation memory lives in the deployment's RAM and is lost when it restarts, unless it has `persist = true`.
 
 **Vector memory** stores notes and finds them by meaning, using an embedding model:
 

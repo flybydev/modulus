@@ -5,6 +5,8 @@ prompt = "@file:prompts/builder_review.prompt"
 llm = "strong"
 tools = ["list_project", "read_file", "search", "try_tool", "try_flow"]
 max_tool_iterations = 30
+# Summaries of long requests are written by the cheap tier
+compact_llm = "compact"
 compact_at = 150000
 max_cost = 1.5
 
@@ -19,6 +21,17 @@ model = "@var:MODEL_STRONG"
 # How hard it thinks before acting: low, medium, high (EFFORT_STRONG in modulus.toml)
 effort = "@var:EFFORT_STRONG"
 max_tokens = 16384
+
+# The cheap tier, for summarizing long requests (compact_llm)
+[provider.cheap]
+type = "@var:PROVIDER_CHEAP"
+project = "@var:GCP_PROJECT"
+location = "@var:GCP_LOCATION"
+
+[llm.compact]
+provider = "cheap"
+model = "@var:MODEL_CHEAP"
+effort = "@var:EFFORT_CHEAP"
 
 [tool.list_project]
 type = "function"

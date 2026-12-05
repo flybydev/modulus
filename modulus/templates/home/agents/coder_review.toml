@@ -8,6 +8,8 @@ tools = ["read_file", "outline", "list_files", "search", "run_command", "run_tes
 max_tool_iterations = 25
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
+# Summaries of long requests are written by the cheap tier
+compact_llm = "compact"
 compact_at = 80000
 # The most one request may cost, in dollars, with the agents it hands work to
 max_cost = 0.75
@@ -26,6 +28,17 @@ model = "@var:MODEL_STRONG"
 # How hard it thinks before acting: low, medium, high (EFFORT_STRONG in modulus.toml)
 effort = "@var:EFFORT_STRONG"
 max_tokens = 16384
+
+# The cheap tier, for summarizing long requests (compact_llm)
+[provider.cheap]
+type = "@var:PROVIDER_CHEAP"
+project = "@var:GCP_PROJECT"
+location = "@var:GCP_LOCATION"
+
+[llm.compact]
+provider = "cheap"
+model = "@var:MODEL_CHEAP"
+effort = "@var:EFFORT_CHEAP"
 
 [tool.read_file]
 type = "function"

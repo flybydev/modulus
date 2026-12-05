@@ -390,12 +390,13 @@ class TerminalChat:
     """
 
     def __init__(self, source, node: str, console: Optional[Console] = None,
-                 read: Optional[Callable[[], Optional[str]]] = None):
+                 read: Optional[Callable[[], Optional[str]]] = None, session_id: Optional[str] = None):
         self.source = source
         self.node = node
         self.console = console or Console(highlight=False)
         self.read = read or self._read
-        self.session_id = secrets.token_hex(6)
+        # A given session carries on an earlier conversation (with persisted conversation memory)
+        self.session_id = session_id or secrets.token_hex(6)
         self.show_thinking = False
         self.last = None            # the last request's Event, for /trace
         self.interactive = sys.stdin.isatty() and self.console.is_terminal

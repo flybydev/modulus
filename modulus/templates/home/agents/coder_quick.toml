@@ -4,7 +4,7 @@ prompt = "@file:prompts/coder_quick.prompt"
 llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "write_file", "run_command", "run_tests", "ask_user"]
+tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "ask_user"]
 memory = ["session"]
 max_tool_iterations = 30
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
@@ -32,7 +32,9 @@ max_tokens = 16384
 type = "conversation"
 shared = "coder"
 max_turns = 30
-ttl_minutes = 720
+# Kept on disk for a week, so `modulus code --continue` picks up where the last chat left off
+persist = true
+ttl_minutes = 10080
 # Enough of each tool result for follow-ups to build on what was read and run
 tool_result_chars = 2000
 
@@ -55,6 +57,10 @@ function = "functions/code.search"
 [tool.edit_file]
 type = "function"
 function = "functions/code.edit_file"
+
+[tool.multi_edit]
+type = "function"
+function = "functions/code.multi_edit"
 
 [tool.write_file]
 type = "function"

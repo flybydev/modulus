@@ -38,7 +38,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from modulus.core.models.flow import EXIT, ConditionConfig, EdgeConfig, FlowConfig, RouteConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.nodes.text import as_text, json_path, loads_loose
-from modulus.core.resources.agent import Agent, Budget, Stopped
+from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
 
 MAX_STEP_RUNS = 200
 # step_done events carry the start of the step's output, for watching a run
@@ -389,6 +389,8 @@ class Flow:
                             f"do its flow steps run each other in a circle?", self.name, None, [])
         pending: Dict[str, List[Arrival]] = {name: [Arrival(INPUT, input_text)] for name in self.starts}
         last_output: Dict[str, str] = {}
+        # Agent steps with keep_context: their conversation from the last round, to carry on from (in this run only)
+        conversations: Dict[str, Conversation] = {}
         runs: Dict[str, int] = {}
         loop_counts: Dict[Tuple[str, str], int] = {}
         results: List[Tuple[str, str]] = []
@@ -459,10 +461,14 @@ class Flow:
                 attempts += 1
                 try:
                     if agent is not None:
-                        # In a loop an agent sees its previous answer, unless each round is a new piece of work
+                        # In a loop an agent sees its previous answer, unless each round is a new piece of work;
+                        # with keep_context it carries on with its whole conversation from the last round
                         previous = last_output.get(name) if step.params.get("previous_answer", True) else None
+                        resume = conversations.get(name) if step.params.get("keep_context") else None
                         reply = self._run_agent(agent, step, input_text, inbox, previous, session_id,
-                                                query, emit if on_event else None, where, cancel, budget)
+                                                query, emit if on_event else None, where, cancel, budget, resume)
+                        if step.params.get("keep_context") and agent.last_conversation is not None:
+                            conversations[name] = agent.last_conversation
                     elif step.is_flow:
                         reply = self._run_subflow(step, input_text, inbox, last_output, session_id, query,
                                                   emit if on_event else None, cancel, depth, entry,
@@ -582,8 +588,10 @@ class Flow:
 
     def _run_agent(self, agent: Agent, step: StepConfig, input_text: str, inbox: List[Arrival],
                    previous: Optional[str], session_id: Optional[str], query: str, emit, where,
-                   cancel: Optional[threading.Event] = None, budget: Optional[Budget] = None) -> str:
-        message = self._compose(input_text, inbox, previous)
+                   cancel: Optional[threading.Event] = None, budget: Optional[Budget] = None,
+                   resume: Optional[Conversation] = None) -> str:
+        # Carrying on: it has the request and its own work already, so it gets only what's new
+        message = self._feedback(inbox) if resume is not None else self._compose(input_text, inbox, previous)
         # Only when someone is watching: it also makes the agent stream its reply
         # The event's own step and agent win: an agent it hands a task to reports under its own name
         agent.on_event = (lambda event: emit({**where, **event})) if emit else None
@@ -591,7 +599,7 @@ class Flow:
         agent.parent_budget = budget
         try:
             return agent.message(message, injected_prompt=route_prompt(step.routes), session_id=session_id,
-                                 query=query, save=False, timeout=step.timeout)
+                                 query=query, save=False, timeout=step.timeout, resume=resume)
         finally:
             agent.on_event = None
             agent.cancel = None
@@ -748,6 +756,13 @@ class Flow:
             if not any(name in self.reach.get(other, ()) for other in pending if other != name):
                 return name
         return candidates[0]
+
+    @staticmethod
+    def _feedback(inbox: List[Arrival]) -> str:
+        """What an agent carrying on its conversation is sent: what came back since its last answer."""
+        parts = [f"## {'Error from' if a.error else 'From'} {a.source}\n\n{a.text}" for a in inbox
+                 if a.source != INPUT and (a.error or a.text.strip())]
+        return "\n\n".join(parts) or "Carry on."
 
     @staticmethod
     def _compose(input_text: str, inbox: List[Arrival], previous: Optional[str]) -> str:

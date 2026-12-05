@@ -74,6 +74,9 @@ template = "{from.quick}"
 # Everything else: the lead agent, on the strongest model, which hands work to cheaper agents itself
 [step.lead]
 agent = "coder"
+# Sent back by the tests or the reviewer, it carries on its own conversation (what it read stays, and
+# the provider's prompt cache still covers it) rather than starting over from its last summary
+keep_context = true
 next = ["check"]
 
 # After the lead's change: new test failures send it back (up to max_rounds), and a change of

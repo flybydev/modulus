@@ -24,8 +24,9 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
-from typing import Annotated, Dict, List, Literal, Optional, Tuple
+from typing import Annotated, Callable, Dict, List, Literal, Optional, Tuple
 
 from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
 from modulus.core.resources.tool import function
@@ -149,6 +150,53 @@ def _run(args: List[str], timeout: float = 30) -> Tuple[int, str]:
         return done.returncode, done.stdout + done.stderr
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, str(e)
+
+
+def _stop_flag() -> Optional[Callable[[], bool]]:
+    """Whether the request running this tool was stopped (Ctrl+C), when a tool call is running."""
+    from modulus.core.resources.agent import running_agent
+    agent = running_agent()
+    cancel = agent.cancel if agent is not None else None
+    return cancel.is_set if cancel is not None else None
+
+
+def run_process(command: str, folder: Path, timeout: float, stopped: Optional[Callable[[], bool]] = None,
+                env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
+    """
+    Run a shell command in its own process group, so it and everything it starts can be stopped at once:
+    when `stopped()` turns true (the request was stopped) or it runs past `timeout` seconds. Returns the
+    exit code and output (stdout and stderr together). Raises Stopped, or TimeoutError with the output so far.
+    """
+    import signal
+    import threading
+    from modulus.core.resources.agent import Stopped
+
+    process = subprocess.Popen(["bash", "-c", command], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
+                               env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1", **(env or {})})
+    output: List[str] = []
+    reader = threading.Thread(target=lambda: output.extend(process.stdout), daemon=True)
+    reader.start()
+
+    def kill() -> None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        process.wait()
+        reader.join(1)
+
+    deadline = time.monotonic() + timeout
+    while process.poll() is None:
+        if stopped is not None and stopped():
+            kill()
+            raise Stopped()
+        if time.monotonic() > deadline:
+            kill()
+            raise TimeoutError("".join(output))
+        time.sleep(0.1)
+    reader.join(5)
+    return process.returncode, "".join(output)
 
 
 def _is_git() -> bool:
@@ -423,10 +471,34 @@ def edit_file(path: Annotated[str, "File, relative to the workspace"],
     if not file.is_file():
         raise ValueError(f"{path} doesn't exist: create it with write_file" + _did_you_mean(path))
     _may_edit(file, creating=False)
+    text = _read_exact(file)
+    updated, at, count, new = _replace(text, path, old, new, replace_all)
+    _write_exact(file, updated)
+    _read[file] = file.stat().st_mtime_ns
+    what = f"Replaced {count} occurrences in {path}" if replace_all else f"Edited {path}"
+    return f"{what}:\n{_snippet(updated, at, new)}"
+
+
+def _read_exact(file: Path) -> str:
+    """A file's text with its line endings as they are (not turned into \\n)."""
+    with open(file, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def _write_exact(file: Path, text: str) -> None:
+    with open(file, "w", encoding="utf-8", newline="") as f:
+        f.write(text)
+
+
+def _replace(text: str, path: str, old: str, new: str, replace_all: bool = False) -> Tuple[str, int, int, str]:
+    """One edit applied to text: the new text, where it landed, how many times, and the text put in."""
     if old == new:
         raise ValueError("old and new are the same: nothing would change")
-    text = file.read_text(encoding="utf-8")
     count = text.count(old) if old else 0
+    if count == 0 and "\r\n" in text and "\r\n" not in old:
+        # A file with Windows line endings: match with them, and keep them in what's put in
+        old, new = old.replace("\n", "\r\n"), new.replace("\r\n", "\n").replace("\n", "\r\n")
+        count = text.count(old) if old else 0
     if count == 0:
         hint = ""
         stripped = old.strip()
@@ -439,11 +511,33 @@ def edit_file(path: Annotated[str, "File, relative to the workspace"],
         raise ValueError(f"`old` appears {count} times in {path}: include more surrounding lines so it's "
                          f"unique, or set replace_all")
     at = text.index(old)
-    updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
-    file.write_text(updated, encoding="utf-8")
+    return (text.replace(old, new) if replace_all else text.replace(old, new, 1)), at, count, new
+
+
+@function("Make several changes to one file in one call: each edit replaces its exact `old` text (which must "
+          "appear exactly once) with `new`, in order. All or nothing: if one doesn't apply, the file isn't changed. "
+          "Read the file first.")
+def multi_edit(path: Annotated[str, "File, relative to the workspace"],
+               edits: Annotated[List[Dict[str, str]], "The changes in order, each {\"old\": \"...\", \"new\": \"...\"}"]) -> str:
+    file = _resolve(path)
+    if not file.is_file():
+        raise ValueError(f"{path} doesn't exist: create it with write_file" + _did_you_mean(path))
+    _may_edit(file, creating=False)
+    if not edits:
+        raise ValueError("no edits given")
+    text = _read_exact(file)
+    landed = []
+    for n, change in enumerate(edits, 1):
+        if not isinstance(change, dict) or "old" not in change or "new" not in change:
+            raise ValueError(f"edit {n} needs an \"old\" and a \"new\"")
+        try:
+            text, at, _, put = _replace(text, path, change["old"], change["new"])
+        except ValueError as e:
+            raise ValueError(f"edit {n} of {len(edits)} didn't apply, so the file wasn't changed: {e}")
+        landed.append((at, put))
+    _write_exact(file, text)
     _read[file] = file.stat().st_mtime_ns
-    what = f"Replaced {count} occurrences in {path}" if replace_all else f"Edited {path}"
-    return f"{what}:\n{_snippet(updated, at, new)}"
+    return f"Made {len(edits)} edits to {path}:\n" + "\n...\n".join(_snippet(text, at, put) for at, put in landed)
 
 
 @function("Create a file, or replace all of an existing one (read it first). For changing part of a file, "
@@ -484,11 +578,18 @@ def _program(tokens: List[str]) -> Tuple[Optional[str], List[str]]:
     return (os.path.basename(tokens[0]), tokens[1:]) if tokens else (None, [])
 
 
+def _approval_key(program: str, args: List[str]) -> str:
+    """What "don't ask again" covers: the program and its subcommand (`npm install`, not every `npm` command)."""
+    sub = next((a for a in args if not a.startswith("-")), "")
+    # A subcommand is a plain word (install, commit); a file name or path isn't one
+    return f"{program} {sub}" if re.fullmatch(r"[a-z][a-z0-9-]*", sub) else program
+
+
 def _segment_safe(tokens: List[str]) -> bool:
     program, args = _program(tokens)
     if program is None:
         return False
-    if program in _approved:
+    if _approval_key(program, args) in _approved:
         return True
     rule = SAFE_COMMANDS.get(program, False)
     if rule is False:
@@ -523,10 +624,11 @@ def command_is_safe(command: str) -> bool:
 def _approve(command: str) -> Optional[str]:
     """Ask the person to approve a command. Returns None when approved, else what to tell the agent."""
     try:
-        program = _program(shlex.split(command))[0] or ""
+        program, args = _program(shlex.split(command))
+        key = _approval_key(program, args) if program else ""
     except ValueError:
-        program = ""
-    choices = ["yes", f"yes, and don't ask again for {program}", "no"] if program else ["yes", "no"]
+        key = ""
+    choices = ["yes", f"yes, and don't ask again for `{key}`", "no"] if key else ["yes", "no"]
     try:
         answer = ask_person(f"Run this command in {workspace()}?\n\n  $ {command}", choices)
     except NoOneToAsk:
@@ -535,7 +637,7 @@ def _approve(command: str) -> Optional[str]:
     if answer == "yes":
         return None
     if answer.startswith("yes, and"):
-        _approved.add(program)
+        _approved.add(key)
         return None
     if answer == "no":
         return "the person declined to run this command. Ask them what to do instead, or do without it"
@@ -560,16 +662,13 @@ def run_command(command: Annotated[str, "The command line"],
             raise ValueError(refused)
     seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
     try:
-        done = subprocess.run(["bash", "-c", command], cwd=workspace(), capture_output=True, text=True,
-                              timeout=seconds, stdin=subprocess.DEVNULL,
-                              env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1"})
-    except subprocess.TimeoutExpired as e:
-        partial = (e.stdout or b"").decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
-        raise ValueError(f"stopped after {seconds}s without finishing. Output so far:\n{_clip_middle(partial, 4000)}")
-    output = (done.stdout + done.stderr).rstrip()
-    if done.returncode == 0:
+        code, output = run_process(command, workspace(), seconds, _stop_flag())
+    except TimeoutError as e:
+        raise ValueError(f"stopped after {seconds}s without finishing. Output so far:\n{_clip_middle(str(e), 4000)}")
+    output = output.rstrip()
+    if code == 0:
         _note_reads(command)
-    return f"exit code {done.returncode}\n{_clip_middle(output) if output else '(no output)'}"
+    return f"exit code {code}\n{_clip_middle(output) if output else '(no output)'}"
 
 
 READING = {"cat", "head", "tail", "nl", "sed"}
@@ -656,12 +755,15 @@ def _test_run() -> dict:
     return result
 
 
+# What tells the tests a flow step's request was stopped (check and baseline set it from their ctx)
+_step_stopped: Dict[str, Callable[[], bool]] = {}
+
+
 def _run_tests_in(folder: Path, command: str) -> dict:
     try:
-        done = subprocess.run(["bash", "-c", command], cwd=folder, capture_output=True, text=True,
-                              timeout=TEST_TIMEOUT, stdin=subprocess.DEVNULL, env={**os.environ, "CI": "1"})
-        output, code = (done.stdout + done.stderr).rstrip(), done.returncode
-    except subprocess.TimeoutExpired:
+        code, output = run_process(command, folder, TEST_TIMEOUT, _stop_flag() or _step_stopped.get("now"))
+        output = output.rstrip()
+    except TimeoutError:
         output, code = f"the tests didn't finish in {TEST_TIMEOUT}s", 124
     failing = sorted(set(PYTEST_FAILED.findall(output)))
     summaries = PYTEST_SUMMARY.findall(output)
@@ -852,6 +954,8 @@ def baseline(text: str, ctx) -> str:
 
 # Changes of at least this many lines are reviewed before the coder reports (REVIEW_LINES in [vars]; 0: never)
 REVIEW_LINES = 30
+# How much of the diff the reviewer gets in its input, so it doesn't spend turns reading it
+REVIEW_DIFF_CHARS = 40000
 
 
 def _snapshot() -> Optional[str]:
@@ -889,12 +993,28 @@ def changes_since_baseline() -> Tuple[Optional[str], List[str], int]:
     return f"git diff {snapshot}", new_files, lines
 
 
+def _review_diff(diff_command: str, new_files: List[str]) -> str:
+    """This request's changes for the reviewer: the diff since the baseline, then the new files, cut to size."""
+    text = _run(diff_command.split(), 60)[1]
+    for name in new_files:
+        try:
+            body = (workspace() / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        text += f"\n--- new file: {name}\n" + "\n".join(f"+{line}" for line in body.splitlines())
+    if len(text) > REVIEW_DIFF_CHARS:
+        text = text[:REVIEW_DIFF_CHARS] + f"\n[... diff cut at {REVIEW_DIFF_CHARS} characters: run `{diff_command}` for the rest]"
+    return text
+
+
 def check(text: str, ctx) -> str:
     """
     After a change: run the tests if any file changed, and compare with the baseline. JSON with "passed": true
     when nothing fails that didn't fail before (or nothing changed), and what failed otherwise.
     """
     root = workspace()
+    if ctx is not None and hasattr(ctx, "stopped"):
+        _step_stopped["now"] = ctx.stopped
     before = _baseline.get(root, {})
     state = _tree_state()
     changed = _run(["git", "status", "--porcelain"], 30)[1].splitlines() if state else []
@@ -923,9 +1043,11 @@ def check(text: str, ctx) -> str:
         if diff:
             report.update(changed_lines=lines, diff_command=diff, new_files=new_files)
         if threshold and diff and lines >= threshold:
-            # A change this size is read by the reviewer before the coder reports it
+            # A change this size is read by the reviewer before the coder reports it, with the diff in
+            # hand: reading it with tools would cost turns, each resending everything read so far
             report["verdict"] = "review"
             report["what_the_coder_said"] = (ctx.outputs.get("lead") or "")[:3000]
+            report["diff"] = _review_diff(diff, new_files)
     if not passed and ctx is not None and ctx.step == "check_quick":
         report["note"] = ("The quick agent's change (still in the working tree) makes these tests fail. Take over: "
                           "check its change with git diff, then fix or redo it. What it said: "

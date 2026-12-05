@@ -293,12 +293,24 @@ rejects or edits the text. Routes: `approved` / `rejected`.
 
 ### The coder: what's next
 
+**Done:** stoppable commands (process groups, Ctrl+C kills them), parallel read-only tool calls,
+approvals scoped to the program and its subcommand, the lead keeping its conversation across loop
+rounds (`keep_context`), the reviewer getting the diff in its input, summaries by the cheap tier
+(`compact_llm`), `multi_edit`, persisted sessions (`modulus code --continue`) and headless runs
+(`modulus code -p`). Measured on this repository (December 2026, Gemini 4): a codebase question
+answered in 3 turns for $0.04, a small fix with a test in 47s for $0.07.
+
+**Still open:**
+
+- **Faster checks:** the check step runs the whole test suite (32s of the 47s above). Run the tests
+  for the changed modules first (`tests/test_<module>.py`), and the full suite only when they pass.
 - Run it against Claude (the tiers in `modulus.toml`) and compare cost per finished task with Gemini.
-- Commands that ask for approval block the request; a command running long can't be stopped until its
-  timeout. Poll the request's stop flag while a command runs.
-- Parallel tool calls run one after another; reading several files at once could run them together.
 - Server-side context editing for Claude instead of client-side compaction (keeps thinking blocks valid
-  without rebuilding turns).
+  without rebuilding turns, and the prompt cache warm).
+- An automated measurement: a set of tasks run with `modulus code -p --output-format json`, scoring
+  pass rate, time and cost, to compare prompts, tiers and providers on evidence.
+- Background processes (a dev server the coder starts, reads the output of, and stops), persistent
+  approval rules per workspace, and MCP tools.
 
 ### Pasting api and chat nodes
 

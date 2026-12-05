@@ -43,6 +43,8 @@ MAX_AGENT_DEPTH = 4
 # Compacting a long request (compact_at): tool results older than the last few rounds are cleared first,
 # and if that isn't enough, the work so far is summarized, keeping the last few rounds as they were
 KEEP_ROUNDS = 3
+# How much of each tool result the summary model is shown
+SUMMARY_RESULT_CHARS = 4000
 CLEARED = "[cleared to keep the conversation short: call the tool again if you need this]"
 SUMMARY_REQUEST = (
     "The conversation is getting long, so it will be shortened. Write a summary of the work so far that "
@@ -60,6 +62,18 @@ _running: "contextvars.ContextVar[Optional[Agent]]" = contextvars.ContextVar("mo
 def running_agent() -> Optional["Agent"]:
     """The agent whose tool call is running now, if any."""
     return _running.get()
+
+
+@dataclass
+class Conversation:
+    """
+    An agent's request as it stood when it answered: every message (the request at `start`, earlier
+    turns before it), and the system prompt it was sent with. A flow step that goes round a loop with
+    keep_context = true carries on from it, rather than starting over from a summary of its last answer.
+    """
+    messages: List[Message]
+    start: int
+    system: Optional[str]
 
 
 class Budget:
@@ -128,7 +142,8 @@ class Agent:
     def __init__(self, name: str, llm: LLM, prompt: str = None, tools: Dict[str, Tool] = None,
                  max_iter: int = DEFAULT_MAX_ITER, memories: List[Memory] = None, remember: str = "exchanges",
                  today: bool = True, max_cost: Optional[float] = None,
-                 context: Optional[Callable[[], str]] = None, compact_at: Optional[int] = None):
+                 context: Optional[Callable[[], str]] = None, compact_at: Optional[int] = None,
+                 compact_llm: Optional[LLM] = None):
         self.name = name
         self.llm = llm
         self.prompt = prompt
@@ -143,8 +158,10 @@ class Agent:
         # A function whose text joins the system prompt on every request (`context` in the agent's file):
         # what it should know about where it works right now, like a repository's branch and guide
         self.context = context
-        # Once a model call's prompt has this many tokens, older work in the request is shortened (see _compact)
+        # Once a model call's prompt has this many tokens, older work in the request is shortened (see _compact),
+        # summarized by compact_llm when it has one (a cheaper model), else by its own
         self.compact_at = compact_at
+        self.compact_llm = compact_llm
         self.last_tool_calls: List[ToolCallRecord] = []
         self.last_memory_events: List[MemoryEvent] = []
         self.last_answered = False
@@ -166,6 +183,8 @@ class Agent:
         self.max_cost = max_cost
         # The budget of whatever runs this agent (its flow, or the agent that handed it the task)
         self.parent_budget: Optional[Budget] = None
+        # The last request's whole conversation, to carry on from (see Conversation)
+        self.last_conversation: Optional[Conversation] = None
         self.budget = Budget()
 
     def _system_prompt(self, injected_prompt: Optional[str], memory_context: Optional[str] = None) -> Optional[str]:
@@ -279,22 +298,26 @@ class Agent:
             _running.reset(token)
 
     def message(self, input_text: str, injected_prompt: str = None, session_id: Optional[str] = None,
-                query: Optional[str] = None, save: bool = True, timeout: Optional[float] = None) -> str:
+                query: Optional[str] = None, save: bool = True, timeout: Optional[float] = None,
+                resume: Optional[Conversation] = None) -> str:
         """
         Answer `input_text`, calling tools as needed. `query` is the user's request in plain words,
         used to search memory and to save the exchange (defaults to `input_text`); `session_id`
         selects the conversation history, if the agent has conversation memory. With save=False
         the exchange isn't saved to memory (see `save`). With a `timeout` (seconds), raises
-        TimeoutError once the model calls have taken that long.
+        TimeoutError once the model calls have taken that long. With `resume`, it carries on from an
+        earlier request's conversation: `input_text` is added to it as the next message, sent with the
+        same system prompt, so the provider's prompt cache still covers everything before it.
         """
         self.busy = True
         try:
-            return self._message(input_text, injected_prompt, session_id, query, save, timeout)
+            return self._message(input_text, injected_prompt, session_id, query, save, timeout, resume)
         finally:
             self.busy = False
 
     def _message(self, input_text: str, injected_prompt: Optional[str], session_id: Optional[str],
-                 query: Optional[str], save: bool, timeout: Optional[float]) -> str:
+                 query: Optional[str], save: bool, timeout: Optional[float],
+                 resume: Optional[Conversation] = None) -> str:
         query = query if query is not None else input_text
         self.budget = Budget(self.max_cost, self.parent_budget)
         self.last_tool_calls = []
@@ -304,6 +327,9 @@ class Agent:
         self.last_warnings = []
         self._deadline = time.monotonic() + timeout if timeout else None
         self._timeout = timeout
+        if resume is not None:
+            reply, self.last_answered = self._answer(input_text, resume.system, resume.messages, resume.start)
+            return reply
         if not self.memories:
             reply, self.last_answered = self._answer(input_text, self._system_prompt(injected_prompt))
             return reply
@@ -338,7 +364,10 @@ class Agent:
                 _rebuild(messages)
                 warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): cleared {count} older tool results")
                 return True
-        summary = chat_raw(messages[:keep_from] + [Message(role="user", content=SUMMARY_REQUEST)]).text.strip()
+        if self.compact_llm is not None:
+            summary = self._summarize(messages[:keep_from])
+        else:
+            summary = chat_raw(messages[:keep_from] + [Message(role="user", content=SUMMARY_REQUEST)]).text.strip()
         if not summary:
             return cleared
         request = messages[start]
@@ -348,6 +377,28 @@ class Agent:
         _rebuild(messages)
         warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): summarized the work so far")
         return False
+
+    def _summarize(self, messages: List[Message]) -> str:
+        """The work so far, summarized by compact_llm from a plain-text transcript (any model can read it)."""
+        lines = []
+        for message in messages:
+            if message.role == "user":
+                lines.append(f"### Request or feedback\n{message.content}")
+            elif message.role == "assistant":
+                calls = "".join(f"\n[called {c.name}({_clip(json.dumps(c.arguments), 400)})]" for c in message.tool_calls)
+                lines.append(f"### You\n{message.content}{calls}")
+            else:
+                lines += [f"### Result of {r.name}\n{_clip(r.content, SUMMARY_RESULT_CHARS)}" for r in message.tool_results]
+        response = self.compact_llm.chat([Message(role="user", content=SUMMARY_REQUEST + "\n\n" + "\n\n".join(lines))])
+        dollars = cost(getattr(self.compact_llm, "price", None), response.input_tokens, response.output_tokens,
+                       response.cached_input_tokens, response.cache_write_tokens)
+        if dollars:
+            self.budget.charge(dollars)
+            if self.on_event:
+                self.on_event({"event": "turn_done", "turn": len(self.last_turns), "max": 0, "elapsed": 0,
+                               "input_tokens": response.input_tokens, "output_tokens": response.output_tokens,
+                               "cost": dollars, "text": None, "tools": []})
+        return response.text.strip()
 
     @property
     def last_cost(self) -> float:
@@ -365,11 +416,21 @@ class Agent:
         self._save(query, reply, session_id, answered)
         return self.last_memory_events
 
-    def _answer(self, input_text: str, system: Optional[str],
-                history: Optional[List[Message]] = None) -> Tuple[str, bool]:
-        """Run the tool loop after any earlier turns. Returns the reply and whether the model actually answered."""
-        tool_specs = [tool.spec() for tool in self.tools.values()]
+    def _answer(self, input_text: str, system: Optional[str], history: Optional[List[Message]] = None,
+                start: Optional[int] = None) -> Tuple[str, bool]:
+        """
+        Run the tool loop after any earlier turns. Returns the reply and whether the model actually answered.
+        `start` is where the request's own work begins when it carries on from an earlier conversation.
+        """
         messages: List[Message] = [*(history or []), Message(role="user", content=input_text)]
+        start = len(messages) - 1 if start is None else start
+        try:
+            return self._loop(messages, system, start)
+        finally:
+            self.last_conversation = Conversation(messages, start, system)
+
+    def _loop(self, messages: List[Message], system: Optional[str], start: int) -> Tuple[str, bool]:
+        tool_specs = [tool.spec() for tool in self.tools.values()]
         emit = self.on_event or (lambda event: None)
         context = self.llm.context_window() if hasattr(self.llm, "context_window") else None
         max_turns = self.max_iter + 1
@@ -466,7 +527,6 @@ class Agent:
         # Up to max_iter rounds of tool use, then one final turn without tools to force an answer
         stuck = None
         broke = None
-        start = len(messages) - 1   # the request; what comes after it is this request's work
         cleared = False
         for _ in range(self.max_iter):
             response = chat()

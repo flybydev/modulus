@@ -54,7 +54,7 @@ applications built from the features below, and the best worked example of them.
 | Area | Files |
 | --- | --- |
 | CLI entry and commands | `modulus/cli/main.py`, `modulus/cli/commands/*.py`, `modulus/cli/pick.py` |
-| `modulus code` and its first-run setup (providers, keys, models) | `modulus/cli/commands/code.py`, `modulus/cli/setup.py` |
+| `modulus code`, its first-run setup (providers, keys, models), `--continue` and `-p` | `modulus/cli/commands/code.py`, `modulus/cli/setup.py` |
 | Config dataclasses and parsing | `modulus/core/models/`, `modulus/core/parser.py`, `modulus/core/project.py` |
 | Config checks | `modulus/cli/commands/verify.py` |
 | Building runtime objects | `modulus/core/build.py`, `modulus/core/resources/registry.py` |
@@ -94,7 +94,7 @@ cd examples/memory && modulus verify      # check a project without running it
 - One test file per area: `test_flow.py`, `test_nodes.py`, `test_subflows.py`, `test_editor.py`,
   `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and builder),
   `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
-  `test_vars.py`, `test_setup.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_gemini.py`,
+  `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_gemini.py`,
   `test_anthropic.py`.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
@@ -158,8 +158,16 @@ They live in `modulus/templates/home/`, and `modulus init --update` copies them 
 permissions and test comparison are in `functions/code.py`; its routing is `flows/code.toml` plus
 `route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/coder*.prompt`. Test changes
 with `tests/test_coder.py` (scripted models against a temporary git repository), and check prompt
-changes with a live run on a copy of a repository. The builder's tools are `functions/builder.py`;
+changes with a live run on a copy of a repository: `modulus code -p "..." --output-format json` against a
+clone (with `MODULUS_HOME` pointing at a scratch home project) prints the answer, cost and full trace,
+so turns, context sizes and tool calls can be checked. The builder's tools are `functions/builder.py`;
 it writes agents on the `[vars]` model tiers and can run what it built with `try_flow`.
+
+Things the coder relies on, so keep them working: tools from one file share module state (`_read`,
+`_approved`, `_baseline`); `run_process` runs commands in their own process group and polls the
+request's stop flag; the lead's flow step has `keep_context = true`, so a round after a failed check
+continues its conversation; `modulus code` (`cli/commands/code.py`) creates or updates the home
+project, runs the setup (`cli/setup.py`), and keeps the last session per folder for `--continue`.
 
 ### Add a config key or block type
 
@@ -228,6 +236,7 @@ command in `cli/main.py` that calls it. Document it in the README.
 - Conversation memory is per agent unless `shared = "<name>"`: the coder's agents share one so a
   follow-up makes sense whichever agent answered before.
 - Vector memory stores remember which embedding model built them and refuse to load with another.
-- Conversation memory lives in RAM. Vector memory and run checkpoints live under `.modulus/`.
+- Conversation memory lives in RAM unless it has `persist = true` (the coder's does). Vector memory, persisted
+  conversations and run checkpoints live under `.modulus/`.
 - The chat page's progress, the terminal chat and API traces are all driven by the same progress
   events from `agent.py` and `flow.py`. Change an event's shape in one place and check all three.

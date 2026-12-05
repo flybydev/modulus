@@ -127,7 +127,7 @@ class Runner:
 
 
 def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: bool = True,
-        everything: bool = False) -> bool:
+        everything: bool = False, session_id: Optional[str] = None) -> bool:
     """
     Start a deployment (the named one, or one the user picks; with `everything`, all of them):
     pull the Ollama models its agents need, serve its api and web nodes, open the chat page, run
@@ -195,7 +195,7 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
             name, node = terminals[0]
             if len(terminals) > 1:
                 print(f"{Fore.YELLOW}Several deployments have a terminal node; chatting with {name}.{Style.RESET_ALL}")
-            TerminalChat(runner.lives[name], node).run()
+            TerminalChat(runner.lives[name], node, session_id=session_id).run()
         else:
             runner.wait()
     except KeyboardInterrupt:

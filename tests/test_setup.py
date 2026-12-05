@@ -110,3 +110,52 @@ def test_modulus_code_sets_up_the_home_project_and_runs_the_coder(tmp_path, monk
     assert (home / "deployments/coder.toml").is_file()
     # Not a terminal, so no questions: it says how to answer them
     assert "isn't set up yet" in result.output
+
+
+def test_continue_carries_on_this_folders_last_session_and_print_runs_one_request(tmp_path, monkeypatch):
+    import importlib
+    code_module = importlib.import_module("modulus.cli.commands.code")
+    home = tmp_path / "home"
+    monkeypatch.setenv(HOME_ENV, str(home))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    sessions, asked = [], []
+    monkeypatch.setattr(code_module, "run", lambda name, **kw: sessions.append(kw["session_id"]) or True)
+    monkeypatch.setattr(code_module, "headless", lambda prompt, session, fmt, cost: asked.append((prompt, session, fmt, cost)) or True)
+    runner = CliRunner()
+
+    def in_repo(*args, **kwargs):
+        # Each `modulus code` is its own process, started in the repository
+        os.chdir(repo)
+        return runner.invoke(app, list(args), **kwargs)
+    assert in_repo("code").exit_code == 0
+    assert in_repo("code", "--continue").exit_code == 0
+    assert in_repo("code").exit_code == 0
+    assert sessions[0] == sessions[1] != sessions[2]
+
+    result = in_repo("code", "-p", "review this", "--output-format", "json", "--max-cost", "0.5",
+                     input="diff --git a/x b/x\n")
+    assert result.exit_code == 0
+    prompt, session, fmt, cost = asked[0]
+    assert prompt.startswith("review this") and "diff --git a/x b/x" in prompt and (fmt, cost) == ("json", 0.5)
+
+
+def test_print_mode_runs_the_coder_once_and_prints_its_answer(tmp_path, monkeypatch, capsys):
+    import importlib
+    import json as jsonlib
+    from modulus.core.resources.llm.gemini_llm import GeminiLLM
+    from modulus.core.resources.llm.messages import LLMResponse
+
+    code_module = importlib.import_module("modulus.cli.commands.code")
+    init_home(tmp_path)
+    (tmp_path / "modulus.toml").write_text((tmp_path / "modulus.toml").read_text().replace('CODER_SETUP = ""', 'CODER_SETUP = "done"'))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CODER_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(GeminiLLM, "chat", lambda self, *a, **k: LLMResponse(text="It's in pkg/calc.py:1"))
+    capsys.readouterr()                                   # what setting up the home printed
+    assert code_module.headless("@ask where is add?", "s1", "text", None)
+    assert capsys.readouterr().out.strip() == "It's in pkg/calc.py:1"
+    assert code_module.headless("@ask where is add?", "s1", "json", 0.5)
+    result = jsonlib.loads(capsys.readouterr().out)
+    assert result["response"] == "It's in pkg/calc.py:1" and result["session_id"] == "s1" and result["error"] is None

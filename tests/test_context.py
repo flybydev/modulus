@@ -79,3 +79,60 @@ def test_a_shared_conversation_is_one_history_for_every_agent():
     second.message("now add a test", session_id="s")
     contents = [m.content for m in second.llm.messages[0]]
     assert contents[:2] == ["fix the typo", "did the quick fix"]
+
+
+def test_a_step_sent_back_round_a_loop_carries_on_its_conversation():
+    from modulus.core.models import FlowConfig, StepConfig
+    from modulus.core.models.flow import EdgeConfig, ConditionConfig
+    from modulus.core.resources.flow import Flow
+
+    llm = ScriptedLLM(look(1), "first try", "fixed it")
+    versions = iter(["ctx v1", "ctx v2"])     # what the context function says changes each time it's asked
+    lead = Agent("lead", llm, tools={"look": Function("look", lambda n: f"contents of {n}")}, context=lambda: next(versions))
+    checks = iter(['{"passed": false, "why": "test_x fails"}', '{"passed": true}'])
+    config = FlowConfig("f", start=["lead"], max_rounds=3, steps={
+        "lead": StepConfig("lead", agent="lead", next=["check"], params={"keep_context": True}),
+        "check": StepConfig("check", type="function", params={"function": "x"},
+                            next=[EdgeConfig("lead", condition=ConditionConfig(json="passed", value=False)),
+                                  EdgeConfig("@exit", condition=ConditionConfig(json="passed", value=True))]),
+    })
+    flow = Flow(config, {"lead": lead})
+    flow._run_node = lambda step, *a, **k: next(checks)   # the check, without a function file
+    result = flow.run("fix the bug")
+    second = llm.messages[-1]
+    # Round 2: round 1 as it was (the request, the tool call and its result, the answer), then only the feedback
+    assert second[0].content == "fix the bug" and second[2].tool_results[0].content == "contents of 1"
+    assert second[3].content == "first try" and second[4].content.startswith("## From check") and "test_x fails" in second[4].content
+    assert llm.systems[-1] == llm.systems[0] and "ctx v1" in llm.systems[-1]   # same system prompt: the cache still matches
+
+
+def test_a_cheaper_model_writes_the_summary_from_a_plain_transcript():
+    summarizer = ScriptedLLM("Summary by the cheap model")
+    a = agent(*[look(n) for n in range(8)], look(8), "done")
+    a.compact_llm = summarizer
+    assert a.message("investigate") == "done"
+    assert "Summary by the cheap model" in a.llm.messages[-1][0].content
+    # It got one plain message: the request to summarize, then the work as text (no tool calls to read)
+    sent = summarizer.messages[0]
+    assert len(sent) == 1 and "will be shortened" in sent[0].content and "[called look(" in sent[0].content
+    assert not any("will be shortened" in m[-1].content for m in a.llm.messages)
+
+
+def test_a_persisted_conversation_survives_a_restart(tmp_path):
+    from modulus.core.resources.memory import Turn
+    import time as clock
+
+    first = LocalConversationMemory("s", shared=True, path=str(tmp_path / "conv"))
+    first.append("chat-1", "lead", Turn("fix the typo", "fixed it", [], clock.time()))
+    again = LocalConversationMemory("s", shared=True, path=str(tmp_path / "conv"))      # after a restart
+    assert [t.user for t in again.history("chat-1", "quick")] == ["fix the typo"]
+    again.append("chat-1", "quick", Turn("and the test", "added", [], clock.time()))
+    assert [t.user for t in LocalConversationMemory("s", shared=True, path=str(tmp_path / "conv"))
+            .history("chat-1", "x")] == ["fix the typo", "and the test"]
+
+    idle = LocalConversationMemory("s", ttl_minutes=1, shared=True, path=str(tmp_path / "old"))
+    idle.append("chat-2", "lead", Turn("long ago", "yes", [], clock.time() - 3600))
+    assert LocalConversationMemory("s", ttl_minutes=1, shared=True, path=str(tmp_path / "old")).history("chat-2", "x") == []
+
+    again.clear("chat-1")
+    assert not list((tmp_path / "conv").glob("*.json"))

@@ -169,12 +169,18 @@ def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingM
             if existing is not None and existing.signature == signature:
                 memories[name] = existing
                 continue
+            # Kept on disk only when asked (persist = true): conversations can hold anything people typed
+            persist_path = None
+            if memory_config.persist:
+                persist_path = params.get("path") or os.path.join(".modulus", "memory", "conversations",
+                                                                  str(shared) if shared else agent, name)
             memories[name] = LocalConversationMemory(
                 name,
                 max_turns=int(params.get("max_turns", 20)),
                 ttl_minutes=float(params.get("ttl_minutes", 60)),
                 shared=bool(shared),
                 tool_result_chars=int(params.get("tool_result_chars", 300)),
+                path=persist_path,
             )
             if shared:
                 _shared_conversations[str(shared)] = memories[name]
@@ -337,6 +343,7 @@ def build_agent(name: str, config_data: Dict[str, Any], reuse_memories: Optional
         max_cost=agent_config.params.get("max_cost"),
         context=load_function(agent_config.params["context"]) if agent_config.params.get("context") else None,
         compact_at=agent_config.params.get("compact_at"),
+        compact_llm=llms.get(agent_config.params["compact_llm"]) if agent_config.params.get("compact_llm") else None,
     )
     return agent, memories
 

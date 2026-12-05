@@ -70,9 +70,15 @@ def plan() -> None:
 
 @app.command()
 def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
-         open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser")) -> None:
+         open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser"),
+         carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation in this folder"),
+         prompt: Optional[str] = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
+                                              "the answer (text piped in is added to it)"),
+         output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
+         max_cost: Optional[float] = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, "
+                                                  "in dollars")) -> None:
     """Open the coding agent on the folder you're in. The first time, it asks which providers and models to use."""
-    if not commands.code(setup, open_browser):
+    if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost):
         raise typer.Exit(1)
 
 

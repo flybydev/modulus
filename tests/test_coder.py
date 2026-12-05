@@ -37,6 +37,9 @@ def repo(tmp_path, monkeypatch):
     for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]):
         subprocess.run(["git", *args], cwd=root, check=True)
     monkeypatch.setenv("CODER_WORKSPACE", str(root))
+    # What the coder remembers for a session (approvals, reads, baselines) starts empty for each test
+    for state in ("_approved", "_read", "_baseline", "_results", "_todos", "_edits_allowed"):
+        code(state).clear()
     monkeypatch.setenv("CODER_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
     return root
 
@@ -225,7 +228,8 @@ def test_a_large_change_is_reviewed_and_sent_back_when_the_reviewer_finds_proble
                       "No problems found\n\nROUTE: approved"])
     assert flow.run("@task add twelve functions", session_id="s").output == "Fixed f0"
     first_review = agents["coder_review"].llm.messages[0][-1].content
-    assert "git diff" in first_review and "pkg/more.py" in first_review
+    # The reviewer gets the change itself, new file included, not just a command to see it
+    assert "git diff" in first_review and "new file: pkg/more.py" in first_review and "def f11():" in first_review
     assert "f0 must return 100" in agents["coder"].llm.messages[2][-1].content
 
 
@@ -260,3 +264,57 @@ def test_outline_and_search_modes_find_things_without_reading_whole_files(repo):
 def test_times_read_as_minutes_and_seconds():
     from modulus.core.resources.runtime.terminal import duration
     assert [duration(s) for s in (0, 59, 65, 3725)] == ["0s", "59s", "1m 5s", "1h 2m"]
+
+
+def test_dont_ask_again_covers_the_subcommand_not_the_whole_program(repo):
+    offered = []
+
+    def person(question, choices):
+        offered.append(choices[1])
+        return choices[1]              # "yes, and don't ask again for ..."
+    with asking(person):
+        code("run_command")("git config --get user.name || true")
+        code("run_command")("git config --get user.email || true")    # same program and subcommand: no question
+        code("run_command")("git tag v1")                              # another subcommand: asked again
+        code("run_command")("touch a.txt")
+        code("run_command")("touch b.txt")                             # a file isn't a subcommand: no question
+    assert offered == ["yes, and don't ask again for `git config`", "yes, and don't ask again for `git tag`",
+                       "yes, and don't ask again for `touch`"]
+
+
+def test_stopping_the_request_kills_a_running_command(repo):
+    import threading
+    import time
+    from modulus.core.resources.agent import Agent, Stopped, _running
+
+    agent = Agent("a", None)
+    agent.cancel = threading.Event()
+    token = _running.set(agent)           # as while one of its tool calls runs
+    threading.Timer(0.3, agent.cancel.set).start()
+    started = time.monotonic()
+    try:
+        with asking(lambda q, c: "yes"), pytest.raises(Stopped):
+            code("run_command")("sleep 30", timeout=60)
+    finally:
+        _running.reset(token)
+    assert time.monotonic() - started < 3
+
+
+def test_multi_edit_applies_every_change_or_none(repo):
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a - b\n\n\ndef sub(a, b):\n    return a + b\n")
+    code("read_file")("pkg/calc.py")
+    with pytest.raises(ValueError, match="edit 2 of 2 didn't apply, so the file wasn't changed"):
+        code("multi_edit")("pkg/calc.py", [{"old": "return a - b", "new": "return a + b"}, {"old": "nope", "new": "x"}])
+    assert "return a - b" in (repo / "pkg/calc.py").read_text()
+    # Each edit applies to the text as the one before left it, so the second needs context to be unique
+    assert code("multi_edit")("pkg/calc.py", [{"old": "return a - b", "new": "return a + b"},
+                                              {"old": "def sub(a, b):\n    return a + b", "new": "def sub(a, b):\n    return a - b"}]) \
+        .startswith("Made 2 edits")
+    assert (repo / "pkg/calc.py").read_text() == "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return a - b\n"
+
+
+def test_edits_keep_windows_line_endings(repo):
+    (repo / "pkg/win.py").write_bytes(b"x = 1\r\ny = 2\r\n")
+    code("read_file")("pkg/win.py")
+    code("edit_file")("pkg/win.py", "x = 1\ny = 2", "x = 10\ny = 20")
+    assert (repo / "pkg/win.py").read_bytes() == b"x = 10\r\ny = 20\r\n"

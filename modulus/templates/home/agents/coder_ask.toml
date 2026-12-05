@@ -32,7 +32,9 @@ max_tokens = 16384
 type = "conversation"
 shared = "coder"
 max_turns = 30
-ttl_minutes = 720
+# Kept on disk for a week, so `modulus code --continue` picks up where the last chat left off
+persist = true
+ttl_minutes = 10080
 # Enough of each tool result for follow-ups to build on what was read and run
 tool_result_chars = 2000
 
