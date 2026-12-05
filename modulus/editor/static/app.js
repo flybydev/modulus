@@ -1401,6 +1401,18 @@ function fieldEditor(b, f) {
         }
       });
       wrap.append(input);
+      if (f.function_path) {
+        // Under the field, the file it names, with a link that opens it; kept current as the path is typed
+        let link = functionLink(v);
+        if (link) wrap.append(link);
+        input.addEventListener("input", () => {
+          const next = functionLink(input.value);
+          if (link && next) link.replaceWith(next);
+          else if (link) link.remove();
+          else if (next) input.after(next);
+          link = next;
+        });
+      }
       if (f.hint) wrap.append(h("div", { class: "hint" }, f.hint));
       break;
     }
@@ -1432,19 +1444,27 @@ function fieldEditor(b, f) {
     case "enum": {
       wrap.append(labelFor(b, f));
       const options = f.options.includes(v) || v === undefined ? f.options : [...f.options, v];
-      wrap.append(h("div", { class: "segmented" }, options.map(o => h("button", {
-        type: "button", class: o === v ? "on" : "",
-        onclick: () => {
-          pushUndo();
-          b.values[f.key] = o;
-          // Drop references and empty fields the new choice hides (memory.embedding when switching
-          // to conversation, tool.memory when switching to function): they'd only fail verify
-          for (const g of fieldsOf(b.section)) {
-            if (g.show && !g.show(b.values) && (g.kind === "ref" || b.values[g.key] === "")) delete b.values[g.key];
-          }
-          changed({ inspector: true });
-        },
-      }, o))));
+      const choose = o => {
+        pushUndo();
+        b.values[f.key] = o;
+        // Drop references and empty fields the new choice hides (memory.embedding when switching
+        // to conversation, tool.memory when switching to function): they'd only fail verify
+        for (const g of fieldsOf(b.section)) {
+          if (g.show && !g.show(b.values) && (g.kind === "ref" || b.values[g.key] === "")) delete b.values[g.key];
+        }
+        changed({ inspector: true });
+      };
+      if (f.dropdown) {
+        const sel = h("select", { class: "select" },
+          v === undefined ? h("option", { value: "", disabled: true, selected: true }, `Choose a ${f.key}…`) : null,
+          options.map(o => h("option", { value: o, selected: o === v }, o)));
+        sel.addEventListener("change", () => choose(sel.value));
+        wrap.append(sel);
+      } else {
+        wrap.append(h("div", { class: "segmented" }, options.map(o => h("button", {
+          type: "button", class: o === v ? "on" : "", onclick: () => choose(o),
+        }, o))));
+      }
       if (f.hint) wrap.append(h("div", { class: "hint" }, f.hint));
       break;
     }
@@ -1766,18 +1786,104 @@ async function openPromptEditor(b) {
   if (!data) { toast(`Can't open ${file} here`, 3000); return; }
   const linked = promptFile(b.values.prompt) === file;
   const inline = !promptFile(b.values.prompt) && typeof b.values.prompt === "string" ? b.values.prompt : "";
-  const text = linked || !inline ? data.text : inline;
-  promptEdit = { b, file, mtime: data.mtime, original: text, link: !linked };
-  $("prompt-title").textContent = `Prompt · ${doc.name}`;
+  openFileEditor({
+    title: `Prompt · ${doc.name}`, file, data, what: "the prompt", text: linked || !inline ? data.text : inline,
+    onSaved: async () => {
+      if (linked) { toast(`Saved ${file}`); return; }
+      // Point the agent at its prompt file, and save the agent so the reference is on disk too
+      setValue(b, "prompt", `@file:${file}`);
+      if (await save()) toast(`Saved ${file} and ${doc.file}`);
+    },
+  });
+}
+
+// A function field ("functions/web.search") names a .py file and a function in it, the way
+// load_function reads it: dots before the last one are folders too
+function functionSource(v) {
+  if (typeof v !== "string") return null;
+  const at = v.lastIndexOf(".");
+  if (at <= 0 || at === v.length - 1) return null;
+  return { file: v.slice(0, at).replace(/\./g, "/") + ".py", fn: v.slice(at + 1) };
+}
+
+// The link under a function field, to its file
+function functionLink(v) {
+  const src = functionSource(v);
+  if (!src) return null;
+  return h("div", { class: "prompt-source" },
+    h("span", { title: src.file }, src.file),
+    h("button", { class: "add-link", type: "button", onclick: () => openFunctionEditor(v) }, "Open file"));
+}
+
+async function openFunctionEditor(v) {
+  const src = functionSource(v);
+  if (!src) return;
+  const data = await readPromptFile(src.file);
+  if (!data) { toast(`Can't open ${src.file} here`, 3000); return; }
+  // A new file starts with the function, so there's something to fill in
+  const text = data.exists ? data.text : `def ${src.fn}(input: str) -> str:\n    return input\n`;
+  const def = text.split("\n").findIndex(line => new RegExp(`^\\s*(async\\s+)?def\\s+${src.fn}\\b`).test(line));
+  openFileEditor({
+    title: `Function · ${src.fn}`, file: src.file, data, text, what: src.file, code: true, line: Math.max(def, 0),
+    onSaved: async () => {
+      toast(`Saved ${src.file}`);
+      // modulus verify checks the function is there; show what it says now
+      const { ok, data: state } = await api(`/api/doc?kind=${doc.kind}&name=${encodeURIComponent(doc.name)}`);
+      if (ok && !state.error) { diskIssues = state.issues || []; schedulePreview(); }
+      refreshLibrary();
+    },
+  });
+}
+
+// The file editor: a dialog that edits one text file in the project and writes it on save.
+// `code` turns off spellcheck and wrapping, and makes Tab and Enter indent; `line` is where to start.
+function openFileEditor({ title, file, data, text, what, code = false, line = 0, onSaved }) {
+  promptEdit = { file, mtime: data.mtime, original: text, what, onSaved };
+  $("prompt-title").textContent = title;
   $("prompt-source").textContent = data.exists ? file : `${file} (created when you save)`;
   $("prompt-note").hidden = true;
   const ta = $("prompt-text");
+  ta.classList.toggle("code", code);
+  ta.spellcheck = !code;
+  ta.setAttribute("aria-label", code ? "Code" : "Prompt");
   ta.value = text;
   updatePromptMeta();
   $("prompt-editor").hidden = false;
   ta.focus();
-  ta.setSelectionRange(0, 0);
-  ta.scrollTop = 0;
+  const at = text.split("\n").slice(0, line).reduce((n, l) => n + l.length + 1, 0);
+  ta.setSelectionRange(at, at);
+  ta.scrollTop = line ? Math.max(0, line - 3) * parseFloat(getComputedStyle(ta).lineHeight) : 0;
+}
+
+// Tab and Enter in a code file: indent with four spaces, and keep (or after a ":", deepen) the indent
+function codeKeydown(e) {
+  const ta = e.target;
+  if (!ta.classList.contains("code") || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+  const { selectionStart: start, value } = ta;
+  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+  if (e.key === "Tab" && !e.shiftKey) {
+    e.preventDefault();
+    insertText(ta, " ".repeat(4 - ((start - lineStart) % 4)));
+  } else if (e.key === "Tab" && e.shiftKey) {
+    e.preventDefault();
+    const spaces = value.slice(lineStart).match(/^ {1,4}/)?.[0].length || 0;
+    if (!spaces) return;
+    ta.setSelectionRange(lineStart, lineStart + spaces);
+    insertText(ta, "");
+    const at = Math.max(lineStart, start - spaces);
+    ta.setSelectionRange(at, at);
+  } else if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    const before = value.slice(lineStart, start);
+    const indent = before.match(/^\s*/)[0] + (/:\s*$/.test(before) ? "    " : "");
+    insertText(ta, "\n" + indent);
+  }
+}
+
+// Typed into the textarea the browser's way, so ⌘Z undoes it
+function insertText(ta, text) {
+  if (!document.execCommand("insertText", false, text)) ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end");
+  ta.dispatchEvent(new Event("input"));
 }
 
 function updatePromptMeta() {
@@ -1789,7 +1895,7 @@ function updatePromptMeta() {
 
 function closePromptEditor(force = false) {
   if (!promptEdit) return;
-  if (!force && $("prompt-text").value !== promptEdit.original && !confirm("Discard your changes to the prompt?")) return;
+  if (!force && $("prompt-text").value !== promptEdit.original && !confirm(`Discard your changes to ${promptEdit.what}?`)) return;
   promptEdit = null;
   $("prompt-editor").hidden = true;
   els.canvas.focus({ preventScroll: true });
@@ -1797,7 +1903,7 @@ function closePromptEditor(force = false) {
 
 async function savePromptEditor(overwrite = false) {
   if (!promptEdit) return;
-  const { file, mtime } = promptEdit;
+  const { file, mtime, onSaved } = promptEdit;
   const text = $("prompt-text").value;
   const { ok, status, data } = await api("/api/file", { method: "POST", body: { path: file, text, mtime, force: overwrite } });
   if (status === 409) {
@@ -1809,15 +1915,8 @@ async function savePromptEditor(overwrite = false) {
   }
   if (!ok) { toast(data.error || `Couldn't save ${file}`, 3000); return; }
   promptFiles.set(file, data);
-  const { b, link } = promptEdit;
   closePromptEditor(true);
-  if (link) {
-    // Point the agent at its prompt file, and save the agent so the reference is on disk too
-    setValue(b, "prompt", `@file:${file}`);
-    if (await save()) toast(`Saved ${file} and ${doc.file}`);
-  } else {
-    toast(`Saved ${file}`);
-  }
+  await onSaved();
   renderInspector();
 }
 

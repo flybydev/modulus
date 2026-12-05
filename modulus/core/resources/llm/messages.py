@@ -4,7 +4,7 @@
 
 """
 Provider-neutral conversation types. Each LLM adapter translates these to and from its
-provider's wire format (OpenAI Responses items, Anthropic content blocks, Ollama messages).
+provider's wire format (OpenAI Responses items, Anthropic content blocks, Ollama messages, Gemini contents).
 """
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Literal, Optional
@@ -19,6 +19,8 @@ class ToolCall:
     arguments: Optional[Dict[str, Any]]
     # The raw argument string as the model produced it (for error reporting)
     raw_arguments: Optional[str] = None
+    # Opaque state the provider wants back with the call on the next turn (Gemini's thought signature)
+    signature: Optional[bytes] = None
 
 
 @dataclass

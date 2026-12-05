@@ -7,3 +7,4 @@ from .llm import LLM
 from .openai_llm import OpenAILLM
 from .anthropic_llm import AnthropicLLM
 from .ollama_llm import OllamaLLM
+from .gemini_llm import GeminiLLM

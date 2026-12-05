@@ -317,6 +317,7 @@ document.addEventListener("pointerdown", e => {
 });
 
 $("prompt-text").addEventListener("input", updatePromptMeta);
+$("prompt-text").addEventListener("keydown", codeKeydown);
 $("prompt-cancel").addEventListener("click", () => closePromptEditor());
 $("prompt-save").addEventListener("click", () => savePromptEditor());
 $("prompt-editor").addEventListener("pointerdown", e => { if (e.target.id === "prompt-editor") closePromptEditor(); });

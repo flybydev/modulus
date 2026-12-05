@@ -20,6 +20,8 @@ A node type is a folder with two files:
 
 Field kinds are the editor's: string, text, number, bool, enum, list, dict. `template = true` marks
 a field whose text is filled in with {placeholders} (see modulus.core.nodes.text) before run().
+`function_path = true` marks a string field naming a function ("functions/file.fn"): the editor
+links to its file.
 Values like "@env:NAME" and "@var:NAME" are resolved first, as everywhere else in a project.
 
 Modulus ships its own node types in this package's builtin/ folder, in the same format, and a

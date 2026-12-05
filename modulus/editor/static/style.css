@@ -1002,6 +1002,8 @@ button.issue:hover { background: var(--hover); color: var(--text); }
   font: 13px/1.6 var(--mono);
   tab-size: 4;
 }
+/* Code doesn't wrap: long lines scroll sideways, so indentation stays readable */
+.prompt-text.code { white-space: pre; overflow-wrap: normal; overflow-x: auto; }
 .prompt-dialog .dialog-actions { align-items: center; }
 .prompt-dialog #prompt-meta { margin: 0 auto 0 0; }
 .insp-note .link { border: 0; background: none; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }

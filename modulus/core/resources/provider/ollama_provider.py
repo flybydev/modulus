@@ -9,6 +9,8 @@ import ollama
 from modulus.core.resources.provider import Provider
 
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
+# Seconds to wait for the list of models
+LIST_TIMEOUT = 10
 
 
 class OllamaProvider(Provider):
@@ -43,7 +45,8 @@ class OllamaProvider(Provider):
     def list_models(self) -> set:
         """Names of the models currently pulled on the Ollama server."""
         names = set()
-        for m in self.get_client().list().models:
+        # A server that's down or unreachable fails in seconds, not after the OS gives up on the connection
+        for m in self.get_client(timeout=LIST_TIMEOUT).list().models:
             names.add(m.model)
             # "llama3" is stored as "llama3:latest"; accept both spellings
             if m.model.endswith(":latest"):

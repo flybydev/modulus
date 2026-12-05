@@ -6,3 +6,4 @@ from .provider import Provider
 from .openai_provider import OpenAIProvider
 from .anthropic_provider import AnthropicProvider
 from .ollama_provider import OllamaProvider
+from .gemini_provider import GeminiProvider, VertexProvider

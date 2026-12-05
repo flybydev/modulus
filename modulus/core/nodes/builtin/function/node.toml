@@ -13,4 +13,5 @@ key = "function"
 kind = "string"
 required = true
 placeholder = "functions/clean.strip_html"
+function_path = true
 hint = "Path to the .py file without the extension, then the function name"

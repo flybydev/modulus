@@ -1,0 +1,109 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Gemini adapter tests. A fake client stands in for the API, so these run without a key."""
+from google.genai import types
+
+from modulus.core.resources.llm import GeminiLLM
+from modulus.core.resources.llm.gemini_llm import SKIP_SIGNATURE
+from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
+from modulus.core.resources.registry import get_backend
+from modulus.core.resources.tool import ToolSpec
+
+
+def reply(*parts, finish=types.FinishReason.STOP):
+    return types.GenerateContentResponse(
+        candidates=[types.Candidate(content=types.Content(role="model", parts=list(parts)), finish_reason=finish)],
+        usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=10, candidates_token_count=3,
+                                                                  thoughts_token_count=2),
+    )
+
+
+class FakeModels:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.requests = []
+
+    def generate_content(self, **request):
+        self.requests.append(request)
+        return self.responses.pop(0)
+
+    def generate_content_stream(self, **request):
+        self.requests.append(request)
+        return iter(self.responses.pop(0))
+
+
+class FakeProvider:
+    def __init__(self, models):
+        self.models = models
+
+    def get_client(self):
+        return self
+
+
+def test_backend_registered():
+    backend = get_backend("gemini")
+    assert backend.llm is GeminiLLM and backend.embedding is not None and backend.requires_api_key
+
+
+def test_tool_call_round_trip_keeps_signature():
+    models = FakeModels(
+        reply(types.Part(function_call=types.FunctionCall(name="add", args={"a": 1, "b": 2}), thought_signature=b"sig")),
+        reply(types.Part(text="3")),
+    )
+    llm = GeminiLLM(FakeProvider(models), "gemini-test", {"max_tokens": 50, "temperature": 0.2})
+    spec = ToolSpec(name="add", description="Add", parameters={"type": "object", "properties": {}})
+
+    first = llm.chat([Message(role="user", content="1+2?")], system="Be brief", tools=[spec])
+    assert first.stop_reason == "tool_use"
+    call = first.tool_calls[0]
+    assert call.name == "add" and call.arguments == {"a": 1, "b": 2} and call.signature == b"sig"
+    config = models.requests[0]["config"]
+    assert config.system_instruction == "Be brief" and config.max_output_tokens == 50 and config.temperature == 0.2
+    assert config.tools[0].function_declarations[0].name == "add"
+    assert (first.input_tokens, first.output_tokens) == (10, 5)
+
+    history = [Message(role="user", content="1+2?"), first.to_message(),
+               Message(role="tool", tool_results=[ToolResult(call.id, "add", "3")])]
+    second = llm.chat(history)
+    assert second.text == "3" and second.stop_reason == "end_turn"
+    user, model, tool = models.requests[1]["contents"]
+    assert model.role == "model" and model.parts[0].thought_signature == b"sig"
+    # The id was made up locally, so it isn't sent back
+    assert model.parts[0].function_call.id is None and tool.parts[0].function_response.id is None
+    assert tool.role == "user" and tool.parts[0].function_response.response == {"output": "3"}
+
+
+def test_unsigned_history_calls_skip_validation():
+    contents = GeminiLLM._to_contents([
+        Message(role="user", content="hi"),
+        Message(role="assistant", tool_calls=[ToolCall("history_0_0", "a", {}), ToolCall("history_0_1", "b", {})]),
+        Message(role="tool", tool_results=[ToolResult("history_0_0", "a", "x"), ToolResult("history_0_1", "b", "y", is_error=True)]),
+    ])
+    assert [p.thought_signature for p in contents[1].parts] == [SKIP_SIGNATURE, None]
+    assert contents[1].parts[0].function_call.id == "history_0_0"
+    assert contents[2].parts[1].function_response.response == {"error": "y"}
+
+
+def test_streams_thinking_and_text():
+    models = FakeModels([reply(types.Part(text="hmm", thought=True)), reply(types.Part(text="Hel")),
+                         reply(types.Part(text="lo"), finish=types.FinishReason.MAX_TOKENS)])
+    deltas = []
+    response = GeminiLLM(FakeProvider(models), "gemini-test").chat(
+        [Message(role="user", content="hi")], on_delta=lambda kind, text: deltas.append((kind, text)))
+    assert deltas == [("thinking", "hmm"), ("text", "Hel"), ("text", "lo")]
+    assert (response.text, response.thinking, response.stop_reason) == ("Hello", "hmm", "max_tokens")
+    assert models.requests[0]["config"].thinking_config.include_thoughts
+
+
+def test_vertex_uses_application_default_credentials(monkeypatch):
+    from google import genai
+    from modulus.core.resources.provider import VertexProvider
+
+    seen = {}
+    monkeypatch.setattr(genai, "Client", lambda **kwargs: seen.update(kwargs) or "client")
+    backend = get_backend("vertex")
+    assert backend.llm is GeminiLLM and not backend.requires_api_key
+    assert VertexProvider(None, {"project": "p", "location": "global"}).get_client() == "client"
+    assert seen["vertexai"] and (seen["project"], seen["location"]) == ("p", "global") and "api_key" not in seen

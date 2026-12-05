@@ -126,7 +126,32 @@ type = "conversation"
 
 ### Providers
 
-Providers manage access to model APIs. Supported provider types are `openai`, `anthropic` (LLMs only), and `ollama` for local models. Ollama doesn't need an API key:
+Providers manage access to model APIs. Supported provider types are `openai`, `anthropic` (LLMs only), `gemini`, and `ollama` for local models. Gemini takes a key from Google AI Studio, and its LLMs also accept `top_k`, `seed`, `stop`, `thinking_level` and `thinking_budget`:
+
+```toml
+[provider.google]
+type = "gemini"
+api_key = "@env:GEMINI_API_KEY"
+
+[llm.gemini]
+provider = "google"
+model = "gemini-3.5-flash"
+
+[embedding.gemini]
+provider = "google"
+model = "gemini-embedding-001"
+```
+
+To reach Gemini through Vertex AI with Application Default Credentials (`gcloud auth application-default login` or a service account) instead of a key, use type `vertex`. It takes the same LLMs and embeddings:
+
+```toml
+[provider.google]
+type = "vertex"
+project = "my-gcp-project"   # optional, defaults to GOOGLE_CLOUD_PROJECT
+location = "global"          # optional, defaults to GOOGLE_CLOUD_LOCATION
+```
+
+Ollama doesn't need an API key:
 
 ```toml
 [provider.local]

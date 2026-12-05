@@ -11,9 +11,9 @@ then register them here. `None` means the backend does not support that resource
 from dataclasses import dataclass
 from typing import Optional, Type
 
-from modulus.core.resources.provider import Provider, OpenAIProvider, AnthropicProvider, OllamaProvider
-from modulus.core.resources.llm import LLM, OpenAILLM, AnthropicLLM, OllamaLLM
-from modulus.core.resources.embedding import EmbeddingModel, OpenAIEmbeddingModel, OllamaEmbeddingModel
+from modulus.core.resources.provider import Provider, OpenAIProvider, AnthropicProvider, OllamaProvider, GeminiProvider, VertexProvider
+from modulus.core.resources.llm import LLM, OpenAILLM, AnthropicLLM, OllamaLLM, GeminiLLM
+from modulus.core.resources.embedding import EmbeddingModel, OpenAIEmbeddingModel, OllamaEmbeddingModel, GeminiEmbeddingModel
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,8 @@ BACKENDS = {
     "openai": Backend(OpenAIProvider, OpenAILLM, OpenAIEmbeddingModel),
     "anthropic": Backend(AnthropicProvider, AnthropicLLM, None),
     "ollama": Backend(OllamaProvider, OllamaLLM, OllamaEmbeddingModel, requires_api_key=False),
+    "gemini": Backend(GeminiProvider, GeminiLLM, GeminiEmbeddingModel),
+    "vertex": Backend(VertexProvider, GeminiLLM, GeminiEmbeddingModel, requires_api_key=False),
 }
 
 
