@@ -62,3 +62,30 @@ def test_commands_remember_the_folder_they_started_in(tmp_path, monkeypatch):
     CliRunner().invoke(app, ["--project", str(tmp_path / "proj"), "verify"])
     assert os.environ["MODULUS_CWD"] == str(tmp_path / "repo")
     assert os.getcwd() == str(tmp_path / "proj")
+
+
+def test_vertex_without_a_project_is_caught_before_anything_runs(tmp_path, monkeypatch):
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    agent = AGENT.replace('api_key = "x"\n', 'project = "@var:GCP_PROJECT"\n').replace("[embedding.e]", "[embedding.unused]")
+    (tmp_path / "modulus.toml").write_text('[vars]\nPROVIDER = "vertex"\nMODEL_STRONG = "m"\nGCP_PROJECT = ""\n')
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "lead.toml").write_text(agent)
+    monkeypatch.setenv("TEST_EMBED_MODEL", "e")
+    problems = "\n".join(verify_project(load_project(tmp_path)))
+    assert "needs a Google Cloud project: set project (GCP_PROJECT in modulus.toml)" in problems
+
+    (tmp_path / "modulus.toml").write_text('[vars]\nPROVIDER = "vertex"\nMODEL_STRONG = "m"\nGCP_PROJECT = "p"\n')
+    assert not any("Google Cloud project" in p for p in verify_project(load_project(tmp_path)))
+
+
+def test_init_takes_the_google_cloud_project_from_the_credentials(tmp_path, monkeypatch):
+    import json
+    from modulus.cli.commands.init import init_home
+
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    gcloud = tmp_path / "gcloud"
+    gcloud.mkdir()
+    (gcloud / "application_default_credentials.json").write_text(json.dumps({"quota_project_id": "my-proj"}))
+    monkeypatch.setenv("CLOUDSDK_CONFIG", str(gcloud))
+    init_home(tmp_path / "home")
+    assert 'GCP_PROJECT = "my-proj"' in (tmp_path / "home" / "modulus.toml").read_text()

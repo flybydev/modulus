@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import contextvars
 import inspect
 import datetime
 import json
@@ -48,6 +49,16 @@ SUMMARY_REQUEST = (
     "that matter), every change made so far and where, commands and tests run and their results, decisions "
     "and why, and what's left to do. Be specific and complete; leave out what no longer matters. Don't call "
     "any tools: answer with the summary only.")
+
+
+# The agent whose tool is running, so a tool that runs models itself (the builder's try_flow) can spend
+# from that agent's budget and report under it
+_running: "contextvars.ContextVar[Optional[Agent]]" = contextvars.ContextVar("modulus_running_agent", default=None)
+
+
+def running_agent() -> Optional["Agent"]:
+    """The agent whose tool call is running now, if any."""
+    return _running.get()
 
 
 class Budget:
@@ -252,6 +263,7 @@ class Agent:
             content = f"Error: arguments were not valid JSON: {call.raw_arguments!r}"
             return ToolResult(call.id, call.name, content, is_error=True)
 
+        token = _running.set(self)
         try:
             result = tool.call(call.arguments, caller=self) if isinstance(tool, AgentTool) else tool.call(call.arguments)
             return ToolResult(call.id, call.name, result)
@@ -262,6 +274,8 @@ class Agent:
         except Exception as e:
             # Report tool failures to the model so it can recover, rather than crashing the task
             return ToolResult(call.id, call.name, f"Error: {type(e).__name__}: {e}", is_error=True)
+        finally:
+            _running.reset(token)
 
     def message(self, input_text: str, injected_prompt: str = None, session_id: Optional[str] = None,
                 query: Optional[str] = None, save: bool = True, timeout: Optional[float] = None) -> str:

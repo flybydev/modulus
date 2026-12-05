@@ -509,7 +509,7 @@ def try_flow(flow: Annotated[str, "The flow, e.g. weather"],
              message: Annotated[str, "A realistic message, like one from the user's request"]) -> str:
     from modulus.core.build import build_flows
     from modulus.core.project import load_project
-    from modulus.core.resources.agent import Budget
+    from modulus.core.resources.agent import Budget, running_agent
     from modulus.core.resources.flow import FlowError
 
     project = load_project(ROOT)
@@ -518,8 +518,14 @@ def try_flow(flow: Annotated[str, "The flow, e.g. weather"],
     if flow == "build" or "coder" in project.flow_agents([flow]) or "builder" in project.flow_agents([flow]):
         raise ValueError("The builder's and the coder's flows can't be tried from here")
     flows, _, _ = build_flows(project, [flow])
+    # Spent from the builder's own budget too, and shown nested under it, like an agent it hands work to
+    caller = running_agent()
+    budget = Budget(TRY_FLOW_COST, caller.budget if caller is not None else None)
+    nested = None
+    if caller is not None and caller.on_event:
+        nested = lambda event: caller.on_event({**event, "depth": event.get("depth", 0) + 1})
     try:
-        result = flows[flow].run(message, session_id="builder-try", budget=Budget(TRY_FLOW_COST))
+        result = flows[flow].run(message, session_id="builder-try", budget=budget, on_event=nested)
         trace, output, error = result.trace, result.output, None
     except FlowError as e:
         trace, output, error = e.trace, "", str(e)

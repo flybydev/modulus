@@ -138,6 +138,8 @@ class Activity:
         self.started = time.monotonic()
         self.steps = 0
         self.output_tokens = 0
+        # Prompt tokens of every model call: each call sends the conversation so far, so this is most of the cost
+        self.input_tokens = 0
         # Dollars the request's model calls cost so far, for models with known prices
         self.cost = 0.0
         self.stopping = False
@@ -225,14 +227,16 @@ class Activity:
             state.turn, state.max_turns, state.text = e.get("turn", 0), e.get("max", 0), ""
 
     def _on_turn_done(self, e):
+        # Every call counts toward the totals, also one whose step isn't on screen
+        self.output_tokens += e.get("output_tokens") or 0
+        self.input_tokens += e.get("input_tokens") or 0
+        self.cost += e.get("cost") or 0
         state = self._find(e)
         if state is None:
             return
         state.context_used = e.get("input_tokens") or state.context_used
         state.output_tokens += e.get("output_tokens") or 0
-        self.output_tokens += e.get("output_tokens") or 0
         state.cost += e.get("cost") or 0
-        self.cost += e.get("cost") or 0
         self._thoughts(state)
         if e.get("text"):
             # What the model wrote next to its tool calls: its reasoning, for models that don't think out loud
@@ -346,8 +350,10 @@ class Activity:
             details = [f"{time.monotonic() - self.started:.0f}s"]
             if state is not None and state.turn > 1:
                 details.append(f"turn {state.turn}/{state.max_turns}")
+            if self.input_tokens:
+                details.append(f"↑ {tokens(self.input_tokens)} in")
             if self.output_tokens:
-                details.append(f"↓ {tokens(self.output_tokens)} tokens")
+                details.append(f"↓ {tokens(self.output_tokens)} out")
             if self.cost:
                 details.append(money(self.cost))
             details.append("ctrl+c to stop")
@@ -681,8 +687,10 @@ class TerminalChat:
             grid.add_row(Text("⏺", style="bold"), Markdown(event.response or "*(empty answer)*"))
             self.console.print(grid)
         footer = [f"{elapsed:.1f}s", f"{activity.steps} step{'s' if activity.steps != 1 else ''}"]
+        if activity.input_tokens:
+            footer.append(f"{tokens(activity.input_tokens)} tokens in")
         if activity.output_tokens:
-            footer.append(f"{tokens(activity.output_tokens)} tokens written")
+            footer.append(f"{tokens(activity.output_tokens)} out")
         if activity.cost:
             footer.append(money(activity.cost))
         footer.append("/trace for every step")

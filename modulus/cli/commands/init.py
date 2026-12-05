@@ -226,6 +226,34 @@ def merge_settings(current: str, template: str) -> Optional[Tuple[str, List[str]
     return ("\n".join(lines).rstrip("\n") + "\n", added) if added else None
 
 
+def gcp_project() -> Optional[str]:
+    """The Google Cloud project this machine's credentials point at: GOOGLE_CLOUD_PROJECT, the ADC file, or gcloud's."""
+    import configparser
+    import json
+
+    if os.environ.get("GOOGLE_CLOUD_PROJECT"):
+        return os.environ["GOOGLE_CLOUD_PROJECT"]
+    gcloud = Path(os.environ.get("CLOUDSDK_CONFIG") or Path.home() / ".config" / "gcloud")
+    try:
+        project = json.loads((gcloud / "application_default_credentials.json").read_text()).get("quota_project_id")
+        if project:
+            return project
+    except (OSError, ValueError):
+        pass
+    config = configparser.ConfigParser()
+    config.read(gcloud / "configurations" / "config_default")
+    return config.get("core", "project", fallback=None) or None
+
+
+def _fill_gcp_project(path: Path) -> Optional[str]:
+    """Set an empty GCP_PROJECT in modulus.toml to the project the machine's credentials name, if there is one."""
+    text = path.read_text(encoding="utf-8")
+    project = gcp_project() if 'GCP_PROJECT = ""' in text else None
+    if project:
+        path.write_text(text.replace('GCP_PROJECT = ""', f'GCP_PROJECT = "{project}"', 1), encoding="utf-8")
+    return project
+
+
 def init_home(root=None, ollama_url=None, update: bool = False) -> None:
     """
     Create the home project (~/.modulus, or $MODULUS_HOME) with the flow builder, or add the
@@ -256,6 +284,10 @@ def init_home(root=None, ollama_url=None, update: bool = False) -> None:
             text, names = merged
             (root / "modulus.toml").write_text(text, encoding="utf-8")
             updated.append(f"modulus.toml (added {', '.join(names)})")
+    if (root / "modulus.toml").is_file():
+        project = _fill_gcp_project(root / "modulus.toml")
+        if project:
+            print(f"  Using Google Cloud project {project} (GCP_PROJECT in modulus.toml)")
     if ollama_url and "modulus.toml" in added:
         project_file = root / "modulus.toml"
         project_file.write_text(project_file.read_text(encoding="utf-8").replace(

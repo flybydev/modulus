@@ -28,7 +28,7 @@ You can also use `pip` if you don't use `uv`.
 
 ## Quickstart
 
-1. `modulus init` creates your home project, `~/.modulus`, with a coding agent and the flow builder in it. They use Gemini on Vertex AI by default: set `GCP_PROJECT` in `~/.modulus/modulus.toml` and sign in with `gcloud auth application-default login`, or switch `PROVIDER` to `gemini` (`GEMINI_API_KEY`) or `anthropic` (`ANTHROPIC_API_KEY`) and set the three `MODEL_*` tiers to match.
+1. `modulus init` creates your home project, `~/.modulus`, with a coding agent and the flow builder in it. They use Gemini on Vertex AI by default: sign in with `gcloud auth application-default login` (`modulus init` takes your Google Cloud project from those credentials, as `GCP_PROJECT` in `~/.modulus/modulus.toml`), or switch `PROVIDER` to `gemini` (`GEMINI_API_KEY`) or `anthropic` (`ANTHROPIC_API_KEY`) and set the three `MODEL_*` tiers to match.
 2. `modulus run coder`, from inside a repository, opens a coding agent for it in the terminal (see [The coder](#the-coder)).
 3. `modulus run builder` opens a chat with the builder. Describe an application ("a science trivia quiz I can chat with"), and it writes the agents, flows and deployment into `~/.modulus`, tries them, and fixes what's wrong.
 4. `modulus run` asks which deployment to run, and runs it. `modulus config` asks which one to edit, and opens it as node graphs in the browser.

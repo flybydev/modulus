@@ -74,6 +74,16 @@ def unresolved(value) -> Optional[str]:
     return None
 
 
+def _setting(value, config):
+    """A provider setting with @var: and @env: resolved, as build_providers resolves it."""
+    if isinstance(value, str) and value.startswith("@var:"):
+        defined = config.get("vars", {}).get("vars")
+        return defined.values.get(value[len("@var:"):]) if defined is not None else None
+    if isinstance(value, str) and value.startswith("@env:"):
+        return os.environ.get(value[len("@env:"):])
+    return value
+
+
 def verify_provider(resources, config) -> Iterator[str]:
     for resource_name, resource in resources.items():
         backend = BACKENDS.get(resource.type)
@@ -82,6 +92,13 @@ def verify_provider(resources, config) -> Iterator[str]:
         elif backend is None:
             yield (f"Provider '{resource_name}' has unsupported type '{resource.type}' "
                    f"(available: {', '.join(BACKENDS)})")
+        elif resource.type == "vertex" and not resource.api_key and not _setting(resource.params.get("project"), config) \
+                and not os.environ.get("GOOGLE_CLOUD_PROJECT"):
+            # Without a project the request fails when it's made, deep inside a flow
+            via = f" ({resource.params['project'][len('@var:'):]} in modulus.toml)" \
+                if str(resource.params.get("project", "")).startswith("@var:") else ""
+            yield (f"Provider '{resource_name}' of type 'vertex' needs a Google Cloud project: set project{via}, "
+                   f"or GOOGLE_CLOUD_PROJECT in the environment")
         elif backend.requires_api_key and not resource.api_key and not any(os.environ.get(k) for k in backend.key_env):
             also = f" (or set {' or '.join(backend.key_env)} in the environment)" if backend.key_env else ""
             yield f"Provider '{resource_name}' of type '{resource.type}' requires an 'api_key'{also}"
