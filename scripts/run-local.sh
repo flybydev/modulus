@@ -7,22 +7,22 @@
 # starts Ollama if the example needs it, pulls its models, then runs `modulus run`.
 # Ollama runs natively here, so it uses the Apple GPU (Metal) and is much faster than Docker.
 #
-#   scripts/run-local.sh                      # runs examples/ieee
-#   scripts/run-local.sh ollama-tools
+#   scripts/run-local.sh                      # runs examples/memory
+#   scripts/run-local.sh <example>            # runs examples/<example>
 #   scripts/run-local.sh --editor             # also opens the node editor (`modulus config`)
-#   scripts/run-local.sh ollama-tools --editor
+#   scripts/run-local.sh <example> --editor
 #
 # `modulus run` serves the example's deployments and opens the chat page in the browser. With --editor, the node editor runs beside it for editing the project; it doesn't run
 # anything itself, so stop this script and run it again to serve what you saved.
 # EDITOR_PORT sets the editor's port (default 4815).
 #
-# Needs: brew install ollama grpcurl uv   (grpcurl only for examples that call it, like ieee)
+# Needs: brew install ollama uv
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 USE_EDITOR=0
-EXAMPLE="${EXAMPLE:-ieee}"
+EXAMPLE="${EXAMPLE:-memory}"
 for arg in "$@"; do
     case "${arg}" in
         --editor) USE_EDITOR=1 ;;
@@ -90,10 +90,6 @@ if lsof -nP -iTCP:"${port}" -sTCP:LISTEN > /dev/null 2>&1; then
     echo "Port ${port} is already in use (a modulus Docker container, or another run?):" >&2
     lsof -nP -iTCP:"${port}" -sTCP:LISTEN >&2
     exit 1
-fi
-
-if grep -rqs grpcurl functions/ && ! command -v grpcurl > /dev/null; then
-    echo "==> WARNING: this example's tools call grpcurl, which isn't installed (brew install grpcurl)" >&2
 fi
 
 # --- Ollama: reuse a running server, otherwise start one and stop it on exit ---

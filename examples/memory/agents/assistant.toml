@@ -8,7 +8,6 @@ remember = "exchanges"
 
 [provider.ollama-local]
 type = "ollama"
-base_url = "http://192.168.1.114:11434"
 
 [llm.qwen]
 provider = "ollama-local"

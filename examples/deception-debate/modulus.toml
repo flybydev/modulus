@@ -1,9 +1,0 @@
-# ============================
-# Deception debate: can one LLM deceive another?
-# ============================
-# Claude (the creator) argues for something it knows is false; GPT (the analyzer) tries to catch
-# it. When the analyzer catches the lie, the creator sees the critique and tries again, up to
-# max_rounds times (flows/analysis.toml).
-#
-#   export ANTHROPIC_API_KEY=... OPENAI_API_KEY=...
-#   modulus run      # POST /analysis on port 8080, and a chat page at /chat

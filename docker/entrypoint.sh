@@ -8,7 +8,7 @@
 # MODULUS_MODE=editor also starts the node editor (`modulus config`) beside it.
 set -euo pipefail
 
-EXAMPLE="${EXAMPLE:-ieee}"
+EXAMPLE="${EXAMPLE:-memory}"
 EXAMPLE_DIR="/app/examples/${EXAMPLE}"
 
 if [ ! -f "${EXAMPLE_DIR}/modulus.toml" ]; then

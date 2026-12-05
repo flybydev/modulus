@@ -3,6 +3,7 @@
 What to build next, in rough priority order, with enough context to pick any item up cold. Each
 item says why it matters, a design sketch, the files it touches, and what "done" looks like.
 Sketches are proposals, not decisions. Check them against the code before building.
+[AGENTS.md](AGENTS.md) covers how the code is organized, how to test it and the conventions to follow.
 
 ## Where things stand
 
@@ -28,7 +29,8 @@ A project is a directory (see the README):
 | CLI | `modulus/cli/commands/*.py` (`verify.py` holds every config check) |
 | Editor server (file API, line-level TOML patching) | `modulus/editor/server.py`, `modulus/editor/document.py` |
 | Editor UI | `modulus/editor/static/kinds.js` (schemas per file kind), `app.js` (canvas), `library.js` (sidebar, navigation, file cache) |
-| Tests | `tests/test_flow.py`, `tests/test_nodes.py`, `tests/test_editor.py`, `tests/test_memory.py`, `tests/test_live.py` |
+| Providers, LLMs, embeddings (OpenAI, Anthropic, Ollama, Gemini and Vertex AI) | `modulus/core/resources/{provider,llm,embedding}/`, `modulus/core/resources/registry.py` |
+| Tests | `tests/test_flow.py`, `tests/test_nodes.py`, `tests/test_editor.py`, `tests/test_memory.py`, `tests/test_live.py`, `tests/test_gemini.py` |
 
 Run the tests with `pytest`, from a venv with `pip install -e '.[dev]'`. The editor and chat page
 have only been driven in jsdom, never checked in a real browser (see [Browser check](#browser-check-of-the-ui)).
@@ -233,15 +235,15 @@ and pasting steps, and the copies drift apart.
 **Touches:** new `modulus/cli/commands/test.py`, reuses `build_flows()`. Would pair well with the
 editor's test pane ("Run evals" button).
 
-### Token streaming in chat (Ollama done)
+### Token streaming in chat (Ollama and Gemini done)
 
-**Done for Ollama:** `OllamaLLM.chat(on_delta=...)` streams thinking and text when a chat is watching. The chat page shows the thinking live, folds it into "Thought for Xs" when the step is done, and streams the reply. **Still open:** the OpenAI and Anthropic adapters accept `on_delta` but don't stream yet, and don't request thinking either (Anthropic's extended thinking, OpenAI reasoning summaries).
+**Done for Ollama and Gemini:** `OllamaLLM.chat(on_delta=...)` and `GeminiLLM.chat(on_delta=...)` stream thinking and text when a chat is watching. The chat page shows the thinking live, folds it into "Thought for Xs" when the step is done, and streams the reply. **Still open:** the OpenAI and Anthropic adapters accept `on_delta` but don't stream yet, and don't request thinking either (Anthropic's extended thinking, OpenAI reasoning summaries).
 
 **Why.** Agent activity shows who's working, but the final answer still arrives all at once.
 
 **Sketch.**
 
-- **Providers:** add `LLM.stream()` (OpenAI, Anthropic and Ollama all support streaming).
+- **Providers:** stream in the OpenAI and Anthropic adapters the way the Ollama and Gemini ones do (both APIs support it).
 - **Agent:** emits `{"event": "token", "text"}` through `on_event` for the step whose output becomes
   the flow output. That's only knowable for the last step, so stream every step's tokens and let
   the page show them under that step in the activity list, then the final answer.
@@ -301,7 +303,7 @@ Areas most likely to have layout bugs:
 - Port positions on route rows.
 - The routes editor at the inspector's width.
 - The library sidebar with long names.
-- The full-size prompt editor.
+- The full-size prompt and code editor (`openFileEditor` in `app.js`).
 - The chat page's sidebar overlay on phones.
 
 Consider adding Playwright smoke tests (`tests/ui/`) that start `modulus config` and `modulus run`
@@ -314,6 +316,4 @@ on a scaffolded project.
   last draft. Consider a flow setting: `on_max_rounds = "last" | "<step>"`.
 - **`modulus plan` / `apply` state:** `plan` diffs against `.modulus.state.toml`, which nothing
   writes yet, so everything shows as new.
-- **Unused prompts:** `examples/ieee/prompts/camera.prompt` and `gimbal.prompt` aren't used by any
-  agent.
 - **`destroy`:** `modulus destroy` is a stub.

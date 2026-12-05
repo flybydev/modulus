@@ -1,6 +1,0 @@
-# ============================
-# Local tool calling with Ollama
-# ============================
-# Everything runs on your machine: no API keys needed.
-#
-#   modulus run      # pulls qwen3:8b, serves POST /greet on port 8080 and a chat page at /chat

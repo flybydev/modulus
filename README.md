@@ -41,6 +41,8 @@ curl -X POST http://localhost:8080/research \
      -d '{"question": "Why is the sky blue?"}'
 ```
 
+The repository's [`examples/`](examples) folder has a complete project to run as is: a field assistant with conversation memory, a field guide it searches, and notes it keeps, all on a local Ollama server.
+
 ## Project layout
 
 ```
@@ -566,7 +568,7 @@ The chat page shows each reply with a trace of the flow: every step's agent, mod
 
 The sidebar lists the deployment, the flows it runs and their agents; the rest of the project is folded under **Everything else**, and files you create stay listed. `modulus config --all` lists every file. Each opens as its own graph:
 
-- **Agent**: the agent and its providers, LLMs, embedding models, memories and tools, wired by reference. Prompts are kept in files. The agent's side panel previews its prompt; click it to edit it in a full-size editor (or **Write prompt** when it has none). Saving (`⌘S`) writes the agent's prompt file. For an agent without a prompt, that creates `prompts/<agent>.prompt` and points the agent at it. Prompts are optional, and duplicating an agent copies its prompt file.
+- **Agent**: the agent and its providers, LLMs, embedding models, memories and tools, wired by reference. Prompts are kept in files. The agent's side panel previews its prompt; click it to edit it in a full-size editor (or **Write prompt** when it has none). Saving (`⌘S`) writes the agent's prompt file. For an agent without a prompt, that creates `prompts/<agent>.prompt` and points the agent at it. Prompts are optional, and duplicating an agent copies its prompt file. A function tool shows the Python file its `function` names, with an **Open file** link that opens it in a code editor (Tab indents, `⌘S` saves). A file that doesn't exist yet starts with a stub of the function and is created when you save. Function steps in flows have the same link.
 - **Flow**: agent steps. Double-click the canvas to place an agent from the library. Drag from a step's `next` port, or one of its route ports, to the step it passes its answer to. Loops are drawn dashed, with each route's label on its wire. Select nothing to see the flow's settings.
 - **Deployment**: flows from the library, plus `api`, `web`, `terminal`, `text`, `console` and `file` nodes.
 
@@ -606,8 +608,8 @@ ttl_minutes = 60    # sessions idle this long are forgotten (default 60)
 A session is whatever `session_id` the request includes. Requests without one behave as before, with no history:
 
 ```bash
-curl -X POST http://localhost:8090/control -H "Content-Type: application/json" \
-     -d '{"message": "Point 30 degrees left", "session_id": "operator-1"}'
+curl -X POST http://localhost:8091/ask -H "Content-Type: application/json" \
+     -d '{"message": "Where do we land?", "session_id": "operator-1"}'
 ```
 
 `session_id` is taken out of the request before the agents see it, and the chat page sends one for each chat. Each agent sees its own earlier turns in the session, including a short summary of the tools it called and what they returned. Conversation memory lives in the deployment's RAM and is lost when it restarts.
@@ -663,9 +665,9 @@ The chat page, and API nodes with `trace = true`, show what each agent recalled 
 ]
 ```
 
-`examples/memory` uses all of these together: a field assistant with conversation memory, a read-only field guide loaded from `docs/`, and notes kept between conversations.
+[`examples/memory`](examples/memory) uses all of these together: a field assistant with conversation memory, a read-only field guide loaded from `docs/`, and notes kept between conversations.
 
-In Docker, mount a volume at the memory folder (for the ieee example, `-v modulus-memory:/app/examples/ieee/.modulus`) or saved notes are lost when the container is removed.
+In Docker, mount a volume at the memory folder (for the memory example, `-v modulus-memory:/app/examples/memory/.modulus`) or saved notes are lost when the container is removed.
 
 ## Design Philosophy
 
@@ -713,7 +715,7 @@ Modulus is in active development. If you’re interested in contributing:
 - Create a branch for your feature or fix
 - Submit a pull request with context and reasoning
 
-Contributions to documentation, examples, and testing are also very welcome.
+Contributions to documentation, examples, and testing are also very welcome. [AGENTS.md](AGENTS.md) explains how the code is organized, how to test it and the conventions it follows, for people and coding agents alike.
 
 ## Inspiration
 
