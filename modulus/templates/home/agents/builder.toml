@@ -23,6 +23,8 @@ location = "@var:GCP_LOCATION"
 [llm.strong]
 provider = "main"
 model = "@var:MODEL_STRONG"
+# How hard it thinks before acting: low, medium, high (EFFORT_STRONG in modulus.toml)
+effort = "@var:EFFORT_STRONG"
 max_tokens = 32768
 
 # The conversation so far, so follow-ups ("now give it a chat page") build on what it made

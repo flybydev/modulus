@@ -110,13 +110,22 @@ def test_the_check_counts_only_new_failures(repo):
         step = "check"
         outputs = {"route": json.dumps({"route": "task"})}
     before = json.loads(code("baseline")("", Ctx()))
-    assert before["route"] == "task" and "failing already: tests/test_calc.py::test_add" in before["tests_before_the_change"]
+    # Nothing is run before the change: the snapshot is enough
+    assert before["route"] == "task" and "run after the change" in before["tests_before_the_change"]
     assert json.loads(code("check")("", Ctx())) == {"passed": True, "summary": "no files changed", "changed": [],
                                                     "verdict": "done"}
 
+    # test_add failed before too (found by running the snapshot in a worktree): only test_new is new
     (repo / "tests/test_more.py").write_text("def test_new():\n    assert False\n")
     verdict = json.loads(code("check")("", Ctx()))
     assert verdict["passed"] is False and verdict["new_failures"] == ["tests/test_more.py::test_new"]
+    assert not list(repo.parent.glob("modulus-baseline-*"))
+    assert "modulus-baseline" not in subprocess.run(["git", "worktree", "list"], cwd=repo, capture_output=True,
+                                                    text=True).stdout
+
+    # A change that leaves the old failure as it was passes
+    (repo / "tests/test_more.py").write_text("def test_new():\n    assert True\n")
+    assert json.loads(code("check")("", Ctx()))["passed"] is True
 
     (repo / "tests/test_more.py").unlink()
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
@@ -233,3 +242,21 @@ def test_files_that_hold_secrets_need_the_persons_ok(repo):
         code("run_command")("rm .env")
     # Both: reading a secret, and a command that isn't safe on its own
     assert len(asked) == 2 and "may hold secrets" in asked[0] and "$ rm .env" in asked[1]
+
+
+def test_outline_and_search_modes_find_things_without_reading_whole_files(repo):
+    (repo / "pkg/shapes.py").write_text("import math\n\n\nclass Circle:\n    def area(self):\n        return 1\n\n\n"
+                                        "def helper():\n    pass\n")
+    (repo / "web.js").write_text("export function draw(x) {\n}\nconst go = async (y) => y;\nclass View {}\n")
+    shapes = code("outline")("pkg/shapes.py")
+    assert "4  class Circle:" in shapes and "5      def area(self):" in shapes and "9  def helper():" in shapes
+    web = code("outline")("web.js")
+    assert "export function draw" in web and "const go" in web and "class View" in web
+    assert set(code("search")("def ", output_mode="files").splitlines()) == {"pkg/calc.py", "pkg/shapes.py",
+                                                                              "tests/test_calc.py"}
+    assert "pkg/shapes.py:2" in code("search")("def ", output_mode="count")
+
+
+def test_times_read_as_minutes_and_seconds():
+    from modulus.core.resources.runtime.terminal import duration
+    assert [duration(s) for s in (0, 59, 65, 3725)] == ["0s", "59s", "1m 5s", "1h 2m"]

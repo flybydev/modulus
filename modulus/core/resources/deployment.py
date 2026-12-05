@@ -44,6 +44,12 @@ class Event:
     id: str = field(default_factory=lambda: secrets.token_hex(6))
     started: float = field(default_factory=time.time)
     step: Optional[str] = None      # what's running now, for the list of runs
+    # A limit on what this request may cost, in dollars, in place of its flows' own max_cost, and the
+    # budget it spends from too (a chat's limit for the whole session)
+    max_cost: Optional[float] = None
+    budget: Any = None
+    # What its model calls cost, in dollars, once it's done
+    cost: float = 0.0
     waiting: bool = True            # queued behind another request
     record: Any = None              # its run file, to pause and resume it (modulus.core.runs)
 
@@ -236,9 +242,13 @@ class Deployment:
             if event.on_event:
                 event.on_event({"event": "flow", "node": node.name, "flow": flow.name})
             try:
-                result = flow.run(value, session_id=event.session_id, query=event.query, on_event=event.on_event,
-                                  cancel=event.cancel,
-                                  checkpoint=event.record.checkpoint(node.name) if event.record is not None else None)
+                try:
+                    result = flow.run(value, session_id=event.session_id, query=event.query, on_event=event.on_event,
+                                      cancel=event.cancel, budget=event.budget, max_cost=event.max_cost,
+                                      checkpoint=event.record.checkpoint(node.name) if event.record is not None else None)
+                finally:
+                    spent = getattr(flow, "last_budget", None)
+                    event.cost += spent.spent if spent is not None else 0.0
             except FlowError as e:
                 event.trace.append({"node": node.name, "flow": flow.name, "input": value, "output": None,
                                     "steps": e.trace, "error": str(e), "elapsed": round(time.monotonic() - started, 3)})

@@ -2,6 +2,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import contextvars
+import queue
+import threading
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -12,11 +15,28 @@ from modulus.core.resources.llm import LLM
 from modulus.core.resources.llm.messages import Message, LLMResponse, ToolCall
 from modulus.core.resources.tool import ToolSpec
 
+# Seconds to wait for the first part of a reply before sending the request again (`stall_timeout`; 0
+# turns it off). Replies stream with their thinking, so a working request starts sending within seconds;
+# Gemini models sometimes sit silent for a minute or more, and a fresh request usually answers in seconds.
+# It's watched here, not through the SDK's timeout, which Google applies as a deadline for the whole
+# reply (X-Server-Timeout) and would cut long replies off
+STALL_TIMEOUT = 30
+# Times a request that stalled before sending anything is sent again
+STALL_RETRIES = 2
+# Thinking levels Gemini takes; `effort` with one of these sets it
+GEMINI_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
 # Gemini leaves call ids out; ids we make up start with this and aren't sent back
 LOCAL_ID_PREFIX = "gemini_"
 # Accepted in place of a thought signature for calls Gemini didn't make in this conversation
 # (turns rebuilt from history), which Gemini 3 would otherwise reject
 SKIP_SIGNATURE = b"skip_thought_signature_validator"
+
+
+class _Stalled(Exception):
+    """No part of the reply arrived within the stall timeout."""
+
+
+_END = object()
 
 
 class GeminiLLM(LLM):
@@ -82,9 +102,11 @@ class GeminiLLM(LLM):
     def build_config(self, system: Optional[str], tools: Optional[List[ToolSpec]], stream: bool,
                      timeout: Optional[float]) -> types.GenerateContentConfig:
         thinking = {k: self.params[k] for k in ("thinking_level", "thinking_budget") if self.params.get(k) is not None}
-        if stream:
-            # Ask for the thinking too, so it can be shown as it's written
-            thinking["include_thoughts"] = True
+        # `effort` (the name every adapter takes) is Gemini's thinking level, unless that's set itself
+        if "thinking_level" not in thinking and self.params.get("effort") in GEMINI_LEVELS:
+            thinking["thinking_level"] = self.params["effort"]
+        # The thinking streams too: to show it as it's written, and so a working request is never silent
+        thinking["include_thoughts"] = True
         stop = self.params.get("stop")
         return types.GenerateContentConfig(
             system_instruction=system or None,
@@ -96,22 +118,67 @@ class GeminiLLM(LLM):
             seed=self.params.get("seed"),
             stop_sequences=[stop] if isinstance(stop, str) else stop,
             thinking_config=types.ThinkingConfig(**thinking) if thinking else None,
-            # HttpOptions.timeout is in milliseconds
+            # HttpOptions.timeout is in milliseconds; Google treats it as a deadline for the whole reply
             http_options=types.HttpOptions(timeout=int(timeout * 1000)) if timeout is not None else None,
         )
 
     def chat(self, messages: List[Message], system: Optional[str] = None,
              tools: Optional[List[ToolSpec]] = None, on_delta=None, timeout=None) -> LLMResponse:
-        models = self.provider.get_client().models
         request = dict(model=self.model, contents=self._to_contents(messages),
                        config=self.build_config(system, tools, on_delta is not None, timeout))
+        stall = float(self.params.get("stall_timeout", STALL_TIMEOUT) or 0)
+        for attempt in range(STALL_RETRIES + 1):
+            try:
+                # The last attempt waits as long as it takes: a reply that's slow to start isn't always stalled
+                return self._chat(request, on_delta, stall if attempt < STALL_RETRIES else 0)
+            except _Stalled:
+                continue
+        raise RuntimeError("unreachable")
 
+    def _chat(self, request, on_delta, stall: float) -> LLMResponse:
+        models = self.provider.get_client().models
         thinking, text, tool_calls = "", "", []
         finish_reason, usage = None, None
-        # A whole reply is handled as a stream of one chunk
-        stream = models.generate_content_stream(**request) if on_delta else iter([models.generate_content(**request)])
+        # Always streamed, read in a thread so a reply that doesn't start within `stall` seconds can be
+        # given up on (the thread is left to finish, or fail, on its own)
+        chunks: "queue.Queue" = queue.Queue()
+        abandon = threading.Event()
+
+        def read():
+            stream = None
+            try:
+                stream = models.generate_content_stream(**request)
+                for chunk in stream:
+                    chunks.put(chunk)
+                    if abandon.is_set():
+                        break
+                chunks.put(_END)
+            except BaseException as e:
+                chunks.put(e)
+            finally:
+                # Closing the connection stops Gemini generating, also when the caller stopped the request
+                if stream is not None and hasattr(stream, "close"):
+                    stream.close()
+
+        threading.Thread(target=contextvars.copy_context().run, args=(read,), daemon=True).start()
+
+        def receive():
+            first = True
+            while True:
+                try:
+                    item = chunks.get(timeout=stall if first and stall else None)
+                except queue.Empty:
+                    abandon.set()
+                    raise _Stalled()
+                first = False
+                if item is _END:
+                    return
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+
         try:
-            for chunk in stream:
+            for chunk in receive():
                 usage = chunk.usage_metadata or usage
                 if not chunk.candidates:
                     continue
@@ -132,10 +199,8 @@ class GeminiLLM(LLM):
                         if on_delta:
                             on_delta("text", part.text)
         finally:
-            # Close the connection now: when on_delta raises (the request was stopped), Gemini stops
-            # generating only once it's closed
-            if hasattr(stream, "close"):
-                stream.close()
+            # When on_delta raised (the request was stopped), the reading thread closes the connection
+            abandon.set()
 
         if tool_calls:
             stop_reason = "tool_use"

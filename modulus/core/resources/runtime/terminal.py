@@ -48,10 +48,22 @@ HELP = [
     ("/runs", "runs that were paused (Ctrl+C), failed, or cut off when modulus stopped"),
     ("/resume", "carry on with the latest of those runs from the step it was on (/resume <id or number> for another)"),
     ("/thinking", "show the models' thinking in full, or just how long they thought"),
+    ("/budget", "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"),
+    ("/cost", "what this chat has cost so far, by agent"),
     ("/help", "this list"),
     ("/quit", "leave (or Ctrl+D)"),
 ]
 LIVE_LINES = 4      # lines of what the model is writing shown above the status line
+
+
+def duration(seconds: float) -> str:
+    """0s, 59s, 1m 5s, 1h 2m: how long something took, to the second."""
+    total = int(round(max(0.0, seconds)))
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        return f"{total // 60}m {total % 60}s"
+    return f"{total // 3600}h {total % 3600 // 60}m"
 
 
 def clip(text: str, width: int) -> str:
@@ -140,6 +152,8 @@ class Activity:
         self.output_tokens = 0
         # Prompt tokens of every model call: each call sends the conversation so far, so this is most of the cost
         self.input_tokens = 0
+        # Dollars by agent, for /cost
+        self.cost_by_agent: Dict[str, float] = {}
         # Dollars the request's model calls cost so far, for models with known prices
         self.cost = 0.0
         self.stopping = False
@@ -165,7 +179,7 @@ class Activity:
             state.thinking, state.think_started = "", None
             return
         secs = state.think_secs if state.think_secs is not None else time.monotonic() - (state.think_started or time.monotonic())
-        label = f"✻ Thought for {secs:.0f}s" if secs >= 1 else "✻ Thought briefly"
+        label = f"✻ Thought for {duration(secs)}" if secs >= 1 else "✻ Thought briefly"
         if self.show_thinking:
             self._print(state.depth + 1, (label, f"{ACCENT} italic"))
             self.console.print(Padding(Text(state.thinking.strip(), style="dim italic"), (0, 0, 0, state.depth * 2 + 4)))
@@ -231,6 +245,9 @@ class Activity:
         self.output_tokens += e.get("output_tokens") or 0
         self.input_tokens += e.get("input_tokens") or 0
         self.cost += e.get("cost") or 0
+        if e.get("cost"):
+            who = str(e.get("agent") or e.get("step") or "?")
+            self.cost_by_agent[who] = self.cost_by_agent.get(who, 0.0) + e["cost"]
         state = self._find(e)
         if state is None:
             return
@@ -300,7 +317,7 @@ class Activity:
             summary = [("→ " + ", ".join(targets), "")]
         else:
             summary = [("answered", "")]
-        extra = [f"{e.get('elapsed', 0):.1f}s"]
+        extra = [duration(e.get("elapsed", 0))]
         if state is not None and state.output_tokens:
             extra.append(f"{tokens(state.output_tokens)} tokens")
         # With what agents it handed tasks to cost (the step_done of an agent tool says), else its own calls
@@ -347,13 +364,17 @@ class Activity:
                 doing = f"{state.name} is writing"
             else:
                 doing = f"{state.name} is thinking"
-            details = [f"{time.monotonic() - self.started:.0f}s"]
+            details = [duration(time.monotonic() - self.started)]
             if state is not None and state.turn > 1:
                 details.append(f"turn {state.turn}/{state.max_turns}")
+            # The running agent's context (its last prompt), then what every call so far sent and wrote:
+            # each call sends the whole conversation again, so what's sent adds up much faster than the context
+            if state is not None and state.context_used:
+                details.append(f"context {tokens(state.context_used)}")
             if self.input_tokens:
-                details.append(f"↑ {tokens(self.input_tokens)} in")
+                details.append(f"↑ {tokens(self.input_tokens)} sent")
             if self.output_tokens:
-                details.append(f"↓ {tokens(self.output_tokens)} out")
+                details.append(f"↓ {tokens(self.output_tokens)}")
             if self.cost:
                 details.append(money(self.cost))
             details.append("ctrl+c to stop")
@@ -380,6 +401,11 @@ class TerminalChat:
         self.interactive = sys.stdin.isatty() and self.console.is_terminal
         # Tab status and restart for terminals that support them (Rex), written only to a real terminal
         self.reports = TerminalReports(self.console.file)
+        # Spending limits set with /budget (None: the flows' own max_cost; no limit for the session),
+        # and what this chat has spent, for /cost
+        self.request_limit: Optional[float] = None
+        self.session_limit: Optional[float] = None
+        self.spent = {"cost": 0.0, "requests": 0, "input": 0, "output": 0, "agents": {}}
 
     @property
     def deployment(self):
@@ -515,6 +541,10 @@ class TerminalChat:
                 self.console.print(Text(f"  Thinking is {'shown in full' if self.show_thinking else 'summarised'}", style="dim"))
             elif command == "/trace":
                 self.print_trace()
+            elif command == "/budget":
+                self.budget_command(text.split()[1:])
+            elif command == "/cost":
+                self.print_cost()
             elif command == "/runs":
                 self.print_runs()
             elif command == "/resume":
@@ -540,7 +570,71 @@ class TerminalChat:
                 self.console.print(Text(f"  Reloaded: {', '.join(result['changed'])}", style="dim"))
         deployment = self.deployment
         event = deployment.new_event(self.node)
+        if not self._limit(event):
+            return event
         return self._watch(event, lambda activity: deployment.push(self.node, text, self.session_id, activity.on_event, event))
+
+    # ---------- spending ----------
+
+    def _limit(self, event) -> bool:
+        """Put this chat's limits on a request. False (and why) when the session's budget is used up."""
+        from modulus.core.resources.agent import Budget
+
+        if self.session_limit is not None:
+            left = self.session_limit - self.spent["cost"]
+            if left <= 0:
+                self.console.print(Text(f"  This chat's budget of {money(self.session_limit)} is used up "
+                                        f"({money(self.spent['cost'])} spent). /budget session <dollars> to raise it, "
+                                        f"or /budget session off", style="yellow"))
+                self.console.print()
+                return False
+            event.budget = Budget(left)
+        event.max_cost = self.request_limit
+        return True
+
+    def budget_command(self, args: List[str]) -> None:
+        def amount(word: str) -> Optional[float]:
+            if word.lower() in ("off", "none", "0"):
+                return None
+            value = float(word.lstrip("$"))
+            if value <= 0:
+                raise ValueError
+            return value
+        try:
+            if args and args[0].lower() == "session":
+                if len(args) > 1:
+                    self.session_limit = amount(args[1])
+            elif args:
+                self.request_limit = amount(args[0])
+        except ValueError:
+            self.console.print(Text("  Use /budget 5, /budget session 20, or /budget off", style="yellow"))
+            return
+        per = money(self.request_limit) if self.request_limit is not None else "the flow's own max_cost"
+        session = (f"{money(self.session_limit)}, {money(self.spent['cost'])} spent so far"
+                   if self.session_limit is not None else f"no limit ({money(self.spent['cost'])} spent so far)")
+        self.console.print(Text.assemble(("  Each reply may cost ", "dim"), (per, "bold"), (" · this chat: ", "dim"),
+                                         (session, "bold")))
+
+    def print_cost(self) -> None:
+        s = self.spent
+        if not s["requests"]:
+            self.console.print(Text("  Nothing spent yet", style="dim"))
+            return
+        self.console.print(Text.assemble(("  This chat: ", "dim"), (money(s["cost"]), "bold"),
+                                         (f" over {s['requests']} repl{'y' if s['requests'] == 1 else 'ies'} · "
+                                          f"{tokens(s['input'])} tokens sent, {tokens(s['output'])} written", "dim")))
+        for agent, dollars in sorted(s["agents"].items(), key=lambda x: -x[1]):
+            share = dollars * 100 / s["cost"] if s["cost"] else 0
+            self.console.print(Text(f"    {agent:<16} {money(dollars):>8}  {share:3.0f}%", style="dim"))
+
+    def _count(self, activity: "Activity") -> None:
+        s = self.spent
+        s["cost"] += activity.cost
+        s["requests"] += 1
+        s["input"] += activity.input_tokens
+        s["output"] += activity.output_tokens
+        for agent, dollars in activity.cost_by_agent.items():
+            s["agents"][agent] = s["agents"].get(agent, 0.0) + dollars
 
     def _resumable(self):
         try:
@@ -577,6 +671,8 @@ class TerminalChat:
             self.session_id = record.data["session_id"]
         deployment = self.deployment
         event = deployment.new_event(record.data["node"])
+        if not self._limit(event):
+            return None
         return self._watch(event, lambda activity: deployment.resume(record.id, activity.on_event, event))
 
     def _watch(self, event, start):
@@ -618,6 +714,7 @@ class TerminalChat:
             # Into a file or a pipe: no status line, which would write a frame ten times a second
             wait()
         self.last = event
+        self._count(activity)
         self.print_reply(event, activity)
         return event
 
@@ -686,11 +783,11 @@ class TerminalChat:
             grid.add_column()
             grid.add_row(Text("⏺", style="bold"), Markdown(event.response or "*(empty answer)*"))
             self.console.print(grid)
-        footer = [f"{elapsed:.1f}s", f"{activity.steps} step{'s' if activity.steps != 1 else ''}"]
+        footer = [duration(elapsed), f"{activity.steps} step{'s' if activity.steps != 1 else ''}"]
         if activity.input_tokens:
-            footer.append(f"{tokens(activity.input_tokens)} tokens in")
+            footer.append(f"{tokens(activity.input_tokens)} tokens sent")
         if activity.output_tokens:
-            footer.append(f"{tokens(activity.output_tokens)} out")
+            footer.append(f"{tokens(activity.output_tokens)} written")
         if activity.cost:
             footer.append(money(activity.cost))
         footer.append("/trace for every step")
@@ -718,7 +815,7 @@ class TerminalChat:
             f"as {st['step']}" if st.get("agent") and st["step"] != st.get("agent") else None,
             st.get("model") or (st.get("type") if not st.get("agent") else None),
             f"round {st['round']}" if (st.get("round") or 1) > 1 else None,
-            f"{st.get('elapsed', 0):.1f}s",
+            duration(st.get("elapsed", 0)),
             f"context {tokens(st['tokens']['context_used'])}/{tokens(st['tokens']['context'])}"
             if st.get("tokens") and st["tokens"].get("context") else None,
         ] if d]

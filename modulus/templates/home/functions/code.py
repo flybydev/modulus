@@ -25,16 +25,18 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Annotated, Dict, List, Optional, Tuple
+from typing import Annotated, Dict, List, Literal, Optional, Tuple
 
 from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
 from modulus.core.resources.tool import function
 
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
              "dist", "build", ".next", "target", ".tox", ".idea", ".DS_Store"}
-MAX_READ_LINES = 2000
+# Lines read_file returns unless asked for more: everything read is sent again with every later model
+# call, so whole large files fill the context fast. Searching first and reading the part that matters is cheaper
+MAX_READ_LINES = 400
 MAX_LINE_CHARS = 2000
-MAX_OUTPUT = 20000
+MAX_OUTPUT = 10000
 COMMAND_TIMEOUT = 120
 TEST_TIMEOUT = 900
 GUIDES = ("AGENTS.md", "CLAUDE.md")
@@ -181,7 +183,7 @@ def _tree_state() -> str:
 # ---------------------------------------------------------------------------
 
 @function("Read a text file in the workspace. Lines come numbered (the numbers aren't part of the file). "
-          "Read part of a long file with offset and limit.")
+          "Read part of a long file with offset and limit.", read_only=True)
 def read_file(path: Annotated[str, "File, relative to the workspace"],
               offset: Annotated[int, "First line to read (1 is the first line)"] = 1,
               limit: Annotated[int, f"How many lines to read (0: up to {MAX_READ_LINES})"] = 0) -> str:
@@ -253,7 +255,7 @@ def _glob_regex(pattern: str) -> "re.Pattern":
 
 
 @function("Find files in the workspace by a glob pattern, like **/*.py or src/**/test_*.py. Files git ignores "
-          "are left out.")
+          "are left out.", read_only=True)
 def list_files(pattern: Annotated[str, "Glob pattern; ** matches any folders"] = "**/*",
                path: Annotated[str, "Folder to look in, relative to the workspace"] = ".") -> str:
     base = _resolve(path)
@@ -267,27 +269,36 @@ def list_files(pattern: Annotated[str, "Glob pattern; ** matches any folders"] =
     return "\n".join(shown) + more
 
 
-@function("Search the workspace's files for a regular expression. Returns path:line: text for each match.")
+@function("Search the workspace's files for a regular expression (ripgrep). output_mode \"files\" lists only the "
+          "files that match (cheapest, to find where something is), \"count\" how many matches each has, and "
+          "\"content\" (the default) each matching line as path:line: text.", read_only=True)
 def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|class Agent"],
            path: Annotated[str, "Folder or file to search, relative to the workspace"] = ".",
            glob: Annotated[str, "Only files matching this glob, e.g. *.py"] = "",
            ignore_case: Annotated[bool, "Match regardless of case"] = False,
-           context: Annotated[int, "Lines to show before and after each match"] = 0) -> str:
+           context: Annotated[int, "Lines to show before and after each match (content mode)"] = 0,
+           output_mode: Annotated[Literal["content", "files", "count"], "What to return for each match"] = "content") -> str:
     target = _resolve(path)
     re.compile(pattern)   # a bad pattern fails here, with Python's message
     rel = _rel(target)
+    mode = {"files": ["-l"], "count": ["-c"]}.get(output_mode, [])
     if shutil.which("rg"):
-        args = ["rg", "--line-number", "--no-heading", "--color", "never", "--max-columns", "400"]
+        args = ["rg", "--no-heading", "--color", "never", "--max-columns", "400"] + (mode or ["--line-number"])
         args += ["-i"] if ignore_case else []
-        args += ["-C", str(context)] if context else []
+        args += ["-C", str(context)] if context and not mode else []
         args += ["--glob", glob] if glob else []
         code, out = _run(args + ["-e", pattern, "--", rel], 60)
     elif _is_git():
-        args = ["git", "grep", "--line-number", "--untracked", "-E"] + (["-i"] if ignore_case else [])
-        args += ["-C", str(context)] if context else []
+        args = ["git", "grep", "--untracked", "-E"] + (mode or ["--line-number"]) + (["-i"] if ignore_case else [])
+        args += ["-C", str(context)] if context and not mode else []
         code, out = _run(args + ["-e", pattern, "--", f"{rel}/{glob}" if glob and target.is_dir() else rel], 60)
     else:
         code, out = _python_search(pattern, target, glob, ignore_case)
+        if mode and code == 0:
+            counts: Dict[str, int] = {}
+            for line in out.splitlines():
+                counts[line.split(":", 1)[0]] = counts.get(line.split(":", 1)[0], 0) + 1
+            out = "\n".join(f if output_mode == "files" else f"{f}:{n}" for f, n in counts.items())
     lines = out.splitlines()
     if code not in (0, 1) and not lines:
         raise ValueError(out.strip() or "search failed")
@@ -313,6 +324,53 @@ def _python_search(pattern: str, target: Path, glob: str, ignore_case: bool) -> 
         except (UnicodeDecodeError, OSError):
             continue
     return (0 if out else 1), "\n".join(out)
+
+
+# Lines that define something, for outline() in files that aren't Python: functions, classes, types,
+# Markdown headings and TOML tables
+OUTLINE_PATTERNS = re.compile(
+    r"^\s*(export\s+)?(default\s+)?(async\s+)?function\*?\s+\w+"                              # JS/TS functions
+    r"|^\s*(export\s+)?(default\s+)?(abstract\s+)?class\s+\w+"                                  # classes
+    r"|^\s*(export\s+)?(const|let|var)\s+\w+\s*=\s*(async\s*)?(\([^)]*\)|\w+)\s*=>"             # arrow functions
+    r"|^\s*(export\s+)?(interface|type|enum)\s+\w+"                                             # TS types
+    r"|^(func|type)\s+"                                                                       # Go
+    r"|^\s*(pub(\([^)]*\))?\s+)?(async\s+)?(fn|struct|enum|trait|impl|mod)\b"                     # Rust
+    r"|^\s*(public|private|protected|internal)\s+[\w<>\[\], ]+\s+\w+\s*\("                       # Java, C#
+    r"|^#{1,6}\s+\S"                                                                          # Markdown headings
+    r"|^\[[^\]]+\]\s*$")                                                                      # TOML tables
+
+
+@function("Outline a file: its classes, functions and methods (or headings) with their line numbers, without "
+          "reading its body. Use it on a large file to find the part to read with read_file's offset and limit.",
+          read_only=True)
+def outline(path: Annotated[str, "File, relative to the workspace"]) -> str:
+    import ast as python_ast
+
+    file = _resolve(path)
+    if not file.is_file():
+        raise ValueError(f"{path} isn't a file" + _did_you_mean(path))
+    text = file.read_text(encoding="utf-8", errors="replace")
+    lines = text.splitlines()
+    found: List[str] = []
+    if file.suffix == ".py":
+        try:
+            tree = python_ast.parse(text)
+        except SyntaxError as e:
+            raise ValueError(f"{path} doesn't parse as Python: {e}")
+
+        def walk(nodes, depth: int) -> None:
+            for node in nodes:
+                if isinstance(node, (python_ast.FunctionDef, python_ast.AsyncFunctionDef, python_ast.ClassDef)):
+                    found.append(f"{node.lineno:>6}  {'    ' * depth}{lines[node.lineno - 1].strip()[:160]}")
+                    if isinstance(node, python_ast.ClassDef):
+                        walk(node.body, depth + 1)
+        walk(tree.body, 0)
+    else:
+        found = [f"{n:>6}  {line.rstrip()[:160]}" for n, line in enumerate(lines, 1) if OUTLINE_PATTERNS.search(line)]
+    if not found:
+        return f"No definitions found in {path} ({len(lines)} lines): read it with read_file's offset and limit"
+    more = f"\n[... {len(found) - 300} more]" if len(found) > 300 else ""
+    return f"{path}: {len(lines)} lines\n" + "\n".join(found[:300]) + more
 
 
 # ---------------------------------------------------------------------------
@@ -592,8 +650,15 @@ def _test_run() -> dict:
     key = (workspace(), state)
     if state and key in _results:
         return _results[key]
+    result = _run_tests_in(workspace(), command)
+    if state:
+        _results[key] = result
+    return result
+
+
+def _run_tests_in(folder: Path, command: str) -> dict:
     try:
-        done = subprocess.run(["bash", "-c", command], cwd=workspace(), capture_output=True, text=True,
+        done = subprocess.run(["bash", "-c", command], cwd=folder, capture_output=True, text=True,
                               timeout=TEST_TIMEOUT, stdin=subprocess.DEVNULL, env={**os.environ, "CI": "1"})
         output, code = (done.stdout + done.stderr).rstrip(), done.returncode
     except subprocess.TimeoutExpired:
@@ -601,11 +666,42 @@ def _test_run() -> dict:
     failing = sorted(set(PYTEST_FAILED.findall(output)))
     summaries = PYTEST_SUMMARY.findall(output)
     summary = summaries[-1] if summaries else ("passed" if code == 0 else f"failed (exit code {code})")
-    result = {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
-              "output": _clip_middle(output, 6000)}
-    if state:
-        _results[key] = result
-    return result
+    return {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
+            "output": _clip_middle(output, 6000)}
+
+
+def _before() -> dict:
+    """
+    The tests' results before the change, worked out only when they're needed (something fails now):
+    run on the baseline's snapshot in a temporary git worktree, so the change in the workspace stays as
+    it is. Results already known for that state of the files are reused.
+    """
+    root = workspace()
+    before = _baseline.get(root, {})
+    if "failing" in before or not before.get("snapshot"):
+        return before
+    command = test_command()
+    cached = _results.get((root, before.get("state")))
+    if cached is not None and cached["command"] == command:
+        result = cached
+    else:
+        import tempfile
+        folder = Path(tempfile.mkdtemp(prefix="modulus-baseline-"))
+        try:
+            if _run(["git", "worktree", "add", "--detach", "--quiet", str(folder), before["snapshot"]], 120)[0] != 0:
+                return before
+            # Files git doesn't track yet aren't in the snapshot: copy the ones there were before the change
+            for name in before.get("untracked", []):
+                source, target = root / name, folder / name
+                if source.is_file():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+            result = _run_tests_in(folder, command)
+        finally:
+            _run(["git", "worktree", "remove", "--force", str(folder)], 60)
+            shutil.rmtree(folder, ignore_errors=True)
+    before.update(command=command, failing=result["failing"], ok=result["ok"], summary=result["summary"])
+    return before
 
 
 @function("Run the workspace's tests (the project's test command) and report what passed and failed, "
@@ -614,9 +710,9 @@ def run_tests() -> str:
     result = _test_run()
     if result["command"] is None:
         return result["summary"]
-    before = _baseline.get(workspace())
+    before = _before() if not result["ok"] else _baseline.get(workspace(), {})
     lines = [f"$ {result['command']}", f"Result: {result['summary']}"]
-    if before is not None and before.get("command") == result["command"]:
+    if "failing" in before and before.get("command") == result["command"]:
         new = sorted(set(result["failing"]) - set(before["failing"]))
         fixed = sorted(set(before["failing"]) - set(result["failing"]))
         if new:
@@ -732,18 +828,25 @@ def _route_from(ctx) -> str:
 
 def baseline(text: str, ctx) -> str:
     """
-    Before a change: note the state of the files, and the tests' results on it (reused when nothing has
-    changed since they last ran), so only failures the change causes count. JSON with the route to take.
+    Before a change: note the state of the files (a git snapshot, made without touching anything), so
+    only failures the change causes count. The tests aren't run now: after the change they run once, and
+    only if something fails are they run on this snapshot too (see _before). Outside a git repository
+    there's no snapshot, so they run now. JSON with the route to take.
     """
     route = _route_from(ctx)
     root = workspace()
-    result = _test_run() if (_var("TEST_BASELINE") or "true").lower() != "false" else None
-    _baseline[root] = {"state": _tree_state(), "command": result["command"] if result else None,
-                       "failing": result["failing"] if result else [], "summary": result["summary"] if result else None,
-                       "snapshot": _snapshot(), "untracked": _untracked()}
-    tests = "not run (TEST_BASELINE = false)" if result is None else result["summary"]
-    if result and result["failing"]:
-        tests += f"; failing already: {', '.join(result['failing'][:20])}"
+    state = _tree_state()
+    _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked()}
+    known = _results.get((root, state)) if state else None
+    if known is not None:
+        _baseline[root].update(command=known["command"], failing=known["failing"], ok=known["ok"], summary=known["summary"])
+    elif not state and (_var("TEST_BASELINE") or "true").lower() != "false":
+        result = _test_run()
+        _baseline[root].update(command=result["command"], failing=result["failing"], ok=result["ok"],
+                               summary=result["summary"])
+    tests = _baseline[root].get("summary") or "run after the change (and before it only if something fails)"
+    if _baseline[root].get("failing"):
+        tests += f"; failing already: {', '.join(_baseline[root]['failing'][:20])}"
     return json.dumps({"route": route, "tests_before_the_change": tests})
 
 
@@ -800,13 +903,17 @@ def check(text: str, ctx) -> str:
     result = _test_run()
     if result["command"] is None:
         return json.dumps({"passed": True, "summary": result["summary"], "changed": changed[:50], "verdict": "done"})
-    new = sorted(set(result["failing"]) - set(before.get("failing", [])))
-    if result["failing"] or not result["ok"]:
-        # Without names for what failed (not pytest), only a run that failed before too is a pass
-        passed = not new and bool(result["failing"] or not before.get("summary") or before.get("failing")
-                                  or before.get("summary") == result["summary"])
-    else:
+    new: List[str] = []
+    if result["ok"]:
         passed = True
+    elif (_var("TEST_BASELINE") or "true").lower() == "false":
+        # Nothing to compare with: every failure counts
+        passed, new = False, result["failing"]
+    else:
+        before = _before()
+        new = sorted(set(result["failing"]) - set(before.get("failing", [])))
+        # Without names for what failed (not pytest), only a run that failed before too is a pass
+        passed = not new and (bool(result["failing"]) or before.get("ok") is False)
     report = {"passed": passed, "command": result["command"], "summary": result["summary"], "new_failures": new,
               "changed": changed[:50], "output": "" if passed else result["output"]}
     report["verdict"] = "done" if passed else "fix"

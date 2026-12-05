@@ -360,7 +360,7 @@ class Flow:
     def run(self, input_text: str, session_id: Optional[str] = None, query: Optional[str] = None,
             on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
             cancel: Optional[threading.Event] = None, depth: int = 0, checkpoint=None,
-            budget: Optional[Budget] = None) -> FlowResult:
+            budget: Optional[Budget] = None, max_cost: Optional[float] = None) -> FlowResult:
         """
         Run the flow on `input_text`. `on_event` is called as it goes: {"event": "step"} when a
         step starts, "tool" when its agent calls a tool, "retry" when it failed and runs again,
@@ -373,11 +373,13 @@ class Flow:
         With a `checkpoint` (modulus.core.runs), the flow's progress is saved before each step, and a flow
         that was stopped carries on from where it was: from the step that was running when it stopped.
 
-        `max_cost` under [flow] limits what one run's model calls may cost, in dollars; `budget` is the
-        budget of the flow step running this flow, which this run spends from too.
+        `max_cost` under [flow] limits what one run's model calls may cost, in dollars (the `max_cost`
+        argument replaces it for this run); `budget` is the budget of whatever runs this flow (a flow
+        step, or the chat's session limit), which this run spends from too.
         """
         query = query if query is not None else input_text
-        budget = Budget(self.config.params.get("max_cost"), budget)
+        budget = Budget(max_cost if max_cost is not None else self.config.params.get("max_cost"), budget)
+        self.last_budget = budget
         emit = on_event or (lambda event: None)
         if not self.starts:
             what = "has no steps: add an agent to it" if not self.config.steps else "has no start step"

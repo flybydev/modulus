@@ -4,11 +4,11 @@ prompt = "@file:prompts/coder_worker.prompt"
 llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
-tools = ["read_file", "list_files", "search", "edit_file", "write_file", "run_command", "run_tests"]
+tools = ["read_file", "outline", "list_files", "search", "edit_file", "write_file", "run_command", "run_tests"]
 max_tool_iterations = 40
-# Once a request's prompt reaches this many tokens, older work in it is shortened (long prompts
-# cost more per token on some models, and long contexts lose track)
-compact_at = 150000
+# Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
+# is summarized: every model call resends the whole request, so a small context is faster and cheaper
+compact_at = 60000
 # The most one request may cost, in dollars, with the agents it hands work to
 max_cost = 0.75
 
@@ -23,11 +23,17 @@ location = "@var:GCP_LOCATION"
 [llm.mid]
 provider = "main"
 model = "@var:MODEL_MID"
+# How hard it thinks before acting: low, medium, high (EFFORT_MID in modulus.toml)
+effort = "@var:EFFORT_MID"
 max_tokens = 16384
 
 [tool.read_file]
 type = "function"
 function = "functions/code.read_file"
+
+[tool.outline]
+type = "function"
+function = "functions/code.outline"
 
 [tool.list_files]
 type = "function"

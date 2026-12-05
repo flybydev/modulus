@@ -7,8 +7,9 @@ from google.genai import types
 
 from modulus.core.resources.provider import Provider
 
-# Seconds a request may wait for the next part of a reply
-DEFAULT_TIMEOUT = 300
+# The most one request may take, in seconds. Google applies it as a deadline for the whole reply, so it's
+# generous: stalls are caught much sooner by the LLM (STALL_TIMEOUT in gemini_llm.py)
+DEFAULT_TIMEOUT = 900
 
 
 class GeminiProvider(Provider):
@@ -22,7 +23,7 @@ class GeminiProvider(Provider):
     def http_options(self) -> types.HttpOptions:
         """
         A timeout and retries the SDK doesn't have by default: without them a stalled connection waits
-        forever. The timeout (`timeout`, seconds) is per read, so it ends a stalled stream, not a long reply.
+        forever. Google applies the timeout (`timeout`, seconds) to the whole reply, so it's long.
         """
         return types.HttpOptions(
             base_url=self.params.get("base_url") or None,

@@ -124,7 +124,9 @@ The answers are ordinary settings in `~/.modulus/modulus.toml` (`PROVIDER_STRONG
 4. Everything else goes to the lead agent, on the strongest model. It hands searches, mechanical changes and second opinions to cheaper agents, as tools ([agents handing work to agents](#agents-handing-work-to-agents)).
 5. The tests run before the change and after it, and only failures the change caused count: they send the lead back, up to three times. A change of `REVIEW_LINES` lines or more (30 by default) is read by a reviewer agent first, which can send it back too.
 
-It can read anything in the workspace and change files freely when the workspace is a git repository (git is the undo; outside one, it asks first), except files that hold secrets (keys, `.env` files, SSH and cloud credentials): reading one would send it to the model's provider, so it asks you first, whether by `read_file` or a command. Reading, searching, read-only git, tests and linters run straight away; any other command asks you, with the option to stop asking for that program. The repository's `AGENTS.md` (or `CLAUDE.md`), its branch and its uncommitted changes are in the agents' prompts on every request. `TEST_COMMAND` in `modulus.toml` sets how to run the tests (otherwise it's found from the repository's files). Each request has a $5 budget (`max_cost` in `flows/code.toml`), and the terminal shows what each step and each reply cost.
+It can read anything in the workspace and change files freely when the workspace is a git repository (git is the undo; outside one, it asks first), except files that hold secrets (keys, `.env` files, SSH and cloud credentials): reading one would send it to the model's provider, so it asks you first, whether by `read_file` or a command. Reading, searching, read-only git, tests and linters run straight away; any other command asks you, with the option to stop asking for that program. The repository's `AGENTS.md` (or `CLAUDE.md`), its branch and its uncommitted changes are in the agents' prompts on every request. `TEST_COMMAND` in `modulus.toml` sets how to run the tests (otherwise it's found from the repository's files). Each request has a $5 budget (`max_cost` in `flows/code.toml`; `/budget` changes it for a chat, and `/budget session 20` caps the whole chat), and the terminal shows what each step and each reply cost, with `/cost` for the chat so far.
+
+Most of its time goes to the strong tier thinking before each step, so `EFFORT_STRONG` (and `EFFORT_MID`, `EFFORT_CHEAP`) in `modulus.toml` is the main speed control: `low`, `medium` or `high`. It finds before it reads, because everything it reads is sent again with each later step: `search` (ripgrep) can list just the files that match or count matches, `outline` shows a file's functions and classes with line numbers, and `read_file` reads 400 lines at a time unless asked for more. Older tool results are cleared once a request's prompt reaches 60K tokens (`compact_at`). It also works to keep turns few: read-only tool calls asked for in the same turn run at the same time, and the tests run once after a change, and on a snapshot of the files from before it (in a temporary git worktree) only when something fails, to tell new failures from old ones.
 
 The pieces are ordinary files (`agents/coder*.toml`, `flows/code.toml`, `functions/code.py`, `prompts/coder*.prompt`), so the coder can be changed like any application, or used as the starting point for another.
 
@@ -248,7 +250,7 @@ model = "nomic-embed-text"
 
 ### LLMs
 
-LLMs are defined by a provider, a model, and parameters like `max_tokens` (and `temperature`, for providers that take it).
+LLMs are defined by a provider, a model, and parameters like `max_tokens` (and `temperature`, for providers that take it). `effort` (`low`, `medium`, `high`) sets how hard a thinking model thinks before it answers: Anthropic takes it as is, and Gemini as its thinking level. Like `model`, it can come from `[vars]` (`effort = "@var:EFFORT_STRONG"`).
 
 ### What it costs
 
@@ -323,7 +325,7 @@ Supported types: `str`, `int`, `float`, `bool`, `list[T]`, `dict[str, T]`, `Opti
 
 When an agent runs, the model can call any of its tools. Modulus validates the arguments against the schema, runs the function, and sends the result back (non-string results are JSON-encoded). Invalid arguments, unknown tools, and exceptions are returned to the model as errors so it can correct itself rather than crashing the task. This repeats until the model answers, up to `max_tool_iterations` rounds. The chat page, and API nodes with `trace = true`, show each tool call and its result. If the model makes exactly the same call with exactly the same result three times, the result it gets back says so; after five, its tools are switched off and it has to answer with what it has.
 
-Tools from the same file share its module, loaded once and again only when the file changes, so module-level state (what one tool read, for another to check) carries over between calls. A tool can ask the person running the request a question and wait for the answer, to approve an action or settle something only they know:
+`@function(..., read_only=True)` marks a tool that only looks (reads a file, searches): when the model asks for several such calls in one turn, they run at the same time. Tools from the same file share its module, loaded once and again only when the file changes, so module-level state (what one tool read, for another to check) carries over between calls. A tool can ask the person running the request a question and wait for the answer, to approve an action or settle something only they know:
 
 ```python
 from modulus.core.resources.human import ask_user
@@ -595,6 +597,8 @@ Other terminals ignore these sequences, and they're only written to an interacti
 | --- | --- |
 | `/trace` | every step of the last reply: its tool calls and results, warnings, output and route |
 | `/thinking` | show the models' thinking in full, or only how long they thought |
+| `/budget` | what a reply may cost: `/budget 5` (dollars per reply, in place of the flow's `max_cost`), `/budget session 20` (for this chat: when it's spent, new messages wait until you raise it), `/budget off` |
+| `/cost` | what this chat has cost so far, with tokens in and out, by agent |
 | `/new` | a new conversation: agents with conversation memory forget this one |
 | `/help`, `/quit` | |
 

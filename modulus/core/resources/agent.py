@@ -4,6 +4,7 @@
 
 import contextvars
 import inspect
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import json
 import time
@@ -475,12 +476,25 @@ class Agent:
                 return response.text, bool(response.text)
 
             results = []
-            for call in response.tool_calls:
+            # Several calls that only look (reading files, searching) run at the same time; anything else in order
+            together = len(response.tool_calls) > 1 and all(
+                getattr(self.tools.get(c.name), "read_only", False) for c in response.tool_calls)
+            if together:
+                check()
+                for call in response.tool_calls:
+                    emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, json.dumps(call.arguments))})
+                started = time.monotonic()
+                with ThreadPoolExecutor(max_workers=min(8, len(response.tool_calls))) as pool:
+                    ran = list(pool.map(lambda c: contextvars.copy_context().run(self._run_tool, c), response.tool_calls))
+            for i, call in enumerate(response.tool_calls):
                 check()
                 arguments = json.dumps(call.arguments, ensure_ascii=False) if call.arguments is not None else call.raw_arguments
-                emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, arguments)})
-                started = time.monotonic()
-                result = self._run_tool(call)
+                if together:
+                    result = ran[i]
+                else:
+                    emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, arguments)})
+                    started = time.monotonic()
+                    result = self._run_tool(call)
                 results.append(result)
                 emit({"event": "tool_done", "name": call.name, "is_error": result.is_error,
                       "result": _clip(result.content, EVENT_CHARS), "elapsed": round(time.monotonic() - started, 3)})

@@ -37,7 +37,8 @@ def test_setup_records_where_keys_are_never_the_keys(tmp_path, monkeypatch):
         "my-project", "",   # Vertex project, default location
         "1", "",            # strong tier: Anthropic, suggested model
         "2", "",            # mid tier: Vertex, suggested model
-        "2", "gemini-4-neon")
+        "2", "gemini-4-neon",
+        "")                 # balanced speed
     values = setup.run_setup(tmp_path, ask)
 
     text = (tmp_path / "modulus.toml").read_text()
@@ -50,6 +51,7 @@ def test_setup_records_where_keys_are_never_the_keys(tmp_path, monkeypatch):
     assert values["PROVIDER_STRONG"] == "anthropic" and values["MODEL_STRONG"] == "claude-opus-5-5"
     assert values["PROVIDER_MID"] == "vertex" and values["MODEL_CHEAP"] == "gemini-4-neon"
     assert 'GCP_PROJECT = "my-project"' in text and 'CODER_SETUP = "done"' in text
+    assert values["EFFORT_STRONG"] == "" and values["EFFORT_CHEAP"] == "low"
     assert "# Three tiers of model" in text     # comments survive
     assert not setup.needs_setup(tmp_path)
 

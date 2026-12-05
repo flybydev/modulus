@@ -111,7 +111,10 @@ def build_llms(config_data: Dict[str, Any], providers: Dict[str, Provider]) -> D
             raise NotImplementedError(f"Provider type `{provider_type}` does not support LLMs (llm.{name})")
 
         main_params = {"temperature": llm_config.temperature, "max_tokens": llm_config.max_tokens}
-        llms[name] = backend.llm(providers[llm_config.provider], llm_config.model, main_params | llm_config.params)
+        # Settings like effort can come from [vars] (effort = "@var:EFFORT_STRONG"); an empty one is unset
+        params = {k: resolve_value(v, config_data) for k, v in llm_config.params.items()}
+        params = {k: v for k, v in params.items() if v not in (None, "")}
+        llms[name] = backend.llm(providers[llm_config.provider], llm_config.model, main_params | params)
         vars_config = config_data.get("vars", {}).get("vars")
         llms[name].price = price_for(llm_config.model, llm_config.params, vars_config.prices if vars_config else None)
     return llms

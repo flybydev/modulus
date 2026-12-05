@@ -66,7 +66,7 @@ class ToolSpec:
 # ---------------------------------------------------------------------------
 
 def function(description: Union[str, Callable, None] = None, *, name: Optional[str] = None,
-             params: Optional[Dict[str, str]] = None):
+             params: Optional[Dict[str, str]] = None, read_only: bool = False):
     """
     Mark a Python function as a tool. All of these work:
 
@@ -76,11 +76,15 @@ def function(description: Union[str, Callable, None] = None, *, name: Optional[s
 
     Parameter descriptions can also come from `Annotated[int, "Number to check"]`
     or from an `Args:` section in the docstring.
+
+    `read_only=True` says the tool only looks (reads a file, searches): when a model asks for several
+    such calls in one turn, they run at the same time.
     """
     def decorator(fn):
         fn._tool_description = description if isinstance(description, str) else None
         fn._tool_name = name
         fn._tool_param_descriptions = params or {}
+        fn._tool_read_only = read_only
         return fn
 
     if callable(description):  # used as bare @function
@@ -356,6 +360,10 @@ class Function(Tool):
 
     def spec(self) -> ToolSpec:
         return self._spec
+
+    @property
+    def read_only(self) -> bool:
+        return bool(getattr(self.fn, "_tool_read_only", False))
 
     def run(self, arguments: Dict[str, Any]) -> Any:
         # The model sends enum *values*; hand the function real Enum members

@@ -31,7 +31,9 @@ class FakeModels:
 
     def generate_content_stream(self, **request):
         self.requests.append(request)
-        return iter(self.responses.pop(0))
+        reply = self.responses.pop(0)
+        # A whole reply streams as one chunk
+        return iter(reply if isinstance(reply, list) else [reply])
 
 
 class FakeProvider:
@@ -107,3 +109,22 @@ def test_vertex_uses_application_default_credentials(monkeypatch):
     assert backend.llm is GeminiLLM and not backend.requires_api_key
     assert VertexProvider(None, {"project": "p", "location": "global"}).get_client() == "client"
     assert seen["vertexai"] and (seen["project"], seen["location"]) == ("p", "global") and "api_key" not in seen
+
+
+def test_a_request_that_stalls_before_answering_is_sent_again(monkeypatch):
+    import time
+    from modulus.core.resources.llm import gemini_llm
+
+    class Stalls(FakeModels):
+        def generate_content_stream(self, **request):
+            self.requests.append(request)
+            if len(self.requests) == 1:
+                time.sleep(1)                       # silent for longer than the stall timeout
+            return iter([reply(types.Part(text="answered"))])
+
+    models = Stalls()
+    llm = GeminiLLM(FakeProvider(models), "gemini-test", {"stall_timeout": 0.2})
+    assert llm.chat([Message(role="user", content="hi")]).text == "answered" and len(models.requests) == 2
+    config = models.requests[0]["config"]
+    # Not through the SDK's timeout (Google would apply it as a deadline for the whole reply)
+    assert config.http_options is None and config.thinking_config.include_thoughts

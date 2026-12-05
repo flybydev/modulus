@@ -18,9 +18,9 @@ location = "@var:GCP_LOCATION"
 [llm.cheap]
 provider = "main"
 model = "@var:MODEL_CHEAP"
+# How hard it thinks before acting: low, medium, high (EFFORT_CHEAP in modulus.toml)
+effort = "@var:EFFORT_CHEAP"
 max_tokens = 2048
-# Gemini: think briefly, a route is a small decision (other providers ignore this)
-thinking_level = "low"
 
 # The requests so far, so a follow-up ("now add a test for it") is read in context. Its own memory:
 # routing decisions don't belong in the coding agents' conversation.

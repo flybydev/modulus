@@ -31,9 +31,9 @@ PROVIDERS: Dict[str, Dict] = {
     "anthropic": {"label": "Anthropic (Claude)", "short": "Anthropic", "key_env": "ANTHROPIC_API_KEY",
                   "models": {"STRONG": "claude-opus-5-5", "MID": "claude-sonnet-5-5", "CHEAP": "claude-haiku-5-5"}},
     "vertex": {"label": "Google Gemini on Vertex AI (signs in with gcloud, no key)", "short": "Vertex AI", "key_env": None,
-               "models": {"STRONG": "gemini-4-carbon", "MID": "gemini-4-neon", "CHEAP": "gemini-4-hydrogen"}},
+               "models": {"STRONG": "gemini-4-carbon", "MID": "gemini-4-hydrogen", "CHEAP": "gemini-4-hydrogen"}},
     "gemini": {"label": "Google Gemini API (a Google AI Studio key)", "short": "Gemini API", "key_env": "GEMINI_API_KEY",
-               "models": {"STRONG": "gemini-4-carbon", "MID": "gemini-4-neon", "CHEAP": "gemini-4-hydrogen"}},
+               "models": {"STRONG": "gemini-4-carbon", "MID": "gemini-4-hydrogen", "CHEAP": "gemini-4-hydrogen"}},
     # Model names for OpenAI are asked for: which ones an account offers varies
     "openai": {"label": "OpenAI", "short": "OpenAI", "key_env": "OPENAI_API_KEY", "models": {}},
 }
@@ -263,6 +263,14 @@ def run_setup(root: Path, ask: Optional[Ask] = None) -> Dict[str, str]:
             model = ask.text(f"  Model{' (Enter for the suggested one)' if suggested else ' name'}:", suggested)
         values[f"PROVIDER_{tier}"] = provider
         values[f"MODEL_{tier}"] = model
+    speed = ask.choice(
+        "\nHow should the coder trade speed for care? (EFFORT_* in modulus.toml; change any time)",
+        ["Balanced: the lead thinks as its model usually does, the rest briefly (recommended)",
+         "Fast and cheap: everything thinks briefly",
+         "Careful: the lead thinks hard (slower, costs more)"], 1)
+    values.update({1: {"EFFORT_STRONG": "", "EFFORT_MID": "low", "EFFORT_CHEAP": "low"},
+                   2: {"EFFORT_STRONG": "low", "EFFORT_MID": "low", "EFFORT_CHEAP": "low"},
+                   3: {"EFFORT_STRONG": "high", "EFFORT_MID": "medium", "EFFORT_CHEAP": "low"}}[speed])
     # The builder and the apps it makes share these; PROVIDER is the strong tier's
     values["PROVIDER"] = values["PROVIDER_STRONG"]
     values["CODER_SETUP"] = "done"
