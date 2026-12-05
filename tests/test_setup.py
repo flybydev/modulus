@@ -1,0 +1,110 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""`modulus code` and the setup questions it asks the first time: providers, keys and models."""
+import os
+import stat
+
+import pytest
+from typer.testing import CliRunner
+
+from modulus.cli import setup
+from modulus.cli.commands.init import init_home
+from modulus.cli.main import app
+from modulus.core.build import build_providers, read_secret_file, resolve_value
+from modulus.core.project import HOME_ENV, load_project
+
+KEY = "sk-ant-test-0123456789abcdefghijklmnop"
+
+
+def scripted(*answers, secret=KEY):
+    """An Ask that answers from a list and records what was shown."""
+    queue, shown = list(answers), []
+    ask = setup.Ask(read=lambda prompt: queue.pop(0), secret=lambda prompt: secret, say=shown.append)
+    return ask, shown
+
+
+def test_setup_records_where_keys_are_never_the_keys(tmp_path, monkeypatch):
+    init_home(tmp_path)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(setup, "google_signed_in", lambda: True)
+    checked = []
+    monkeypatch.setattr(setup, "check_provider", lambda p, key, *a: checked.append((p, key)) or None)
+    ask, shown = scripted(
+        "1,2",              # Anthropic and Vertex
+        "4",                # type the Anthropic key now
+        "my-project", "",   # Vertex project, default location
+        "1", "",            # strong tier: Anthropic, suggested model
+        "2", "",            # mid tier: Vertex, suggested model
+        "2", "gemini-4-neon")
+    values = setup.run_setup(tmp_path, ask)
+
+    text = (tmp_path / "modulus.toml").read_text()
+    assert KEY not in text and KEY not in "\n".join(shown)
+    key_file = tmp_path / ".secrets" / "anthropic.key"
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600 and stat.S_IMODE(key_file.parent.stat().st_mode) == 0o700
+    assert (key_file.parent / ".gitignore").read_text().strip().endswith("*")
+    assert values["ANTHROPIC_API_KEY"] == f"@file:{key_file}"
+    assert ("anthropic", KEY) in checked
+    assert values["PROVIDER_STRONG"] == "anthropic" and values["MODEL_STRONG"] == "claude-opus-5-5"
+    assert values["PROVIDER_MID"] == "vertex" and values["MODEL_CHEAP"] == "gemini-4-neon"
+    assert 'GCP_PROJECT = "my-project"' in text and 'CODER_SETUP = "done"' in text
+    assert "# Three tiers of model" in text     # comments survive
+    assert not setup.needs_setup(tmp_path)
+
+    # The agents pick it up: the lead runs on Claude with the saved key, the triage agent on Vertex
+    project = load_project(tmp_path)
+    assert project.agents["coder"]["provider"]["main"].type == "anthropic"
+    assert project.agents["coder_triage"]["provider"]["main"].type == "vertex"
+    providers = build_providers(project.agent_resources("coder"))
+    assert providers["main"].api_key == KEY
+
+
+def test_a_key_in_an_existing_env_file(tmp_path, monkeypatch):
+    env = tmp_path / "keys.env"
+    env.write_text('export OTHER=1\nANTHROPIC_API_KEY="from-the-file"\n')
+    monkeypatch.setattr(setup, "check_provider", lambda *a: None)
+    ask, _ = scripted("3", str(env), "ANTHROPIC_API_KEY")
+    assert setup.ask_key(ask, tmp_path, "anthropic") == f"@file:{env}#ANTHROPIC_API_KEY"
+    assert read_secret_file(f"{env}#ANTHROPIC_API_KEY") == "from-the-file"
+    assert read_secret_file(f"{env}#MISSING") is None
+
+
+def test_a_key_that_fails_its_check_is_asked_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "bad-key")
+    results = iter(["AuthenticationError: invalid x-api-key", None])
+    monkeypatch.setattr(setup, "check_provider", lambda *a: next(results))
+    ask, shown = scripted("1", "1", "2", "TEAM_KEY")
+    monkeypatch.setenv("TEAM_KEY", "good-key")
+    assert setup.ask_key(ask, tmp_path, "anthropic") == "@env:TEAM_KEY"
+    assert any("That didn't work: AuthenticationError" in line for line in shown)
+
+
+def test_errors_never_show_the_key():
+    assert "[key]" in setup._safe_error(ValueError(f"bad key {KEY}"), KEY) and KEY not in setup._safe_error(ValueError(KEY), KEY)
+
+
+def test_vars_can_point_at_vars_and_files(tmp_path):
+    (tmp_path / "k").write_text("\nfile-key\n")
+    from modulus.core.models.vars import VarsConfig
+    config = {"vars": {"vars": VarsConfig({"A": "@var:B", "B": f"@file:{tmp_path / 'k'}"})}}
+    assert resolve_value("@var:A", config) == "file-key"
+
+
+def test_modulus_code_sets_up_the_home_project_and_runs_the_coder(tmp_path, monkeypatch):
+    import importlib
+    code_module = importlib.import_module("modulus.cli.commands.code")
+    home = tmp_path / "home"
+    monkeypatch.setenv(HOME_ENV, str(home))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    started = []
+    monkeypatch.setattr(code_module, "run", lambda name, **kw: started.append((name, os.getcwd())) or True)
+    result = CliRunner().invoke(app, ["code"])
+    assert result.exit_code == 0, result.output
+    assert started == [("coder", str(home))] and os.environ["MODULUS_CWD"] == str(repo)
+    assert (home / "deployments/coder.toml").is_file()
+    # Not a terminal, so no questions: it says how to answer them
+    assert "isn't set up yet" in result.output

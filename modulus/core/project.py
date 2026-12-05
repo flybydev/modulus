@@ -71,12 +71,12 @@ class Project:
     # Files that couldn't be read: relative path -> what's wrong
     errors: Dict[str, str] = field(default_factory=dict)
 
-    def resolve(self, value: Any) -> Any:
-        """`@env:NAME` and `@var:NAME` resolved (None when unset); anything else as it is."""
+    def resolve(self, value: Any, depth: int = 0) -> Any:
+        """`@env:NAME` and `@var:NAME` resolved, following a var that holds another reference (None when unset)."""
         if isinstance(value, str) and value.startswith("@env:"):
             return os.environ.get(value[len("@env:"):])
-        if isinstance(value, str) and value.startswith("@var:"):
-            return self.vars.values.get(value[len("@var:"):])
+        if isinstance(value, str) and value.startswith("@var:") and depth <= 5:
+            return self.resolve(self.vars.values.get(value[len("@var:"):]), depth + 1)
         return value
 
     def agent_resources(self, name: str) -> Dict[str, Any]:

@@ -54,6 +54,7 @@ applications built from the features below, and the best worked example of them.
 | Area | Files |
 | --- | --- |
 | CLI entry and commands | `modulus/cli/main.py`, `modulus/cli/commands/*.py`, `modulus/cli/pick.py` |
+| `modulus code` and its first-run setup (providers, keys, models) | `modulus/cli/commands/code.py`, `modulus/cli/setup.py` |
 | Config dataclasses and parsing | `modulus/core/models/`, `modulus/core/parser.py`, `modulus/core/project.py` |
 | Config checks | `modulus/cli/commands/verify.py` |
 | Building runtime objects | `modulus/core/build.py`, `modulus/core/resources/registry.py` |
@@ -93,7 +94,7 @@ cd examples/memory && modulus verify      # check a project without running it
 - One test file per area: `test_flow.py`, `test_nodes.py`, `test_subflows.py`, `test_editor.py`,
   `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and builder),
   `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
-  `test_vars.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_gemini.py`,
+  `test_vars.py`, `test_setup.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_gemini.py`,
   `test_anthropic.py`.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
@@ -110,6 +111,9 @@ cd examples/memory && modulus verify      # check a project without running it
 - **Names and shapes.** Config dataclasses in `core/models/` keep known keys as fields and pass
   everything else through `params`. Runtime classes take `(provider, model, params)` or similar and
   read options from `params`. Look at a sibling class before writing a new one, and mirror it.
+- **Secrets.** Never print, log or commit a key. Settings record where a key is (`@env:`, `@file:`),
+  not the key; the setup writes typed keys to an owner-only file, and the coder asks before reading
+  files that hold secrets. Error messages that might contain a key go through a scrubber.
 - **Errors users can act on.** Config problems are reported by `verify.py` as one sentence naming
   the file, the block and the fix ("LLM 'x' references non-existent provider 'y': add a
   [provider.y] block"). Runtime warnings print as `[modulus] warning: ...`.

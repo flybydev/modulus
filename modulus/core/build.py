@@ -29,28 +29,66 @@ CONVERSATION_MEMORY_TYPES = {"conversation"}
 MEMORY_TYPES = VECTOR_MEMORY_TYPES | CONVERSATION_MEMORY_TYPES
 
 
-def resolve_value(value: Optional[str], config_data: Dict[str, Any]) -> Optional[str]:
-    """Resolve `@env:NAME` and `@var:NAME` references; return other values unchanged."""
-    if not isinstance(value, str):
+def read_secret_file(reference: str) -> Optional[str]:
+    """
+    A value kept in a file: "path" (the file's first line) or "path#NAME" (NAME from a .env file:
+    NAME=value lines). None when the file or the name isn't there. ~ is the home folder.
+    """
+    path, _, name = reference.partition("#")
+    try:
+        text = open(os.path.expanduser(path.strip()), encoding="utf-8").read()
+    except OSError:
+        return None
+    if not name:
+        return next((line.strip() for line in text.splitlines() if line.strip()), None)
+    for line in text.splitlines():
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and key.strip() == name.strip():
+            return value.strip().strip("'\"") or None
+    return None
+
+
+def resolve_value(value: Optional[str], config_data: Dict[str, Any], depth: int = 0) -> Optional[str]:
+    """
+    Resolve `@env:NAME`, `@var:NAME` and `@file:path[#NAME]` references (a var can hold another
+    reference, so `PROVIDER_STRONG = "@var:PROVIDER"` works); return other values unchanged.
+    """
+    if not isinstance(value, str) or depth > 5:
         return value
 
     if value.startswith("@env:"):
         return os.environ.get(value[len("@env:"):])
 
+    if value.startswith("@file:"):
+        return read_secret_file(value[len("@file:"):])
+
     if value.startswith("@var:"):
         vars_config = config_data.get("vars", {}).get("vars")
         if vars_config is None:
             return None
-        return vars_config.values.get(value[len("@var:"):])
+        return resolve_value(vars_config.values.get(value[len("@var:"):]), config_data, depth + 1)
 
     return value
+
+
+def provider_key(provider_config, config_data: Dict[str, Any]) -> Optional[str]:
+    """
+    A provider's API key: its own api_key, else <TYPE>_API_KEY from [vars] (like ANTHROPIC_API_KEY =
+    "@file:~/.modulus/.secrets/anthropic.key"), else None, and the provider's SDK looks in its usual
+    environment variable.
+    """
+    if provider_config.api_key:
+        return resolve_value(provider_config.api_key, config_data)
+    vars_config = config_data.get("vars", {}).get("vars")
+    shared = vars_config.values.get(f"{provider_config.type.upper()}_API_KEY") if vars_config else None
+    return resolve_value(shared, config_data)
 
 
 def build_providers(config_data: Dict[str, Any]) -> Dict[str, Provider]:
     providers = {}
     for name, provider_config in config_data.get("provider", {}).items():
         backend = get_backend(provider_config.type)
-        api_key = resolve_value(provider_config.api_key, config_data)
+        api_key = provider_key(provider_config, config_data)
         # Other settings can come from the environment or [vars] too: base_url = "@var:OLLAMA_URL"
         params = {key: resolve_value(value, config_data) for key, value in provider_config.params.items()}
         providers[name] = backend.provider(api_key, {k: v for k, v in params.items() if v is not None})

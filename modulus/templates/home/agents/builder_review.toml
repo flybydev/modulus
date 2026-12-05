@@ -9,7 +9,7 @@ compact_at = 150000
 max_cost = 1.5
 
 [provider.main]
-type = "@var:PROVIDER"
+type = "@var:PROVIDER_STRONG"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
 

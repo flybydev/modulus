@@ -28,8 +28,8 @@ You can also use `pip` if you don't use `uv`.
 
 ## Quickstart
 
-1. `modulus init` creates your home project, `~/.modulus`, with a coding agent and the flow builder in it. They use Gemini on Vertex AI by default: sign in with `gcloud auth application-default login` (`modulus init` takes your Google Cloud project from those credentials, as `GCP_PROJECT` in `~/.modulus/modulus.toml`), or switch `PROVIDER` to `gemini` (`GEMINI_API_KEY`) or `anthropic` (`ANTHROPIC_API_KEY`) and set the three `MODEL_*` tiers to match.
-2. `modulus run coder`, from inside a repository, opens a coding agent for it in the terminal (see [The coder](#the-coder)).
+1. `modulus code`, from inside a repository, opens a coding agent for it in the terminal (see [The coder](#the-coder)). The first time, it creates your home project, `~/.modulus`, and asks which providers to use (Anthropic, Gemini on Vertex AI, the Gemini API, OpenAI), where each one's key is, and which model each tier runs.
+2. `modulus init` creates the home project without starting anything: the coder, and the flow builder.
 3. `modulus run builder` opens a chat with the builder. Describe an application ("a science trivia quiz I can chat with"), and it writes the agents, flows and deployment into `~/.modulus`, tries them, and fixes what's wrong.
 4. `modulus run` asks which deployment to run, and runs it. `modulus config` asks which one to edit, and opens it as node graphs in the browser.
 5. To build one by hand instead, `modulus new <name>` creates an empty deployment, and `modulus config <name>` opens it (it offers to create one that doesn't exist yet).
@@ -87,7 +87,7 @@ type = "ollama"
 base_url = "@var:OLLAMA_URL"
 ```
 
-A provider's `type` and an LLM's `model` can come from `[vars]` too, so one line switches every agent that uses them. The home project's agents work this way, with three tiers of model:
+A provider's `type` and an LLM's `model` can come from `[vars]` too, so one line switches every agent that uses them, and a var can point at another (`PROVIDER_STRONG = "@var:PROVIDER"`). Keys can also be read from a file: `"@file:path"` (a file holding only the key) or `"@file:path#NAME"` (NAME in a `.env` file). A provider without an `api_key` uses `<TYPE>_API_KEY` from `[vars]` if it's set (`ANTHROPIC_API_KEY = "@file:~/.modulus/.secrets/anthropic.key"`), else its SDK's environment variable. The home project's agents work this way, with three tiers of model:
 
 ```toml
 # modulus.toml
@@ -108,7 +108,15 @@ model = "@var:MODEL_STRONG"
 
 ### The coder
 
-`modulus run coder` is a coding agent for the repository you start it in (or `CODER_WORKSPACE`), in the terminal, in the style of Claude Code. It reads and searches the code, edits files, runs commands and tests, and keeps a todo list for longer work. Several agents share the work, each on the cheapest model that does its part well:
+`modulus code` is a coding agent for the repository you start it in (or `CODER_WORKSPACE`), in the terminal, in the style of Claude Code. It's the home project's `coder` deployment, so `modulus run coder` starts it too, and `modulus config coder` opens it in the editor.
+
+The first time, `modulus code` asks a few questions, and `modulus code --setup` asks them again:
+
+- **Providers**: one or several of Anthropic, Gemini on Vertex AI (your Google Cloud sign-in), the Gemini API and OpenAI. Each tier can use a different one, say the lead on Claude and the searching on Gemini.
+- **Keys**: where each key is. `modulus.toml` records only that, never the key: an environment variable you already have, a file you already have (one holding only the key, or a variable in a `.env` file), or a key you type once, hidden, which is saved to `~/.modulus/.secrets/`, readable only by you. Each key is checked by listing the provider's models, which costs nothing, and goes only to its provider.
+- **Models**: the model for each tier (strong, mid and cheap), with a suggestion for each provider.
+
+The answers are ordinary settings in `~/.modulus/modulus.toml` (`PROVIDER_STRONG`, `MODEL_STRONG`, `ANTHROPIC_API_KEY = "@file:..."`, ...), so they can be changed there too. It reads and searches the code, edits files, runs commands and tests, and keeps a todo list for longer work. Several agents share the work, each on the cheapest model that does its part well:
 
 1. A leading `@ask`, `@quick` or `@task` picks the route outright. Otherwise a cheap triage agent answers with a route and how sure it is. A route it isn't sure of, or an answer that can't be read, goes to the lead agent: a routing mistake costs a little money rather than a wrong answer.
 2. Questions go to an agent that reads the code but doesn't change it.
@@ -116,7 +124,7 @@ model = "@var:MODEL_STRONG"
 4. Everything else goes to the lead agent, on the strongest model. It hands searches, mechanical changes and second opinions to cheaper agents, as tools ([agents handing work to agents](#agents-handing-work-to-agents)).
 5. The tests run before the change and after it, and only failures the change caused count: they send the lead back, up to three times. A change of `REVIEW_LINES` lines or more (30 by default) is read by a reviewer agent first, which can send it back too.
 
-It can read anything in the workspace and change files freely when the workspace is a git repository (git is the undo; outside one, it asks first). Reading, searching, read-only git, tests and linters run straight away; any other command asks you, with the option to stop asking for that program. The repository's `AGENTS.md` (or `CLAUDE.md`), its branch and its uncommitted changes are in the agents' prompts on every request. `TEST_COMMAND` in `modulus.toml` sets how to run the tests (otherwise it's found from the repository's files). Each request has a $5 budget (`max_cost` in `flows/code.toml`), and the terminal shows what each step and each reply cost.
+It can read anything in the workspace and change files freely when the workspace is a git repository (git is the undo; outside one, it asks first), except files that hold secrets (keys, `.env` files, SSH and cloud credentials): reading one would send it to the model's provider, so it asks you first, whether by `read_file` or a command. Reading, searching, read-only git, tests and linters run straight away; any other command asks you, with the option to stop asking for that program. The repository's `AGENTS.md` (or `CLAUDE.md`), its branch and its uncommitted changes are in the agents' prompts on every request. `TEST_COMMAND` in `modulus.toml` sets how to run the tests (otherwise it's found from the repository's files). Each request has a $5 budget (`max_cost` in `flows/code.toml`), and the terminal shows what each step and each reply cost.
 
 The pieces are ordinary files (`agents/coder*.toml`, `flows/code.toml`, `functions/code.py`, `prompts/coder*.prompt`), so the coder can be changed like any application, or used as the starting point for another.
 

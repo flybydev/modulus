@@ -16,10 +16,22 @@ OLLAMA_URL = "http://localhost:11434"
 # The model the builder gives agents it makes to run locally on Ollama (model = "local")
 APP_MODEL = "qwen3:14b"
 
-# The provider the coder, the builder and the apps the builder makes use: "vertex" (Gemini on Google
-# Cloud, signs in with `gcloud auth application-default login`), "gemini" (a Google AI Studio key in
-# GEMINI_API_KEY) or "anthropic" (ANTHROPIC_API_KEY)
+# `modulus code` asks about these the first time it runs (`modulus code --setup` asks again), and
+# writes your answers here. Set CODER_SETUP back to "" to be asked again too.
+CODER_SETUP = ""
+# The provider the coder, the builder and the apps the builder makes use: "anthropic" (Claude),
+# "vertex" (Gemini on Google Cloud, signs in with `gcloud auth application-default login`), "gemini"
+# (Gemini with a Google AI Studio key) or "openai". Each tier can use its own (PROVIDER_STRONG, ...)
 PROVIDER = "vertex"
+PROVIDER_CHEAP = "@var:PROVIDER"
+PROVIDER_MID = "@var:PROVIDER"
+PROVIDER_STRONG = "@var:PROVIDER"
+# Where each provider's key is: "@env:NAME" (an environment variable), "@file:path" (a file holding
+# only the key) or "@file:path#NAME" (NAME in a .env file). Only where it is, never the key itself.
+# Empty: the provider's usual environment variable (ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY)
+ANTHROPIC_API_KEY = ""
+GEMINI_API_KEY = ""
+OPENAI_API_KEY = ""
 # For vertex: your Google Cloud project (empty: GOOGLE_CLOUD_PROJECT) and location
 GCP_PROJECT = ""
 GCP_LOCATION = "global"

@@ -13,11 +13,11 @@ compact_at = 150000
 # The most one request may cost, in dollars, with the agents it hands work to
 max_cost = 0.5
 
-# The provider and models come from modulus.toml's [vars]: PROVIDER and MODEL_CHEAP / MODEL_MID /
-# MODEL_STRONG. Its key comes from the environment (GEMINI_API_KEY, ANTHROPIC_API_KEY); Vertex AI signs
-# in with `gcloud auth application-default login`.
+# The provider and model come from modulus.toml's [vars] (PROVIDER_MID, MODEL_MID), set by
+# `modulus code` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
+# Vertex AI signs in with `gcloud auth application-default login`.
 [provider.main]
-type = "@var:PROVIDER"
+type = "@var:PROVIDER_MID"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
 

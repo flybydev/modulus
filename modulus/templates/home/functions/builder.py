@@ -394,7 +394,7 @@ def create_agent(name: Annotated[str, "Lowercase, e.g. weather"],
                   "max_tokens = 4096", "num_ctx = 16384", f"think = {'true' if think else 'false'}"]
     else:
         lines += ["", "# The provider and model come from modulus.toml's [vars]", "[provider.main]",
-                  'type = "@var:PROVIDER"', 'project = "@var:GCP_PROJECT"', 'location = "@var:GCP_LOCATION"', "",
+                  f'type = "@var:PROVIDER_{model.upper()}"', 'project = "@var:GCP_PROJECT"', 'location = "@var:GCP_LOCATION"', "",
                   "[llm.default]", 'provider = "main"', f'model = "@var:{TIERS[model]}"', "max_tokens = 16384"]
     if remember_conversation:
         lines += ["", "[memory.session]", 'type = "conversation"', "max_turns = 10"]

@@ -5,6 +5,9 @@ Everything works in one folder, the workspace: CODER_WORKSPACE if it's set, else
 `modulus run coder` was started in. Paths are relative to it and can't leave it.
 
 What runs without asking (the coder's permissions):
+- Never: reading files that hold secrets (keys, .env files, SSH and cloud credentials, the home
+  project's .secrets/), by read_file or a command. Their contents would go to the model's provider, so
+  that asks first, whatever the command.
 - Reading anything in the workspace, and editing files in it when it's a git repository (git is
   the undo). Outside a git repository, it asks once before the first change.
 - Commands in SAFE_COMMANDS: reading, searching, git's read-only commands, tests, linters and
@@ -115,6 +118,24 @@ def _resolve(path: str) -> Path:
     return full
 
 
+# Files that hold secrets: reading one sends it to the model's provider, so the person is asked first
+SENSITIVE = re.compile(r"(^|/)(\.secrets|\.ssh|\.aws|\.gnupg|\.azure|\.kube|\.docker|\.config/gcloud|\.config/anthropic)(/|$)"
+                       r"|(^|/)\.(env|netrc|pgpass|npmrc|pypirc)(\.[^/]*)?$|application_default_credentials"
+                       r"|\.(pem|key|p12|pfx)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$")
+
+
+def _secrets_allowed(what: str) -> None:
+    """Ask before something that would read secrets; raise when the person says no or no one can answer."""
+    try:
+        answer = ask_person(f"The coder wants to read {what}, which may hold secrets (keys, passwords). Its "
+                            f"contents would be sent to the model's provider. Allow it?", ["yes", "no"])
+    except NoOneToAsk:
+        answer = "no"
+    if answer != "yes":
+        raise ValueError(f"{what} may hold secrets, and reading it wasn't allowed. Work without it; ask the "
+                         f"person for the specific value you need if there's no other way")
+
+
 def _rel(path: Path) -> str:
     return path.relative_to(workspace()).as_posix() or "."
 
@@ -169,6 +190,8 @@ def read_file(path: Annotated[str, "File, relative to the workspace"],
         raise ValueError(f"{path} is a folder: use list_files")
     if not file.is_file():
         raise ValueError(f"{path} doesn't exist" + _did_you_mean(path))
+    if SENSITIVE.search(file.as_posix()):
+        _secrets_allowed(path)
     try:
         lines = file.read_text(encoding="utf-8").splitlines()
     except UnicodeDecodeError:
@@ -469,6 +492,10 @@ def run_command(command: Annotated[str, "The command line"],
                 = COMMAND_TIMEOUT) -> str:
     if not command.strip():
         raise ValueError("the command is empty")
+    touched = [t for t in command.replace("=", " ").split() if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))]
+    if touched:
+        # Even an otherwise safe command (cat) would send a secret file to the model's provider
+        _secrets_allowed(", ".join(touched[:3]))
     if not command_is_safe(command):
         refused = _approve(command)
         if refused:

@@ -14,9 +14,9 @@ compact_at = 150000
 # The most one request may cost, in dollars (try_flow runs count too)
 max_cost = 4.0
 
-# The provider and model come from modulus.toml's [vars] (PROVIDER, MODEL_STRONG)
+# The provider and model come from modulus.toml's [vars] (PROVIDER_STRONG, MODEL_STRONG)
 [provider.main]
-type = "@var:PROVIDER"
+type = "@var:PROVIDER_STRONG"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
 

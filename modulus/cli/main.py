@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import os
+from pathlib import Path
 from typing import Optional
 
 import typer
@@ -24,6 +25,12 @@ def main(ctx: typer.Context,
     # The folder the command was started in, before moving to the project: tools like the coder's
     # work on it ("the repository you ran `modulus run coder` in")
     os.environ["MODULUS_CWD"] = os.getcwd()
+    if ctx.invoked_subcommand == "code":
+        # The coder lives in the home project (created if it isn't there yet), wherever it's started from
+        root = Path(project).resolve() if project else home()
+        root.mkdir(parents=True, exist_ok=True)
+        os.chdir(root)
+        return
     # Paths in the project's files are relative to it, so every command runs from there
     root = find_root(project)
     if not (root / PROJECT_FILE).is_file():
@@ -60,6 +67,14 @@ def verify(online: bool = typer.Option(False, help="Also check that Ollama serve
 @app.command()
 def plan() -> None:
     commands.plan()
+
+@app.command()
+def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
+         open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser")) -> None:
+    """Open the coding agent on the folder you're in. The first time, it asks which providers and models to use."""
+    if not commands.code(setup, open_browser):
+        raise typer.Exit(1)
+
 
 @app.command()
 def apply(deployment: Optional[str] = typer.Argument(None, help="Only this deployment")) -> None:

@@ -254,7 +254,7 @@ def _fill_gcp_project(path: Path) -> Optional[str]:
     return project
 
 
-def init_home(root=None, ollama_url=None, update: bool = False) -> None:
+def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = False) -> None:
     """
     Create the home project (~/.modulus, or $MODULUS_HOME) with the flow builder, or add the
     builder's files to one that exists. Files already there are left as they are, unless `update`:
@@ -293,6 +293,9 @@ def init_home(root=None, ollama_url=None, update: bool = False) -> None:
         project_file.write_text(project_file.read_text(encoding="utf-8").replace(
             'OLLAMA_URL = "http://localhost:11434"', f'OLLAMA_URL = "{ollama_url}"'), encoding="utf-8")
 
+    if quiet:
+        print(f"{'Added the coder to' if existed else 'Created'} {root}")
+        return
     if existed and not added and not updated:
         print(f"{root} is already set up" + (" and up to date" if update else " (--update brings the builder up to date)"))
         return

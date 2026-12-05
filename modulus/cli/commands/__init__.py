@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from .apply import apply
+from .code import code
 from .config import config
 from .destroy import destroy
 from .init import init, init_home

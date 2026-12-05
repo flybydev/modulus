@@ -301,7 +301,7 @@ def test_create_agent_flow_and_deployment_write_a_working_app(builder_home):
     t["create_agent"]("forecaster", "Writes a forecast", "You write forecasts.", model="strong",
                       hands_work_to=["weather"], max_cost=0.5)
     forecaster = (builder_home / "agents/forecaster.toml").read_text()
-    assert 'type = "@var:PROVIDER"' in forecaster and 'model = "@var:MODEL_STRONG"' in forecaster
+    assert 'type = "@var:PROVIDER_STRONG"' in forecaster and 'model = "@var:MODEL_STRONG"' in forecaster
     assert '[tool.ask_weather]\ntype = "agent"\nagent = "weather"' in forecaster and "max_cost = 0.5" in forecaster
     assert t["create_flow"]("weather", "Answers weather questions", ["weather"]) == "Created flows/weather.toml."
     result = t["create_deployment"]("weather", "Ask about the weather", "weather", title="Weather")

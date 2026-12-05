@@ -218,3 +218,18 @@ def test_a_large_change_is_reviewed_and_sent_back_when_the_reviewer_finds_proble
     first_review = agents["coder_review"].llm.messages[0][-1].content
     assert "git diff" in first_review and "pkg/more.py" in first_review
     assert "f0 must return 100" in agents["coder"].llm.messages[2][-1].content
+
+
+def test_files_that_hold_secrets_need_the_persons_ok(repo):
+    (repo / ".env").write_text("TOKEN=abc\n")
+    with pytest.raises(ValueError, match="may hold secrets"):
+        code("read_file")(".env")
+    with pytest.raises(ValueError, match="may hold secrets"):
+        code("run_command")("cat .env")
+    with asking(lambda q, c: "yes"):
+        assert "TOKEN=abc" in code("read_file")(".env")
+    asked = []
+    with asking(lambda q, c: asked.append(q) or "yes"):
+        code("run_command")("rm .env")
+    # Both: reading a secret, and a command that isn't safe on its own
+    assert len(asked) == 2 and "may hold secrets" in asked[0] and "$ rm .env" in asked[1]

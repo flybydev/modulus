@@ -65,6 +65,12 @@ def positive_number(value) -> bool:
     return value is None or (isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0)
 
 
+def provider_key(resource, config):
+    """Whether the provider has a key configured: its own api_key, or <TYPE>_API_KEY in [vars] (set or not yet)."""
+    defined = config.get("vars", {}).get("vars")
+    return resource.api_key or (defined is not None and defined.values.get(f"{resource.type.upper()}_API_KEY"))
+
+
 def unresolved(value) -> Optional[str]:
     """Why a `@var:` / `@env:` reference left as written (project.resolve couldn't) has no value, or None."""
     if isinstance(value, str) and value.startswith("@var:"):
@@ -99,9 +105,10 @@ def verify_provider(resources, config) -> Iterator[str]:
                 if str(resource.params.get("project", "")).startswith("@var:") else ""
             yield (f"Provider '{resource_name}' of type 'vertex' needs a Google Cloud project: set project{via}, "
                    f"or GOOGLE_CLOUD_PROJECT in the environment")
-        elif backend.requires_api_key and not resource.api_key and not any(os.environ.get(k) for k in backend.key_env):
+        elif backend.requires_api_key and not provider_key(resource, config) and not any(os.environ.get(k) for k in backend.key_env):
             also = f" (or set {' or '.join(backend.key_env)} in the environment)" if backend.key_env else ""
-            yield f"Provider '{resource_name}' of type '{resource.type}' requires an 'api_key'{also}"
+            yield (f"Provider '{resource_name}' of type '{resource.type}' requires an 'api_key', or "
+                   f"{resource.type.upper()}_API_KEY in modulus.toml's [vars]{also}")
         defined = config.get("vars", {}).get("vars")
         for key, value in resource.params.items():
             if isinstance(value, str) and value.startswith("@var:") and defined is not None and \
