@@ -567,19 +567,19 @@ def test_with_the_sandbox_on_commands_write_only_in_the_workspace(repo, tmp_path
     assert not blocked.startswith("exit code 0") and not outside.exists()
 
 
-def test_commits_name_modulus_code_as_co_author_not_author(repo):
+def test_commits_name_modulus_as_co_author_not_author(repo):
     with_coauthor = code("with_coauthor")
-    trailer = "--trailer 'Co-authored-by: Modulus Code <modulus@flybyrobotics.com>'"
+    trailer = "--trailer 'Co-authored-by: Modulus <modulus@flybyrobotics.com>'"
     assert with_coauthor('git commit -m "Fix add"') == f'git commit {trailer} -m "Fix add"'
     assert with_coauthor("git add -A && git -c core.editor=true commit -qm x") == \
         f"git add -A && git -c core.editor=true commit {trailer} -qm x"
     assert with_coauthor("git status") == "git status" and with_coauthor("git commit-tree x") == "git commit-tree x"
-    # A real commit: the person stays the author and committer, Modulus Code is the co-author
+    # A real commit: the person stays the author and committer, Modulus is the co-author
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
     with asking(lambda question, choices: "yes"):
         code("run_command")('git -c user.name=Person -c user.email=p@x.org commit -qam "Fix add"')
     log = subprocess.run(["git", "log", "-1", "--format=%an|%cn|%B"], cwd=repo, capture_output=True, text=True).stdout
-    assert log.startswith("Person|Person|Fix add") and "Co-authored-by: Modulus Code <modulus@flybyrobotics.com>" in log
+    assert log.startswith("Person|Person|Fix add") and "Co-authored-by: Modulus <modulus@flybyrobotics.com>" in log
 
 
 def test_a_change_to_documentation_only_skips_the_tests_and_the_review(coder, repo):
@@ -599,3 +599,52 @@ def test_question_agents_get_a_pointer_to_the_guide_not_the_guide(repo):
     brief = code("environment_brief")()
     assert "The repository's guide is AGENTS.md" in brief and "Long conventions" not in brief
     assert "Long conventions" in code("environment")()
+
+
+def test_a_chained_command_asks_about_each_part_that_needs_approval(repo):
+    asked = []
+
+    def person(question, choices):
+        asked.append((question, choices))
+        return choices[1]              # "yes, and don't ask again for ..."
+    with asking(person):
+        code("run_command")("git add pkg/calc.py && git commit -qm one --allow-empty")
+    question, choices = asked[0]
+    assert choices[1] == "yes, and don't ask again for `git add`, `git commit`"
+    assert "Needs your approval: `git add`, `git commit`" in question
+    # Both are allowed now: the same chain runs without asking
+    with asking(lambda q, c: pytest.fail("asked again")):
+        code("run_command")("git add pkg/calc.py && git commit -qm two --allow-empty")
+
+    # With `git add` allowed but not `git commit`, the question names the commit, and nothing else
+    code("_approved").clear()
+    code("_approved").add("git add")
+    asked.clear()
+    with asking(lambda q, c: asked.append((q, c)) or "no"):
+        with pytest.raises(ValueError, match="declined"):
+            code("run_command")("git add pkg/calc.py && git commit -qm three --allow-empty")
+    assert asked[0][1][1] == "yes, and don't ask again for `git commit`"
+    # A part that can't be approved for good (a risky environment setting) leaves only this once
+    asked.clear()
+    with asking(lambda q, c: asked.append((q, c)) or "no"):
+        with pytest.raises(ValueError):
+            code("run_command")("PATH=/tmp/evil:$PATH git status")
+    assert asked[0][1] == ["yes", "no"]
+
+
+@pytest.mark.parametrize("command", [
+    "git status\nrm -rf pkg",                      # a line break is a separator for the shell
+    "git diff;\ntouch x",
+    "GIT_EXTERNAL_DIFF='touch x' git diff",        # settings that make an allowed program run something else
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0='touch x' git log",
+    "LD_PRELOAD=/tmp/x.so git status",
+])
+def test_an_allowed_command_cant_carry_another_past_the_question(repo, command):
+    assert not code("command_is_safe")(command)
+
+
+def test_line_breaks_inside_quotes_and_harmless_settings_still_run_without_asking(repo):
+    safe = code("command_is_safe")
+    assert safe('git log --grep "first line\nsecond line"')
+    assert safe("PYTHONPATH=. python -m pytest -q")
+    assert safe("git status\n\ngit diff")

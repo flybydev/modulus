@@ -226,14 +226,14 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in every agent's system prompt.
 
 **Skills.** Repeatable procedures (how this repository cuts a release, writes a migration, deploys) can live as skills: a folder with a `SKILL.md` of instructions, in the repository's `.modulus/skills/` (or `.claude/skills/`, so Claude Code skills work as they are) or in `~/.modulus/skills/` for every repository. The coder sees only each skill's name and description, and loads the instructions when a request needs them, so a skill costs nothing on the requests that don't. Ask it to write one ("make a skill for how we release"): the home project comes with a `new-skill` skill that tells it how. See [Agents: skills](docs/agents.md#skills).
 
-**Commits.** When you ask it to commit, it writes the message in the repository's style, and adds a `Co-authored-by: Modulus Code <modulus@flybyrobotics.com>` trailer. You stay the author and the committer, and Modulus Code shows as a co-author (`COMMIT_COAUTHOR` in `modulus.toml` changes it; `""` turns it off).
+**Commits.** When you ask it to commit, it loads the home project's `commit` skill: it reads the diff and the repository's recent messages, stages only the files it changed (never your unrelated work), and writes an imperative subject of at most 72 characters with a wrapped body that says why. Modulus adds a `Co-authored-by: Modulus <modulus@flybyrobotics.com>` trailer. You stay the author and the committer, and Modulus shows as a co-author (`COMMIT_COAUTHOR` in `modulus.toml` changes it; `""` turns it off).
 
 ### Safety and permissions
 
 The coder can read anything in the workspace and change files freely when the workspace is a git repository, because git is the undo (outside one, it asks before the first change). Beyond that:
 
 - **Secrets stay put.** Files that hold secrets (keys, `.env` files, SSH and cloud credentials) would be sent to the model's provider if read, so reading one asks you first, whether by `read_file` or a command.
-- **Commands ask.** Reading, searching, read-only git, tests, linters and type checkers run straight away. Anything else, or anything with redirects or command substitution, asks you, with options to stop asking for that command for the session or always in this workspace. "That command" means the program and its subcommand: approving `npm install` doesn't approve `npm publish`.
+- **Commands ask.** Reading, searching, read-only git, tests, linters and type checkers run straight away. Anything else asks you, and so does anything with redirects, command substitution, or a setting in front of the program that could change what it runs (`GIT_EXTERNAL_DIFF=...`; harmless ones like `PYTHONPATH` are fine). Every part of a chain (`&&`, `||`, `;`, `|`, a line break) is checked, and the question names each part that needs approval. You can stop being asked for those for the session or always in this workspace; that covers the program and its subcommand, so approving `npm install` doesn't approve `npm publish`.
 - **Rules that last.** `permissions.toml` in the home project, or `.modulus/permissions.toml` in a repository for a team to share:
 
   ```toml
@@ -286,7 +286,7 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 | `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests and docs not counted; `0` never), and how many times per request (1). |
 | `WEB_FETCH` | `ask` (once per site), `allow` or `off`. |
 | `SANDBOX` | `on` to run commands in the operating system's sandbox. |
-| `COMMIT_COAUTHOR` | The co-author added to its commits (default `Modulus Code <modulus@flybyrobotics.com>`; `""` for none). |
+| `COMMIT_COAUTHOR` | The co-author added to its commits (default `Modulus <modulus@flybyrobotics.com>`; `""` for none). |
 
 `CODER_WORKSPACE` in the environment points it at a folder other than the one you're in.
 

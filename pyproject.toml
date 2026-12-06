@@ -29,6 +29,7 @@ dependencies = [
     "python-dotenv (>=1.1.1,<2.0.0)",
     "openai>=1.93.0",
     "colorama>=0.4.6",
+    "rich>=13.0",
     "fastapi>=0.115.14",
     "uvicorn>=0.35.0",
     "numpy>=2.0.2",

@@ -58,7 +58,7 @@ TEST_BASELINE = "true"
 SANDBOX = "off"
 # The co-author the coder adds to its commits (a Co-authored-by trailer), as "Name <email>"; "" for none.
 # You stay the author and the committer
-COMMIT_COAUTHOR = "Modulus Code <modulus@flybyrobotics.com>"
+COMMIT_COAUTHOR = "Modulus <modulus@flybyrobotics.com>"
 # Whether the coder may read web pages: "ask" (once per site), "allow" or "off"
 WEB_FETCH = "ask"
 # Changes of at least this many lines are read by the reviewer agent before the coder reports them ("0": never)

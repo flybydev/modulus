@@ -173,7 +173,7 @@ def _stop_flag() -> Optional[Callable[[], bool]]:
 
 # Commits the coder makes name it as a co-author, with a Co-authored-by trailer (COMMIT_COAUTHOR in [vars]; ""
 # for none). You stay the author and the committer
-COMMIT_COAUTHOR = "Modulus Code <modulus@flybyrobotics.com>"
+COMMIT_COAUTHOR = "Modulus <modulus@flybyrobotics.com>"
 GIT_COMMIT = re.compile(r"(?<![\w./-])(git(?:\s+-[cC]\s+\S+)*\s+commit)(?=\s|$|;|&|\|)")
 
 
@@ -652,14 +652,17 @@ SEPARATORS = {"&&", "||", ";", "|", ";;"}
 
 
 # Environment variables that change which code runs: a command setting them asks first
-RISKY_ENV = re.compile(r"^(LD_|DYLD_|PATH=|PYTHONSTARTUP=|BASH_ENV=|ENV=|PROMPT_COMMAND=)")
-ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
+# Settings a command may start with and still run without asking. Any other (GIT_EXTERNAL_DIFF, GIT_CONFIG_*,
+# LD_PRELOAD, PATH, ...) can make an allowed program run something else, so the command asks
+SAFE_ENV = {"PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "CI", "NO_COLOR", "FORCE_COLOR", "TERM",
+            "TZ", "LANG", "LC_ALL", "NODE_ENV", "RUST_BACKTRACE", "GOFLAGS", "PYTEST_ADDOPTS"}
 
 
 def _program(tokens: List[str]) -> Tuple[Optional[str], List[str]]:
     """The program a command segment runs and its arguments, after any VAR=value settings (None: risky ones)."""
     while tokens and ASSIGNMENT.match(tokens[0]):
-        if RISKY_ENV.match(tokens[0]):
+        if ASSIGNMENT.match(tokens[0]).group(1) not in SAFE_ENV:
             return None, []
         tokens = tokens[1:]
     return (os.path.basename(tokens[0]), tokens[1:]) if tokens else (None, [])
@@ -731,15 +734,24 @@ def save_rule(pattern: str) -> Path:
 
 
 def _segments(command: str) -> Optional[List[List[str]]]:
-    """The command's parts between &&, ||, ; and |, as tokens (None when it can't be split, or has redirects)."""
+    """
+    The command's parts between &&, ||, ;, | and line breaks, as tokens (None when it can't be split, or has
+    redirects). A line break outside quotes ends a command for the shell, so it ends a part here too; inside
+    quotes (a commit message's body) it's text.
+    """
     try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+        lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:
         return None
     segments: List[List[str]] = [[]]
     for token in tokens:
+        # Punctuation runs together into one token: ";\n", "&&\n\n"
+        if "\n" in token and (token.replace("\n", "") in SEPARATORS or not token.replace("\n", "")):
+            segments.append([])
+            continue
         if token in RISKY_TOKENS:
             return None
         if token in SEPARATORS:
@@ -784,28 +796,57 @@ def command_is_safe(command: str) -> bool:
     return all(_segment_safe(segment, allow) for segment in segments)
 
 
+def _unapproved_keys(command: str) -> Optional[List[str]]:
+    """
+    What "don't ask again" would cover for a command: the program and subcommand of each part of it (between
+    &&, ||, ; and |) that isn't allowed already. None when the command can't be split into such parts
+    (redirects, substitution), so only this once can be approved.
+    """
+    cleaned = command.replace("2>&1", " ").replace("2>/dev/null", " ")
+    if "`" in cleaned or "$(" in cleaned:
+        return None
+    segments = _segments(cleaned)
+    if not segments:
+        return None
+    allow = _rules()[0]
+    keys: List[str] = []
+    for segment in segments:
+        if _segment_safe(segment, allow):
+            continue
+        program, args = _program(segment)
+        if program is None:
+            return None    # a risky environment setting: never approved for good
+        key = _approval_key(program, args)
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
 def _approve(command: str) -> Optional[str]:
-    """Ask the person to approve a command. Returns None when approved, else what to tell the agent."""
+    """
+    Ask the person to approve a command. Returns None when approved, else what to tell the agent. The options
+    to stop asking name every part of the command that needs approval (in `git add x && git commit`, after
+    `git add` was allowed, that's `git commit`), so what's saved is what was asked about.
+    """
+    keys = _unapproved_keys(command) or []
+    named = ", ".join(f"`{k}`" for k in keys)
+    choices = (["yes", f"yes, and don't ask again for {named}", f"yes, and always allow {named} in this workspace", "no"]
+               if keys else ["yes", "no"])
+    needs = f"\n\nNeeds your approval: {named}" if keys else ""
     try:
-        program, args = _program(shlex.split(command))
-        key = _approval_key(program, args) if program else ""
-    except ValueError:
-        key = ""
-    choices = (["yes", f"yes, and don't ask again for `{key}`", f"yes, and always allow `{key}` in this workspace", "no"]
-               if key else ["yes", "no"])
-    try:
-        answer = ask_person(f"Run this command in {workspace()}?\n\n  $ {command}", choices)
+        answer = ask_person(f"Run this command in {workspace()}?\n\n  $ {command}{needs}", choices)
     except NoOneToAsk:
         return ("this command needs a person's approval, and no one can approve it here. Allowed without "
                 "asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)")
     if answer == "yes":
         return None
     if answer.startswith("yes, and always"):
-        _approved.add(key)
-        save_rule(key)
+        for key in keys:
+            _approved.add(key)
+            save_rule(key)
         return None
     if answer.startswith("yes, and"):
-        _approved.add(key)
+        _approved.update(keys)
         return None
     if answer == "no":
         return "the person declined to run this command. Ask them what to do instead, or do without it"
