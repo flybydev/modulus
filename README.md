@@ -221,6 +221,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `run_tests` | The repository's tests, compared with before the change. |
 | `todo_write` | The task's todo list, shown with each request. |
 | `ask_user` | A question for you, with choices when there are clear options. |
+| `web_search` | Search the public web (documentation, error messages, changelogs) and return titles, URLs and snippets. |
 | `web_fetch` | A page on the public web (documentation, a changelog, an issue) as text, under its title. |
 | `load_skill` | A skill's instructions, when a request matches one: see below. |
 
@@ -245,7 +246,7 @@ The coder can read anything in the workspace and change files freely when the wo
   ```
 
   A pattern without `*` covers the command and the command with more arguments. A deny rule wins over everything, including the commands that would run without asking.
-- **The web, carefully.** `web_fetch` asks once per site, and never reads addresses on your machine or private network, even through a redirect. `WEB_FETCH = "allow"` stops asking, `"off"` turns it off.
+- **The web, carefully.** `web_search` and `web_fetch` ask before reaching out (`web_fetch` once per site), and `web_fetch` never reads addresses on your machine or private network, even through a redirect. `WEB_FETCH = "allow"` stops asking, `"off"` turns it off.
 - **A sandbox, if you want one.** With `SANDBOX = "on"`, commands run inside the operating system's sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), able to write only in the workspace and temporary folders.
 - **Undo.** `/undo` puts back what the last request changed.
 

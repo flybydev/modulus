@@ -77,12 +77,13 @@ Releasing Modulus to PyPI as `flyby-modulus`, with `modulus code` as a peer to C
 High-impact features that make `modulus code` complete in daily use. Each should be a general feature
 first (the coder is an application of Modulus, not part of it), then used from the home template.
 
-- [ ] **Terminal ergonomics** (`modulus/core/resources/runtime/terminal.py`): `@file` completion to name
-  or attach files in the prompt; `!command` to run a shell command from the prompt without a model turn;
+- [x] **Terminal ergonomics** (`modulus/core/resources/runtime/terminal.py`): `@file` completion to name
+  files in the prompt; `!command` to run a shell command from the prompt without a model turn;
   a session picker (`--resume`, `/sessions`) beyond `--continue`'s most recent one; `/compact` to shorten
-  the conversation on demand; pasting an image from the clipboard.
-- [ ] **`web_search`:** a search tool (or a provider's own search), so the agent can look up
-  documentation, error messages and changelogs without already having a URL.
+  the conversation on demand; Shift+Enter multiline input.
+- [ ] **Clipboard image paste** in terminal chat: paste an image from the clipboard into the prompt.
+- [x] **`web_search`:** a search tool, so the agent can look up documentation, error messages and
+  changelogs without already having a URL.
 - [ ] **MCP in the workspace:** discover a repository's `.mcp.json` (asking before the first start of a
   stdio server), and load the schemas of large MCP servers on demand instead of sending every one with
   every model call (a `tool_search` tool, or deferred tools).

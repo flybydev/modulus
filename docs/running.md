@@ -40,14 +40,17 @@ While it works, the status line at the bottom shows:
 
 A tool can attach a diff to its result for the screen (`ToolOutput(text, diff=...)`, see [Agents](agents.md#python-functions)), and a long-running tool or function step can report progress through `ctx.log(text)` or a `log` event. The reply is rendered as Markdown.
 
-Ctrl+C stops a reply at once, including any command a tool is running (twice at the prompt to leave; Ctrl+D leaves too). Before each message, files you've changed are reloaded, so edits take effect without a restart.
+Ctrl+C stops a reply at once, including any command a tool is running (twice at the prompt to leave; Ctrl+D leaves too). Before each message, files you've changed are reloaded, so edits take effect without a restart. Type `@` to complete workspace file paths, and use Shift+Enter (or a trailing `\`) for a newline in the prompt.
 
 | Command | |
 | --- | --- |
+| `!command` | Run a shell command directly in the workspace without a model turn. |
 | `/trace` | Every step of the last reply: its tool calls and results, warnings, output and route. |
 | `/thinking` | Show the models' thinking in full, or only how long they thought. |
 | `/budget` | What a reply may cost: `/budget 5` (dollars per reply, in place of the flow's `max_cost`), `/budget session 20` (for this chat: when it's spent, new messages wait until you raise it), `/budget off`. |
 | `/cost` | What this chat has cost so far, with tokens in and out, by agent. |
+| `/compact` | Summarise older turns in conversation memory to shorten the context. |
+| `/sessions` | List recent sessions for this folder, or switch to one (`/sessions 2`, `/sessions <id>`). |
 | `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). |
 | `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on (`/resume 2`, `/resume <id>`). |
 | `/new` | A new conversation: agents with conversation memory forget this one. |
