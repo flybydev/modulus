@@ -1,6 +1,6 @@
 [project]
 name = "flyby-modulus"
-version = "0.1.0"
+version = "0.1"
 description = "A declarative framework for building applications out of AI agents"
 authors = [
     {name = "Micky Abir", email = "micky.abir@gmail.com"}
