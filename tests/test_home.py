@@ -562,3 +562,30 @@ def test_a_tools_diff_reaches_the_screen_but_not_the_model():
     assert done["diff"].endswith("+b")
     sent = agent.llm.messages[-1][-1].tool_results[0]
     assert sent.content == "Edited x.py"
+
+
+def test_events_from_many_threads_never_deadlock_the_status_line():
+    """A thread printing an event holds the activity's lock while the status line redraws: the redraw mustn't wait for it."""
+    import threading
+    import time
+    from rich.live import Live
+    from modulus.core.resources.runtime.terminal import Activity
+
+    console = Console(file=io.StringIO(), force_terminal=True, width=100)
+    activity = Activity(console)
+    activity.on_event({"event": "step", "flow": "f", "step": "lead", "agent": "coder"})
+
+    def events(n):
+        for _ in range(200):
+            activity.on_event({"event": "tool", "flow": "f", "step": "lead", "name": f"t{n}", "arguments": "{}"})
+            activity.on_event({"event": "tool_done", "flow": "f", "step": "lead", "name": f"t{n}", "result": "ok",
+                               "is_error": False})
+    with Live(activity, console=console, refresh_per_second=200, transient=True, redirect_stdout=False,
+              redirect_stderr=False):
+        threads = [threading.Thread(target=events, args=(n,), daemon=True) for n in range(4)]
+        for thread in threads:
+            thread.start()
+        deadline = time.monotonic() + 20
+        for thread in threads:
+            thread.join(max(0.1, deadline - time.monotonic()))
+        assert not any(thread.is_alive() for thread in threads), "the status line and the events deadlocked"

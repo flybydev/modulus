@@ -227,6 +227,8 @@ class Activity:
         self.lock = threading.RLock()
         # One spinner for the whole request: it animates by how long ago it was first drawn
         self.spinner = Spinner("dots", style=ACCENT)
+        # The status as last drawn, shown when it can't be drawn afresh (see __rich__)
+        self._frame = Text("")
 
     # ---------- printing ----------
 
@@ -479,39 +481,51 @@ class Activity:
         return line
 
     def __rich__(self):
-        with self.lock:
-            state = self.running[-1] if self.running else None
-            parts = []
-            if state is not None:
-                live_text = without_route(state.text) or (state.thinking if self.show_thinking or not state.text else "")
-                tail = [line for line in live_text.strip().splitlines() if line.strip()][-LIVE_LINES:]
-                if tail:
-                    style = "dim italic" if not state.text else "dim"
-                    parts.append(Padding(Text("\n".join(clip(t, self.console.width - 8) for t in tail), style=style),
-                                         (0, 0, 0, state.depth * 2 + 2)))
-            trail = self._trail()
-            if trail is not None:
-                parts.append(Text(""))
-                parts.append(trail)
-            details = [duration(time.monotonic() - self.started)]
-            if state is not None and state.turn > 1:
-                details.append(f"turn {state.turn}/{state.max_turns}")
-            # The running agent's context (its last prompt), then what every call so far sent and wrote:
-            # each call sends the whole conversation again, so what's sent adds up much faster than the context
-            if state is not None and state.context_used:
-                details.append(f"context {tokens(state.context_used)}")
-            if self.input_tokens:
-                details.append(f"↑ {tokens(self.input_tokens)} sent")
-            if self.output_tokens:
-                details.append(f"↓ {tokens(self.output_tokens)}")
-            if self.cost:
-                details.append(money(self.cost))
-            details.append("ctrl+c to stop")
-            doing = self._doing(state)
-            doing.append(f"\n  {' · '.join(details)}", style="dim")
-            self.spinner.update(text=doing)
-            parts.append(self.spinner)
-            return Group(*parts)
+        # Never wait for the lock here. A thread printing an event holds it, and its print waits for the screen,
+        # which is busy drawing this: waiting would deadlock the chat. That frame shows the last status instead,
+        # and the next refresh, a tenth of a second later, draws a fresh one
+        if not self.lock.acquire(blocking=False):
+            return self._frame
+        try:
+            self._frame = self._render()
+            return self._frame
+        finally:
+            self.lock.release()
+
+    def _render(self):
+        """The status: what the model is writing, the steps so far, what's happening and the totals."""
+        state = self.running[-1] if self.running else None
+        parts = []
+        if state is not None:
+            live_text = without_route(state.text) or (state.thinking if self.show_thinking or not state.text else "")
+            tail = [line for line in live_text.strip().splitlines() if line.strip()][-LIVE_LINES:]
+            if tail:
+                style = "dim italic" if not state.text else "dim"
+                parts.append(Padding(Text("\n".join(clip(t, self.console.width - 8) for t in tail), style=style),
+                                     (0, 0, 0, state.depth * 2 + 2)))
+        trail = self._trail()
+        if trail is not None:
+            parts.append(Text(""))
+            parts.append(trail)
+        details = [duration(time.monotonic() - self.started)]
+        if state is not None and state.turn > 1:
+            details.append(f"turn {state.turn}/{state.max_turns}")
+        # The running agent's context (its last prompt), then what every call so far sent and wrote:
+        # each call sends the whole conversation again, so what's sent adds up much faster than the context
+        if state is not None and state.context_used:
+            details.append(f"context {tokens(state.context_used)}")
+        if self.input_tokens:
+            details.append(f"↑ {tokens(self.input_tokens)} sent")
+        if self.output_tokens:
+            details.append(f"↓ {tokens(self.output_tokens)}")
+        if self.cost:
+            details.append(money(self.cost))
+        details.append("ctrl+c to stop")
+        doing = self._doing(state)
+        doing.append(f"\n  {' · '.join(details)}", style="dim")
+        self.spinner.update(text=doing)
+        parts.append(self.spinner)
+        return Group(*parts)
 
 
 class TerminalChat:
