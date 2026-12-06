@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-`modulus flow`: `modulus run builder` in the home project, from whatever folder it's started in, creating the
+`modulus flow`: `modulus run flow` in the home project, from whatever folder it's started in, creating the
 home project (or adding Flow's files to an older one) first. Everything else, the setup questions,
 -p, --continue, is `modulus run`'s, so any deployment can work like Flow and the coder do.
 """
@@ -13,7 +13,7 @@ from typing import Optional
 from modulus.cli.commands.init import HOME_TEMPLATE, init_home, merge_settings
 from modulus.cli.commands.run import run
 
-DEPLOYMENT = "builder"
+DEPLOYMENT = "flow"
 
 
 def ensure_flow(root: Path) -> None:

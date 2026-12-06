@@ -24,7 +24,7 @@ chat. Around them:
   declared first-run setup (`[setup]`), evals.
 - **Editing:** a node-graph editor that patches TOML without losing comments, with a Test pane that
   runs an agent or flow in the running deployment.
-- **Applications:** the coder (`modulus code`) and the flow builder, in the home template, built only
+- **Applications:** the coder (`modulus code`) and Modulus Flow (`modulus flow`), in the home template, built only
   from the features above. A test checks that nothing outside `modulus/templates/` names the coder.
 
 Measured in December 2026 on this repository's eval (`evals/coder.toml`, Gemini 4 on Vertex AI): the

@@ -1,6 +1,6 @@
 ---
 name: modulus-contributor
-description: Make a change to the Modulus codebase the way the project expects - code, tests, docs and checks. Use when adding or changing a Modulus feature, provider, node type, CLI command, config key, editor field, or the coder or builder templates.
+description: Make a change to the Modulus codebase the way the project expects - code, tests, docs and checks. Use when adding or changing a Modulus feature, provider, node type, CLI command, config key, editor field, or the coder or flow templates.
 ---
 
 You're changing Modulus itself. AGENTS.md is the full guide; this is the working checklist. Read the AGENTS.md section for the kind of change you're making ("Recipes") before you start, and the "Where things live" table to find the files.
@@ -15,7 +15,7 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 - Match the surrounding code: names, comment density (comments say why, not what), and how sibling classes are shaped. Config dataclasses keep known keys as fields and the rest in `params`.
 - New source files start with the three-line MPL 2.0 header; copy it from any file.
 - New config keys or blocks: dataclass in `core/models/`, parsing in `core/parser.py`, checks in `cli/commands/verify.py` (one sentence naming the file, the block and the fix), use in `core/build.py`, a field in `editor/static/kinds.js`, and the docs page.
-- The coder and the builder are applications in `modulus/templates/home/`, not part of the engine. Nothing outside `modulus/templates/` may name the coder (a test checks it). If the coder needs something new, add a general feature anyone could use, then use it from the template.
+- The coder and Flow are applications in `modulus/templates/home/`, not part of the engine. Nothing outside `modulus/templates/` may name the coder (a test checks it). If the coder needs something new, add a general feature anyone could use, then use it from the template.
 - No new dependencies unless it's a provider's own SDK or clearly unavoidable. The editor and chat page are plain JavaScript with no build step.
 - Never print, log or commit a key. Settings record where a key is (`@env:`, `@file:`), not the key.
 - No emojis anywhere: code, comments, docs, UI text, commit messages.

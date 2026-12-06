@@ -1,10 +1,10 @@
 """
-The flow builder's tools (agents/builder.toml) and the checks its flow runs (flows/build.toml).
+Modulus Flow's tools (agents/flow.toml) and the checks its flow runs (flows/build.toml).
 
 The tools read and write this project's files: agents, flows, deployments, prompts and functions.
-Every file is checked as it's written, the same way `modulus verify` checks it, and the builder is
+Every file is checked as it's written, the same way `modulus verify` checks it, and Flow is
 told what's wrong so it can fix it. try_flow runs a flow it built on an example, to see it work.
-The builder's and the coder's own files can't be changed through them (copy them to new names).
+Flow's and the coder's own files can't be changed through them (copy them to new names).
 """
 import ast
 import json
@@ -18,11 +18,11 @@ from modulus.core.resources.tool import function
 ROOT = Path(__file__).resolve().parent.parent
 WRITABLE = ("agents", "flows", "deployments", "prompts", "functions")
 TOML_KINDS = {"agents": "agent", "flows": "flow", "deployments": "deployment"}
-# Changing these while the builder runs would change it under its own feet; the coder's are protected so
+# Changing these while Flow runs would change it under its own feet; the coder's are protected so
 # a new coding agent is built beside it (coder2), and the one that works stays as it is
 _CODERS = ("coder", "coder_ask", "coder_explore", "coder_quick", "coder_review", "coder_triage", "coder_worker")
-PROTECTED = {"agents/builder.toml", "agents/builder_review.toml", "flows/build.toml", "deployments/builder.toml",
-             "prompts/builder.prompt", "prompts/builder_review.prompt", "functions/builder.py", "functions/code.py",
+PROTECTED = {"agents/flow.toml", "agents/flow_review.toml", "flows/build.toml", "deployments/flow.toml",
+             "prompts/flow.prompt", "prompts/flow_review.prompt", "functions/flow.py", "functions/code.py",
              "flows/code.toml", "deployments/coder.toml",
              *(f"agents/{n}.toml" for n in _CODERS), *(f"prompts/{n}.prompt" for n in _CODERS)}
 # Model tiers agents can use, from modulus.toml's [vars]
@@ -32,7 +32,7 @@ TRY_FLOW_COST = 0.50
 MAX_READ = 20000
 # Tools try_tool ran without an error, with when their file last changed: the build check wants every
 # tool written during a request tried after its last change
-TRIED = ROOT / ".modulus" / "builder" / "tried.json"
+TRIED = ROOT / ".modulus" / "flow" / "tried.json"
 
 
 def _problems(overrides=None) -> List[str]:
@@ -97,7 +97,7 @@ def list_project() -> str:
         lines.append(f"- {node_type.name}: {node_type.description}")
     lines += ["", "## Python functions (functions/*.py, for tools and function steps)"]
     for path in sorted((ROOT / "functions").glob("*.py")):
-        if path.name == "builder.py":
+        if path.name == "flow.py":
             continue
         for entry in _functions_in(path):
             lines.append(f"- functions/{path.stem}.{entry}")
@@ -133,7 +133,7 @@ def _checked_path(path: str) -> str:
     if folder not in WRITABLE or "/" in filename:
         raise ValueError(f"Files go directly in one of: {', '.join(f + '/' for f in WRITABLE)}")
     if relative in PROTECTED:
-        raise ValueError(f"{relative} is one of the builder's or the coder's own files; it can't be changed from "
+        raise ValueError(f"{relative} is one of Flow's or the coder's own files; it can't be changed from "
                          f"here. To build on it, copy it to a new name (read it, then write the copy)")
     stem, dot, extension = filename.rpartition(".")
     expected = {"prompts": "prompt", "functions": "py"}.get(folder, "toml")
@@ -235,7 +235,7 @@ def _load(relative: str):
     """Load a functions/ file as a fresh module, the way a running agent loads its tools."""
     import importlib.util
     path = ROOT / relative
-    spec = importlib.util.spec_from_file_location(f"_builder_{path.stem}", path)
+    spec = importlib.util.spec_from_file_location(f"_flow_{path.stem}", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -522,17 +522,17 @@ def try_flow(flow: Annotated[str, "The flow, e.g. weather"],
     project = load_project(ROOT)
     if flow not in project.flows:
         raise ValueError(f"There's no flow {flow}")
-    if flow == "build" or "coder" in project.flow_agents([flow]) or "builder" in project.flow_agents([flow]):
-        raise ValueError("The builder's and the coder's flows can't be tried from here")
+    if flow == "build" or "coder" in project.flow_agents([flow]) or "flow" in project.flow_agents([flow]):
+        raise ValueError("Flow's and the coder's flows can't be tried from here")
     flows, _, _ = build_flows(project, [flow])
-    # Spent from the builder's own budget too, and shown nested under it, like an agent it hands work to
+    # Spent from Flow's own budget too, and shown nested under it, like an agent it hands work to
     caller = running_agent()
     budget = Budget(TRY_FLOW_COST, caller.budget if caller is not None else None)
     nested = None
     if caller is not None and caller.on_event:
         nested = lambda event: caller.on_event({**event, "depth": event.get("depth", 0) + 1})
     try:
-        result = flows[flow].run(message, session_id="builder-try", budget=budget, on_event=nested)
+        result = flows[flow].run(message, session_id="flow-try", budget=budget, on_event=nested)
         trace, output, error = result.trace, result.output, None
     except FlowError as e:
         trace, output, error = e.trace, "", str(e)
@@ -563,7 +563,7 @@ def check_project() -> str:
 # ----------------------------
 
 def baseline(text: str) -> str:
-    """The problems the project has before the builder starts, so only the ones it causes count."""
+    """The problems the project has before Flow starts, so only the ones it causes count."""
     return json.dumps({"problems_before": _all_problems(), "started": time.time(),
                        "note": "Problems the project already had. They aren't yours to fix unless the user asks."},
                       indent=1)
@@ -582,7 +582,7 @@ def _untried(since: float) -> List[str]:
     problems = []
     for module, names in _referenced_functions().items():
         path = ROOT / (module + ".py")
-        if not path.is_file() or path.name == "builder.py" or path.stat().st_mtime < since:
+        if not path.is_file() or path.name == "flow.py" or path.stat().st_mtime < since:
             continue
         for name in dict.fromkeys(names):
             ref = f"{module}.{name}"
@@ -597,13 +597,13 @@ def _all_problems() -> List[str]:
     problems = _problems()
     for module in _referenced_functions():
         relative = module + ".py"
-        if (ROOT / relative).is_file() and relative != "functions/builder.py":
+        if (ROOT / relative).is_file() and relative != "functions/flow.py":
             problems += [f"{relative}: {p}" for p in _tool_problems(relative)]
     return problems
 
 
 def check(text: str, ctx) -> str:
-    """JSON with "ok": true when the builder's changes left no new problems, else the new ones."""
+    """JSON with "ok": true when Flow's changes left no new problems, else the new ones."""
     try:
         baseline = json.loads(ctx.outputs.get("baseline") or "{}")
     except ValueError:

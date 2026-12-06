@@ -26,7 +26,7 @@ project folder, and the CLI changes into that folder before doing anything (`mod
 after saving the folder it started in as `MODULUS_CWD`. Without a `modulus.toml` in the current
 folder, commands use the home project, `~/.modulus` (or `$MODULUS_HOME`), which `modulus init`
 creates from `modulus/templates/home/`: the coder (`modulus run coder`, a coding agent for the
-repository it's started in) and the flow builder (`modulus run builder`). Both are ordinary Modulus
+repository it's started in) and Modulus Flow (`modulus run flow`). Both are ordinary Modulus
 applications built from the features below, and the best worked example of them.
 
 ## How a request runs
@@ -36,7 +36,7 @@ applications built from the features below, and the best worked example of them.
    in `project.errors` rather than stopping the load. `@var:` and `@env:` in a provider's `type`
    and an LLM's or embedding's `model` are resolved here, so everything after sees real values.
 2. **Check.** `cli/commands/verify.py` holds every config check. `modulus verify`, `modulus run`,
-   the editor's issues badge and the flow builder all use it.
+   the editor's issues badge and Modulus Flow all use it.
 3. **Build.** `core/build.py` turns configs into runtime objects. `registry.py` maps a provider
    `type` to its Provider, LLM and EmbeddingModel classes.
 4. **Serve.** `core/live.py` keeps a deployment running and reloads it in place (`modulus apply`, the
@@ -77,7 +77,7 @@ applications built from the features below, and the best worked example of them.
 | Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf.py` |
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `app.js` (canvas, inspector, dialogs), `library.js` (sidebar, file cache, wiring of buttons) |
-| Home project template: the coder and the flow builder | `modulus/templates/home/` (`functions/code.py`, `functions/builder.py`, `agents/coder*.toml`, `agents/builder*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
+| Home project template: the coder and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/flow.py`, `agents/coder*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
 | Evals (`modulus eval`) and the coder's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/coder.toml` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
 | Container | `Dockerfile`, `docker/entrypoint.sh`, `docker/flyby-service/` |
@@ -98,7 +98,7 @@ cd examples/memory && modulus verify      # check a project without running it
   checkpoints (`tests/conftest.py`). Follow that pattern. Live model runs cost money: do them only
   when asked, against a copy of a repository, not the working tree.
 - One test file per area: `test_flow.py`, `test_nodes.py`, `test_subflows.py`, `test_editor.py`,
-  `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and builder),
+  `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and Flow),
   `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
   `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`, `test_skills.py`, `test_gemini.py`,
   `test_anthropic.py`.
@@ -157,9 +157,9 @@ cd examples/memory && modulus verify      # check a project without running it
    `DEFAULT_PRICES` (or the home template's `[prices]`) when they're published, document it under
    "Providers" in `docs/agents.md`, and add a test with a fake client.
 
-### Change the coder or the builder
+### Change the coder or Flow
 
-The coder and the builder are applications built with Modulus, not part of it: nothing outside
+The coder and Flow are applications built with Modulus, not part of it: nothing outside
 `modulus/templates/` knows about them except `modulus code`, a short alias for `modulus run coder` in
 the home project (`tests/test_home.py` checks this). When the coder needs something Modulus can't do,
 add a general feature any project can use (an agent setting, a node hook, a `modulus run` option),
@@ -173,7 +173,7 @@ with `tests/test_coder.py` (scripted models against a temporary git repository),
 changes with a live run on a copy of a repository: `modulus eval evals/coder.toml` runs the benchmark
 tasks in fresh clones and compares with the last run, and `modulus code -p "..." --output-format json` against a
 clone (with `MODULUS_HOME` pointing at a scratch home project) prints the answer, cost and full trace,
-so turns, context sizes and tool calls can be checked. The builder's tools are `functions/builder.py`;
+so turns, context sizes and tool calls can be checked. Flow's tools are `functions/flow.py`;
 it writes agents on the `[vars]` model tiers and can run what it built with `try_flow`.
 
 Things the coder relies on, so keep them working: tools from one file share module state (`_read`,

@@ -3,8 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-The home project (~/.modulus), choosing a deployment, terminal nodes and the terminal chat, and the
-flow builder that `modulus init` installs.
+The home project (~/.modulus), choosing a deployment, terminal nodes and the terminal chat, and
+Modulus Flow that `modulus init` installs.
 """
 import io
 import json
@@ -57,10 +57,10 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     coders = ["coder", "coder_ask", "coder_explore", "coder_quick", "coder_review", "coder_triage", "coder_worker"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
-        "modulus.toml", "agents/builder.toml", "flows/build.toml", "deployments/builder.toml",
-        "prompts/builder.prompt", "functions/builder.py", "functions/web.py", "functions/documents.py",
+        "modulus.toml", "agents/flow.toml", "flows/build.toml", "deployments/flow.toml",
+        "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
         "functions/eng_calc.py", "functions/code.py", "flows/code.toml", "deployments/coder.toml",
-        "agents/builder_review.toml", "prompts/builder_review.prompt", "skills/new-skill/SKILL.md", "skills/commit/SKILL.md",
+        "agents/flow_review.toml", "prompts/flow_review.prompt", "skills/new-skill/SKILL.md", "skills/commit/SKILL.md",
         *(f"agents/{n}.toml" for n in coders), *(f"prompts/{n}.prompt" for n in coders)}
     assert 'OLLAMA_URL = "http://10.0.0.5:11434"' in (home / "modulus.toml").read_text()
 
@@ -69,12 +69,12 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     assert result.exit_code == 0 and "9 agents, 2 flows, 2 deployments" in result.output
     assert "already set up" in runner.invoke(app, ["init"]).output
 
-    # --update brings the builder's own files up to date, and keeps modulus.toml
-    (home / "prompts/builder.prompt").write_text("old")
+    # --update brings Flow's own files up to date, and keeps modulus.toml
+    (home / "prompts/flow.prompt").write_text("old")
     (home / "functions/web.py").unlink()
     result = runner.invoke(app, ["init", "--update"])
-    assert "~ prompts/builder.prompt" in result.output and "+ functions/web.py" in result.output
-    assert (home / "prompts/builder.prompt").read_text() != "old"
+    assert "~ prompts/flow.prompt" in result.output and "+ functions/web.py" in result.output
+    assert (home / "prompts/flow.prompt").read_text() != "old"
     assert 'OLLAMA_URL = "http://10.0.0.5:11434"' in (home / "modulus.toml").read_text()
 
 
@@ -206,24 +206,24 @@ def test_tool_calls_are_shown_by_what_theyre_about():
 
 
 # ----------------------------
-# The flow builder
+# Modulus Flow
 # ----------------------------
 
 @pytest.fixture
-def builder_home(tmp_path, monkeypatch):
+def flow_home(tmp_path, monkeypatch):
     init_home(tmp_path / "home")
     monkeypatch.chdir(tmp_path / "home")
     return tmp_path / "home"
 
 
 def tools():
-    return {n: load_function(f"functions/builder.{n}")
+    return {n: load_function(f"functions/flow.{n}")
             for n in ("list_project", "read_file", "write_file", "check_project", "baseline", "check")}
 
 
 @pytest.mark.parametrize("path, content, message", [
-    ("agents/builder.toml", "x", "builder's or the coder's own files"),
-    ("functions/code.py", "x", "builder's or the coder's own files"),
+    ("agents/flow.toml", "x", "Flow's or the coder's own files"),
+    ("functions/code.py", "x", "Flow's or the coder's own files"),
     ("../elsewhere.toml", "x", "isn't inside the project"),
     ("notes/x.txt", "x", "Files go directly in one of"),
     ("agents/bad name.toml", "x", "isn't a valid name"),
@@ -231,12 +231,12 @@ def tools():
     ("prompts/a.prompt", "[agent]\nllm = 'x'", "that's a TOML file, not a prompt"),
     ("functions/a.py", "def f(:\n", "syntax error"),
 ])
-def test_the_builder_cant_write_bad_files(builder_home, path, content, message):
+def test_flow_cant_write_bad_files(flow_home, path, content, message):
     with pytest.raises(ValueError, match=message):
         tools()["write_file"](path, content)
 
 
-def test_the_builder_writes_files_and_hears_whats_wrong(builder_home):
+def test_flow_writes_files_and_hears_whats_wrong(flow_home):
     t = tools()
     before = t["baseline"]("")
     result = t["write_file"]("flows/quiz.toml", '[step.a]\nagent = "quizzer"')
@@ -249,43 +249,43 @@ def test_the_builder_writes_files_and_hears_whats_wrong(builder_home):
     verdict = json.loads(t["check"]("", Ctx()))
     assert verdict["ok"] is False and verdict["problems"] == [
         "flows/quiz.toml: Step 'a' uses agent 'quizzer', which doesn't exist yet (agents/quizzer.toml): "
-        "create it, or use one of: builder, builder_review, coder, coder_ask, coder_explore, coder_quick, coder_review, "
-        "coder_triage (and 1 more)"]
+        "create it, or use one of: coder, coder_ask, coder_explore, coder_quick, coder_review, "
+        "coder_triage, coder_worker, flow (and 1 more)"]
     assert t["write_file"]("agents/quizzer.toml", AGENT) == "Created agents/quizzer.toml."
     assert json.loads(t["check"]("", Ctx())) == {"ok": True}
     assert "quizzer" in t["list_project"]() and t["read_file"]("agents/quizzer.toml").startswith("\n[agent]")
     assert t["check_project"]() == "No problems."
 
 
-def test_the_build_flow_sends_the_builder_back_until_its_work_checks_out(builder_home):
+def test_the_build_flow_sends_flow_back_until_its_work_checks_out(flow_home):
     from modulus.core.build import build_flows
     from modulus.core.project import load_project
 
     project = load_project(".")
     flows, built, _ = build_flows(project, ["build"])
     agent_toml = (Path(__file__).parent / "test_flow.py").read_text().split('AGENT = """')[1].split('"""')[0]
-    built["builder"].llm = ScriptedLLM(
+    built["flow"].llm = ScriptedLLM(
         tool_call("write_file", path="flows/quiz.toml", content='[step.a]\nagent = "quizzer"'), "Made a quiz flow.",
         tool_call("write_file", path="agents/quizzer.toml", content=agent_toml), "Added its agent too.",
         "Gave it a better prompt.")
-    built["builder_review"].llm = ScriptedLLM("The quizzer's prompt is one word.\n\nROUTE: revise",
-                                              "It does what was asked.\n\nROUTE: approved")
+    built["flow_review"].llm = ScriptedLLM("The quizzer's prompt is one word.\n\nROUTE: revise",
+                                           "It does what was asked.\n\nROUTE: approved")
     result = flows["build"].run("make a quiz")
-    assert [e["step"] for e in result.trace] == ["baseline", "builder", "check", "builder", "check", "review",
-                                                 "builder", "check", "review", "done"]
+    assert [e["step"] for e in result.trace] == ["baseline", "flow", "check", "flow", "check", "review",
+                                                 "flow", "check", "review", "done"]
     assert result.output == "Gave it a better prompt."
 
 
-def test_writing_the_same_mistake_again_is_pointed_out(builder_home):
+def test_writing_the_same_mistake_again_is_pointed_out(flow_home):
     write = tools()["write_file"]
-    first = write("flows/loop.toml", '[step.a]\nagent = "builder"\nnext = ["nowhere"]')
+    first = write("flows/loop.toml", '[step.a]\nagent = "flow"\nnext = ["nowhere"]')
     assert "Fix these in it, then write it again:\n- Step 'a' leads to step 'nowhere', which doesn't exist" in first
-    again = write("flows/loop.toml", '[step.a]\nagent = "builder"\nnext = ["nowhere"]')
+    again = write("flows/loop.toml", '[step.a]\nagent = "flow"\nnext = ["nowhere"]')
     assert "Writing it again didn't fix these" in again
 
 
-def test_create_agent_flow_and_deployment_write_a_working_app(builder_home):
-    t = {n: load_function(f"functions/builder.{n}") for n in ("create_agent", "create_flow", "create_deployment")}
+def test_create_agent_flow_and_deployment_write_a_working_app(flow_home):
+    t = {n: load_function(f"functions/flow.{n}") for n in ("create_agent", "create_flow", "create_deployment")}
     result = t["create_agent"]("weather", "Tells the current weather", "You tell people the weather.",
                                tools=["functions.web.http_get"])
     assert "don't contain any URL" in result
@@ -293,28 +293,28 @@ def test_create_agent_flow_and_deployment_write_a_working_app(builder_home):
                                "Get it from https://api.open-meteo.com/v1/forecast?latitude=<lat>&longitude=<lon>",
                                tools=["functions.web.http_get"], model="local")
     assert result == "Replaced prompts/weather.prompt.\nReplaced agents/weather.toml."
-    agent = (builder_home / "agents/weather.toml").read_text()
+    agent = (flow_home / "agents/weather.toml").read_text()
     assert 'function = "functions/web.http_get"' in agent and 'base_url = "@var:OLLAMA_URL"' in agent
     assert 'model = "qwen3:14b"' in agent and "[memory.session]" in agent
 
     # On the project's provider, at a tier, handing work to another agent
     t["create_agent"]("forecaster", "Writes a forecast", "You write forecasts.", model="strong",
                       hands_work_to=["weather"], max_cost=0.5)
-    forecaster = (builder_home / "agents/forecaster.toml").read_text()
+    forecaster = (flow_home / "agents/forecaster.toml").read_text()
     assert 'type = "@var:PROVIDER_STRONG"' in forecaster and 'model = "@var:MODEL_STRONG"' in forecaster
     assert '[tool.ask_weather]\ntype = "agent"\nagent = "weather"' in forecaster and "max_cost = 0.5" in forecaster
     assert t["create_flow"]("weather", "Answers weather questions", ["weather"]) == "Created flows/weather.toml."
     result = t["create_deployment"]("weather", "Ask about the weather", "weather", title="Weather")
     assert result == "Created deployments/weather.toml.\nStart it with: modulus run weather"
     from modulus.cli.commands.verify import verify_project
-    assert verify_project(load_project(builder_home)) == []
-    deployment = load_project(builder_home).deployments["weather"]
+    assert verify_project(load_project(flow_home)) == []
+    deployment = load_project(flow_home).deployments["weather"]
     assert {n.type for n in deployment.nodes.values()} == {"terminal", "flow"}
 
     with pytest.raises(ValueError, match="needs a port"):
         t["create_deployment"]("w2", "x", "weather", web=True)
-    with pytest.raises(ValueError, match="builder's or the coder's own files"):
-        t["create_agent"]("builder", "x", "y")
+    with pytest.raises(ValueError, match="Flow's or the coder's own files"):
+        t["create_agent"]("flow", "x", "y")
     # A tool whose file isn't written yet: the agent is written, and told what's still to write
     result = t["create_agent"]("news", "News", "You read the news.", tools=["functions/news.headlines"])
     assert "Still to write" in result and "functions/news.py doesn't exist yet" in result
@@ -327,7 +327,7 @@ def test_create_agent_flow_and_deployment_write_a_working_app(builder_home):
     ("functions/web.get", "functions/web.py has no function get (it has: http_get)"),
     ("functions/web.http_get", None),
 ])
-def test_function_references_say_whats_wrong(builder_home, ref, problem):
+def test_function_references_say_whats_wrong(flow_home, ref, problem):
     from modulus.cli.commands.verify import function_problem
     assert function_problem(ref) == problem
 
@@ -349,9 +349,9 @@ def test_an_agent_repeating_itself_is_told_and_then_stopped():
     assert any("stopped calling tools" in w for w in agent.last_warnings)
 
 
-def test_a_tool_that_cant_load_is_reported_when_its_written(builder_home):
+def test_a_tool_that_cant_load_is_reported_when_its_written(flow_home):
     write = tools()["write_file"]
-    # The dice tool the builder once wrote: it uses Annotated without importing it
+    # The dice tool Flow once wrote: it uses Annotated without importing it
     result = write("functions/dice.py", 'from modulus.core.resources.tool import function\n\n'
                                         '@function("Roll dice")\ndef roll(dice: Annotated[str, "2d6"]) -> dict:\n'
                                         '    return {}\n')
@@ -366,10 +366,10 @@ def test_a_tool_that_cant_load_is_reported_when_its_written(builder_home):
                                         '@function("Roll a die")\ndef roll(sides: Annotated[int, "Sides"] = 6) -> int:\n'
                                         '    return random.randint(1, sides)\n')
     assert "Its tools: roll. Try each with try_tool" in result
-    assert "It returned: " in load_function("functions/builder.try_tool")("functions/dice.roll", '{"sides": 20}')
+    assert "It returned: " in load_function("functions/flow.try_tool")("functions/dice.roll", '{"sides": 20}')
 
 
-def test_line_breaks_inside_strings_are_repaired(builder_home):
+def test_line_breaks_inside_strings_are_repaired(flow_home):
     write = tools()["write_file"]
     # What a model sends when the \n in "\n".join(...) arrives as a real line break
     result = write("functions/lines.py", 'def join(items):\n    return "\n".join(items)\n')
@@ -379,8 +379,8 @@ def test_line_breaks_inside_strings_are_repaired(builder_home):
         write("functions/bad.py", "def f(:\n    pass\n")
 
 
-def test_try_tool_shows_the_error_and_its_line(builder_home):
-    write, try_tool = tools()["write_file"], load_function("functions/builder.try_tool")
+def test_try_tool_shows_the_error_and_its_line(flow_home):
+    write, try_tool = tools()["write_file"], load_function("functions/flow.try_tool")
     write("functions/calc.py", 'from modulus.core.resources.tool import function\n\n'
                                '@function("Halve a number")\ndef halve(n: int) -> float:\n    return n / 0\n')
     assert try_tool("functions/calc.halve", '{"n": 4}') == \
@@ -391,11 +391,11 @@ def test_try_tool_shows_the_error_and_its_line(builder_home):
         try_tool("functions/calc.halve", "[1]")
 
 
-def test_the_build_check_catches_tools_that_wont_load(builder_home):
+def test_the_build_check_catches_tools_that_wont_load(flow_home):
     t = tools()
     before = t["baseline"]("")
-    (builder_home / "functions/broken.py").write_text("import nonexistent_package\n\ndef go(x: str) -> str:\n    return x\n")
-    load_function("functions/builder.create_agent")("user", "Uses it", "Use go.", tools=["functions/broken.go"])
+    (flow_home / "functions/broken.py").write_text("import nonexistent_package\n\ndef go(x: str) -> str:\n    return x\n")
+    load_function("functions/flow.create_agent")("user", "Uses it", "Use go.", tools=["functions/broken.go"])
 
     class Ctx:
         outputs = {"baseline": before}
@@ -412,28 +412,28 @@ def test_a_web_node_was_once_called_chat():
     assert old.nodes["page"].type == new.nodes["page"].type == "web"
 
 
-def test_create_deployment_names_each_chat(builder_home):
-    create = load_function("functions/builder.create_deployment")
+def test_create_deployment_names_each_chat(flow_home):
+    create = load_function("functions/flow.create_deployment")
     create("both", "x", "build", web=True, port=8300)
-    nodes = load_project(builder_home).deployments["both"].nodes
+    nodes = load_project(flow_home).deployments["both"].nodes
     assert {(n.type, n.name) for n in nodes.values()} == {("terminal", "terminal"), ("web", "chat"), ("flow", "build")}
     create("page", "x", "build", terminal=False, web=True, port=8301)
-    assert "[web.chat]" in (builder_home / "deployments/page.toml").read_text()
+    assert "[web.chat]" in (flow_home / "deployments/page.toml").read_text()
 
 
-def test_the_build_check_wants_new_tools_tried(builder_home):
+def test_the_build_check_wants_new_tools_tried(flow_home):
     t = tools()
     before = t["baseline"]("")
     t["write_file"]("functions/calc.py", 'from modulus.core.resources.tool import function\n\n'
                                          '@function("Double a number")\ndef double(n: int) -> int:\n    return n * 2\n')
-    load_function("functions/builder.create_agent")("doubler", "Doubles", "Use double.", tools=["functions/calc.double"])
+    load_function("functions/flow.create_agent")("doubler", "Doubles", "Use double.", tools=["functions/calc.double"])
 
     class Ctx:
         outputs = {"baseline": before}
     verdict = json.loads(t["check"]("", Ctx()))
     assert verdict["problems"] == ["functions/calc.py: double hasn't been tried since it was written: call try_tool "
                                    "with realistic arguments, check the result is right, and fix it if it isn't"]
-    assert load_function("functions/builder.try_tool")("functions/calc.double", '{"n": 4}') == "It returned: 8"
+    assert load_function("functions/flow.try_tool")("functions/calc.double", '{"n": 4}') == "It returned: 8"
     assert json.loads(t["check"]("", Ctx())) == {"ok": True}
 
 
@@ -591,7 +591,7 @@ def test_events_from_many_threads_never_deadlock_the_status_line():
         assert not any(thread.is_alive() for thread in threads), "the status line and the events deadlocked"
 
 
-def test_modulus_flow_command_ensures_home_and_runs_builder(tmp_path, monkeypatch):
+def test_modulus_flow_command_ensures_home_and_runs_flow(tmp_path, monkeypatch):
     from typer.testing import CliRunner
     from modulus.cli.main import app
 
@@ -615,21 +615,21 @@ def test_modulus_flow_command_ensures_home_and_runs_builder(tmp_path, monkeypatc
     monkeypatch.setattr(flow_mod, "run", fake_run)
     result = CliRunner().invoke(app, ["flow", "-p", "build a weather app", "--max-cost", "1.5"])
     assert result.exit_code == 0, result.output
-    assert seen["deployment"] == "builder"
+    assert seen["deployment"] == "flow"
     assert seen["cwd"] == home_dir
-    assert (home_dir / "deployments" / "builder.toml").is_file()
+    assert (home_dir / "deployments" / "flow.toml").is_file()
     assert seen["kwargs"]["prompt"] == "build a weather app"
     assert seen["kwargs"]["max_cost"] == 1.5
     assert seen["kwargs"]["open_browser"] is False
 
 
-def test_builder_undo_restores_modified_and_deletes_new_files(tmp_path):
+def test_flow_undo_restores_modified_and_deletes_new_files(tmp_path):
     import importlib.util
     import time
     from modulus.cli.commands.init import init_home
 
     init_home(tmp_path, quiet=True)
-    spec = importlib.util.spec_from_file_location("test_builder_undo_mod", tmp_path / "functions" / "builder.py")
+    spec = importlib.util.spec_from_file_location("test_flow_undo_mod", tmp_path / "functions" / "flow.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
@@ -650,3 +650,32 @@ def test_builder_undo_restores_modified_and_deletes_new_files(tmp_path):
     # create_flow supports max_cost
     mod.create_flow("budgeted", "A flow with a budget", ["demo"], max_cost=1.25)
     assert "max_cost = 1.25" in (tmp_path / "flows" / "budgeted.toml").read_text(encoding="utf-8")
+
+
+def test_init_home_migrates_legacy_builder_files(tmp_path):
+    """Upgrading an older ~/.modulus removes retired builder files and updates flows/build.toml."""
+    from modulus.cli.commands.init import _RETIRED_HOME_FILES
+
+    # Simulate an older home directory before the builder -> flow rename
+    (tmp_path / "modulus.toml").write_text('[vars]\nSTRONG_MODEL = "custom-model"\n', encoding="utf-8")
+    for rel in _RETIRED_HOME_FILES:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# legacy\n", encoding="utf-8")
+    (tmp_path / "flows").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "flows" / "build.toml").write_text('[flow]\nstart = "builder"\n[step.builder]\nagent = "builder"\n',
+                                                   encoding="utf-8")
+
+    # Even with update=False (as ensure_flow calls it), legacy files are migrated
+    init_home(tmp_path, quiet=True)
+
+    for rel in _RETIRED_HOME_FILES:
+        assert not (tmp_path / rel).exists(), f"{rel} should have been removed"
+    assert (tmp_path / "deployments" / "flow.toml").is_file()
+    assert (tmp_path / "agents" / "flow.toml").is_file()
+    assert (tmp_path / "functions" / "flow.py").is_file()
+    build_toml = (tmp_path / "flows" / "build.toml").read_text(encoding="utf-8")
+    assert 'agent = "flow"' in build_toml
+    assert 'agent = "builder"' not in build_toml
+    # User's modulus.toml is preserved
+    assert 'STRONG_MODEL = "custom-model"' in (tmp_path / "modulus.toml").read_text(encoding="utf-8")

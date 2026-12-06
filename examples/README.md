@@ -8,7 +8,7 @@ An example is a self-contained Modulus project: `modulus.toml`, plus `agents/`, 
 
 `modulus run` serves the example's deployment and opens its chat page in your browser. `modulus config` opens the node editor to change its agent, flow and deployment.
 
-For more starting points, `modulus init research` creates a project with three agents in a loop (see the [Quickstart](../README.md#quickstart)), and `modulus run builder` builds an application from a description.
+For more starting points, `modulus init research` creates a project with three agents in a loop (see the [Quickstart](../README.md#quickstart)), and `modulus flow` builds an application from a description.
 
 ## memory
 

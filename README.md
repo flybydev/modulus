@@ -17,7 +17,7 @@ Inspired by infrastructure-as-code tools like Terraform, Modulus brings the same
 - [Agent orchestration in Modulus](#agent-orchestration-in-modulus): the idea, and what you can build
 - [Installation](#installation) and [Quickstart](#quickstart)
 - [Modulus code](#modulus-code): the coding agent, feature by feature
-- [The flow builder](#the-flow-builder): an application that builds applications
+- [Modulus Flow](#modulus-flow): an application that builds applications
 - [Documentation](#documentation): the full reference, by topic
 - [Design principles](#design-principles), [Roadmap](#roadmap), [License](#license), [Contributing](#contributing)
 
@@ -107,7 +107,7 @@ Providers: Anthropic (Claude), OpenAI, Google Gemini (with an AI Studio key, or 
 
 **Code with it.** From inside a repository, `modulus code` opens the coding agent. The first time, it creates your home project (`~/.modulus`) and asks which providers to use, where each key is, and which model each tier runs. See [Modulus code](#modulus-code).
 
-**Build with it.** `modulus run builder` opens a chat with the flow builder. Describe an application ("a science trivia quiz I can chat with") and it writes the agents, flows and deployment into `~/.modulus`, tries them, and fixes what's wrong. Then `modulus run` runs what it made, and `modulus config` opens it as node graphs.
+**Build with it.** `modulus flow` opens a chat with Modulus Flow. Describe an application ("a science trivia quiz I can chat with") and it writes the agents, flows and deployment into `~/.modulus`, tries them, and fixes what's wrong. Then `modulus run` runs what it made, and `modulus config` opens it as node graphs.
 
 **Start from an example.** `modulus init research` creates a project in `research/` with the researcher, analyst and verifier loop above, and a deployment that serves it:
 
@@ -304,9 +304,9 @@ To judge a change, run the eval before and after: `modulus eval evals/coder.toml
 1. It notes the problems the project already has, then writes the application. `create_agent`, `create_flow` and `create_deployment` write whole files from a few arguments, so the model never types boilerplate; agents get a model tier (`cheap`, `mid`, `strong`, or `local` for Ollama), helpers they can hand work to, and a budget.
 2. Each file is checked as it's written. Python tools are loaded the way a running agent would load them, so a missing import is caught at once. `try_tool` runs a tool on example arguments, and `try_flow` runs a flow on an example message with real models (at most $0.50 a run).
 3. The project is checked like `modulus verify`, and every tool must have been tried since its last change.
-4. A reviewer reads the application against your request, tries it, and approves it or sends the builder back, up to three rounds.
+4. A reviewer reads the application against your request, tries it, and approves it or sends Flow back, up to three rounds.
 
-Follow-ups build on what it made ("now give it a chat page too"), and everything it writes is ordinary files, to edit in `modulus config` like any other. The builder's prompt covers choosing tiers, splitting work between agents, routing reliably and checking work without a model, and it can build a coding agent on the coder's design, beside the coder.
+Follow-ups build on what it made ("now give it a chat page too"), and everything it writes is ordinary files, to edit in `modulus config` like any other. Flow's prompt covers choosing tiers, splitting work between agents, routing reliably and checking work without a model, and it can build a coding agent on the coder's design, beside the coder.
 
 ## Documentation
 
@@ -346,7 +346,7 @@ Working on Modulus itself? [AGENTS.md](AGENTS.md) explains how the code is organ
 - [x] Parallel steps and concurrent conversations
 - [x] Pausing and resuming, run history and replay
 - [x] Evals
-- [x] `modulus code` and the flow builder, built from all of the above
+- [x] `modulus code` and `modulus flow`, built from all of the above
 - [ ] A repository of nodes and flows to download
 - [ ] Deployment nodes that pull and push data outside Modulus (schedules, webhooks, MQTT)
 

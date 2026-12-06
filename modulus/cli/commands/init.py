@@ -164,7 +164,7 @@ def init(directory: str):
     print("  modulus run      serve deployments/default.toml (needs OPENAI_API_KEY)")
 
 
-# The files `modulus init` puts in ~/.modulus: the flow builder
+# The files `modulus init` puts in ~/.modulus: Modulus Flow and the coder
 HOME_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "home"
 
 
@@ -255,29 +255,49 @@ def _fill_gcp_project(path: Path) -> Optional[str]:
     return project
 
 
+# Superseded home-template files removed on update or migration from older installs
+_RETIRED_HOME_FILES = (
+    "deployments/builder.toml",
+    "agents/builder.toml",
+    "agents/builder_review.toml",
+    "prompts/builder.prompt",
+    "prompts/builder_review.prompt",
+    "functions/builder.py",
+)
+
+
 def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = False) -> None:
     """
-    Create the home project (~/.modulus, or $MODULUS_HOME) with the flow builder, or add the
-    builder's files to one that exists. Files already there are left as they are, unless `update`:
-    then the builder's files are replaced with this version's (modulus.toml is still kept).
+    Create the home project (~/.modulus, or $MODULUS_HOME) with Modulus Flow, or add Flow's
+    files to one that exists. Files already there are left as they are, unless `update`:
+    then Flow's files are replaced with this version's (modulus.toml is still kept).
     """
     from modulus.core.project import home
 
     root = Path(root) if root else home()
     existed = (root / "modulus.toml").is_file()
-    added, updated = [], []
+    migrating = any((root / p).is_file() for p in _RETIRED_HOME_FILES)
+    added, updated, removed = [], [], []
+    if update or migrating:
+        for rel in _RETIRED_HOME_FILES:
+            stale = root / rel
+            if stale.is_file():
+                stale.unlink()
+                removed.append(rel)
     for source in sorted(HOME_TEMPLATE.rglob("*")):
         if not source.is_file() or "__pycache__" in source.parts:
             continue
-        target = root / source.relative_to(HOME_TEMPLATE)
+        rel = source.relative_to(HOME_TEMPLATE).as_posix()
+        target = root / rel
         if target.exists():
-            if update and target.name != "modulus.toml" and target.read_bytes() != source.read_bytes():
+            replace = update or (migrating and rel == "flows/build.toml")
+            if replace and target.name != "modulus.toml" and target.read_bytes() != source.read_bytes():
                 shutil.copyfile(source, target)
-                updated.append(target.relative_to(root).as_posix())
+                updated.append(rel)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
-        added.append(target.relative_to(root).as_posix())
+        added.append(rel)
     if update and "modulus.toml" not in added and (root / "modulus.toml").is_file():
         merged = merge_settings((root / "modulus.toml").read_text(encoding="utf-8"),
                                 (HOME_TEMPLATE / "modulus.toml").read_text(encoding="utf-8"))
@@ -297,7 +317,7 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
     if quiet:
         print(f"{'Added the coder to' if existed else 'Created'} {root}")
         return
-    if existed and not added and not updated:
+    if existed and not added and not updated and not removed:
         print(f"{root} is already set up" + (" and up to date" if update else " (--update brings Modulus Flow up to date)"))
         return
     print(f"{'Updated Modulus Flow in' if existed else 'Created'} {root}")
@@ -305,6 +325,8 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
         print(f"  + {path}")
     for path in updated:
         print(f"  ~ {path}")
+    for path in removed:
+        print(f"  - {path}")
     print("  modulus flow          describe an application, and Modulus Flow writes it here")
     print("  modulus run           pick a deployment to run")
     print("  modulus config        pick a deployment to edit")

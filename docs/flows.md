@@ -54,7 +54,7 @@ The first step gets the request as it is. Every other step gets the request and 
 | Step setting | |
 | --- | --- |
 | `previous_answer = false` | Leave its previous answer out on later rounds: for loops that hand it new work each round. |
-| `keep_context = true` | Carry on its whole conversation across rounds (what it read, the tools it called), sent only what came back since, with the same system prompt so a provider's prompt cache still covers the rest. The coder's lead and the builder work this way. |
+| `keep_context = true` | Carry on its whole conversation across rounds (what it read, the tools it called), sent only what came back since, with the same system prompt so a provider's prompt cache still covers the rest. The coder's lead and Flow work this way. |
 | `input = "{request}"` | On a flow step: what the inner flow gets, as a template. |
 | `timeout`, `retries`, `retry_delay`, `on_error` | See [when a step fails](#when-a-step-fails). |
 

@@ -2,12 +2,12 @@
 description = "Modulus Flow: describe an application, and Flow designs, builds and optimizes its agents, flows and deployment"
 
 # Chat with Modulus Flow in the terminal: `modulus flow`
-[terminal.builder]
+[terminal.flow]
 title = "Modulus Flow"
 input = "build"
 # /undo puts back files the last request changed, and deletes files it created
-undo = "functions/builder.undo"
+undo = "functions/flow.undo"
 
 [flow.build]
 flow = "build"
-input = "builder"
+input = "flow"

@@ -1,21 +1,21 @@
 [flow]
 description = "Write the agents, flows and deployment a request describes, check them until they work, and review them"
 start = "baseline"
-# How many times the builder is sent back, by the checks or by the reviewer
+# How many times Flow is sent back, by the checks or by the reviewer
 max_rounds = 3
 on_max_rounds = "give_up"
-# The most one request may cost, in dollars, across the builder, the reviewer and the flows they try
+# The most one request may cost, in dollars, across Flow, the reviewer and the flows they try
 max_cost = 8.0
 
-# The problems the project already had, so only the ones the builder causes count
+# The problems the project already had, so only the ones Flow causes count
 [step.baseline]
 type = "function"
-function = "functions/builder.baseline"
+function = "functions/flow.baseline"
 timeout = 300
-next = ["builder"]
+next = ["flow"]
 
-[step.builder]
-agent = "builder"
+[step.flow]
+agent = "flow"
 # Sent back, it carries on its own conversation rather than starting over
 keep_context = true
 next = ["check"]
@@ -24,29 +24,29 @@ next = ["check"]
 # when nothing new is wrong
 [step.check]
 type = "function"
-function = "functions/builder.check"
+function = "functions/flow.check"
 timeout = 300
 next = [
     { to = "review", if = { json = "ok", value = true } },
-    { to = "builder", else = true },
+    { to = "flow", else = true },
 ]
 
 # Reads the application against the request (and can try it) before it's reported
 [step.review]
-agent = "builder_review"
+agent = "flow_review"
 routes = [
     { label = "approved", to = "done", when = "It does what was asked, robustly enough to use" },
-    { label = "revise", to = "builder", when = "Something asked for is missing or wrong, or it would break or cost far too much in use" },
+    { label = "revise", to = "flow", when = "Something asked for is missing or wrong, or it would break or cost far too much in use" },
 ]
 
 [step.done]
 type = "template"
-template = "{from.builder}"
+template = "{from.flow}"
 
-# Reached when the builder is sent back too often: its summary, and what's still wrong
+# Reached when Flow is sent back too often: its summary, and what's still wrong
 [step.give_up]
 type = "template"
-template = """{from.builder}
+template = """{from.flow}
 
 ---
 

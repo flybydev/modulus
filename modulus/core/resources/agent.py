@@ -86,7 +86,7 @@ SUMMARY_REQUEST = (
     "any tools: answer with the summary only.")
 
 
-# The agent whose tool is running, so a tool that runs models itself (the builder's try_flow) can spend
+# The agent whose tool is running, so a tool that runs models itself (Flow's try_flow) can spend
 # from that agent's budget and report under it
 _running: "contextvars.ContextVar[Optional[Agent]]" = contextvars.ContextVar("modulus_running_agent", default=None)
 

@@ -24,7 +24,7 @@ Every command works on the project in the current folder when it has a `modulus.
 | `modulus run --setup` | Ask the project's setup questions (`[setup]` in `modulus.toml`) again. |
 | `modulus apply [deployment]` | Update running deployments from the files on disk without restarting them, and start the project's deployments that aren't running yet. With none running, pull the Ollama models the agents use. |
 | `modulus code` | The coding agent, on the folder you're in: `modulus run coder` in the home project, creating it the first time. Takes the same `-p`, `--output-format`, `--max-cost`, `--continue`, `--resume` and `--setup`. See [Modulus code](../README.md#modulus-code). |
-| `modulus flow` | Modulus Flow, the flow builder, on the home project (`modulus run builder`, creating it the first time). Takes `--setup`, `--open`, `--continue` (`-c`), `--resume` (`-r`), `-p` (`--print`), `--output-format`, `--max-cost`. See [Modulus Flow](../README.md#modulus-flow). |
+| `modulus flow` | Modulus Flow, on the home project (`modulus run flow`, creating it the first time). Takes `--setup`, `--open`, `--continue` (`-c`), `--resume` (`-r`), `-p` (`--print`), `--output-format`, `--max-cost`. See [Modulus Flow](../README.md#modulus-flow). |
 
 ## Runs
 

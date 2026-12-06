@@ -1,7 +1,7 @@
 # Reads what Modulus Flow made against the request before it's reported, and sends it back when it falls short
 [agent]
 description = "Reviews an application Modulus Flow wrote against the request: design, prompts, tools, routing, cost"
-prompt = "@file:prompts/builder_review.prompt"
+prompt = "@file:prompts/flow_review.prompt"
 llm = "strong"
 tools = ["list_project", "read_file", "search", "try_tool", "try_flow"]
 max_tool_iterations = 30
@@ -35,20 +35,20 @@ effort = "@var:EFFORT_CHEAP"
 
 [tool.list_project]
 type = "function"
-function = "functions/builder.list_project"
+function = "functions/flow.list_project"
 
 [tool.read_file]
 type = "function"
-function = "functions/builder.read_file"
+function = "functions/flow.read_file"
 
 [tool.search]
 type = "function"
-function = "functions/builder.search"
+function = "functions/flow.search"
 
 [tool.try_tool]
 type = "function"
-function = "functions/builder.try_tool"
+function = "functions/flow.try_tool"
 
 [tool.try_flow]
 type = "function"
-function = "functions/builder.try_flow"
+function = "functions/flow.try_flow"

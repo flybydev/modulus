@@ -39,7 +39,7 @@ def eval_command(file: str, cases: Optional[List[str]] = None, runs: int = 1, ma
         spec.max_cost = max_cost
     from modulus.core.project import home
     if Path.cwd().resolve() == home().resolve() and not (Path("deployments") / f"{spec.deployment}.toml").is_file():
-        # The home project's applications (the coder, the builder) are added the first time they're used
+        # The home project's applications (the coder, Flow) are added the first time they're used
         from modulus.cli.commands.init import init_home
         init_home(Path.cwd(), quiet=True)
     text = output_format != "json"

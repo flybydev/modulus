@@ -1,8 +1,8 @@
 # Modulus Flow: describe an application, and it writes the agents, flows, deployment and tools.
-# See prompts/builder.prompt for how it works, and flows/build.toml for the checks around it.
+# See prompts/flow.prompt for how it works, and flows/build.toml for the checks around it.
 [agent]
 description = "Writes agents, flows and deployments into this project from a description, and tries them"
-prompt = "@file:prompts/builder.prompt"
+prompt = "@file:prompts/flow.prompt"
 llm = "strong"
 tools = ["list_project", "read_file", "search", "create_agent", "create_flow", "create_deployment", "write_file",
          "edit_file", "try_tool", "try_flow", "check_project"]
@@ -49,44 +49,44 @@ tool_result_chars = 1500
 
 [tool.list_project]
 type = "function"
-function = "functions/builder.list_project"
+function = "functions/flow.list_project"
 
 [tool.read_file]
 type = "function"
-function = "functions/builder.read_file"
+function = "functions/flow.read_file"
 
 [tool.search]
 type = "function"
-function = "functions/builder.search"
+function = "functions/flow.search"
 
 [tool.create_agent]
 type = "function"
-function = "functions/builder.create_agent"
+function = "functions/flow.create_agent"
 
 [tool.create_flow]
 type = "function"
-function = "functions/builder.create_flow"
+function = "functions/flow.create_flow"
 
 [tool.create_deployment]
 type = "function"
-function = "functions/builder.create_deployment"
+function = "functions/flow.create_deployment"
 
 [tool.write_file]
 type = "function"
-function = "functions/builder.write_file"
+function = "functions/flow.write_file"
 
 [tool.edit_file]
 type = "function"
-function = "functions/builder.edit_file"
+function = "functions/flow.edit_file"
 
 [tool.try_tool]
 type = "function"
-function = "functions/builder.try_tool"
+function = "functions/flow.try_tool"
 
 [tool.try_flow]
 type = "function"
-function = "functions/builder.try_flow"
+function = "functions/flow.try_flow"
 
 [tool.check_project]
 type = "function"
-function = "functions/builder.check_project"
+function = "functions/flow.check_project"
