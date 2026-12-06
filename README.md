@@ -5,7 +5,7 @@ Modulus is a declarative framework for building applications out of AI agents. Y
 It comes with a serious application built entirely from those files: **`modulus code`**, a coding agent for your repositories in the terminal, in the style of Claude Code. It's the best demonstration of what the framework can do, and a starting point for your own.
 
 ```bash
-pip install -e .              # from a clone of this repository
+pip install flyby-modulus
 cd ~/code/my-project
 modulus code                  # a coding agent for this repository; the first run asks which models to use
 ```
@@ -90,7 +90,13 @@ Whatever you build gets the same machinery:
 Modulus is a Python package (Python 3.9 or later):
 
 ```bash
-git clone https://github.com/yourusername/modulus.git
+pip install flyby-modulus     # or: uv pip install flyby-modulus
+```
+
+Or from a clone of the repository:
+
+```bash
+git clone https://github.com/flybydev/modulus.git
 cd modulus
 pip install -e .              # or: uv pip install -e .
 ```
