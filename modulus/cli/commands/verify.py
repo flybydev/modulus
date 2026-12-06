@@ -106,6 +106,13 @@ def verify_provider(resources, config) -> Iterator[str]:
                 if str(resource.params.get("project", "")).startswith("@var:") else ""
             yield (f"Provider '{resource_name}' of type 'vertex' needs a Google Cloud project: set project{via}, "
                    f"or GOOGLE_CLOUD_PROJECT in the environment")
+        elif resource.type == "anthropic":
+            from modulus.cli.setup import anthropic_signed_in
+            has_env = any(os.environ.get(k) for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"))
+            has_profile = bool(_setting(resource.params.get("profile"), config))
+            if not provider_key(resource, config) and not has_env and not has_profile and not anthropic_signed_in():
+                yield (f"Provider '{resource_name}' of type 'anthropic' requires an 'api_key', "
+                       f"ANTHROPIC_API_KEY in modulus.toml's [vars] or the environment, or `ant auth login`")
         elif backend.requires_api_key and not provider_key(resource, config) and not any(os.environ.get(k) for k in backend.key_env):
             also = f" (or set {' or '.join(backend.key_env)} in the environment)" if backend.key_env else ""
             yield (f"Provider '{resource_name}' of type '{resource.type}' requires an 'api_key', or "

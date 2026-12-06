@@ -69,6 +69,7 @@ def verify(online: bool = typer.Option(False, help="Also check that Ollama serve
 
 @app.command()
 def plan() -> None:
+    """[Experimental] Show planned changes to project resources (state tracking is not yet implemented)."""
     commands.plan()
 
 @app.command()

@@ -140,3 +140,34 @@ def test_the_sdk_sends_what_the_api_expects():
     assert body["thinking"] == {"type": "adaptive"} and body["tools"][0]["name"] == "look"
     assert "fallbacks" not in body
     assert response.tool_calls[0].arguments == {"path": "a.py"} and response.input_tokens == 112
+
+
+def test_empty_api_key_falls_back_to_sdk_credentials(monkeypatch):
+    """An empty api_key passes None so the SDK resolves ANTHROPIC_API_KEY or `ant auth login`."""
+    import anthropic
+    seen = {}
+
+    def fake_client(**kwargs):
+        seen.update(kwargs)
+        return NS()
+
+    monkeypatch.setattr(anthropic, "Anthropic", fake_client)
+    AnthropicProvider("", {"profile": "work"}).connect()
+    assert seen["api_key"] is None and seen["profile"] == "work"
+
+
+def test_verify_anthropic_provider_checks_key_and_ant_auth_login(monkeypatch):
+    from modulus.cli import setup
+    from modulus.cli.commands.verify import verify_provider
+    from modulus.core.models.provider import ProviderConfig
+
+    for env in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE"):
+        monkeypatch.delenv(env, raising=False)
+    resources = {"main": ProviderConfig(name="main", type="anthropic", api_key=None, params={})}
+
+    monkeypatch.setattr(setup, "anthropic_signed_in", lambda: False)
+    errors = list(verify_provider(resources, {}))
+    assert len(errors) == 1 and "ant auth login" in errors[0]
+
+    monkeypatch.setattr(setup, "anthropic_signed_in", lambda: True)
+    assert list(verify_provider(resources, {})) == []

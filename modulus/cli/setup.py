@@ -103,7 +103,7 @@ def check_provider(provider: str, key: Optional[str], project: Optional[str] = N
     try:
         if provider == "anthropic":
             import anthropic
-            anthropic.Anthropic(api_key=key, max_retries=0, timeout=20).models.list(limit=1)
+            anthropic.Anthropic(api_key=key or None, max_retries=0, timeout=20).models.list(limit=1)
         elif provider == "openai":
             from openai import OpenAI
             next(iter(OpenAI(api_key=key, max_retries=0, timeout=20).models.list()), None)
@@ -122,6 +122,14 @@ def google_signed_in() -> bool:
         import google.auth
         google.auth.default(scopes=["https://www.googleapis.com/auth/cloud-platform"])
         return True
+    except Exception:
+        return False
+
+
+def anthropic_signed_in() -> bool:
+    try:
+        from anthropic._client import default_credentials
+        return default_credentials() is not None
     except Exception:
         return False
 
@@ -157,14 +165,21 @@ def ask_key(ask: Ask, root: Path, provider: str) -> Optional[str]:
     info = PROVIDERS[provider]
     env = info["key_env"]
     found = bool(os.environ.get(env))
+    cli_signed_in = provider == "anthropic" and anthropic_signed_in()
     while True:
+        options = [
+            f"The {env} environment variable ({'set now' if found else 'not set in this shell'})",
+            "Another environment variable",
+            "A file I already have: one holding only the key, or a .env file",
+            f"Type it now: hidden as you type, saved to {root / SECRETS_DIR / (provider + '.key')} (only you can read it)",
+        ]
+        if provider == "anthropic":
+            options.append(f"Your Anthropic CLI sign-in (`ant auth login`: {'signed in' if cli_signed_in else 'not signed in'})")
+        default = 1 if found else (5 if cli_signed_in else 4)
         how = ask.choice(
             f"\nHow should Modulus find your {info['label']} key? It records only where the key is, never the key.",
-            [f"The {env} environment variable ({'set now' if found else 'not set in this shell'})",
-             "Another environment variable",
-             "A file I already have: one holding only the key, or a .env file",
-             f"Type it now: hidden as you type, saved to {root / SECRETS_DIR / (provider + '.key')} (only you can read it)"],
-            default=1 if found else 4)
+            options,
+            default=default)
         if how == 1:
             reference, key = "", os.environ.get(env)
         elif how == 2:
@@ -178,12 +193,28 @@ def ask_key(ask: Ask, root: Path, provider: str) -> Optional[str]:
             if key is None:
                 ask.say("  Couldn't read a key there. Check the path" + (" and the name" if name else "") + ".")
                 continue
-        else:
+        elif how == 4:
             typed = ask.secret("  Paste or type the key (it won't show): ").strip()
             if not typed:
                 continue
             path = save_secret(root, provider, typed)
             reference, key = f"@file:{path}", typed
+        else:
+            reference, key = "", None
+            if not cli_signed_in:
+                ask.say("  Not signed in with `ant auth login` yet. Run `ant auth login` before running `modulus code`, or pick another way.")
+                if ask.choice("  Keep it anyway?", ["No, choose again", "Yes, I'll sign in"], 1) == 1:
+                    continue
+                return reference
+            ask.say("  Checking it works (listing models, which costs nothing)...")
+            problem = check_provider(provider, None)
+            if problem is None:
+                ask.say("  It works.")
+                return reference
+            ask.say(f"  That didn't work: {problem}")
+            if ask.choice("  Keep it anyway?", ["No, choose again", "Yes, keep it"], 1) == 2:
+                return reference
+            continue
         if not key:
             ask.say(f"  That isn't set in this shell. Set it before running `modulus code`, or pick another way.")
             if ask.choice("  Keep it anyway?", ["No, choose again", "Yes, I'll set it"], 1) == 1:
@@ -227,6 +258,8 @@ def _current_vars(path: Path) -> Dict[str, str]:
 
 def detected_providers() -> List[str]:
     found = [p for p, info in PROVIDERS.items() if info["key_env"] and os.environ.get(info["key_env"])]
+    if "anthropic" not in found and anthropic_signed_in():
+        found.append("anthropic")
     if google_signed_in():
         found.append("vertex")
     return found
@@ -311,8 +344,11 @@ def run_setup(root: Path, ask: Optional[Ask] = None) -> Dict[str, str]:
     for provider in picked:
         reference = values.get(f"{provider.upper()}_API_KEY")
         if reference is not None:
-            where = reference or f"the {PROVIDERS[provider]['key_env']} environment variable"
-            ask.say(f"  {provider} key: {where.replace('@env:', 'environment variable ').replace('@file:', 'file ')}")
+            if provider == "anthropic" and not reference and not os.environ.get("ANTHROPIC_API_KEY") and anthropic_signed_in():
+                ask.say("  anthropic: signed in with `ant auth login`")
+            else:
+                where = reference or f"the {PROVIDERS[provider]['key_env']} environment variable"
+                ask.say(f"  {provider} key: {where.replace('@env:', 'environment variable ').replace('@file:', 'file ')}")
     ask.say("")
     return values
 

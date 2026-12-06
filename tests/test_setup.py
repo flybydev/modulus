@@ -210,3 +210,16 @@ def test_print_mode_doesnt_wait_on_standard_input_that_never_ends(monkeypatch):
     os.write(write, b"diff --git a/x b/x\n")
     os.close(write)
     assert code_module.piped_input(wait=0.2).startswith("diff --git")
+
+
+def test_anthropic_cli_login_is_detected_and_selectable(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(setup, "anthropic_signed_in", lambda: True)
+    monkeypatch.setattr(setup, "google_signed_in", lambda: False)
+    assert "anthropic" in setup.detected_providers()
+    checked = []
+    monkeypatch.setattr(setup, "check_provider", lambda p, key, *a: checked.append((p, key)) or None)
+    ask, shown = scripted("")   # Enter picks default (option 5: ant auth login)
+    assert setup.ask_key(ask, tmp_path, "anthropic") == ""
+    assert checked == [("anthropic", None)]
+    assert any("ant auth login" in line for line in shown)

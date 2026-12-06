@@ -61,7 +61,7 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 
 | `type` | | Key |
 | --- | --- | --- |
-| `anthropic` | Claude (LLMs) | `ANTHROPIC_API_KEY` |
+| `anthropic` | Claude (LLMs) | `ANTHROPIC_API_KEY` or `ant auth login` |
 | `openai` | OpenAI (LLMs, embeddings) | `OPENAI_API_KEY` |
 | `gemini` | Gemini with a Google AI Studio key (LLMs, embeddings) | `GEMINI_API_KEY` |
 | `vertex` | Gemini on Vertex AI, signing in with your Google Cloud credentials (LLMs, embeddings) | none: `gcloud auth application-default login`, or a service account |

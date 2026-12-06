@@ -27,6 +27,7 @@ def flatten_project(project):
     return flat
 
 def plan():
+    print(f"{Fore.YELLOW}[modulus] note: 'modulus plan' is experimental (apply does not record state yet, so all resources are shown as new).{Style.RESET_ALL}")
     config_resources = flatten_project(load_project("."))
 
     # TODO: `apply` doesn't record state yet, so everything is planned as new

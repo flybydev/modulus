@@ -52,8 +52,9 @@ Releasing Modulus to PyPI as `flyby-modulus`, with `modulus code` as a peer to C
   clean virtualenv outside the repository.
 - [ ] Consider optional extras (`flyby-modulus[anthropic]`, `[gemini]`, `[ollama]`, `[pdf]`) so the base
   install stays lean.
-- [ ] Finish, hide or mark as experimental `modulus plan` (it diffs against `.modulus.state.toml`,
-  which nothing writes, so everything shows as new) and `modulus destroy` (a stub).
+- [x] Mark `modulus plan` as experimental (it diffs against `.modulus.state.toml`, which nothing
+  writes yet, so everything shows as new).
+- [ ] Finish, hide or mark as experimental `modulus destroy` (currently a stub).
 
 ### Validation
 

@@ -28,7 +28,8 @@ PROVIDER_MID = "@var:PROVIDER"
 PROVIDER_STRONG = "@var:PROVIDER"
 # Where each provider's key is: "@env:NAME" (an environment variable), "@file:path" (a file holding
 # only the key) or "@file:path#NAME" (NAME in a .env file). Only where it is, never the key itself.
-# Empty: the provider's usual environment variable (ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY)
+# Empty: the provider's usual environment variable (ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY),
+# or for Anthropic, an `ant auth login` profile
 ANTHROPIC_API_KEY = ""
 GEMINI_API_KEY = ""
 OPENAI_API_KEY = ""

@@ -18,9 +18,16 @@ class AnthropicProvider(Provider):
     def connect(self):
         super().connect()
         # Without an api_key the SDK finds one itself (ANTHROPIC_API_KEY, or an `ant auth login` profile).
+        # Pass None rather than "" so the SDK does not treat an empty var as an explicit credential.
         # Overloaded and rate-limited requests are retried with backoff, a few more times than the SDK's 2
-        self._client = anthropic.Anthropic(api_key=self.api_key, base_url=self.params.get("base_url"),
-                                           max_retries=int(self.params.get("max_retries", 4)))
+        kwargs = {
+            "api_key": self.api_key or None,
+            "base_url": self.params.get("base_url"),
+            "max_retries": int(self.params.get("max_retries", 4)),
+        }
+        if not self.api_key and self.params.get("profile"):
+            kwargs["profile"] = self.params["profile"]
+        self._client = anthropic.Anthropic(**kwargs)
 
     @property
     def first_party(self) -> bool:
