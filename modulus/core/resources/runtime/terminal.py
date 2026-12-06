@@ -378,8 +378,6 @@ class Activity:
         if state is not None:
             state.tool, state.tool_args, state.tool_started, state.log = None, "", None, None
         result = str(e.get("result") or "").strip()
-        if e.get("is_error") and result.startswith("Error: ValueError: "):
-            result = result[len("Error: ValueError: "):]
         lines = result.splitlines()
         if e.get("diff") and not e.get("is_error"):
             self._print_diff(depth, lines[0] if lines else "Changed", e["diff"])
@@ -557,6 +555,29 @@ class Activity:
         return Group(*parts)
 
 
+_COMPLETER_SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".modulus"}
+
+
+def _workspace_files(root: str) -> List[str]:
+    """List workspace files for @file completion, preferring git ls-files (respects .gitignore)."""
+    import subprocess
+    try:
+        res = subprocess.run(
+            ["git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard"],
+            capture_output=True, text=True, timeout=2.0,
+        )
+        if res.returncode == 0:
+            return [line.replace(os.sep, "/") for line in res.stdout.splitlines() if line]
+    except Exception:
+        pass
+    files: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _COMPLETER_SKIP and not d.startswith("."))
+        for name in sorted(filenames):
+            files.append(os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/"))
+    return files
+
+
 class TerminalChat:
     """
     Chat with a deployment through its terminal node. `source` is a LiveDeployment (reloaded before
@@ -681,7 +702,18 @@ class TerminalChat:
                     pass
 
                 class _Completer(Completer):
-                    SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".modulus"}
+                    def __init__(self):
+                        self._cache_root: Optional[str] = None
+                        self._cache_at: float = 0.0
+                        self._cache_files: List[str] = []
+
+                    def _files(self, root: str) -> List[str]:
+                        now = time.monotonic()
+                        if self._cache_root != root or (now - self._cache_at) > 5.0:
+                            self._cache_files = _workspace_files(root)
+                            self._cache_root = root
+                            self._cache_at = now
+                        return self._cache_files
 
                     def get_completions(self, document, complete_event):
                         before = document.text_before_cursor
@@ -695,15 +727,12 @@ class TerminalChat:
                             prefix = word[1:]
                             root = os.environ.get("MODULUS_CWD") or os.getcwd()
                             found = 0
-                            for dirpath, dirnames, filenames in os.walk(root):
-                                dirnames[:] = sorted(d for d in dirnames if d not in self.SKIP)
-                                for fn in sorted(filenames):
-                                    rel = os.path.relpath(os.path.join(dirpath, fn), root)
-                                    if rel.startswith(prefix):
-                                        yield Completion("@" + rel, start_position=-len(word))
-                                        found += 1
-                                        if found >= 40:
-                                            return
+                            for rel in self._files(root):
+                                if rel.startswith(prefix):
+                                    yield Completion("@" + rel, start_position=-len(word))
+                                    found += 1
+                                    if found >= 40:
+                                        return
 
                 kb = KeyBindings()
 
@@ -734,7 +763,8 @@ class TerminalChat:
                         event.app.exit(exception=KeyboardInterrupt, style="class:aborting")
 
                 try:
-                    hist_dir = Path.home() / ".modulus" / "history"
+                    home = Path(os.environ.get("MODULUS_HOME") or (Path.home() / ".modulus"))
+                    hist_dir = home / "history"
                     hist_dir.mkdir(parents=True, exist_ok=True)
                     history = FileHistory(str(hist_dir / f"{self.deployment.name}.txt"))
                 except OSError:

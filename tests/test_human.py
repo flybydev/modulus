@@ -128,18 +128,16 @@ def test_other_choice_does_not_prefix_match_yes(monkeypatch):
     assert asked["answer"] == "yes, after running pytest"
 
 
-def test_tool_done_strips_value_error_prefix():
-    from modulus.core.resources.runtime.terminal import Activity
+def test_tool_value_error_omits_exception_type():
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.llm.messages import ToolCall
 
-    out = io.StringIO()
-    console = Console(file=out, width=100, color_system=None)
-    activity = Activity(console, False, None)
-    activity._on_tool_done({
-        "name": "run_command",
-        "result": "Error: ValueError: the person declined to run this command",
-        "is_error": True,
-        "depth": 0,
-    })
-    text = out.getvalue()
-    assert "the person declined to run this command" in text
-    assert "ValueError" not in text
+    class _FailTool:
+        def call(self, _args):
+            raise ValueError("the person declined to run this command")
+
+    agent = Agent("a", llm=None, tools={"run_command": _FailTool()})
+    res = agent._run_tool(ToolCall("1", "run_command", {}))
+    assert res.is_error is True
+    assert res.content == "Error: the person declined to run this command"
+    assert "ValueError" not in res.content

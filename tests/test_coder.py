@@ -481,6 +481,36 @@ def test_web_search_parses_results_and_asks_once_per_host(repo, monkeypatch):
     server.shutdown()
 
 
+def test_web_search_reports_blocked_captcha_page(repo, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    body = b'<html><body><div class="anomaly-modal">Please complete the CAPTCHA</div></body></html>'
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/html/"
+    search_fn = code("web_search")
+    monkeypatch.setitem(search_fn.__globals__, "_var",
+                        lambda k: url if k == "WEB_SEARCH_URL" else ("allow" if k == "WEB_SEARCH" else None))
+    monkeypatch.setitem(search_fn.__globals__, "_public_host", lambda host: None)
+    try:
+        with pytest.raises(ValueError, match="blocked"):
+            search_fn("modulus")
+    finally:
+        server.shutdown()
+
+
 def test_undo_puts_back_the_files_the_last_task_changed(repo):
     import time
     from types import SimpleNamespace

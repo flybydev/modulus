@@ -1312,8 +1312,12 @@ def web_search(query: Annotated[str, "What to search for"],
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise ValueError(f"couldn't search {host}: {getattr(e, 'reason', e)}")
 
-    hits = _parse_search_results(body.decode(charset, errors="replace"), max_results)
+    html = body.decode(charset, errors="replace")
+    hits = _parse_search_results(html, max_results)
     if not hits:
+        lower = html.lower()
+        if any(m in lower for m in ("anomaly-modal", "captcha", "unusual traffic", "challenge-form", "botnet")):
+            raise ValueError(f"search via {host} was blocked (CAPTCHA or rate limit)")
         return f"No results for {q!r}."
     lines = []
     for i, (title, href, snippet) in enumerate(hits, 1):

@@ -368,6 +368,8 @@ class Agent:
             raise
         except ToolArgumentError as e:
             return ToolResult(call.id, call.name, f"Error: invalid arguments: {e}", is_error=True)
+        except ValueError as e:
+            return ToolResult(call.id, call.name, f"Error: {e}", is_error=True)
         except Exception as e:
             # Report tool failures to the model so it can recover, rather than crashing the task
             return ToolResult(call.id, call.name, f"Error: {type(e).__name__}: {e}", is_error=True)

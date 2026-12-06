@@ -224,3 +224,60 @@ def test_pick_session_reprompts_on_invalid_input(tmp_path, monkeypatch, capsys):
     assert "No session matching 'bogus'" in out
     # Picking s1 moves it to the top for --continue
     assert run_cmd.session_for("demo", ws, carry_on=True) == s1
+
+
+def test_workspace_files_respects_gitignore(tmp_path):
+    import subprocess
+    from modulus.core.resources.runtime.terminal import _workspace_files
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text("ignored.txt\nbuild/\n")
+    (tmp_path / "tracked.py").write_text("x = 1\n")
+    (tmp_path / "untracked.py").write_text("y = 2\n")
+    (tmp_path / "ignored.txt").write_text("secret\n")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "out.bin").write_text("bin\n")
+
+    files = _workspace_files(str(tmp_path))
+    assert "tracked.py" in files
+    assert "untracked.py" in files
+    assert "ignored.txt" not in files
+    assert "build/out.bin" not in files
+
+
+def test_input_history_uses_modulus_home(tmp_path, monkeypatch):
+    import pytest
+    pytest.importorskip("prompt_toolkit")
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "custom_home"))
+    chat, _ = _chat()
+    session = chat._prompt()
+    assert session is not None
+    assert str(tmp_path / "custom_home" / "history") in str(session.history.filename)
+
+
+def test_multiline_input_keybindings(tmp_path, monkeypatch):
+    import pytest
+    pytest.importorskip("prompt_toolkit")
+    from prompt_toolkit.input.defaults import create_pipe_input
+    from prompt_toolkit.output.defaults import DummyOutput
+
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+    chat, _ = _chat()
+    session = chat._prompt()
+    assert session is not None
+
+    with create_pipe_input() as pipe:
+        session.app.input = pipe
+        session.app.output = DummyOutput()
+
+        # Enter submits
+        pipe.send_text("hello\r")
+        assert session.prompt() == "hello"
+
+        # Trailing backslash + Enter inserts a newline instead of submitting
+        pipe.send_text("line1\\\rline2\r")
+        assert session.prompt() == "line1\nline2"
+
+        # Ctrl+C clears non-empty input, then next text submits cleanly
+        pipe.send_text("discard me\x03kept\r")
+        assert session.prompt() == "kept"
