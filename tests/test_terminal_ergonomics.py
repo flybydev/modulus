@@ -37,6 +37,73 @@ def test_bang_runs_shell_command_in_workspace(tmp_path, monkeypatch):
     assert "exit 3" in buf.getvalue()
 
 
+def test_bang_prints_rich_markup_literally_and_times_out(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    chat, buf = _chat()
+    assert chat.handle("!printf '[/x] [bold]hi[/bold]\\n'") is True
+    out = buf.getvalue()
+    assert "[/x]" in out and "[bold]hi[/bold]" in out
+
+    buf.truncate(0)
+    buf.seek(0)
+    chat.run_shell("sleep 5", timeout=0.2)
+    assert "Timed out" in buf.getvalue()
+
+
+def test_prompt_session_survives_missing_private_vt100_cache(monkeypatch):
+    import sys
+    import types
+
+    # Fake prompt_toolkit modules so this runs whether or not prompt_toolkit is installed,
+    # while simulating a future version that removed _IS_PREFIX_OF_LONGER_MATCH_CACHE.
+    fake_pt = types.ModuleType("prompt_toolkit")
+
+    class FakeSession:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    fake_pt.PromptSession = FakeSession
+    fake_comp = types.ModuleType("prompt_toolkit.completion")
+    fake_comp.Completer = object
+    fake_comp.Completion = lambda *a, **kw: (a, kw)
+    fake_hist = types.ModuleType("prompt_toolkit.history")
+    fake_hist.FileHistory = lambda p: p
+    fake_hist.InMemoryHistory = lambda: []
+    fake_kb = types.ModuleType("prompt_toolkit.key_binding")
+
+    class FakeKB:
+        def add(self, *keys):
+            return lambda fn: fn
+
+    fake_kb.KeyBindings = FakeKB
+    fake_keys = types.ModuleType("prompt_toolkit.keys")
+    fake_keys.Keys = SimpleNamespace(ControlJ="c-j")
+    fake_styles = types.ModuleType("prompt_toolkit.styles")
+    fake_styles.Style = SimpleNamespace(from_dict=lambda d: d)
+    fake_input = types.ModuleType("prompt_toolkit.input")
+    fake_ansi = types.ModuleType("prompt_toolkit.input.ansi_escape_sequences")
+    fake_ansi.ANSI_SEQUENCES = {}
+    # vt100_parser without _IS_PREFIX_OF_LONGER_MATCH_CACHE
+    fake_vt = types.ModuleType("prompt_toolkit.input.vt100_parser")
+
+    for name, mod in {
+        "prompt_toolkit": fake_pt,
+        "prompt_toolkit.completion": fake_comp,
+        "prompt_toolkit.history": fake_hist,
+        "prompt_toolkit.key_binding": fake_kb,
+        "prompt_toolkit.keys": fake_keys,
+        "prompt_toolkit.styles": fake_styles,
+        "prompt_toolkit.input": fake_input,
+        "prompt_toolkit.input.ansi_escape_sequences": fake_ansi,
+        "prompt_toolkit.input.vt100_parser": fake_vt,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    chat, _ = _chat()
+    session = chat._prompt_session()
+    assert isinstance(session, FakeSession)
+
+
 def test_compact_summarizes_older_turns_and_keeps_recent():
     from modulus.core.resources.memory.memory import Turn
     mem = LocalConversationMemory("conv", max_turns=10)

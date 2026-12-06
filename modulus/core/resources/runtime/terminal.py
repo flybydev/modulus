@@ -652,8 +652,8 @@ class TerminalChat:
         if getattr(self, "_session", None) is None:
             try:
                 from prompt_toolkit import PromptSession
+                from prompt_toolkit.completion import Completer, Completion
                 from prompt_toolkit.history import FileHistory, InMemoryHistory
-                from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
                 from prompt_toolkit.key_binding import KeyBindings
                 from prompt_toolkit.keys import Keys
                 from prompt_toolkit.styles import Style
@@ -664,17 +664,21 @@ class TerminalChat:
                     pass
                 self._session = False
             else:
-                from prompt_toolkit.completion import Completer, Completion
-                from prompt_toolkit.input.vt100_parser import _IS_PREFIX_OF_LONGER_MATCH_CACHE
-
                 # Map Kitty CSI u and xterm modifyOtherKeys Shift/Alt/Ctrl+Enter sequences to newline.
                 # Overwrite prompt_toolkit's defaults (which map \x1b[27;2;13~ and \x1b[27;5;13~ to ControlM).
-                for seq in (
-                    "\x1b[13;2u", "\x1b[13;3u", "\x1b[13;5u", "\x1b[13;6u",
-                    "\x1b[27;2;13~", "\x1b[27;3;13~", "\x1b[27;5;13~", "\x1b[27;6;13~",
-                ):
-                    ANSI_SEQUENCES[seq] = Keys.ControlJ
-                _IS_PREFIX_OF_LONGER_MATCH_CACHE.clear()
+                # Uses a private vt100_parser cache checked against prompt_toolkit 3.0.x; if a future
+                # version renames it, carry on without Shift+Enter (trailing-backslash newline still works).
+                try:
+                    from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
+                    from prompt_toolkit.input.vt100_parser import _IS_PREFIX_OF_LONGER_MATCH_CACHE
+                    for seq in (
+                        "\x1b[13;2u", "\x1b[13;3u", "\x1b[13;5u", "\x1b[13;6u",
+                        "\x1b[27;2;13~", "\x1b[27;3;13~", "\x1b[27;5;13~", "\x1b[27;6;13~",
+                    ):
+                        ANSI_SEQUENCES[seq] = Keys.ControlJ
+                    _IS_PREFIX_OF_LONGER_MATCH_CACHE.clear()
+                except Exception:
+                    pass
 
                 class _Completer(Completer):
                     SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".modulus"}
@@ -869,20 +873,62 @@ class TerminalChat:
         self.console.print(Text(f"  Forgot the last request ({forgotten} saved turn{'s' if forgotten != 1 else ''})", style="dim"))
         self.last = None
 
-    def run_shell(self, command: str) -> None:
+    def run_shell(self, command: str, timeout: float = 120.0) -> None:
         """Run a shell command directly in the workspace without a model turn (!command)."""
+        import signal
         import subprocess
         if not command:
             self.console.print(Text("  Usage: !command (runs a shell command directly in this folder)", style="dim"))
             return
         cwd = os.environ.get("MODULUS_CWD") or os.getcwd()
-        result = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True)
-        out = (result.stdout or "") + (result.stderr or "")
-        if out.strip():
-            for line in out.rstrip().splitlines():
-                self.console.print("  " + line)
-        if result.returncode != 0:
-            self.console.print(Text(f"  exit {result.returncode}", style="yellow"))
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+        timed_out = threading.Event()
+
+        def _kill_group():
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+        def _on_timeout():
+            timed_out.set()
+            _kill_group()
+
+        timer = threading.Timer(timeout, _on_timeout)
+        timer.daemon = True
+        timer.start()
+        try:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                self.console.print(Text("  " + raw.rstrip("\r\n")))
+            proc.wait()
+        except KeyboardInterrupt:
+            _kill_group()
+            self.console.print(Text("  Stopped", style="yellow"))
+            return
+        finally:
+            timer.cancel()
+            if proc.stdout is not None:
+                proc.stdout.close()
+        if timed_out.is_set():
+            self.console.print(Text(f"  Timed out after {int(timeout)}s", style="yellow"))
+        elif proc.returncode != 0:
+            self.console.print(Text(f"  exit {proc.returncode}", style="yellow"))
 
     def compact(self) -> None:
         """Collapse older turns in every conversation memory for this session."""
