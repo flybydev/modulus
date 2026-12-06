@@ -72,3 +72,74 @@ def test_the_terminal_chat_asks_and_passes_the_answer_back(monkeypatch):
     assert agent.last_tool_calls[0].result == "deleted"
     text = out.getvalue()
     assert "Question" in text and "Delete everything?" in text and "1. yes  2. no" in text and "⎿  yes" in text
+
+
+def _run_choose(keys, choices):
+    parser = TomlParser()
+    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+
+    class Source:
+        deployment = Deployment(config, {})
+
+    chat = TerminalChat(Source(), "t", console=Console(file=io.StringIO(), width=100, color_system=None))
+    it = iter(keys)
+    return chat._choose(choices, read_key=lambda: next(it))
+
+
+def test_choose_arrow_keys_and_ignores_random_text():
+    choices = ["yes", "no"]
+    # Random keys are ignored; Down moves to "no", Enter confirms it
+    assert _run_choose(["x", "y", "z", "down", "enter"], choices) == "no"
+    # Quick-pick by number (including N+1 for Other)
+    assert _run_choose(["2"], choices) == "no"
+    assert _run_choose(["1"], choices) == "yes"
+    assert _run_choose(["3"], choices) is None
+    # Navigating to the "Other" option returns None so the caller prompts for free text
+    assert _run_choose(["down", "down", "enter"], choices) is None
+    # Ctrl+C and Esc cancel
+    with pytest.raises(KeyboardInterrupt):
+        _run_choose(["c-c"], choices)
+    with pytest.raises(KeyboardInterrupt):
+        _run_choose(["escape"], choices)
+
+
+def test_other_choice_does_not_prefix_match_yes(monkeypatch):
+    import threading
+    from modulus.core.resources.runtime.terminal import Activity
+
+    parser = TomlParser()
+    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+
+    class Source:
+        deployment = Deployment(config, {})
+
+    out = io.StringIO()
+    console = Console(file=out, width=100, color_system=None, force_terminal=True)
+    chat = TerminalChat(Source(), "t", console=console)
+    chat.interactive = True
+    monkeypatch.setattr(chat, "_choose", lambda choices: None)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "yes, after running pytest")
+
+    class FakeEvent:
+        cancel = threading.Event()
+
+    asked = {"question": "Run it?", "choices": ["yes", "no"], "answer": None, "done": threading.Event()}
+    chat._answer(asked, None, Activity(console, False, chat.reports), FakeEvent())
+    assert asked["answer"] == "yes, after running pytest"
+
+
+def test_tool_done_strips_value_error_prefix():
+    from modulus.core.resources.runtime.terminal import Activity
+
+    out = io.StringIO()
+    console = Console(file=out, width=100, color_system=None)
+    activity = Activity(console, False, None)
+    activity._on_tool_done({
+        "name": "run_command",
+        "result": "Error: ValueError: the person declined to run this command",
+        "is_error": True,
+        "depth": 0,
+    })
+    text = out.getvalue()
+    assert "the person declined to run this command" in text
+    assert "ValueError" not in text

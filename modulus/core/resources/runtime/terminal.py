@@ -378,6 +378,8 @@ class Activity:
         if state is not None:
             state.tool, state.tool_args, state.tool_started, state.log = None, "", None, None
         result = str(e.get("result") or "").strip()
+        if e.get("is_error") and result.startswith("Error: ValueError: "):
+            result = result[len("Error: ValueError: "):]
         lines = result.splitlines()
         if e.get("diff") and not e.get("is_error"):
             self._print_diff(depth, lines[0] if lines else "Changed", e["diff"])
@@ -1100,19 +1102,27 @@ class TerminalChat:
         self.console.print(Text.assemble(("⏺ ", "yellow"), ("Question", "bold yellow")))
         for line in str(asked["question"]).strip().splitlines():
             self.console.print(Text("  " + line))
-        if choices:
-            listed = "  ".join(f"{n}. {c}" for n, c in enumerate(choices, 1))
-            self.console.print(Text(f"  {listed}   (or type what to do instead)", style="dim"))
         try:
             if not self.interactive:
+                if choices:
+                    listed = "  ".join(f"{n}. {c}" for n, c in enumerate(choices, 1))
+                    self.console.print(Text(f"  {listed}   (or type what to do instead)", style="dim"))
                 line = sys.stdin.readline()
                 if not line:
                     raise EOFError
-                typed = line.rstrip("\n")
+                answer = pick(line.rstrip("\n"), choices) or "(no answer)"
+            elif choices and self.console.is_terminal:
+                picked = self._choose(choices)
+                if picked is None:
+                    # Explicitly chose "Other": read without main chat history and don't prefix-match choices
+                    answer = input("  › ").strip() or "(no answer)"
+                else:
+                    answer = picked
             else:
-                session = self._prompt_session()
-                typed = session.prompt("  › ") if session is not None else input("  › ")
-            answer = pick(typed, choices) or "(no answer)"
+                if choices:
+                    listed = "  ".join(f"{n}. {c}" for n, c in enumerate(choices, 1))
+                    self.console.print(Text(f"  {listed}   (or type what to do instead)", style="dim"))
+                answer = pick(input("  › "), choices) or "(no answer)"
         except (KeyboardInterrupt, EOFError):
             # Ctrl+C here stops the request, as it does anywhere else while it runs
             event.cancel.set()
@@ -1124,6 +1134,113 @@ class TerminalChat:
         self.reports.status("working", "Working", force=True)
         if live is not None:
             live.start()
+
+    def _choose(self, choices: List[str], read_key=None, write=None) -> Optional[str]:
+        """
+        Interactive arrow-key menu for `choices`, plus a final numbered option to type a custom answer.
+        Returns the chosen string, or None when the user picks "Other (type what to do instead)".
+        Raises KeyboardInterrupt on Esc / Ctrl+C / Ctrl+D.
+        """
+        items = list(choices) + ["Other (type what to do instead)"]
+        if read_key is not None:
+            return self._choose_loop(choices, items, read_key, write or (lambda _s: None))
+
+        try:
+            import select
+            import termios
+            import tty
+        except ImportError:
+            listed = "  ".join(f"{n}. {c}" for n, c in enumerate(choices, 1))
+            self.console.print(Text(f"  {listed}   (or type what to do instead)", style="dim"))
+            return pick(input("  › "), choices) or "(no answer)"
+
+        fd = sys.stdin.fileno()
+        old = termios.tcgetattr(fd)
+
+        def _read_tty_key() -> str:
+            ch = os.read(fd, 1)
+            if not ch or ch == b"\x04":
+                return "c-d"
+            if ch == b"\x03":
+                return "c-c"
+            if ch in (b"\r", b"\n"):
+                return "enter"
+            if ch == b"\t":
+                return "tab"
+            if ch == b"\x1b":
+                if not select.select([fd], [], [], 0.05)[0]:
+                    return "escape"
+                b1 = os.read(fd, 1)
+                if b1 == b"[":
+                    b2 = os.read(fd, 1) if select.select([fd], [], [], 0.05)[0] else b""
+                    if b2 == b"A":
+                        return "up"
+                    if b2 == b"B":
+                        return "down"
+                    if b2 == b"Z":
+                        return "s-tab"
+                elif b1 == b"O":
+                    b2 = os.read(fd, 1) if select.select([fd], [], [], 0.05)[0] else b""
+                    if b2 == b"A":
+                        return "up"
+                    if b2 == b"B":
+                        return "down"
+                return ""
+            return ch.decode("utf-8", errors="ignore")
+
+        def _write(s: str) -> None:
+            sys.stdout.write(s)
+            sys.stdout.flush()
+
+        tty.setraw(fd)
+        try:
+            return self._choose_loop(choices, items, _read_tty_key, _write)
+        finally:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+    @staticmethod
+    def _choose_loop(choices: List[str], items: List[str], read_key, write) -> Optional[str]:
+        index = 0
+        total_lines = len(items) + 1
+        max_num = min(len(items), 9)
+        drawn = False
+
+        def render() -> None:
+            nonlocal drawn
+            buf = [f"\r\x1b[{total_lines - 1}A"] if drawn else []
+            for i, label in enumerate(items):
+                num = f"{i + 1}. "
+                if i == index:
+                    buf.append(f"\x1b[2K\x1b[1;36m  ❯ {num}{label}\x1b[0m\r\n")
+                else:
+                    buf.append(f"\x1b[2K    {num}{label}\r\n")
+            buf.append(f"\x1b[2K\x1b[2m  ↑/↓ choose · enter confirm · 1-{max_num} quick pick · esc cancel\x1b[0m")
+            write("".join(buf))
+            drawn = True
+
+        def erase() -> None:
+            if drawn:
+                write(f"\r\x1b[{total_lines - 1}A\x1b[J")
+
+        try:
+            render()
+            while True:
+                key = read_key()
+                if key in ("up", "k", "s-tab"):
+                    index = (index - 1) % len(items)
+                    render()
+                elif key in ("down", "j", "tab"):
+                    index = (index + 1) % len(items)
+                    render()
+                elif key == "enter":
+                    return None if index == len(choices) else choices[index]
+                elif key in ("c-c", "c-d", "escape"):
+                    raise KeyboardInterrupt()
+                elif len(key) == 1 and "1" <= key <= str(max_num):
+                    idx = int(key) - 1
+                    return None if idx == len(choices) else choices[idx]
+        finally:
+            erase()
 
     def print_reply(self, event, activity: Activity) -> None:
         elapsed = time.monotonic() - activity.started
