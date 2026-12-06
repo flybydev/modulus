@@ -261,7 +261,7 @@ Skills are found in the home project's `skills/` (every project), the project's 
 
 Agents can work with PDFs, Word files (.docx) and text files three ways:
 
-- **A file named in the chat**: give the agent the tools `functions/documents.read_document` and `functions/documents.find_documents` (in the home project), and tell it to read the file the person names before answering. The flow builder makes such apps on request ("an app that answers questions about PDFs I name").
+- **A file named in the chat**: give the agent the tools `functions/documents.read_document` and `functions/documents.find_documents` (in the home project), and tell it to read the file the person names before answering. Modulus Flow makes such apps on request ("an app that answers questions about PDFs I name").
 - **The same file every time**: a `read_file` step before the agent (`path = "~/Documents/handbook.pdf"`), so every request arrives with the document's text.
 - **Many or long documents**: a vector memory with `sources = ["~/Documents/manuals/*.pdf"]`, so the agent gets the parts that match each request.
 

@@ -11,7 +11,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Annotated, Any, Dict, List, Literal, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 from modulus.core.resources.tool import function
 
@@ -146,6 +146,8 @@ def _checked_path(path: str) -> str:
 
 # What each file's last write was told was wrong with it, to notice when writing it again didn't help
 _last_problems: Dict[str, List[str]] = {}
+# Previous contents of files written during this session, so /undo can put them back
+_undo_log: List[Tuple[float, str, Optional[str]]] = []
 
 
 def _write(relative: str, content: str) -> str:
@@ -170,8 +172,10 @@ def _write(relative: str, content: str) -> str:
 
     target = ROOT / relative
     existed = target.exists()
+    previous = target.read_text(encoding="utf-8") if existed else None
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content if content.endswith("\n") else content + "\n", encoding="utf-8")
+    _undo_log.append((time.time(), relative, previous))
     result = f"{'Replaced' if existed else 'Created'} {relative}."
     if folder == "functions" and repaired:
         result += (f" (Line breaks inside strings on line(s) {', '.join(map(str, repaired))} were real new lines, "
@@ -419,11 +423,14 @@ def create_agent(name: Annotated[str, "Lowercase, e.g. weather"],
           "it; the last one's answer is the reply. For loops, routes or branches, use write_file instead")
 def create_flow(name: Annotated[str, "Lowercase, e.g. weather"],
                 description: Annotated[str, "One line: what it does"],
-                agents: Annotated[List[str], "The agents, in order. Often just one"]) -> str:
+                agents: Annotated[List[str], "The agents, in order. Often just one"],
+                max_cost: Annotated[float, "Most one request may cost, in dollars (0: no limit)"] = 0) -> str:
     _checked_path(f"flows/{name}.toml")
     if not agents:
         raise ValueError("A flow needs at least one agent")
     lines = ["[flow]", f"description = {_toml_string(description)}"]
+    if max_cost:
+        lines.append(f"max_cost = {float(max_cost)}")
     seen: Dict[str, int] = {}
     steps = []
     for agent in agents:
@@ -608,3 +615,35 @@ def check(text: str, ctx) -> str:
     return json.dumps({"ok": False, "problems": new,
                        "note": "These problems appeared after your changes. Fix each one with write_file, "
                                "then give your summary again."}, indent=1)
+
+
+def undo(since: float) -> str:
+    """
+    /undo in the terminal chat: put back files changed since `since` and delete files created since `since`.
+    """
+    earliest: Dict[str, Optional[str]] = {}
+    for ts, relative, previous in _undo_log:
+        if ts >= since and relative not in earliest:
+            earliest[relative] = previous
+    if not earliest:
+        return "No files changed since the last request started."
+    restored, deleted = [], []
+    for relative, previous in sorted(earliest.items()):
+        target = ROOT / relative
+        if previous is None:
+            try:
+                target.unlink()
+                deleted.append(relative)
+            except OSError:
+                pass
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(previous, encoding="utf-8")
+            restored.append(relative)
+    _undo_log[:] = [entry for entry in _undo_log if entry[0] < since]
+    lines = []
+    if restored:
+        lines.append(f"Put back {len(restored)} file(s): {', '.join(restored[:10])}")
+    if deleted:
+        lines.append(f"Deleted {len(deleted)} new file(s): {', '.join(deleted[:10])}")
+    return "\n".join(lines) or "No files changed since the last request started."

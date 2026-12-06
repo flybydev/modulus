@@ -589,3 +589,64 @@ def test_events_from_many_threads_never_deadlock_the_status_line():
         for thread in threads:
             thread.join(max(0.1, deadline - time.monotonic()))
         assert not any(thread.is_alive() for thread in threads), "the status line and the events deadlocked"
+
+
+def test_modulus_flow_command_ensures_home_and_runs_builder(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+    from modulus.cli.main import app
+
+    home_dir = tmp_path / "home"
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    monkeypatch.setenv("MODULUS_HOME", str(home_dir))
+    monkeypatch.chdir(work_dir)
+
+    seen = {}
+
+    def fake_run(deployment_name=None, **kwargs):
+        seen["deployment"] = deployment_name
+        seen["cwd"] = Path.cwd()
+        seen["kwargs"] = kwargs
+        return True
+
+    import importlib
+
+    flow_mod = importlib.import_module("modulus.cli.commands.flow")
+    monkeypatch.setattr(flow_mod, "run", fake_run)
+    result = CliRunner().invoke(app, ["flow", "-p", "build a weather app", "--max-cost", "1.5"])
+    assert result.exit_code == 0, result.output
+    assert seen["deployment"] == "builder"
+    assert seen["cwd"] == home_dir
+    assert (home_dir / "deployments" / "builder.toml").is_file()
+    assert seen["kwargs"]["prompt"] == "build a weather app"
+    assert seen["kwargs"]["max_cost"] == 1.5
+    assert seen["kwargs"]["open_browser"] is False
+
+
+def test_builder_undo_restores_modified_and_deletes_new_files(tmp_path):
+    import importlib.util
+    import time
+    from modulus.cli.commands.init import init_home
+
+    init_home(tmp_path, quiet=True)
+    spec = importlib.util.spec_from_file_location("test_builder_undo_mod", tmp_path / "functions" / "builder.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Write a file before the undo window, then modify it and create a new file inside the window
+    mod.write_file("prompts/demo.prompt", "original prompt")
+    since = time.time() + 0.001
+    time.sleep(0.01)
+    mod.write_file("prompts/demo.prompt", "updated prompt")
+    mod.write_file("prompts/fresh.prompt", "brand new prompt")
+
+    summary = mod.undo(since)
+    assert "Put back 1 file(s): prompts/demo.prompt" in summary
+    assert "Deleted 1 new file(s): prompts/fresh.prompt" in summary
+    assert (tmp_path / "prompts" / "demo.prompt").read_text(encoding="utf-8").strip() == "original prompt"
+    assert not (tmp_path / "prompts" / "fresh.prompt").exists()
+    # Calling undo again has nothing left to revert
+    assert "No files changed" in mod.undo(since)
+    # create_flow supports max_cost
+    mod.create_flow("budgeted", "A flow with a budget", ["demo"], max_cost=1.25)
+    assert "max_cost = 1.25" in (tmp_path / "flows" / "budgeted.toml").read_text(encoding="utf-8")

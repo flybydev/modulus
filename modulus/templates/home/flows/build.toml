@@ -11,6 +11,7 @@ max_cost = 8.0
 [step.baseline]
 type = "function"
 function = "functions/builder.baseline"
+timeout = 300
 next = ["builder"]
 
 [step.builder]
@@ -24,6 +25,7 @@ next = ["check"]
 [step.check]
 type = "function"
 function = "functions/builder.check"
+timeout = 300
 next = [
     { to = "review", if = { json = "ok", value = true } },
     { to = "builder", else = true },

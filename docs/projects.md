@@ -29,9 +29,9 @@ A Modulus project is a folder of TOML files. File names are the names things are
 
 Commands work on the project in the current folder when it has a `modulus.toml`, and otherwise on your home project: `~/.modulus`, or the folder `$MODULUS_HOME` names. `--project <folder>` (`-p`) picks one explicitly.
 
-The home project holds the applications that come with Modulus (the coder and the flow builder) and whatever the builder makes for you. Keeping everything there means any application can use any agent or flow, wherever you run `modulus` from. `modulus init` creates it, `modulus code` creates it the first time it runs, and `modulus init --update` brings the coder's and builder's files up to date with a newer Modulus, keeping your `modulus.toml` and adding only settings it doesn't have yet.
+The home project holds the applications that come with Modulus (Modulus Code and Modulus Flow) and whatever Flow makes for you. Keeping everything there means any application can use any agent or flow, wherever you run `modulus` from. `modulus init` creates it, `modulus code` and `modulus flow` create it the first time they run, and `modulus init --update` brings their files up to date with a newer Modulus, keeping your `modulus.toml` and adding only settings it doesn't have yet.
 
-A project usually holds several applications (deployments), so `modulus run` and `modulus config` work on one at a time: name it (`modulus run builder`), or choose from the list they show. `--all` runs every deployment, or shows every file in the editor.
+A project usually holds several applications (deployments), so `modulus run` and `modulus config` work on one at a time: name it (`modulus run <deployment>`), or choose from the list they show. `--all` runs every deployment, or shows every file in the editor.
 
 The folder a command was started in is kept as `MODULUS_CWD`, so applications that work on files where you are (like the coder, in your repository) know where that is, even though the command runs from the project.
 

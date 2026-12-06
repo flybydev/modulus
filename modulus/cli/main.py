@@ -25,8 +25,8 @@ def main(ctx: typer.Context,
     # The folder the command was started in, before moving to the project: tools like the coder's
     # work on it ("the repository you ran `modulus run coder` in")
     os.environ["MODULUS_CWD"] = os.getcwd()
-    if ctx.invoked_subcommand == "code":
-        # The coder lives in the home project (created if it isn't there yet), wherever it's started from
+    if ctx.invoked_subcommand in ("code", "flow"):
+        # The coder and Flow live in the home project (created if it isn't there yet), wherever they're started from
         root = Path(project).resolve() if project else home()
         root.mkdir(parents=True, exist_ok=True)
         os.chdir(root)
@@ -45,17 +45,17 @@ def main(ctx: typer.Context,
 
 @app.command()
 def init(ctx: typer.Context,
-         directory: Optional[str] = typer.Argument(None, help="Where to create it (default: ~/.modulus, with the flow builder)"),
-         ollama: Optional[str] = typer.Option(None, help="The Ollama server the flow builder uses, e.g. http://192.168.1.10:11434"),
-         update: bool = typer.Option(False, "--update", help="Bring the flow builder's files in ~/.modulus up to date")) -> None:
-    """Create a project: ~/.modulus with the flow builder, or a research example in another folder."""
+         directory: Optional[str] = typer.Argument(None, help="Where to create it (default: ~/.modulus, with Modulus Code and Modulus Flow)"),
+         ollama: Optional[str] = typer.Option(None, help="The Ollama server Modulus Flow uses, e.g. http://192.168.1.10:11434"),
+         update: bool = typer.Option(False, "--update", help="Bring Modulus Code and Modulus Flow files in ~/.modulus up to date")) -> None:
+    """Create a project: ~/.modulus with Modulus Code and Modulus Flow, or a research example in another folder."""
     directory = directory or ctx.obj
     commands.init(directory) if directory else commands.init_home(ollama_url=ollama, update=update)
 
 @app.command()
 def new(name: str = typer.Argument(..., help="The new deployment's name"),
         description: str = typer.Option("", help="One line: what it's for")) -> None:
-    """Create an empty deployment, then build it with `modulus config <name>` (or `modulus run builder`)."""
+    """Create an empty deployment, then build it with `modulus config <name>` (or `modulus flow`)."""
     if not commands.new_deployment(name, description):
         raise typer.Exit(1)
     typer.echo(f"  modulus config {name}   to build it as node graphs")
@@ -84,6 +84,21 @@ def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questi
                                                   "in dollars")) -> None:
     """Open the coding agent on the folder you're in. The first time, it asks which providers and models to use."""
     if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume):
+        raise typer.Exit(1)
+
+
+@app.command()
+def flow(setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
+         open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser"),
+         carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation in this folder"),
+         resume: bool = typer.Option(False, "--resume", "-r", help="Pick a recent conversation in this folder to resume"),
+         prompt: Optional[str] = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
+                                              "the answer (text piped in is added to it)"),
+         output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
+         max_cost: Optional[float] = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, "
+                                                  "in dollars")) -> None:
+    """Open Modulus Flow to design, build and optimize Modulus applications. The first time, it asks which providers and models to use."""
+    if not commands.flow(setup, open_browser, carry_on, prompt, output_format, max_cost, resume):
         raise typer.Exit(1)
 
 

@@ -298,13 +298,13 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
         print(f"{'Added the coder to' if existed else 'Created'} {root}")
         return
     if existed and not added and not updated:
-        print(f"{root} is already set up" + (" and up to date" if update else " (--update brings the builder up to date)"))
+        print(f"{root} is already set up" + (" and up to date" if update else " (--update brings Modulus Flow up to date)"))
         return
-    print(f"{'Updated the flow builder in' if existed else 'Created'} {root}")
+    print(f"{'Updated Modulus Flow in' if existed else 'Created'} {root}")
     for path in added:
         print(f"  + {path}")
     for path in updated:
         print(f"  ~ {path}")
-    print("  modulus run builder   describe an application, and the builder writes it here")
+    print("  modulus flow          describe an application, and Modulus Flow writes it here")
     print("  modulus run           pick a deployment to run")
     print("  modulus config        pick a deployment to edit")

@@ -1,4 +1,4 @@
-# The flow builder: describe an application, and it writes the agents, flows, deployment and tools.
+# Modulus Flow: describe an application, and it writes the agents, flows, deployment and tools.
 # See prompts/builder.prompt for how it works, and flows/build.toml for the checks around it.
 [agent]
 description = "Writes agents, flows and deployments into this project from a description, and tries them"

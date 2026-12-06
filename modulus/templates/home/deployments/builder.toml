@@ -1,10 +1,12 @@
 [deployment]
-description = "Describe an application, and the builder writes its agents, flows and deployment"
+description = "Modulus Flow: describe an application, and Flow designs, builds and optimizes its agents, flows and deployment"
 
-# Chat with the builder in the terminal: `modulus run builder`
+# Chat with Modulus Flow in the terminal: `modulus flow`
 [terminal.builder]
-title = "Flow builder"
+title = "Modulus Flow"
 input = "build"
+# /undo puts back files the last request changed, and deletes files it created
+undo = "functions/builder.undo"
 
 [flow.build]
 flow = "build"

@@ -48,7 +48,7 @@ def choose_deployment(project, name: Optional[str], command: str,
             print(f"{Fore.RED}Skipping {path}: {error}{Style.RESET_ALL}")
     if not names:
         print(f"{Fore.RED}{project.root} has no deployments yet. Add one to deployments/, or build one with "
-              f"`modulus run builder`.{Style.RESET_ALL}")
+              f"`modulus flow`.{Style.RESET_ALL}")
         return None
     if len(names) == 1:
         return names[0]

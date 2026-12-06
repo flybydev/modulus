@@ -7,6 +7,7 @@ from .code import code
 from .config import config
 from .destroy import destroy
 from .eval import eval_command
+from .flow import flow
 from .init import init, init_home
 from .new import new_deployment
 from .plan import plan

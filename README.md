@@ -297,9 +297,9 @@ The coder is files in `~/.modulus`: `agents/coder*.toml`, `flows/code.toml`, `de
 
 To judge a change, run the eval before and after: `modulus eval evals/coder.toml --runs 3` prints pass rate, time and cost per task, compared with the last run.
 
-## The flow builder
+## Modulus Flow
 
-`modulus run builder` chats with an application that builds applications. Describe what you want, and it plans, writes the agents, flows, deployment and any Python tools into your home project, and checks its work:
+`modulus flow` chats with Modulus Flow, an application that designs, builds and optimizes Modulus applications to run reliably and cheaply. Describe what you want, and it plans, writes the agents, flows, deployment and any Python tools into your home project, and checks its work:
 
 1. It notes the problems the project already has, then writes the application. `create_agent`, `create_flow` and `create_deployment` write whole files from a few arguments, so the model never types boilerplate; agents get a model tier (`cheap`, `mid`, `strong`, or `local` for Ollama), helpers they can hand work to, and a budget.
 2. Each file is checked as it's written. Python tools are loaded the way a running agent would load them, so a missing import is caught at once. `try_tool` runs a tool on example arguments, and `try_flow` runs a flow on an example message with real models (at most $0.50 a run).

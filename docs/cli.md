@@ -6,7 +6,7 @@ Every command works on the project in the current folder when it has a `modulus.
 
 | Command | |
 | --- | --- |
-| `modulus init` | Create the home project, with the coder and the flow builder. `--update` brings their files up to date with this version of Modulus, keeping your `modulus.toml`. `--ollama <url>` sets the Ollama server the builder's local agents use. |
+| `modulus init` | Create the home project, with the coder and Modulus Flow. `--update` brings their files up to date with this version of Modulus, keeping your `modulus.toml`. `--ollama <url>` sets the Ollama server Modulus Flow's local agents use. |
 | `modulus init <folder>` | Create a project in a folder, with a working example: a researcher, analyst and verifier in a loop, served on port 8080. |
 | `modulus new <name>` | Add an empty deployment to the project (`--description` for its one-line summary). |
 | `modulus config [deployment]` | Edit a deployment, its flows and agents as node graphs in the browser. `--all` shows every file; `--port`, `--no-open`, `--host`, `--allow-host`. See [the editor](editor.md). |
@@ -24,6 +24,7 @@ Every command works on the project in the current folder when it has a `modulus.
 | `modulus run --setup` | Ask the project's setup questions (`[setup]` in `modulus.toml`) again. |
 | `modulus apply [deployment]` | Update running deployments from the files on disk without restarting them, and start the project's deployments that aren't running yet. With none running, pull the Ollama models the agents use. |
 | `modulus code` | The coding agent, on the folder you're in: `modulus run coder` in the home project, creating it the first time. Takes the same `-p`, `--output-format`, `--max-cost`, `--continue`, `--resume` and `--setup`. See [Modulus code](../README.md#modulus-code). |
+| `modulus flow` | Modulus Flow, the flow builder, on the home project (`modulus run builder`, creating it the first time). Takes `--setup`, `--open`, `--continue` (`-c`), `--resume` (`-r`), `-p` (`--print`), `--output-format`, `--max-cost`. See [Modulus Flow](../README.md#modulus-flow). |
 
 ## Runs
 

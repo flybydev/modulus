@@ -1,6 +1,6 @@
-# Reads what the builder made against the request before it's reported, and sends it back when it falls short
+# Reads what Modulus Flow made against the request before it's reported, and sends it back when it falls short
 [agent]
-description = "Reviews an application the builder wrote against the request: design, prompts, tools, routing, cost"
+description = "Reviews an application Modulus Flow wrote against the request: design, prompts, tools, routing, cost"
 prompt = "@file:prompts/builder_review.prompt"
 llm = "strong"
 tools = ["list_project", "read_file", "search", "try_tool", "try_flow"]

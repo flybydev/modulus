@@ -4,7 +4,7 @@
 # Every agent, flow and deployment lives here, so any application can use any of them.
 #
 #   modulus run coder     a coding agent for the repository you start it in
-#   modulus run builder   describe an application and the flow builder writes it here
+#   modulus flow          describe an application and Modulus Flow writes it here
 #   modulus run           pick a deployment to run
 #   modulus config        pick a deployment to edit as node graphs
 #
@@ -13,13 +13,13 @@
 [vars]
 # The Ollama server the agents use: base_url = "@var:OLLAMA_URL"
 OLLAMA_URL = "http://localhost:11434"
-# The model the builder gives agents it makes to run locally on Ollama (model = "local")
+# The model Modulus Flow gives agents it makes to run locally on Ollama (model = "local")
 APP_MODEL = "qwen3:14b"
 
 # `modulus code` asks about these the first time it runs (`modulus code --setup` asks again), and
 # writes your answers here. Set CODER_SETUP back to "" to be asked again too.
 CODER_SETUP = ""
-# The provider the coder, the builder and the apps the builder makes use: "anthropic" (Claude),
+# The provider the coder, Modulus Flow and the apps Modulus Flow makes use: "anthropic" (Claude),
 # "vertex" (Gemini on Google Cloud, signs in with `gcloud auth application-default login`), "gemini"
 # (Gemini with a Google AI Studio key) or "openai". Each tier can use its own (PROVIDER_STRONG, ...)
 PROVIDER = "vertex"
@@ -36,10 +36,10 @@ OPENAI_API_KEY = ""
 # For vertex: your Google Cloud project (empty: GOOGLE_CLOUD_PROJECT) and location
 GCP_PROJECT = ""
 GCP_LOCATION = "global"
-# Three tiers of model. The coder's reviewer and the builder use MODEL_STRONG, where careful judgment
+# Three tiers of model. The coder's reviewer and Modulus Flow use MODEL_STRONG, where careful judgment
 # matters most; the coder's lead agent uses MODEL_MID; routing, searching, answers, small changes,
-# commits, and delegated worker tasks use MODEL_CHEAP. Agents the
-# builder makes pick a tier. For Claude, for example: claude-haiku-5-5, claude-sonnet-5-5 and claude-opus-5-5
+# commits, and delegated worker tasks use MODEL_CHEAP. Agents Modulus Flow
+# makes pick a tier. For Claude, for example: claude-haiku-5-5, claude-sonnet-5-5 and claude-opus-5-5
 MODEL_CHEAP = "gemini-4-hydrogen"
 MODEL_MID = "gemini-4-hydrogen"
 MODEL_STRONG = "gemini-4-carbon"
@@ -67,14 +67,14 @@ REVIEW_LINES = "60"
 # How many times one request's change may go to the reviewer; after that the tests decide
 REVIEW_ROUNDS = "1"
 
-# The questions `modulus code` (and `modulus run`) asks the first time: providers, keys, a model for each
-# tier, and how hard the models think. The answers go in [vars] above
+# The questions `modulus code`, `modulus flow` (and `modulus run`) ask the first time: providers, keys, a model
+# for each tier, and how hard the models think. The answers go in [vars] above
 [setup]
-title = "the Modulus coder"
+title = "Modulus Code and Modulus Flow"
 command = "modulus code --setup"
 done = "CODER_SETUP"
 tiers = [
-    { name = "STRONG", word = "strong", job = "the reviewer and the builder: careful judgment" },
+    { name = "STRONG", word = "strong", job = "the reviewer and Modulus Flow: careful judgment" },
     { name = "MID", word = "mid", job = "the lead coding agent: design, debugging, multi-file tasks" },
     { name = "CHEAP", word = "cheap", job = "routing, searching, answers, small changes, commits, and delegated work" },
 ]
