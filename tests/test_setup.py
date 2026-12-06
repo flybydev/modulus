@@ -51,15 +51,15 @@ def test_setup_records_where_keys_are_never_the_keys(tmp_path, monkeypatch):
     assert values["PROVIDER_STRONG"] == "anthropic" and values["MODEL_STRONG"] == "claude-opus-5-5"
     assert values["PROVIDER_MID"] == "vertex" and values["MODEL_CHEAP"] == "gemini-4-neon"
     assert 'GCP_PROJECT = "my-project"' in text and 'CODER_SETUP = "done"' in text
-    assert values["EFFORT_STRONG"] == "" and values["EFFORT_CHEAP"] == "low"
+    assert values["EFFORT_STRONG"] == "" and values["EFFORT_MID"] == "low" and values["EFFORT_CHEAP"] == "low"
     assert "# Three tiers of model" in text     # comments survive
     assert not setup.needs_setup(tmp_path)
 
     # The agents pick it up: the lead runs on Claude with the saved key, the triage agent on Vertex
     project = load_project(tmp_path)
-    assert project.agents["coder"]["provider"]["main"].type == "anthropic"
+    assert project.agents["coder_review"]["provider"]["main"].type == "anthropic"
     assert project.agents["coder_triage"]["provider"]["main"].type == "vertex"
-    providers = build_providers(project.agent_resources("coder"))
+    providers = build_providers(project.agent_resources("coder_review"))
     assert providers["main"].api_key == KEY
 
 
@@ -159,3 +159,18 @@ def test_print_mode_runs_the_coder_once_and_prints_its_answer(tmp_path, monkeypa
     assert code_module.headless("@ask where is add?", "s1", "json", 0.5)
     result = jsonlib.loads(capsys.readouterr().out)
     assert result["response"] == "It's in pkg/calc.py:1" and result["session_id"] == "s1" and result["error"] is None
+
+
+def test_print_mode_doesnt_wait_on_standard_input_that_never_ends(monkeypatch):
+    import importlib
+    import os
+    import time
+    code_module = importlib.import_module("modulus.cli.commands.code")
+    read, write = os.pipe()                          # held open, nothing written: like cron or a parent process
+    monkeypatch.setattr("sys.stdin", os.fdopen(read))
+    started = time.monotonic()
+    assert code_module.piped_input(wait=0.2) == ""
+    assert time.monotonic() - started < 1
+    os.write(write, b"diff --git a/x b/x\n")
+    os.close(write)
+    assert code_module.piped_input(wait=0.2).startswith("diff --git")

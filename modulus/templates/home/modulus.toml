@@ -35,8 +35,9 @@ OPENAI_API_KEY = ""
 # For vertex: your Google Cloud project (empty: GOOGLE_CLOUD_PROJECT) and location
 GCP_PROJECT = ""
 GCP_LOCATION = "global"
-# Three tiers of model. The coder's lead agent and reviewer, and the builder, use MODEL_STRONG; small
-# changes, answers and handed-off work use MODEL_MID; routing and searching use MODEL_CHEAP. Agents the
+# Three tiers of model. The coder's reviewer and the builder use MODEL_STRONG, where careful judgment
+# matters most; the coder's lead agent (many quick tool calls), small changes, answers and handed-off
+# work use MODEL_MID; routing and searching use MODEL_CHEAP. Agents the
 # builder makes pick a tier. For Claude, for example: claude-haiku-5-5, claude-sonnet-5-5 and claude-opus-5-5
 MODEL_CHEAP = "gemini-4-hydrogen"
 MODEL_MID = "gemini-4-hydrogen"
@@ -53,15 +54,16 @@ TEST_COMMAND = ""
 # Run the tests before each change, so only failures it causes count ("false" for slow test suites)
 TEST_BASELINE = "true"
 # Changes of at least this many lines are read by the reviewer agent before the coder reports them ("0": never)
-REVIEW_LINES = "30"
+REVIEW_LINES = "60"
 
 # What models cost, in dollars per million tokens, for the costs `modulus run` shows and for max_cost
 # budgets (Claude's are built in). From published price lists in December 2026 (standard rates, global
-# endpoint); correct them if they've changed. Without a cached_input price, cached input counts at the
-# full input price, so costs shown err high. Long prompts (over 200K tokens) can cost more than this.
+# endpoint); correct them if they've changed. Gemini 4 caches repeated prompt prefixes by itself and
+# bills cached input at a 95% discount (Google's caching docs), which is most of a tool loop's prompt.
+# Long prompts (over 200K tokens) can cost more than this.
 [prices]
-"gemini-4-hydrogen" = { input = 1.50, output = 7.50 }
-"gemini-4-neon" = { input = 3.00, output = 15.00 }
-"gemini-4-carbon" = { input = 4.00, output = 20.00 }
+"gemini-4-hydrogen" = { input = 1.50, output = 7.50, cached_input = 0.075 }
+"gemini-4-neon" = { input = 3.00, output = 15.00, cached_input = 0.15 }
+"gemini-4-carbon" = { input = 4.00, output = 20.00, cached_input = 0.20 }
 "gemini-3.5-flash" = { input = 1.50, output = 9.00, cached_input = 0.15 }
 "gemini-3.1-pro-preview" = { input = 2.00, output = 12.00, cached_input = 0.20 }

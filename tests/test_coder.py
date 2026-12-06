@@ -219,14 +219,14 @@ def test_the_lead_is_sent_back_while_its_change_breaks_tests(coder, repo):
 
 def test_a_large_change_is_reviewed_and_sent_back_when_the_reviewer_finds_problems(coder, repo, monkeypatch):
     script, agents = coder
-    big = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(12))
+    big = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(20))
     flow = script(
         coder=[tool_call("write_file", path="pkg/more.py", content=big), "Added pkg/more.py",
                tool_call("read_file", path="pkg/more.py"),
                tool_call("edit_file", path="pkg/more.py", old="return 0\n", new="return 100\n"), "Fixed f0"],
         coder_review=["f0 must return 100, not 0 (pkg/more.py:2)\n\nROUTE: revise",
                       "No problems found\n\nROUTE: approved"])
-    assert flow.run("@task add twelve functions", session_id="s").output == "Fixed f0"
+    assert flow.run("@task add twenty functions", session_id="s").output == "Fixed f0"
     first_review = agents["coder_review"].llm.messages[0][-1].content
     # The reviewer gets the change itself, new file included, not just a command to see it
     assert "git diff" in first_review and "new file: pkg/more.py" in first_review and "def f11():" in first_review

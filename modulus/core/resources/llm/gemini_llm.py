@@ -20,9 +20,11 @@ from modulus.core.resources.tool import ToolSpec
 # Gemini models sometimes sit silent for a minute or more, and a fresh request usually answers in seconds.
 # It's watched here, not through the SDK's timeout, which Google applies as a deadline for the whole
 # reply (X-Server-Timeout) and would cut long replies off
-STALL_TIMEOUT = 30
+STALL_TIMEOUT = 15
 # Times a request that stalled before sending anything is sent again
 STALL_RETRIES = 2
+# Times a reply cut short (finish reason CONTINUATION) is carried on
+CONTINUATIONS = 3
 # Thinking levels Gemini takes; `effort` with one of these sets it
 GEMINI_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
 # Gemini leaves call ids out; ids we make up start with this and aren't sent back
@@ -84,8 +86,11 @@ class GeminiLLM(LLM):
                 continue
             if not parts:
                 continue
-            # Back-to-back turns with the same role become one
-            if out and out[-1].role == role:
+            # Back-to-back turns with the same role become one, except that function results stay in a turn
+            # of their own: Gemini refuses a turn mixing them with text (with "Requests ending with a model
+            # turn are not supported"), as when the agent adds a note right after a round of results
+            results = lambda parts_: any(p.function_response for p in parts_)
+            if out and out[-1].role == role and results(out[-1].parts) == results(parts):
                 out[-1] = types.Content(role=role, parts=list(out[-1].parts) + parts)
             else:
                 out.append(types.Content(role=role, parts=parts))
@@ -125,6 +130,10 @@ class GeminiLLM(LLM):
             seed=self.params.get("seed"),
             stop_sequences=[stop] if isinstance(stop, str) else stop,
             thinking_config=types.ThinkingConfig(**thinking) if thinking else None,
+            # The SDK would carry on a reply cut short (finish reason CONTINUATION) by sending a request that
+            # ends with the model's turn, which Vertex refuses ("Requests ending with a model turn"); chat()
+            # carries it on itself, with a user turn after it
+            automatic_continuation=False,
             # HttpOptions.timeout is in milliseconds; Google treats it as a deadline for the whole reply
             http_options=types.HttpOptions(timeout=int(timeout * 1000)) if timeout is not None else None,
         )
@@ -133,6 +142,24 @@ class GeminiLLM(LLM):
              tools: Optional[List[ToolSpec]] = None, on_delta=None, timeout=None) -> LLMResponse:
         request = dict(model=self.model, contents=self._to_contents(messages),
                        config=self.build_config(system, tools, on_delta is not None, timeout))
+        response = self._attempts(request, on_delta)
+        # A reply cut short to be carried on: ask for the rest, and put the pieces together
+        for _ in range(CONTINUATIONS):
+            if response.stop_reason != "continuation" or response.tool_calls:
+                break
+            contents = list(request["contents"]) + [
+                types.Content(role="model", parts=[types.Part(text=response.text or " ")]),
+                types.Content(role="user", parts=[types.Part(text=CARRY_ON)])]
+            more = self._attempts({**request, "contents": contents}, on_delta)
+            more.text = response.text + more.text
+            more.thinking = "\n\n".join(t for t in (response.thinking, more.thinking) if t)
+            more.input_tokens = (response.input_tokens or 0) + (more.input_tokens or 0)
+            more.output_tokens = (response.output_tokens or 0) + (more.output_tokens or 0)
+            more.cached_input_tokens = (response.cached_input_tokens or 0) + (more.cached_input_tokens or 0)
+            response = more
+        return response
+
+    def _attempts(self, request, on_delta) -> LLMResponse:
         stall = float(self.params.get("stall_timeout", STALL_TIMEOUT) or 0)
         for attempt in range(STALL_RETRIES + 1):
             try:

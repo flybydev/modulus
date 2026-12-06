@@ -5,7 +5,7 @@ llm = "strong"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
 tools = ["read_file", "outline", "list_files", "search", "run_command", "run_tests"]
-max_tool_iterations = 25
+max_tool_iterations = 6
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
 # Summaries of long requests are written by the cheap tier

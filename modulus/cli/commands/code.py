@@ -51,6 +51,26 @@ def session_for(workspace: str, carry_on: bool) -> str:
     return session
 
 
+def piped_input(wait: float = 0.5) -> str:
+    """
+    Text piped in (`git diff | modulus code -p ...`), or "" when there's none. Standard input that isn't a
+    terminal isn't always a pipe with something in it (cron, CI, a parent process holding it open), so
+    it's only read when something arrives within `wait` seconds or it's already at its end.
+    """
+    if sys.stdin is None or sys.stdin.closed or sys.stdin.isatty():
+        return ""
+    try:
+        sys.stdin.fileno()
+    except (OSError, ValueError, AttributeError):
+        return sys.stdin.read()          # text held in memory (no file to wait on): all there already
+    try:
+        import select
+        ready, _, _ = select.select([sys.stdin], [], [], wait)
+    except (ValueError, OSError):
+        return ""
+    return sys.stdin.read() if ready else ""
+
+
 def headless(prompt: str, session: str, output_format: str, max_cost: Optional[float]) -> bool:
     """One request through the coder without a chat: print the answer (or JSON), True when it worked."""
     from modulus.core.live import LiveDeployment, ReloadError
@@ -94,7 +114,7 @@ def code(setup: bool = False, open_browser: bool = False, carry_on: bool = False
                   "Using the settings in modulus.toml for now.", file=sys.stderr)
     session = session_for(os.environ.get("MODULUS_CWD", str(root)), carry_on)
     if prompt is not None:
-        piped = "" if sys.stdin.isatty() else sys.stdin.read()
+        piped = piped_input()
         if piped.strip():
             prompt = f"{prompt}\n\n## Input\n\n{piped}"
         return headless(prompt, session, output_format, max_cost)

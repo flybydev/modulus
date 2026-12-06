@@ -22,8 +22,8 @@ from typing import Callable, Dict, List, Optional
 import tomlkit
 
 TIERS = (
-    ("STRONG", "strong", "the lead coding agent and the reviewers: planning, hard changes, judgment"),
-    ("MID", "mid", "small changes, answers about the code, work the lead hands out"),
+    ("STRONG", "strong", "the reviewer and the builder: careful judgment"),
+    ("MID", "mid", "the lead coding agent, small changes, answers about the code"),
     ("CHEAP", "cheap", "routing requests and searching the code"),
 )
 
@@ -265,7 +265,7 @@ def run_setup(root: Path, ask: Optional[Ask] = None) -> Dict[str, str]:
         values[f"MODEL_{tier}"] = model
     speed = ask.choice(
         "\nHow should the coder trade speed for care? (EFFORT_* in modulus.toml; change any time)",
-        ["Balanced: the lead thinks as its model usually does, the rest briefly (recommended)",
+        ["Balanced: the reviewer thinks as its model usually does, the lead and the rest briefly (recommended)",
          "Fast and cheap: everything thinks briefly",
          "Careful: the lead thinks hard (slower, costs more)"], 1)
     values.update({1: {"EFFORT_STRONG": "", "EFFORT_MID": "low", "EFFORT_CHEAP": "low"},

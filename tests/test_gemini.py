@@ -133,3 +133,23 @@ def test_a_request_that_stalls_before_answering_is_sent_again(monkeypatch):
 def test_a_request_never_ends_with_a_model_turn():
     contents = GeminiLLM._to_contents([Message(role="user", content="hi"), Message(role="assistant", content="Let me")])
     assert contents[-1].role == "user" and contents[-1].parts[0].text == "Carry on."
+
+
+def test_a_reply_cut_short_is_carried_on_with_a_user_turn():
+    models = FakeModels(reply(types.Part(text="The fix is "), finish=types.FinishReason.CONTINUATION),
+                        reply(types.Part(text="in flow.py.")))
+    response = GeminiLLM(FakeProvider(models), "gemini-test").chat([Message(role="user", content="where?")])
+    assert response.text == "The fix is in flow.py." and response.stop_reason == "end_turn"
+    assert models.requests[0]["config"].automatic_continuation is False
+    assert [c.role for c in models.requests[1]["contents"]] == ["user", "model", "user"]
+
+
+def test_function_results_never_share_a_turn_with_text():
+    contents = GeminiLLM._to_contents([
+        Message(role="user", content="read a.py"),
+        Message(role="assistant", tool_calls=[ToolCall("history_1", "read_file", {"path": "a.py"})]),
+        Message(role="tool", tool_results=[ToolResult("history_1", "read_file", "x = 1")]),
+        Message(role="user", content="The budget is used up: answer now"),
+    ])
+    assert [(c.role, [bool(p.function_response) for p in c.parts]) for c in contents] == [
+        ("user", [False]), ("model", [False]), ("user", [True]), ("user", [False])]

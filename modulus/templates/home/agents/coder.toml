@@ -2,7 +2,7 @@
 [agent]
 description = "The lead coding agent: understands the request, plans, changes the code, checks it, and hands simple work to cheaper agents"
 prompt = "@file:prompts/coder.prompt"
-llm = "strong"
+llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
 tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "todo_write", "ask_user", "explore", "delegate", "review"]
@@ -14,19 +14,19 @@ max_tool_iterations = 80
 compact_llm = "compact"
 compact_at = 60000
 
-# The provider and model come from modulus.toml's [vars] (PROVIDER_STRONG, MODEL_STRONG), set by
+# The provider and model come from modulus.toml's [vars] (PROVIDER_MID, MODEL_MID), set by
 # `modulus code` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
 # Vertex AI signs in with `gcloud auth application-default login`.
 [provider.main]
-type = "@var:PROVIDER_STRONG"
+type = "@var:PROVIDER_MID"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
 
-[llm.strong]
+[llm.mid]
 provider = "main"
-model = "@var:MODEL_STRONG"
-# How hard it thinks before acting: low, medium, high (EFFORT_STRONG in modulus.toml)
-effort = "@var:EFFORT_STRONG"
+model = "@var:MODEL_MID"
+# How hard it thinks before acting: low, medium, high (EFFORT_MID in modulus.toml)
+effort = "@var:EFFORT_MID"
 max_tokens = 32768
 
 # The cheap tier, for summarizing long requests (compact_llm)

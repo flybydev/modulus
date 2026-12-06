@@ -953,7 +953,7 @@ def baseline(text: str, ctx) -> str:
 
 
 # Changes of at least this many lines are reviewed before the coder reports (REVIEW_LINES in [vars]; 0: never)
-REVIEW_LINES = 30
+REVIEW_LINES = 60
 # How much of the diff the reviewer gets in its input, so it doesn't spend turns reading it
 REVIEW_DIFF_CHARS = 40000
 
