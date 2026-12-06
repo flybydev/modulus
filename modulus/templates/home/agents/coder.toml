@@ -5,7 +5,8 @@ prompt = "@file:prompts/coder.prompt"
 llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "todo_write", "ask_user", "explore", "delegate", "review"]
+turn_context = "functions/code.now"
+tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "todo_write", "ask_user", "explore", "delegate", "review", "web_fetch", "read_process", "stop_process"]
 memory = ["session"]
 max_tool_iterations = 80
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
@@ -56,7 +57,9 @@ tool_result_chars = 2000
 [tool.explore]
 type = "agent"
 agent = "coder_explore"
-description = "Hand a search to a fast, cheap agent: find where something is or how it works across many files, and get a short report with file:line references. Read-only. Use it to keep your own context for decisions; read files yourself when you already know which."
+# Several searches asked for in one turn run at the same time
+read_only = true
+description = "Hand a search to a fast, cheap agent: find where something is or how it works across many files, and get a short report with file:line references. Read-only. Several explore calls in one turn run at the same time, so split a broad survey into separate questions. Use it to keep your own context for decisions; read files yourself when you already know which."
 
 [tool.delegate]
 type = "agent"
@@ -111,3 +114,15 @@ function = "functions/code.todo_write"
 [tool.ask_user]
 type = "function"
 function = "functions/code.ask_user"
+
+[tool.web_fetch]
+type = "function"
+function = "functions/code.web_fetch"
+
+[tool.read_process]
+type = "function"
+function = "functions/code.read_process"
+
+[tool.stop_process]
+type = "function"
+function = "functions/code.stop_process"

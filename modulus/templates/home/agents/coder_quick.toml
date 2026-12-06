@@ -4,6 +4,7 @@ prompt = "@file:prompts/coder_quick.prompt"
 llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
+turn_context = "functions/code.now"
 tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "ask_user"]
 memory = ["session"]
 max_tool_iterations = 30

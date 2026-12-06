@@ -58,6 +58,23 @@ class Event:
                 "step": self.step, "waiting": self.waiting, "stopping": self.cancel.is_set()}
 
 
+class SessionLocks:
+    """
+    One lock per conversation: requests in different conversations run at the same time (each flow step
+    runs its own copy of an agent), while a conversation's requests take turns, so a follow-up sees the
+    answer before it. Requests without a session id share one lock. With `one_at_a_time = true` under
+    [deployment], every request takes its turn.
+    """
+
+    def __init__(self):
+        self._locks: Dict[str, threading.Lock] = {}
+        self._guard = threading.Lock()
+
+    def get(self, session_id: Optional[str]) -> threading.Lock:
+        with self._guard:
+            return self._locks.setdefault(session_id or "", threading.Lock())
+
+
 def request_text(body: Any):
     """
     Turn a request body into (flow input text, session_id). JSON objects lose their `session_id`
@@ -86,9 +103,9 @@ class Deployment:
         for node in config.nodes.values():
             for source in node.inputs:
                 self.consumers.setdefault(source, []).append(node)
-        # Agents keep per-request state (last tool calls, memory events), so one event runs at a time.
-        # A reloaded deployment shares its predecessor's lock, so the two don't overlap either.
-        self.lock = lock or threading.Lock()
+        # Requests take turns per conversation (see SessionLocks). A reloaded deployment shares its
+        # predecessor's locks, so the two don't overlap either.
+        self.locks = lock if isinstance(lock, SessionLocks) else SessionLocks()
         # Requests that are running or waiting for the lock, by id (see stop). Shared with the
         # deployment's earlier versions too, which may still be finishing a request.
         self.runs: Dict[str, Event] = runs if runs is not None else {}
@@ -112,7 +129,7 @@ class Deployment:
     @property
     def run_store(self):
         from modulus.core.runs import RunStore
-        return RunStore(self.root, self.name)
+        return RunStore(self.root, self.name, self.config.params.get("keep_runs"))
 
     def resume(self, run_id: str, on_event=None, event: Optional[Event] = None) -> Event:
         """
@@ -155,7 +172,8 @@ class Deployment:
         self.runs[event.id] = event
         try:
             # Wait for the requests ahead, but give up waiting if this one is stopped meanwhile
-            while not self.lock.acquire(timeout=0.2):
+            lock = self.locks.get(None if self.config.params.get("one_at_a_time") else session_id)
+            while not lock.acquire(timeout=0.2):
                 if event.cancel.is_set():
                     event.error = {"message": "Stopped before it started", "flow": None, "step": None, "stopped": True}
                     return event
@@ -170,11 +188,15 @@ class Deployment:
                 traceback.print_exc()
                 event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": None}
             finally:
-                self.lock.release()
+                lock.release()
                 if event.record is not None:
                     if event.error is None:
-                        event.record.remove()       # done: nothing to resume
+                        # Done: nothing to resume, kept as history (see modulus.core.runs)
+                        event.record.finish(event.response, event.cost, event.trace,
+                                            keep=self.config.params.get("keep_runs") != 0)
+                        self.run_store.prune()
                     else:
+                        event.record.record_outcome(event.cost, event.trace)
                         event.record.set(status="paused" if event.error.get("stopped") else "failed",
                                          error=event.error["message"], step=event.error.get("step") or event.step)
         finally:

@@ -22,13 +22,18 @@ is named by its kind ("agent", "flow", "deployment", or "project" for modulus.to
     GET  /api/running              deployments `modulus run` is serving from this project
     POST /api/apply                {deployment?}: reload running deployments from the saved files, and
                                    start the project's deployments that aren't running yet
+    POST /api/test                 {kind, name, message}: try an agent or flow from the saved files in the
+                                   `modulus run` that's serving this project, streaming its progress
 
 The editor only edits files. `modulus run` runs deployments; Apply asks a running one to reload
-the saved files (see modulus.core.live).
+the saved files, and Test asks it to try an agent or flow (see modulus.core.live and
+modulus.core.testing). The editor passes the request on with the run's token, so the page never sees it.
 """
 import ipaddress
 import json
 import threading
+import urllib.error
+import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,7 +42,7 @@ from urllib.parse import parse_qs
 
 from tomlkit.exceptions import ParseError
 
-from modulus.core.live import apply_running, running_deployments
+from modulus.core.live import TEST_ROUTE, TOKEN_HEADER, apply_running, running_deployments
 from modulus.core.nodes import load_node_types
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import KIND_DIRS, KINDS, LAYOUT_FILE, PROJECT_FILE, list_names, load_project, relative_path
@@ -434,6 +439,40 @@ def make_handler(project: Project, host_check: HostCheck):
                        b"or allow this name with --allow-host", "text/plain")
             return False
 
+        def _test(self, body: Dict[str, Any]) -> None:
+            """Pass a test on to the running deployment and its progress lines back, as they come."""
+            running = running_deployments(project.root)
+            if not running:
+                return self._json({"error": "Nothing is running: start a deployment of this project with "
+                                            "modulus run, then test"}, HTTPStatus.CONFLICT)
+            info = running[0]
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{info['port']}{TEST_ROUTE}", method="POST",
+                data=json.dumps({k: body.get(k) for k in ("kind", "name", "message", "session_id")}).encode(),
+                headers={"Content-Type": "application/json", TOKEN_HEADER: info["token"]})
+            try:
+                upstream = urllib.request.urlopen(request, timeout=900)
+            except urllib.error.HTTPError as e:
+                return self._json({"error": f"The running deployment refused the test (HTTP {e.code}): restart "
+                                            f"modulus run if it's older than this editor"}, HTTPStatus.BAD_GATEWAY)
+            except (urllib.error.URLError, OSError) as e:
+                return self._json({"error": f"Couldn't reach modulus run on port {info['port']}: "
+                                            f"{getattr(e, 'reason', e)}"}, HTTPStatus.BAD_GATEWAY)
+            # No length: the lines are passed on as they arrive, and closing the connection ends them
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            with upstream:
+                try:
+                    for line in upstream:
+                        self.wfile.write(line)
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass    # the page stopped the test: closing upstream stops it there too
+            self.close_connection = True
+
         def do_GET(self):
             if not self._local():
                 return
@@ -516,6 +555,9 @@ def make_handler(project: Project, host_check: HostCheck):
 
             if self.path == "/api/apply":
                 return self._json({"results": apply_running(project.root, body.get("deployment"))})
+
+            if self.path == "/api/test":
+                return self._test(body)
 
             if self.path == "/api/delete":
                 project.delete(kind, name)

@@ -2,7 +2,13 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import threading
 from abc import ABC, abstractmethod
+
+# Creating a provider's shared client, one at a time: agents working in parallel (forks of one agent) all
+# ask for it on their first call, and a client made twice is closed when the spare is garbage-collected,
+# under the requests already using it ("Cannot send a request, as the client has been closed")
+_connecting = threading.RLock()
 
 
 class Provider(ABC):
@@ -15,3 +21,11 @@ class Provider(ABC):
 
     def is_connected(self):
         return self.connected
+
+    def shared_client(self):
+        """The provider's client, made on first use by connect() (which sets self._client), once."""
+        if getattr(self, "_client", None) is None:
+            with _connecting:
+                if getattr(self, "_client", None) is None:
+                    self.connect()
+        return self._client

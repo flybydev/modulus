@@ -1,0 +1,229 @@
+# Agents
+
+An agent file holds everything the agent needs: an `[agent]` table, and the blocks it uses. Block names are local to the file, so every agent can call its model `default`.
+
+```toml
+# agents/researcher.toml
+[agent]
+description = "Finds evidence and drafts an answer"   # shown in the editor's library
+prompt = "@file:prompts/researcher.prompt"            # or the prompt inline; optional
+llm = "default"
+tools = ["search"]
+memory = ["session", "notes"]
+max_tool_iterations = 5
+max_cost = 0.50
+
+[provider.openai]
+type = "openai"
+api_key = "@env:OPENAI_API_KEY"
+
+[llm.default]
+provider = "openai"
+model = "gpt-5"
+
+[tool.search]
+type = "function"
+function = "functions/search.search"
+
+[memory.session]
+type = "conversation"
+```
+
+## How an agent answers
+
+1. It recalls from its memories: earlier turns of the conversation (replayed as real messages, tool calls included) and notes from vector memory that match the request.
+2. It calls its model with its prompt, what it recalled and the request.
+3. If the model asks for tools, they run (several read-only ones at the same time), their results go back, and the model is called again. This repeats up to `max_tool_iterations` rounds, then the model must answer.
+4. It saves the exchange to its memories, and reports what it cost.
+
+Tool errors (bad arguments, an unknown tool, an exception) go back to the model as errors so it can correct itself, instead of failing the request. If the model makes exactly the same call with exactly the same result three times, the result it gets says so; after five, its tools are switched off and it has to answer with what it has.
+
+## `[agent]` settings
+
+| Setting | |
+| --- | --- |
+| `prompt` | The system prompt, inline or `"@file:prompts/<name>.prompt"`. |
+| `llm` | The `[llm.<name>]` block it uses. |
+| `tools`, `memory` | The tool and memory blocks it uses. A tool name can be an MCP block, which brings all of the server's tools. |
+| `description` | One line, shown in the editor's library. |
+| `max_tool_iterations` | Rounds of tool calls before it must answer (default 5). |
+| `max_cost` | The most one request may cost, in dollars, with the agents it hands work to. When it's spent, its tools are switched off and it answers with what it has. |
+| `compact_at` | Once a model call's prompt has this many tokens, older work in the request is shortened: old tool results are cleared first, then the work so far is summarized, keeping the last few rounds as they were. |
+| `compact_llm` | An `[llm.<name>]` block in the file that writes those summaries, so a cheaper model does it. |
+| `context` | A function (`"functions/<file>.<fn>"`) whose text joins the system prompt on every request: what rarely changes, like a repository's guide. |
+| `turn_context` | A function whose text is added after each new message instead: what changes between requests, like uncommitted files or a todo list. Providers that cache prompts cache a conversation by its start, so changing text in the system prompt would lose the cache every time. Memory saves the message without it. |
+| `today` | Tell the model today's date (default `true`); it doesn't know it otherwise. |
+| `remember` | `"exchanges"` (the default) saves each request and answer to its vector memories; `"none"` doesn't. |
+
+## Providers
+
+| `type` | | Key |
+| --- | --- | --- |
+| `anthropic` | Claude (LLMs) | `ANTHROPIC_API_KEY` |
+| `openai` | OpenAI (LLMs, embeddings) | `OPENAI_API_KEY` |
+| `gemini` | Gemini with a Google AI Studio key (LLMs, embeddings) | `GEMINI_API_KEY` |
+| `vertex` | Gemini on Vertex AI, signing in with your Google Cloud credentials (LLMs, embeddings) | none: `gcloud auth application-default login`, or a service account |
+| `ollama` | Local models on an Ollama server (LLMs, embeddings) | none |
+
+```toml
+[provider.claude]
+type = "anthropic"                   # api_key optional: ANTHROPIC_API_KEY otherwise
+
+[provider.google]
+type = "vertex"
+project = "my-gcp-project"           # optional: GOOGLE_CLOUD_PROJECT otherwise
+location = "global"                  # optional: GOOGLE_CLOUD_LOCATION otherwise
+
+[provider.local]
+type = "ollama"
+base_url = "http://localhost:11434"  # optional, this is the default
+```
+
+**Anthropic** requests use prompt caching (each request in a tool loop reads the ones before it from the cache), adaptive thinking (streamed as a summary when a chat is watching; `thinking = "off"` for models that don't take it), `effort` (`"low"` to `"max"`), and on the current Opus and Sonnet models, server-side fallbacks: a request the model declines is retried on the model Anthropic recommends for that kind of refusal (`fallbacks = "off"` turns it off). Sampling parameters (`temperature`, `top_p`, `top_k`) aren't sent: the API rejects them.
+
+**Gemini** (both types) also accepts `top_k`, `seed`, `stop`, `thinking_level` and `thinking_budget`. A reply that stalls mid-stream is retried after 15 seconds (`stall_timeout`), and a reply cut short is carried on.
+
+**Ollama** takes `num_ctx` and its other options (`top_k`, `seed`, `stop`, ...) as they are, `keep_alive`, and `think = false` to skip a reasoning model's slow hidden step. `max_tokens` is sent as `num_predict`. `modulus run` and `modulus apply` pull models the agents use that aren't on the server yet, and `modulus verify --online` checks the server and the models.
+
+## LLMs
+
+An LLM block names a provider and a model, with parameters:
+
+```toml
+[llm.default]
+provider = "claude"
+model = "claude-sonnet-5-5"
+max_tokens = 8000
+effort = "medium"                    # how hard a thinking model thinks: low, medium, high
+```
+
+`effort` is passed to Anthropic as is, and to Gemini as its thinking level. Like `model`, it can come from `[vars]` (`effort = "@var:EFFORT_MID"`).
+
+### Fallbacks
+
+`fallback = "<llm>"` names another `[llm]` block in the same file, used when this one fails with the provider's trouble rather than the request's: overloaded, rate limited, a server error, or a connection that failed or stalled. That turn goes to the fallback (with a warning in the trace), and the next turn tries the first model again. The fallback can be another provider's model:
+
+```toml
+[llm.main]
+provider = "google"
+model = "gemini-4-carbon"
+fallback = "backup"
+
+[llm.backup]
+provider = "claude"
+model = "claude-sonnet-5-5"
+```
+
+A request the provider refuses as wrong (an HTTP 400, say) isn't retried on the fallback: it would fail there too.
+
+## What it costs
+
+Every model call is priced, for models whose price Modulus knows. Claude's prices are built in. Others come from `[prices]` in `modulus.toml`, in dollars per million tokens (the home project lists Gemini's), or from `price_input` and `price_output` on an `[llm]` block:
+
+```toml
+# modulus.toml
+[prices]
+"gemini-4-neon" = { input = 3.00, output = 15.00, cached_input = 0.15 }
+```
+
+Input read from a provider's prompt cache counts at `cached_input`, and input written to it at `cache_write`.
+
+Costs go up a chain of budgets: an agent's spending counts toward the agent that handed it the task, the flow, the request and the chat. `max_cost` can be set at any level (on an agent, under `[flow]`, per request with `--max-cost` or `/budget`, per chat with `/budget session`), and the innermost one that runs out stops the work under it: the agent's tools are switched off and it answers with what it has. The terminal, the chat page and every trace show the cost of each step and reply.
+
+## Tools
+
+### Python functions
+
+```toml
+# agents/assistant.toml
+[agent]
+llm = "default"
+tools = ["get_weather"]
+
+[tool.get_weather]
+type = "function"
+function = "functions/weather.get_weather"
+description = "Optional: overrides the decorator's description"
+```
+
+```python
+# functions/weather.py
+from enum import Enum
+from typing import Annotated
+from modulus.core.resources.tool import function
+
+class Unit(Enum):
+    C = "celsius"
+    F = "fahrenheit"
+
+@function("Get the current weather for a city")
+def get_weather(city: Annotated[str, "City name, e.g. Paris"], unit: Unit = Unit.C, days: int = 1) -> dict:
+    """
+    Args:
+        days: How many days to forecast
+    """
+    return {"city": city, "unit": unit.value, "forecast": ["sunny"] * days}
+```
+
+Modulus makes a JSON Schema from the function's type hints, `Annotated[...]` descriptions, defaults and Google-style docstring, and each provider's adapter translates it. Supported types: `str`, `int`, `float`, `bool`, `list[T]`, `dict[str, T]`, `Optional[T]`, `Literal[...]` and `Enum`. Arguments are validated against the schema before the function runs, and non-text results are sent back as JSON. Tool names must match `^[a-zA-Z0-9_-]{1,64}$`.
+
+- `@function(..., read_only=True)` marks a tool that only looks (reads, searches): several such calls in one turn run at the same time. `read_only = true` on the `[tool]` block does the same.
+- Tools from the same file share its module, loaded once and again only when the file changes, so module-level state (what one tool read, for another to check) carries over between calls.
+- A tool can ask the person running the request and wait for the answer, with `ask_user` from `modulus.core.resources.human` (see [orchestration: people in the loop](orchestration.md#people-in-the-loop)). Where no one can answer, it raises `NoOneToAsk`, which the agent sees as a tool error.
+- A tool can show the model images: return `ToolOutput("the page after the click", [Image("image/png", data)])` from `modulus.core.resources.llm.messages`, and each provider gets them in its own format.
+- `modulus.core.resources.agent.running_agent()` is the agent whose tool is running, for tools that run models themselves and should spend from its budget.
+
+### Tools from MCP servers
+
+An MCP (Model Context Protocol) server gives an agent a set of tools: GitHub, Sentry, Linear, a database, a browser. One block adds every tool the server lists, each named `<block>_<tool>`:
+
+```toml
+# agents/triager.toml
+[agent]
+llm = "default"
+tools = ["github"]                       # every tool of the server
+
+[tool.github]
+type = "mcp"
+command = "npx"                          # a server Modulus starts, talking over its standard input and output
+args = ["-y", "@modelcontextprotocol/server-github"]
+env = { GITHUB_PERSONAL_ACCESS_TOKEN = "@env:GITHUB_TOKEN" }
+tools = ["search_issues", "get_issue"]   # optional: only these
+read_only = true                         # optional: they only look, so several in one turn run at once
+
+[tool.docs]
+type = "mcp"
+url = "https://mcp.example.com/mcp"      # a server over streamable HTTP
+headers = { Authorization = "@env:DOCS_MCP_TOKEN" }
+```
+
+Values in `env` and `headers` can come from `@env:`, `@var:` or `@file:`, so tokens stay out of the file. A server is started once, when the deployment starts, and shared by every agent that uses the same settings. Tools the server marks read-only run in parallel without `read_only`. A server that can't be reached adds no tools and prints a warning, rather than stopping the deployment. Modulus speaks the protocol itself, with no extra package.
+
+### Other agents
+
+An agent tool hands a task to another agent and returns its answer:
+
+```toml
+# agents/lead.toml
+[tool.explore]
+type = "agent"
+agent = "explorer"                       # agents/explorer.toml
+read_only = true                         # several tasks in one turn run at the same time
+description = "Hand a search to a fast, cheap agent and get a short report back"
+```
+
+The other agent starts from the task alone, with its own model, prompt and tools. Its activity shows nested under the caller in the terminal and the chat page, and what it spends counts toward the caller's `max_cost`. Each task runs on its own copy of the agent, so several can run at once. An agent can't hand a task to one that's already working for it, however deep the chain, and `modulus verify` checks that every agent tool's agent exists. Flows build the agents that tools hand work to. See [orchestration: a lead and its helpers](orchestration.md#a-lead-and-its-helpers).
+
+### Vector memory tools
+
+`vector_lookup` (search a memory) and `memory_write` (save to one) give the model direct access to a vector memory. See [Memory](memory.md#tools).
+
+## Working with documents
+
+Agents can work with PDFs, Word files (.docx) and text files three ways:
+
+- **A file named in the chat**: give the agent the tools `functions/documents.read_document` and `functions/documents.find_documents` (in the home project), and tell it to read the file the person names before answering. The flow builder makes such apps on request ("an app that answers questions about PDFs I name").
+- **The same file every time**: a `read_file` step before the agent (`path = "~/Documents/handbook.pdf"`), so every request arrives with the document's text.
+- **Many or long documents**: a vector memory with `sources = ["~/Documents/manuals/*.pdf"]`, so the agent gets the parts that match each request.
+
+PDFs are read with pypdf, or on macOS with the system's PDF reader when pypdf isn't installed. A scanned PDF has no text to read.

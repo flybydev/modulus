@@ -45,7 +45,9 @@ class OpenAILLM(LLM):
                     items.append({
                         "type": "function_call_output",
                         "call_id": result.tool_call_id,
-                        "output": result.content,
+                        "output": result.content if not result.images else [{"type": "input_text", "text": result.content}] + [
+                            {"type": "input_image", "image_url": f"data:{i.media_type};base64,{i.base64()}"}
+                            for i in result.images],
                     })
         return items
 

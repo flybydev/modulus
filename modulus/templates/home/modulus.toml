@@ -53,13 +53,38 @@ EFFORT_CHEAP = "low"
 TEST_COMMAND = ""
 # Run the tests before each change, so only failures it causes count ("false" for slow test suites)
 TEST_BASELINE = "true"
+# "on": the coder's commands run in the system's sandbox, able to write only in the workspace and temporary
+# folders (sandbox-exec on macOS, bwrap on Linux)
+SANDBOX = "off"
+# Whether the coder may read web pages: "ask" (once per site), "allow" or "off"
+WEB_FETCH = "ask"
 # Changes of at least this many lines are read by the reviewer agent before the coder reports them ("0": never)
 REVIEW_LINES = "60"
+# How many times one request's change may go to the reviewer; after that the tests decide
+REVIEW_ROUNDS = "1"
+
+# The questions `modulus code` (and `modulus run`) asks the first time: providers, keys, a model for each
+# tier, and how hard the models think. The answers go in [vars] above
+[setup]
+title = "the Modulus coder"
+command = "modulus code --setup"
+done = "CODER_SETUP"
+tiers = [
+    { name = "STRONG", word = "strong", job = "the reviewer and the builder: careful judgment" },
+    { name = "MID", word = "mid", job = "the lead coding agent, small changes, answers about the code" },
+    { name = "CHEAP", word = "cheap", job = "routing requests and searching the code" },
+]
+efforts = [
+    { label = "Balanced: the reviewer thinks as its model usually does, the lead and the rest briefly (recommended)", values = { EFFORT_STRONG = "", EFFORT_MID = "low", EFFORT_CHEAP = "low" } },
+    { label = "Fast and cheap: everything thinks briefly", values = { EFFORT_STRONG = "low", EFFORT_MID = "low", EFFORT_CHEAP = "low" } },
+    { label = "Careful: the lead thinks hard (slower, costs more)", values = { EFFORT_STRONG = "high", EFFORT_MID = "medium", EFFORT_CHEAP = "low" } },
+]
 
 # What models cost, in dollars per million tokens, for the costs `modulus run` shows and for max_cost
 # budgets (Claude's are built in). From published price lists in December 2026 (standard rates, global
-# endpoint); correct them if they've changed. Gemini 4 caches repeated prompt prefixes by itself and
-# bills cached input at a 95% discount (Google's caching docs), which is most of a tool loop's prompt.
+# endpoint); correct them if they've changed. cached_input applies to the input Google reports as read from
+# its cache. In December 2026 Gemini 4 on Vertex AI's global endpoint reported none (tested with 4K to 15K
+# token prefixes, sent again seconds apart), so expect to pay the full input price there.
 # Long prompts (over 200K tokens) can cost more than this.
 [prices]
 "gemini-4-hydrogen" = { input = 1.50, output = 7.50, cached_input = 0.075 }

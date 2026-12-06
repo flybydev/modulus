@@ -2,8 +2,13 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import contextlib
+import json
+import os
+import secrets
 import signal
 import socket
+import sys
 import threading
 import time
 import webbrowser
@@ -126,8 +131,97 @@ class Runner:
             remove_run_file(Path("."), name)
 
 
+# The last conversation of each deployment in each folder, for --continue
+SESSIONS = Path(".modulus") / "sessions"
+
+
+def session_for(deployment: str, workspace: str, carry_on: bool) -> str:
+    """This folder's last conversation with the deployment (to carry on), or a new one, remembered as its last."""
+    path = SESSIONS / f"{deployment}.json"
+    try:
+        sessions = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        sessions = {}
+    session = sessions.get(workspace) if carry_on else None
+    if session is None:
+        session = secrets.token_hex(6)
+        sessions[workspace] = session
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(sessions, indent=1), encoding="utf-8")
+    return session
+
+
+def piped_input(wait: float = 0.5) -> str:
+    """
+    Text piped in (`git diff | modulus run reviewer -p ...`), or "" when there's none. Standard input that isn't
+    a terminal isn't always a pipe with something in it (cron, CI, a parent process holding it open), so
+    it's only read when something arrives within `wait` seconds or it's already at its end.
+    """
+    if sys.stdin is None or sys.stdin.closed or sys.stdin.isatty():
+        return ""
+    try:
+        sys.stdin.fileno()
+    except (OSError, ValueError, AttributeError):
+        return sys.stdin.read()          # text held in memory (no file to wait on): all there already
+    try:
+        import select
+        ready, _, _ = select.select([sys.stdin], [], [], wait)
+    except (ValueError, OSError):
+        return ""
+    return sys.stdin.read() if ready else ""
+
+
+def headless(name: str, prompt: str, session: str, output_format: str, max_cost: Optional[float]) -> bool:
+    """One request through a deployment without a chat: print the answer (or JSON), True when it worked."""
+    # Only the answer goes to stdout, for scripts to read; anything printed on the way goes to stderr
+    with contextlib.redirect_stdout(sys.stderr):
+        try:
+            deployment = LiveDeployment(name, Path(".")).start()
+        except (ReloadError, ValueError) as e:
+            problems = getattr(e, "problems", None) or [str(e)]
+            print(f"Deployment {name} can't start:\n" + "\n".join(f"  {p}" for p in problems), file=sys.stderr)
+            return False
+        node = next((n.name for n in deployment.nodes_of("terminal", "web", "api")), None)
+        if node is None:
+            print(f"Deployment {name} has no terminal, web or api node to send a request to", file=sys.stderr)
+            return False
+        event = deployment.new_event(node)
+        event.max_cost = max_cost
+        deployment.push(node, prompt, session, None, event)
+    if output_format == "json":
+        print(json.dumps({"response": event.response, "error": event.error, "cost": round(event.cost, 6),
+                          "session_id": session, "run_id": event.id, "trace": event.trace}, default=str))
+    elif event.error:
+        print(event.error.get("message", "failed"), file=sys.stderr)
+    else:
+        print(event.response or "")
+    return not event.error
+
+
+def setup_if_needed(setup: bool, interactive: bool) -> bool:
+    """Ask the project's [setup] questions the first time (or when asked to again). False: they can't be asked."""
+    from modulus.cli.setup import needs_setup, run_setup, setup_config
+    root = Path.cwd()
+    if setup and setup_config(root) is None:
+        print("This project has no [setup] table in modulus.toml, so there's nothing to set up")
+        return False
+    if not (setup or needs_setup(root)):
+        return True
+    if interactive and sys.stdin.isatty():
+        run_setup(root)
+        return True
+    if setup:
+        print("Setting up asks questions, so it needs a terminal")
+        return False
+    print("This project isn't set up yet: run it in a terminal to answer a few questions. Using the settings "
+          "in modulus.toml for now.", file=sys.stderr)
+    return True
+
+
 def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: bool = True,
-        everything: bool = False, session_id: Optional[str] = None) -> bool:
+        everything: bool = False, session_id: Optional[str] = None, prompt: Optional[str] = None,
+        output_format: str = "text", max_cost: Optional[float] = None, carry_on: bool = False,
+        setup: bool = False) -> bool:
     """
     Start a deployment (the named one, or one the user picks; with `everything`, all of them):
     pull the Ollama models its agents need, serve its api and web nodes, open the chat page, run
@@ -138,17 +232,40 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
     serves the same chat page (at /), which can talk to any of them. While they run, `modulus
     apply` and the editor's Apply button reload them from the files on disk (see modulus.core.live),
     and start deployments that aren't running yet.
+
+    With `prompt` (-p), it sends one request through the deployment instead, prints the answer (or
+    JSON with `output_format`) and exits; text piped in is added to it. `carry_on` (--continue) carries
+    on the last conversation with this deployment in the folder the command was started in. A project
+    with a [setup] table asks its questions the first time (or with `setup`).
     """
     if not Path(PROJECT_FILE).is_file():
         print(f"No {PROJECT_FILE} in this directory. Run `modulus init` first.")
         return False
+    with contextlib.redirect_stdout(sys.stderr) if prompt is not None else contextlib.nullcontext():
+        if not setup_if_needed(setup, interactive=prompt is None):
+            return False
 
     project = load_project(".")
+    if prompt is not None or carry_on:
+        name = deployment_name or (next(iter(project.deployments)) if len(project.deployments) == 1 else None)
+        if name is None or name not in project.deployments:
+            print("Name the deployment to send the request to" if name is None
+                  else f"There's no deployment {name} (deployments/{name}.toml)", file=sys.stderr)
+            return False
+        session_id = session_id or session_for(name, os.environ.get("MODULUS_CWD", os.getcwd()), carry_on)
+        if prompt is not None:
+            piped = piped_input()
+            if piped.strip():
+                prompt = f"{prompt}\n\n## Input\n\n{piped}"
+            return headless(name, prompt, session_id, output_format, max_cost)
+        deployment_name = name
     if not everything:
         chosen = choose_deployment(project, deployment_name, "run")
         if chosen is None:
             return False
         names = [chosen]
+        # Remembered as this folder's last conversation, for --continue
+        session_id = session_id or session_for(chosen, os.environ.get("MODULUS_CWD", os.getcwd()), False)
     else:
         names = list(project.deployments)
         for path, error in project.errors.items():

@@ -327,6 +327,7 @@ $("prompt-editor").addEventListener("pointerdown", e => { if (e.target.id === "p
 function renderCrumbs() {
   const box = $("crumbs-trail");
   if (!box) return;
+  renderTest();
   box.replaceChildren();
   const path = trail.length ? trail : [{ kind: doc.kind, name: doc.name }];
   path.forEach((t, i) => {
@@ -349,6 +350,7 @@ let running = [];
 function renderApply() {
   const btn = $("apply-btn");
   if (!btn) return;
+  renderTest();
   $("apply-dot").hidden = !running.length;
   btn.title = running.length
     ? `Save, then update ${running.map(r => `${r.deployment} (port ${r.port})`).join(", ")} without restarting (${isMac ? "⌘↵" : "Ctrl ↵"})`
@@ -465,3 +467,118 @@ async function boot() {
 }
 
 boot();
+
+
+// ---------- test pane ----------
+
+// The test running now, to stop it (closing the pane or running another stops it)
+let testRun = null;
+function testable() { return doc.kind === "agent" || doc.kind === "flow"; }
+
+function renderTest() {
+  const btn = $("test-btn");
+  btn.hidden = !testable();
+  btn.title = running.length
+    ? `Try this ${doc.kind} on a message, built from the saved files in the running deployment`
+    : "Start a deployment of this project with modulus run to test agents and flows here";
+  if (!$("test-pane").hidden) $("test-title").textContent = testable() ? `Test ${doc.kind} ${doc.name}` : "Test";
+}
+
+function openTest() {
+  if (!testable()) return;
+  $("test-pane").hidden = false;
+  renderTest();
+  $("test-input").focus();
+}
+
+function closeTest() {
+  if (testRun) testRun.abort();
+  $("test-pane").hidden = true;
+}
+
+function testLine(cls, text) {
+  const log = $("test-log");
+  const el = h("div", { class: cls }, text);
+  log.append(el);
+  log.scrollTop = log.scrollHeight;
+  return el;
+}
+
+const money = d => d == null ? "" : d < 0.1 ? `$${d.toFixed(4)}` : `$${d.toFixed(2)}`;
+const seconds = s => s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
+
+// One progress event of the run (see Flow.run): steps, tool calls, warnings, then the answer
+function showTestEvent(e) {
+  const depth = e.depth ? "  ".repeat(e.depth) : "";
+  if (e.event === "step") testLine("t-step", `${depth}${e.step}${e.agent && e.agent !== e.step ? ` (${e.agent})` : ""}${e.round > 1 ? `, round ${e.round}` : ""}`);
+  else if (e.event === "tool") testLine("t-tool", `${depth}${e.name}(${e.arguments || ""})`);
+  else if (e.event === "tool_done" && e.is_error) testLine("t-warn", `${depth}${e.name} failed: ${e.result}`);
+  else if (e.event === "warning") testLine("t-warn", `${depth}${e.text}`);
+  else if (e.event === "step_done" && e.error) testLine("t-error", `${depth}${e.step} failed: ${e.error}`);
+  else if (e.event === "step_done" && e.route) testLine("t-tool", `${depth}route: ${e.route.label} -> ${e.route.to}`);
+  else if (e.event === "done") {
+    testLine("t-answer", e.output ?? "");
+    testLine("t-meta", [seconds(e.elapsed || 0), e.cost ? money(e.cost) : ""].filter(Boolean).join(" · "));
+  } else if (e.event === "error") {
+    testLine("t-error", (e.problems && e.problems.length ? e.problems.join("\n") : e.error) || "Failed");
+  }
+}
+
+async function runTest(event) {
+  event?.preventDefault();
+  const message = $("test-input").value.trim();
+  if (!message || !testable()) return;
+  if (testRun) testRun.abort();
+  // The test builds from the files on disk, so unsaved edits are saved first
+  if (!(await saveAll())) return;
+  testLine("t-you", message);
+  $("test-input").value = "";
+  const controller = new AbortController();
+  testRun = controller;
+  $("test-send").textContent = "Stop";
+  $("test-meta").textContent = "Running…";
+  try {
+    const res = await fetch("/api/test", {
+      method: "POST", signal: controller.signal, headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: doc.kind, name: doc.name, message }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      testLine("t-error", data.error || `The editor server answered ${res.status}`);
+      return;
+    }
+    // One JSON object per line, as they happen
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) { try { showTestEvent(JSON.parse(line)); } catch (_) { /* a partial line */ } }
+      }
+    }
+  } catch (e) {
+    testLine(controller.signal.aborted ? "t-meta" : "t-error", controller.signal.aborted ? "Stopped" : `Couldn't run the test: ${e.message}`);
+  } finally {
+    if (testRun === controller) testRun = null;
+    $("test-send").textContent = "Run";
+    $("test-meta").textContent = "Runs the saved files in modulus run";
+  }
+}
+
+$("test-btn").addEventListener("click", openTest);
+$("test-close").addEventListener("click", closeTest);
+$("test-form").addEventListener("submit", e => {
+  e.preventDefault();
+  if (testRun) { testRun.abort(); return; }
+  runTest();
+});
+$("test-input").addEventListener("keydown", e => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (!testRun) runTest(); }
+  if (e.key === "Escape") { e.preventDefault(); closeTest(); }
+});

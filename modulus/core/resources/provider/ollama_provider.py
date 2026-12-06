@@ -37,10 +37,7 @@ class OllamaProvider(Provider):
         if timeout is not None or own:
             headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
             return ollama.Client(host=self.host, headers=headers, timeout=timeout)
-        if self._client is None:
-            self.connect()
-
-        return self._client
+        return self.shared_client()
 
     def list_models(self) -> set:
         """Names of the models currently pulled on the Ollama server."""

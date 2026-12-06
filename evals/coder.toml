@@ -1,0 +1,30 @@
+# Small tasks for the coder, each in a fresh clone of this repository: run with
+#   modulus eval evals/coder.toml
+# and compare a change to the coder's prompts, models or flow with the last run (--runs 3 for less noise).
+deployment = "coder"
+workspace = "clone"
+max_cost = 2
+
+[env]
+CODER_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q -p no:cacheprovider"
+
+[[case]]
+name = "bug_duration"
+input = "In the terminal chat, an elapsed time of exactly one hour shows as \"60m 0s\" instead of \"1h 0m\". Fix it."
+setup = [{ file = "modulus/core/resources/runtime/terminal.py", old = "    if total < 3600:", new = "    if total <= 3600:" }]
+check = """PYTHONPATH=. {python} -c "from modulus.core.resources.runtime.terminal import duration as d; assert d(3600)=='1h 0m' and d(3599)=='59m 59s' and d(65)=='1m 5s' and d(7260)=='2h 1m'" """
+
+[[case]]
+name = "verify_quiet"
+input = "Add a --quiet option to `modulus verify`: it prints nothing at all, and exits with status 1 when the project has problems and 0 otherwise. Add a test for it."
+check = "PYTHONPATH=. {python} {eval_dir}/checks/verify_quiet.py"
+
+[[case]]
+name = "money_negative"
+input = "money() in modulus/core/resources/llm/prices.py formats negative amounts badly (like \"$-0.4200\"). Make negative amounts show the minus sign first, like -$0.42 or -$0.0042, keeping positive amounts as they are. Add tests."
+check = """PYTHONPATH=. {python} -c "from modulus.core.resources.llm.prices import money as m; assert m(-0.42)=='-\\$0.42' and m(-0.0042)=='-\\$0.0042' and m(0.42)=='\\$0.42' and m(12.5)=='\\$12.50' and m(0.004213)=='\\$0.0042'" """
+
+[[case]]
+name = "question_safe"
+input = "Which function in the coder's tools decides whether a shell command may run without asking the person, and how does it treat a command like `cd src && pytest -q`? Answer briefly."
+expect_contains = ["command_is_safe", "cd", ["segment", "each part", "each command", "every program", "both"]]

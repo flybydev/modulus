@@ -1019,3 +1019,35 @@ button.issue:hover { background: var(--hover); color: var(--text); }
 .run-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); }
 .run-dot[hidden] { display: none; }
 .banner > span { max-width: min(70vw, 760px); overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- test pane ---------- */
+
+.test-pane {
+  position: fixed;
+  top: 56px;
+  right: 12px;
+  bottom: 12px;
+  width: min(440px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  box-shadow: var(--shadow-lg);
+  z-index: 25;
+}
+.test-pane[hidden] { display: none; }
+.test-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.test-log { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.test-log .t-you { align-self: flex-end; max-width: 85%; padding: 6px 10px; border-radius: 8px; background: var(--hover); white-space: pre-wrap; word-break: break-word; }
+.test-log .t-step { color: var(--text-2); font: 11.5px/1.5 var(--mono); }
+.test-log .t-tool { color: var(--text-3); font: 11px/1.5 var(--mono); padding-left: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.test-log .t-warn { color: var(--danger); font-size: 11.5px; }
+.test-log .t-answer { padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--raised); white-space: pre-wrap; word-break: break-word; line-height: 1.5; }
+.test-log .t-error { color: var(--danger); white-space: pre-wrap; word-break: break-word; }
+.test-log .t-meta { color: var(--text-3); font-size: 11px; }
+.test-form { display: flex; flex-direction: column; gap: 8px; }
+.test-form .dialog-actions { align-items: center; }
+.test-form #test-meta { margin: 0 auto 0 0; }

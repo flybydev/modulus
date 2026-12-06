@@ -190,8 +190,9 @@ def test_agent_replays_earlier_turns_of_its_session_as_messages():
     agent.message("what was my last message?", session_id="abc")
     assert roles(llm.messages[1]) == [("user", "hello"), ("assistant", "Hello!"),
                                       ("user", "what was my last message?")]
-    # Tells the model the earlier messages are this conversation (qwen3 denies it otherwise)
-    assert "## Conversation" in llm.systems[1] and "## Conversation" not in llm.systems[0]
+    # Tells the model the earlier messages are this conversation (qwen3 denies it otherwise), from the first
+    # request on, so the system prompt is the same each time
+    assert "## Conversation" in llm.systems[1] and llm.systems[0] == llm.systems[1]
 
     # Without a session id, nothing is remembered or recalled
     agent.message("hello")

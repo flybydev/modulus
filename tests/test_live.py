@@ -160,3 +160,64 @@ def test_apply_starts_deployments_that_werent_running(tmp_path, monkeypatch):
         assert not again["extra"].get("started") and again["extra"]["ok"]
     finally:
         runner.stop()
+
+
+def test_the_editor_tests_an_agent_or_flow_in_the_running_deployment(tmp_path, monkeypatch):
+    """Test pane: the editor passes the test to `modulus run` with its token, and streams the progress back."""
+    import json as json_
+    import socket
+    import threading
+    import urllib.request
+
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
+    from modulus.editor.server import serve
+
+    root = project(tmp_path, monkeypatch)
+    (root / "flows/shout.toml").write_text('[step.say]\ntype = "template"\ntemplate = "HEARD: {input}"\n')
+    # The agent answers without a model: its tool loop is replaced
+    monkeypatch.setattr(Agent, "_answer", lambda self, text, system, *a, **k: (f"{self.name} got: {text}", True))
+
+    def free_port():
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            return s.getsockname()[1]
+
+    live = LiveDeployment("default", root)
+    live.start()
+    port = free_port()
+    info = write_run_file(root, "default", port)
+    server = FastAPIServer(live, port, host="127.0.0.1", token=info["token"])
+    server.start()
+    editor = serve(root, 0)
+    threading.Thread(target=editor.serve_forever, daemon=True).start()
+
+    def test(kind, name, message):
+        request = urllib.request.Request(f"http://127.0.0.1:{editor.server_address[1]}/api/test", method="POST",
+                                         data=json_.dumps({"kind": kind, "name": name, "message": message}).encode(),
+                                         headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return [json_.loads(line) for line in response if line.strip()]
+
+    try:
+        lines = test("flow", "shout", "hello")
+        assert lines[-1]["event"] == "done" and lines[-1]["output"] == "HEARD: hello"
+        assert any(line["event"] == "step" and line["step"] == "say" for line in lines)
+        # A prompt saved a moment ago is used without Apply or a restart
+        (root / "prompts/helper.prompt").write_text("Be brief.")
+        done = test("agent", "helper", "hi")[-1]
+        assert done["event"] == "done" and done["output"] == "helper got: hi"
+        assert done["trace"][0]["agent"] == "helper"
+        missing = test("agent", "nobody", "hi")[-1]
+        assert missing["event"] == "error" and "There's no agent nobody" in missing["error"]
+        # Without the token, the deployment refuses
+        refused = urllib.request.Request(f"http://127.0.0.1:{port}/_modulus/test", method="POST", data=b"{}")
+        try:
+            urllib.request.urlopen(refused, timeout=5)
+            raise AssertionError("expected a 403")
+        except urllib.error.HTTPError as e:
+            assert e.code == 403
+    finally:
+        editor.shutdown()
+        server.stop()
+        remove_run_file(root, "default")

@@ -4,7 +4,7 @@ prompt = "@file:prompts/coder_worker.prompt"
 llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests"]
+tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "read_process", "stop_process"]
 max_tool_iterations = 40
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
@@ -62,3 +62,11 @@ function = "functions/code.run_command"
 [tool.run_tests]
 type = "function"
 function = "functions/code.run_tests"
+
+[tool.read_process]
+type = "function"
+function = "functions/code.read_process"
+
+[tool.stop_process]
+type = "function"
+function = "functions/code.stop_process"

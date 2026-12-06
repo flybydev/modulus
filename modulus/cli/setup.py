@@ -3,9 +3,16 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-The questions `modulus code` asks the first time it runs (and with --setup): which providers to use,
-how Modulus finds each one's key or sign-in, and which model each tier runs. The answers go in the
-home project's modulus.toml [vars], which every agent in it reads.
+The questions `modulus run` asks the first time a project with a [setup] table runs (and with --setup):
+which providers to use, how Modulus finds each one's key or sign-in, which model each of the project's
+tiers runs, and how hard the models think. The answers go in the project's modulus.toml [vars], which
+its agents read (`model = "@var:MODEL_STRONG"`). The home project's coder is set up this way:
+
+    [setup]
+    title = "the Modulus coder"
+    done = "CODER_SETUP"                 # the var set once it's answered
+    tiers = [{ name = "STRONG", job = "the reviewer: careful judgment" }, { name = "FAST", like = "CHEAP", job = "routing" }]
+    efforts = [{ label = "Balanced", values = { EFFORT_STRONG = "", EFFORT_CHEAP = "low" } }]
 
 Keys stay private. modulus.toml only records where a key is: an environment variable, a file the
 user already has (a key file, or one variable of a .env file), or a file setup writes when the user
@@ -21,10 +28,11 @@ from typing import Callable, Dict, List, Optional
 
 import tomlkit
 
+# Tiers when the [setup] table doesn't list its own
 TIERS = (
-    ("STRONG", "strong", "the reviewer and the builder: careful judgment"),
-    ("MID", "mid", "the lead coding agent, small changes, answers about the code"),
-    ("CHEAP", "cheap", "routing requests and searching the code"),
+    ("STRONG", "strong", "work that needs careful judgment"),
+    ("MID", "mid", "most of the work"),
+    ("CHEAP", "cheap", "routing and searching"),
 )
 
 PROVIDERS: Dict[str, Dict] = {
@@ -224,15 +232,37 @@ def detected_providers() -> List[str]:
     return found
 
 
+def setup_config(root: Path) -> Optional[Dict]:
+    """The project's [setup] table (None without one), with its tiers as (name, word, job)."""
+    path = root / "modulus.toml"
+    try:
+        doc = tomlkit.parse(path.read_text(encoding="utf-8")).unwrap() if path.is_file() else {}
+    except Exception:
+        return None
+    setup = doc.get("setup")
+    if not isinstance(setup, dict):
+        return None
+    tiers = [(str(t["name"]).upper(), str(t.get("word") or str(t["name"]).lower()), str(t.get("job", "")))
+             for t in setup.get("tiers") or [] if isinstance(t, dict) and t.get("name")] or list(TIERS)
+    # Which of a provider's suggested models (STRONG, MID, CHEAP) a tier starts from: its own name, or `like`
+    like = {str(t["name"]).upper(): str(t.get("like") or t["name"]).upper()
+            for t in setup.get("tiers") or [] if isinstance(t, dict) and t.get("name")}
+    return {"title": str(setup.get("title") or "this project"), "done": str(setup.get("done") or "SETUP_DONE"),
+            "tiers": tiers, "like": like, "efforts": [e for e in setup.get("efforts") or [] if isinstance(e, dict) and e.get("label")],
+            "command": str(setup.get("command") or "modulus run --setup")}
+
+
 def run_setup(root: Path, ask: Optional[Ask] = None) -> Dict[str, str]:
     """Ask the setup questions and write the answers to <root>/modulus.toml. Returns what was written."""
     ask = ask or Ask()
     path = root / "modulus.toml"
+    config = setup_config(root) or {"title": "this project", "done": "SETUP_DONE", "tiers": list(TIERS),
+                                    "efforts": [], "command": "modulus run --setup"}
     current = _current_vars(path)
     names = list(PROVIDERS)
     detected = detected_providers()
 
-    ask.say("Setting up the Modulus coder. Your answers go in " + str(path) + " (`modulus code --setup` changes them).")
+    ask.say(f"Setting up {config['title']}. Your answers go in {path} (`{config['command']}` changes them).")
     ask.say("Keys stay yours: Modulus records only where a key is, never shows it, and sends it only to its provider.\n")
     labels = [PROVIDERS[p]["label"] + ("  (found)" if p in detected else "") for p in names]
     default = [names.index(p) + 1 for p in detected] or [names.index("anthropic") + 1]
@@ -246,15 +276,17 @@ def run_setup(root: Path, ask: Optional[Ask] = None) -> Dict[str, str]:
             reference = ask_key(ask, root, provider)
             values[f"{provider.upper()}_API_KEY"] = reference or ""
 
-    ask.say("\nModels: three tiers, each with its own job, so simple work runs on cheaper models.")
-    for tier, word, job in TIERS:
+    tiers = config["tiers"]
+    ask.say(f"\nModels: {len(tiers)} tier{'s' if len(tiers) != 1 else ''}, each with its own job, so simple work "
+            f"runs on cheaper models.")
+    for tier, word, job in tiers:
         if len(picked) > 1:
             n = ask.choice(f"\nWhich provider for the {word} tier ({job})?", [PROVIDERS[p]["label"] for p in picked], 1)
             provider = picked[n - 1]
         else:
             provider = picked[0]
             ask.say(f"\nThe {word} tier: {job}.")
-        suggested = PROVIDERS[provider]["models"].get(tier, "")
+        suggested = PROVIDERS[provider]["models"].get(config.get("like", {}).get(tier, tier), "")
         if current.get(f"PROVIDER_{tier}") == provider or (current.get("PROVIDER") == provider and
                                                            current.get(f"PROVIDER_{tier}", "").startswith("@var:")):
             suggested = current.get(f"MODEL_{tier}") or suggested
@@ -263,21 +295,18 @@ def run_setup(root: Path, ask: Optional[Ask] = None) -> Dict[str, str]:
             model = ask.text(f"  Model{' (Enter for the suggested one)' if suggested else ' name'}:", suggested)
         values[f"PROVIDER_{tier}"] = provider
         values[f"MODEL_{tier}"] = model
-    speed = ask.choice(
-        "\nHow should the coder trade speed for care? (EFFORT_* in modulus.toml; change any time)",
-        ["Balanced: the reviewer thinks as its model usually does, the lead and the rest briefly (recommended)",
-         "Fast and cheap: everything thinks briefly",
-         "Careful: the lead thinks hard (slower, costs more)"], 1)
-    values.update({1: {"EFFORT_STRONG": "", "EFFORT_MID": "low", "EFFORT_CHEAP": "low"},
-                   2: {"EFFORT_STRONG": "low", "EFFORT_MID": "low", "EFFORT_CHEAP": "low"},
-                   3: {"EFFORT_STRONG": "high", "EFFORT_MID": "medium", "EFFORT_CHEAP": "low"}}[speed])
-    # The builder and the apps it makes share these; PROVIDER is the strong tier's
-    values["PROVIDER"] = values["PROVIDER_STRONG"]
-    values["CODER_SETUP"] = "done"
+    efforts = config["efforts"]
+    if efforts:
+        speed = ask.choice(f"\nHow should {config['title']} trade speed for care? (EFFORT_* in modulus.toml; "
+                           f"change any time)", [str(e["label"]) for e in efforts], 1)
+        values.update({str(k): str(v) for k, v in (efforts[speed - 1].get("values") or {}).items()})
+    # Apps the project's agents make share these; PROVIDER is the first tier's
+    values["PROVIDER"] = values[f"PROVIDER_{tiers[0][0]}"]
+    values[config["done"]] = "done"
     write_vars(path, values)
 
-    ask.say("\nSaved. The coder uses:")
-    for tier, word, _ in TIERS:
+    ask.say(f"\nSaved. {config['title'][0].upper() + config['title'][1:]} uses:")
+    for tier, word, _ in tiers:
         ask.say(f"  {word:7} {values[f'MODEL_{tier}']} on {PROVIDERS[values[f'PROVIDER_{tier}']]['short']}")
     for provider in picked:
         reference = values.get(f"{provider.upper()}_API_KEY")
@@ -299,4 +328,6 @@ def write_vars(path: Path, values: Dict[str, str]) -> None:
 
 
 def needs_setup(root: Path) -> bool:
-    return not _current_vars(root / "modulus.toml").get("CODER_SETUP")
+    """Whether the project asks setup questions ([setup]) that haven't been answered yet."""
+    config = setup_config(root)
+    return config is not None and not _current_vars(root / "modulus.toml").get(config["done"])

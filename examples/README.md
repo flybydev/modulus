@@ -35,6 +35,6 @@ The assistant (`agents/assistant.toml`) has three memories:
 - `guide`: the field guide in `docs/`, loaded at startup and searched by meaning. It's read-only.
 - `notes`: what the assistant learns, saved to `.modulus/memory/assistant/notes`. It saves each exchange automatically, and a fact on purpose when it calls the `save_note` tool.
 
-Edit `docs/field-guide.md` and restart to change what it knows. Only changed files are read again. The API node has `trace = true`, so each response lists what every memory recalled and saved. See [Memory](../README.md#memory) for every option.
+Edit `docs/field-guide.md` and restart to change what it knows. Only changed files are read again. The API node has `trace = true`, so each response lists what every memory recalled and saved. See [Memory](../docs/memory.md) for every option.
 
-To use a model on another machine, set `base_url` on `[provider.ollama-local]` in `agents/assistant.toml` (for example `base_url = "http://192.168.1.50:11434"`). To run it without Ollama, point the agent at a hosted provider (see [Providers](../README.md#providers)) and the embedding model at one that has embeddings (`openai`, `gemini` or `vertex`).
+To use a model on another machine, set `base_url` on `[provider.ollama-local]` in `agents/assistant.toml` (for example `base_url = "http://192.168.1.50:11434"`). To run it without Ollama, point the agent at a hosted provider (see [Providers](../docs/agents.md#providers)) and the embedding model at one that has embeddings (`openai`, `gemini` or `vertex`).

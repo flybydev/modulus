@@ -33,7 +33,10 @@ def main(ctx: typer.Context,
         return
     # Paths in the project's files are relative to it, so every command runs from there
     root = find_root(project)
-    if not (root / PROJECT_FILE).is_file():
+    if ctx.invoked_subcommand == "eval" and root == home():
+        # An eval of one of the home project's applications can run before the home project exists
+        root.mkdir(parents=True, exist_ok=True)
+    elif not (root / PROJECT_FILE).is_file():
         where = "" if root == home() else f" at {root}"
         typer.echo(f"No Modulus project{where}. Run `modulus init` to create {home()}, or `modulus init <folder>`.")
         raise typer.Exit(1)
@@ -82,6 +85,20 @@ def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questi
         raise typer.Exit(1)
 
 
+@app.command(name="eval")
+def eval_(file: str = typer.Argument(..., help="The eval file (TOML), relative to the folder you're in"),
+          case: list[str] = typer.Option([], "--case", help="Only this case (repeatable)"),
+          runs: int = typer.Option(1, "--runs", help="Run each case this many times"),
+          max_cost: Optional[float] = typer.Option(None, "--max-cost", help="The most each case may cost, in dollars "
+                                                   "(default: the eval's max_cost, else $2)"),
+          compare_last: bool = typer.Option(True, "--compare/--no-compare", help="Compare with the last saved run"),
+          baseline: Optional[str] = typer.Option(None, "--baseline", help="Compare with this saved results file instead"),
+          output_format: str = typer.Option("text", "--output-format", help="text or json")) -> None:
+    """Run an eval's cases through its deployment, check the answers, and compare with the last run."""
+    if not commands.eval_command(file, case, runs, max_cost, compare_last, baseline, output_format):
+        raise typer.Exit(1)
+
+
 @app.command()
 def apply(deployment: Optional[str] = typer.Argument(None, help="Only this deployment")) -> None:
     """Update running deployments from the files on disk, without restarting them (pulling any new models).
@@ -96,16 +113,38 @@ def run(
     all_: bool = typer.Option(False, "--all", help="Run every deployment"),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the deployment's chat pages in a browser"),
     pull: bool = typer.Option(True, "--pull/--no-pull", help="Pull missing Ollama models first"),
+    prompt: Optional[str] = typer.Option(None, "--print", "-p", help="Send one request, print the answer and exit "
+                                         "(text piped in is added to it)"),
+    output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
+    max_cost: Optional[float] = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, in dollars"),
+    carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation with this "
+                                  "deployment in this folder"),
+    setup: bool = typer.Option(False, "--setup", help="Ask the project's setup questions ([setup] in modulus.toml) again"),
 ) -> None:
-    """Run a deployment: serve its API endpoints and chat page, chat in the terminal, and run its text inputs."""
-    if not commands.run(deployment, open_browser, pull, all_):
+    """Run a deployment: serve its API endpoints and chat page, chat in the terminal, and run its text inputs.
+    With -p, send it one request and print the answer."""
+    if not commands.run(deployment, open_browser, pull, all_, prompt=prompt, output_format=output_format,
+                        max_cost=max_cost, carry_on=carry_on, setup=setup):
         raise typer.Exit(1)
 
 
 @app.command(name="runs")
-def runs_command(deployment: Optional[str] = typer.Argument(None, help="Only this deployment's runs")) -> None:
-    """List runs that were paused (Ctrl+C), failed, or cut off when modulus stopped."""
-    commands.runs(deployment)
+def runs_command(deployment: Optional[str] = typer.Argument(None, help="Only this deployment's runs (or a run's id, to show it)"),
+                 run: Optional[str] = typer.Argument(None, help="Show this run: its id, or its number in the list"),
+                 all_: bool = typer.Option(False, "--all", help="Finished runs too"),
+                 failed: bool = typer.Option(False, "--failed", help="Only runs that failed"),
+                 output_format: str = typer.Option("text", "--output-format", help="With a run: text or json")) -> None:
+    """List the runs kept: unfinished ones to resume (paused, failed, cut off), or all with --all. With an id, show one."""
+    if not commands.runs(deployment, run, all_, failed, output_format):
+        raise typer.Exit(1)
+
+
+@app.command()
+def replay(run: str = typer.Argument(..., help="The run's id (or the start of it), from `modulus runs --all`"),
+           deployment: Optional[str] = typer.Option(None, "--deployment", help="The deployment the run is in")) -> None:
+    """Run a kept run's request again with the files as they are now, and show the old and new answers."""
+    if not commands.replay(run, deployment):
+        raise typer.Exit(1)
 
 
 @app.command()

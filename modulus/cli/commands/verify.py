@@ -119,6 +119,11 @@ def verify_provider(resources, config) -> Iterator[str]:
 
 def verify_llm(resources, config) -> Iterator[str]:
     for resource_name, resource in resources.items():
+        fallback = resource.params.get("fallback")
+        if fallback is not None and (fallback == resource_name or fallback not in resources):
+            yield (f"LLM '{resource_name}' has fallback = {fallback!r}, which "
+                   + ("is itself" if fallback == resource_name else "isn't an [llm.<name>] block in this file")
+                   + ": name another [llm.<name>] block")
         if unresolved(resource.model):
             yield f"LLM '{resource_name}' sets model = \"{resource.model}\", but {unresolved(resource.model)}"
         provider = config.get("provider", {}).get(resource.provider)
@@ -208,9 +213,15 @@ def verify_tool(resources, config) -> Iterator[str]:
                    f"letters, digits, '_' and '-' (max 64 characters)")
             continue
 
-        if resource.type not in ["function", "api", "vector_lookup", "memory_write", "agent"]:
+        if resource.type not in ["function", "api", "vector_lookup", "memory_write", "agent", "mcp"]:
             yield f"Tool '{resource_name}' references unavailable type '{resource.type}'"
             continue
+
+        if resource.type == "mcp":
+            from modulus.core.resources.mcp import check_settings
+            problem = check_settings(resource.params)
+            if problem:
+                yield f"MCP tool '{resource_name}' {problem}"
 
         if resource.type == "function":
             function = resource.params.get("function")
@@ -261,12 +272,13 @@ def verify_agent(resource, config) -> Iterator[str]:
     if conversations > 1:
         yield "Agent has more than one conversation memory; use one"
 
-    context = resource.params.get("context")
-    if context is not None:
-        problem = "it should be \"functions/<file>.<function>\"" if not isinstance(context, str) or "." not in context \
-            else function_problem(context)
-        if problem:
-            yield f"Agent's context = {context!r} can't be used: {problem}"
+    for key in ("context", "turn_context"):
+        context = resource.params.get(key)
+        if context is not None:
+            problem = "it should be \"functions/<file>.<function>\"" if not isinstance(context, str) or "." not in context \
+                else function_problem(context)
+            if problem:
+                yield f"Agent's {key} = {context!r} can't be used: {problem}"
 
     if not positive_number(resource.params.get("max_cost")):
         yield "Agent has invalid 'max_cost': expected the most one request may cost, in dollars, like 0.50"
@@ -457,6 +469,11 @@ def verify_deployment(deployment, project: Project) -> Iterator[str]:
     servers = [n for n in nodes.values() if n.type in SERVER_NODES]
     if servers and deployment.port is None:
         yield "Set a port under [deployment] to serve its api and web nodes"
+    if not isinstance(deployment.params.get("one_at_a_time", False), bool):
+        yield "[deployment] has invalid 'one_at_a_time': expected true or false"
+    keep = deployment.params.get("keep_runs")
+    if keep is not None and (isinstance(keep, bool) or not isinstance(keep, int) or keep < 0):
+        yield "[deployment] has invalid 'keep_runs': expected how many finished runs to keep, like 200 (0: none)"
     terminals = [n.name for n in nodes.values() if n.type == "terminal"]
     if len(terminals) > 1:
         yield f"It has {len(terminals)} terminal nodes ({', '.join(terminals)}); a deployment can only chat in one terminal"
@@ -482,6 +499,12 @@ def verify_deployment(deployment, project: Project) -> Iterator[str]:
         if node.type == "flow" and node.flow not in project.flows:
             yield (f"{where} runs flow '{node.flow}', which doesn't exist yet (flows/{node.flow}.toml): "
                    f"create it{one_of(project.flows)}")
+        if node.type == "terminal" and node.params.get("undo") is not None:
+            undo = node.params["undo"]
+            problem = ("it should be \"functions/<file>.<function>\"" if not isinstance(undo, str) or "." not in undo
+                       else function_problem(undo))
+            if problem:
+                yield f"{where}'s undo = {undo!r} can't be used: {problem}"
         if node.type == "text" and not str(node.params.get("text", "")).strip():
             yield f"{where} has no text"
         if node.type == "file" and not node.inputs:

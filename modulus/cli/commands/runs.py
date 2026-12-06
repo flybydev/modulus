@@ -2,24 +2,82 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""`modulus runs` and `modulus resume`: runs that were paused, failed, or cut off (see modulus.core.runs)."""
+"""
+`modulus runs`, `modulus resume` and `modulus replay`: the runs a deployment kept (see modulus.core.runs),
+to look at what happened, carry on one that stopped, or run one again after a change.
+"""
+import json
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from colorama import Fore, Style
 
 from modulus.cli.pick import choose_deployment
 from modulus.core.project import load_project
-from modulus.core.runs import RunStore
+from modulus.core.resources.llm.prices import money
+from modulus.core.runs import RESUMABLE, RunRecord, RunStore
+
+STATUS_COLORS = {"done": Fore.GREEN, "failed": Fore.RED, "paused": Fore.YELLOW, "interrupted": Fore.YELLOW,
+                 "running": Fore.CYAN}
 
 
-def runs(deployment: Optional[str] = None) -> bool:
+def _store(project, name: str) -> RunStore:
+    config = project.deployments.get(name)
+    return RunStore(Path("."), name, config.params.get("keep_runs") if config is not None else None)
+
+
+def _elapsed(record: RunRecord) -> Optional[float]:
+    end = record.data.get("finished") or record.data.get("updated")
+    return end - record.data["started"] if end and record.data.get("started") else None
+
+
+def _listed(store: RunStore, all_: bool, failed: bool) -> List[RunRecord]:
+    """The runs `modulus runs` lists: unfinished ones, failed ones, or all of them (numbered in this order)."""
+    records = store.list()
+    if failed:
+        return [r for r in records if r.status == "failed"]
+    return records if all_ else [r for r in records if r.status in RESUMABLE]
+
+
+def _find(project, wanted: str, deployment: Optional[str] = None) -> Optional[Tuple[str, RunRecord]]:
+    """A run by id or the start of one: in the deployment named (where a number counts down its runs), or in any."""
+    if deployment:
+        record = _store(project, deployment).lookup(wanted)
+        return (deployment, record) if record is not None else None
+    for name in sorted(project.deployments):
+        record = next((r for r in _store(project, name).list() if r.id.startswith(wanted)), None)
+        if record is not None:
+            return name, record
+    return None
+
+
+def runs(deployment: Optional[str] = None, run_id: Optional[str] = None, all_: bool = False,
+         failed: bool = False, output_format: str = "text") -> bool:
+    """
+    List runs: the unfinished ones (to resume), or every kept one with --all, or the failed ones. With an id
+    (`modulus runs <id>` or `modulus runs <deployment> <id|number>`), show one run.
+    """
     project = load_project(".")
+    if deployment and deployment not in project.deployments and run_id is None:
+        # `modulus runs <id>`
+        found = _find(project, deployment)
+        if found is None:
+            print(f"{Fore.RED}No deployment or run {deployment!r}: `modulus runs --all` lists the runs{Style.RESET_ALL}")
+            return False
+        return show_run(*found, output_format=output_format)
+    if run_id is not None:
+        store = _store(project, deployment)
+        record = store.lookup(run_id, _listed(store, all_, failed))
+        if record is None:
+            print(f"{Fore.RED}No run {run_id!r} in {deployment}: `modulus runs {deployment} --all` lists them{Style.RESET_ALL}")
+            return False
+        return show_run(deployment, record, output_format=output_format)
+
     names = [deployment] if deployment else sorted(project.deployments)
     found = False
     for name in names:
-        records = RunStore(Path("."), name).resumable()
+        records = _listed(_store(project, name), all_, failed)
         if not records:
             continue
         found = True
@@ -27,13 +85,109 @@ def runs(deployment: Optional[str] = None) -> bool:
         for n, record in enumerate(records, 1):
             info = record.describe()
             when = time.strftime("%b %d %H:%M", time.localtime(info["started"] or 0))
-            step = f" at {info['step']}" if info.get("step") else ""
-            print(f"  {n}. {record.id[:8]}  {info['status']}{step}  {when}  {Style.DIM}{info['text'][:70]}{Style.RESET_ALL}")
+            step = f" at {info['step']}" if info.get("step") and info["status"] != "done" else ""
+            color = STATUS_COLORS.get(info["status"], "")
+            cost = f"  {money(info['cost'])}" if info.get("cost") else ""
+            print(f"  {n}. {record.id[:8]}  {color}{info['status']}{Style.RESET_ALL}{step}  {when}{cost}  "
+                  f"{Style.DIM}{' '.join(info['text'].split())[:70]}{Style.RESET_ALL}")
+    what = "failed runs" if failed else "runs" if all_ else "unfinished runs"
     if not found:
-        print("No unfinished runs" + (f" in {deployment}" if deployment else ""))
+        print(f"No {what}" + (f" in {deployment}" if deployment else "")
+              + ("" if all_ or failed else " (--all lists finished ones too)"))
     else:
-        print("modulus resume <deployment> [number or id] carries one on from where it stopped")
+        print(f"{Style.DIM}modulus runs <id> shows one; modulus resume <deployment> [number or id] carries one on; "
+              f"modulus replay <id> runs one again{Style.RESET_ALL}")
     return True
+
+
+def _steps(steps: List[Dict[str, Any]], depth: int = 0):
+    """Every step, with how deeply it's nested (a flow step's flow has steps of its own)."""
+    for step in steps:
+        yield depth, step
+        if step.get("trace"):
+            yield from _steps(step["trace"], depth + 1)
+
+
+def show_run(deployment: str, record: RunRecord, output_format: str = "text") -> bool:
+    """One run: its request, each step with its time, cost, tool calls and output, and the answer."""
+    from modulus.core.resources.runtime.terminal import duration
+
+    data = record.data
+    if output_format == "json":
+        print(json.dumps({"deployment": deployment, **data}, default=str))
+        return True
+    color = STATUS_COLORS.get(record.status, "")
+    elapsed = _elapsed(record)
+    print(f"{Fore.CYAN}{deployment}{Style.RESET_ALL} run {record.id}  {color}{record.status}{Style.RESET_ALL}  "
+          f"{time.strftime('%b %d %H:%M:%S', time.localtime(data.get('started') or 0))}"
+          + (f"  {duration(elapsed)}" if elapsed is not None else "")
+          + (f"  {money(data['cost'])}" if data.get("cost") else ""))
+    print(f"\n{Style.BRIGHT}Request{Style.RESET_ALL}\n{data.get('text', '')}\n")
+    for depth, step in _steps([s for node in data.get("trace") or [] for s in node.get("steps") or []]):
+        if not step.get("step"):
+            continue
+        indent = "  " * (depth + 1)
+        who = f" ({step['agent']}, {step.get('model')})" if step.get("agent") else f" ({step.get('type')})"
+        bits = [duration(step["elapsed"]) if step.get("elapsed") is not None else None,
+                money(step["cost"]) if step.get("cost") else None,
+                f"{len(step.get('turns') or [])} turns" if step.get("turns") else None,
+                f"round {step['round']}" if (step.get("round") or 1) > 1 else None]
+        line = f"{indent}{Style.BRIGHT}{step['step']}{Style.RESET_ALL}{who}  {Style.DIM}{'  '.join(b for b in bits if b)}{Style.RESET_ALL}"
+        print(line)
+        for call in step.get("tool_calls") or []:
+            arguments = json.dumps(call.get("arguments"), ensure_ascii=False)
+            mark = f"{Fore.RED}x{Style.RESET_ALL}" if call.get("is_error") else "-"
+            print(f"{indent}  {mark} {call['name']}({arguments[:100]}{'...' if len(arguments) > 100 else ''})")
+        if step.get("route"):
+            print(f"{indent}  route: {step['route'].get('label')} -> {step['route'].get('to')}")
+        for warning in step.get("warnings") or []:
+            print(f"{indent}  {Fore.YELLOW}warning: {warning}{Style.RESET_ALL}")
+        if step.get("error"):
+            print(f"{indent}  {Fore.RED}error: {step['error']}{Style.RESET_ALL}")
+        elif step.get("output"):
+            print(f"{indent}  {Style.DIM}{' '.join(str(step['output']).split())[:160]}{Style.RESET_ALL}")
+    if data.get("error"):
+        print(f"\n{Fore.RED}{data['error']}{Style.RESET_ALL}")
+    if data.get("output") is not None:
+        print(f"\n{Style.BRIGHT}Answer{Style.RESET_ALL}\n{data['output']}")
+    return True
+
+
+def replay(run_id: str, deployment: Optional[str] = None) -> bool:
+    """Run a kept run's request again against the files as they are now, and show both answers."""
+    from modulus.core.live import LiveDeployment, ReloadError
+    from modulus.core.resources.runtime.terminal import duration
+
+    project = load_project(".")
+    found = _find(project, run_id, deployment)
+    if found is None:
+        print(f"{Fore.RED}No run {run_id!r}: `modulus runs --all` lists the runs{Style.RESET_ALL}")
+        return False
+    name, record = found
+    try:
+        live = LiveDeployment(name, Path(".")).start()
+    except (ReloadError, ValueError) as e:
+        print(f"{Fore.RED}Deployment {name} can't start: {e}{Style.RESET_ALL}")
+        return False
+    node = record.data.get("node")
+    if node not in live.config.nodes:
+        node = next((n.name for n in live.nodes_of("terminal", "web", "api")), None)
+    print(f"Replaying run {record.id[:8]} of {name}: {' '.join(record.data.get('text', '').split())[:80]}")
+    started = time.monotonic()
+    event = live.new_event(node)
+    # A conversation of its own: it shouldn't add to (or depend on) the chat the run came from
+    live.push(node, record.data.get("text", ""), f"replay-{event.id}", None, event)
+    seconds = time.monotonic() - started
+    old_elapsed = _elapsed(record)
+    print(f"\n{Style.BRIGHT}Before{Style.RESET_ALL}  {record.status}"
+          + (f"  {duration(old_elapsed)}" if old_elapsed is not None else "")
+          + (f"  {money(record.data['cost'])}" if record.data.get("cost") else "")
+          + f"\n{record.data.get('output') or record.data.get('error') or '(no answer)'}")
+    status = "failed" if event.error else "done"
+    print(f"\n{Style.BRIGHT}Now{Style.RESET_ALL}  {status}  {duration(seconds)}"
+          + (f"  {money(event.cost)}" if event.cost else "") + f"  (run {event.id[:8]})"
+          + f"\n{event.response if event.error is None else event.error.get('message')}")
+    return event.error is None
 
 
 def resume(deployment: Optional[str] = None, run_id: Optional[str] = None) -> bool:

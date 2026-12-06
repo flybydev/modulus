@@ -28,7 +28,4 @@ class AnthropicProvider(Provider):
         return not self.params.get("base_url")
 
     def get_client(self):
-        if self._client is None:
-            self.connect()
-
-        return self._client
+        return self.shared_client()

@@ -18,7 +18,9 @@ A step that fails is tried again `retries` times. If it still fails, its error g
 Edges that lead back to a step that's still upstream (found by a depth-first walk from the start
 steps) are loops; each may be followed at most max_rounds - 1 times. The other edges form a DAG,
 and a step only runs once no other pending step can still reach it through them, so a step that
-several branches lead to waits for all of them.
+several branches lead to waits for all of them. Steps that are ready together (none can still reach
+another) run at the same time, each with its own copy of its agent, and their answers are passed on
+in topological order, so the result doesn't depend on which finished first.
 
 A `flow` step runs another flow of the project on what it receives, and its output is that flow's.
 With an agent step whose routes lead to flow steps, an agent can choose which flow handles a request.
@@ -31,6 +33,7 @@ import sys
 import threading
 import time
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -41,6 +44,8 @@ from modulus.core.nodes.text import as_text, json_path, loads_loose
 from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
 
 MAX_STEP_RUNS = 200
+# Steps that may run at the same time in one flow
+MAX_PARALLEL_STEPS = 8
 # step_done events carry the start of the step's output, for watching a run
 PREVIEW_CHARS = 300
 # How deep flow steps may nest (a flow running a flow running a flow ...)
@@ -430,24 +435,25 @@ class Flow:
                 delivered.append(target)
             return delivered
 
-        for _ in range(MAX_STEP_RUNS):
-            if not pending:
-                break
-            if checkpoint is not None:
-                checkpoint.save(self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up))
-            if cancel is not None and cancel.is_set():
-                raise FlowError(f"Stopped before step '{self._next_ready(pending)}' of flow '{self.name}'",
-                                self.name, None, trace, stopped=True)
-            name = self._next_ready(pending)
-            inbox = pending.pop(name)
+        # Progress events can come from steps running at the same time: one at a time to whoever watches
+        emit_lock = threading.Lock()
+
+        def emit_one(event: Dict[str, Any]) -> None:
+            with emit_lock:
+                emit(event)
+        watched = emit_one if on_event else None
+
+        def execute(name: str, inbox: List[Arrival]) -> Dict[str, Any]:
+            """Run one step (with its retries): what it answered or how it failed, and its trace entry."""
             step = self.config.steps[name]
             agent = self.agents.get(step.agent) if step.is_agent else None
-
+            # A copy for this run: the same agent may be working in another step at the same time
+            ran = agent.fork() if agent is not None else None
             started = time.monotonic()
             where = {"flow": self.name, "step": name, "agent": agent.name if agent else None, "type": step.type,
                      "round": runs.get(name, 0) + 1}
-            emit({"event": "step", **where, "from": [a.source for a in inbox if a.source != INPUT],
-                  **({"subflow": step.flow} if step.is_flow else {})})
+            emit_one({"event": "step", **where, "from": [a.source for a in inbox if a.source != INPUT],
+                      **({"subflow": step.flow} if step.is_flow else {})})
             entry: Dict[str, Any] = {
                 "step": name, "type": step.type, "agent": agent.name if agent else None,
                 "model": agent.llm.get_model() if agent else None, "round": runs.get(name, 0) + 1,
@@ -460,60 +466,67 @@ class Flow:
             while True:
                 attempts += 1
                 try:
-                    if agent is not None:
+                    if ran is not None:
                         # In a loop an agent sees its previous answer, unless each round is a new piece of work;
                         # with keep_context it carries on with its whole conversation from the last round
                         previous = last_output.get(name) if step.params.get("previous_answer", True) else None
                         resume = conversations.get(name) if step.params.get("keep_context") else None
-                        reply = self._run_agent(agent, step, input_text, inbox, previous, session_id,
-                                                query, emit if on_event else None, where, cancel, budget, resume)
-                        if step.params.get("keep_context") and agent.last_conversation is not None:
-                            conversations[name] = agent.last_conversation
+                        reply = self._run_agent(ran, step, input_text, inbox, previous, session_id,
+                                                query, watched, where, cancel, budget, resume)
+                        if step.params.get("keep_context") and ran.last_conversation is not None:
+                            conversations[name] = ran.last_conversation
                     elif step.is_flow:
                         reply = self._run_subflow(step, input_text, inbox, last_output, session_id, query,
-                                                  emit if on_event else None, cancel, depth, entry,
+                                                  watched, cancel, depth, entry,
                                                   checkpoint.child(name) if checkpoint is not None else None,
                                                   budget)
                     else:
-                        reply = self._run_node(step, input_text, inbox, last_output, session_id, emit, where, cancel)
+                        reply = self._run_node(step, input_text, inbox, last_output, session_id, emit_one, where, cancel)
                     break
                 except Stopped:
-                    entry.update(error="Stopped", output="", elapsed=round(time.monotonic() - started, 3))
-                    trace.append(entry)
-                    emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
-                          "dropped": [], "exit": False, "error": "Stopped"})
-                    raise FlowError(f"Stopped during step '{name}' of flow '{self.name}'", self.name, name, trace,
-                                    stopped=True) from None
+                    failure = Stopped()
+                    break
                 except Exception as e:
                     failure = e
                     if attempts > step.retries or not getattr(e, "retry", True):
                         break
                     delay = step.retry_delay * (2 ** (attempts - 1))
-                    emit({"event": "retry", **where, "attempt": attempts + 1, "error": error_text(e), "delay": delay})
+                    emit_one({"event": "retry", **where, "attempt": attempts + 1, "error": error_text(e), "delay": delay})
                     if cancel is not None and cancel.wait(delay):
                         failure = Stopped()
                         break
                     if cancel is None:
                         time.sleep(delay)
                     failure = None
-            runs[name] = runs.get(name, 0) + 1
             if attempts > 1:
                 entry["attempts"] = attempts
-            if agent is not None:
+            if ran is not None:
                 entry["tool_calls"] = [{"name": r.name, "arguments": r.arguments, "result": r.result,
-                                        "is_error": r.is_error} for r in agent.last_tool_calls]
-                entry["memory"] = [vars(e) for e in agent.last_memory_events]
-                if agent.last_thinking:
-                    entry["thinking"] = "\n\n".join(agent.last_thinking)
-                entry["turns"] = [dict(t) for t in agent.last_turns]
-                entry["warnings"] = list(agent.last_warnings)
-                entry["tokens"] = token_totals(agent.last_turns, agent.llm)
-                if agent.last_cost:
-                    entry["cost"] = round(agent.last_cost, 6)
+                                        "is_error": r.is_error} for r in ran.last_tool_calls]
+                entry["memory"] = [vars(e) for e in ran.last_memory_events]
+                if ran.last_thinking:
+                    entry["thinking"] = "\n\n".join(ran.last_thinking)
+                entry["turns"] = [dict(t) for t in ran.last_turns]
+                entry["warnings"] = list(ran.last_warnings)
+                entry["tokens"] = token_totals(ran.last_turns, ran.llm)
+                if ran.last_cost:
+                    entry["cost"] = round(ran.last_cost, 6)
+                agent.adopt(ran)
             entry["elapsed"] = round(time.monotonic() - started, 3)
+            return {"name": name, "step": step, "agent": ran, "where": where, "entry": entry,
+                    "reply": reply, "failure": failure}
+
+        def finish(done: Dict[str, Any]) -> Optional[FlowResult]:
+            """Send a step's answer (or error) on, in the order steps would have run one at a time. A result ends the flow."""
+            name, step, ran, where, entry = done["name"], done["step"], done["agent"], done["where"], done["entry"]
+            reply, failure = done["reply"], done["failure"]
+            runs[name] = runs.get(name, 0) + 1
             trace.append(entry)
 
             if isinstance(failure, Stopped):
+                entry.update(error="Stopped", output="")
+                emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": None, "next": [],
+                      "dropped": [], "exit": False, "error": "Stopped"})
                 raise FlowError(f"Stopped during step '{name}' of flow '{self.name}'", self.name, name, trace,
                                 stopped=True)
             if failure is not None:
@@ -539,7 +552,7 @@ class Flow:
                       "next": entry["next"], "dropped": entry["dropped"], "exit": False, "error": message})
                 if not entry["next"]:
                     results.append((name, error))
-                continue
+                return None
 
             if step.routes:
                 route, output, how = pick_route(step.routes, reply)
@@ -555,11 +568,11 @@ class Flow:
                 emit({"event": "warning", **where, "text": warning})
             last_output[name] = output
             entry["output"] = output
-            if agent is not None:
-                if agent.last_stop_reason == "max_tokens":
+            if ran is not None:
+                if ran.last_stop_reason == "max_tokens":
                     # Reasoning models spend max_tokens on thinking too, and can run out before answering
                     entry["truncated"] = True
-                final[name] = (agent, output, agent.last_answered, list(agent.last_tool_calls), entry)
+                final[name] = (ran, output, ran.last_answered, list(ran.last_tool_calls), entry)
 
             if EXIT in targets:
                 entry["exit"] = True
@@ -572,10 +585,35 @@ class Flow:
             emit({"event": "step_done", **where, "elapsed": entry["elapsed"], "route": entry["route"],
                   "next": entry["next"], "skipped": entry["skipped"], "dropped": entry["dropped"], "exit": False,
                   "preview": output[:PREVIEW_CHARS]})
-
             if not entry["next"]:
                 results.append((name, output))
-        else:
+            return None
+
+        # Steps that are ready together (none waits on another) run at the same time, unless parallel = false
+        parallel = self.config.params.get("parallel", True) is not False
+        steps_run = 0
+        while pending and steps_run < MAX_STEP_RUNS:
+            if checkpoint is not None:
+                checkpoint.save(self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up))
+            if cancel is not None and cancel.is_set():
+                raise FlowError(f"Stopped before step '{self._next_ready(pending)}' of flow '{self.name}'",
+                                self.name, None, trace, stopped=True)
+            batch = self._ready(pending) if parallel else [self._next_ready(pending)]
+            batch = batch[:MAX_STEP_RUNS - steps_run]
+            inboxes = [(name, pending.pop(name)) for name in batch]
+            steps_run += len(inboxes)
+            if len(inboxes) == 1:
+                outcomes = [execute(*inboxes[0])]
+            else:
+                with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_STEPS, len(inboxes))) as pool:
+                    futures = [pool.submit(contextvars.copy_context().run, execute, name, inbox)
+                               for name, inbox in inboxes]
+                    outcomes = [f.result() for f in futures]
+            for done in outcomes:
+                result = finish(done)
+                if result is not None:
+                    return result
+        if pending:
             trace.append({"step": None, "error": f"stopped after {MAX_STEP_RUNS} steps"})
 
         self._save(final, query, session_id)
@@ -748,6 +786,13 @@ class Flow:
         for agent, output, answered, tool_calls, entry in final.values():
             if agent.memories:
                 entry["memory"] += [vars(e) for e in agent.save(query, output, session_id, answered, tool_calls)]
+
+    def _ready(self, pending: Dict[str, List[Arrival]]) -> List[str]:
+        """Every pending step that no other pending step can still reach, in topological order (at least one)."""
+        candidates = sorted(pending, key=lambda n: self.rank.get(n, 0))
+        ready = [name for name in candidates
+                 if not any(name in self.reach.get(other, ()) for other in pending if other != name)]
+        return ready or candidates[:1]
 
     def _next_ready(self, pending: Dict[str, List[Arrival]]) -> str:
         """The first pending step (in topological order) that no other pending step can still reach."""

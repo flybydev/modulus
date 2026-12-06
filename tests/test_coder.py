@@ -7,8 +7,10 @@ The coder that `modulus init` installs: its tools (functions/code.py), its routi
 scripted models in place of real ones.
 """
 import json
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -38,7 +40,8 @@ def repo(tmp_path, monkeypatch):
         subprocess.run(["git", *args], cwd=root, check=True)
     monkeypatch.setenv("CODER_WORKSPACE", str(root))
     # What the coder remembers for a session (approvals, reads, baselines) starts empty for each test
-    for state in ("_approved", "_read", "_baseline", "_results", "_todos", "_edits_allowed"):
+    code("stop_all")()
+    for state in ("_approved", "_read", "_baseline", "_results", "_todos", "_edits_allowed", "_sites", "_plans"):
         code(state).clear()
     monkeypatch.setenv("CODER_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
     return root
@@ -231,6 +234,16 @@ def test_a_large_change_is_reviewed_and_sent_back_when_the_reviewer_finds_proble
     # The reviewer gets the change itself, new file included, not just a command to see it
     assert "git diff" in first_review and "new file: pkg/more.py" in first_review and "def f11():" in first_review
     assert "f0 must return 100" in agents["coder"].llm.messages[2][-1].content
+    # Reviewed once per request: after the fix, the tests decide
+    assert len(agents["coder_review"].llm.messages) == 1
+
+
+def test_test_files_dont_count_toward_the_review(coder, repo):
+    script, agents = coder
+    tests = "".join(f"def test_{n}():\n    assert {n} == {n}\n\n\n" for n in range(30))
+    flow = script(coder=[tool_call("write_file", path="tests/test_more.py", content=tests), "Added tests"], coder_review=[])
+    assert flow.run("@task add tests", session_id="s").output == "Added tests"
+    assert agents["coder_review"].llm.messages == []
 
 
 def test_files_that_hold_secrets_need_the_persons_ok(repo):
@@ -318,3 +331,237 @@ def test_edits_keep_windows_line_endings(repo):
     code("read_file")("pkg/win.py")
     code("edit_file")("pkg/win.py", "x = 1\ny = 2", "x = 10\ny = 20")
     assert (repo / "pkg/win.py").read_bytes() == b"x = 10\r\ny = 20\r\n"
+
+
+def test_the_system_prompt_holds_what_rarely_changes_and_each_request_gets_the_workspace_now(repo):
+    (repo / "AGENTS.md").write_text("Run the tests with pytest.\n")
+    before = code("environment")()
+    assert "Run the tests with pytest." in before and "Test command:" in before
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    code("todo_write")(["[>] Fix add"])
+    # Changing files and the todo list leaves the system prompt as it was
+    assert code("environment")() == before
+    now = code("now")()
+    assert "M pkg/calc.py" in now and "Fix add" in now and "Recent commits:" in now
+
+
+def test_a_new_task_starts_without_the_last_tasks_todo_list(repo):
+    from types import SimpleNamespace
+
+    code("todo_write")(["[x] Old task"])
+    code("baseline")("fix it", SimpleNamespace(outputs={"route": '{"route": "task"}'}))
+    assert "Old task" not in code("now")()
+
+
+def test_permission_rules_allow_and_deny_commands_and_always_allow_saves_one(repo, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.chdir(home)
+    safe = code("command_is_safe")
+    assert not safe("make build")
+    (home / "permissions.toml").write_text(f'allow = ["npm install"]\ndeny = ["git push --force*"]\n\n'
+                                           f'[workspace."{repo.resolve()}"]\nallow = ["make *"]\n')
+    assert safe("make build") and safe("npm install left-pad") and not safe("npm publish")
+    assert safe("git status && make test")
+    # A team's own rules in the repository count too
+    (repo / ".modulus").mkdir()
+    (repo / ".modulus/permissions.toml").write_text('deny = ["make deploy*"]\n')
+    with pytest.raises(ValueError, match="forbids this command"):
+        code("run_command")("git status; git push --force origin main")
+    with pytest.raises(ValueError, match="make deploy"):
+        code("run_command")("make deploy")
+
+    # "Always allow" saves the rule for this workspace, and keeps what was in the file
+    with asking(lambda question, choices: choices[2]):
+        assert "exit code" in code("run_command")("touch made.txt")
+    saved = (home / "permissions.toml").read_text()
+    assert 'deny = ["git push --force*"]' in saved and '"touch"' in saved
+    assert safe("touch other.txt")
+
+
+def test_a_background_command_keeps_running_until_stopped(repo):
+    with asking(lambda question, choices: "yes"):
+        started = code("run_command")(f"{sys.executable} -u -c \"import time\ntime.sleep(1)\nprint('ready')\n"
+                                      f"while True:\n    time.sleep(0.1)\"", background=True)
+    assert started.startswith("Started p1 in the background (running)") and "(no output yet)" in started
+    seen = code("read_process")("p1", wait=10)
+    assert "running" in seen and "ready" in seen
+    assert "(no new output)" in code("read_process")("p1")
+    stopped = code("stop_process")("p1")
+    assert stopped.startswith("Stopped p1")
+    with pytest.raises(ValueError, match="no background command 'p1'"):
+        code("read_process")("p1")
+
+
+def test_web_fetch_reads_a_page_as_text_and_asks_once_per_site(repo, monkeypatch):
+    import http.server
+    import threading
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = (b"<html><head><title>x</title><script>steal()</script></head><body><nav>menu</nav>"
+                    b"<h1>Release notes</h1><p>Version 2 adds <a href='https://example.com/x'>streaming</a>.</p>"
+                    b"<ul><li>one</li><li>two</li></ul></body></html>")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/notes"
+    fetch = code("web_fetch")
+    # This machine isn't the public web
+    with pytest.raises(ValueError, match="private network"):
+        with asking(lambda q, c: "yes"):
+            fetch(url)
+    monkeypatch.setitem(fetch.__globals__, "_public_host", lambda host: None)
+    asked = []
+    with asking(lambda question, choices: asked.append(question) or "yes"):
+        text = fetch(url)
+        fetch(url)
+    assert len(asked) == 1 and "127.0.0.1" in asked[0]
+    assert "Title: x" in text and "# Release notes" in text and "streaming (https://example.com/x)" in text and "- one" in text
+    assert "steal" not in text and "menu" not in text
+    with pytest.raises(ValueError, match="give a full"):
+        fetch("file:///etc/passwd")
+    code("_sites").clear()
+    with pytest.raises(ValueError, match="needs a person's OK"):
+        fetch(url)
+    server.shutdown()
+
+
+def test_undo_puts_back_the_files_the_last_task_changed(repo):
+    import time
+    from types import SimpleNamespace
+
+    (repo / "notes.txt").write_text("mine, not committed\n")
+    started = time.time()
+    code("baseline")("fix it", SimpleNamespace(outputs={"route": '{"route": "task"}'}))
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    (repo / "pkg/new.py").write_text("x = 1\n")
+    (repo / "tests/test_calc.py").unlink()
+    said = code("undo")(started)
+    assert "Put back 2 file(s)" in said and "pkg/new.py" in said
+    assert "a - b" in (repo / "pkg/calc.py").read_text() and (repo / "tests/test_calc.py").is_file()
+    assert not (repo / "pkg/new.py").exists()
+    # What the person had before the request is left alone
+    assert (repo / "notes.txt").read_text() == "mine, not committed\n"
+    # A question since then: nothing to put back
+    assert "didn't change files" in code("undo")(time.time())
+
+
+def test_failures_are_read_from_other_test_runners_too():
+    failures = code("failures")
+    assert failures("--- FAIL: TestParse (0.00s)\n    --- FAIL: TestParse/empty (0.00s)\nFAIL\tex/parse\t0.1s") == \
+        ["TestParse", "TestParse/empty"]
+    assert failures("test parser::tests::empty ... FAILED\ntest parser::tests::ok ... ok") == ["parser::tests::empty"]
+    assert failures("  ● Parser › handles empty input\n\n    expect(received)") == ["Parser › handles empty input"]
+    assert failures(" FAIL  src/parse.test.ts > parse > empty") == ["src/parse.test.ts > parse > empty"]
+    assert failures("FAILED tests/test_a.py::test_x - assert 1 == 2") == ["tests/test_a.py::test_x"]
+
+
+def test_the_changed_modules_tests_run_first_and_a_failure_there_is_reported_at_once(repo):
+    from types import SimpleNamespace
+
+    (repo / "pkg/other.py").write_text("def two():\n    return 2\n")
+    (repo / "tests/test_other.py").write_text("from pkg.other import two\n\n\ndef test_two():\n    assert two() == 2\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other"], cwd=repo, check=True)
+    assert code("related_tests")(["pkg/other.py", "tests/test_calc.py", "README.md"]) == \
+        ["tests/test_other.py", "tests/test_calc.py"]
+
+    ctx = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
+    code("baseline")("change two", ctx)
+    (repo / "pkg/other.py").write_text("def two():\n    return 3\n")
+    report = json.loads(code("check")("", ctx))
+    # Only the changed module's tests ran: the bug calc already had isn't in the output
+    assert not report["passed"] and report["new_failures"] == ["tests/test_other.py::test_two"]
+    assert "the changed modules' tests: tests/test_other.py" in report["summary"]
+    assert "test_calc" not in report["output"]
+
+
+def test_a_plan_request_changes_nothing_until_the_person_approves_the_plan(repo):
+    from types import SimpleNamespace
+
+    assert json.loads(code("route_rules")("@plan add a subtract function"))["route"] == "plan"
+    rules = SimpleNamespace(outputs={"rules": code("route_rules")("@plan add subtract")})
+    assert json.loads(code("route")("", rules))["route"] == "plan"
+    started = json.loads(code("baseline")("@plan add subtract", SimpleNamespace(outputs={"route": '{"route": "plan"}'})))
+    assert "approve" in started["plan_first"]
+
+    code("read_file")("pkg/calc.py")
+    with pytest.raises(ValueError, match="this is a @plan request"):
+        code("edit_file")("pkg/calc.py", "a - b", "a + b")
+    with asking(lambda question, choices: "change it: use a new file"):
+        assert code("ask_user")("Plan: 1. fix add. Approve?", ["approve", "change it"]).startswith("change it")
+    with pytest.raises(ValueError, match="this is a @plan request"):
+        code("write_file")("pkg/sub.py", "x = 1\n")
+    with asking(lambda question, choices: "approve"):
+        assert "carry it out now" in code("ask_user")("Plan: 1. fix add. Approve?", ["approve", "change it"])
+    assert code("edit_file")("pkg/calc.py", "a - b", "a + b").startswith("Edited")
+
+    # With no one to approve it, the plan is the answer
+    code("baseline")("@plan more", SimpleNamespace(outputs={"route": '{"route": "plan"}'}))
+    with pytest.raises(ValueError, match="report the plan as your answer"):
+        code("ask_user")("Approve?", ["approve", "change it"])
+
+
+def test_read_file_reads_pdfs_as_text_and_shows_images(repo):
+    from tests.pdf import write_pdf
+
+    write_pdf(repo / "spec.pdf", [["The API takes a token."], ["Page two."]])
+    text = code("read_file")("spec.pdf")
+    assert "The API takes a token." in text and "Page two." in text
+    png = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+           b"\x00\x00\x00\x0cIDATx\x9cc\xf8\x0f\x00\x00\x01\x01\x00\x05\x18\xd8N\x00\x00\x00\x00IEND\xaeB`\x82")
+    (repo / "shot.png").write_bytes(png)
+    shown = code("read_file")("shot.png")
+    assert "image, shown with this result" in shown
+    assert shown.images[0].media_type == "image/png" and shown.images[0].data == png
+
+
+def test_an_image_from_a_tool_reaches_each_provider_in_its_own_format():
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.llm.anthropic_llm import AnthropicLLM
+    from modulus.core.resources.llm.gemini_llm import GeminiLLM
+    from modulus.core.resources.llm.messages import Image, Message, ToolCall, ToolOutput, ToolResult
+    from modulus.core.resources.llm.ollama_llm import OllamaLLM
+    from modulus.core.resources.llm.openai_llm import OpenAILLM
+    from modulus.core.resources.tool import Function
+
+    image = Image("image/png", b"png-bytes")
+    # The agent passes a tool's images on with its result
+    agent = Agent("a", ScriptedLLM(tool_call("look"), "I see it"),
+                  tools={"look": Function("look", lambda: ToolOutput("a screenshot", [image]))})
+    assert agent.message("look") == "I see it"
+    sent = agent.llm.messages[-1][-1].tool_results[0]
+    assert sent.content == "a screenshot" and sent.images == [image]
+
+    messages = [Message(role="user", content="look"),
+                Message(role="assistant", tool_calls=[ToolCall("c1", "look", {})]),
+                Message(role="tool", tool_results=[ToolResult("c1", "look", "a screenshot", images=[image])])]
+    claude = AnthropicLLM._to_messages(messages)[-1]["content"][0]["content"]
+    assert claude[1] == {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                     "data": image.base64()}}
+    openai = [i for i in OpenAILLM._to_input(messages) if i.get("type") == "function_call_output"][0]["output"]
+    assert openai[1] == {"type": "input_image", "image_url": f"data:image/png;base64,{image.base64()}"}
+    assert OllamaLLM._to_messages(messages, None)[-1]["images"] == [image.base64()]
+    gemini = GeminiLLM._to_contents(messages)[-1].parts[0].function_response
+    assert gemini.parts[0].inline_data.data == b"png-bytes" and gemini.parts[0].inline_data.mime_type == "image/png"
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not __import__("shutil").which("sandbox-exec"),
+                    reason="sandbox-exec is macOS's")
+def test_with_the_sandbox_on_commands_write_only_in_the_workspace(repo, tmp_path, monkeypatch):
+    run = code("run_command")
+    monkeypatch.setitem(run.__globals__, "_var", lambda name: "on" if name == "SANDBOX" else None)
+    outside = Path.home() / f".modulus-sandbox-test-{os.getpid()}"
+    with asking(lambda question, choices: "yes"):
+        assert run("touch inside.txt").startswith("exit code 0")
+        blocked = run(f"touch {outside}")
+    assert (repo / "inside.txt").exists()
+    assert not blocked.startswith("exit code 0") and not outside.exists()

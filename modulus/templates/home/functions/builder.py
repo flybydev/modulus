@@ -281,7 +281,7 @@ def _tool_problems(relative: str) -> List[str]:
         try:
             Function(name, fn).spec()
         except Exception as e:
-            problems.append(f"{name} can't be a tool: {type(e).__name__}: {e}")
+            problems.append(f"{name} can't be a tool: {_error_text(e, relative)}")
     return problems
 
 

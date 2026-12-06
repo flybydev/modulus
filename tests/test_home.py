@@ -355,7 +355,10 @@ def test_a_tool_that_cant_load_is_reported_when_its_written(builder_home):
     result = write("functions/dice.py", 'from modulus.core.resources.tool import function\n\n'
                                         '@function("Roll dice")\ndef roll(dice: Annotated[str, "2d6"]) -> dict:\n'
                                         '    return {}\n')
-    assert "loading it fails, so no agent using it can start: NameError: name 'Annotated' is not defined" in result
+    # Caught when the module loads, or (Python 3.14 and later, which read annotations only when asked) when its
+    # tool's schema is made: either way before an agent uses it
+    assert ("loading it fails, so no agent using it can start: NameError: name 'Annotated' is not defined" in result
+            or "roll can't be a tool: NameError: name 'Annotated' is not defined" in result)
     assert "on line 4" in result
 
     result = write("functions/dice.py", 'import random\nfrom typing import Annotated\n'
@@ -447,3 +450,54 @@ def test_new_creates_an_empty_deployment_to_build(tmp_path, monkeypatch):
     assert deployment.nodes == {} and deployment.params["description"] == 'Say "hi"'
     assert runner.invoke(app, ["new", "notes"]).exit_code == 1
     assert "isn't a valid name" in runner.invoke(app, ["new", "bad name"]).output
+
+
+def test_undo_in_the_terminal_forgets_the_last_request_and_runs_the_nodes_undo(tmp_path, monkeypatch):
+    from modulus.core.resources.memory import LocalConversationMemory
+
+    (tmp_path / "functions").mkdir()
+    (tmp_path / "functions/undo.py").write_text("def put_back(since):\n    return f'put back since {since > 0}'\n")
+    monkeypatch.chdir(tmp_path)
+    memory = LocalConversationMemory("chat")
+    team = {"explainer": Agent("explainer", ScriptedLLM("first answer", "second answer", "again"), memories=[memory])}
+    parser = TomlParser()
+    flows = {"ask": Flow(parser.parse_flow_text("ask", '[step.explainer]\nagent = "explainer"'), team)}
+    config = parser.parse_deployment_text("demo", '[terminal.main]\ninput = "ask"\nundo = "functions/undo.put_back"\n'
+                                                  '[flow.ask]\ninput = "main"')
+
+    class Source:
+        deployment = Deployment(config, flows, memories={"explainer": {"chat": memory}})
+
+    out = io.StringIO()
+    chat = TerminalChat(Source(), "main", console=Console(file=out, width=100, color_system=None))
+    chat.send("one")
+    chat.send("two")
+    chat.handle("/undo")
+    assert "put back since True" in out.getvalue() and "Forgot the last request (1 saved turn)" in out.getvalue()
+    assert [t.user for t in memory.history(chat.session_id, "explainer")] == ["one"]
+    chat.handle("/undo")
+    assert "Nothing to undo yet" in out.getvalue()
+
+
+def test_nothing_outside_the_home_template_is_written_for_the_coder():
+    """The coder is an ordinary application of Modulus: only `modulus code`, its alias, names it in code."""
+    import ast
+    import pathlib
+
+    package = pathlib.Path(__file__).resolve().parents[1] / "modulus"
+    allowed = {package / "cli/commands/code.py"}
+    found = []
+    for file in package.rglob("*.py"):
+        if "templates" in file.parts or file in allowed:
+            continue
+        tree = ast.parse(file.read_text(encoding="utf-8"))
+        docstrings = {id(n.body[0].value) for n in ast.walk(tree)
+                      if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and n.body
+                      and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}
+        for node in ast.walk(tree):
+            # String constants other than docstrings: names, keys, environment variables
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
+                text = node.value
+                if text in ("coder", "coder_review") or "CODER_" in text:
+                    found.append(f"{file.relative_to(package)}:{node.lineno}: {text[:60]!r}")
+    assert not found, found

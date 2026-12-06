@@ -28,6 +28,7 @@
         TOML <kbd>T</kbd>
       </button>
       <span class="divider"></span>
+      <button class="btn ghost" id="test-btn" type="button" title="Try this agent or flow on a message, in the running deployment" hidden>Test</button>
       <button class="btn apply" id="apply-btn" type="button" title="Save, then update the running deployment (⌘↵)">
         <span class="run-dot" id="apply-dot"></span>Apply
       </button>
@@ -114,6 +115,21 @@
       </div>
     </div>
   </div>
+
+  <aside class="test-pane" id="test-pane" hidden aria-labelledby="test-title">
+    <div class="test-head">
+      <div class="dialog-title" id="test-title">Test</div>
+      <button class="btn ghost" id="test-close" type="button" title="Close (Esc)">Close</button>
+    </div>
+    <div class="test-log" id="test-log"></div>
+    <form class="test-form" id="test-form" autocomplete="off">
+      <textarea class="textarea" id="test-input" rows="3" placeholder="A message to try it on" aria-label="Message"></textarea>
+      <div class="dialog-actions">
+        <span class="hint" id="test-meta">Runs the saved files in modulus run</span>
+        <button class="btn primary" id="test-send" type="submit" title="Save, then try it (⌘↵ in the message)">Run</button>
+      </div>
+    </form>
+  </aside>
 
   <script src="/kinds.js"></script>
   <script src="/app.js"></script>

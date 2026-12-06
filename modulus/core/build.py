@@ -113,10 +113,15 @@ def build_llms(config_data: Dict[str, Any], providers: Dict[str, Provider]) -> D
         main_params = {"temperature": llm_config.temperature, "max_tokens": llm_config.max_tokens}
         # Settings like effort can come from [vars] (effort = "@var:EFFORT_STRONG"); an empty one is unset
         params = {k: resolve_value(v, config_data) for k, v in llm_config.params.items()}
-        params = {k: v for k, v in params.items() if v not in (None, "")}
+        params = {k: v for k, v in params.items() if v not in (None, "") and k != "fallback"}
         llms[name] = backend.llm(providers[llm_config.provider], llm_config.model, main_params | params)
         vars_config = config_data.get("vars", {}).get("vars")
         llms[name].price = price_for(llm_config.model, llm_config.params, vars_config.prices if vars_config else None)
+    # The model an agent turns to when this one fails with an error worth trying again (see Agent)
+    for name, llm_config in config_data.get("llm", {}).items():
+        fallback = llm_config.params.get("fallback")
+        if fallback in llms and fallback != name:
+            llms[name].fallback = llms[fallback]
     return llms
 
 
@@ -308,13 +313,38 @@ def build_tools(config_data: Dict[str, Any], memories: Dict[str, Memory]) -> Dic
         elif tool_config.type == "agent":
             # Linked to the built agent by build_flows, once every agent exists
             from modulus.core.resources.agent import AgentTool
-            tools[name] = AgentTool(name, tool_config.params.get("agent"), description=description)
+            tools[name] = AgentTool(name, tool_config.params.get("agent"), description=description,
+                                    read_only=bool(tool_config.params.get("read_only", False)))
         elif tool_config.type in ("vector_lookup", "memory_write"):
             tool_class = VectorLookupTool if tool_config.type == "vector_lookup" else MemoryWriteTool
             tools[name] = tool_class(name, memories[tool_config.params.get("memory")], description=description)
+        elif tool_config.type == "mcp":
+            from modulus.core.resources.mcp import mcp_tools
+            # Keys and tokens in env and headers come from @env:, @var: or @file:, never the file itself
+            settings = dict(tool_config.params)
+            for key in ("env", "headers"):
+                settings[key] = {k: str(resolve_value(v, config_data) or "") for k, v in (settings.get(key) or {}).items()}
+            # One block is a set of tools, used by naming the block
+            tools[name] = ToolSet(name, mcp_tools(name, settings))
         else:
             raise NotImplementedError(f"Tool {name} of type {tool_config.type} is not supported")
     return tools
+
+
+class ToolSet:
+    """Several tools under one block's name (an MCP server's): an agent listing the block gets all of them."""
+
+    def __init__(self, name: str, tools: Dict[str, Tool]):
+        self.name = name
+        self.tools = tools
+
+
+def _agent_tools(names: List[str], tools: Dict[str, Any]) -> Dict[str, Tool]:
+    chosen: Dict[str, Tool] = {}
+    for name in names:
+        tool = tools[name]
+        chosen.update(tool.tools if isinstance(tool, ToolSet) else {name: tool})
+    return chosen
 
 
 def build_agent(name: str, config_data: Dict[str, Any], reuse_memories: Optional[Dict[str, Memory]] = None):
@@ -335,13 +365,15 @@ def build_agent(name: str, config_data: Dict[str, Any], reuse_memories: Optional
         raise ValueError(f"Agent '{name}' uses LLM '{agent_config.llm}', which isn't defined in its file")
     agent = Agent(
         name, llm, load_prompt(agent_config.prompt),
-        tools={tool_name: tools[tool_name] for tool_name in agent_config.tools},
+        tools=_agent_tools(agent_config.tools, tools),
         max_iter=agent_config.params.get("max_tool_iterations", DEFAULT_MAX_ITER),
         memories=[memories[m] for m in agent_config.memory],
         remember=agent_config.params.get("remember", "exchanges"),
         today=bool(agent_config.params.get("today", True)),
         max_cost=agent_config.params.get("max_cost"),
         context=load_function(agent_config.params["context"]) if agent_config.params.get("context") else None,
+        turn_context=(load_function(agent_config.params["turn_context"])
+                      if agent_config.params.get("turn_context") else None),
         compact_at=agent_config.params.get("compact_at"),
         compact_llm=llms.get(agent_config.params["compact_llm"]) if agent_config.params.get("compact_llm") else None,
     )

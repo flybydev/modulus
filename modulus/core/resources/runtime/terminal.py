@@ -50,6 +50,7 @@ HELP = [
     ("/thinking", "show the models' thinking in full, or just how long they thought"),
     ("/budget", "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"),
     ("/cost", "what this chat has cost so far, by agent"),
+    ("/undo", "take back the last request: the agents forget it, and files it changed are put back (when the deployment can)"),
     ("/help", "this list"),
     ("/quit", "leave (or Ctrl+D)"),
 ]
@@ -548,6 +549,8 @@ class TerminalChat:
                 self.print_cost()
             elif command == "/runs":
                 self.print_runs()
+            elif command == "/undo":
+                self.undo()
             elif command == "/resume":
                 self.resume(text.split()[1] if len(text.split()) > 1 else None)
                 return True
@@ -557,6 +560,36 @@ class TerminalChat:
             return True
         self.send(text)
         return True
+
+    def undo(self) -> None:
+        """
+        Take back the last request: its turns leave the conversation memories, and the terminal node's
+        `undo` function (a deployment's own, like the coder's, which puts changed files back) runs.
+        """
+        if self.last is None:
+            self.console.print(Text("  Nothing to undo yet", style="dim"))
+            return
+        deployment = self.deployment
+        since = self.last.started
+        node = deployment.config.nodes.get(self.node)
+        hook = node.params.get("undo") if node is not None else None
+        if hook:
+            from modulus.core.build import load_function
+            try:
+                said = load_function(str(hook))(since)
+                if said:
+                    self.console.print(Text("  " + str(said).replace("\n", "\n  ")))
+            except Exception as e:
+                self.console.print(Text(f"  Files weren't put back: {e}", style="yellow"))
+        forgotten = 0
+        seen = set()
+        for memories in deployment.memories.values():
+            for memory in memories.values():
+                if id(memory) not in seen and hasattr(memory, "forget_since"):
+                    seen.add(id(memory))
+                    forgotten += memory.forget_since(self.session_id, since)
+        self.console.print(Text(f"  Forgot the last request ({forgotten} saved turn{'s' if forgotten != 1 else ''})", style="dim"))
+        self.last = None
 
     def send(self, text: str):
         """Send a message through the terminal node, showing what runs, then the reply."""

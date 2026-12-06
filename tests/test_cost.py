@@ -92,3 +92,63 @@ def test_modulus_toml_holds_prices():
     assert config.prices == {"m": {"input": 0.5, "output": 3.0}}
     with pytest.raises(ValueError, match="must be like"):
         TomlParser().parse_project_text('[prices]\n"m" = { input = 0.5 }\n')
+
+
+class Failing:
+    """A model that fails every call with the given error."""
+
+    def __init__(self, error):
+        self.error = error
+        self.calls = 0
+        self.price = None
+
+    def get_model(self):
+        return "primary"
+
+    def chat(self, *args, **kwargs):
+        self.calls += 1
+        raise self.error
+
+
+class Overloaded(Exception):
+    status_code = 529
+
+
+class BadRequest(Exception):
+    status_code = 400
+
+
+def test_a_model_that_is_overloaded_hands_the_turn_to_its_fallback():
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.llm.messages import Message
+    from tests.test_memory import ScriptedLLM
+
+    primary, backup = Failing(Overloaded("overloaded")), ScriptedLLM("answered by the backup")
+    primary.fallback = backup
+    agent = Agent("a", primary)
+    assert agent.message("hi") == "answered by the backup"
+    assert any("uses its fallback, scripted" in w for w in agent.last_warnings)
+    assert agent.last_turns[0]["model"] == "scripted"
+
+    # A request the provider refused as wrong isn't the provider's trouble: no fallback
+    primary = Failing(BadRequest("bad request"))
+    primary.fallback = ScriptedLLM("never")
+    with pytest.raises(BadRequest):
+        Agent("a", primary).message("hi")
+
+
+def test_fallbacks_are_checked_and_linked_when_built(tmp_path):
+    from tests.test_flow import project_problems
+
+    agent = ('[agent]\nllm = "main"\n[provider.p]\ntype = "ollama"\n'
+             '[llm.main]\nprovider = "p"\nmodel = "a"\nfallback = "{}"\n[llm.backup]\nprovider = "p"\nmodel = "b"\n')
+    problems = project_problems(tmp_path / "bad", {"agents/x.toml": agent.format("nothing"), "flows/f.toml": '[step.a]\nagent = "x"'})
+    assert any("fallback = 'nothing', which isn't an [llm.<name>] block" in p for p in problems), problems
+    tmp_path = tmp_path / "good"
+    assert not project_problems(tmp_path, {"agents/x.toml": agent.format("backup"), "flows/f.toml": '[step.a]\nagent = "x"'})
+
+    from modulus.core.build import build_flows
+    from modulus.core.project import load_project
+    flows, _, _ = build_flows(load_project(tmp_path), ["f"])
+    llm = flows["f"].agents["x"].llm
+    assert llm.get_model() == "a" and llm.fallback.get_model() == "b"

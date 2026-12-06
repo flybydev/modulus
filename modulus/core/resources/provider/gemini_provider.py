@@ -36,10 +36,7 @@ class GeminiProvider(Provider):
         self._client = genai.Client(api_key=self.api_key, http_options=self.http_options())
 
     def get_client(self):
-        if self._client is None:
-            self.connect()
-
-        return self._client
+        return self.shared_client()
 
 
 class VertexProvider(GeminiProvider):

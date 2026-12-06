@@ -184,7 +184,7 @@ def _section(text: str, name: str) -> Optional[Tuple[int, int]]:
 def merge_settings(current: str, template: str) -> Optional[Tuple[str, List[str]]]:
     """
     Add what a newer home template's modulus.toml has and this one lacks: each [vars] entry (with
-    the comment above it), and the [prices] table. Values already set are kept as they are.
+    the comment above it), and the [prices] and [setup] tables. Values already set are kept as they are.
     Returns the new text and what was added, or None when nothing is missing.
     """
     import tomlkit
@@ -214,14 +214,15 @@ def merge_settings(current: str, template: str) -> Optional[Tuple[str, List[str]
             lines[end:end] = block
         added += missing
 
-    if "prices" in want and "prices" not in have:
-        span = _section(template, "prices")
-        header = template_lines.index("[prices]")
-        first = header
-        while first > 0 and template_lines[first - 1].lstrip().startswith("#"):
-            first -= 1
-        lines += [""] + template_lines[first:span[1]]
-        added.append("[prices]")
+    for table in ("prices", "setup"):
+        if table in want and table not in have:
+            span = _section(template, table)
+            header = template_lines.index(f"[{table}]")
+            first = header
+            while first > 0 and template_lines[first - 1].lstrip().startswith("#"):
+                first -= 1
+            lines += [""] + template_lines[first:span[1]]
+            added.append(f"[{table}]")
 
     return ("\n".join(lines).rstrip("\n") + "\n", added) if added else None
 

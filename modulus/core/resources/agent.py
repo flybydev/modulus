@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import contextvars
+import copy
 import inspect
 from concurrent.futures import ThreadPoolExecutor
 import datetime
@@ -38,6 +39,28 @@ REPEAT_NOTE = ("\n\n[modulus: this is the {n}th time you've made exactly this ca
                "somewhere else, or try another approach.]")
 # Warn once a model's request fills this much of its context window
 CONTEXT_WARNING = 0.8
+# Errors after which a model's fallback is tried (`fallback` on an [llm] block): overloaded, rate limited,
+# a server error or a connection that failed or stalled. Not errors in the request itself (a 400)
+RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
+RETRYABLE_NAMES = ("Timeout", "Connection", "Overloaded", "RateLimit", "ServiceUnavailable", "InternalServer",
+                   "Stall", "ServerError", "DeadlineExceeded", "ResourceExhausted", "Unavailable", "APIStatusError")
+
+
+def worth_retrying(error: BaseException) -> bool:
+    """Whether a model call's error is the provider's trouble (try another model) rather than the request's."""
+    for e in (error, error.__cause__):
+        if e is None:
+            continue
+        status = getattr(e, "status_code", None) or getattr(e, "code", None) or getattr(getattr(e, "response", None), "status_code", None)
+        if isinstance(status, int) and status in RETRYABLE_STATUS:
+            return True
+        if isinstance(status, int) and 400 <= status < 500:
+            return False
+        if any(n in type(e).__name__ for n in RETRYABLE_NAMES) or isinstance(e, (ConnectionError, OSError)):
+            return True
+    return False
+
+
 # How deep agents may hand tasks to agents (lead -> worker -> helper ...)
 MAX_AGENT_DEPTH = 4
 # Compacting a long request (compact_at): tool results older than the last few rounds are cleared first,
@@ -143,7 +166,7 @@ class Agent:
                  max_iter: int = DEFAULT_MAX_ITER, memories: List[Memory] = None, remember: str = "exchanges",
                  today: bool = True, max_cost: Optional[float] = None,
                  context: Optional[Callable[[], str]] = None, compact_at: Optional[int] = None,
-                 compact_llm: Optional[LLM] = None):
+                 compact_llm: Optional[LLM] = None, turn_context: Optional[Callable[[], str]] = None):
         self.name = name
         self.llm = llm
         self.prompt = prompt
@@ -158,6 +181,10 @@ class Agent:
         # A function whose text joins the system prompt on every request (`context` in the agent's file):
         # what it should know about where it works right now, like a repository's branch and guide
         self.context = context
+        # A function whose text is added to each new message instead (`turn_context`): what changes between
+        # requests, like uncommitted files. In the system prompt it would change the start of every request,
+        # and the provider's prompt cache of the conversation would be lost each time
+        self.turn_context = turn_context
         # Once a model call's prompt has this many tokens, older work in the request is shortened (see _compact),
         # summarized by compact_llm when it has one (a cheaper model), else by its own
         self.compact_at = compact_at
@@ -175,9 +202,11 @@ class Agent:
         self.on_event: Optional[Callable[[Dict[str, Any]], None]] = None
         # Set while a request runs; once it's set, the agent stops at the next model call, tool or token
         self.cancel = None
-        # How many agents up the chain handed this one its task (0: a flow step runs it)
+        # How many agents up the chain handed this one its task (0: a flow step runs it), and their names,
+        # so an agent tool can't hand a task to an agent that's waiting on it (a loop)
         self.depth = 0
-        # True while a request runs, so an agent tool can't hand a task to an agent that's waiting on it
+        self.chain: Tuple[str, ...] = ()
+        # True while a request runs
         self.busy = False
         # Dollars one request may spend, including what agents it hands tasks to spend; None: no limit
         self.max_cost = max_cost
@@ -187,20 +216,50 @@ class Agent:
         self.last_conversation: Optional[Conversation] = None
         self.budget = Budget()
 
+    def fork(self) -> "Agent":
+        """
+        A copy for one request: the same model, prompt, tools, memories and settings, with its own
+        per-request state (what it last did, its budget, events, stop flag). Flow steps and agent tools
+        run a fork, so one agent can work on several requests, or several parts of one, at the same time.
+        """
+        twin = copy.copy(self)
+        twin.last_tool_calls, twin.last_memory_events, twin.last_thinking = [], [], []
+        twin.last_turns, twin.last_warnings = [], []
+        twin.last_answered, twin.last_stop_reason, twin.last_conversation = False, None, None
+        twin.on_event, twin.cancel, twin.parent_budget = None, None, None
+        twin.depth, twin.chain, twin.busy = 0, (), False
+        twin.budget = Budget()
+        return twin
+
+    def adopt(self, fork: "Agent") -> None:
+        """Take on what a fork of this agent last did, so `last_*` here describe its latest request."""
+        for key in ("last_tool_calls", "last_memory_events", "last_thinking", "last_turns", "last_warnings",
+                    "last_answered", "last_stop_reason", "last_conversation", "budget"):
+            setattr(self, key, getattr(fork, key))
+
+    def _context(self, function: Optional[Callable[[], str]], key: str) -> Optional[str]:
+        if function is None:
+            return None
+        try:
+            return str(function() or "").strip() or None
+        except Exception as e:
+            # Without it the agent knows less, but can still work (and find out with its tools)
+            self.last_warnings.append(f"its {key} function failed: {type(e).__name__}: {e}")
+            if self.on_event:
+                self.on_event({"event": "warning", "text": self.last_warnings[-1]})
+            return None
+
     def _system_prompt(self, injected_prompt: Optional[str], memory_context: Optional[str] = None) -> Optional[str]:
         # The date only, not the time, so the prompt (and a provider's prompt cache) changes once a day
         date = f"Today is {datetime.date.today():%A, %-d %B %Y (%Y-%m-%d)}." if self.today else None
-        context = None
-        if self.context is not None:
-            try:
-                context = str(self.context() or "").strip() or None
-            except Exception as e:
-                # Without it the agent knows less, but can still work (and find out with its tools)
-                self.last_warnings.append(f"its context function failed: {type(e).__name__}: {e}")
-                if self.on_event:
-                    self.on_event({"event": "warning", "text": self.last_warnings[-1]})
+        context = self._context(self.context, "context")
         parts = [p for p in (self.prompt, injected_prompt, context, memory_context, date) if p]
         return "\n\n".join(parts) if parts else None
+
+    def _with_turn_context(self, text: str) -> str:
+        """The new message, with what the turn_context function says about right now after it."""
+        now = self._context(self.turn_context, "turn_context")
+        return f"{text}\n\n{now}" if now else text
 
     # ----------------------------
     # Memory
@@ -286,7 +345,7 @@ class Agent:
         token = _running.set(self)
         try:
             result = tool.call(call.arguments, caller=self) if isinstance(tool, AgentTool) else tool.call(call.arguments)
-            return ToolResult(call.id, call.name, result)
+            return ToolResult(call.id, call.name, str(result), images=list(getattr(result, "images", None) or []))
         except Stopped:
             raise
         except ToolArgumentError as e:
@@ -327,6 +386,8 @@ class Agent:
         self.last_warnings = []
         self._deadline = time.monotonic() + timeout if timeout else None
         self._timeout = timeout
+        # Memory searches and saves the request as asked (`query`), without the context added to it
+        input_text = self._with_turn_context(input_text)
         if resume is not None:
             reply, self.last_answered = self._answer(input_text, resume.system, resume.messages, resume.start)
             return reply
@@ -335,7 +396,10 @@ class Agent:
             return reply
 
         notes, history = self._recall(query, session_id)
-        if history:
+        # From the first request of a conversation, not only once there's history: the system prompt then
+        # stays the same from one request to the next, and the provider's prompt cache keeps working
+        keeps_conversation = session_id and any(isinstance(m, ConversationMemory) for m in self.memories)
+        if history or keeps_conversation:
             notes = HISTORY_NOTE + ("\n\n" + notes if notes else "")
         reply, self.last_answered = self._answer(input_text, self._system_prompt(injected_prompt, notes), history)
         if save:
@@ -357,8 +421,9 @@ class Agent:
             count = 0
             for message in messages[start + 1:keep_from]:
                 for result in message.tool_results:
-                    if result.content != CLEARED and len(result.content) > len(CLEARED):
+                    if result.content != CLEARED and (len(result.content) > len(CLEARED) or result.images):
                         result.content = CLEARED
+                        result.images = []
                         count += 1
             if count:
                 _rebuild(messages)
@@ -468,24 +533,38 @@ class Agent:
                     if self.on_event:
                         self.on_event({"event": "delta", "kind": kind, "text": text})
                 extra["on_delta"] = on_delta
-            if self.cancel is not None and _accepts(self.llm.chat, "cancel"):
-                extra["cancel"] = self.cancel
-            try:
-                response = self.llm.chat(messages, system=system, tools=tool_specs or None, **extra)
-            except Stopped:
-                raise
-            except Exception as e:
-                # Stopping closes the connection under the request, which surfaces as a network error
-                if self.cancel is not None and self.cancel.is_set():
-                    raise Stopped() from e
-                # Each provider's own timeout error, as one kind of error
-                if deadline is not None and time.monotonic() >= deadline and not isinstance(e, TimeoutError):
-                    raise TimeoutError(f"timed out after {self._timeout:g}s") from e
-                raise
+            llm = self.llm
+            while True:
+                call = dict(extra)
+                if self.cancel is not None and _accepts(llm.chat, "cancel"):
+                    call["cancel"] = self.cancel
+                try:
+                    response = llm.chat(messages, system=system, tools=tool_specs or None, **call)
+                    break
+                except Stopped:
+                    raise
+                except Exception as e:
+                    # Stopping closes the connection under the request, which surfaces as a network error
+                    if self.cancel is not None and self.cancel.is_set():
+                        raise Stopped() from e
+                    # Each provider's own timeout error, as one kind of error
+                    if deadline is not None and time.monotonic() >= deadline and not isinstance(e, TimeoutError):
+                        raise TimeoutError(f"timed out after {self._timeout:g}s") from e
+                    fallback = getattr(llm, "fallback", None)
+                    if fallback is None or not worth_retrying(e):
+                        raise
+                    warn(f"{llm.get_model()} failed ({type(e).__name__}: {str(e)[:120]}): this turn uses its "
+                         f"fallback, {fallback.get_model()}")
+                    if type(fallback) is not type(llm):
+                        # Turns as another provider returned them (thinking blocks, signatures) can't be sent on
+                        _rebuild(messages)
+                    llm = fallback
+            if llm is not self.llm:
+                turn["model"] = llm.get_model()
             if response.thinking:
                 self.last_thinking.append(response.thinking)
             self.last_stop_reason = response.stop_reason
-            dollars = cost(getattr(self.llm, "price", None), response.input_tokens, response.output_tokens,
+            dollars = cost(getattr(llm, "price", None), response.input_tokens, response.output_tokens,
                            response.cached_input_tokens, response.cache_write_tokens)
             if dollars:
                 self.budget.charge(dollars)
@@ -612,11 +691,13 @@ class AgentTool(Tool):
     The agent is set by build_flows once every agent is built (`agent_name` names its file).
     """
 
-    def __init__(self, name: str, agent_name: str, description: Optional[str] = None):
+    def __init__(self, name: str, agent_name: str, description: Optional[str] = None, read_only: bool = False):
         super().__init__(name)
         self.agent_name = agent_name
         self.description = description
         self.agent: Optional[Agent] = None
+        # The agent only looks (searches, reads): several tasks for it asked for in one turn run at the same time
+        self.read_only = read_only
 
     def spec(self) -> ToolSpec:
         about = self.description or (
@@ -645,8 +726,10 @@ class AgentTool(Tool):
         depth = (caller.depth if caller is not None else 0) + 1
         if depth > MAX_AGENT_DEPTH:
             raise ValueError(f"agents can hand tasks on at most {MAX_AGENT_DEPTH} levels deep: do this one yourself")
-        if agent.busy:
+        if caller is not None and agent.name in (*caller.chain, caller.name):
             raise ValueError(f"{agent.name} is already working on a task higher up the chain: do this one yourself")
+        # A copy of its own: the same agent can take several tasks at once (several searches in one turn)
+        agent = agent.fork()
 
         emit = caller.on_event if caller is not None else None
         where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1}
@@ -656,6 +739,7 @@ class AgentTool(Tool):
         agent.on_event = (lambda event: emit({**where, **event, "depth": event.get("depth", 0) + 1})) if emit else None
         agent.cancel = caller.cancel if caller is not None else None
         agent.depth = depth
+        agent.chain = (*caller.chain, caller.name) if caller is not None else ()
         # It spends from the caller's budget, and the caller's sees what it spent
         agent.parent_budget = caller.budget if caller is not None else None
         deadline = getattr(caller, "_deadline", None)
@@ -668,7 +752,6 @@ class AgentTool(Tool):
             error = f"{type(e).__name__}: {e}"
             raise
         finally:
-            agent.on_event, agent.cancel, agent.depth, agent.parent_budget = None, None, 0, None
             if emit:
                 emit({"event": "step_done", **where, "depth": 1, "elapsed": round(time.monotonic() - started, 3),
                       "route": None, "next": [], "cost": agent.last_cost or None, **({"error": error} if error else {})})

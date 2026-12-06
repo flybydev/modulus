@@ -420,8 +420,8 @@ class TomlParser():
 
         doc = parse(text).unwrap()
         for section in doc:
-            if section not in ("vars", "prices"):
-                _warn_unknown(section, ("vars", "prices"), path)
+            if section not in ("vars", "prices", "setup"):
+                _warn_unknown(section, ("vars", "prices", "setup"), path)
         config = self.parse_vars_block(doc.get("vars", {}))
         for model, price in doc.get("prices", {}).items():
             numbers = isinstance(price, dict) and all(

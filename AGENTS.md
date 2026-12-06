@@ -2,7 +2,8 @@
 
 This file is for coding agents (and people) who are about to change Modulus. It covers what the
 code does, where each part lives, how to run and test it, the conventions the code follows, and
-the knowledge each kind of change needs. The [README](README.md) is the user manual. The
+the knowledge each kind of change needs. The [README](README.md) introduces Modulus and `modulus code`, and
+[`docs/`](docs) is the user manual, one page per topic. The
 [ROADMAP](ROADMAP.md) has the open work, with design sketches.
 
 ## What Modulus is
@@ -54,7 +55,7 @@ applications built from the features below, and the best worked example of them.
 | Area | Files |
 | --- | --- |
 | CLI entry and commands | `modulus/cli/main.py`, `modulus/cli/commands/*.py`, `modulus/cli/pick.py` |
-| `modulus code`, its first-run setup (providers, keys, models), `--continue` and `-p` | `modulus/cli/commands/code.py`, `modulus/cli/setup.py` |
+| `modulus run` for one request (`-p`), `--continue`, a project's first-run setup (`[setup]`: providers, keys, models); `modulus code`, its alias | `modulus/cli/commands/run.py`, `modulus/cli/setup.py`, `modulus/cli/commands/code.py` |
 | Config dataclasses and parsing | `modulus/core/models/`, `modulus/core/parser.py`, `modulus/core/project.py` |
 | Config checks | `modulus/cli/commands/verify.py` |
 | Building runtime objects | `modulus/core/build.py`, `modulus/core/resources/registry.py` |
@@ -63,16 +64,18 @@ applications built from the features below, and the best worked example of them.
 | Prices and cost | `modulus/core/resources/llm/prices.py` (built-in prices; `[prices]` in modulus.toml) |
 | Asking the person running a request | `modulus/core/resources/human.py` (`ask_user`; the terminal chat answers) |
 | Tools from Python functions (JSON Schema from type hints) | `modulus/core/resources/tool.py` |
+| Tools from MCP servers (a small JSON-RPC client, stdio and streamable HTTP) | `modulus/core/resources/mcp.py` |
 | Memory (conversation, numpy vector store, memory tools) | `modulus/core/resources/memory/` |
 | Flow engine | `modulus/core/resources/flow.py` |
 | Node types (manifest loading, templates) and built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
 | Deployment graph, HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/` |
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
-| Live reload, pause and resume | `modulus/core/live.py`, `modulus/core/runs.py` |
+| Live reload, pause and resume, run history (`modulus runs`, `replay`) | `modulus/core/live.py`, `modulus/core/runs.py`, `modulus/cli/commands/runs.py` |
 | Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf.py` |
-| Node editor server (file API, comment-preserving TOML patching) | `modulus/editor/server.py`, `modulus/editor/document.py` |
+| Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `app.js` (canvas, inspector, dialogs), `library.js` (sidebar, file cache, wiring of buttons) |
 | Home project template: the coder and the flow builder | `modulus/templates/home/` (`functions/code.py`, `functions/builder.py`, `agents/coder*.toml`, `agents/builder*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
+| Evals (`modulus eval`) and the coder's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/coder.toml` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
 | Container | `Dockerfile`, `docker/entrypoint.sh`, `docker/flyby-service/` |
 | Running an example natively on a Mac | `scripts/run-local.sh` |
@@ -94,7 +97,7 @@ cd examples/memory && modulus verify      # check a project without running it
 - One test file per area: `test_flow.py`, `test_nodes.py`, `test_subflows.py`, `test_editor.py`,
   `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and builder),
   `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
-  `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_gemini.py`,
+  `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`, `test_gemini.py`,
   `test_anthropic.py`.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
@@ -124,8 +127,8 @@ cd examples/memory && modulus verify      # check a project without running it
   blocks that changed, so comments, blank lines and key order survive. Code that writes project
   files should go through it.
 - **Docs.** Plain, direct prose in full sentences, written for users. No emojis anywhere: in
-  docs, code, comments, commit messages or UI text. A change in behavior updates the README section
-  that describes it, `examples/` if they use it, and `ROADMAP.md` if it finishes or changes an item.
+  docs, code, comments, commit messages or UI text. A change in behavior updates the page in `docs/`
+  (or the README's `modulus code` section) that describes it, `examples/` if they use it, and `ROADMAP.md` if it finishes or changes an item.
 - **Commits.** One subject line in the imperative ("Add Gemini and Vertex AI providers"), then a
   short body of what changed and why.
 
@@ -149,16 +152,23 @@ cd examples/memory && modulus verify      # check a project without running it
    `requires_api_key=False` if it has another way to sign in), add the type to the provider `type`
    options in `editor/static/kinds.js`, add the SDK to `pyproject.toml`, its models' prices to
    `DEFAULT_PRICES` (or the home template's `[prices]`) when they're published, document it under
-   "Providers" in the README, and add a test with a fake client.
+   "Providers" in `docs/agents.md`, and add a test with a fake client.
 
 ### Change the coder or the builder
+
+The coder and the builder are applications built with Modulus, not part of it: nothing outside
+`modulus/templates/` knows about them except `modulus code`, a short alias for `modulus run coder` in
+the home project (`tests/test_home.py` checks this). When the coder needs something Modulus can't do,
+add a general feature any project can use (an agent setting, a node hook, a `modulus run` option),
+then use it from the template.
 
 They live in `modulus/templates/home/`, and `modulus init --update` copies them into a home project
 (adding new `[vars]` to its modulus.toml without touching the user's values). The coder's tools,
 permissions and test comparison are in `functions/code.py`; its routing is `flows/code.toml` plus
 `route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/coder*.prompt`. Test changes
 with `tests/test_coder.py` (scripted models against a temporary git repository), and check prompt
-changes with a live run on a copy of a repository: `modulus code -p "..." --output-format json` against a
+changes with a live run on a copy of a repository: `modulus eval evals/coder.toml` runs the benchmark
+tasks in fresh clones and compares with the last run, and `modulus code -p "..." --output-format json` against a
 clone (with `MODULUS_HOME` pointing at a scratch home project) prints the answer, cost and full trace,
 so turns, context sizes and tool calls can be checked. The builder's tools are `functions/builder.py`;
 it writes agents on the `[vars]` model tiers and can run what it built with `try_flow`.
@@ -167,13 +177,14 @@ Things the coder relies on, so keep them working: tools from one file share modu
 `_approved`, `_baseline`); `run_process` runs commands in their own process group and polls the
 request's stop flag; the lead's flow step has `keep_context = true`, so a round after a failed check
 continues its conversation; `modulus code` (`cli/commands/code.py`) creates or updates the home
-project, runs the setup (`cli/setup.py`), and keeps the last session per folder for `--continue`.
+project and hands over to `modulus run coder`, which runs the setup (`cli/setup.py`, driven by `[setup]` in
+the template's modulus.toml) and keeps the last session per folder for `--continue`.
 
 ### Add a config key or block type
 
 Dataclass in `core/models/`, parsing in `core/parser.py` (unknown sections print a warning, so add
 it to the known ones), checks in `cli/commands/verify.py`, use in `core/build.py` or the resource,
-a field in `editor/static/kinds.js` so the editor can edit it, and the README section for that file
+a field in `editor/static/kinds.js` so the editor can edit it, and the `docs/` page for that file
 kind.
 
 ### Add a built-in node type
@@ -182,7 +193,7 @@ A folder in `core/nodes/builtin/<type>/` with `node.toml` (`[node]` plus `[[fiel
 `node.py` (`run(input, config, ctx)` and optionally `check(config)`). The editor builds the step's
 form from the fields, so no JavaScript is needed. Field kinds are listed in `FIELD_KINDS` in
 `core/nodes/__init__.py`. Extra keys on a field reach the editor as-is: `function_path = true`, for
-example, adds a link that opens the named Python file. Document it under "Nodes" in the README and
+example, adds a link that opens the named Python file. Document it under "Nodes" in `docs/flows.md` and
 test it in `tests/test_nodes.py`.
 
 ### Change the editor
@@ -197,7 +208,7 @@ end of `app.js`.
 ### Add a CLI command
 
 A function in `cli/commands/<name>.py`, exported from `cli/commands/__init__.py`, and a Typer
-command in `cli/main.py` that calls it. Document it in the README.
+command in `cli/main.py` that calls it. Document it in `docs/cli.md` and the page for its topic.
 
 ## Skills a change needs
 
@@ -230,9 +241,12 @@ command in `cli/main.py` that calls it. Document it in the README.
   An unreachable server fails that check after a timeout.
 - Function files are loaded once per file (again only when the file changes), so tools from the same
   file share module state. The coder's edit check relies on that.
-- Agents are shared between flows and requests run one at a time per deployment, so per-request
-  state on an `Agent` (`last_*`, `budget`, `busy`) is safe; an agent tool refuses to hand a task to
-  an agent that's already working (`busy`), which is what stops loops.
+- Agents are built once per deployment, but every flow step and agent tool runs a copy
+  (`Agent.fork()`) with its own per-request state (`last_*`, `budget`, events), so steps run in
+  parallel and requests in different conversations run at the same time (`SessionLocks` in
+  `deployment.py`). An agent tool refuses to hand a task to an agent up its own chain (`chain`),
+  which is what stops loops. Function tools that keep module state (the coder's) are shared by
+  every copy.
 - Conversation memory is per agent unless `shared = "<name>"`: the coder's agents share one so a
   follow-up makes sense whichever agent answered before.
 - Vector memory stores remember which embedding model built them and refuse to load with another.

@@ -123,6 +123,19 @@ class LocalConversationMemory(ConversationMemory):
         with self.lock:
             return self._forget(session_id)
 
+    def forget_since(self, session_id: str, since: float) -> int:
+        with self.lock:
+            forgotten = 0
+            for key in [k for k in self._turns if k[0] == session_id]:
+                kept = [t for t in self._turns[key] if t.at < since]
+                forgotten += len(self._turns[key]) - len(kept)
+                self._turns[key] = deque(kept, maxlen=self.max_turns)
+                file = self._file(key)
+                if file is not None and file.is_file():
+                    file.write_text(json.dumps({"session_id": session_id, "turns": [t.to_dict() for t in kept]}),
+                                    encoding="utf-8")
+            return forgotten
+
     def describe(self) -> Dict[str, Any]:
         with self.lock:
             self._expire()

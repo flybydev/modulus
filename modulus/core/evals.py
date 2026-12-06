@@ -1,0 +1,323 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Evals: a set of requests with checks, run through a deployment to see whether a change to a prompt,
+a model or a flow made it better or worse.
+
+An eval file names the deployment and lists cases. Each case has an `input` and checks on what
+happened: `expect_contains` (strings the answer must contain, or lists of alternatives where any one
+will do), `expect_regex`, and `check`, a shell command that must exit 0. A case can run in a fresh
+clone of a git repository (`workspace = "clone"`), with `setup` changes made there first (planting a
+bug, say), so agents that change files, like the coder, work on a copy and their changes can be
+checked. In commands and env values, `{python}` is the Python that runs Modulus and `{eval_dir}` the
+eval file's folder (for check scripts kept next to it, out of the workspace the agents can read).
+
+Results are saved to .modulus/evals/<eval>/<time>.json, and a run can be compared with the last one.
+"""
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+import tomlkit
+
+RESULTS_DIR = Path(".modulus") / "evals"
+# What a case may spend when the eval doesn't say
+DEFAULT_MAX_COST = 2.0
+CHECK_TIMEOUT = 600
+
+
+class EvalError(Exception):
+    """The eval file has a problem: one sentence saying what and where."""
+
+
+@dataclass
+class Case:
+    name: str
+    input: str
+    setup: List[Any] = field(default_factory=list)
+    check: Optional[str] = None
+    expect_contains: List[List[str]] = field(default_factory=list)
+    expect_regex: Optional[str] = None
+
+
+@dataclass
+class EvalSpec:
+    name: str
+    path: Path
+    deployment: str
+    cases: List[Case]
+    workspace: str = "none"          # "none" or "clone"
+    repo: Optional[Path] = None       # the repository a clone is made from
+    env: Dict[str, str] = field(default_factory=dict)
+    max_cost: Optional[float] = DEFAULT_MAX_COST
+
+
+def _fill(text: str, eval_dir: Optional[Path] = None) -> str:
+    text = text.replace("{python}", shlex.quote(sys.executable))
+    return text.replace("{eval_dir}", shlex.quote(str(eval_dir))) if eval_dir is not None else text
+
+
+def _repository_of(path: Path) -> Optional[Path]:
+    for folder in [path, *path.parents]:
+        if (folder / ".git").exists():
+            return folder
+    return None
+
+
+def load_eval(path: Path) -> EvalSpec:
+    """Read an eval file. Raises EvalError naming the file and the problem."""
+    path = Path(path).resolve()
+    try:
+        data = tomlkit.parse(path.read_text(encoding="utf-8")).unwrap()
+    except OSError as e:
+        raise EvalError(f"{path}: can't be read: {e}") from None
+    except Exception as e:
+        raise EvalError(f"{path}: isn't valid TOML: {e}") from None
+    deployment = data.get("deployment")
+    if not isinstance(deployment, str) or not deployment:
+        raise EvalError(f'{path}: name the deployment to run, e.g. deployment = "coder"')
+    workspace = data.get("workspace", "none")
+    if workspace not in ("none", "clone"):
+        raise EvalError(f'{path}: workspace is "none" or "clone", not {workspace!r}')
+    repo = None
+    if workspace == "clone":
+        repo = (path.parent / data["repo"]).resolve() if data.get("repo") else _repository_of(path.parent)
+        if repo is None or not (repo / ".git").exists():
+            raise EvalError(f'{path}: workspace = "clone" needs a git repository: set repo = "<folder>"')
+    cases = []
+    for n, raw in enumerate(data.get("case") or [], 1):
+        name = str(raw.get("name") or f"case{n}")
+        if not isinstance(raw.get("input"), str) or not raw["input"].strip():
+            raise EvalError(f"{path}: case {name} has no input: add input = \"...\"")
+        contains = raw.get("expect_contains") or []
+        if isinstance(contains, str):
+            contains = [contains]
+        groups = [[g] if isinstance(g, str) else [str(x) for x in g] for g in contains]
+        setup = [_fill(item, path.parent) if isinstance(item, str) else item for item in raw.get("setup") or []]
+        check = _fill(raw["check"], path.parent) if raw.get("check") else None
+        case = Case(name, raw["input"], setup, check, groups, raw.get("expect_regex"))
+        if not (case.check or case.expect_contains or case.expect_regex):
+            raise EvalError(f"{path}: case {name} checks nothing: add check, expect_contains or expect_regex")
+        if case.expect_regex:
+            try:
+                re.compile(case.expect_regex)
+            except re.error as e:
+                raise EvalError(f"{path}: case {name}'s expect_regex isn't a valid regular expression: {e}") from None
+        for item in case.setup:
+            if isinstance(item, dict) and not {"file", "old", "new"} <= set(item):
+                raise EvalError(f"{path}: case {name}: a setup change needs file, old and new")
+            if isinstance(item, dict) and workspace != "clone":
+                raise EvalError(f'{path}: case {name} changes files in its setup, so it needs workspace = "clone"')
+        cases.append(case)
+    if not cases:
+        raise EvalError(f"{path}: has no cases: add [[case]] tables")
+    names = [c.name for c in cases]
+    if len(set(names)) != len(names):
+        raise EvalError(f"{path}: case names repeat: give each case its own name")
+    max_cost = data.get("max_cost", DEFAULT_MAX_COST)
+    return EvalSpec(path.stem, path, deployment, cases, workspace, repo,
+                    {str(k): _fill(str(v), path.parent) for k, v in (data.get("env") or {}).items()},
+                    float(max_cost) if max_cost else None)
+
+
+def prepare(spec: EvalSpec, case: Case, folder: Path) -> Optional[Path]:
+    """The case's workspace, set up: a fresh clone with the setup made and committed (or None without one)."""
+    if spec.workspace != "clone":
+        for item in case.setup:
+            _shell(item, Path.cwd())
+        return None
+    if folder.exists():
+        shutil.rmtree(folder)
+    done = subprocess.run(["git", "clone", "-q", "--no-hardlinks", str(spec.repo), str(folder)],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        raise EvalError(f"cloning {spec.repo} failed: {done.stderr.strip()}")
+    for item in case.setup:
+        if isinstance(item, dict):
+            file = folder / item["file"]
+            text = file.read_text(encoding="utf-8")
+            if text.count(item["old"]) != 1:
+                raise EvalError(f"case {case.name}: the setup's old text appears {text.count(item['old'])} times "
+                                f"in {item['file']}, not once")
+            file.write_text(text.replace(item["old"], item["new"]), encoding="utf-8")
+        else:
+            _shell(item, folder)
+    # Committed, so the setup isn't part of the change being judged
+    subprocess.run(["git", "-c", "user.name=modulus", "-c", "user.email=eval@modulus", "commit", "-qam", "eval setup",
+                    "--allow-empty"], cwd=folder, capture_output=True)
+    return folder
+
+
+def _shell(command: Any, folder: Path) -> None:
+    done = subprocess.run(_fill(str(command)), shell=True, cwd=folder, capture_output=True, text=True,
+                          timeout=CHECK_TIMEOUT)
+    if done.returncode != 0:
+        raise EvalError(f"setup command `{command}` failed: {(done.stderr or done.stdout).strip()[-500:]}")
+
+
+def grade(case: Case, answer: Optional[str], folder: Optional[Path]) -> Dict[str, Any]:
+    """Which checks passed: {"passed": bool, "failed": [what didn't hold]}."""
+    text = answer or ""
+    failed = []
+    for group in case.expect_contains:
+        if not any(word.lower() in text.lower() for word in group):
+            failed.append("answer lacks " + " or ".join(repr(w) for w in group))
+    if case.expect_regex and not re.search(case.expect_regex, text, re.IGNORECASE | re.MULTILINE):
+        failed.append(f"answer doesn't match {case.expect_regex!r}")
+    if case.check:
+        try:
+            done = subprocess.run(_fill(case.check), shell=True, cwd=folder or Path.cwd(), capture_output=True,
+                                  text=True, timeout=CHECK_TIMEOUT)
+            if done.returncode != 0:
+                failed.append(f"check failed: {(done.stderr or done.stdout).strip()[-300:]}")
+        except subprocess.TimeoutExpired:
+            failed.append(f"check took longer than {CHECK_TIMEOUT}s")
+    return {"passed": not failed, "failed": failed}
+
+
+# Runs one request: (deployment, input, max_cost) -> {"response", "error", "cost", "trace", "run_id"}
+Runner = Callable[[str, str, Optional[float]], Dict[str, Any]]
+
+
+def deployment_runner(root: Path = Path(".")) -> Runner:
+    """Runs requests through the project's deployments in this process, each built once."""
+    from modulus.core.live import LiveDeployment
+
+    built: Dict[str, Any] = {}
+
+    def run(deployment: str, text: str, max_cost: Optional[float]) -> Dict[str, Any]:
+        if deployment not in built:
+            built[deployment] = LiveDeployment(deployment, root).start()
+        live = built[deployment]
+        node = next((n.name for n in live.nodes_of("terminal", "web", "api")), None)
+        if node is None:
+            raise EvalError(f"deployment {deployment} has no terminal, chat or api node to send requests to")
+        event = live.new_event(node)
+        event.max_cost = max_cost
+        # A new conversation for every case
+        live.push(node, text, f"eval-{event.id}", None, event)
+        return {"response": event.response, "error": event.error, "cost": event.cost, "trace": event.trace,
+                "run_id": event.id}
+
+    return run
+
+
+def _turns(trace: List[Dict[str, Any]]) -> int:
+    return sum(len(step.get("turns") or []) for node in trace for step in node.get("steps") or [])
+
+
+def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> Dict[str, Any]:
+    """Set up, run and grade one case. Its environment (the workspace, `env`) is put back afterwards."""
+    folder = prepare(spec, case, scratch / case.name)
+    changed = dict(spec.env)
+    if folder is not None:
+        # The folder the request is about, as if the command had been started there
+        changed.update(MODULUS_CWD=str(folder))
+    saved = {k: os.environ.get(k) for k in changed}
+    os.environ.update(changed)
+    started = time.monotonic()
+    try:
+        result = runner(spec.deployment, case.input, spec.max_cost)
+    except Exception as e:
+        result = {"response": None, "error": {"message": f"{type(e).__name__}: {e}"}, "cost": 0.0, "trace": []}
+    finally:
+        seconds = time.monotonic() - started
+        for k, v in saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    graded = grade(case, result.get("response"), folder)
+    if result.get("error") and not graded["failed"]:
+        graded = {"passed": False, "failed": [f"error: {result['error'].get('message')}"]}
+    diff = ""
+    if folder is not None:
+        subprocess.run(["git", "add", "-A"], cwd=folder, capture_output=True)
+        diff = subprocess.run(["git", "diff", "--cached", "--stat"], cwd=folder, capture_output=True,
+                              text=True).stdout.strip()
+    return {"case": case.name, "passed": graded["passed"], "failed": graded["failed"],
+            "seconds": round(seconds, 1), "cost": round(result.get("cost") or 0.0, 6),
+            "turns": _turns(result.get("trace") or []), "answer": result.get("response"),
+            "error": (result.get("error") or {}).get("message"), "run_id": result.get("run_id"), "diff": diff}
+
+
+def run_eval(spec: EvalSpec, runner: Runner, cases: Optional[List[str]] = None, runs: int = 1,
+             on_result: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
+    """Run the eval's cases (or the named ones) `runs` times each. Returns the whole result, ready to save."""
+    chosen = [c for c in spec.cases if not cases or c.name in cases]
+    missing = set(cases or []) - {c.name for c in spec.cases}
+    if missing:
+        raise EvalError(f"{spec.path}: no case named {', '.join(sorted(missing))}")
+    results = []
+    scratch = Path(tempfile.mkdtemp(prefix=f"modulus-eval-{spec.name}-"))
+    try:
+        for n in range(runs):
+            for case in chosen:
+                result = {**run_case(spec, case, runner, scratch), "run": n + 1}
+                results.append(result)
+                if on_result:
+                    on_result(result)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return {"eval": spec.name, "file": str(spec.path), "deployment": spec.deployment, "started": time.time(),
+            "results": results, "summary": summarize(results)}
+
+
+def summarize(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+    return {"cases": len(results), "passed": sum(r["passed"] for r in results),
+            "seconds": round(sum(r["seconds"] for r in results), 1),
+            "cost": round(sum(r["cost"] for r in results), 6)}
+
+
+def save_results(result: Dict[str, Any], root: Path = Path(".")) -> Path:
+    folder = root / RESULTS_DIR / result["eval"]
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / time.strftime("%Y%m%d-%H%M%S.json", time.localtime(result["started"]))
+    path.write_text(json.dumps(result, indent=1, default=str), encoding="utf-8")
+    return path
+
+
+def last_results(name: str, root: Path = Path("."), before: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+    """
+    Each case's newest saved results (from runs older than `before`, when given), gathered as one result: a run
+    of only some cases (--case) leaves the others' last results as they were. Its "started" is the newest run's.
+    """
+    folder = root / RESULTS_DIR / name
+    files = sorted(p for p in folder.glob("*.json") if before is None or p.name < before.name) if folder.is_dir() else []
+    if not files:
+        return None
+    newest = json.loads(files[-1].read_text(encoding="utf-8"))
+    cases: Dict[str, List[Dict[str, Any]]] = {}
+    for file in reversed(files):
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for case in {r["case"] for r in data.get("results", [])} - set(cases):
+            cases[case] = [r for r in data["results"] if r["case"] == case]
+    results = [r for rows in cases.values() for r in rows]
+    return {**newest, "results": results, "summary": summarize(results)}
+
+
+def compare(new: Dict[str, Any], old: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Each case's pass rate, time and cost now and before (averaged over runs)."""
+    def by_case(result):
+        cases: Dict[str, List[Dict[str, Any]]] = {}
+        for r in result["results"]:
+            cases.setdefault(r["case"], []).append(r)
+        return {name: {"passed": sum(r["passed"] for r in rs) / len(rs),
+                       "seconds": sum(r["seconds"] for r in rs) / len(rs),
+                       "cost": sum(r["cost"] for r in rs) / len(rs)} for name, rs in cases.items()}
+    now, before = by_case(new), by_case(old)
+    return [{"case": name, "now": stats, "before": before.get(name)} for name, stats in now.items()]

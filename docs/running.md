@@ -1,0 +1,177 @@
+# Running
+
+## `modulus run`
+
+`modulus run <deployment>` runs one deployment; without a name it asks which (or runs the only one). `--all` runs every deployment in `deployments/`:
+
+1. It checks the deployment, like `modulus verify`. With `--all`, one with problems is skipped, with the reasons, and the others still start.
+2. If the project has a [`[setup]` table](projects.md#first-run-setup-questions) that hasn't been answered, it asks its questions.
+3. It pulls any missing Ollama models its agents use.
+4. A deployment with `api` or `web` nodes is served on its `port`, and the chat page opens in your browser (`--no-open` to skip that).
+5. It sends each `text` node's text through the deployment once.
+6. With a `terminal` node, it chats in the terminal, while any `api` and `web` nodes are served in the background. Leaving the chat stops the deployment.
+
+All of them run in one process, and every port serves the same chat page, which can talk to any of them.
+
+### One request from the command line
+
+Any deployment can be used from scripts and CI:
+
+```bash
+modulus run reviewer -p "review this change"                 # one request; the answer on stdout
+git diff | modulus run reviewer -p "review this change"      # text piped in is added to the request
+modulus run reviewer -p "..." --output-format json           # the answer, error, cost, run id, session and trace
+modulus run reviewer -p "..." --max-cost 0.50                # the most it may spend
+modulus run assistant --continue                             # carry on the last conversation in this folder (-c)
+```
+
+With `-p`, only the answer goes to stdout (progress goes to stderr), and the exit status says whether it worked. Nobody is there to answer questions, so tools that would ask get an error instead. `--continue` works with `-p` too, and carries on the last conversation with that deployment in the folder you're in (for agents with conversation memory; `persist = true` keeps it across restarts).
+
+## Chatting in the terminal
+
+A deployment with a `terminal` node chats in the terminal, in the style of Claude Code. Type a message at the `>` prompt. As the flows work you see each step (`⏺ planner`), each tool its agent calls and the start of what came back (`⏺ read_file(textstats.py)`, `⎿ ...`), how long it thought (`✻ Thought for 4s`), and where its answer went (`⎿ approved → done`). Steps of an inner flow are indented under it. A status line shows what's running, for how long, the tokens written and the cost so far. The reply is rendered as Markdown.
+
+Ctrl+C stops a reply at once, including any command a tool is running (twice at the prompt to leave; Ctrl+D leaves too). Before each message, files you've changed are reloaded, so edits take effect without a restart.
+
+| Command | |
+| --- | --- |
+| `/trace` | Every step of the last reply: its tool calls and results, warnings, output and route. |
+| `/thinking` | Show the models' thinking in full, or only how long they thought. |
+| `/budget` | What a reply may cost: `/budget 5` (dollars per reply, in place of the flow's `max_cost`), `/budget session 20` (for this chat: when it's spent, new messages wait until you raise it), `/budget off`. |
+| `/cost` | What this chat has cost so far, with tokens in and out, by agent. |
+| `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). |
+| `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on (`/resume 2`, `/resume <id>`). |
+| `/new` | A new conversation: agents with conversation memory forget this one. |
+| `/help`, `/quit` | |
+
+When a tool asks a question, the status line pauses and the question is shown with its choices; type a number, a choice, or anything else as your answer.
+
+In terminals that support them, such as [Rex](https://www.superlogical.com/rex), the chat also reports its status and how to restart it:
+
+- **Status** ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)): `working` while a reply is on its way, with what's running ("coder is calling run_tests"), `blocked` while a tool waits for your answer, then `done` with the reply's first line, or `error`. A chat in a background tab says when it needs you or has finished.
+- **Restart** ([OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume)): the command that opens the chat again, in the folder it was started in, so a terminal that restarts can bring it back. Quitting the chat clears it.
+
+Other terminals ignore these sequences, and they're only written to an interactive terminal. `MODULUS_TERMINAL_STATUS=0` turns them off.
+
+## The chat page
+
+There's one chat page, at the root of any running deployment's port (`http://localhost:8080/`). The menu at its top left switches between the running deployments' web nodes. Each deployment keeps its own list of chats (kept in your browser), and each chat has its own `session_id`, so agents with conversation memory pick up where it left off. A web node's own path (`/chat`) opens the page with that chat selected.
+
+Each reply comes with a trace of the flow: every step's agent, model and round, its tool calls and memory events, and which route it took and why. Thinking models show their thinking live, in gray, folded into "Thought for 12s" once the step answers. Under the hood, the page sends `"stream": true` and the endpoint answers with one JSON object per line as the flow runs (`flow`, `step`, `tool`, `step_done`, then `done` with the output and trace); any client can do the same.
+
+## Seeing what a flow is doing
+
+While a reply is on its way, the chat page shows which step is working, and for an agent, its model calls so far against its limit and how full its model's context is (`coder is calling run_command… turn 7/16 · context 41%`), with its last few tool calls. Turn on **Agent activity** for every step, with the full timeline of the working one. "quiet for 40s" appears when a step has shown no sign of life for a while.
+
+What a model writes next to its tool calls ("the test fails because the average divides by the text's length") is kept, so you see the reasoning of models that don't think out loud.
+
+Warnings point out a flow that's going round in circles:
+
+- an agent called the same tool with the same arguments, and got the same result, three times in one step;
+- a step in a loop gave the same answer as on its previous round;
+- a model's request filled 80% or more of its context, after which it tends to lose track of the start (raise `num_ctx` for Ollama, or set `compact_at`);
+- a model failed and its fallback took the turn.
+
+The trace (under each reply, in API responses with `trace = true`, in `--output-format json`, and in run history) has the same details per step: `turns` (each model call's time, tokens, cost, what it wrote and which tools it called), `tokens`, `cost` and `warnings`.
+
+## Stopping a request
+
+In the chat page, the send button becomes **Stop** while a reply is on its way (or press Esc). The flow stops at once, inside the step it's on: a model's reply is cut off mid-stream and any running command is killed. A request also stops when whoever sent it goes away (a closed page, a cancelled `curl`), so nothing keeps the deployment busy with an answer nobody will read. Requests running for someone else show as **running elsewhere** at the top of the chat page; click to stop them.
+
+From scripts:
+
+```bash
+curl localhost:8080/_modulus/deployments                         # each deployment's "runs": id, node, step, query
+curl -X POST localhost:8080/_modulus/deployments/default/stop    # stop every request of deployment default
+curl -X POST localhost:8080/_modulus/deployments/default/stop/<id>
+```
+
+A stopped API request answers with HTTP 409 and `{"error", "stopped": true, "step"}`. A node that loops or waits can check `ctx.stopped()` to return early. OpenAI model requests aren't streamed yet, so they stop when the current request returns.
+
+## Pausing and resuming
+
+Every request is saved as it runs: after each step, its progress goes to `.modulus/runs/<deployment>/<id>.json` (which steps are waiting and with what, every step's latest answer, loop counts, and the trace so far). A run that stops part way can carry on later instead of starting over:
+
+- **Paused**: stopped with Ctrl+C, the chat page's Stop, or the stop API.
+- **Failed**: a step failed with nothing to handle its error. Fix the cause (a model server that was down, a function's bug), then resume: the failed step runs again.
+- **Interrupted**: the process ended mid-run (killed, a crash, a closed terminal).
+
+Resuming carries on from the step that was running, which runs again from its start; steps that had finished aren't run again, inner flows that had finished give their saved answer, and loops keep their round counts.
+
+| Where | List | Resume |
+| --- | --- | --- |
+| Terminal chat | `/runs` | `/resume` (the latest), `/resume 2`, `/resume <id>` |
+| Command line | `modulus runs [deployment]` | `modulus resume <deployment> [number or id]` |
+
+Unfinished runs are kept for 14 days (the newest 50 per deployment). A node with side effects outside the flow (an HTTP call that posts something) does them again if it was the step that was running when the run stopped.
+
+## Run history
+
+A run that finishes keeps its file as history, with its answer, what it cost and the whole trace: each step's time, model turns, tool calls, route and output. The newest 200 per deployment are kept (`keep_runs` under `[deployment]`; `0` keeps none).
+
+```bash
+modulus runs --all                 # every kept run, newest first (--failed: only failed ones)
+modulus runs 4b4cf7d2              # one run: the request, each step with its time, cost and tool calls, the answer
+modulus runs coder 3 --all         # the third run in coder's list (--output-format json for everything)
+modulus replay 4b4cf7d2            # run the same request again with the files as they are now
+```
+
+`modulus replay` sends the request through the deployment again, in a conversation of its own, and shows the old and new answers with their times and costs: the quickest way to see what a prompt change did to a request that went wrong. History is also how to find out why something was slow or expensive: `modulus runs <id>` shows which step took the time and money, turn by turn.
+
+## Updating a running deployment
+
+You don't need to restart `modulus run` after changing a file. Save your changes, then either press **Apply** in the editor (`⌘↵`), which saves everything first, or run `modulus apply` (`modulus apply <deployment>` for one). The running deployment re-reads its files, runs the same checks as at startup, pulls any new Ollama models, and switches to the new version:
+
+- Requests already in progress finish on the old version.
+- Conversation and vector memories whose settings didn't change carry over, so open chats continue.
+- If the new files have problems, nothing changes and you get the problems back.
+
+An open chat page notices within a couple of seconds and shows an "updated" note; the next message uses the new version. Changing the `port` or `host` still needs a restart. Apply also starts deployments of the project that weren't running yet.
+
+`modulus run` finds out about Apply through `.modulus/run/<deployment>.json`, which holds its port and a secret token, readable only by your user account; the reload route rejects requests without the token. With nothing running, `modulus apply` pulls the models the agents use.
+
+To try an agent or flow without even Apply, use the editor's [Test pane](editor.md#the-test-pane).
+
+## Evals
+
+An eval is a set of requests with checks, run through a deployment, to tell whether a change to a prompt, a model or a flow made it better or worse:
+
+```toml
+# evals/coder.toml
+deployment = "coder"
+workspace = "clone"      # each case in a fresh git clone of this repository
+max_cost = 2             # dollars per case
+
+[env]
+CODER_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q"
+
+[[case]]
+name = "bug_duration"
+input = "An elapsed time of exactly one hour shows as \"60m 0s\" instead of \"1h 0m\". Fix it."
+setup = [{ file = "modulus/core/resources/runtime/terminal.py", old = "if total < 3600:", new = "if total <= 3600:" }]
+check = "PYTHONPATH=. {python} -c 'from modulus.core.resources.runtime.terminal import duration; assert duration(3600) == \"1h 0m\"'"
+
+[[case]]
+name = "question"
+input = "Which function decides whether a shell command may run without asking?"
+expect_contains = ["command_is_safe", ["segment", "each part"]]
+```
+
+`modulus eval evals/coder.toml` runs each case and prints whether it passed, how long it took, what it cost and how many model turns it used, then compares each case with the last run. A case passes when every check holds:
+
+- `expect_contains`: strings the answer must contain (ignoring case). A list inside the list is alternatives, any one of which will do.
+- `expect_regex`: a regular expression the answer must match.
+- `check`: a shell command, run in the case's workspace, that must exit 0.
+
+With `workspace = "clone"`, each case runs in a fresh clone of the git repository the eval file is in (or `repo = "<folder>"`), with `MODULUS_CWD` pointing at it, so agents that change files work on a copy and the checks see their changes. `setup` runs first: `{ file, old, new }` replaces text (planting a bug, say), and a string runs as a shell command. In commands and `[env]` values, `{python}` is the Python that runs Modulus and `{eval_dir}` the eval file's folder, for check scripts kept outside the copy the agents can read.
+
+| Option | |
+| --- | --- |
+| `--case <name>` | Only this case (repeatable). |
+| `--runs 3` | Each case several times: models vary from run to run. |
+| `--max-cost` | What each case may spend (default: the eval's `max_cost`, else $2). |
+| `--baseline <file>` | Compare with a particular saved run instead of the last. |
+| `--no-compare` | Don't compare. |
+| `--output-format json` | Everything, answers and diffs included. |
+
+Results are saved to `.modulus/evals/<eval>/`, and each case's run id points into [run history](#run-history) for the full trace. An eval runs real models and costs money; this repository's `evals/coder.toml` costs about $0.20 a run on the default Gemini tiers.

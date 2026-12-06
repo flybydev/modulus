@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 import uvicorn
 
 from modulus.core.models.deployment import NodeConfig
-from modulus.core.live import DEPLOYMENTS_ROUTE, RELOAD_ROUTE, START_ROUTE, TOKEN_HEADER
+from modulus.core.live import DEPLOYMENTS_ROUTE, RELOAD_ROUTE, START_ROUTE, TEST_ROUTE, TOKEN_HEADER
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.memory import ConversationMemory, Memory, VectorMemory
 
@@ -245,6 +245,20 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
             result = await run_in_threadpool(live.reload)
             return JSONResponse(result, status_code=200 if result.get("ok") else 422)
 
+    if token:
+        @app.post(TEST_ROUTE, include_in_schema=False)
+        async def test(request: Request):
+            """
+            Try an agent or flow of the project on a message, built from the files on disk (the editor's Test
+            pane): {"kind", "name", "message"}, answered with progress lines like the chat page's stream.
+            It builds and runs any agent in the project, so it needs the token, like reloading does.
+            """
+            if not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
+                raise HTTPException(403, "Testing needs the token in .modulus/run/<deployment>.json")
+            body = await _read_body(request) or {}
+            return StreamingResponse(_test_lines(live.deployment.root, body, request),
+                                     media_type="application/x-ndjson")
+
     if token and starter:
         @app.post(START_ROUTE, include_in_schema=False)
         async def start(request: Request):
@@ -277,6 +291,43 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
         return await (run_api if node.type == "api" else run_chat)(deployment, node, request)
 
     return app
+
+
+async def _test_lines(root: Path, body: Dict[str, Any], request: Request):
+    """A test run's progress, one JSON object per line, ending with done (output, trace, cost) or error."""
+    from modulus.core.testing import ProblemsError, run_test
+
+    events: "queue.Queue" = queue.Queue()
+    cancel = threading.Event()
+
+    def work():
+        try:
+            result = run_test(root, str(body.get("kind", "")), str(body.get("name", "")), str(body.get("message", "")),
+                              on_event=events.put, cancel=cancel, session_id=body.get("session_id") or None)
+            events.put({"event": "done", **result})
+        except ProblemsError as e:
+            events.put({"event": "error", "error": str(e), "problems": e.problems})
+        except Exception as e:
+            events.put({"event": "error", "error": f"{type(e).__name__}: {e}", "trace": getattr(e, "trace", None)})
+        finally:
+            events.put(None)
+
+    threading.Thread(target=work, daemon=True).start()
+    try:
+        while True:
+            try:
+                item = events.get_nowait()
+            except queue.Empty:
+                if await request.is_disconnected():
+                    break
+                await asyncio.sleep(0.05)
+                continue
+            if item is None:
+                break
+            yield json.dumps(item, default=str) + "\n"
+    finally:
+        # The editor closed the pane or stopped the test
+        cancel.set()
 
 
 def add_memory_routes(app: FastAPI, memories) -> None:

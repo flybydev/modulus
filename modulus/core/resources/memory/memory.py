@@ -101,3 +101,7 @@ class ConversationMemory(Memory):
     @abstractmethod
     def clear(self, session_id: str) -> bool:
         pass
+
+    def forget_since(self, session_id: str, since: float) -> int:
+        """Forget this session's turns from `since` (a time) on, for /undo. Returns how many were forgotten."""
+        return 0

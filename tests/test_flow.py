@@ -269,6 +269,7 @@ def project_problems(tmp_path, files):
     from modulus.cli.commands.verify import verify_project
     from modulus.core.project import load_project
 
+    tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "modulus.toml").write_text("")
     (tmp_path / "prompts").mkdir()
     (tmp_path / "prompts/p.prompt").write_text("hi")
@@ -503,3 +504,73 @@ def test_one_chat_page_reaches_every_running_deployment():
     assert client.post("/_modulus/deployments/default/chat/chat", json={"message": "hi"}).json()["output"] == "from default"
     assert client.post("/_modulus/deployments/nope/chat/chat", json={"message": "hi"}).status_code == 404
     assert client.post("/_modulus/deployments/default/chat/f", json={"message": "hi"}).status_code == 404
+
+
+def test_branches_that_are_ready_together_run_at_the_same_time():
+    import threading
+    import time
+
+    from tests.test_agent_tools import Slow
+
+    fan = FlowConfig("fan", start=["split"], steps={
+        "split": StepConfig("split", "split", next=["left", "right"]),
+        "left": StepConfig("left", "left", next=["join"]),
+        "right": StepConfig("right", "right", next=["join"]),
+        "join": StepConfig("join", "join"),
+    })
+    team = {"split": Agent("split", ScriptedLLM("S")), "left": Agent("left", Slow("L")),
+            "right": Agent("right", Slow("R")), "join": Agent("join", ScriptedLLM("J"))}
+    events = []
+    started = time.monotonic()
+    result = Flow(fan, team).run("go", on_event=events.append)
+    assert result.output == "J" and time.monotonic() - started < 0.55
+    # The trace and the join's input keep the file's order, whichever branch finished first
+    assert [e["step"] for e in result.trace] == ["split", "left", "right", "join"]
+    assert last_input(team["join"]) == "## Request\n\ngo\n\n## From left\n\nL\n\n## From right\n\nR"
+    assert team["left"].llm.threads != {threading.current_thread().name}
+
+    # parallel = false: one at a time, as before
+    fan.params["parallel"] = False
+    team["left"].llm.responses, team["right"].llm.responses = ["L"], ["R"]
+    team["split"].llm.responses, team["join"].llm.responses = ["S"], ["J"]
+    started = time.monotonic()
+    Flow(fan, team).run("go")
+    assert time.monotonic() - started >= 0.6
+
+
+def test_one_agent_can_run_in_two_steps_at_the_same_time():
+    from tests.test_agent_tools import Slow
+
+    both = FlowConfig("both", start=["a", "b"], steps={
+        "a": StepConfig("a", "worker"), "b": StepConfig("b", "worker")})
+    worker = Agent("worker", Slow("one", "two"))
+    result = Flow(both, {"worker": worker}).run("go")
+    assert sorted(e["output"] for e in result.trace) == ["one", "two"]
+    assert [e["step"] for e in result.trace] == ["a", "b"]
+
+
+def test_requests_in_different_conversations_run_at_the_same_time(tmp_path):
+    import threading
+    import time
+
+    from tests.test_agent_tools import Slow
+
+    parser = TomlParser()
+    team = {"a": Agent("a", Slow(*["ok"] * 6))}
+    flows = {"f": Flow(parser.parse_flow_text("f", '[step.a]\nagent = "a"'), team)}
+    config = parser.parse_deployment_text("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
+    deployment = Deployment(config, flows, root=tmp_path)
+
+    def two(first, second):
+        threads = [threading.Thread(target=deployment.push, args=("chat", "hi", s)) for s in (first, second)]
+        started = time.monotonic()
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return time.monotonic() - started
+
+    assert two("alice", "bob") < 0.55          # side by side
+    assert two("alice", "alice") >= 0.6        # one conversation takes turns
+    config.params["one_at_a_time"] = True
+    assert two("alice", "bob") >= 0.6

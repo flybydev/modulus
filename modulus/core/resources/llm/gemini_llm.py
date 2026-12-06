@@ -78,6 +78,9 @@ class GeminiLLM(LLM):
                     types.Part(function_response=types.FunctionResponse(
                         id=GeminiLLM._wire_id(r.tool_call_id), name=r.name,
                         response={"error": r.content} if r.is_error else {"output": r.content},
+                        # Images go inside the function's response: a separate part would mix with the results
+                        **({"parts": [types.FunctionResponsePart(inline_data=types.FunctionResponseBlob(
+                            mime_type=i.media_type, data=i.data)) for i in r.images]} if r.images else {}),
                     ))
                     for r in msg.tool_results
                 ]

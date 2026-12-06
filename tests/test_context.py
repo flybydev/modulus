@@ -63,6 +63,27 @@ def test_a_context_function_joins_the_prompt_and_a_failing_one_only_warns():
     assert any("git isn't installed" in w for w in a.last_warnings)
 
 
+def test_a_turn_context_joins_each_new_message_so_the_system_prompt_stays_the_same():
+    state = {"n": 0}
+
+    def now():
+        state["n"] += 1
+        return f"2 files changed (look {state['n']})"
+    memory = LocalConversationMemory("chat")
+    a = Agent("a", ScriptedLLM("one", "two"), context=lambda: "Workspace: /repo", turn_context=now,
+              memories=[memory], today=False)
+    a.message("first", session_id="s")
+    a.message("second", session_id="s")
+    # Same system prompt both times: the provider's cache of the conversation still applies
+    assert a.llm.systems[0] == a.llm.systems[1] and "files changed" not in a.llm.systems[0]
+    first, second = a.llm.messages
+    assert first[-1].content == "first\n\n2 files changed (look 1)"
+    assert second[-1].content == "second\n\n2 files changed (look 2)"
+    # The conversation remembers what was asked, not the state of the files then
+    assert second[0].content == "first"
+    assert [t.user for t in memory.history("s", "a")] == ["first", "second"]
+
+
 def test_conversation_memory_keeps_as_much_of_tool_results_as_it_is_told():
     memory = LocalConversationMemory("s", tool_result_chars=2000)
     tool = Function("look", lambda n: "y" * 1500)

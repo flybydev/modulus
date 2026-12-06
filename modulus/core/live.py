@@ -28,11 +28,12 @@ from modulus.core.build import build_flows
 from modulus.core.models.deployment import SERVER_NODES
 from modulus.core.nodes import PROJECT_NODES_DIR
 from modulus.core.project import load_project, relative_path
-from modulus.core.resources.deployment import Deployment
+from modulus.core.resources.deployment import Deployment, SessionLocks
 
 RUN_DIR = Path(".modulus") / "run"
 RELOAD_ROUTE = "/_modulus/reload"
 START_ROUTE = "/_modulus/start"
+TEST_ROUTE = "/_modulus/test"
 DEPLOYMENTS_ROUTE = "/_modulus/deployments"
 TOKEN_HEADER = "X-Modulus-Token"
 
@@ -91,7 +92,7 @@ class LiveDeployment:
         self.requested = name
         # Pulls missing Ollama models for a list of agents; returns False if one couldn't be pulled
         self.pull = pull
-        self.lock = threading.Lock()          # shared by every version of the deployment
+        self.lock = SessionLocks()            # shared by every version of the deployment
         self.reload_lock = threading.Lock()   # one reload at a time
         self.runs: Dict[str, Any] = {}        # requests in progress, across versions (Deployment.runs)
         self.deployment: Optional[Deployment] = None

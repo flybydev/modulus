@@ -153,3 +153,27 @@ def test_function_results_never_share_a_turn_with_text():
     ])
     assert [(c.role, [bool(p.function_response) for p in c.parts]) for c in contents] == [
         ("user", [False]), ("model", [False]), ("user", [True]), ("user", [False])]
+
+
+def test_parallel_first_calls_make_one_client(monkeypatch):
+    """Agents working in parallel all ask for the client on their first call: only one may be made."""
+    import threading
+    import time
+    from modulus.core.resources.provider import gemini_provider
+
+    made = []
+
+    class Slow:
+        def __init__(self, **kwargs):
+            time.sleep(0.05)
+            made.append(self)
+
+    monkeypatch.setattr(gemini_provider.genai, "Client", Slow)
+    provider = gemini_provider.GeminiProvider(api_key="k", params={})
+    clients = []
+    threads = [threading.Thread(target=lambda: clients.append(provider.get_client())) for _ in range(5)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(made) == 1 and all(c is made[0] for c in clients)

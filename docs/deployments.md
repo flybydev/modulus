@@ -1,0 +1,67 @@
+# Deployments
+
+A deployment wires flows to the outside world. Each node names the node its `input` comes from: a value starts at a source (a request, a chat message, a text node), goes through the nodes that take it as input, and when it gets back to the node it came in on, it becomes the response.
+
+```toml
+# deployments/default.toml
+[deployment]
+port = 8080
+
+[api.ask]                     # POST /research: the request goes out to the flow,
+path = "/research"            # and what comes back into `input` is the response
+input = "research"
+input_schema = { question = "string" }
+trace = false                 # true: respond {"output": ..., "trace": [what every step did]}
+
+[web.chat]                    # chat with the flow in the chat page `modulus run` opens
+path = "/chat"
+input = "research"
+title = "Research"
+
+[flow.research]
+flow = "research"             # flows/research.toml (defaults to the node's name)
+input = ["ask", "chat"]       # each request from either runs the flow; the answer goes back to whichever sent it
+```
+
+## Nodes
+
+| Node | Output | Input |
+| --- | --- | --- |
+| `api` (`path`, `input_schema`, `trace`) | each request's body | the response |
+| `web` (`title`, `path`) | each message typed in the chat page | the reply |
+| `terminal` (`title`, `undo`) | each message typed in the terminal | the reply |
+| `flow` (`flow`) | the flow's answer | runs the flow on what arrives |
+| `text` (`text`) | its text, once, when the deployment starts | |
+| `console` | | prints what arrives |
+| `file` (`path`, `append`) | without an input: its file's text, once, when the deployment starts (a PDF's or Word file's too) | writes what arrives to the file |
+
+A `web` node is a chat page in the browser, and a `terminal` node is a chat in the terminal `modulus run` runs in. Both are wired the same way (`[terminal.chat]` with `input = "<flow node>"`, and the flow node's `input = "chat"`); only `web` needs a port. Files that say `[chat.<name>]`, from before `web` was called that, still work.
+
+A terminal node's `undo` names a function (`"functions/<file>.<fn>"`) that `/undo` calls with the time the last request started, to take back what it did; the coder's puts changed files back. Agents with conversation memory forget the exchange either way.
+
+Flows can be chained (`text → flow A → flow B → console`), and a deployment with no `api`, `web` or `terminal` node exits once its text has been processed, which makes deployments like `text → flow → file` batch jobs.
+
+## Requests
+
+A request body becomes the flow's input like this: a plain-text body is used as it is, a JSON body with one string field becomes that string, and any other JSON body is passed on as JSON. A `session_id` field is taken out first and selects the conversation, for agents with conversation memory.
+
+```bash
+curl -X POST http://localhost:8080/research -H "Content-Type: application/json" \
+     -d '{"question": "Why is the sky blue?", "session_id": "operator-1"}'
+```
+
+A web node's path answers `POST` requests like an API node too, and with `"stream": true` it answers with one JSON object per line as the flow runs (see [Running: the chat page](running.md#the-chat-page)).
+
+## Concurrency
+
+Requests in different conversations run at the same time, so two people chatting don't wait for each other: each flow step runs its own copy of its agent. Requests in one conversation take turns, so a follow-up sees the answer before it, and requests without a `session_id` take turns with each other.
+
+| `[deployment]` setting | |
+| --- | --- |
+| `port`, `host` | Where `api` and `web` nodes are served (`host` defaults to `0.0.0.0`). Two deployments can't share a port. |
+| `one_at_a_time` | `true` makes every request wait for the one before, for function tools that keep state of their own. |
+| `keep_runs` | Finished runs kept as history (default 200; `0` keeps none). See [Running: run history](running.md#run-history). |
+
+## Documents
+
+A `file` node without an input reads its file when the deployment starts and sends the text on, so a deployment can process a document as a batch job. For other ways of working with documents, see [Agents: working with documents](agents.md#working-with-documents).

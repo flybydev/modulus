@@ -6,10 +6,11 @@ from .apply import apply
 from .code import code
 from .config import config
 from .destroy import destroy
+from .eval import eval_command
 from .init import init, init_home
 from .new import new_deployment
 from .plan import plan
 from .run import run
-from .runs import resume, runs
+from .runs import replay, resume, runs
 from .show import show
 from .verify import verify

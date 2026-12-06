@@ -74,8 +74,10 @@ class AnthropicLLM(LLM):
                 out.append({
                     "role": "user",
                     "content": [
-                        {"type": "tool_result", "tool_use_id": r.tool_call_id, "content": r.content,
-                         "is_error": r.is_error}
+                        {"type": "tool_result", "tool_use_id": r.tool_call_id, "is_error": r.is_error,
+                         "content": r.content if not r.images else [{"type": "text", "text": r.content}] + [
+                             {"type": "image", "source": {"type": "base64", "media_type": i.media_type,
+                                                          "data": i.base64()}} for i in r.images]}
                         for r in msg.tool_results
                     ],
                 })

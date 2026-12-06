@@ -24,12 +24,37 @@ class ToolCall:
 
 
 @dataclass
+class Image:
+    """An image a tool returns for the model to look at (a screenshot, a diagram)."""
+    media_type: str     # image/png, image/jpeg, image/gif or image/webp
+    data: bytes
+
+    def base64(self) -> str:
+        import base64
+        return base64.b64encode(self.data).decode("ascii")
+
+
+class ToolOutput(str):
+    """
+    A tool's text with images attached: a tool returns ToolOutput("screenshot of the page", images=[...])
+    and the model gets both, in the format its provider takes. Anywhere else it's the text.
+    """
+
+    def __new__(cls, text: str, images: Optional[List[Image]] = None):
+        value = super().__new__(cls, text)
+        value.images = list(images or [])
+        return value
+
+
+@dataclass
 class ToolResult:
     """The output of one tool call, sent back to the model."""
     tool_call_id: str
     name: str
     content: str
     is_error: bool = False
+    # Images to show the model with the text (see ToolOutput)
+    images: List[Image] = field(default_factory=list)
 
 
 @dataclass

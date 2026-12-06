@@ -4,7 +4,7 @@ prompt = "@file:prompts/coder_explore.prompt"
 llm = "cheap"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
-tools = ["read_file", "outline", "list_files", "search", "run_command"]
+tools = ["read_file", "outline", "list_files", "search", "run_command", "web_fetch"]
 max_tool_iterations = 25
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
@@ -46,3 +46,7 @@ function = "functions/code.search"
 [tool.run_command]
 type = "function"
 function = "functions/code.run_command"
+
+[tool.web_fetch]
+type = "function"
+function = "functions/code.web_fetch"

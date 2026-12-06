@@ -61,7 +61,10 @@ class OllamaLLM(LLM):
             elif msg.role == "tool":
                 # Ollama has no call ids; results are matched by order and tool name
                 for r in msg.tool_results:
-                    out.append({"role": "tool", "content": r.content, "tool_name": r.name})
+                    entry = {"role": "tool", "content": r.content, "tool_name": r.name}
+                    if r.images:
+                        entry["images"] = [i.base64() for i in r.images]
+                    out.append(entry)
         return out
 
     @staticmethod

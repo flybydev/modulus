@@ -1,0 +1,50 @@
+# Command line
+
+Every command works on the project in the current folder when it has a `modulus.toml`, and otherwise on your home project (`~/.modulus`, or `$MODULUS_HOME`). `modulus -p <folder> <command>` picks a project explicitly. `modulus <command> --help` shows a command's options.
+
+## Building
+
+| Command | |
+| --- | --- |
+| `modulus init` | Create the home project, with the coder and the flow builder. `--update` brings their files up to date with this version of Modulus, keeping your `modulus.toml`. `--ollama <url>` sets the Ollama server the builder's local agents use. |
+| `modulus init <folder>` | Create a project in a folder, with a working example: a researcher, analyst and verifier in a loop, served on port 8080. |
+| `modulus new <name>` | Add an empty deployment to the project (`--description` for its one-line summary). |
+| `modulus config [deployment]` | Edit a deployment, its flows and agents as node graphs in the browser. `--all` shows every file; `--port`, `--no-open`, `--host`, `--allow-host`. See [the editor](editor.md). |
+| `modulus verify` | Check every agent, flow and deployment, with one sentence per problem naming the file and the fix. `--online` also checks that Ollama servers are reachable and their models pulled. |
+| `modulus show` | List the project's agents, flows and deployments. |
+
+## Running
+
+| Command | |
+| --- | --- |
+| `modulus run [deployment]` | Run a deployment: serve its API and chat page, chat in the terminal, run its text inputs. Without a name, choose from a list. `--all` runs every deployment; `--no-open` doesn't open the chat page; `--no-pull` skips pulling Ollama models. |
+| `modulus run <deployment> -p "..."` | Send one request, print the answer and exit. Text piped in is added to the request. `--output-format json` prints the answer with its error, cost, run id, session and trace; `--max-cost` limits what it may spend. |
+| `modulus run <deployment> --continue` | Carry on the last conversation with the deployment in this folder (`-c`; with or without `-p`). |
+| `modulus run --setup` | Ask the project's setup questions (`[setup]` in `modulus.toml`) again. |
+| `modulus apply [deployment]` | Update running deployments from the files on disk without restarting them, and start the project's deployments that aren't running yet. With none running, pull the Ollama models the agents use. |
+| `modulus code` | The coding agent, on the folder you're in: `modulus run coder` in the home project, creating it the first time. Takes the same `-p`, `--output-format`, `--max-cost`, `--continue` and `--setup`. See [Modulus code](../README.md#modulus-code). |
+
+## Runs
+
+| Command | |
+| --- | --- |
+| `modulus runs [deployment]` | Runs that were paused, failed or cut off, to resume. `--all` lists finished runs too, `--failed` only failed ones. |
+| `modulus runs <id>` | One run: its request, each step with its time, cost and tool calls, and the answer (`--output-format json` for everything). `modulus runs <deployment> <number>` picks one by its place in the list. |
+| `modulus resume [deployment] [number or id]` | Carry on a paused, failed or cut-off run from the step it was on (the latest, by default). |
+| `modulus replay <id>` | Run a kept run's request again with the files as they are now, and show the old and new answers, times and costs (`--deployment` when the id is ambiguous). |
+
+## Evals
+
+| Command | |
+| --- | --- |
+| `modulus eval <file>` | Run an eval file's cases through its deployment, check them, save the results and compare each case with its last run. `--case <name>` (repeatable), `--runs <n>`, `--max-cost`, `--baseline <file>`, `--no-compare`, `--output-format json`. The file is relative to the folder you're in. See [Running: evals](running.md#evals). |
+
+## Environment
+
+| Variable | |
+| --- | --- |
+| `MODULUS_HOME` | The home project's folder (default `~/.modulus`). |
+| `CODER_WORKSPACE` | The folder the coder works on, instead of the one it was started in. |
+| `CODER_TEST_COMMAND` | The coder's test command, over `TEST_COMMAND` in `modulus.toml`. |
+| `MODULUS_TERMINAL_STATUS` | `0` stops the terminal chat from reporting its status to terminals like Rex. |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` | Provider credentials and settings, when the project doesn't say where they are. |

@@ -103,42 +103,78 @@ def test_modulus_code_sets_up_the_home_project_and_runs_the_coder(tmp_path, monk
     repo.mkdir()
     monkeypatch.chdir(repo)
     started = []
-    monkeypatch.setattr(code_module, "run", lambda name, **kw: started.append((name, os.getcwd())) or True)
-    result = CliRunner().invoke(app, ["code"])
+    monkeypatch.setattr(code_module, "run", lambda name, **kw: started.append((name, os.getcwd(), kw)) or True)
+    result = CliRunner().invoke(app, ["code", "-c"])
     assert result.exit_code == 0, result.output
-    assert started == [("coder", str(home))] and os.environ["MODULUS_CWD"] == str(repo)
+    # It's `modulus run coder` in the home project, with the same options
+    assert started[0][:2] == ("coder", str(home)) and os.environ["MODULUS_CWD"] == str(repo)
+    assert started[0][2]["carry_on"] and not started[0][2]["setup"]
     assert (home / "deployments/coder.toml").is_file()
-    # Not a terminal, so no questions: it says how to answer them
-    assert "isn't set up yet" in result.output
 
 
-def test_continue_carries_on_this_folders_last_session_and_print_runs_one_request(tmp_path, monkeypatch):
-    import importlib
-    code_module = importlib.import_module("modulus.cli.commands.code")
-    home = tmp_path / "home"
-    monkeypatch.setenv(HOME_ENV, str(home))
+def test_a_project_with_setup_questions_asks_them_when_it_first_runs(tmp_path, monkeypatch, capsys):
+    run_module = __import__("importlib").import_module("modulus.cli.commands.run")
+
+    (tmp_path / "modulus.toml").write_text('[vars]\n\n[setup]\ntitle = "the helper"\ndone = "HELPER_SETUP"\n'
+                                           'tiers = [{ name = "MAIN", like = "MID", job = "everything" }]\n')
+    monkeypatch.chdir(tmp_path)
+    assert setup.needs_setup(tmp_path)
+    assert setup.setup_config(tmp_path)["tiers"] == [("MAIN", "main", "everything")]
+    # Without a terminal it can't ask, and says so
+    assert run_module.setup_if_needed(False, interactive=True)
+    assert "isn't set up yet" in capsys.readouterr().err
+    monkeypatch.setattr(setup, "check_provider", lambda *a: None)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
+    ask, shown = scripted("1", "1", "")    # Anthropic, its key from the environment, the suggested model
+    values = setup.run_setup(tmp_path, ask)
+    assert values["PROVIDER_MAIN"] == "anthropic" and values["HELPER_SETUP"] == "done"
+    assert any("Setting up the helper" in line for line in shown)
+    assert not setup.needs_setup(tmp_path)
+    # A project without [setup] has nothing to ask
+    (tmp_path / "modulus.toml").write_text("[vars]\n")
+    assert not setup.needs_setup(tmp_path) and not run_module.setup_if_needed(True, interactive=True)
+
+
+def test_any_deployment_carries_on_this_folders_last_conversation_and_runs_one_request(tmp_path, monkeypatch):
+    run_module = __import__("importlib").import_module("modulus.cli.commands.run")
+
+    project = tmp_path / "project"
+    for path, text in {"modulus.toml": "", "flows/echo.toml": '[step.say]\ntype = "template"\ntemplate = "heard {input}"\n',
+                       "deployments/echo.toml": '[terminal.chat]\ninput = "f"\n[flow.f]\nflow = "echo"\ninput = "chat"\n'}.items():
+        (project / path).parent.mkdir(parents=True, exist_ok=True)
+        (project / path).write_text(text)
     repo = tmp_path / "repo"
     repo.mkdir()
-    monkeypatch.chdir(repo)
-    sessions, asked = [], []
-    monkeypatch.setattr(code_module, "run", lambda name, **kw: sessions.append(kw["session_id"]) or True)
-    monkeypatch.setattr(code_module, "headless", lambda prompt, session, fmt, cost: asked.append((prompt, session, fmt, cost)) or True)
-    runner = CliRunner()
+    monkeypatch.chdir(project)
+    session = run_module.session_for("echo", str(repo), False)
+    assert run_module.session_for("echo", str(repo), True) == session
+    assert run_module.session_for("echo", str(repo), False) != session
+    assert run_module.session_for("other", str(repo), True) != session
 
-    def in_repo(*args, **kwargs):
-        # Each `modulus code` is its own process, started in the repository
-        os.chdir(repo)
-        return runner.invoke(app, list(args), **kwargs)
-    assert in_repo("code").exit_code == 0
-    assert in_repo("code", "--continue").exit_code == 0
-    assert in_repo("code").exit_code == 0
-    assert sessions[0] == sessions[1] != sessions[2]
+    asked = []
+    monkeypatch.setattr(run_module, "headless", lambda name, prompt, s, fmt, cost: asked.append((name, prompt, s, fmt, cost)) or True)
+    os.chdir(repo)
+    result = CliRunner().invoke(app, ["-p", str(project), "run", "echo", "-p", "review this", "--output-format", "json",
+                                      "--max-cost", "0.5", "--continue"], input="diff --git a/x b/x\n")
+    assert result.exit_code == 0, result.output
+    name, prompt, used, fmt, cost = asked[0]
+    assert name == "echo" and prompt.startswith("review this") and "diff --git a/x b/x" in prompt
+    assert (fmt, cost) == ("json", 0.5) and used == run_module.session_for("echo", str(repo), True)
 
-    result = in_repo("code", "-p", "review this", "--output-format", "json", "--max-cost", "0.5",
-                     input="diff --git a/x b/x\n")
-    assert result.exit_code == 0
-    prompt, session, fmt, cost = asked[0]
-    assert prompt.startswith("review this") and "diff --git a/x b/x" in prompt and (fmt, cost) == ("json", 0.5)
+
+def test_print_mode_answers_through_any_deployment(tmp_path, monkeypatch, capsys):
+    import json as jsonlib
+    run_module = __import__("importlib").import_module("modulus.cli.commands.run")
+
+    for path, text in {"modulus.toml": "", "flows/echo.toml": '[step.say]\ntype = "template"\ntemplate = "heard {input}"\n',
+                       "deployments/echo.toml": '[terminal.chat]\ninput = "f"\n[flow.f]\nflow = "echo"\ninput = "chat"\n'}.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(run_module, "piped_input", lambda: "")
+    assert run_module.run("echo", prompt="hi", output_format="json")
+    result = jsonlib.loads(capsys.readouterr().out)
+    assert result["response"] == "heard hi" and result["error"] is None and result["run_id"]
 
 
 def test_print_mode_runs_the_coder_once_and_prints_its_answer(tmp_path, monkeypatch, capsys):
@@ -147,16 +183,16 @@ def test_print_mode_runs_the_coder_once_and_prints_its_answer(tmp_path, monkeypa
     from modulus.core.resources.llm.gemini_llm import GeminiLLM
     from modulus.core.resources.llm.messages import LLMResponse
 
-    code_module = importlib.import_module("modulus.cli.commands.code")
+    run_module = __import__("importlib").import_module("modulus.cli.commands.run")
     init_home(tmp_path)
     (tmp_path / "modulus.toml").write_text((tmp_path / "modulus.toml").read_text().replace('CODER_SETUP = ""', 'CODER_SETUP = "done"'))
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CODER_WORKSPACE", str(tmp_path))
     monkeypatch.setattr(GeminiLLM, "chat", lambda self, *a, **k: LLMResponse(text="It's in pkg/calc.py:1"))
     capsys.readouterr()                                   # what setting up the home printed
-    assert code_module.headless("@ask where is add?", "s1", "text", None)
+    assert run_module.headless("coder", "@ask where is add?", "s1", "text", None)
     assert capsys.readouterr().out.strip() == "It's in pkg/calc.py:1"
-    assert code_module.headless("@ask where is add?", "s1", "json", 0.5)
+    assert run_module.headless("coder", "@ask where is add?", "s1", "json", 0.5)
     result = jsonlib.loads(capsys.readouterr().out)
     assert result["response"] == "It's in pkg/calc.py:1" and result["session_id"] == "s1" and result["error"] is None
 
@@ -165,7 +201,7 @@ def test_print_mode_doesnt_wait_on_standard_input_that_never_ends(monkeypatch):
     import importlib
     import os
     import time
-    code_module = importlib.import_module("modulus.cli.commands.code")
+    code_module = importlib.import_module("modulus.cli.commands.run")
     read, write = os.pipe()                          # held open, nothing written: like cron or a parent process
     monkeypatch.setattr("sys.stdin", os.fdopen(read))
     started = time.monotonic()

@@ -108,3 +108,47 @@ def test_verify_checks_the_agent_exists_and_chains_dont_loop(tmp_path):
     (tmp_path / "loop").mkdir()
     problems = project_problems(tmp_path / "loop", {"agents/a.toml": with_tool("b"), "agents/b.toml": with_tool("a")})
     assert any("agent tools lead back to a (a -> b -> a)" in p for p in problems)
+
+
+class Slow(ScriptedLLM):
+    """Takes a while to answer, and notes which threads it ran on."""
+
+    def __init__(self, *responses, seconds=0.3):
+        super().__init__(*responses)
+        self.seconds = seconds
+        self.threads = set()
+
+    def chat(self, *args, **kwargs):
+        import time
+        self.threads.add(threading.current_thread().name)
+        time.sleep(self.seconds)
+        return super().chat(*args, **kwargs)
+
+
+def test_several_tasks_for_a_read_only_agent_tool_run_at_the_same_time():
+    import time
+
+    explorer = Agent("explorer", Slow("found a", "found b", "found c"))
+    tool = AgentTool("explore", "explorer", read_only=True)
+    tool.agent = explorer
+    three = LLMResponse(text="", tool_calls=[ToolCall(id=str(n), name="explore", arguments={"task": f"look {n}"})
+                                             for n in range(3)])
+    lead = Agent("lead", ScriptedLLM(three, "summary"), tools={"explore": tool})
+    started = time.monotonic()
+    assert lead.message("survey") == "summary"
+    assert time.monotonic() - started < 0.8          # one at a time would take 0.9s
+    assert sorted(c.result for c in lead.last_tool_calls) == ["found a", "found b", "found c"]
+    assert len(explorer.llm.threads) == 3
+    # The agent itself was never busy: each task ran on its own copy
+    assert not explorer.busy and explorer.depth == 0
+
+
+def test_an_agent_can_hand_a_task_to_an_agent_that_is_busy_elsewhere_but_not_up_its_own_chain():
+    # a hands to b, b hands back to a: refused, even though a's copy is the one working
+    a = Agent("a", ScriptedLLM(tool_call("to_b", task="x"), "a done"))
+    b = Agent("b", ScriptedLLM(tool_call("to_a", task="y"), "b done"))
+    to_b, to_a = AgentTool("to_b", "b"), AgentTool("to_a", "a")
+    to_b.agent, to_a.agent = b, a
+    a.tools, b.tools = {"to_b": to_b}, {"to_a": to_a}
+    assert a.message("go") == "a done"
+    assert "already working" in b.llm.messages[-1][-1].tool_results[0].content

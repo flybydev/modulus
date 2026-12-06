@@ -80,7 +80,7 @@ keep_context = true
 next = ["check"]
 
 # After the lead's change: new test failures send it back (up to max_rounds), and a change of
-# REVIEW_LINES lines or more goes to the reviewer first
+# REVIEW_LINES lines or more, tests not counted, goes to the reviewer first (REVIEW_ROUNDS times at most)
 [step.check]
 type = "function"
 function = "functions/code.check"

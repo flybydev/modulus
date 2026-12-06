@@ -8,6 +8,7 @@ from the step it was on.
 """
 import io
 import json
+import re
 import threading
 
 import pytest
@@ -129,7 +130,11 @@ def test_a_deployment_keeps_paused_and_failed_runs_and_resumes_them(tmp_path):
 
     resumed = deployment.resume(record.id[:4])
     assert resumed.response == "C" and resumed.id == paused.id and resumed.session_id == "s1"
-    assert deployment.run_store.list() == []        # finished runs leave nothing behind
+    # Finished: nothing left to resume, kept as history with its answer, cost and trace
+    assert deployment.run_store.resumable() == []
+    [done] = deployment.run_store.list()
+    assert done.status == "done" and done.data["output"] == "C" and "flows" not in done.data
+    assert [s["step"] for s in done.data["trace"][0]["steps"]] == ["a", "b", "c"]
 
     # A failing step: the run is kept as failed, and resumes once the cause is fixed
     broken = agents(a=["A"], b=[], c=["C"])
@@ -201,3 +206,69 @@ def test_modulus_runs_and_resume(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert (tmp_path / "out.txt").read_text() == "data once checked"
     assert "No unfinished runs" in runner.invoke(app, ["runs"]).output
+
+
+def test_finished_runs_are_kept_as_history_up_to_keep_runs(tmp_path):
+    team = agents(a=["A1", "A2", "A3"], b=["B1", "B2", "B3"], c=["C1", "C2", "C3"])
+    deployment = deployment_with(team, tmp_path)
+    deployment.config.params["keep_runs"] = 2
+    ids = [deployment.push("chat", f"go {n}").id for n in range(3)]
+    kept = deployment.run_store.list()
+    # The newest two, each with its answer and the steps it ran
+    assert {r.id for r in kept} == set(ids[1:]) and all(r.status == "done" for r in kept)
+    newest = deployment.run_store.lookup(ids[2][:5])
+    assert newest.data["output"] == "C3" and newest.data["text"] == "go 2" and newest.data["finished"]
+
+    deployment.config.params["keep_runs"] = 0
+    deployment.push("chat", "go again")
+    assert deployment.run_store.list() == []      # keep_runs = 0: no finished runs are kept
+
+
+def test_a_failed_run_keeps_its_trace_for_the_history(tmp_path):
+    broken = agents(a=["A"], b=[], c=["C"])
+    broken["b"].llm.chat = lambda *a, **k: (_ for _ in ()).throw(ConnectionError("model is down"))
+    deployment = deployment_with(broken, tmp_path)
+    deployment.push("chat", "go")
+    [record] = deployment.run_store.list()
+    assert record.status == "failed" and "model is down" in record.data["error"]
+    assert [s["step"] for s in record.data["trace"][0]["steps"]] == ["a", "b"]
+    assert record.data["flows"]          # still resumable
+
+
+def test_runs_lists_shows_and_replays_kept_runs(tmp_path, monkeypatch, capsys):
+    from modulus.cli.commands.runs import replay, runs
+
+    files = {
+        "modulus.toml": "",
+        "flows/echo.toml": '[step.say]\ntype = "template"\ntemplate = "You said: {input}"\n',
+        "deployments/echo.toml": '[deployment]\n\n[terminal.chat]\ninput = "f"\n\n[flow.f]\nflow = "echo"\ninput = "chat"\n',
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+    monkeypatch.chdir(tmp_path)
+    from modulus.core.live import LiveDeployment
+    event = LiveDeployment("echo", tmp_path).start().push("chat", "hello")
+    capsys.readouterr()
+    plain = lambda: re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
+
+    assert runs()
+    assert "No unfinished runs" in capsys.readouterr().out
+    assert runs(all_=True)
+    listing = capsys.readouterr().out
+    assert event.id[:8] in listing and "done" in listing and "hello" in listing
+
+    assert runs(event.id[:6])
+    shown = plain()
+    assert "Request\nhello" in shown and "say (template)" in shown and "Answer\nYou said: hello" in shown
+    assert runs("echo", "1", all_=True)
+    assert event.id in capsys.readouterr().out
+    assert runs(event.id[:6], output_format="json")
+    assert json.loads(capsys.readouterr().out)["output"] == "You said: hello"
+
+    # Replayed against a changed flow: both answers side by side
+    (tmp_path / "flows/echo.toml").write_text('[step.say]\ntype = "template"\ntemplate = "Heard: {input}"\n')
+    assert replay(event.id[:6])
+    out = plain()
+    assert "Before  done" in out and "You said: hello" in out and "Now  done" in out and "Heard: hello" in out
+    assert not runs("nothing-like-this")
