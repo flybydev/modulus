@@ -69,9 +69,9 @@ description = "Hand a search to a fast, cheap agent: find where something is or 
 [tool.delegate]
 type = "agent"
 agent = "coder_worker"
-# Each call runs in its own temporary git worktree (in parallel when several are asked in one turn) and returns a patch
+# Each call runs in its own temporary git worktree (in parallel when several are asked in one turn) and applies its changes back
 isolation = "worktree"
-description = "Hand a well-defined change to a cheaper agent that edits files and runs commands in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and return patches for you to review and apply. Say exactly what to change, where, and how to check it."
+description = "Hand a well-defined change to a cheaper agent that edits files in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and their changes are applied back to the workspace automatically (conflicts are reported with the patch). The lead's check runs the full test suite afterwards, so workers shouldn't count on running ignored-folder tools like .venv. Say exactly what to change and where."
 
 [tool.review]
 type = "agent"

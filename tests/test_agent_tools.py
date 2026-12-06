@@ -188,11 +188,77 @@ def test_worktree_isolation_runs_in_parallel_and_returns_patches(tmp_path, monke
     lead = Agent("lead", ScriptedLLM(two, "merged"), tools={"delegate": tool})
     assert lead.message("do both") == "merged"
     results = [c.result for c in lead.last_tool_calls]
-    assert any("[worktree patch]" in r and "+changed" in r for r in results)
-    assert any("[worktree patch]" in r and "+new file" in r for r in results)
-    # Main repo untouched and temporary worktrees cleaned up
-    assert (repo / "a.txt").read_text() == "hello\n"
-    assert not (repo / "b.txt").exists()
+    assert all("[worktree changes applied:" in r for r in results)
+    # Both parallel workers' changes landed in the main workspace
+    assert (repo / "a.txt").read_text() == "changed\n"
+    assert (repo / "b.txt").read_text() == "new file\n"
+
+
+def test_worktree_sees_uncommitted_and_untracked_and_reports_conflicts(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    from modulus.core.resources.tool import Function
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+    (repo / "a.txt").write_text("line1\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+    # Uncommitted edit and untracked file in the workspace before delegation
+    (repo / "a.txt").write_text("line1-uncommitted\n")
+    (repo / "untracked.txt").write_text("draft\n")
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+
+    seen = {}
+
+    def inspect_and_edit(filename: str, text: str) -> str:
+        ws = Path(WORKSPACE_OVERRIDE.get())
+        seen["a"] = (ws / "a.txt").read_text()
+        seen["untracked"] = (ws / "untracked.txt").read_text()
+        (ws / filename).write_text(text)
+        return f"wrote {filename}"
+
+    worker = Agent("worker", ScriptedLLM(
+        tool_call("edit", filename="a.txt", text="line1-from-worker\n"), "done",
+    ), tools={"edit": Function("edit", inspect_and_edit)})
+    tool = AgentTool("delegate", "worker", isolation="worktree")
+    tool.agent = worker
+    lead = Agent("lead", ScriptedLLM(tool_call("delegate", task="update a"), "ok"), tools={"delegate": tool})
+    assert lead.message("go") == "ok"
+    assert seen["a"] == "line1-uncommitted\n"
+    assert seen["untracked"] == "draft\n"
+    assert (repo / "a.txt").read_text() == "line1-from-worker\n"
+
+    # Two parallel workers editing the same line: one applies, the other reports a conflict with the diff
+    barrier = threading.Barrier(2)
+
+    def edit_same_line(text: str) -> str:
+        barrier.wait(timeout=5)
+        ws = Path(WORKSPACE_OVERRIDE.get())
+        (ws / "a.txt").write_text(text)
+        return "edited"
+
+    conflict_worker = Agent("worker", ScriptedLLM(
+        tool_call("edit", text="worker-one\n"),
+        tool_call("edit", text="worker-two\n"),
+        "done 1",
+        "done 2",
+    ), tools={"edit": Function("edit", edit_same_line)})
+    ctool = AgentTool("delegate", "worker", isolation="worktree")
+    ctool.agent = conflict_worker
+    two = LLMResponse(text="", tool_calls=[
+        ToolCall(id="1", name="delegate", arguments={"task": "one"}),
+        ToolCall(id="2", name="delegate", arguments={"task": "two"}),
+    ])
+    clead = Agent("lead", ScriptedLLM(two, "handled"), tools={"delegate": ctool})
+    assert clead.message("conflict") == "handled"
+    cresults = [c.result for c in clead.last_tool_calls]
+    assert any("[worktree changes applied:" in r for r in cresults)
+    assert any("[worktree patch failed to apply:" in r and "```diff" in r for r in cresults)
 
 
 def test_verify_rejects_unknown_isolation(tmp_path):

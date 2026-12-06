@@ -91,8 +91,8 @@ first (the coder is an application of Modulus, not part of it), then used from t
 - [ ] **Checkpoints inside a step:** `Agent._answer` saves its messages and spending after each round of
   tool calls, so a long lead step that's stopped or crashes at turn 35 resumes at turn 35, not turn 0
   (today checkpoints are between flow steps).
-- [ ] **Parallel `delegate` workers in git worktrees:** `isolation = "worktree"` on an agent tool, so
-  several workers edit at the same time and return patches for the lead to review and apply.
+- [x] **Parallel `delegate` workers in git worktrees:** `isolation = "worktree"` on an agent tool, so
+  several workers edit at the same time and their changes are applied back automatically.
 - [ ] **Coder state that survives a reload:** what the coder's tools remember (`_read`, `_baseline`,
   `_approved` in `functions/code.py`) is module state, lost when the file is reloaded mid-session. Keep
   it in a per-workspace object outside the reloaded module, and save `_read` and `_baseline` with the

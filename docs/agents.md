@@ -216,6 +216,8 @@ description = "Hand a search to a fast, cheap agent and get a short report back"
 
 The other agent starts from the task alone, with its own model, prompt and tools. Its activity shows nested under the caller in the terminal and the chat page, and what it spends counts toward the caller's `max_cost`. Each task runs on its own copy of the agent, so several can run at once. An agent can't hand a task to one that's already working for it, however deep the chain, and `modulus verify` checks that every agent tool's agent exists. Flows build the agents that tools hand work to. See [orchestration: a lead and its helpers](orchestration.md#a-lead-and-its-helpers).
 
+Set `isolation = "worktree"` on an agent tool to run each call in a detached temporary git worktree snapshotted from the current working tree (including uncommitted edits and untracked files). When the sub-agent finishes, its diff is applied back to the workspace automatically behind a lock; if a patch conflicts, the conflict and diff are returned in the tool result so the caller can resolve it.
+
 ### Vector memory tools
 
 `vector_lookup` (search a memory) and `memory_write` (save to one) give the model direct access to a vector memory. See [Memory](memory.md#tools).
