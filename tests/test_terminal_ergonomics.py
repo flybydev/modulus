@@ -250,7 +250,7 @@ def test_input_history_uses_modulus_home(tmp_path, monkeypatch):
     pytest.importorskip("prompt_toolkit")
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "custom_home"))
     chat, _ = _chat()
-    session = chat._prompt()
+    session = chat._prompt_session()
     assert session is not None
     assert str(tmp_path / "custom_home" / "history") in str(session.history.filename)
 
@@ -263,7 +263,7 @@ def test_multiline_input_keybindings(tmp_path, monkeypatch):
 
     monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     chat, _ = _chat()
-    session = chat._prompt()
+    session = chat._prompt_session()
     assert session is not None
 
     with create_pipe_input() as pipe:

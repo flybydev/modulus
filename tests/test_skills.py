@@ -5,6 +5,7 @@
 """
 Skills (modulus.core.skills): SKILL.md folders an agent sees by name and description, and loads when it needs one.
 """
+import importlib.util
 from pathlib import Path
 
 import pytest
@@ -66,7 +67,11 @@ def test_a_skill_is_read_from_its_folder(tmp_path):
     ("---\nname: other\ndescription: d\n---\nbody", "isn't its folder's name"),
     ("---\nname: x\ndescription: d\n---\n", "no instructions"),
     ("---\nname: x\ndescription: " + "d" * 1100 + "\n---\nbody", "keep it under 1024"),
-    ("---\nname: [x\n---\nbody", "isn't valid YAML"),
+    pytest.param(
+        "---\nname: [x\n---\nbody",
+        "isn't valid YAML",
+        marks=pytest.mark.skipif(importlib.util.find_spec("yaml") is None, reason="PyYAML not installed"),
+    ),
 ])
 def test_skills_that_cant_be_used_say_why(tmp_path, text, problem):
     folder = skill(tmp_path, "x", text)
