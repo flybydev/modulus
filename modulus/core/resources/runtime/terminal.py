@@ -633,7 +633,8 @@ class TerminalChat:
         sys.stdout.write(f"\x1b[{rows + 1}A\r\x1b[J")
         sys.stdout.flush()
         if text.strip():
-            self.console.print(Text("> " + text, style="bold"))
+            lines = text.splitlines() or [text]
+            self.console.print(Text("> " + "\n  ".join(lines), style="bold"))
         return text
 
     def _prompt_session(self):
@@ -641,6 +642,10 @@ class TerminalChat:
         if getattr(self, "_session", None) is None:
             try:
                 from prompt_toolkit import PromptSession
+                from prompt_toolkit.history import FileHistory, InMemoryHistory
+                from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
+                from prompt_toolkit.key_binding import KeyBindings
+                from prompt_toolkit.keys import Keys
                 from prompt_toolkit.styles import Style
             except ImportError:
                 try:
@@ -650,6 +655,13 @@ class TerminalChat:
                 self._session = False
             else:
                 from prompt_toolkit.completion import Completer, Completion
+
+                # Map Kitty CSI u and xterm modifyOtherKeys Shift/Alt/Ctrl+Enter sequences to newline
+                for seq in (
+                    "\x1b[13;2u", "\x1b[13;3u", "\x1b[13;5u",
+                    "\x1b[27;2;13~", "\x1b[27;3;13~", "\x1b[27;5;13~",
+                ):
+                    ANSI_SEQUENCES.setdefault(seq, Keys.ControlJ)
 
                 class _Completer(Completer):
                     SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".modulus"}
@@ -676,15 +688,60 @@ class TerminalChat:
                                         if found >= 40:
                                             return
 
-                self._session = PromptSession(erase_when_done=True,
-                                              completer=_Completer(),
-                                              complete_while_typing=True,
-                                              style=Style.from_dict({"bottom-toolbar": "noreverse"}))
+                kb = KeyBindings()
+
+                @kb.add("enter")
+                def _submit(event):
+                    buf = event.current_buffer
+                    if buf.complete_state and buf.complete_state.current_completion:
+                        buf.apply_completion(buf.complete_state.current_completion)
+                        return
+                    # Trailing backslash + Enter inserts a newline in terminals without Shift+Enter
+                    if buf.document.text_before_cursor.endswith("\\"):
+                        buf.delete_before_cursor(1)
+                        buf.insert_text("\n")
+                        return
+                    buf.validate_and_handle()
+
+                @kb.add("escape", "enter")
+                @kb.add("c-j")
+                def _newline(event):
+                    event.current_buffer.insert_text("\n")
+
+                @kb.add("c-c")
+                def _clear_or_abort(event):
+                    buf = event.current_buffer
+                    if buf.text:
+                        buf.reset()
+                    else:
+                        event.app.exit(exception=KeyboardInterrupt, style="class:aborting")
+
+                try:
+                    hist_dir = Path.home() / ".modulus" / "history"
+                    hist_dir.mkdir(parents=True, exist_ok=True)
+                    history = FileHistory(str(hist_dir / f"{self.deployment.name}.txt"))
+                except OSError:
+                    history = InMemoryHistory()
+
+                self._session = PromptSession(
+                    erase_when_done=True,
+                    multiline=True,
+                    prompt_continuation=lambda width, line_number, is_soft_wrap: "  ",
+                    key_bindings=kb,
+                    history=history,
+                    enable_history_search=True,
+                    completer=_Completer(),
+                    complete_while_typing=True,
+                    style=Style.from_dict({"bottom-toolbar": "noreverse"}),
+                )
         return self._session or None
 
     def _box_bottom(self):
         from prompt_toolkit.formatted_text import ANSI
-        return ANSI(f"\x1b[2m{'─' * self.console.width}\n  ? /help · ctrl+c stops a reply · ctrl+d quits\x1b[0m")
+        return ANSI(
+            f"\x1b[2m{'─' * self.console.width}\n"
+            f"  shift+enter newline · /help · ctrl+c clears/stops · ctrl+d quits\x1b[0m"
+        )
 
     def run(self) -> None:
         self.banner()

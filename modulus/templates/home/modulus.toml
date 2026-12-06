@@ -36,8 +36,8 @@ OPENAI_API_KEY = ""
 GCP_PROJECT = ""
 GCP_LOCATION = "global"
 # Three tiers of model. The coder's reviewer and the builder use MODEL_STRONG, where careful judgment
-# matters most; the coder's lead agent (many quick tool calls), small changes, answers and handed-off
-# work use MODEL_MID; routing and searching use MODEL_CHEAP. Agents the
+# matters most; the coder's lead agent uses MODEL_MID; routing, searching, answers, small changes,
+# commits, and delegated worker tasks use MODEL_CHEAP. Agents the
 # builder makes pick a tier. For Claude, for example: claude-haiku-5-5, claude-sonnet-5-5 and claude-opus-5-5
 MODEL_CHEAP = "gemini-4-hydrogen"
 MODEL_MID = "gemini-4-hydrogen"
@@ -74,8 +74,8 @@ command = "modulus code --setup"
 done = "CODER_SETUP"
 tiers = [
     { name = "STRONG", word = "strong", job = "the reviewer and the builder: careful judgment" },
-    { name = "MID", word = "mid", job = "the lead coding agent, small changes, answers about the code" },
-    { name = "CHEAP", word = "cheap", job = "routing requests and searching the code" },
+    { name = "MID", word = "mid", job = "the lead coding agent: design, debugging, multi-file tasks" },
+    { name = "CHEAP", word = "cheap", job = "routing, searching, answers, small changes, commits, and delegated work" },
 ]
 efforts = [
     { label = "Balanced: the reviewer thinks as its model usually does, the lead and the rest briefly (recommended)", values = { EFFORT_STRONG = "", EFFORT_MID = "low", EFFORT_CHEAP = "low" } },

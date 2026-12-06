@@ -1,8 +1,7 @@
 [agent]
-description = "Answers questions about the code without changing it"
+description = "Answers questions about the code without changing it, on the cheap model"
 prompt = "@file:prompts/coder_ask.prompt"
-llm = "mid"
-# The workspace, its git status and its AGENTS.md, in the prompt on every request
+llm = "cheap"
 # The workspace, and where its guide is: questions and searches read the guide only when they need it
 context = "functions/code.environment_brief"
 turn_context = "functions/code.now"
@@ -16,19 +15,19 @@ max_tool_iterations = 25
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
 compact_at = 60000
 
-# The provider and model come from modulus.toml's [vars] (PROVIDER_MID, MODEL_MID), set by
+# The provider and model come from modulus.toml's [vars] (PROVIDER_CHEAP, MODEL_CHEAP), set by
 # `modulus code` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
 # Vertex AI signs in with `gcloud auth application-default login`.
 [provider.main]
-type = "@var:PROVIDER_MID"
+type = "@var:PROVIDER_CHEAP"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
 
-[llm.mid]
+[llm.cheap]
 provider = "main"
-model = "@var:MODEL_MID"
-# How hard it thinks before acting: low, medium, high (EFFORT_MID in modulus.toml)
-effort = "@var:EFFORT_MID"
+model = "@var:MODEL_CHEAP"
+# How hard it thinks before acting: low, medium, high (EFFORT_CHEAP in modulus.toml)
+effort = "@var:EFFORT_CHEAP"
 max_tokens = 16384
 
 # One conversation shared by the coding agents (coder, coder_quick, coder_ask), so a follow-up

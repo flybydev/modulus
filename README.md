@@ -204,7 +204,7 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
 5. **The review.** A change of 60 lines or more, test files and documentation not counted, is read by a reviewer agent on the strong tier, which gets the diff with its task (so it doesn't spend turns finding it) and either approves it or sends it back with what's wrong. That happens once per request; after a revision, the tests decide.
 6. **Sent back, it carries on.** The lead keeps its whole conversation across rounds, with everything it already read, so a fix after a failed check doesn't start from scratch, and the provider's prompt cache still covers what came before.
 
-The repository's `AGENTS.md` (or `CLAUDE.md`) is in every agent's system prompt. The state of the files (branch, uncommitted changes, recent commits, the todo list) comes after each request instead, so the system prompt stays the same from one request to the next and providers that cache prompts can reuse it.
+The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prompt; lighter agents (`coder_ask`, `coder_quick`, `coder_explore`, `coder_worker`) get a pointer to it and read it only when needed. The state of the files (branch, uncommitted changes, recent commits, the todo list) comes after each request instead, so the system prompt stays the same from one request to the next and providers that cache prompts can reuse it.
 
 ### Its tools
 
@@ -255,7 +255,7 @@ These are guardrails against mistakes, not a security boundary: tests run whatev
 
 The price of a coding request is mostly its prompt (everything read so far, resent with every model call) times its number of turns. The coder is built around that:
 
-- **The right model for each part.** Routing and searching on the cheap tier, the lead and small changes on the mid tier, the reviewer on the strong tier, where careful judgment matters most.
+- **The right model for each part.** Routing, searching, answers, small changes, commits, and delegated worker edits on the cheap tier; the lead agent on the mid tier; the reviewer on the strong tier, where careful judgment matters most.
 - **Find before reading.** `search` can list only the matching files, `outline` shows a file's structure, and `read_file` reads part of a file; broad surveys go to `explore`, which reports back a summary rather than filling the lead's context.
 - **Fewer turns.** Read-only tool calls asked for in one turn run at the same time, independent edits go in one turn, and the tests run once after a change (and on the old snapshot only when something fails).
 - **Lighter questions.** The agents that answer questions and search get a pointer to the repository's guide rather than the guide itself, and read it only when a question needs it: a simple question costs about a third of what a change does per model call. The chat history each request replays is capped (`max_history_chars`), so a long chat doesn't make every request dearer.

@@ -149,6 +149,7 @@ class RouteCtx:
 
 @pytest.mark.parametrize("message, route", [
     ("@ask where is the parser?", "ask"), ("@quick fix the typo", "quick"), ("@deep redo it", "task"),
+    ("commit", "quick"), ("commit these changes", "quick"), ("git status", "ask"), ("diff", "ask"),
     ("fix the bug", "triage"),
 ])
 def test_a_prefix_settles_the_route(message, route):

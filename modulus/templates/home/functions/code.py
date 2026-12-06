@@ -1555,22 +1555,35 @@ def ask_user(question: Annotated[str, "The question, with the context needed to 
 PREFIXES = {"@ask": "ask", "@quick": "quick", "@task": "task", "@deep": "task", "@plan": "plan"}
 # Answers that approve a @plan request's plan
 APPROVALS = {"approve", "approved", "yes", "y", "ok", "go", "go ahead", "lgtm", "do it"}
+# Short read-only git inspection requests handled directly by coder_ask without a triage call or baseline
+_ASK_RE = re.compile(r"^(?:git\s+)?(?:status|diff|log)[\s.!?]*$", re.IGNORECASE)
+# Short commit requests handled directly by coder_quick without a triage call or the lead agent
+_QUICK_RE = re.compile(
+    r"^(?:please\s+)?commit(?:\s+(?:this|these(?:\s+changes)?|all(?:\s+changes)?|the\s+changes|everything|and\s+push))?[\s.!?]*$",
+    re.IGNORECASE,
+)
 
 
 def route_rules(text: str) -> str:
     """
-    The route a request's own words settle: a leading @ask, @quick or @task (@deep) picks it; anything else
-    goes to the triage agent. JSON: {"route": "ask" | "quick" | "task" | "triage", "how": ...}.
+    The route a request's own words settle: a leading @ask, @quick or @task (@deep) picks it,
+    short read-only git checks go straight to ask, and short commit requests go straight to quick;
+    anything else goes to the triage agent. JSON: {"route": "ask" | "quick" | "task" | "triage", "how": ...}.
     """
-    first = text.strip().split(maxsplit=1)[0].lower() if text.strip() else ""
+    stripped = text.strip()
+    first = stripped.split(maxsplit=1)[0].lower() if stripped else ""
     if first in PREFIXES:
         return json.dumps({"route": PREFIXES[first], "how": f"the request starts with {first}"})
+    if _ASK_RE.match(stripped):
+        return json.dumps({"route": "ask", "how": "short read-only git request"})
+    if _QUICK_RE.match(stripped):
+        return json.dumps({"route": "quick", "how": "short commit request"})
     return json.dumps({"route": "triage", "how": "no prefix: the triage agent decides"})
 
 
 ROUTES = ("ask", "quick", "task", "plan")
 # The triage agent must be at least this sure to send a request to a smaller route than "task"
-MIN_CONFIDENCE = 0.6
+MIN_CONFIDENCE = 0.5
 
 
 def _json(text: Optional[str]) -> dict:
@@ -1831,6 +1844,9 @@ def check(text: str, ctx) -> str:
     if state and before.get("state") == state:
         return json.dumps({"passed": True, "summary": "no files changed", "changed": [], "verdict": "done"})
     files = changed_files_since_baseline()
+    if state and before.get("state") and not files:
+        # HEAD or index changed (e.g. a git commit) without changing any working-tree file contents
+        return json.dumps({"passed": True, "summary": "no files changed since baseline", "changed": changed[:50], "verdict": "done"})
     if files and all(is_doc_file(f) for f in files):
         # Documentation only: no test can fail because of it, and a reviewer on the strong tier would cost
         # more than the change did
@@ -1909,6 +1925,9 @@ def environment_brief() -> str:
     root = workspace()
     parts = ["## Where you're working", f"Workspace: {root}",
              "A git repository." if _is_git() else "Not a git repository."]
+    command = test_command()
+    if command:
+        parts.append(f"Test command: {command}")
     guide = next((name for name in GUIDES if (root / name).is_file()), None)
     if guide:
         parts.append(f"The repository's guide is {guide}: read it (or the part you need, with search) when a question "
