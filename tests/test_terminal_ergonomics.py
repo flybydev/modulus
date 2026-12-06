@@ -170,3 +170,57 @@ def test_progress_bar_fills_green_proportionally():
     append_log(plain, "collecting 12 items", width=40)
     assert plain.plain == "\n  collecting 12 items"
     assert any(s.style == "dim italic" for s in plain.spans)
+
+
+def test_new_and_resume_update_session_order_and_snippets(tmp_path, monkeypatch):
+    import importlib
+    run_cmd = importlib.import_module("modulus.cli.commands.run")
+
+    monkeypatch.setattr(run_cmd, "SESSIONS", tmp_path / "sessions")
+    ws = str(tmp_path / "repo")
+    monkeypatch.setenv("MODULUS_CWD", ws)
+
+    chat, buf = _chat()
+    dep_name = chat.deployment.name
+    s1 = run_cmd.session_for(dep_name, ws, carry_on=False)
+    run_cmd.record_session(dep_name, ws, s1, snippet="fix the parser bug")
+    # Second snippet doesn't overwrite the first
+    run_cmd.record_session(dep_name, ws, s1, snippet="follow up question")
+
+    chat.session_id = s1
+    # /new records the new session so --continue picks it
+    assert chat.handle("/new") is True
+    s2 = chat.session_id
+    assert s2 != s1
+    assert run_cmd.session_for(dep_name, ws, carry_on=True) == s2
+
+    # /sessions displays the snippet and switching moves s1 back to the top
+    buf.truncate(0)
+    buf.seek(0)
+    assert chat.handle("/sessions") is True
+    assert "fix the parser bug" in buf.getvalue()
+    assert chat.handle(f"/sessions {s1[:4]}") is True
+    assert chat.session_id == s1
+    assert run_cmd.session_for(dep_name, ws, carry_on=True) == s1
+
+
+def test_pick_session_reprompts_on_invalid_input(tmp_path, monkeypatch, capsys):
+    import importlib
+    run_cmd = importlib.import_module("modulus.cli.commands.run")
+
+    monkeypatch.setattr(run_cmd, "SESSIONS", tmp_path / "sessions")
+    ws = str(tmp_path / "repo")
+    s1 = run_cmd.session_for("demo", ws, carry_on=False)
+    s2 = run_cmd.session_for("demo", ws, carry_on=False)
+
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
+    answers = iter(["99", "bogus", "2"])
+    monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
+
+    picked = run_cmd.pick_session("demo", ws)
+    assert picked == s1
+    out = capsys.readouterr().out
+    assert "No session matching '99'" in out
+    assert "No session matching 'bogus'" in out
+    # Picking s1 moves it to the top for --continue
+    assert run_cmd.session_for("demo", ws, carry_on=True) == s1

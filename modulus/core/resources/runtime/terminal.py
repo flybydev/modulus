@@ -814,7 +814,10 @@ class TerminalChat:
                 for name, what in HELP:
                     self.console.print(Text.assemble(("  " + name.ljust(11), "bold"), (what, "dim")))
             elif command == "/new":
+                from modulus.cli.commands.run import record_session
                 self.session_id = secrets.token_hex(6)
+                ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+                record_session(self.deployment.name, ws, self.session_id)
                 self.console.print(Text("  New conversation", style="dim"))
             elif command == "/compact":
                 self.compact()
@@ -965,16 +968,22 @@ class TerminalChat:
             if chosen is None:
                 self.console.print(Text(f"  No session matching {pick!r}", style="yellow"))
                 return
+            from modulus.cli.commands.run import record_session
             self.session_id = chosen
+            record_session(self.deployment.name, ws, chosen)
             self.console.print(Text(f"  Switched to session {chosen}", style="dim"))
             return
         for i, e in enumerate(entries[:10], 1):
             mark = " (current)" if e["id"] == self.session_id else ""
             when = f"  {e['updated']}" if e.get("updated") else ""
-            self.console.print(Text(f"  {i}. {e['id']}{when}{mark}", style="bold" if mark else "dim"))
+            snip = f"  {e['snippet']}" if e.get("snippet") else ""
+            self.console.print(Text(f"  {i}. {e['id']}{when}{snip}{mark}", style="bold" if mark else "dim"))
 
     def send(self, text: str):
         """Send a message through the terminal node, showing what runs, then the reply."""
+        from modulus.cli.commands.run import record_session
+        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        record_session(self.deployment.name, ws, self.session_id, snippet=text)
         reload = getattr(self.source, "reload", None)
         if reload is not None:
             result = reload()

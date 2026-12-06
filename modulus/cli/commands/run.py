@@ -157,20 +157,31 @@ def list_sessions(deployment: str, workspace: str) -> list:
     return _normalize_entries(_load_sessions(deployment).get(workspace))
 
 
-def session_for(deployment: str, workspace: str, carry_on: bool) -> str:
-    """This folder's last conversation with the deployment (to carry on), or a new one, remembered as its last."""
+def record_session(deployment: str, workspace: str, session_id: str, snippet: Optional[str] = None) -> None:
+    """Remember `session_id` as the most recent session for `deployment` in `workspace`."""
     from datetime import datetime, timezone
     path = SESSIONS / f"{deployment}.json"
     sessions = _load_sessions(deployment)
     entries = _normalize_entries(sessions.get(workspace))
+    existing = next((e for e in entries if e.get("id") == session_id), None)
+    clean_snippet = " ".join(snippet.split())[:60] if snippet else ""
+    saved_snippet = (existing.get("snippet") if existing else "") or clean_snippet
+    entry = {"id": session_id, "updated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")}
+    if saved_snippet:
+        entry["snippet"] = saved_snippet
+    entries = [entry] + [e for e in entries if e.get("id") != session_id]
+    sessions[workspace] = entries[:20]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(sessions, indent=1), encoding="utf-8")
+
+
+def session_for(deployment: str, workspace: str, carry_on: bool) -> str:
+    """This folder's last conversation with the deployment (to carry on), or a new one, remembered as its last."""
+    entries = list_sessions(deployment, workspace)
     session = entries[0]["id"] if (carry_on and entries) else None
     if session is None:
         session = secrets.token_hex(6)
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-        entries = [{"id": session, "updated": now}] + [e for e in entries if e.get("id") != session]
-        sessions[workspace] = entries[:20]
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(sessions, indent=1), encoding="utf-8")
+        record_session(deployment, workspace, session)
     return session
 
 
@@ -182,21 +193,30 @@ def pick_session(deployment: str, workspace: str) -> Optional[str]:
     if not sys.stdin.isatty():
         return entries[0]["id"]
     print(f"Recent {deployment} sessions in this folder:")
-    for i, e in enumerate(entries[:10], 1):
+    shown = entries[:10]
+    for i, e in enumerate(shown, 1):
         when = f"  ({e['updated']})" if e.get("updated") else ""
-        print(f"  {i}. {e['id']}{when}")
-    try:
-        choice = input("Pick a session [1]: ").strip()
-    except (EOFError, KeyboardInterrupt):
-        return None
-    if not choice:
-        return entries[0]["id"]
-    if choice.isdigit() and 1 <= int(choice) <= min(10, len(entries)):
-        return entries[int(choice) - 1]["id"]
-    for e in entries:
-        if e["id"].startswith(choice):
-            return e["id"]
-    return entries[0]["id"]
+        snip = f"  {e['snippet']}" if e.get("snippet") else ""
+        print(f"  {i}. {e['id']}{when}{snip}")
+    while True:
+        try:
+            choice = input("Pick a session [1]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        chosen = None
+        if not choice:
+            chosen = shown[0]["id"]
+        elif choice.isdigit() and 1 <= int(choice) <= len(shown):
+            chosen = shown[int(choice) - 1]["id"]
+        else:
+            for e in entries:
+                if e["id"].startswith(choice):
+                    chosen = e["id"]
+                    break
+        if chosen is not None:
+            record_session(deployment, workspace, chosen)
+            return chosen
+        print(f"No session matching {choice!r}. Enter 1-{len(shown)}, an id prefix, or press Enter for 1.")
 
 
 def piped_input(wait: float = 0.5) -> str:
