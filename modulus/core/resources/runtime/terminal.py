@@ -623,8 +623,16 @@ class TerminalChat:
         self.console.print(Rule(style="dim"))
         session = self._prompt_session()
         if session is not None:
-            # It erases what it drew when the message is sent, leaving the cursor under the top rule
-            text = session.prompt("> ", bottom_toolbar=lambda: self._box_bottom())
+            # Enable xterm modifyOtherKeys mode 1 so Shift+Enter sends \x1b[27;2;13~ instead of \r,
+            # leaving normal keys and Ctrl+C/D untouched. Always reset on exit.
+            sys.stdout.write("\x1b[>4;1m")
+            sys.stdout.flush()
+            try:
+                # It erases what it drew when the message is sent, leaving the cursor under the top rule
+                text = session.prompt("> ", bottom_toolbar=lambda: self._box_bottom())
+            finally:
+                sys.stdout.write("\x1b[>4;0m")
+                sys.stdout.flush()
             rows = 0
         else:
             text = input("> ")
@@ -655,13 +663,16 @@ class TerminalChat:
                 self._session = False
             else:
                 from prompt_toolkit.completion import Completer, Completion
+                from prompt_toolkit.input.vt100_parser import _IS_PREFIX_OF_LONGER_MATCH_CACHE
 
-                # Map Kitty CSI u and xterm modifyOtherKeys Shift/Alt/Ctrl+Enter sequences to newline
+                # Map Kitty CSI u and xterm modifyOtherKeys Shift/Alt/Ctrl+Enter sequences to newline.
+                # Overwrite prompt_toolkit's defaults (which map \x1b[27;2;13~ and \x1b[27;5;13~ to ControlM).
                 for seq in (
-                    "\x1b[13;2u", "\x1b[13;3u", "\x1b[13;5u",
-                    "\x1b[27;2;13~", "\x1b[27;3;13~", "\x1b[27;5;13~",
+                    "\x1b[13;2u", "\x1b[13;3u", "\x1b[13;5u", "\x1b[13;6u",
+                    "\x1b[27;2;13~", "\x1b[27;3;13~", "\x1b[27;5;13~", "\x1b[27;6;13~",
                 ):
-                    ANSI_SEQUENCES.setdefault(seq, Keys.ControlJ)
+                    ANSI_SEQUENCES[seq] = Keys.ControlJ
+                _IS_PREFIX_OF_LONGER_MATCH_CACHE.clear()
 
                 class _Completer(Completer):
                     SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".modulus"}
