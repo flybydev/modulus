@@ -169,6 +169,7 @@ const KIND_DEFS = {
           { key: "agent", kind: "lib", lib: "agent", required: v => v.type === "agent", show: v => v.type === "agent", hint: "The agent this one hands tasks to; it starts from the task alone and its answer is the result" },
           { key: "description", kind: "text", placeholder: "Overrides the docstring" },
           { key: "read_only", kind: "bool", show: v => ["function", "agent", "mcp"].includes(v.type), hint: "It only looks (reads, searches): several calls asked for in one turn run at the same time" },
+          { key: "isolation", kind: "enum", options: ["", "worktree"], show: v => v.type === "agent", hint: "worktree: each call runs in its own git worktree (in parallel when asked together) and returns a patch" },
           { key: "memory", kind: "ref", to: "memory", required: usesMemory, show: usesMemory },
         ],
         defaults: () => ({ type: "function", function: "functions/" }),

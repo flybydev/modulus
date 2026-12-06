@@ -434,6 +434,52 @@ def test_web_fetch_reads_a_page_as_text_and_asks_once_per_site(repo, monkeypatch
     server.shutdown()
 
 
+def test_web_search_parses_results_and_asks_once_per_host(repo, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+    from modulus.core.resources.human import asking
+
+    html = (
+        '<html><body>'
+        '<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.example.com%2Fguide">Modulus Guide</a>'
+        '<a class="result__snippet">Declarative LLM apps in TOML.</a></div>'
+        '<div class="result"><a class="result__a" href="https://example.org/changelog">Changelog</a>'
+        '<div class="result__snippet">Release notes for 1.0.</div></div>'
+        '</body></html>'
+    ).encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(html)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/html/"
+    search_fn = code("web_search")
+    monkeypatch.setitem(search_fn.__globals__, "_var", lambda k: url if k == "WEB_SEARCH_URL" else None)
+    with pytest.raises(ValueError, match="private network"):
+        search_fn("modulus")
+    monkeypatch.setitem(search_fn.__globals__, "_public_host", lambda host: None)
+    code("_sites").clear()
+    asked = []
+    with asking(lambda q, c: (asked.append(q), "yes")[1]):
+        out = search_fn("modulus toml", limit=5)
+        search_fn("modulus toml", limit=1)
+    assert len(asked) == 1 and "127.0.0.1" in asked[0]
+    assert "1. Modulus Guide" in out and "https://docs.example.com/guide" in out
+    assert "Declarative LLM apps in TOML." in out
+    assert "2. Changelog" in out and "https://example.org/changelog" in out
+    with pytest.raises(ValueError, match="give a search query"):
+        search_fn("   ")
+    server.shutdown()
+
+
 def test_undo_puts_back_the_files_the_last_task_changed(repo):
     import time
     from types import SimpleNamespace

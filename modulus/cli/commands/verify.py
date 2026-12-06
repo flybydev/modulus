@@ -565,6 +565,9 @@ def verify_agent_tools(project: Project) -> List[str]:
                                 f"{one_of(project.agents)}")
             else:
                 targets.setdefault(name, []).append(target)
+            isolation = tool.params.get("isolation")
+            if isolation not in (None, "", "worktree"):
+                problems.append(f"{where} has unknown isolation '{isolation}': use 'worktree' or omit it")
 
     def chain(start: str) -> Optional[List[str]]:
         """A path of agent tools from start back to start, if there is one."""

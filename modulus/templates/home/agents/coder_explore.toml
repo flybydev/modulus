@@ -5,7 +5,7 @@ llm = "cheap"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 # The workspace, and where its guide is: questions and searches read the guide only when they need it
 context = "functions/code.environment_brief"
-tools = ["read_file", "outline", "list_files", "search", "run_command", "web_fetch"]
+tools = ["read_file", "outline", "list_files", "search", "run_command", "web_search", "web_fetch"]
 max_tool_iterations = 25
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
@@ -47,6 +47,10 @@ function = "functions/code.search"
 [tool.run_command]
 type = "function"
 function = "functions/code.run_command"
+
+[tool.web_search]
+type = "function"
+function = "functions/code.web_search"
 
 [tool.web_fetch]
 type = "function"

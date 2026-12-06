@@ -316,7 +316,8 @@ def build_tools(config_data: Dict[str, Any], memories: Dict[str, Memory]) -> Dic
             # Linked to the built agent by build_flows, once every agent exists
             from modulus.core.resources.agent import AgentTool
             tools[name] = AgentTool(name, tool_config.params.get("agent"), description=description,
-                                    read_only=bool(tool_config.params.get("read_only", False)))
+                                    read_only=bool(tool_config.params.get("read_only", False)),
+                                    isolation=tool_config.params.get("isolation") or None)
         elif tool_config.type in ("vector_lookup", "memory_write"):
             tool_class = VectorLookupTool if tool_config.type == "vector_lookup" else MemoryWriteTool
             tools[name] = tool_class(name, memories[tool_config.params.get("memory")], description=description)

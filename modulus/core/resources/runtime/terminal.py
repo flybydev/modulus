@@ -55,6 +55,9 @@ DIFF_LINES = 40
 NEW_FILE_LINES = 12
 HELP = [
     ("/new", "start a new conversation (agents with conversation memory forget this one)"),
+    ("/compact", "shorten older turns in conversation memory so later turns use fewer tokens"),
+    ("/sessions", "list recent conversations in this folder, or switch to one (/sessions <number or id>)"),
+    ("!command", "run a shell command directly in this folder without a model turn"),
     ("/trace", "every step of the last reply: inputs, tool calls, outputs and routes"),
     ("/runs", "runs that were paused (Ctrl+C), failed, or cut off when modulus stopped"),
     ("/resume", "carry on with the latest of those runs from the step it was on (/resume <id or number> for another)"),
@@ -622,7 +625,36 @@ class TerminalChat:
                     pass
                 self._session = False
             else:
+                from prompt_toolkit.completion import Completer, Completion
+
+                class _Completer(Completer):
+                    SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".modulus"}
+
+                    def get_completions(self, document, complete_event):
+                        before = document.text_before_cursor
+                        if before.startswith("/") and " " not in before:
+                            for cmd, desc in HELP:
+                                if cmd.startswith("/") and cmd.startswith(before):
+                                    yield Completion(cmd, start_position=-len(before), display_meta=desc)
+                            return
+                        word = document.get_word_before_cursor(WORD=True)
+                        if word.startswith("@"):
+                            prefix = word[1:]
+                            root = os.environ.get("MODULUS_CWD") or os.getcwd()
+                            found = 0
+                            for dirpath, dirnames, filenames in os.walk(root):
+                                dirnames[:] = sorted(d for d in dirnames if d not in self.SKIP)
+                                for fn in sorted(filenames):
+                                    rel = os.path.relpath(os.path.join(dirpath, fn), root)
+                                    if rel.startswith(prefix):
+                                        yield Completion("@" + rel, start_position=-len(word))
+                                        found += 1
+                                        if found >= 40:
+                                            return
+
                 self._session = PromptSession(erase_when_done=True,
+                                              completer=_Completer(),
+                                              complete_while_typing=True,
                                               style=Style.from_dict({"bottom-toolbar": "noreverse"}))
         return self._session or None
 
@@ -672,6 +704,10 @@ class TerminalChat:
         """Run a message or a /command. Returns False to quit."""
         if not text:
             return True
+        if text.startswith("!"):
+            self.run_shell(text[1:].strip())
+            self.console.print()
+            return True
         if text.startswith("/"):
             command = text.split()[0].lower()
             if command in ("/quit", "/exit", "/q"):
@@ -682,6 +718,10 @@ class TerminalChat:
             elif command == "/new":
                 self.session_id = secrets.token_hex(6)
                 self.console.print(Text("  New conversation", style="dim"))
+            elif command == "/compact":
+                self.compact()
+            elif command == "/sessions":
+                self.sessions_command(text.split()[1:])
             elif command == "/thinking":
                 self.show_thinking = not self.show_thinking
                 self.console.print(Text(f"  Thinking is {'shown in full' if self.show_thinking else 'summarised'}", style="dim"))
@@ -734,6 +774,64 @@ class TerminalChat:
                     forgotten += memory.forget_since(self.session_id, since)
         self.console.print(Text(f"  Forgot the last request ({forgotten} saved turn{'s' if forgotten != 1 else ''})", style="dim"))
         self.last = None
+
+    def run_shell(self, command: str) -> None:
+        """Run a shell command directly in the workspace without a model turn (!command)."""
+        import subprocess
+        if not command:
+            self.console.print(Text("  Usage: !command (runs a shell command directly in this folder)", style="dim"))
+            return
+        cwd = os.environ.get("MODULUS_CWD") or os.getcwd()
+        result = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True)
+        out = (result.stdout or "") + (result.stderr or "")
+        if out.strip():
+            for line in out.rstrip().splitlines():
+                self.console.print("  " + line)
+        if result.returncode != 0:
+            self.console.print(Text(f"  exit {result.returncode}", style="yellow"))
+
+    def compact(self) -> None:
+        """Collapse older turns in every conversation memory for this session."""
+        compacted = 0
+        seen = set()
+        for memories in self.deployment.memories.values():
+            for memory in memories.values():
+                if id(memory) not in seen and hasattr(memory, "compact"):
+                    seen.add(id(memory))
+                    compacted += memory.compact(self.session_id)
+        if compacted:
+            self.console.print(Text(f"  Compacted {compacted} older turn{'s' if compacted != 1 else ''}", style="dim"))
+        else:
+            self.console.print(Text("  Nothing to compact yet", style="dim"))
+
+    def sessions_command(self, args: list) -> None:
+        """List recent sessions for this folder, or switch to one by number or id."""
+        from modulus.cli.commands.run import list_sessions
+        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        entries = list_sessions(self.deployment.name, ws)
+        if not entries:
+            self.console.print(Text("  No saved sessions for this folder yet", style="dim"))
+            return
+        if args:
+            pick = args[0]
+            chosen = None
+            if pick.isdigit() and 1 <= int(pick) <= len(entries):
+                chosen = entries[int(pick) - 1]["id"]
+            else:
+                for e in entries:
+                    if e["id"].startswith(pick):
+                        chosen = e["id"]
+                        break
+            if chosen is None:
+                self.console.print(Text(f"  No session matching {pick!r}", style="yellow"))
+                return
+            self.session_id = chosen
+            self.console.print(Text(f"  Switched to session {chosen}", style="dim"))
+            return
+        for i, e in enumerate(entries[:10], 1):
+            mark = " (current)" if e["id"] == self.session_id else ""
+            when = f"  {e['updated']}" if e.get("updated") else ""
+            self.console.print(Text(f"  {i}. {e['id']}{when}{mark}", style="bold" if mark else "dim"))
 
     def send(self, text: str):
         """Send a message through the terminal node, showing what runs, then the reply."""

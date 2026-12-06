@@ -135,20 +135,68 @@ class Runner:
 SESSIONS = Path(".modulus") / "sessions"
 
 
-def session_for(deployment: str, workspace: str, carry_on: bool) -> str:
-    """This folder's last conversation with the deployment (to carry on), or a new one, remembered as its last."""
+def _load_sessions(deployment: str) -> dict:
     path = SESSIONS / f"{deployment}.json"
     try:
-        sessions = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except (OSError, ValueError):
-        sessions = {}
-    session = sessions.get(workspace) if carry_on else None
+        return {}
+
+
+def _normalize_entries(raw) -> list:
+    if isinstance(raw, str):
+        return [{"id": raw, "updated": ""}]
+    if isinstance(raw, list):
+        return [e if isinstance(e, dict) else {"id": str(e), "updated": ""} for e in raw if e]
+    return []
+
+
+def list_sessions(deployment: str, workspace: str) -> list:
+    """Recent sessions for `deployment` in `workspace`, newest first."""
+    return _normalize_entries(_load_sessions(deployment).get(workspace))
+
+
+def session_for(deployment: str, workspace: str, carry_on: bool) -> str:
+    """This folder's last conversation with the deployment (to carry on), or a new one, remembered as its last."""
+    from datetime import datetime, timezone
+    path = SESSIONS / f"{deployment}.json"
+    sessions = _load_sessions(deployment)
+    entries = _normalize_entries(sessions.get(workspace))
+    session = entries[0]["id"] if (carry_on and entries) else None
     if session is None:
         session = secrets.token_hex(6)
-        sessions[workspace] = session
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
+        entries = [{"id": session, "updated": now}] + [e for e in entries if e.get("id") != session]
+        sessions[workspace] = entries[:20]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(sessions, indent=1), encoding="utf-8")
     return session
+
+
+def pick_session(deployment: str, workspace: str) -> Optional[str]:
+    """Let the user choose a recent session for this folder, or None when there aren't any."""
+    entries = list_sessions(deployment, workspace)
+    if not entries:
+        return None
+    if not sys.stdin.isatty():
+        return entries[0]["id"]
+    print(f"Recent {deployment} sessions in this folder:")
+    for i, e in enumerate(entries[:10], 1):
+        when = f"  ({e['updated']})" if e.get("updated") else ""
+        print(f"  {i}. {e['id']}{when}")
+    try:
+        choice = input("Pick a session [1]: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        return None
+    if not choice:
+        return entries[0]["id"]
+    if choice.isdigit() and 1 <= int(choice) <= min(10, len(entries)):
+        return entries[int(choice) - 1]["id"]
+    for e in entries:
+        if e["id"].startswith(choice):
+            return e["id"]
+    return entries[0]["id"]
 
 
 def piped_input(wait: float = 0.5) -> str:
@@ -221,7 +269,7 @@ def setup_if_needed(setup: bool, interactive: bool) -> bool:
 def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: bool = True,
         everything: bool = False, session_id: Optional[str] = None, prompt: Optional[str] = None,
         output_format: str = "text", max_cost: Optional[float] = None, carry_on: bool = False,
-        setup: bool = False) -> bool:
+        setup: bool = False, resume_session: bool = False) -> bool:
     """
     Start a deployment (the named one, or one the user picks; with `everything`, all of them):
     pull the Ollama models its agents need, serve its api and web nodes, open the chat page, run
@@ -264,8 +312,11 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
         if chosen is None:
             return False
         names = [chosen]
+        ws = os.environ.get("MODULUS_CWD", os.getcwd())
+        if resume_session and session_id is None:
+            session_id = pick_session(chosen, ws)
         # Remembered as this folder's last conversation, for --continue
-        session_id = session_id or session_for(chosen, os.environ.get("MODULUS_CWD", os.getcwd()), False)
+        session_id = session_id or session_for(chosen, ws, False)
     else:
         names = list(project.deployments)
         for path, error in project.errors.items():

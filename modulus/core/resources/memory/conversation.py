@@ -149,6 +149,34 @@ class LocalConversationMemory(ConversationMemory):
                                     encoding="utf-8")
             return forgotten
 
+    def compact(self, session_id: str, keep: int = 2) -> int:
+        """Collapse older turns for `session_id` into one short summary turn, keeping the last `keep` turns intact."""
+        with self.lock:
+            compacted = 0
+            for key in [k for k in self._turns if k[0] == session_id]:
+                turns = list(self._turns[key])
+                if len(turns) <= keep:
+                    continue
+                older, recent = turns[:-keep], turns[-keep:]
+                compacted += len(older)
+                lines = []
+                for t in older:
+                    u = " ".join(t.user.split())[:120]
+                    a = " ".join(t.reply.split())[:160]
+                    lines.append(f"- User: {u}\n  Assistant: {a}")
+                summary = Turn(
+                    user="[compacted earlier conversation]",
+                    reply="Earlier turns:\n" + "\n".join(lines),
+                    at=older[-1].at,
+                )
+                kept = [summary] + recent
+                self._turns[key] = deque(kept, maxlen=self.max_turns)
+                file = self._file(key)
+                if file is not None and file.is_file():
+                    file.write_text(json.dumps({"session_id": session_id, "turns": [t.to_dict() for t in kept]}),
+                                    encoding="utf-8")
+            return compacted
+
     def describe(self) -> Dict[str, Any]:
         with self.lock:
             self._expire()

@@ -75,13 +75,14 @@ def plan() -> None:
 def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
          open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser"),
          carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation in this folder"),
+         resume: bool = typer.Option(False, "--resume", "-r", help="Pick a recent conversation in this folder to resume"),
          prompt: Optional[str] = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
                                               "the answer (text piped in is added to it)"),
          output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
          max_cost: Optional[float] = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, "
                                                   "in dollars")) -> None:
     """Open the coding agent on the folder you're in. The first time, it asks which providers and models to use."""
-    if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost):
+    if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume):
         raise typer.Exit(1)
 
 
@@ -119,12 +120,13 @@ def run(
     max_cost: Optional[float] = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, in dollars"),
     carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation with this "
                                   "deployment in this folder"),
+    resume: bool = typer.Option(False, "--resume", "-r", help="Pick a recent conversation in this folder to resume"),
     setup: bool = typer.Option(False, "--setup", help="Ask the project's setup questions ([setup] in modulus.toml) again"),
 ) -> None:
     """Run a deployment: serve its API endpoints and chat page, chat in the terminal, and run its text inputs.
     With -p, send it one request and print the answer."""
     if not commands.run(deployment, open_browser, pull, all_, prompt=prompt, output_format=output_format,
-                        max_cost=max_cost, carry_on=carry_on, setup=setup):
+                        max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume):
         raise typer.Exit(1)
 
 

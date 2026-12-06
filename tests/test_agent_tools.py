@@ -152,3 +152,60 @@ def test_an_agent_can_hand_a_task_to_an_agent_that_is_busy_elsewhere_but_not_up_
     a.tools, b.tools = {"to_b": to_b}, {"to_a": to_a}
     assert a.message("go") == "a done"
     assert "already working" in b.llm.messages[-1][-1].tool_results[0].content
+
+
+def test_worktree_isolation_runs_in_parallel_and_returns_patches(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    from modulus.core.resources.tool import Function
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "T"], check=True)
+    (repo / "a.txt").write_text("hello\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+
+    def edit_in_ws(filename: str, text: str) -> str:
+        ws = Path(WORKSPACE_OVERRIDE.get())
+        (ws / filename).write_text(text)
+        return f"wrote {filename}"
+
+    worker = Agent("worker", ScriptedLLM(
+        tool_call("edit", filename="a.txt", text="changed\n"), "updated a",
+        tool_call("edit", filename="b.txt", text="new file\n"), "created b",
+    ), tools={"edit": Function("edit", edit_in_ws)})
+    tool = AgentTool("delegate", "worker", isolation="worktree")
+    tool.agent = worker
+    two = LLMResponse(text="", tool_calls=[
+        ToolCall(id="1", name="delegate", arguments={"task": "update a"}),
+        ToolCall(id="2", name="delegate", arguments={"task": "create b"}),
+    ])
+    lead = Agent("lead", ScriptedLLM(two, "merged"), tools={"delegate": tool})
+    assert lead.message("do both") == "merged"
+    results = [c.result for c in lead.last_tool_calls]
+    assert any("[worktree patch]" in r and "+changed" in r for r in results)
+    assert any("[worktree patch]" in r and "+new file" in r for r in results)
+    # Main repo untouched and temporary worktrees cleaned up
+    assert (repo / "a.txt").read_text() == "hello\n"
+    assert not (repo / "b.txt").exists()
+
+
+def test_verify_rejects_unknown_isolation(tmp_path):
+    from modulus.core.project import load_project
+    from modulus.cli.commands.verify import verify_agent_tools
+
+    (tmp_path / "modulus.toml").write_text("")
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "worker.toml").write_text("[agent]\nprompt = 'w'\nllm = 'm'\n[llm.m]\nprovider = 'p'\nmodel = 'x'\n[provider.p]\ntype = 'ollama'\n")
+    (tmp_path / "agents" / "lead.toml").write_text(
+        "[agent]\nprompt = 'l'\nllm = 'm'\ntools = ['d']\n"
+        "[llm.m]\nprovider = 'p'\nmodel = 'x'\n[provider.p]\ntype = 'ollama'\n"
+        "[tool.d]\ntype = 'agent'\nagent = 'worker'\nisolation = 'docker'\n"
+    )
+    problems = verify_agent_tools(load_project(tmp_path))
+    assert any("unknown isolation 'docker'" in p for p in problems)

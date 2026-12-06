@@ -5,6 +5,10 @@
 import contextvars
 import copy
 import inspect
+import os
+import shutil
+import subprocess
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 import datetime
 import json
@@ -17,6 +21,9 @@ from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.llm.prices import cost, money
 from modulus.core.resources.memory import ConversationMemory, Memory, Turn, VectorMemory
 from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
+
+# Per-call workspace override (used by AgentTool isolation = "worktree") so concurrent workers don't share os.environ
+WORKSPACE_OVERRIDE: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("modulus_workspace", default=None)
 
 DEFAULT_MAX_ITER = 5
 REMEMBER_MODES = ("exchanges", "none")
@@ -625,9 +632,11 @@ class Agent:
                 return response.text, bool(response.text)
 
             results = []
-            # Several calls that only look (reading files, searching) run at the same time; anything else in order
+            # Several calls that only look (reading files, searching) or run in isolated worktrees run at the same time
             together = len(response.tool_calls) > 1 and all(
-                getattr(self.tools.get(c.name), "read_only", False) for c in response.tool_calls)
+                getattr(self.tools.get(c.name), "read_only", False)
+                or getattr(self.tools.get(c.name), "isolation", None) == "worktree"
+                for c in response.tool_calls)
             if together:
                 check()
                 for call in response.tool_calls:
@@ -702,13 +711,16 @@ class AgentTool(Tool):
     The agent is set by build_flows once every agent is built (`agent_name` names its file).
     """
 
-    def __init__(self, name: str, agent_name: str, description: Optional[str] = None, read_only: bool = False):
+    def __init__(self, name: str, agent_name: str, description: Optional[str] = None,
+                 read_only: bool = False, isolation: Optional[str] = None):
         super().__init__(name)
         self.agent_name = agent_name
         self.description = description
         self.agent: Optional[Agent] = None
         # The agent only looks (searches, reads): several tasks for it asked for in one turn run at the same time
         self.read_only = read_only
+        # "worktree": each call runs in its own temporary git worktree (in parallel) and appends its diff
+        self.isolation = isolation
 
     def spec(self) -> ToolSpec:
         about = self.description or (
@@ -758,6 +770,8 @@ class AgentTool(Tool):
         started = time.monotonic()
         error = None
         try:
+            if self.isolation == "worktree":
+                return self._run_in_worktree(agent, task, remaining)
             return agent.message(task, save=False, timeout=remaining)
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
@@ -766,6 +780,34 @@ class AgentTool(Tool):
             if emit:
                 emit({"event": "step_done", **where, "depth": 1, "elapsed": round(time.monotonic() - started, 3),
                       "route": None, "next": [], "cost": agent.last_cost or None, **({"error": error} if error else {})})
+
+    def _run_in_worktree(self, agent: "Agent", task: str, remaining: Optional[float]) -> str:
+        """Run the sub-agent in a detached temporary git worktree and return its reply plus any patch."""
+        base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
+        top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"],
+                             capture_output=True, text=True)
+        if top.returncode != 0 or not top.stdout.strip():
+            return agent.message(task, save=False, timeout=remaining)
+        repo_root = top.stdout.strip()
+        wt_dir = tempfile.mkdtemp(prefix="modulus-worktree-")
+        added = subprocess.run(["git", "-C", repo_root, "worktree", "add", "--detach", wt_dir, "HEAD"],
+                               capture_output=True, text=True)
+        if added.returncode != 0:
+            shutil.rmtree(wt_dir, ignore_errors=True)
+            raise RuntimeError(f"couldn't create git worktree: {added.stderr.strip() or added.stdout.strip()}")
+        token = WORKSPACE_OVERRIDE.set(wt_dir)
+        try:
+            reply = agent.message(task, save=False, timeout=remaining)
+            subprocess.run(["git", "-C", wt_dir, "add", "-N", "."], capture_output=True, text=True)
+            diff = subprocess.run(["git", "-C", wt_dir, "diff"], capture_output=True, text=True).stdout.strip()
+        finally:
+            WORKSPACE_OVERRIDE.reset(token)
+            subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
+                           capture_output=True, text=True)
+            shutil.rmtree(wt_dir, ignore_errors=True)
+        if diff:
+            return f"{reply}\n\n[worktree patch]\n```diff\n{diff}\n```"
+        return reply
 
 
 def _rebuild(messages: List[Message]) -> None:

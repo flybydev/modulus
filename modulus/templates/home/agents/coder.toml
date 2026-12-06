@@ -6,7 +6,7 @@ llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "todo_write", "ask_user", "explore", "delegate", "review", "web_fetch", "read_process", "stop_process"]
+tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "todo_write", "ask_user", "explore", "delegate", "review", "web_search", "web_fetch", "read_process", "stop_process"]
 # Skills: the home project's skills/, and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["@cwd/.modulus/skills", "@cwd/.claude/skills"]
@@ -69,7 +69,9 @@ description = "Hand a search to a fast, cheap agent: find where something is or 
 [tool.delegate]
 type = "agent"
 agent = "coder_worker"
-description = "Hand a well-defined change to a cheaper agent that edits files and runs commands: renames, adding a test you've described, applying the same change in several places, mechanical updates. Say exactly what to change, where, and how to check it. Check its report (and the diff) before relying on it."
+# Each call runs in its own temporary git worktree (in parallel when several are asked in one turn) and returns a patch
+isolation = "worktree"
+description = "Hand a well-defined change to a cheaper agent that edits files and runs commands in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and return patches for you to review and apply. Say exactly what to change, where, and how to check it."
 
 [tool.review]
 type = "agent"
@@ -119,6 +121,10 @@ function = "functions/code.todo_write"
 [tool.ask_user]
 type = "function"
 function = "functions/code.ask_user"
+
+[tool.web_search]
+type = "function"
+function = "functions/code.web_search"
 
 [tool.web_fetch]
 type = "function"
