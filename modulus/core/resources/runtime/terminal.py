@@ -86,6 +86,30 @@ def clip(text: str, width: int) -> str:
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
+PROGRESS_LINE = re.compile(r"^([.sFxEX·•█▓▒░=#-]+)\s+(\[\s*(\d{1,3})%\s*\]|(\d{1,3})%)$")
+
+
+def append_log(line: Text, log: str, width: int) -> None:
+    """Append a command's latest output line; fill progress bars in green proportionally."""
+    text = " ".join(str(log).split())
+    m = PROGRESS_LINE.match(text)
+    if m:
+        bar, label = m.group(1), m.group(2)
+        pct = min(100, int(m.group(3) or m.group(4)))
+        max_bar = max(1, width - len(label) - 1)
+        if len(bar) > max_bar:
+            bar = bar[:max_bar]
+        filled = round(len(bar) * pct / 100)
+        line.append("\n  ")
+        if filled:
+            line.append(bar[:filled], style=DONE)
+        if filled < len(bar):
+            line.append(bar[filled:], style="dim")
+        line.append(f" {label}", style="dim")
+        return
+    line.append(f"\n  {clip(text, width)}", style="dim italic")
+
+
 # Arguments that say what a call is about, shown alone like Claude Code's Write(path)
 PRIMARY_ARGS = ("path", "file", "filename", "url", "command", "query", "name", "city")
 JSON_STRING_FIELD = re.compile(r'"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)"')
@@ -480,7 +504,7 @@ class Activity:
             line.append(f"  {duration(now - state.started)}", style="dim")
         if state.log:
             # The latest output of a long command or test run, so it's clear it's getting somewhere
-            line.append(f"\n  {clip(state.log, self.console.width - 6)}", style="dim italic")
+            append_log(line, state.log, self.console.width - 6)
         return line
 
     def __rich__(self):

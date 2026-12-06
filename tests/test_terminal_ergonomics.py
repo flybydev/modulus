@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from rich.console import Console
 
 from modulus.core.resources.memory.conversation import LocalConversationMemory
-from modulus.core.resources.runtime.terminal import TerminalChat
+from modulus.core.resources.runtime.terminal import DONE, TerminalChat, append_log
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
 
@@ -75,3 +75,31 @@ def test_sessions_list_switch_and_legacy_format(tmp_path, monkeypatch):
 
     assert chat.handle("/sessions 2") is True
     assert chat.session_id == "legacy01"
+
+
+def test_progress_bar_fills_green_proportionally():
+    from rich.text import Text
+
+    line = Text()
+    append_log(line, "." * 72 + " [ 74%]", width=94)
+    assert line.plain == "\n  " + "." * 72 + " [ 74%]"
+    # 74% of 72 dots = 53 green, 19 dim, then " [ 74%]" dim
+    green_spans = [s for s in line.spans if s.style == DONE]
+    assert len(green_spans) == 1
+    assert green_spans[0].end - green_spans[0].start == 53
+
+    # 0% has no green span; 100% fills the whole bar
+    zero = Text()
+    append_log(zero, ".......... [  0%]", width=40)
+    assert not [s for s in zero.spans if s.style == DONE]
+
+    full = Text()
+    append_log(full, ".......... [100%]", width=40)
+    full_green = [s for s in full.spans if s.style == DONE]
+    assert len(full_green) == 1 and full_green[0].end - full_green[0].start == 10
+
+    # Ordinary log lines stay dim italic
+    plain = Text()
+    append_log(plain, "collecting 12 items", width=40)
+    assert plain.plain == "\n  collecting 12 items"
+    assert any(s.style == "dim italic" for s in plain.spans)
