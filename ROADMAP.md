@@ -1,10 +1,10 @@
 # Roadmap
 
-What to build next, in rough priority order, with enough context to pick any item up cold. Each
-item says why it matters, a design sketch, the files it touches, and what "done" looks like.
-Sketches are proposals, not decisions: check them against the code before building.
-[AGENTS.md](AGENTS.md) covers how the code is organized, how to test it and the conventions to follow,
-and [`docs/`](docs) describes every feature as users see it.
+Everything that's planned, in one place: what has to happen before the 1.0 release, then open work in
+rough priority order, with enough context to pick any item up cold. Sketches are proposals, not
+decisions: check them against the code before building. [AGENTS.md](AGENTS.md) covers how the code is
+organized, how to test it and the conventions to follow, and [`docs/`](docs) describes every feature
+as users see it.
 
 ## Where things stand
 
@@ -30,6 +30,77 @@ chat. Around them:
 Measured in December 2026 on this repository's eval (`evals/coder.toml`, Gemini 4 on Vertex AI): the
 coder passed 12 of 12 runs of the four tasks for $0.55 in all, about 1 minute per small fix and 2 to
 3 minutes for a new option with a test. Claude Code passed the same four tasks in 4m 15s for $1.37.
+
+---
+
+## Before 1.0
+
+Releasing Modulus to PyPI as `flyby-modulus`, with `modulus code` as a peer to Claude Code.
+
+### Packaging
+
+- [x] `pyproject.toml`: description, classifiers, keywords, project URLs; the duplicate `google-genai`
+  and the unused `langchain` removed; `rich` declared (the terminal chat imports it).
+- [x] Distribution name `flyby-modulus` (the `modulus` package and command stay).
+- [x] README install instructions point at PyPI and the real repository.
+- [x] `pip install` from the repository into a clean virtualenv: `modulus init` and `modulus verify`
+  work, the home template (agents, prompts, skills) is installed.
+- [ ] Set `version = "1.0.0"`, and confirm `flyby-modulus` is free on PyPI.
+- [ ] Build the wheel and sdist (`python -m build`) and check they carry every non-Python file:
+  `modulus/templates/home/**` (including `skills/*/SKILL.md`), `modulus/editor/static/**`,
+  `modulus/core/resources/runtime/static/**`, `modulus/core/nodes/builtin/**`. Install the wheel in a
+  clean virtualenv outside the repository.
+- [ ] Consider optional extras (`flyby-modulus[anthropic]`, `[gemini]`, `[ollama]`, `[pdf]`) so the base
+  install stays lean.
+- [ ] Finish, hide or mark as experimental `modulus plan` (it diffs against `.modulus.state.toml`,
+  which nothing writes, so everything shows as new) and `modulus destroy` (a stub).
+
+### Validation
+
+- [ ] **Live runs on Anthropic and OpenAI.** Every live measurement so far used Gemini 4 on Vertex AI.
+  Run `evals/coder.toml` with Claude and OpenAI tiers, and check image passing and tool loops against
+  the real APIs (both adapters' image formats have only been tested against stand-ins).
+- [ ] **The Linux sandbox** (`SANDBOX = "on"` with `bwrap`) and **a real third-party MCP server** from
+  npm: so far exercised only by unit tests and a stand-in server.
+- [ ] **A real-browser pass** (Chrome, Safari, Firefox; light and dark; phone width) on the editor and
+  the chat page, which have only been driven in jsdom. Most likely to have layout bugs: port positions
+  on route rows, the routes editor at the inspector's width, long names in the sidebar, the full-size
+  prompt and code editor, the Test pane, and the chat page's sidebar on phones. Consider Playwright
+  smoke tests (`tests/ui/`) that start `modulus config` and `modulus run` on a scaffolded project.
+- [ ] **Authentication for servers on the network.** API and chat nodes have none, and
+  `modulus config --host 0.0.0.0` lets anyone who can reach it edit the project:
+  `[deployment] api_key = "@env:MODULUS_API_KEY"` (requests need `Authorization: Bearer`; the chat page
+  asks for the key once), and `--password` (or `MODULUS_EDITOR_PASSWORD`) for the editor.
+
+### The coder, compared with Claude Code
+
+High-impact features that make `modulus code` complete in daily use. Each should be a general feature
+first (the coder is an application of Modulus, not part of it), then used from the home template.
+
+- [ ] **Terminal ergonomics** (`modulus/core/resources/runtime/terminal.py`): `@file` completion to name
+  or attach files in the prompt; `!command` to run a shell command from the prompt without a model turn;
+  a session picker (`--resume`, `/sessions`) beyond `--continue`'s most recent one; `/compact` to shorten
+  the conversation on demand; pasting an image from the clipboard.
+- [ ] **`web_search`:** a search tool (or a provider's own search), so the agent can look up
+  documentation, error messages and changelogs without already having a URL.
+- [ ] **MCP in the workspace:** discover a repository's `.mcp.json` (asking before the first start of a
+  stdio server), and load the schemas of large MCP servers on demand instead of sending every one with
+  every model call (a `tool_search` tool, or deferred tools).
+- [ ] **Lifecycle hooks** (`post_edit`, `pre_command`, `on_stop`): run a project's formatter, linter or
+  type checker after edits and put the diagnostics in the edit's result, without an extra model turn.
+- [ ] **Checkpoints inside a step:** `Agent._answer` saves its messages and spending after each round of
+  tool calls, so a long lead step that's stopped or crashes at turn 35 resumes at turn 35, not turn 0
+  (today checkpoints are between flow steps).
+- [ ] **Parallel `delegate` workers in git worktrees:** `isolation = "worktree"` on an agent tool, so
+  several workers edit at the same time and return patches for the lead to review and apply.
+- [ ] **Coder state that survives a reload:** what the coder's tools remember (`_read`, `_baseline`,
+  `_approved` in `functions/code.py`) is module state, lost when the file is reloaded mid-session. Keep
+  it in a per-workspace object outside the reloaded module, and save `_read` and `_baseline` with the
+  run's checkpoint.
+- [ ] **Routing questions without a model:** teach `route_rules` to send unambiguous read-only questions
+  straight to `ask`, skipping the triage call.
+- [ ] **Huge command output to a file:** spill output beyond a limit to a temporary file, with the head
+  and tail in the result, rather than cutting it in the middle.
 
 ---
 
@@ -100,26 +171,37 @@ that refer to each other by name.
 
 **Touches:** new `cli/commands/add.py`, `core/nodes/__init__.py` (engine version checks), `library.js`.
 
+### Skills: what's left
+
+Skills load on demand from `SKILL.md` folders (`modulus/core/skills.py`). Still open, from the Agent
+Skills format and Claude Code's use of it:
+
+- **The person invokes a skill:** `/<skill-name> [arguments]` in the terminal chat and the chat page,
+  after the built-in commands, injecting the skill's instructions into the turn. `$ARGUMENTS` (and `$1`,
+  `$2`, ...) in the body are replaced with what was typed.
+- **Who may invoke it,** in the frontmatter: `disable-model-invocation: true` (only the person, by
+  `/name`; left out of the model's list) and `user-invocable: false` (only the model).
+- **Agents without file tools:** a `read_skill_file(name, path)` tool, kept inside the skill's folder,
+  so an agent with no `read_file` can still use a skill's reference files.
+- Later, if needed: `allowed-tools` in the frontmatter, and running a skill in a forked agent
+  (`Agent.fork()` already exists).
+
 ---
 
-## The coder
+## The coder: cost and quality
 
-The coder is an ordinary application in the home template; new needs become general features first.
-
-- **Run it on Claude.** Every live measurement so far used Gemini 4 on Vertex AI. Run the eval with
-  the Anthropic tiers and compare cost per finished task. The Anthropic and OpenAI adapters' image
-  passing has only been tested against stand-ins.
 - **Prompt caching on Gemini.** On Vertex AI's global endpoint, gemini-4-neon reported implicit cache
   hits in a coder run, but gemini-4-hydrogen and gemini-4-carbon (the default lead and reviewer) reported
   none in testing (4K to 15K token prefixes, sent again seconds apart). Explicit context caching
   (`client.caches.create` for a stable system prompt and tools, refreshed on change) could cut the
   input cost of long tool loops substantially.
-- **Server-side context editing for Claude** instead of client-side compaction: keeps thinking blocks
-  valid without rebuilding turns, and the prompt cache warm.
+- **Server-side context editing for Claude** (`clear_tool_uses`) instead of client-side compaction:
+  keeps thinking blocks valid without rebuilding turns, and the prompt cache warm.
+- **OpenAI caching:** pass `prompt_cache_key` so requests of one conversation land on the same cache.
 - **The review step.** The reviewer on the strong tier is the slowest part of a large change (30 to
   100 seconds a turn on Carbon). Measure a reviewer on the mid tier at higher effort against the eval.
-- **Untested paths:** the Linux sandbox (`bwrap`) and third-party MCP servers from npm have only been
-  exercised by unit tests and a stand-in server.
+- **Fewer git processes per request:** cache what doesn't change in a session (the test command, the
+  branch), and collapse the status checks in `_tree_state` into one `git status --porcelain=v2 --branch`.
 
 ---
 
@@ -143,22 +225,14 @@ one each time).
 ### Token streaming for OpenAI
 
 The OpenAI adapter accepts `on_delta` but doesn't stream yet, and doesn't request reasoning summaries,
-so OpenAI requests can't be stopped mid-reply.
+so OpenAI requests can't be stopped mid-reply and show no live output. Stream through
+`client.responses.stream(...)` and map `effort` to `reasoning={"effort": ...}`.
 
 ### Concurrency
 
 Per-LLM `retries` for transient API errors inside one step (so a step's retries don't redo its tool
 calls; fallbacks cover part of this), and a per-model lock for local models that can only serve one
 request at a time.
-
-### Security
-
-API and chat nodes have no authentication, and `modulus config --host 0.0.0.0` lets anyone on the
-network edit files.
-
-- `[deployment] api_key = "@env:MODULUS_API_KEY"`: requests need `Authorization: Bearer`; the chat
-  page asks for the key once.
-- `--password` (or `MODULUS_EDITOR_PASSWORD`) for the editor, as basic auth or a token cookie.
 
 ### Live reload
 
@@ -175,18 +249,3 @@ reload on save (`modulus run --watch`).
 A pasted api or web node keeps its `path`, so pasting into the same deployment creates a duplicate
 path that verify flags. On paste, give it a free path (`/chat` → `/chat_2`): `insertBlocks()` in
 `app.js`.
-
-### Browser check of the UI
-
-The editor and chat page have only been driven in jsdom (including the Test pane and the MCP and
-fallback fields). Check them in real browsers (Chrome, Safari, Firefox; light and dark; phone width),
-especially port positions on route rows, the routes editor at the inspector's width, long names in
-the sidebar, the full-size prompt and code editor, the Test pane, and the chat page's sidebar on
-phones. Consider Playwright smoke tests (`tests/ui/`) that start `modulus config` and `modulus run` on
-a scaffolded project.
-
-### Loose ends
-
-- **`modulus plan` / `apply` state:** `plan` diffs against `.modulus.state.toml`, which nothing
-  writes yet, so everything shows as new.
-- **`destroy`:** `modulus destroy` is a stub.
