@@ -166,7 +166,8 @@ class Agent:
                  max_iter: int = DEFAULT_MAX_ITER, memories: List[Memory] = None, remember: str = "exchanges",
                  today: bool = True, max_cost: Optional[float] = None,
                  context: Optional[Callable[[], str]] = None, compact_at: Optional[int] = None,
-                 compact_llm: Optional[LLM] = None, turn_context: Optional[Callable[[], str]] = None):
+                 compact_llm: Optional[LLM] = None, turn_context: Optional[Callable[[], str]] = None,
+                 skills=None):
         self.name = name
         self.llm = llm
         self.prompt = prompt
@@ -185,6 +186,12 @@ class Agent:
         # requests, like uncommitted files. In the system prompt it would change the start of every request,
         # and the provider's prompt cache of the conversation would be lost each time
         self.turn_context = turn_context
+        # The skills it may load (modulus.core.skills.SkillSet): their names and descriptions join the system
+        # prompt, and its load_skill tool returns one's instructions
+        self.skills = skills
+        if skills is not None:
+            from modulus.core.skills import TOOL_NAME, load_skill_tool
+            self.tools = {**self.tools, TOOL_NAME: load_skill_tool(skills)}
         # Once a model call's prompt has this many tokens, older work in the request is shortened (see _compact),
         # summarized by compact_llm when it has one (a cheaper model), else by its own
         self.compact_at = compact_at
@@ -253,7 +260,8 @@ class Agent:
         # The date only, not the time, so the prompt (and a provider's prompt cache) changes once a day
         date = f"Today is {datetime.date.today():%A, %-d %B %Y (%Y-%m-%d)}." if self.today else None
         context = self._context(self.context, "context")
-        parts = [p for p in (self.prompt, injected_prompt, context, memory_context, date) if p]
+        skills = self._context(self.skills.prompt, "skills") if self.skills is not None else None
+        parts = [p for p in (self.prompt, injected_prompt, context, skills, memory_context, date) if p]
         return "\n\n".join(parts) if parts else None
 
     def _with_turn_context(self, text: str) -> str:

@@ -1,6 +1,8 @@
 # Working on Modulus
 
-This file is for coding agents (and people) who are about to change Modulus. It covers what the
+This file is for coding agents (and people) who are about to change Modulus. The
+`modulus-contributor` skill (`.claude/skills/`, read by `modulus code` and Claude Code alike) is the
+working checklist for a change; this file is the full reference. It covers what the
 code does, where each part lives, how to run and test it, the conventions the code follows, and
 the knowledge each kind of change needs. The [README](README.md) introduces Modulus and `modulus code`, and
 [`docs/`](docs) is the user manual, one page per topic. The
@@ -65,6 +67,7 @@ applications built from the features below, and the best worked example of them.
 | Asking the person running a request | `modulus/core/resources/human.py` (`ask_user`; the terminal chat answers) |
 | Tools from Python functions (JSON Schema from type hints) | `modulus/core/resources/tool.py` |
 | Tools from MCP servers (a small JSON-RPC client, stdio and streamable HTTP) | `modulus/core/resources/mcp.py` |
+| Skills (SKILL.md folders, the load_skill tool) | `modulus/core/skills.py` |
 | Memory (conversation, numpy vector store, memory tools) | `modulus/core/resources/memory/` |
 | Flow engine | `modulus/core/resources/flow.py` |
 | Node types (manifest loading, templates) and built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
@@ -97,7 +100,7 @@ cd examples/memory && modulus verify      # check a project without running it
 - One test file per area: `test_flow.py`, `test_nodes.py`, `test_subflows.py`, `test_editor.py`,
   `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and builder),
   `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
-  `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`, `test_gemini.py`,
+  `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`, `test_skills.py`, `test_gemini.py`,
   `test_anthropic.py`.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.

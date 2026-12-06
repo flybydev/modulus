@@ -171,6 +171,34 @@ def _stop_flag() -> Optional[Callable[[], bool]]:
     return cancel.is_set if cancel is not None else None
 
 
+# Commits the coder makes name it as a co-author, with a Co-authored-by trailer (COMMIT_COAUTHOR in [vars]; ""
+# for none). You stay the author and the committer
+COMMIT_COAUTHOR = "Modulus Code <modulus@flybyrobotics.com>"
+GIT_COMMIT = re.compile(r"(?<![\w./-])(git(?:\s+-[cC]\s+\S+)*\s+commit)(?=\s|$|;|&|\|)")
+
+
+def with_coauthor(command: str) -> str:
+    """The command with a Co-authored-by trailer added to each `git commit` in it (git 2.32 and later)."""
+    value = _var("COMMIT_COAUTHOR", keep_empty=True)
+    coauthor = COMMIT_COAUTHOR if value is None else value.strip()
+    if not re.fullmatch(r".+\s<[^<>\s]+@[^<>\s]+>", coauthor or "") or not GIT_COMMIT.search(command):
+        return command
+    if f"Co-authored-by: {coauthor}".lower() in command.lower() or not _git_has_trailers():
+        return command
+    return GIT_COMMIT.sub(lambda m: f"{m.group(1)} --trailer {shlex.quote('Co-authored-by: ' + coauthor)}", command)
+
+
+_trailers: Dict[str, bool] = {}
+
+
+def _git_has_trailers() -> bool:
+    """Whether this git takes `commit --trailer` (2.32, from 2021)."""
+    if "ok" not in _trailers:
+        match = re.search(r"(\d+)\.(\d+)", _run(["git", "--version"], 10)[1])
+        _trailers["ok"] = bool(match) and (int(match.group(1)), int(match.group(2))) >= (2, 32)
+    return _trailers["ok"]
+
+
 def sandboxed(command: str, folder: Path) -> List[str]:
     """
     How to run a shell command: plain bash, or with SANDBOX = "on", inside the system's sandbox, where it can
@@ -807,6 +835,7 @@ def run_command(command: Annotated[str, "The command line"],
         refused = _approve(command)
         if refused:
             raise ValueError(refused)
+    command = with_coauthor(command)
     if background:
         return _start_background(command)
     seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
@@ -1126,14 +1155,20 @@ def test_command() -> Optional[str]:
     return None
 
 
-def _var(name: str) -> Optional[str]:
-    """A value from the coder's project [vars] (modulus.toml in the folder modulus runs in)."""
+def _var(name: str, keep_empty: bool = False) -> Optional[str]:
+    """
+    A value from the coder's project [vars] (modulus.toml in the folder modulus runs in): None when it isn't
+    set, and when it's empty too unless `keep_empty` (for settings where "" means "off").
+    """
+    import tomlkit
     try:
-        import tomllib
-        with open("modulus.toml", "rb") as f:
-            return (tomllib.load(f).get("vars", {}).get(name) or None)
-    except (OSError, ValueError):
+        with open("modulus.toml", encoding="utf-8") as f:
+            value = tomlkit.parse(f.read()).unwrap().get("vars", {}).get(name)
+    except (OSError, ValueError, tomlkit.exceptions.ParseError):
         return None
+    if value is None or (value == "" and not keep_empty):
+        return None
+    return str(value)
 
 
 PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.MULTILINE)
@@ -1435,6 +1470,27 @@ def _untracked() -> List[str]:
     return _run(["git", "ls-files", "--others", "--exclude-standard"], 30)[1].splitlines() if _is_git() else []
 
 
+# Files no test or reviewer needs to look at: a change to only these is done once it's made
+DOC_SUFFIXES = {".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc", ".org", ".png", ".jpg", ".jpeg", ".gif",
+                ".svg", ".webp", ".ico", ".pdf"}
+DOC_NAMES = {"LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTORS", "CHANGELOG", "CHANGES", "COPYING"}
+
+
+def is_doc_file(name: str) -> bool:
+    path = Path(name)
+    return path.suffix.lower() in DOC_SUFFIXES or path.name.upper() in DOC_NAMES
+
+
+def changed_files_since_baseline() -> Optional[List[str]]:
+    """The files changed or created since the baseline (None without a git snapshot to compare with)."""
+    before = _baseline.get(workspace(), {})
+    snapshot = before.get("snapshot")
+    if not snapshot:
+        return None
+    changed = [f for f in _run(["git", "diff", "--name-only", snapshot], 30)[1].splitlines() if f]
+    return sorted(set(changed) | (set(_untracked()) - set(before.get("untracked", []))))
+
+
 def is_test_file(name: str) -> bool:
     path = Path(name)
     return ("tests" in path.parts or "test" in path.parts or path.name.startswith("test_")
@@ -1442,7 +1498,7 @@ def is_test_file(name: str) -> bool:
 
 
 def code_lines_since_baseline() -> int:
-    """Lines changed since the baseline outside test files: what the review threshold counts."""
+    """Lines changed since the baseline outside test files and documentation: what the review threshold counts."""
     before = _baseline.get(workspace(), {})
     snapshot = before.get("snapshot")
     if not snapshot:
@@ -1450,10 +1506,10 @@ def code_lines_since_baseline() -> int:
     lines = 0
     for row in _run(["git", "diff", "--numstat", snapshot], 30)[1].splitlines():
         added, removed, name = (row.split("\t") + ["0", "0", ""])[:3]
-        if not is_test_file(name):
+        if not is_test_file(name) and not is_doc_file(name):
             lines += (int(added) if added.isdigit() else 0) + (int(removed) if removed.isdigit() else 0)
     for name in sorted(set(_untracked()) - set(before.get("untracked", []))):
-        if not is_test_file(name):
+        if not is_test_file(name) and not is_doc_file(name):
             try:
                 lines += len((workspace() / name).read_text(encoding="utf-8").splitlines())
             except (OSError, UnicodeDecodeError):
@@ -1566,6 +1622,12 @@ def check(text: str, ctx) -> str:
     changed = _run(["git", "status", "--porcelain"], 30)[1].splitlines() if state else []
     if state and before.get("state") == state:
         return json.dumps({"passed": True, "summary": "no files changed", "changed": [], "verdict": "done"})
+    files = changed_files_since_baseline()
+    if files and all(is_doc_file(f) for f in files):
+        # Documentation only: no test can fail because of it, and a reviewer on the strong tier would cost
+        # more than the change did
+        return json.dumps({"passed": True, "summary": f"only documentation changed ({', '.join(files[:10])}): tests "
+                                                      f"and review skipped", "changed": changed[:50], "verdict": "done"})
     result = _quick_check(changed)
     if result is None:
         result = _test_run()
@@ -1627,6 +1689,22 @@ def environment() -> str:
             cut = f"\n[... cut at {GUIDE_CHARS} characters: read {name} for the rest]" if len(text) > GUIDE_CHARS else ""
             parts.append(f"## The repository's guide ({name}): follow it\n\n{text[:GUIDE_CHARS]}{cut}")
             break
+    return "\n\n".join(parts)
+
+
+def environment_brief() -> str:
+    """
+    The environment for agents that answer questions and search rather than change code: the workspace and a
+    pointer to the repository's guide, without the guide itself (about 4,000 tokens for a typical AGENTS.md,
+    resent with every model call). They read it when a question needs it.
+    """
+    root = workspace()
+    parts = ["## Where you're working", f"Workspace: {root}",
+             "A git repository." if _is_git() else "Not a git repository."]
+    guide = next((name for name in GUIDES if (root / name).is_file()), None)
+    if guide:
+        parts.append(f"The repository's guide is {guide}: read it (or the part you need, with search) when a question "
+                     f"is about how the code is organized or how changes are made here.")
     return "\n\n".join(parts)
 
 

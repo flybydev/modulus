@@ -157,3 +157,16 @@ def test_a_persisted_conversation_survives_a_restart(tmp_path):
 
     again.clear("chat-1")
     assert not list((tmp_path / "conv").glob("*.json"))
+
+
+def test_a_conversation_is_replayed_up_to_its_history_budget():
+    memory = LocalConversationMemory("chat", max_history_chars=250)
+    for n in range(5):
+        memory.append("s", "a", __import__("modulus.core.resources.memory", fromlist=["Turn"]).Turn(f"question {n} " + "x" * 50, f"answer {n} " + "y" * 50, [], 0.0 + n))
+    kept = memory.history("s", "a")
+    # Only the newest turns that fit, oldest first
+    assert [t.user.split()[1] for t in kept] == ["3", "4"]
+    # Even one turn larger than the budget is kept, so a follow-up always has the last exchange
+    tight = LocalConversationMemory("chat", max_history_chars=10)
+    tight.append("s", "a", kept[-1])
+    assert len(tight.history("s", "a")) == 1

@@ -12,13 +12,14 @@ type = "conversation"
 max_turns = 20            # turns of history the agent sees (default 20)
 ttl_minutes = 60          # sessions idle this long are forgotten (default 60)
 tool_result_chars = 300   # how much of each tool result a turn keeps for later requests (default 300)
+max_history_chars = 24000 # optional: replay only the newest turns that fit in this many characters
 persist = true            # optional: keep each session in a file under .modulus/memory/conversations/
 shared = "myapp"          # optional: every agent whose memory has this name sees one history of the session
 ```
 
 A session is whatever `session_id` the request includes; requests without one have no history. The chat page sends one for each chat, the terminal chat has one per conversation (`/new` starts another), and `--continue` reuses the last one in your folder.
 
-Each agent sees its own earlier turns, replayed as real messages, tool calls and a short version of their results included, so the model treats them as the conversation rather than background. With `shared`, agents that take turns answering the same person (a quick agent and a lead, say) all see the whole conversation; give each of them the same block. Conversation memory lives in RAM and is lost when the deployment restarts, unless it has `persist = true`. `/undo` removes the last exchange from it.
+Each agent sees its own earlier turns, replayed as real messages, tool calls and a short version of their results included, so the model treats them as the conversation rather than background. With `shared`, agents that take turns answering the same person (a quick agent and a lead, say) all see the whole conversation; give each of them the same block. Every request resends the history it replays, so in a long chat each request would cost more than the last; `max_history_chars` caps it at the newest turns that fit (the last turn is always kept). Conversation memory lives in RAM and is lost when the deployment restarts, unless it has `persist = true`. `/undo` removes the last exchange from it.
 
 ## Vector memory
 

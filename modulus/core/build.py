@@ -10,6 +10,7 @@ The provider / LLM / embedding / memory functions take one agent's blocks (Proje
 """
 import importlib.util
 import os
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from modulus.core.resources.registry import get_backend
@@ -186,6 +187,7 @@ def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingM
                 shared=bool(shared),
                 tool_result_chars=int(params.get("tool_result_chars", 300)),
                 path=persist_path,
+                max_history_chars=int(params["max_history_chars"]) if params.get("max_history_chars") else None,
             )
             if shared:
                 _shared_conversations[str(shared)] = memories[name]
@@ -331,6 +333,16 @@ def build_tools(config_data: Dict[str, Any], memories: Dict[str, Memory]) -> Dic
     return tools
 
 
+def _skill_set(params: Dict[str, Any]):
+    """The skills an agent's `skills` setting names ("all", or a list), searched for on each request."""
+    wanted = params.get("skills")
+    if not wanted:
+        return None
+    from modulus.core.skills import SkillSet
+    # Relative to the project, like every other path in its files (commands run from the project folder)
+    return SkillSet(Path("."), wanted if wanted == "all" else list(wanted), params.get("skill_dirs") or [])
+
+
 class ToolSet:
     """Several tools under one block's name (an MCP server's): an agent listing the block gets all of them."""
 
@@ -376,6 +388,7 @@ def build_agent(name: str, config_data: Dict[str, Any], reuse_memories: Optional
                       if agent_config.params.get("turn_context") else None),
         compact_at=agent_config.params.get("compact_at"),
         compact_llm=llms.get(agent_config.params["compact_llm"]) if agent_config.params.get("compact_llm") else None,
+        skills=_skill_set(agent_config.params),
     )
     return agent, memories
 

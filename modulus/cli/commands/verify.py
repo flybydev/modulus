@@ -19,6 +19,7 @@ from modulus.core.nodes.text import check_template
 from modulus.core.resources.flow import edge_targets, starts_of
 from modulus.core.resources.registry import BACKENDS
 from modulus.core.resources.tool import TOOL_NAME_PATTERN
+from modulus.core.skills import SKILL_FILE
 
 # Each check yields the problems it finds, as sentences
 
@@ -297,6 +298,8 @@ def verify_agent(resource, config) -> Iterator[str]:
 
     if not isinstance(resource.params.get("today", True), bool):
         yield "Agent has invalid 'today': true (the default) tells the model today's date, false doesn't"
+
+    yield from verify_agent_skills(resource)
 
     if not verify_prompt(resource.prompt):
         path = resource.prompt[len("@file:"):]
@@ -592,6 +595,7 @@ def verify_project(project: Project) -> List[str]:
     for name in project.agents:
         problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(project.agent_resources(name), name, memory_paths)]
     problems += verify_agent_tools(project)
+    problems += verify_skills(project)
     node_types = load_node_types(project.root)
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
     for name, flow in project.flows.items():
@@ -605,6 +609,49 @@ def verify_project(project: Project) -> List[str]:
             if other != name:
                 problems.append(f"{relative_path('deployment', name)}: port {deployment.port} is also used by "
                                 f"deployment {other}; modulus run starts every deployment, so give it another port")
+    return problems
+
+
+def verify_agent_skills(resource) -> Iterator[str]:
+    """An agent's `skills` and `skill_dirs`: the right shapes, and skills that exist where it looks."""
+    from modulus.core.skills import available
+    wanted, dirs = resource.params.get("skills"), resource.params.get("skill_dirs")
+    if dirs is not None and not (isinstance(dirs, list) and all(isinstance(d, str) for d in dirs)):
+        yield "Agent's skill_dirs should be a list of folders, like [\"@cwd/.modulus/skills\"]"
+        dirs = []
+    if wanted is None:
+        if dirs:
+            yield "Agent has skill_dirs but no skills: add skills = \"all\" or a list of skill names"
+        return
+    if wanted != "all" and not (isinstance(wanted, list) and all(isinstance(w, str) for w in wanted)):
+        yield "Agent's skills should be \"all\" or a list of skill names, like [\"release\"]"
+        return
+    if wanted == "all":
+        return
+    found = available(Path("."), dirs or [])
+    # Skills in a folder that depends on where the command starts (@cwd) can't all be known here
+    for name in wanted:
+        if name not in found and not any(str(d).startswith("@cwd") for d in dirs or []):
+            yield (f"Agent's skills names {name!r}, which isn't a skill: add skills/{name}/{SKILL_FILE} (or "
+                   f"~/.modulus/skills/{name}/{SKILL_FILE}){one_of(found)}")
+
+
+def verify_skills(project: Project) -> List[str]:
+    """Every skill folder Modulus would look in: each SKILL.md has a name, a description and instructions."""
+    from modulus.core.skills import scan, search_path
+    extra = [d for name in project.agents
+             for d in (project.agents[name].get("agent").params.get("skill_dirs") or []
+                       if project.agents[name].get("agent") is not None else [])
+             if isinstance(d, str)]
+    problems = []
+    root = Path(project.root).resolve()
+    for folder in search_path(project.root, extra):
+        for file, problem in scan(folder)[1].items():
+            try:
+                shown = file.resolve().relative_to(root).as_posix()
+            except ValueError:
+                shown = str(file).replace(str(Path.home()), "~", 1)
+            problems.append(f"{shown}: {problem}")
     return problems
 
 

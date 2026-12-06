@@ -33,13 +33,16 @@ class LocalConversationMemory(ConversationMemory):
     type = "conversation"
 
     def __init__(self, name: str, max_turns: int = 20, ttl_minutes: float = 60, shared: bool = False,
-                 tool_result_chars: int = 300, path: Optional[str] = None):
+                 tool_result_chars: int = 300, path: Optional[str] = None, max_history_chars: Optional[int] = None):
         super().__init__(name)
         # Where sessions are kept on disk, when the memory persists
         self.path = Path(path) if path else None
         self.shared = shared
         # How much of each tool call's result a turn keeps, for the agent to see in later requests
         self.tool_result_chars = tool_result_chars
+        # The most of the session an agent is sent again, in characters: the newest turns that fit. Every request
+        # resends its history, so a long chat would otherwise make each one cost more than the last
+        self.max_history_chars = max_history_chars
         self.max_turns = max_turns
         self.ttl = ttl_minutes * 60
         self.lock = threading.Lock()
@@ -92,7 +95,17 @@ class LocalConversationMemory(ConversationMemory):
             self._expire()
             key = self._key(session_id, agent)
             self._load(key)
-            return list(self._turns.get(key, ()))
+            turns = list(self._turns.get(key, ()))
+        if not self.max_history_chars:
+            return turns
+        kept, size = [], 0
+        for turn in reversed(turns):
+            size += len(turn.user) + len(turn.reply) + sum(len(str(t.get("result", ""))) + len(str(t.get("arguments", "")))
+                                                         for t in turn.tools)
+            if kept and size > self.max_history_chars:
+                break
+            kept.append(turn)
+        return list(reversed(kept))
 
     def append(self, session_id: str, agent: str, turn: Turn) -> None:
         with self.lock:

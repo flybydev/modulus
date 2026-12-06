@@ -67,6 +67,7 @@ These are the patterns Modulus is built for. Each is a few lines of TOML, and th
 - **A lead and its helpers.** An agent can hand tasks to other agents as tools: a lead on a strong model passes searches and mechanical work to agents on cheaper ones, and keeps its own context for the decisions. Several read-only helpers run in parallel.
 - **Checks without a model.** Python function steps decide what models shouldn't: whether the tests pass, whether the output parses, whether a number is in range. Their answer routes the flow.
 - **People in the loop.** A tool can stop and ask the person running the request, and wait for the answer: to approve a command, pick an option, or settle something only they know.
+- **Skills.** Instructions an agent loads only when a task needs them, in `SKILL.md` folders: procedures, checklists and scripts that would otherwise bloat every prompt.
 - **Tools from anywhere.** Python functions become tools with a JSON Schema made from their type hints; an MCP server's tools join an agent with one block; HTTP steps call any API.
 - **Memory.** Conversation memory for follow-ups (kept on disk if you like), and vector memory that recalls notes and documents by meaning.
 
@@ -193,8 +194,8 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
    - `explore`, on the cheap tier: searches and surveys across many files, reported back with file and line references. Several run at the same time when the lead asks for them in one turn.
    - `delegate`: a well-specified change, made by a cheaper agent that can edit and run commands.
    - `review`: a second opinion on the change so far.
-4. **The check.** After a change, the changed modules' own tests run first (`tests/test_<module>.py`, for pytest), so a change that breaks them goes back in seconds; then the whole suite. Only failures the change caused count: when something fails, the same tests run on the snapshot from before the change, in a temporary git worktree, to tell new failures from old ones. Failures are read from pytest, go test, cargo test, Jest and Vitest output. New failures send the lead back, up to three times.
-5. **The review.** A change of 60 lines or more, test files not counted, is read by a reviewer agent on the strong tier, which gets the diff with its task (so it doesn't spend turns finding it) and either approves it or sends it back with what's wrong. That happens once per request; after a revision, the tests decide.
+4. **The check.** After a change, the changed modules' own tests run first (`tests/test_<module>.py`, for pytest), so a change that breaks them goes back in seconds; then the whole suite. Only failures the change caused count: when something fails, the same tests run on the snapshot from before the change, in a temporary git worktree, to tell new failures from old ones. Failures are read from pytest, go test, cargo test, Jest and Vitest output. New failures send the lead back, up to three times. A change to documentation only (Markdown, text, images, LICENSE and the like) skips the tests and the review: nothing there can break them.
+5. **The review.** A change of 60 lines or more, test files and documentation not counted, is read by a reviewer agent on the strong tier, which gets the diff with its task (so it doesn't spend turns finding it) and either approves it or sends it back with what's wrong. That happens once per request; after a revision, the tests decide.
 6. **Sent back, it carries on.** The lead keeps its whole conversation across rounds, with everything it already read, so a fix after a failed check doesn't start from scratch, and the provider's prompt cache still covers what came before.
 
 The repository's `AGENTS.md` (or `CLAUDE.md`) is in every agent's system prompt. The state of the files (branch, uncommitted changes, recent commits, the todo list) comes after each request instead, so the system prompt stays the same from one request to the next and providers that cache prompts can reuse it.
@@ -215,6 +216,11 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in every agent's system prompt.
 | `todo_write` | The task's todo list, shown with each request. |
 | `ask_user` | A question for you, with choices when there are clear options. |
 | `web_fetch` | A page on the public web (documentation, a changelog, an issue) as text, under its title. |
+| `load_skill` | A skill's instructions, when a request matches one: see below. |
+
+**Skills.** Repeatable procedures (how this repository cuts a release, writes a migration, deploys) can live as skills: a folder with a `SKILL.md` of instructions, in the repository's `.modulus/skills/` (or `.claude/skills/`, so Claude Code skills work as they are) or in `~/.modulus/skills/` for every repository. The coder sees only each skill's name and description, and loads the instructions when a request needs them, so a skill costs nothing on the requests that don't. Ask it to write one ("make a skill for how we release"): the home project comes with a `new-skill` skill that tells it how. See [Agents: skills](docs/agents.md#skills).
+
+**Commits.** When you ask it to commit, it writes the message in the repository's style, and adds a `Co-authored-by: Modulus Code <modulus@flybyrobotics.com>` trailer. You stay the author and the committer, and Modulus Code shows as a co-author (`COMMIT_COAUTHOR` in `modulus.toml` changes it; `""` turns it off).
 
 ### Safety and permissions
 
@@ -246,6 +252,7 @@ The price of a coding request is mostly its prompt (everything read so far, rese
 - **The right model for each part.** Routing and searching on the cheap tier, the lead and small changes on the mid tier, the reviewer on the strong tier, where careful judgment matters most.
 - **Find before reading.** `search` can list only the matching files, `outline` shows a file's structure, and `read_file` reads part of a file; broad surveys go to `explore`, which reports back a summary rather than filling the lead's context.
 - **Fewer turns.** Read-only tool calls asked for in one turn run at the same time, independent edits go in one turn, and the tests run once after a change (and on the old snapshot only when something fails).
+- **Lighter questions.** The agents that answer questions and search get a pointer to the repository's guide rather than the guide itself, and read it only when a question needs it: a simple question costs about a third of what a change does per model call. The chat history each request replays is capped (`max_history_chars`), so a long chat doesn't make every request dearer.
 - **Shorter prompts.** Older tool results are cleared once a request's prompt reaches its limit (`compact_at`), and the work is summarized by the cheap tier if that's not enough.
 - **Budgets.** Each request may spend $5 (`max_cost` in `flows/code.toml`); `/budget` changes it for a chat. A helper agent's spending counts toward the lead's.
 
@@ -270,9 +277,10 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` | Where each key is: `@env:NAME`, `@file:path` or `@file:path#NAME`. Empty: the provider's usual environment variable. |
 | `GCP_PROJECT`, `GCP_LOCATION` | For Vertex AI. |
 | `TEST_COMMAND` | How to run the repository's tests (empty: found from its files). |
-| `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests not counted; `0` never), and how many times per request (1). |
+| `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests and docs not counted; `0` never), and how many times per request (1). |
 | `WEB_FETCH` | `ask` (once per site), `allow` or `off`. |
 | `SANDBOX` | `on` to run commands in the operating system's sandbox. |
+| `COMMIT_COAUTHOR` | The co-author added to its commits (default `Modulus Code <modulus@flybyrobotics.com>`; `""` for none). |
 
 `CODER_WORKSPACE` in the environment points it at a folder other than the one you're in.
 

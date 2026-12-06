@@ -7,6 +7,9 @@ llm = "mid"
 context = "functions/code.environment"
 turn_context = "functions/code.now"
 tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "todo_write", "ask_user", "explore", "delegate", "review", "web_fetch", "read_process", "stop_process"]
+# Skills: the home project's skills/, and the repository's own (.modulus/skills, .claude/skills)
+skills = "all"
+skill_dirs = ["@cwd/.modulus/skills", "@cwd/.claude/skills"]
 memory = ["session"]
 max_tool_iterations = 80
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
@@ -52,6 +55,8 @@ persist = true
 ttl_minutes = 10080
 # Enough of each tool result for follow-ups to build on what was read and run
 tool_result_chars = 2000
+# The most of the chat each request is sent again: the newest turns that fit (about 6,000 tokens)
+max_history_chars = 24000
 
 # Agents it hands work to. Each starts from the task alone, on its own (cheaper) model
 [tool.explore]

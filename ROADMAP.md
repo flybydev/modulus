@@ -17,8 +17,8 @@ chat. Around them:
   thinking, prompt caching (Anthropic), fallbacks between models, images in tool results, and prices
   with budgets at every level.
 - **Tools:** Python functions (schemas from type hints), MCP servers (stdio and streamable HTTP, a
-  hand-written client), other agents (in parallel when read-only), vector memory tools, and asking the
-  person running the request.
+  hand-written client), other agents (in parallel when read-only), vector memory tools, skills
+  (`SKILL.md` folders loaded on demand), and asking the person running the request.
 - **Running:** parallel steps, concurrent conversations, checkpoints and resume, run history and
   replay, live reload (Apply), one-request mode for any deployment (`-p`, `--continue`), project-
   declared first-run setup (`[setup]`), evals.
@@ -109,8 +109,9 @@ The coder is an ordinary application in the home template; new needs become gene
 - **Run it on Claude.** Every live measurement so far used Gemini 4 on Vertex AI. Run the eval with
   the Anthropic tiers and compare cost per finished task. The Anthropic and OpenAI adapters' image
   passing has only been tested against stand-ins.
-- **Prompt caching on Gemini.** Gemini 4 on Vertex AI's global endpoint reported no implicit cache
-  hits in testing (4K to 15K token prefixes, sent again seconds apart). Explicit context caching
+- **Prompt caching on Gemini.** On Vertex AI's global endpoint, gemini-4-neon reported implicit cache
+  hits in a coder run, but gemini-4-hydrogen and gemini-4-carbon (the default lead and reviewer) reported
+  none in testing (4K to 15K token prefixes, sent again seconds apart). Explicit context caching
   (`client.caches.create` for a stable system prompt and tools, refreshed on change) could cut the
   input cost of long tool loops substantially.
 - **Server-side context editing for Claude** instead of client-side compaction: keeps thinking blocks

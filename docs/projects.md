@@ -17,6 +17,7 @@ A Modulus project is a folder of TOML files. File names are the names things are
 ├── prompts/                prompt files (prompt = "@file:prompts/researcher.prompt")
 ├── functions/              Python functions used as tools, function steps and conditions
 ├── nodes/                  your own node types, one folder each (optional)
+├── skills/                 skills the project's agents can load, one folder each with a SKILL.md (optional)
 ├── evals/                  eval files for `modulus eval` (optional)
 ├── permissions.toml        the coder's command rules (home project, optional)
 └── .modulus/               runtime state: memories, run history, eval results, sessions (git-ignored)

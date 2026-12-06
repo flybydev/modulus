@@ -3,9 +3,13 @@ description = "Answers questions about the code without changing it"
 prompt = "@file:prompts/coder_ask.prompt"
 llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
-context = "functions/code.environment"
+# The workspace, and where its guide is: questions and searches read the guide only when they need it
+context = "functions/code.environment_brief"
 turn_context = "functions/code.now"
 tools = ["read_file", "outline", "list_files", "search", "run_command"]
+# Skills: the home project's skills/, and the repository's own (.modulus/skills, .claude/skills)
+skills = "all"
+skill_dirs = ["@cwd/.modulus/skills", "@cwd/.claude/skills"]
 memory = ["session"]
 max_tool_iterations = 25
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
@@ -38,6 +42,8 @@ persist = true
 ttl_minutes = 10080
 # Enough of each tool result for follow-ups to build on what was read and run
 tool_result_chars = 2000
+# The most of the chat each request is sent again: the newest turns that fit (about 6,000 tokens)
+max_history_chars = 24000
 
 [tool.read_file]
 type = "function"

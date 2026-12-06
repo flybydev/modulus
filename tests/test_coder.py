@@ -558,10 +558,44 @@ def test_an_image_from_a_tool_reaches_each_provider_in_its_own_format():
                     reason="sandbox-exec is macOS's")
 def test_with_the_sandbox_on_commands_write_only_in_the_workspace(repo, tmp_path, monkeypatch):
     run = code("run_command")
-    monkeypatch.setitem(run.__globals__, "_var", lambda name: "on" if name == "SANDBOX" else None)
+    monkeypatch.setitem(run.__globals__, "_var", lambda name, **kw: "on" if name == "SANDBOX" else None)
     outside = Path.home() / f".modulus-sandbox-test-{os.getpid()}"
     with asking(lambda question, choices: "yes"):
         assert run("touch inside.txt").startswith("exit code 0")
         blocked = run(f"touch {outside}")
     assert (repo / "inside.txt").exists()
     assert not blocked.startswith("exit code 0") and not outside.exists()
+
+
+def test_commits_name_modulus_code_as_co_author_not_author(repo):
+    with_coauthor = code("with_coauthor")
+    trailer = "--trailer 'Co-authored-by: Modulus Code <modulus@flybyrobotics.com>'"
+    assert with_coauthor('git commit -m "Fix add"') == f'git commit {trailer} -m "Fix add"'
+    assert with_coauthor("git add -A && git -c core.editor=true commit -qm x") == \
+        f"git add -A && git -c core.editor=true commit {trailer} -qm x"
+    assert with_coauthor("git status") == "git status" and with_coauthor("git commit-tree x") == "git commit-tree x"
+    # A real commit: the person stays the author and committer, Modulus Code is the co-author
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    with asking(lambda question, choices: "yes"):
+        code("run_command")('git -c user.name=Person -c user.email=p@x.org commit -qam "Fix add"')
+    log = subprocess.run(["git", "log", "-1", "--format=%an|%cn|%B"], cwd=repo, capture_output=True, text=True).stdout
+    assert log.startswith("Person|Person|Fix add") and "Co-authored-by: Modulus Code <modulus@flybyrobotics.com>" in log
+
+
+def test_a_change_to_documentation_only_skips_the_tests_and_the_review(coder, repo):
+    script, agents = coder
+    long_doc = "".join(f"- step {n}\n" for n in range(80))
+    flow = script(coder=[tool_call("write_file", path="RELEASE.md", content=long_doc), "Wrote RELEASE.md"],
+                  coder_review=[])
+    result = flow.run("@task write a release checklist to RELEASE.md", session_id="s")
+    assert result.output == "Wrote RELEASE.md"
+    check = next(s for s in result.trace if s["step"] == "check")
+    assert "only documentation changed (RELEASE.md)" in check["output"]
+    assert agents["coder_review"].llm.messages == []
+
+
+def test_question_agents_get_a_pointer_to_the_guide_not_the_guide(repo):
+    (repo / "AGENTS.md").write_text("# Guide\n" + "Long conventions. " * 500)
+    brief = code("environment_brief")()
+    assert "The repository's guide is AGENTS.md" in brief and "Long conventions" not in brief
+    assert "Long conventions" in code("environment")()

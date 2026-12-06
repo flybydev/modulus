@@ -56,6 +56,9 @@ TEST_BASELINE = "true"
 # "on": the coder's commands run in the system's sandbox, able to write only in the workspace and temporary
 # folders (sandbox-exec on macOS, bwrap on Linux)
 SANDBOX = "off"
+# The co-author the coder adds to its commits (a Co-authored-by trailer), as "Name <email>"; "" for none.
+# You stay the author and the committer
+COMMIT_COAUTHOR = "Modulus Code <modulus@flybyrobotics.com>"
 # Whether the coder may read web pages: "ask" (once per site), "allow" or "off"
 WEB_FETCH = "ask"
 # Changes of at least this many lines are read by the reviewer agent before the coder reports them ("0": never)
@@ -83,8 +86,8 @@ efforts = [
 # What models cost, in dollars per million tokens, for the costs `modulus run` shows and for max_cost
 # budgets (Claude's are built in). From published price lists in December 2026 (standard rates, global
 # endpoint); correct them if they've changed. cached_input applies to the input Google reports as read from
-# its cache. In December 2026 Gemini 4 on Vertex AI's global endpoint reported none (tested with 4K to 15K
-# token prefixes, sent again seconds apart), so expect to pay the full input price there.
+# its cache. In December 2026, on Vertex AI's global endpoint, gemini-4-neon reported cached input in tool loops,
+# while gemini-4-hydrogen and gemini-4-carbon reported none (4K to 15K token prefixes, sent again seconds apart).
 # Long prompts (over 200K tokens) can cost more than this.
 [prices]
 "gemini-4-hydrogen" = { input = 1.50, output = 7.50, cached_input = 0.075 }

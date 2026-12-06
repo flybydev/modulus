@@ -99,6 +99,8 @@ const KIND_DEFS = {
           { key: "max_cost", kind: "number", placeholder: "1.00", hint: "The most one request may cost, in dollars, with the agents it hands tasks to" },
           { key: "compact_at", kind: "number", placeholder: "150000", hint: "Once a request's prompt has this many tokens, older work in it is shortened" },
           { key: "context", kind: "string", placeholder: "functions/file.fn", function_path: true, hint: "A function whose text joins the system prompt: what rarely changes, like a repository's guide" },
+          { key: "skills", kind: "list", placeholder: '["release"]', hint: "Skills it may load (folders with a SKILL.md in skills/ or ~/.modulus/skills/); write skills = \"all\" in the file for every one" },
+          { key: "skill_dirs", kind: "list", placeholder: '["@cwd/.modulus/skills"]', hint: "More folders to find skills in (@cwd: the folder the command was started in)" },
           { key: "turn_context", kind: "string", placeholder: "functions/file.fn", function_path: true, hint: "A function whose text is added to each new message: what changes, like uncommitted files. The system prompt stays the same, so the provider's cache keeps working" },
         ],
         defaults: () => ({ llm: "", tools: [] }),

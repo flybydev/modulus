@@ -10,7 +10,7 @@ Every command works on the project in the current folder when it has a `modulus.
 | `modulus init <folder>` | Create a project in a folder, with a working example: a researcher, analyst and verifier in a loop, served on port 8080. |
 | `modulus new <name>` | Add an empty deployment to the project (`--description` for its one-line summary). |
 | `modulus config [deployment]` | Edit a deployment, its flows and agents as node graphs in the browser. `--all` shows every file; `--port`, `--no-open`, `--host`, `--allow-host`. See [the editor](editor.md). |
-| `modulus verify` | Check every agent, flow and deployment, with one sentence per problem naming the file and the fix. `--online` also checks that Ollama servers are reachable and their models pulled. |
+| `modulus verify` | Check every agent, flow, deployment and skill, with one sentence per problem naming the file and the fix. `--online` also checks that Ollama servers are reachable and their models pulled. |
 | `modulus show` | List the project's agents, flows and deployments. |
 
 ## Running

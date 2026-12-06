@@ -3,7 +3,8 @@ description = "Searches the code and reports what it found, with file and line r
 prompt = "@file:prompts/coder_explore.prompt"
 llm = "cheap"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
-context = "functions/code.environment"
+# The workspace, and where its guide is: questions and searches read the guide only when they need it
+context = "functions/code.environment_brief"
 tools = ["read_file", "outline", "list_files", "search", "run_command", "web_fetch"]
 max_tool_iterations = 25
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work

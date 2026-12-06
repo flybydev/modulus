@@ -52,6 +52,8 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 | `compact_llm` | An `[llm.<name>]` block in the file that writes those summaries, so a cheaper model does it. |
 | `context` | A function (`"functions/<file>.<fn>"`) whose text joins the system prompt on every request: what rarely changes, like a repository's guide. |
 | `turn_context` | A function whose text is added after each new message instead: what changes between requests, like uncommitted files or a todo list. Providers that cache prompts cache a conversation by its start, so changing text in the system prompt would lose the cache every time. Memory saves the message without it. |
+| `skills` | The [skills](#skills) it may load: `"all"`, or a list of names. |
+| `skill_dirs` | More folders to find skills in, after the home and project ones (`@cwd` is the folder the command was started in). |
 | `today` | Tell the model today's date (default `true`); it doesn't know it otherwise. |
 | `remember` | `"exchanges"` (the default) saves each request and answer to its vector memories; `"none"` doesn't. |
 
@@ -217,6 +219,41 @@ The other agent starts from the task alone, with its own model, prompt and tools
 ### Vector memory tools
 
 `vector_lookup` (search a memory) and `memory_write` (save to one) give the model direct access to a vector memory. See [Memory](memory.md#tools).
+
+## Skills
+
+A skill is instructions an agent loads only when a task needs them: how to cut a release in this repository, how to fill in a PDF form, how to write a migration. Unlike the prompt, a skill costs nothing on requests that don't use it. Skills use the Agent Skills format, so ones written for other tools (Claude Code's, for example) work unchanged.
+
+Each skill is a folder named after it, with a `SKILL.md`:
+
+```
+~/.modulus/skills/
+  release/
+    SKILL.md          frontmatter and instructions
+    checklist.md      optional: more material the instructions point to
+    bump_version.py   optional: a script the instructions say to run
+```
+
+```markdown
+---
+name: release
+description: Cut a release of this repository: bump the version, update the changelog, tag. Use when asked to release or publish.
+---
+
+1. Run `python {skill_dir}/bump_version.py <part>`.
+2. Add the changes since the last tag to CHANGELOG.md, following checklist.md.
+3. Commit, then tag `v<version>`.
+```
+
+Give an agent skills with `skills = "all"` or `skills = ["release", "pdf-forms"]`. Then:
+
+1. Its system prompt lists each skill's name and description, and nothing else. The description is all the model sees when choosing, so say what the skill does and when to use it.
+2. When a request matches, the model calls `load_skill("release")`, which returns the instructions, the skill's folder (`{skill_dir}` in the instructions becomes its path) and its other files.
+3. It reads those files and runs those scripts with its own tools (`read_file`, `run_command`), under its usual permissions, only when the instructions call for them.
+
+Skills are found in the home project's `skills/` (every project), the project's own `skills/`, and the folders `skill_dirs` names, in that order; a skill found later replaces one of the same name found earlier. The coder adds the repository's `.modulus/skills/` and `.claude/skills/`, so a team can keep skills with its code. Folders are read again when a `SKILL.md` changes, so a new or edited skill takes effect on the next request, without Apply.
+
+`modulus verify` checks every skill folder it would search (each needs a `SKILL.md` whose frontmatter has a `name` matching the folder, in lowercase letters, digits and hyphens, a description under 1024 characters, and instructions after it), and every agent's `skills`. Treat a skill from a repository you cloned like its AGENTS.md: it's instructions someone else wrote.
 
 ## Working with documents
 
