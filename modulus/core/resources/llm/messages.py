@@ -36,13 +36,16 @@ class Image:
 
 class ToolOutput(str):
     """
-    A tool's text with images attached: a tool returns ToolOutput("screenshot of the page", images=[...])
-    and the model gets both, in the format its provider takes. Anywhere else it's the text.
+    A tool's text with extras attached: images the model gets with it, in the format its provider takes
+    (ToolOutput("screenshot of the page", images=[...])), and a `diff` (unified diff text) of a change the
+    tool made, for the person watching: the terminal chat shows it with line numbers. The model gets only
+    the text and the images. Anywhere else it's the text.
     """
 
-    def __new__(cls, text: str, images: Optional[List[Image]] = None):
+    def __new__(cls, text: str, images: Optional[List[Image]] = None, diff: Optional[str] = None):
         value = super().__new__(cls, text)
         value.images = list(images or [])
+        value.diff = diff
         return value
 
 
@@ -53,8 +56,9 @@ class ToolResult:
     name: str
     content: str
     is_error: bool = False
-    # Images to show the model with the text (see ToolOutput)
+    # Images to show the model with the text, and a diff of the change it made for the person (see ToolOutput)
     images: List[Image] = field(default_factory=list)
+    diff: Optional[str] = None
 
 
 @dataclass

@@ -222,12 +222,26 @@ def sandboxed(command: str, folder: Path) -> List[str]:
             "bash", "-c", command]
 
 
+def _progress() -> Optional[Callable[[str], None]]:
+    """Where a long command's latest output line goes, for the person watching: the running agent's events, or the flow step's log."""
+    from modulus.core.resources.agent import running_agent
+    agent = running_agent()
+    if agent is not None and agent.on_event is not None:
+        return lambda text: agent.on_event({"event": "log", "text": text})
+    return _step_log.get("now")
+
+
+# A flow step's log (ctx.log), set by the steps that run commands (check), for their progress
+_step_log: Dict[str, Callable[[str], None]] = {}
+
+
 def run_process(command: str, folder: Path, timeout: float, stopped: Optional[Callable[[], bool]] = None,
-                env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
+                env: Optional[Dict[str, str]] = None, progress: Optional[Callable[[str], None]] = None) -> Tuple[int, str]:
     """
     Run a shell command in its own process group, so it and everything it starts can be stopped at once:
     when `stopped()` turns true (the request was stopped) or it runs past `timeout` seconds. Returns the
     exit code and output (stdout and stderr together). Raises Stopped, or TimeoutError with the output so far.
+    `progress` gets the latest line of output now and then (at most twice a second), for the person watching.
     """
     import signal
     import threading
@@ -237,7 +251,19 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Optional[Ca
                                stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
                                env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1", **(env or {})})
     output: List[str] = []
-    reader = threading.Thread(target=lambda: output.extend(process.stdout), daemon=True)
+    progress = progress if progress is not None else _progress()
+
+    def read() -> None:
+        shown = 0.0
+        for line in process.stdout:
+            output.append(line)
+            if progress is not None and line.strip() and time.monotonic() - shown >= 0.5:
+                shown = time.monotonic()
+                try:
+                    progress(line.strip()[:200])
+                except Exception:
+                    pass        # the screen is only watching: never fail the command for it
+    reader = threading.Thread(target=read, daemon=True)
     reader.start()
 
     def kill() -> None:
@@ -538,6 +564,13 @@ def _may_edit(file: Path, creating: bool) -> None:
                          f"read it again first")
 
 
+def _diff(path: str, before: str, after: str) -> str:
+    """A unified diff of a change, for the person watching (the model gets the snippet instead)."""
+    import difflib
+    return "\n".join(difflib.unified_diff(before.splitlines(), after.splitlines(), f"a/{path}", f"b/{path}",
+                                          n=2, lineterm=""))
+
+
 def _snippet(text: str, at: int, new: str) -> str:
     """The lines around a change, numbered, to check it landed where it should."""
     first = text[:at].count("\n")
@@ -563,7 +596,8 @@ def edit_file(path: Annotated[str, "File, relative to the workspace"],
     _write_exact(file, updated)
     _read[file] = file.stat().st_mtime_ns
     what = f"Replaced {count} occurrences in {path}" if replace_all else f"Edited {path}"
-    return f"{what}:\n{_snippet(updated, at, new)}"
+    from modulus.core.resources.llm.messages import ToolOutput
+    return ToolOutput(f"{what}:\n{_snippet(updated, at, new)}", diff=_diff(path, text, updated))
 
 
 def _read_exact(file: Path) -> str:
@@ -613,6 +647,7 @@ def multi_edit(path: Annotated[str, "File, relative to the workspace"],
     if not edits:
         raise ValueError("no edits given")
     text = _read_exact(file)
+    original = text
     landed = []
     for n, change in enumerate(edits, 1):
         if not isinstance(change, dict) or "old" not in change or "new" not in change:
@@ -624,7 +659,9 @@ def multi_edit(path: Annotated[str, "File, relative to the workspace"],
         landed.append((at, put))
     _write_exact(file, text)
     _read[file] = file.stat().st_mtime_ns
-    return f"Made {len(edits)} edits to {path}:\n" + "\n...\n".join(_snippet(text, at, put) for at, put in landed)
+    from modulus.core.resources.llm.messages import ToolOutput
+    return ToolOutput(f"Made {len(edits)} edits to {path}:\n" + "\n...\n".join(_snippet(text, at, put) for at, put in landed),
+                      diff=_diff(path, original, text))
 
 
 @function("Create a file, or replace all of an existing one (read it first). For changing part of a file, "
@@ -636,10 +673,13 @@ def write_file(path: Annotated[str, "File, relative to the workspace"],
         raise ValueError(f"{path} is a folder")
     existed = file.is_file()
     _may_edit(file, creating=not existed)
+    before = file.read_text(encoding="utf-8", errors="replace") if existed else ""
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(content, encoding="utf-8")
     _read[file] = file.stat().st_mtime_ns
-    return f"{'Replaced' if existed else 'Created'} {path} ({len(content.splitlines())} lines)"
+    from modulus.core.resources.llm.messages import ToolOutput
+    return ToolOutput(f"{'Replaced' if existed else 'Created'} {path} ({len(content.splitlines())} lines)",
+                      diff=_diff(path, before, content))
 
 
 # ---------------------------------------------------------------------------
@@ -1274,6 +1314,9 @@ def related_tests(changed: List[str]) -> List[str]:
 
 
 def _run_tests_in(folder: Path, command: str) -> dict:
+    report = _progress()
+    if report is not None:
+        report(f"running the tests: {command}" + ("" if folder == workspace() else " (on the files from before the change)"))
     try:
         code, output = run_process(command, folder, TEST_TIMEOUT, _stop_flag() or _step_stopped.get("now"))
         output = output.rstrip()
@@ -1461,6 +1504,8 @@ def baseline(text: str, ctx) -> str:
     """
     route = _route_from(ctx)
     root = workspace()
+    if ctx is not None and hasattr(ctx, "log"):
+        _step_log["now"] = ctx.log
     # A new task: the last one's todo list and plan don't apply to it
     _todos.pop(root, None)
     _plans.pop(root, None)
@@ -1658,6 +1703,8 @@ def check(text: str, ctx) -> str:
     root = workspace()
     if ctx is not None and hasattr(ctx, "stopped"):
         _step_stopped["now"] = ctx.stopped
+    if ctx is not None and hasattr(ctx, "log"):
+        _step_log["now"] = ctx.log
     before = _baseline.get(root, {})
     state = _tree_state()
     changed = _run(["git", "status", "--porcelain"], 30)[1].splitlines() if state else []

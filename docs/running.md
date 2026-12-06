@@ -29,7 +29,16 @@ With `-p`, only the answer goes to stdout (progress goes to stderr), and the exi
 
 ## Chatting in the terminal
 
-A deployment with a `terminal` node chats in the terminal, in the style of Claude Code. Type a message at the `>` prompt. As the flows work you see each step (`⏺ planner`), each tool its agent calls and the start of what came back (`⏺ read_file(textstats.py)`, `⎿ ...`), how long it thought (`✻ Thought for 4s`), and where its answer went (`⎿ approved → done`). Steps of an inner flow are indented under it. A status line shows what's running, for how long, the tokens written and the cost so far. The reply is rendered as Markdown.
+A deployment with a `terminal` node chats in the terminal, in the style of Claude Code. Type a message at the `>` prompt. As the flows work you see each step (`⏺ planner`; agents in orange, steps without a model in blue), each tool its agent calls and the start of what came back (`⏺ read_file(textstats.py)`, `⎿ ...`), how long it thought (`✻ Thought for 4s`), and where its answer went (`⎿ approved → done`). Steps of an inner flow are indented under it, and the request's steps are spaced apart. A change a tool made (the coder's edits) shows as a diff: line numbers, added lines on green and removed lines on red, with a count of each.
+
+While it works, the status line at the bottom shows:
+
+- the steps so far, done and running (`rules ✓ › triage ✓ › lead ●`);
+- what's happening, in words, with how long it's been going on: `coder is running run_tests  42s`, `coder is thinking  12s`, `coder is waiting for its model`;
+- the latest line of a long command's or test run's output (`........ [ 61%]`), so a slow step visibly gets somewhere;
+- the time so far, the running agent's turn and context, the tokens sent and written, and the cost.
+
+A tool can attach a diff to its result for the screen (`ToolOutput(text, diff=...)`, see [Agents](agents.md#python-functions)), and a long-running tool or function step can report progress through `ctx.log(text)` or a `log` event. The reply is rendered as Markdown.
 
 Ctrl+C stops a reply at once, including any command a tool is running (twice at the prompt to leave; Ctrl+D leaves too). Before each message, files you've changed are reloaded, so edits take effect without a restart.
 

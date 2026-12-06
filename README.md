@@ -141,7 +141,7 @@ modulus code -p "..." --output-format json --max-cost 1   # the answer with its 
 modulus code --setup                  # ask the setup questions again
 ```
 
-Type a request at the `>` prompt. As it works you see each step, each tool call with the start of what came back, how long the model thought, and where the work went next, with a status line showing what's running, for how long, and what it has cost so far. Ctrl+C stops it at once, including any command it's running and everything that command started.
+Type a request at the `>` prompt. As it works you see each step, each tool call with the start of what came back, and every edit as a diff with line numbers (added lines on green, removed on red). The status line shows the steps so far (`rules ✓ › triage ✓ › lead ●`), what's happening in words (`coder is running run_tests  42s`, `coder is thinking  12s`) with the latest line of a long command's output, and the time, tokens and cost so far. Ctrl+C stops it at once, including any command it's running and everything that command started.
 
 A request can start with a word that decides who handles it:
 

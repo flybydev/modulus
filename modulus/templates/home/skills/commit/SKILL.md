@@ -45,13 +45,12 @@ Errors with a 4xx status now fail at once and go to on_error.
 
 ## 4. Commit
 
-Pass the subject and the body as separate `-m` arguments, so the line breaks survive:
+Write the message to a file with `write_file`, then commit from the file:
 
-```
-git commit -m "Stop retrying HTTP steps on client errors" -m "A 404 or 422 can't succeed on a second try, but the step retried it
-until it ran out of attempts, which slowed failing flows by up to 30s.
-Errors with a 4xx status now fail at once and go to on_error."
-```
+1. `write_file` with path `.git/MODULUS_COMMIT_MSG` and the whole message as its content: the subject, a blank line, the body.
+2. `git commit -F .git/MODULUS_COMMIT_MSG`
+
+Don't put the message on the command line (`git commit -m "..."`): the shell changes `$` signs, backticks and `!` inside it (`$0.42` becomes `-bash.42`), so the commit says something you didn't write.
 
 Don't add a Co-authored-by line: Modulus adds its own. Don't amend, rebase, force or push unless the person asked.
 

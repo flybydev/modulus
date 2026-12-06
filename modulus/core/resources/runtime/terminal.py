@@ -24,7 +24,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from rich.console import Console, Group
 from rich.live import Live
@@ -41,7 +41,18 @@ from modulus.core.resources.human import asking, pick
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
 
+# Colors, chosen to read on dark and light terminals alike: agents in the accent, steps without a model in
+# blue, tools in green; added and removed lines with their own background (and foreground, so the text stays
+# readable whatever the terminal's own colors are)
 ACCENT = "#d97757"
+NODE = "#5f9ed7"
+TOOL = "#5faf5f"
+DONE = "#5faf5f"
+ADDED = "#e3f7e3 on #1e4d2b"
+REMOVED = "#fbe3e3 on #5c2328"
+# Lines of a change shown in the chat (the rest is summarized), and of a new file
+DIFF_LINES = 40
+NEW_FILE_LINES = 12
 HELP = [
     ("/new", "start a new conversation (agents with conversation memory forget this one)"),
     ("/trace", "every step of the last reply: inputs, tool calls, outputs and routes"),
@@ -111,6 +122,56 @@ def without_route(text: str) -> str:
     return ROUTE_LINE.sub("", text or "").strip()
 
 
+HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def diff_lines(diff: str, width: int, limit: int = DIFF_LINES) -> Tuple[List[Text], int, int]:
+    """
+    A unified diff as lines to print: each with its line number (the old file's for a removed line, the
+    new file's otherwise), a + or -, and a background for changes. Returns the lines (cut at `limit`, with a
+    note of the rest), and how many lines were added and removed.
+    """
+    rows: List[Text] = []
+    added = removed = 0
+    old = new = 0
+    body = [l for l in diff.splitlines() if not l.startswith(("--- ", "+++ "))]
+    changes = [l for l in body if not HUNK.match(l)]
+    # A new file is all additions: its first lines are enough to see what it is
+    created = bool(changes) and all(l.startswith("+") for l in changes)
+    cap = NEW_FILE_LINES if created else limit
+    shown = 0
+    for line in body:
+        match = HUNK.match(line)
+        if match:
+            old, new = int(match.group(1)), int(match.group(2))
+            if rows and shown < cap:
+                rows.append(Text("     ⋮", style="dim"))
+            continue
+        sign, rest = line[:1], line[1:]
+        if sign == "+":
+            added += 1
+            number, style, new = new, ADDED, new + 1
+        elif sign == "-":
+            removed += 1
+            number, style, old = old, REMOVED, old + 1
+        else:
+            number, style, old, new = new, "dim", old + 1, new + 1
+        if shown >= cap:
+            continue
+        shown += 1
+        room = max(10, width - 6)
+        # Cut, not squeezed: a diff's indentation is part of what it shows
+        content = f"{sign if sign in '+-' else ' '} {rest}".expandtabs(4)
+        content = content if len(content) <= room else content[:room - 1] + "…"
+        row = Text(f"{number:>4} ", style="dim")
+        # Changed lines get their background across the width, so a change stands out at a glance
+        row.append(content.ljust(room) if style != "dim" else content, style=style)
+        rows.append(row)
+    if shown < len(changes):
+        rows.append(Text(f"     … {len(changes) - shown} more lines", style="dim"))
+    return rows, added, removed
+
+
 @dataclass
 class Running:
     """A step that's running, and what it's doing now."""
@@ -121,6 +182,8 @@ class Running:
     depth: int
     started: float
     tool: Optional[str] = None
+    tool_args: str = ""
+    tool_started: Optional[float] = None
     log: Optional[str] = None
     thinking: str = ""
     think_started: Optional[float] = None
@@ -148,6 +211,9 @@ class Activity:
         # Not on screen (a log file): each step gets the time it started, to follow a long run
         self.timestamps = not console.is_terminal
         self.running: List[Running] = []
+        # The request's top-level steps so far, for the line of steps above the status: [name, "running" |
+        # "done" | "error"]
+        self.trail: List[List[str]] = []
         self.started = time.monotonic()
         self.steps = 0
         self.output_tokens = 0
@@ -215,8 +281,15 @@ class Activity:
             details.append(str(e.get("type")))
         if (e.get("round") or 1) > 1:
             details.append(f"round {e['round']}")
+        if depth == 0:
+            # A little air between the request's steps
+            if self.trail:
+                self.console.print()
+            self.trail.append([e.get("step") or name, "running"])
         when = time.strftime("%H:%M:%S ") if self.timestamps else ""
-        self._print(depth, (when, "dim"), ("⏺ ", ACCENT), (name, "bold"), ("  " + " · ".join(details) if details else "", "dim"))
+        color = ACCENT if is_agent else NODE
+        self._print(depth, (when, "dim"), ("⏺ ", color), (name, f"bold {color}" if is_agent else "bold"),
+                    ("  " + " · ".join(details) if details else "", "dim"))
 
     def _on_resumed(self, e):
         waiting = ", ".join(e.get("pending") or []) or "the end"
@@ -264,25 +337,39 @@ class Activity:
     def _on_tool(self, e):
         state = self._find(e)
         depth = state.depth if state else e.get("depth", 0)
+        args = short_args(e.get("arguments", ""), max(20, self.console.width - (depth + 1) * 2 - len(str(e.get("name"))) - 6))
         if state is not None:
             self._thoughts(state)
-            state.tool = e.get("name")
-        room = max(20, self.console.width - (depth + 1) * 2 - len(str(e.get("name"))) - 6)
-        self._print(depth + 1, ("⏺ ", "green"), (str(e.get("name")), "bold"), ("(", ""),
-                    (short_args(e.get("arguments", ""), room), ""), (")", ""))
+            state.tool, state.tool_args, state.tool_started, state.log = e.get("name"), args, time.monotonic(), None
+        self._print(depth + 1, ("⏺ ", TOOL), (str(e.get("name")), "bold"), ("(", "dim"), (args, ""), (")", "dim"))
 
     def _on_tool_done(self, e):
         state = self._find(e)
         depth = state.depth if state else e.get("depth", 0)
         if state is not None:
-            state.tool = None
+            state.tool, state.tool_args, state.tool_started, state.log = None, "", None, None
         result = str(e.get("result") or "").strip()
         lines = result.splitlines()
+        if e.get("diff") and not e.get("is_error"):
+            self._print_diff(depth, lines[0] if lines else "Changed", e["diff"])
+            return
         more = f"  … +{len(lines) - 1} lines" if len(lines) > 1 else ""
         room = max(20, self.console.width - (depth + 2) * 2 - 3 - len(more))
         first = clip(lines[0], room) if lines else "(nothing)"
         style = "red" if e.get("is_error") else "dim"
         self._print(depth + 2, ("⎿  ", "dim"), (first, style), (more, "dim"))
+
+    def _print_diff(self, depth: int, said: str, diff: str) -> None:
+        """A change a tool made: what it said, how many lines it added and removed, and the lines themselves."""
+        width = self.console.width - (depth + 2) * 2
+        rows, added, removed = diff_lines(diff, width)
+        parts = [("⎿  ", "dim"), (clip(said.rstrip(":"), width - 16), "")]
+        counts = ([(f"+{added}", DONE)] if added else []) + ([(f"-{removed}", "red")] if removed else [])
+        for n, (text, style) in enumerate(counts):
+            parts += [("  " if n == 0 else " ", ""), (text, f"bold {style}")]
+        self._print(depth + 2, *parts)
+        for row in rows:
+            self.console.print(Padding(row, (0, 0, 0, (depth + 2) * 2 + 1)))
 
     def _on_warning(self, e):
         self._print(e.get("depth", 0) + 1, ("⚠ " + str(e.get("text")), "yellow"))
@@ -302,6 +389,11 @@ class Activity:
         if state is not None:
             self._thoughts(state)
             self.running.remove(state)
+        if depth == 0:
+            for item in reversed(self.trail):
+                if item[0] == e.get("step") and item[1] == "running":
+                    item[1] = "error" if e.get("error") else "done"
+                    break
         route = e.get("route")
         targets = e.get("next") or []
         if e.get("error"):
@@ -310,14 +402,14 @@ class Activity:
         elif route:
             to = "done" if route.get("to") == "@exit" else route.get("to")
             label = route.get("label", "")
-            summary = [("→ ", ""), (label, f"bold {ACCENT}")] if label == to else \
-                [(label, f"bold {ACCENT}"), (f" → {to}", "")]
+            summary = [("→ ", "dim"), (label, f"bold {ACCENT}")] if label == to else \
+                [(label, f"bold {ACCENT}"), (" → ", "dim"), (to, "bold")]
         elif e.get("exit"):
-            summary = [("done", "")]
+            summary = [("done", DONE)]
         elif targets:
-            summary = [("→ " + ", ".join(targets), "")]
+            summary = [("→ ", "dim"), (", ".join(targets), "bold")]
         else:
-            summary = [("answered", "")]
+            summary = [("answered", DONE)]
         extra = [duration(e.get("elapsed", 0))]
         if state is not None and state.output_tokens:
             extra.append(f"{tokens(state.output_tokens)} tokens")
@@ -340,6 +432,52 @@ class Activity:
 
     # ---------- the status line ----------
 
+    def _trail(self) -> Optional[Text]:
+        """The request's steps so far, done and running: `rules ✓ › triage ✓ › lead ●`."""
+        if len(self.trail) < 2:
+            return None
+        shown = self.trail[-7:]
+        line = Text("  … › " if len(self.trail) > 7 else "  ", style="dim")
+        for n, (name, status) in enumerate(shown):
+            if n:
+                line.append(" › ", style="dim")
+            mark, style = {"done": (" ✓", DONE), "error": (" ✕", "red")}.get(status, (" ●", ACCENT))
+            line.append(name, style="bold" if status == "running" else "dim")
+            line.append(mark, style=style)
+        return line
+
+    def _doing(self, state: Optional[Running]) -> Text:
+        """What's happening now, in words, with how long it's been going on."""
+        now = time.monotonic()
+        if self.stopping:
+            return Text("Stopping", style=f"bold {ACCENT}")
+        if state is None:
+            return Text("Working", style=f"bold {ACCENT}")
+        # Each part with its own style: a Text made with a style passes it on to everything added after
+        line = Text()
+        line.append(state.name, style=f"bold {ACCENT if state.is_agent else NODE}")
+        if state.tool:
+            line.append(" is running ", style=ACCENT)
+            line.append(state.tool, style=f"bold {TOOL}")
+            if state.tool_args:
+                line.append(f" {clip(state.tool_args, 40)}")
+            line.append(f"  {duration(now - (state.tool_started or now))}", style="dim")
+        elif not state.is_agent:
+            line.append(" is running", style=ACCENT)
+            line.append(f"  {duration(now - state.started)}", style="dim")
+        elif state.text and not state.thinking[-1:]:
+            line.append(" is writing its answer", style=ACCENT)
+        elif state.think_started is not None:
+            line.append(" is thinking", style=ACCENT)
+            line.append(f"  {duration(now - state.think_started)}", style="dim")
+        else:
+            line.append(" is waiting for its model", style=ACCENT)
+            line.append(f"  {duration(now - state.started)}", style="dim")
+        if state.log:
+            # The latest output of a long command or test run, so it's clear it's getting somewhere
+            line.append(f"\n  {clip(state.log, self.console.width - 6)}", style="dim italic")
+        return line
+
     def __rich__(self):
         with self.lock:
             state = self.running[-1] if self.running else None
@@ -351,20 +489,10 @@ class Activity:
                     style = "dim italic" if not state.text else "dim"
                     parts.append(Padding(Text("\n".join(clip(t, self.console.width - 8) for t in tail), style=style),
                                          (0, 0, 0, state.depth * 2 + 2)))
-            if self.stopping:
-                doing = "Stopping"
-            elif state is None:
-                doing = "Working"
-            elif state.tool:
-                doing = f"{state.name} is calling {state.tool}"
-            elif state.log:
-                doing = f"{state.name}: {clip(state.log, 60)}"
-            elif not state.is_agent:
-                doing = f"{state.name} is running"
-            elif state.text and not state.thinking[-1:]:
-                doing = f"{state.name} is writing"
-            else:
-                doing = f"{state.name} is thinking"
+            trail = self._trail()
+            if trail is not None:
+                parts.append(Text(""))
+                parts.append(trail)
             details = [duration(time.monotonic() - self.started)]
             if state is not None and state.turn > 1:
                 details.append(f"turn {state.turn}/{state.max_turns}")
@@ -379,7 +507,9 @@ class Activity:
             if self.cost:
                 details.append(money(self.cost))
             details.append("ctrl+c to stop")
-            self.spinner.update(text=Text.assemble((doing + "… ", ACCENT), (f"({' · '.join(details)})", "dim")))
+            doing = self._doing(state)
+            doing.append(f"\n  {' · '.join(details)}", style="dim")
+            self.spinner.update(text=doing)
             parts.append(self.spinner)
             return Group(*parts)
 
@@ -812,10 +942,11 @@ class TerminalChat:
             self.console.print(Text.assemble(("⏺ ", "yellow"), ("No reply: nothing in the deployment leads back to "
                                                               f"the terminal node {self.node}", "yellow")))
         else:
+            self.console.print()
             grid = Table.grid(padding=(0, 1))
             grid.add_column(width=1, no_wrap=True)
             grid.add_column()
-            grid.add_row(Text("⏺", style="bold"), Markdown(event.response or "*(empty answer)*"))
+            grid.add_row(Text("⏺", style=f"bold {ACCENT}"), Markdown(event.response or "*(empty answer)*"))
             self.console.print(grid)
         footer = [duration(elapsed), f"{activity.steps} step{'s' if activity.steps != 1 else ''}"]
         if activity.input_tokens:

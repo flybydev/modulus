@@ -501,3 +501,64 @@ def test_nothing_outside_the_home_template_is_written_for_the_coder():
                 if text in ("coder", "coder_review") or "CODER_" in text:
                     found.append(f"{file.relative_to(package)}:{node.lineno}: {text[:60]!r}")
     assert not found, found
+
+
+def test_a_change_shows_as_a_diff_with_line_numbers():
+    from modulus.core.resources.runtime.terminal import Activity, diff_lines
+
+    diff = ("--- a/calc.py\n+++ b/calc.py\n@@ -1,3 +1,3 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n"
+            " \n@@ -20,2 +20,3 @@\n x = 1\n+y = 2\n")
+    rows, added, removed = diff_lines(diff, 80)
+    plain = [r.plain.rstrip() for r in rows]
+    assert (added, removed) == (2, 1)
+    assert plain[:3] == ["   1   def add(a, b):", "   2 -     return a - b", "   2 +     return a + b"]
+    assert "     ⋮" in plain and "  21 + y = 2" in plain
+    # A new file shows its first lines, and how many more there are
+    new = "--- a/n.py\n+++ b/n.py\n@@ -0,0 +1,30 @@\n" + "".join(f"+line {n}\n" for n in range(30))
+    rows, added, _ = diff_lines(new, 80)
+    assert added == 30 and rows[-1].plain.strip() == "… 18 more lines"
+
+    out = io.StringIO()
+    activity = Activity(Console(file=out, width=100, color_system=None))
+    activity.on_event({"event": "step", "flow": "f", "step": "lead", "agent": "coder"})
+    activity.on_event({"event": "tool", "flow": "f", "step": "lead", "name": "edit_file", "arguments": '{"path": "calc.py"}'})
+    activity.on_event({"event": "tool_done", "flow": "f", "step": "lead", "name": "edit_file", "is_error": False,
+                       "result": "Edited calc.py:\n     2\t    return a + b", "diff": diff})
+    text = out.getvalue()
+    assert "⎿  Edited calc.py  +2 -1" in text and "   2 +     return a + b" in text
+
+
+def test_the_status_line_says_what_is_happening_and_the_steps_so_far():
+    from modulus.core.resources.runtime.terminal import Activity
+
+    out = io.StringIO()
+    console = Console(file=out, width=100, color_system=None)
+    activity = Activity(console)
+    for step in ("rules", "triage"):
+        activity.on_event({"event": "step", "flow": "f", "step": step, "agent": None, "type": "function"})
+        activity.on_event({"event": "step_done", "flow": "f", "step": step, "next": ["x"], "elapsed": 0})
+    activity.on_event({"event": "step", "flow": "f", "step": "lead", "agent": "coder"})
+    activity.on_event({"event": "tool", "flow": "f", "step": "lead", "name": "run_tests", "arguments": "{}"})
+    activity.on_event({"event": "log", "flow": "f", "step": "lead", "text": "........ [ 61%]"})
+    console.print(activity)
+    frame = out.getvalue()
+    assert "rules ✓ › triage ✓ › lead ●" in frame
+    assert "coder is running run_tests" in frame and "[ 61%]" in frame and "ctrl+c to stop" in frame
+    # A blank line between the request's steps
+    lines = frame.splitlines()
+    at = next(n for n, line in enumerate(lines) if "⏺ triage" in line)
+    assert lines[at - 1].strip() == ""
+
+
+def test_a_tools_diff_reaches_the_screen_but_not_the_model():
+    from modulus.core.resources.llm.messages import ToolOutput
+
+    events = []
+    agent = Agent("a", ScriptedLLM(tool_call("change"), "done"),
+                  tools={"change": Function("change", lambda: ToolOutput("Edited x.py", diff="--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b"))})
+    agent.on_event = events.append
+    agent.message("go")
+    done = next(e for e in events if e["event"] == "tool_done")
+    assert done["diff"].endswith("+b")
+    sent = agent.llm.messages[-1][-1].tool_results[0]
+    assert sent.content == "Edited x.py"

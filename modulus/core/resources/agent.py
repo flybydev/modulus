@@ -28,8 +28,9 @@ HISTORY_NOTE = ("## Conversation\n\nThis is an ongoing conversation. The message
 # Keep recalled text and tool results short so memory doesn't crowd out the actual request
 NOTE_CHARS = 600
 TOOL_RESULT_CHARS = 300
-# Progress events show this much of a tool call's arguments and result
+# Progress events show this much of a tool call's arguments and result, and of a change's diff
 EVENT_CHARS = 240
+DIFF_CHARS = 20000
 # The same tool call, with the same result, this many times in one step: probably going round in circles.
 # The model is told so (not just the person watching), and after REPEAT_STOP times it has to answer.
 REPEAT_WARNING = 3
@@ -353,7 +354,8 @@ class Agent:
         token = _running.set(self)
         try:
             result = tool.call(call.arguments, caller=self) if isinstance(tool, AgentTool) else tool.call(call.arguments)
-            return ToolResult(call.id, call.name, str(result), images=list(getattr(result, "images", None) or []))
+            return ToolResult(call.id, call.name, str(result), images=list(getattr(result, "images", None) or []),
+                              diff=getattr(result, "diff", None))
         except Stopped:
             raise
         except ToolArgumentError as e:
@@ -644,7 +646,8 @@ class Agent:
                     result = self._run_tool(call)
                 results.append(result)
                 emit({"event": "tool_done", "name": call.name, "is_error": result.is_error,
-                      "result": _clip(result.content, EVENT_CHARS), "elapsed": round(time.monotonic() - started, 3)})
+                      "result": _clip(result.content, EVENT_CHARS), "elapsed": round(time.monotonic() - started, 3),
+                      **({"diff": result.diff[:DIFF_CHARS]} if result.diff else {})})
                 key = f"{call.name} {arguments} -> {result.content}"
                 repeats[key] = repeats.get(key, 0) + 1
                 if repeats[key] == REPEAT_WARNING:

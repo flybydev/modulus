@@ -648,3 +648,14 @@ def test_line_breaks_inside_quotes_and_harmless_settings_still_run_without_askin
     assert safe('git log --grep "first line\nsecond line"')
     assert safe("PYTHONPATH=. python -m pytest -q")
     assert safe("git status\n\ngit diff")
+
+
+def test_a_commit_message_from_a_file_keeps_dollar_signs_and_gets_the_trailer(repo):
+    message = "Show -$0.42, not $-0.42\n\nThe shell would turn $0 and $- into its own name and flags."
+    code("write_file")(".git/MODULUS_COMMIT_MSG", message)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    with asking(lambda question, choices: "yes"):
+        code("run_command")("git add pkg/calc.py && git -c user.name=P -c user.email=p@x.org commit -q -F .git/MODULUS_COMMIT_MSG")
+    log = subprocess.run(["git", "log", "-1", "--format=%B"], cwd=repo, capture_output=True, text=True).stdout
+    assert log.startswith("Show -$0.42, not $-0.42\n\nThe shell would turn $0 and $- into its own name and flags.")
+    assert "Co-authored-by: Modulus <modulus@flybyrobotics.com>" in log

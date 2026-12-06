@@ -172,7 +172,7 @@ Modulus makes a JSON Schema from the function's type hints, `Annotated[...]` des
 - `@function(..., read_only=True)` marks a tool that only looks (reads, searches): several such calls in one turn run at the same time. `read_only = true` on the `[tool]` block does the same.
 - Tools from the same file share its module, loaded once and again only when the file changes, so module-level state (what one tool read, for another to check) carries over between calls.
 - A tool can ask the person running the request and wait for the answer, with `ask_user` from `modulus.core.resources.human` (see [orchestration: people in the loop](orchestration.md#people-in-the-loop)). Where no one can answer, it raises `NoOneToAsk`, which the agent sees as a tool error.
-- A tool can show the model images: return `ToolOutput("the page after the click", [Image("image/png", data)])` from `modulus.core.resources.llm.messages`, and each provider gets them in its own format.
+- A tool can show the model images: return `ToolOutput("the page after the click", [Image("image/png", data)])` from `modulus.core.resources.llm.messages`, and each provider gets them in its own format. `ToolOutput(text, diff=unified_diff)` attaches a diff of a change the tool made, which the terminal chat shows with line numbers and colors; the model gets only the text.
 - `modulus.core.resources.agent.running_agent()` is the agent whose tool is running, for tools that run models themselves and should spend from its budget.
 
 ### Tools from MCP servers
