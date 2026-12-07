@@ -257,6 +257,37 @@ def _agent_model(agent: Any) -> str:
     return str(getattr(llm, "model", "unknown"))
 
 
+def _iter_deployment_agents(deployment: Any) -> List[Tuple[str, Any]]:
+    """Collect all agents across flows, nested subflows, and AgentTool subagents."""
+    found: List[Tuple[str, Any]] = []
+    seen_agents = set()
+    seen_flows = set()
+
+    def _visit_agent(name: str, agent: Any) -> None:
+        if agent is None or name in seen_agents:
+            return
+        seen_agents.add(name)
+        found.append((name, agent))
+        for tool in getattr(agent, "tools", None) or ():
+            sub_agent = getattr(tool, "agent", None)
+            if sub_agent is not None:
+                sub_name = getattr(sub_agent, "name", None) or getattr(tool, "name", None) or "subagent"
+                _visit_agent(str(sub_name), sub_agent)
+
+    def _visit_flow(flow: Any) -> None:
+        if flow is None or id(flow) in seen_flows:
+            return
+        seen_flows.add(id(flow))
+        for agent_name, agent in (getattr(flow, "agents", None) or {}).items():
+            _visit_agent(str(agent_name), agent)
+        for subflow in (getattr(flow, "subflows", None) or {}).values():
+            _visit_flow(subflow)
+
+    for flow in (getattr(deployment, "flows", None) or {}).values():
+        _visit_flow(flow)
+    return found
+
+
 def collect_provider_model_info(chat: Any) -> Dict[str, Any]:
     """Collect configured providers, models, pricing, and session/live token & cost usage."""
     deployment = getattr(chat, "deployment", None)
@@ -271,10 +302,22 @@ def collect_provider_model_info(chat: Any) -> Dict[str, Any]:
 
     active = getattr(chat, "_active_activity", None)
     if active is not None:
-        total_cost += float(getattr(active, "cost", 0.0) or 0.0)
-        total_input += int(getattr(active, "input_tokens", 0) or 0)
-        total_output += int(getattr(active, "output_tokens", 0) or 0)
-        for name, c in (getattr(active, "cost_by_agent", None) or {}).items():
+        alock = getattr(active, "lock", None)
+        if alock is not None:
+            with alock:
+                a_cost = float(getattr(active, "cost", 0.0) or 0.0)
+                a_in = int(getattr(active, "input_tokens", 0) or 0)
+                a_out = int(getattr(active, "output_tokens", 0) or 0)
+                a_by_agent = dict(getattr(active, "cost_by_agent", None) or {})
+        else:
+            a_cost = float(getattr(active, "cost", 0.0) or 0.0)
+            a_in = int(getattr(active, "input_tokens", 0) or 0)
+            a_out = int(getattr(active, "output_tokens", 0) or 0)
+            a_by_agent = dict(getattr(active, "cost_by_agent", None) or {})
+        total_cost += a_cost
+        total_input += a_in
+        total_output += a_out
+        for name, c in a_by_agent.items():
             agent_costs[name] = agent_costs.get(name, 0.0) + float(c or 0.0)
 
     parallel_tasks: List[Dict[str, Any]] = []
@@ -289,25 +332,20 @@ def collect_provider_model_info(chat: Any) -> Dict[str, Any]:
 
     rows: List[Dict[str, Any]] = []
     seen_agents = set()
-    flows = getattr(deployment, "flows", None) or {}
-    for flow in flows.values():
-        agents = getattr(flow, "agents", None) or {}
-        for agent_name, agent in agents.items():
-            if agent_name in seen_agents:
-                continue
-            seen_agents.add(agent_name)
-            provider = _provider_name(agent)
-            model = _agent_model(agent)
-            llm = getattr(agent, "llm", None)
-            params = getattr(llm, "params", None) or {}
-            price = price_for(model, params, prices_table)
-            rows.append({
-                "agent": agent_name,
-                "provider": provider,
-                "model": model,
-                "price": price,
-                "cost": agent_costs.get(agent_name, 0.0),
-            })
+    for agent_name, agent in _iter_deployment_agents(deployment):
+        seen_agents.add(agent_name)
+        provider = _provider_name(agent)
+        model = _agent_model(agent)
+        llm = getattr(agent, "llm", None)
+        params = getattr(llm, "params", None) or {}
+        price = price_for(model, params, prices_table)
+        rows.append({
+            "agent": agent_name,
+            "provider": provider,
+            "model": model,
+            "price": price,
+            "cost": agent_costs.get(agent_name, 0.0),
+        })
 
     # Include any agent that incurred cost even if not in top-level flow.agents
     for agent_name, c in agent_costs.items():
@@ -335,7 +373,20 @@ def collect_dashboard_items(chat: Any) -> List[Dict[str, Any]]:
     """Build the navigable list of main session, active agents/subagents, and parallel tasks."""
     items: List[Dict[str, Any]] = []
     active = getattr(chat, "_active_activity", None)
-    running_agents = list(getattr(active, "running", None) or []) if active is not None else []
+    running_agents: List[Any] = []
+    active_output_tokens = 0
+    active_cost = 0.0
+    if active is not None:
+        alock = getattr(active, "lock", None)
+        if alock is not None:
+            with alock:
+                running_agents = list(getattr(active, "running", None) or [])
+                active_output_tokens = int(getattr(active, "output_tokens", 0) or 0)
+                active_cost = float(getattr(active, "cost", 0.0) or 0.0)
+        else:
+            running_agents = list(getattr(active, "running", None) or [])
+            active_output_tokens = int(getattr(active, "output_tokens", 0) or 0)
+            active_cost = float(getattr(active, "cost", 0.0) or 0.0)
 
     # 1. Main session entry
     if running_agents:
@@ -350,8 +401,8 @@ def collect_dashboard_items(chat: Any) -> List[Dict[str, Any]]:
             "doing": doing,
             "snippet": _clip(snippet, 120),
             "elapsed": time.monotonic() - getattr(top, "started", time.monotonic()),
-            "tokens": int(getattr(active, "output_tokens", 0) or 0),
-            "cost": float(getattr(active, "cost", 0.0) or 0.0),
+            "tokens": active_output_tokens,
+            "cost": active_cost,
             "depth": 0,
         })
     else:
@@ -462,13 +513,13 @@ class DashboardState:
 
     def handle_key(self, key: str) -> Optional[Dict[str, Any]]:
         """Process a keypress; returns an action dict when exiting or opening an item."""
-        if key in ("\x1b", "q", "Q", "\x03"):
+        if key in ("\x1b", "q", "Q", "\x03", "\x04"):
             return {"action": "exit"}
-        if key in ("\x1b[A", "k", "K"):
+        if key in ("\x1b[A", "\x1bOA", "k", "K"):
             if self.items:
                 self.selected = (self.selected - 1) % len(self.items)
             return None
-        if key in ("\x1b[B", "j", "J"):
+        if key in ("\x1b[B", "\x1bOB", "j", "J"):
             if self.items:
                 self.selected = (self.selected + 1) % len(self.items)
             return None
@@ -660,13 +711,40 @@ def _read_key(fd: int, timeout: float = 0.15) -> Optional[str]:
     ready, _, _ = select.select([fd], [], [], timeout)
     if not ready:
         return None
-    ch = os.read(fd, 1).decode("utf-8", errors="replace")
+    raw = os.read(fd, 1)
+    if not raw:
+        return "\x04"  # EOF
+    ch = raw.decode("utf-8", errors="replace")
     if ch == "\x1b":
-        # Read escape sequence if immediately available (e.g. arrow keys \x1b[A / \x1b[B)
+        # Read full CSI or SS3 escape sequence if immediately available
         r2, _, _ = select.select([fd], [], [], 0.03)
-        if r2:
-            seq = os.read(fd, 2).decode("utf-8", errors="replace")
-            return ch + seq
+        if not r2:
+            return ch
+        b2 = os.read(fd, 1)
+        if not b2:
+            return ch
+        c2 = b2.decode("utf-8", errors="replace")
+        if c2 == "[":
+            seq = [ch, c2]
+            for _ in range(16):
+                rn, _, _ = select.select([fd], [], [], 0.02)
+                if not rn:
+                    break
+                bn = os.read(fd, 1)
+                if not bn:
+                    break
+                cn = bn.decode("utf-8", errors="replace")
+                seq.append(cn)
+                if "@" <= cn <= "~":
+                    break
+            return "".join(seq)
+        if c2 == "O":
+            r3, _, _ = select.select([fd], [], [], 0.02)
+            if r3:
+                b3 = os.read(fd, 1)
+                if b3:
+                    return ch + c2 + b3.decode("utf-8", errors="replace")
+        return ch + c2
     return ch
 
 
@@ -681,6 +759,17 @@ def run_dashboard(chat: Any) -> Optional[Dict[str, Any]]:
 
     import termios
     import tty
+
+    # Pause any outer Rich Live (e.g. when /dashboard is invoked mid-turn from _watch)
+    live_stack = list(getattr(console, "_live_stack", ()))
+    outer_live = live_stack[-1] if live_stack else None
+    if outer_live is not None:
+        outer_live.stop()
+
+    in_watch = bool(getattr(chat, "_in_watch", False))
+    if in_watch:
+        sys.stdout.write("\x1b[?2004l")
+        sys.stdout.flush()
 
     fd = sys.stdin.fileno()
     old_settings = termios.tcgetattr(fd)
@@ -703,6 +792,11 @@ def run_dashboard(chat: Any) -> Optional[Dict[str, Any]]:
                 live.update(state.render(width=console.width, height=console.height))
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+        if in_watch:
+            sys.stdout.write("\x1b[?2004h")
+            sys.stdout.flush()
+        if outer_live is not None:
+            outer_live.start()
 
     result = apply_dashboard_action(chat, action)
     if result == "parallel_view":

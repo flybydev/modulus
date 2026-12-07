@@ -1204,3 +1204,130 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
     buf.seek(0)
     assert chat.handle("/dashboard") is True
     assert "Modulus Dashboard" in buf.getvalue()
+
+
+def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatch):
+    import os
+    import sys
+    from types import SimpleNamespace
+    from modulus.core.resources.runtime import dashboard as dash_mod
+
+    chat, _ = _chat()
+
+    # Subagent attached via AgentTool and agent inside a nested subflow
+    sub_llm = SimpleNamespace(
+        provider=SimpleNamespace(config=SimpleNamespace(type="google")),
+        params={},
+        get_model=lambda: "gemini-2.5-flash",
+    )
+    sub_agent = SimpleNamespace(name="explorer", llm=sub_llm, tools=[])
+    subflow_llm = SimpleNamespace(
+        provider=SimpleNamespace(config=SimpleNamespace(type="openai")),
+        params={},
+        get_model=lambda: "gpt-4o-mini",
+    )
+    subflow_agent = SimpleNamespace(name="helper", llm=subflow_llm, tools=[])
+    lead_llm = SimpleNamespace(
+        provider=SimpleNamespace(config=SimpleNamespace(type="anthropic")),
+        params={},
+        get_model=lambda: "claude-sonnet-5-5",
+    )
+    lead_agent = SimpleNamespace(name="coder", llm=lead_llm, tools=[SimpleNamespace(name="explore", agent=sub_agent)])
+    subflow = SimpleNamespace(agents={"helper": subflow_agent}, subflows={})
+    chat.deployment.flows = {"main": SimpleNamespace(agents={"coder": lead_agent}, subflows={"sub": subflow})}
+    chat.deployment.prices = {}
+
+    pm = dash_mod.collect_provider_model_info(chat)
+    by_name = {r["agent"]: r for r in pm["rows"]}
+    assert by_name["coder"]["provider"] == "anthropic"
+    assert by_name["explorer"]["provider"] == "google"
+    assert by_name["explorer"]["model"] == "gemini-2.5-flash"
+    assert by_name["helper"]["provider"] == "openai"
+    assert by_name["helper"]["model"] == "gpt-4o-mini"
+
+    # _read_key: full CSI sequence (>3 bytes), SS3 arrow, and EOF
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"\x1b[5~\x1bOB")
+        assert dash_mod._read_key(r_fd, timeout=0.5) == "\x1b[5~"
+        assert dash_mod._read_key(r_fd, timeout=0.5) == "\x1bOB"
+        os.close(w_fd)
+        w_fd = -1
+        assert dash_mod._read_key(r_fd, timeout=0.5) == "\x04"
+    finally:
+        os.close(r_fd)
+        if w_fd != -1:
+            os.close(w_fd)
+
+    # Idle parallel_view path + _watch_parallel_view without crashing
+    chat._active_activity = None
+    chat._parallel_runs = {
+        1: {
+            "prompt": "check lint",
+            "status": "running",
+            "started": time.monotonic() - 1.0,
+            "elapsed": None,
+            "result": None,
+            "error": None,
+            "thread": None,
+            "cancel": threading.Event(),
+            "doing": "running ruff",
+            "live_text": "ok",
+            "events": [],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost": 0.0,
+        }
+    }
+    state = dash_mod.DashboardState(chat)
+    # SS3 Down selects parallel #1
+    assert state.handle_key("\x1bOB") is None
+    assert state.selected == 1
+    action = state.handle_key("\r")
+    assert dash_mod.apply_dashboard_action(chat, action) == "parallel_view"
+    assert chat._viewing_parallel == 1
+    # EOF exits cleanly
+    assert state.handle_key("\x04") == {"action": "exit"}
+
+    # run_dashboard pauses and restores an outer Live when invoked while busy
+    events_log = []
+
+    class FakeOuterLive:
+        def stop(self):
+            events_log.append("outer_stop")
+
+        def start(self):
+            events_log.append("outer_start")
+
+    outer = FakeOuterLive()
+    chat.console._live_stack.append(outer)
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"q")
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stdin, "fileno", lambda: r_fd)
+        import termios
+        import tty
+        monkeypatch.setattr(termios, "tcgetattr", lambda fd: [])
+        monkeypatch.setattr(termios, "tcsetattr", lambda fd, when, attrs: None)
+        monkeypatch.setattr(tty, "setcbreak", lambda fd: None)
+        res = dash_mod.run_dashboard(chat)
+        assert res == {"action": "exit"}
+        assert events_log == ["outer_stop", "outer_start"]
+    finally:
+        chat.console._live_stack.remove(outer)
+        os.close(r_fd)
+        os.close(w_fd)
+
+    # _watch_parallel_view runs cleanly in TTY mode and exits on Esc
+    chat._viewing_parallel = 1
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"\x1b")
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stdin, "fileno", lambda: r_fd)
+        chat._watch_parallel_view()
+        assert chat._viewing_parallel is None
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)

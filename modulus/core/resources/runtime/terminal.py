@@ -1320,29 +1320,40 @@ class TerminalChat:
                 )
 
         activity = Activity(self.console, show_thinking=self.show_thinking, input_box=_snapshot)
-        done = threading.Event()
-        cancel = threading.Event()
+        import select
+        import termios
+        import tty
 
-        def _poll_exit():
-            while not done.is_set():
-                with self._input_lock:
-                    if self._viewing_parallel is None or self._queued or self._immediate_commands:
-                        done.set()
-                        return
-                if cancel.is_set():
+        fd = sys.stdin.fileno()
+        old_term = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd)
+            with self._input_lock:
+                self._in_watch = True
+            with Live(activity, console=self.console, refresh_per_second=12, transient=True,
+                      redirect_stdout=False, redirect_stderr=False) as live:
+                while True:
                     with self._input_lock:
-                        self._viewing_parallel = None
-                    done.set()
-                    return
-                time.sleep(0.05)
-
-        watcher = threading.Thread(target=_poll_exit, daemon=True)
-        watcher.start()
-        with Live(activity._render(), console=self.console, refresh_per_second=12, transient=True) as live:
-            activity.live = live
-            self._watch(done, cancel, activity)
-            done.set()
-        watcher.join(timeout=0.5)
+                        if self._viewing_parallel is None or self._queued or self._immediate_commands:
+                            break
+                    ready, _, _ = select.select([fd], [], [], 0.08)
+                    if ready:
+                        data = os.read(fd, 64)
+                        if not data:
+                            with self._input_lock:
+                                self._viewing_parallel = None
+                            break
+                        text = data.decode("utf-8", errors="replace")
+                        if "\x03" in text:
+                            with self._input_lock:
+                                self._viewing_parallel = None
+                            break
+                        self._feed_key(text)
+                    live.update(activity)
+        finally:
+            with self._input_lock:
+                self._in_watch = False
+            termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
 
     # ---------- messages and commands ----------
 
