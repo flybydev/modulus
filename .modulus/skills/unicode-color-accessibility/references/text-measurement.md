@@ -54,14 +54,14 @@ Use these in unit, snapshot, and manual tests:
 | ASCII | `abcXYZ123` | Width equals character count. |
 | CJK | `コンニチハ世界` | Most characters are 2 cells. |
 | Fullwidth punctuation | `ＡＢＣ，：！` | Fullwidth Latin/punctuation are wide. |
-| Combining mark | `e[0m[31m` not recommended; `é` (`e` + U+0301) | One grapheme, usually 1 cell. |
+| Combining mark | `e\x1b[0m\x1b[31m` not recommended; `e` + U+0301 | One grapheme, usually 1 cell. |
 | Precomposed | `é` | Same visual intent as combining form. |
-| Emoji | `🙂` | Often 2 cells; terminals vary. |
-| Emoji skin tone | `👍🏽` | One grapheme; do not split modifier. |
-| ZWJ sequence | `👩‍💻` | One grapheme sequence; width varies but often 2 cells. |
-| Family emoji | `👨‍👩‍👧‍👦` | Long ZWJ sequence; never truncate mid-sequence. |
-| Flag | `🇺🇸` | Regional indicator pair; keep together. |
-| Variation selector | `✈︎ ✈️` | Text vs emoji presentation can alter width. |
+| Emoji | U+1F642 (slightly smiling face) | Often 2 cells; terminals vary. |
+| Emoji skin tone | U+1F44D + U+1F3FD (thumbs up + medium skin tone) | One grapheme; do not split modifier. |
+| ZWJ sequence | U+1F469 + `\u200d` + U+1F4BB (woman technologist) | One grapheme sequence; width varies but often 2 cells. |
+| Family emoji | U+1F468 + `\u200d` + U+1F469 + `\u200d` + U+1F467 + `\u200d` + U+1F466 | Long ZWJ sequence; never truncate mid-sequence. |
+| Flag | U+1F1FA + U+1F1F8 (regional indicator US) | Regional indicator pair; keep together. |
+| Variation selector | U+2708 + U+FE0E vs U+2708 + U+FE0F | Text vs emoji presentation can alter width. |
 | RTL | `abc שלום 123` | Logical storage with terminal/display BiDi behavior. |
 | ANSI styled | `\x1b[31mred\x1b[0m plain` | Visible width excludes SGR. |
 | Controls | `safe\x1b[2Jspoof` | Sanitizer must not execute ESC. |

@@ -537,3 +537,39 @@ def test_cli_skill_add_allow_risky_still_confirms_without_yes_and_verify_finds_r
     res = runner.invoke(app, ["skill", "verify", "repo-skill"])
     assert res.exit_code == 0, res.output
     assert "repo-skill" in res.output
+
+
+def test_rex_harness_helpers(monkeypatch):
+    import importlib.util
+    import subprocess
+    from pathlib import Path
+
+    harness_path = Path(__file__).resolve().parent.parent / ".modulus" / "skills" / "modulus-tui-harness" / "rex_harness.py"
+    spec = importlib.util.spec_from_file_location("rex_harness", harness_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    out = mod.render_plain("hello modulus", width=40)
+    assert "hello modulus" in out
+
+    diff = mod.diff_frames("line1\nline2\n", "line1\nline3\n")
+    assert "-line2" in diff and "+line3" in diff
+
+    calls = []
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        if args[:2] == ["rex", "split"]:
+            return subprocess.CompletedProcess(args, 0, stdout="pane-42\n", stderr="")
+        if args[:2] == ["rex", "capture"]:
+            return subprocess.CompletedProcess(args, 0, stdout="ready> ok\n", stderr="")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    pane = mod.RexPane.launch("echo hi", label="tui-test")
+    assert pane.block_id == "pane-42"
+    pane.send("status")
+    pane.send_key("ctrl-c")
+    frame = pane.wait_for_text(r"ready> ok", timeout=1.0, interval=0.01)
+    assert "ready> ok" in frame
+    pane.close()
+    assert any(c[:2] == ["rex", "close"] for c in calls)

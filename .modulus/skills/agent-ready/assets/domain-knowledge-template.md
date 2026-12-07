@@ -7,13 +7,12 @@ Use this template when generating a DOMAIN.md. Seed only workflows, relationship
 ```markdown
 # Domain Knowledge
 
-<!-- This file documents the business domain this codebase implements.
-     It answers "what does this system do?" not "how is the code structured?"
-     For code architecture, see ARCHITECTURE.md.
-     Canonical terminology belongs in CONTEXT.md, created only once terms are resolved.
-     Maintainers: update this when a workflow, relationship, or domain rule changes. -->
-
-<!-- If CONTEXT.md exists, link it here. Do not duplicate its glossary in this file. -->
+> Note: This file documents the business domain this codebase implements.
+> It answers "what does this system do?" not "how is the code structured?"
+> For code architecture, see ARCHITECTURE.md.
+> Canonical terminology belongs in CONTEXT.md, created only once terms are resolved.
+> Maintainers: update this when a workflow, relationship, or domain rule changes.
+> If CONTEXT.md exists, link it here. Do not duplicate its glossary in this file.
 
 ## Core Workflows
 

@@ -6,6 +6,7 @@ description: Design and run a reproducible evaluation for any LLM system (RAG pi
 # LLM eval harness
 
 ## Ground rules
+- In Modulus, use `modulus eval evals/coder.toml` for live coder benchmarks (only when explicitly asked, against a copy of a repo) and `modulus-testing` (offline scripted-LLM fakes) for unit tests.
 - Ask before reading any data, logs, outputs or existing eval files. Name the file and wait for a yes. Never open `.env` or print API keys.
 - Ask before running anything that calls a paid API. State the number of calls and the model first.
 - Never fabricate scores, cases or results. If something was not run, say so.

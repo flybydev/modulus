@@ -30,6 +30,14 @@ When running inside Rex, use the built-in Rex tools (or `rex` CLI equivalents):
 4. **Capture & inspect**: `read_terminal(block="tui-test")` to inspect the visible screen and scrollback for layout glitches, overlapping logs, or broken borders.
 5. **Clean up**: Always call `close_terminal(block="tui-test")` when finished so stray panes aren't left open.
 
+## Python Helper
+
+A small helper module lives at `{skill_dir}/rex_harness.py`:
+
+- `render_plain(renderable, width=80, color=False)` — deterministic in-process Rich snapshot rendering at a fixed width.
+- `diff_frames(before, after)` — unified diff between two captured frames.
+- `RexPane` — thin CLI wrapper (`launch`, `send`, `send_key`, `capture`, `wait_for_text`, `close`) for scripted Rex pane checks.
+
 ## Checklist Before Finishing a TUI Change
 
 - [ ] State logic is covered by offline unit tests in `tests/test_terminal_ergonomics.py` or `tests/test_terminal_protocols.py`.

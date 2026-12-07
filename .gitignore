@@ -41,6 +41,8 @@ ehthumbs.db
 Desktop.ini
 
 # === Modulus Specific (Optional) ===
+.modulus/*
+!.modulus/skills/
 .modulus.state.toml
 .aiform.state.json
 generated/
