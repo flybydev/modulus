@@ -730,13 +730,26 @@ def _approval_key(program: str, args: List[str]) -> str:
 PERMISSIONS = "permissions.toml"
 
 
+def _permission_workspace() -> Path:
+    """The workspace that owns persistent permission rules (the origin repo when running in a worktree)."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    orig = ORIGIN_WORKSPACE.get()
+    if orig:
+        return Path(orig).resolve()
+    return workspace()
+
+
 def _rules() -> Tuple[List[str], List[str]]:
     """The allow and deny patterns that apply to this workspace."""
     import tomlkit
     allow: List[str] = []
     deny: List[str] = []
-    root = str(workspace())
-    for file, scoped in ((Path.cwd() / PERMISSIONS, True), (workspace() / ".modulus" / PERMISSIONS, False)):
+    perm_root = _permission_workspace()
+    root = str(perm_root)
+    files = [(Path.cwd() / PERMISSIONS, True), (perm_root / ".modulus" / PERMISSIONS, False)]
+    if workspace() != perm_root:
+        files.append((workspace() / ".modulus" / PERMISSIONS, False))
+    for file, scoped in files:
         try:
             data = tomlkit.parse(file.read_text(encoding="utf-8")).unwrap() if file.is_file() else {}
         except Exception as e:
@@ -765,7 +778,7 @@ def save_rule(pattern: str) -> Path:
     if not file.is_file():
         doc.add(tomlkit.comment("Commands the coder may run without asking, and ones it may never run (see README)"))
     workspaces = doc.setdefault("workspace", tomlkit.table(is_super_table=True))
-    root = str(workspace())
+    root = str(_permission_workspace())
     if root not in workspaces:
         workspaces[root] = tomlkit.table()
     rules = workspaces[root].setdefault("allow", tomlkit.array())
@@ -1060,6 +1073,137 @@ def stop_all() -> None:
     """Stop every background command (when modulus exits)."""
     for pid in list(_processes):
         _stop(_processes.pop(pid))
+
+
+# ---------------------------------------------------------------------------
+# Rex terminal panes
+# ---------------------------------------------------------------------------
+
+REX_DIRECTIONS = ("right", "left", "above", "below")
+_rex_panes: set = set()
+
+
+def _rex_available() -> Optional[str]:
+    """Path to the `rex` CLI when running inside a Rex terminal session, else None."""
+    if not (os.environ.get("REX_BLOCK") or os.environ.get("REX_SERVER") or os.environ.get("TERM_PROGRAM") == "rex"):
+        return None
+    return shutil.which("rex")
+
+
+def _approve_rex_open(command: str, direction: str) -> Optional[str]:
+    """Ask the person to approve opening a Rex terminal pane (and running `command` in it, if given)."""
+    if "rex:open" in _approved and (not command or command_is_safe(command)):
+        return None
+    if command:
+        body = f"Open a new Rex terminal pane ({direction}) in {workspace()} and run:\n\n  $ {command}"
+    else:
+        body = f"Open a new Rex terminal pane ({direction}) in {workspace()}?"
+    choices = ["yes", "yes, and don't ask again for opening Rex panes", "no"]
+    try:
+        answer = ask_person(body, choices)
+    except NoOneToAsk:
+        return "opening a Rex terminal pane needs a person's approval, and no one can approve it here"
+    if answer == "yes":
+        return None
+    if answer.startswith("yes, and"):
+        _approved.add("rex:open")
+        return None
+    if answer == "no":
+        return "the person declined to open a Rex terminal pane. Ask them what to do instead, or do without it"
+    return f"the person didn't open the pane, and said: {answer}"
+
+
+@function("Open a new Rex terminal pane beside the current session and optionally run a shell command in it. "
+          "Always asks the person for permission first. Returns the new pane's block ID, which you can pass "
+          "to read_terminal and close_terminal. Only works when running inside Rex terminal.")
+def open_terminal(command: Annotated[str, "Shell command to run in the new pane (empty for an interactive shell)"] = "",
+                  direction: Annotated[str, "Where to place the pane: right, left, above, or below"] = "right",
+                  label: Annotated[str, "Optional short label for the new pane"] = "",
+                  keep_open: Annotated[bool, "Keep the pane open after the command finishes (default true)"] = True,
+                  focus: Annotated[bool, "Move keyboard focus to the new pane (default false)"] = False) -> str:
+    rex = _rex_available()
+    if not rex:
+        raise ValueError("Rex terminal is not available in this session (requires running inside Rex with `rex` on PATH)")
+    if direction not in REX_DIRECTIONS:
+        raise ValueError(f"direction must be one of {', '.join(REX_DIRECTIONS)}")
+    command = command.strip()
+    if command:
+        rule = denied_by(command)
+        if rule:
+            raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
+                             f"do without it, or ask the person")
+        touched = [t for t in command.replace("=", " ").split() if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))]
+        if touched:
+            _secrets_allowed(", ".join(touched[:3]))
+    refused = _approve_rex_open(command, direction)
+    if refused:
+        raise ValueError(refused)
+    if command:
+        command = with_coauthor(command)
+
+    args = [rex, "split", f"--split={direction}", "--cwd", str(workspace()), "--json"]
+    anchor = os.environ.get("REX_BLOCK")
+    if anchor:
+        args.extend(["-b", anchor])
+    if keep_open:
+        args.append("--keep-open")
+    if not focus:
+        args.append("--focus=false")
+    if label:
+        args.extend(["--label", label])
+    if command:
+        args.extend(["--shell=none", "--", "bash", "-lc", command])
+
+    code, output = _run(args, timeout=15)
+    if code != 0:
+        raise ValueError(f"rex split failed (exit {code}): {output.strip() or 'no output'}")
+    block_id = ""
+    try:
+        data = json.loads(output)
+        if isinstance(data, dict):
+            block_id = str(data.get("block_id") or data.get("id") or (data.get("block") or {}).get("id") or "")
+    except ValueError:
+        pass
+    if block_id:
+        _rex_panes.add(block_id)
+        return f"opened Rex pane {block_id} ({direction})" + (f" running: {command}" if command else "")
+    return f"opened Rex pane ({direction}): {output.strip()}"
+
+
+@function("Read the screen and scrollback of a Rex terminal pane opened with open_terminal.")
+def read_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]) -> str:
+    rex = _rex_available()
+    if not rex:
+        raise ValueError("Rex terminal is not available in this session")
+    if not block.strip():
+        raise ValueError("block is required")
+    code, output = _run([rex, "capture", "-b", block.strip(), "--trim"], timeout=15)
+    if code != 0:
+        raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
+    text = output.rstrip()
+    return _clip_middle(text) if text else "(no output)"
+
+
+@function("Close a Rex terminal pane. Panes opened in this session close straight away; closing any other pane asks first.")
+def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane to close"]) -> str:
+    rex = _rex_available()
+    if not rex:
+        raise ValueError("Rex terminal is not available in this session")
+    target = block.strip()
+    if not target:
+        raise ValueError("block is required")
+    if target not in _rex_panes:
+        try:
+            answer = ask_person(f"Close Rex terminal pane `{target}`?", ["yes", "no"])
+        except NoOneToAsk:
+            raise ValueError("closing another Rex terminal pane needs a person's approval")
+        if answer != "yes":
+            raise ValueError("the person declined to close this Rex terminal pane")
+    code, output = _run([rex, "block", "close", target], timeout=15)
+    if code != 0:
+        raise ValueError(f"rex block close failed (exit {code}): {output.strip() or 'no output'}")
+    _rex_panes.discard(target)
+    return f"closed Rex pane {target}"
 
 
 # ---------------------------------------------------------------------------
@@ -1908,6 +2052,9 @@ def environment() -> str:
                  if _is_git() else "Not a git repository: changes can't be undone with git.")
     command = test_command()
     parts.append(f"Test command: {command}" if command else "No test command found (TEST_COMMAND isn't set).")
+    if _rex_available():
+        parts.append("Terminal: Rex (you can open a visible pane beside the user with open_terminal, "
+                     "read its output with read_terminal, and close it with close_terminal).")
     for name in GUIDES:
         guide = root / name
         if guide.is_file():

@@ -736,3 +736,81 @@ def test_a_commit_message_from_a_file_keeps_dollar_signs_and_gets_the_trailer(re
     log = subprocess.run(["git", "log", "-1", "--format=%B"], cwd=repo, capture_output=True, text=True).stdout
     assert log.startswith("Show -$0.42, not $-0.42\n\nThe shell would turn $0 and $- into its own name and flags.")
     assert "Co-authored-by: Modulus <modulus@flybyrobotics.com>" in log
+
+
+def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch):
+    g = code("open_terminal").__globals__
+    # Outside Rex, open_terminal fails cleanly
+    monkeypatch.delenv("REX_BLOCK", raising=False)
+    monkeypatch.delenv("REX_SERVER", raising=False)
+    monkeypatch.setenv("TERM_PROGRAM", "other")
+    with pytest.raises(ValueError, match="Rex terminal is not available"):
+        code("open_terminal")("echo hi")
+
+    # Inside Rex with a fake rex CLI
+    monkeypatch.setenv("REX_BLOCK", "block:anchor")
+    monkeypatch.setattr(g["shutil"], "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
+
+    calls = []
+    def fake_run(args, timeout=30):
+        calls.append(args)
+        if args[1] == "split":
+            return 0, '{"block_id": "block:new-1"}'
+        if args[1] == "capture":
+            return 0, "hello from rex\n"
+        if args[1] == "block" and args[2] == "close":
+            return 0, ""
+        return 1, "unexpected"
+
+    monkeypatch.setitem(g, "_run", fake_run)
+    g["_rex_panes"].clear()
+    g["_approved"].discard("rex:open")
+
+    # Declined by user
+    with asking(lambda q, c: "no"):
+        with pytest.raises(ValueError, match="declined"):
+            code("open_terminal")("echo hi")
+    assert calls == []
+
+    # Approved by user: splits relative to REX_BLOCK, captures, and closes without re-asking
+    asked = []
+    with asking(lambda q, c: asked.append(q) or "yes"):
+        out = code("open_terminal")("echo hi", direction="below", label="demo")
+    assert "block:new-1" in out
+    assert asked and "echo hi" in asked[0]
+    assert calls[0][:5] == ["/usr/local/bin/rex", "split", "--split=below", "--cwd", str(repo)]
+    assert "-b" in calls[0] and "block:anchor" in calls[0]
+    assert "--label" in calls[0] and "demo" in calls[0]
+    assert calls[0][-4:] == ["--shell=none", "--", "bash", "-lc", "echo hi"][-4:]
+
+    assert code("read_terminal")("block:new-1") == "hello from rex"
+    assert code("close_terminal")("block:new-1") == "closed Rex pane block:new-1"
+
+    # Closing an unknown pane asks permission
+    with asking(lambda q, c: "no"):
+        with pytest.raises(ValueError, match="declined"):
+            code("close_terminal")("block:other")
+
+
+def test_worktree_permissions_persist_under_origin_workspace(repo, tmp_path, monkeypatch):
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+    wt1 = tmp_path / "wt1"
+    wt2 = tmp_path / "wt2"
+    wt1.mkdir()
+    wt2.mkdir()
+    monkeypatch.chdir(tmp_path)  # home project dir holding permissions.toml
+
+    tok_orig = ORIGIN_WORKSPACE.set(str(repo))
+    tok_ws = WORKSPACE_OVERRIDE.set(str(wt1))
+    try:
+        code("save_rule")("make build")
+    finally:
+        WORKSPACE_OVERRIDE.reset(tok_ws)
+
+    # A second run in a different temporary worktree still sees the rule saved under origin repo
+    tok_ws2 = WORKSPACE_OVERRIDE.set(str(wt2))
+    try:
+        assert code("command_is_safe")("make build")
+    finally:
+        WORKSPACE_OVERRIDE.reset(tok_ws2)
+        ORIGIN_WORKSPACE.reset(tok_orig)
