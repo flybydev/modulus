@@ -58,3 +58,7 @@ None.
 - **Parallel task history has no size cap.** Completed and unfinished `/parallel` tasks are now
   persisted and restored across session resumes, but each task's in-memory `history` list still has
   no line or size cap, so very long tasks grow it unbounded.
+- **No graceful handling or context saving when budget cap is reached or agents are interrupted.**
+  When a budget cap is hit or an agent run is interrupted, the agent should handle it more
+  gracefully and save a summary/context of its progress so that saying "continue" resumes from
+  where it left off instead of re-reading and re-exploring everything from scratch.
