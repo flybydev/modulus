@@ -64,6 +64,8 @@ HELP = [
     ("/trace", "every step of the last reply: inputs, tool calls, outputs and routes"),
     ("/runs", "runs that were paused (Ctrl+C), failed, or cut off when modulus stopped (/runs delete <number, id or all> forgets them)"),
     ("/resume", "carry on with the latest of those runs from the step it was on (/resume <id or number> for another)"),
+    ("/parallel", "start a prompt in the background in parallel (/parallel <prompt>, or /parallel to list them)"),
+    ("/btw", "ask a quick side question in the background without interrupting or adding to this conversation"),
     ("/thinking", "show the models' thinking in full, or just how long they thought"),
     ("/budget", "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"),
     ("/cost", "what this chat has cost so far, by agent"),
@@ -629,6 +631,41 @@ def _safe_profile_value(key: str, value: str) -> str:
     return value
 
 
+_PASTE_PLACEHOLDER_RE = re.compile(r"\[Pasted text #(\d+)[^\]]*\]")
+PASTE_MIN_CHARS = 150
+
+
+class _PasteStore:
+    """
+    Holds large or multiline pasted blocks behind compact placeholders so pasting code does not
+    flood the terminal input box, then expands the placeholders back before sending the prompt.
+    """
+
+    def __init__(self) -> None:
+        self._items: Dict[int, str] = {}
+        self._next_id: int = 1
+
+    def store(self, text: str) -> str:
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        if "\n" not in normalized and len(normalized) < PASTE_MIN_CHARS:
+            return normalized
+        pid = self._next_id
+        self._next_id += 1
+        self._items[pid] = normalized
+        if "\n" in normalized:
+            lines = normalized.count("\n") + 1
+            return f"[Pasted text #{pid} +{lines} lines]"
+        return f"[Pasted text #{pid} ({len(normalized)} chars)]"
+
+    def expand(self, text: str) -> str:
+        if not self._items or "[Pasted text #" not in text:
+            return text
+        return _PASTE_PLACEHOLDER_RE.sub(
+            lambda m: self._items.get(int(m.group(1)), m.group(0)),
+            text,
+        )
+
+
 class TerminalChat:
     """
     Chat with a deployment through its terminal node. `source` is a LiveDeployment (reloaded before
@@ -660,6 +697,13 @@ class TerminalChat:
         self._selected_queued: Optional[int] = None
         self._saved_draft: str = ""
         self._steer_now = threading.Event()
+        self._pastes = _PasteStore()
+        self._in_paste = False
+        self._paste_buf = ""
+        self._parallel_runs: Dict[int, Dict[str, Any]] = {}
+        self._parallel_seq: int = 0
+        self._immediate_commands: deque[str] = deque()
+        self._btw_seq: int = 0
 
     @property
     def deployment(self):
@@ -739,7 +783,7 @@ class TerminalChat:
         if text.strip():
             lines = text.splitlines() or [text]
             self.console.print(Text("> " + "\n  ".join(lines), style="bold"))
-        return text
+        return self._pastes.expand(text)
 
     def _prompt_session(self):
         """A prompt_toolkit session (it keeps the history between messages), or None if it isn't installed."""
@@ -827,6 +871,11 @@ class TerminalChat:
                 def _newline(event):
                     event.current_buffer.insert_text("\n")
 
+                if hasattr(Keys, "BracketedPaste"):
+                    @kb.add(Keys.BracketedPaste)
+                    def _paste(event):
+                        event.current_buffer.insert_text(self._pastes.store(event.data))
+
                 @kb.add("c-c")
                 def _clear_or_abort(event):
                     buf = event.current_buffer
@@ -893,7 +942,7 @@ class TerminalChat:
                 if text.strip():
                     lines = text.splitlines() or [text]
                     self.console.print(Text("> " + "\n  ".join(lines), style="bold"))
-                if not self.handle(text.strip()):
+                if not self.handle(self._pastes.expand(text).strip()):
                     return True
                 continue
             try:
@@ -963,12 +1012,150 @@ class TerminalChat:
             elif command == "/resume":
                 self.resume(text.split()[1] if len(text.split()) > 1 else None)
                 return True
+            elif command == "/parallel":
+                arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+                self.parallel_command(arg)
+            elif command == "/btw":
+                arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+                self.btw_command(arg)
             else:
                 self.console.print(Text(f"  Unknown command {command}: /help lists them", style="yellow"))
             self.console.print()
             return True
         self.send(text)
         return True
+
+    def parallel_command(self, prompt: str) -> None:
+        """Start a prompt in a background thread so multiple tasks can run in parallel, or list runs."""
+        prompt = prompt.strip()
+        if not prompt:
+            with self._input_lock:
+                items = list(self._parallel_runs.items())
+            if not items:
+                self.console.print(Text("  No parallel runs yet. Use /parallel <prompt> to start one.", style="dim"))
+                return
+            for pid, info in items:
+                elapsed = info.get("elapsed")
+                if elapsed is None:
+                    elapsed = time.monotonic() - info["started"]
+                status = info["status"]
+                style = "green" if status == "done" else ("red" if status == "error" else "cyan")
+                self.console.print(Text.assemble(
+                    (f"  #{pid} ", "bold"),
+                    (f"[{status} {duration(elapsed)}] ", style),
+                    (clip(info["prompt"], 80), "dim"),
+                ))
+            return
+
+        expanded = self._pastes.expand(prompt)
+        reload = getattr(self.source, "reload_if_changed", None)
+        if reload is not None:
+            reload()
+        deployment = self.deployment
+        if hasattr(deployment, "new_event"):
+            event = deployment.new_event(self.node)
+        else:
+            from modulus.core.resources.deployment import Event
+            event = Event(origin=self.node, cancel=threading.Event())
+        if not self._limit(event):
+            return
+
+        with self._input_lock:
+            self._parallel_seq += 1
+            pid = self._parallel_seq
+            info: Dict[str, Any] = {
+                "prompt": prompt,
+                "status": "running",
+                "started": time.monotonic(),
+                "elapsed": None,
+                "result": None,
+                "error": None,
+                "thread": None,
+            }
+            self._parallel_runs[pid] = info
+
+        run_session = f"{self.session_id}-p{pid}"
+
+        def _worker():
+            try:
+                with asking(None):
+                    deployment.push(self.node, expanded, run_session, None, event)
+            except Exception as e:
+                elapsed = time.monotonic() - info["started"]
+                with self._input_lock:
+                    info["status"] = "error"
+                    info["elapsed"] = elapsed
+                    info["error"] = str(e)
+                self.console.print(Text(f"\n✕ [parallel #{pid}] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red"))
+                return
+            elapsed = time.monotonic() - info["started"]
+            if event.error:
+                msg = event.error.get("message", "failed")
+                with self._input_lock:
+                    info["status"] = "error"
+                    info["elapsed"] = elapsed
+                    info["error"] = msg
+                self.console.print(Text(f"\n✕ [parallel #{pid}] failed ({duration(elapsed)}): {clip(msg, 120)}", style="red"))
+            else:
+                reply = (event.text or "").strip()
+                with self._input_lock:
+                    info["status"] = "done"
+                    info["elapsed"] = elapsed
+                    info["result"] = reply
+                summary = clip(reply.splitlines()[0] if reply else "done", 120)
+                self.console.print(Text(f"\n⏺ [parallel #{pid}] done ({duration(elapsed)}): {summary}", style="green"))
+
+        thread = threading.Thread(target=_worker, name=f"modulus-parallel-{pid}", daemon=True)
+        with self._input_lock:
+            info["thread"] = thread
+        thread.start()
+        self.console.print(Text(f"  ⏺ [parallel #{pid}] started: {clip(prompt, 100)}", style="cyan"))
+
+    def btw_command(self, question: str) -> None:
+        """Ask a side question in a background thread without interrupting or polluting this conversation."""
+        question = question.strip()
+        if not question:
+            self.console.print(Text("  Usage: /btw <question> (ask a side question without interrupting this conversation)", style="dim"))
+            return
+
+        expanded = self._pastes.expand(question)
+        deployment = self.deployment
+        if hasattr(deployment, "new_event"):
+            event = deployment.new_event(self.node)
+        else:
+            from modulus.core.resources.deployment import Event
+            event = Event(origin=self.node, cancel=threading.Event())
+        if not self._limit(event):
+            return
+
+        with self._input_lock:
+            self._btw_seq += 1
+            bid = self._btw_seq
+
+        btw_session = f"{self.session_id}-btw-{bid}"
+        started = time.monotonic()
+
+        def _worker():
+            try:
+                with asking(None):
+                    deployment.push(self.node, expanded, btw_session, None, event)
+            except Exception as e:
+                elapsed = time.monotonic() - started
+                self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red"))
+                return
+            elapsed = time.monotonic() - started
+            if event.error:
+                msg = event.error.get("message", "failed")
+                self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(msg, 120)}", style="red"))
+            else:
+                reply = (event.text or "").strip()
+                self.console.print(Text(f"\n⏺ [btw] {clip(question, 80)} ({duration(elapsed)})", style="green"))
+                if reply:
+                    self.console.print(Markdown(reply))
+
+        thread = threading.Thread(target=_worker, name=f"modulus-btw-{bid}", daemon=True)
+        thread.start()
+        self.console.print(Text(f"  ⏺ [btw] {clip(question, 100)}", style="cyan"))
 
     def profile_command(self, args: List[str]) -> None:
         """List [profile.<name>] tables from modulus.toml, or switch to one mid-session."""
@@ -1392,11 +1579,63 @@ class TerminalChat:
             self._queued[idx], self._queued[nxt] = self._queued[nxt], self._queued[idx]
             self._selected_queued = nxt
 
+    @staticmethod
+    def _can_run_while_busy(msg: str) -> bool:
+        """True for commands that don't interfere with an in-flight reply and can run immediately."""
+        if msg.startswith("!"):
+            return True
+        if not msg.startswith("/"):
+            return False
+        parts = msg.split()
+        cmd = parts[0].lower()
+        if cmd in ("/new", "/compact", "/undo", "/resume", "/quit", "/exit", "/q"):
+            return False
+        if cmd in ("/sessions", "/profile"):
+            return len(parts) == 1
+        return True
+
+    def _drain_immediate_commands(self, activity: Optional[Activity] = None) -> None:
+        """Run any non-interfering commands entered while a reply is in flight."""
+        with self._input_lock:
+            if not self._immediate_commands:
+                return
+            pending = list(self._immediate_commands)
+            self._immediate_commands.clear()
+        for cmd in pending:
+            if cmd.startswith("!"):
+                shell_cmd = cmd[1:].strip()
+                threading.Thread(
+                    target=self.run_shell,
+                    args=(shell_cmd,),
+                    name="modulus-shell",
+                    daemon=True,
+                ).start()
+            else:
+                self.handle(cmd)
+                if activity is not None:
+                    activity.show_thinking = self.show_thinking
+
     def _feed_key(self, data: str) -> None:
         """Update the live input draft or queue a message from raw keystrokes while a reply runs."""
         with self._input_lock:
             i = 0
             while i < len(data):
+                if self._in_paste:
+                    end = data.find("\x1b[201~", i)
+                    if end == -1:
+                        self._paste_buf += data[i:]
+                        break
+                    self._paste_buf += data[i:end]
+                    self._draft += self._pastes.store(self._paste_buf)
+                    self._paste_buf = ""
+                    self._in_paste = False
+                    i = end + len("\x1b[201~")
+                    continue
+                if data.startswith("\x1b[200~", i):
+                    self._in_paste = True
+                    self._paste_buf = ""
+                    i += len("\x1b[200~")
+                    continue
                 ch = data[i]
                 if ch in ("\r", "\n"):
                     if self._selected_queued is not None:
@@ -1408,7 +1647,10 @@ class TerminalChat:
                         msg = self._draft.strip()
                         self._draft = ""
                         if msg:
-                            self._queued.append(msg)
+                            if self._can_run_while_busy(msg):
+                                self._immediate_commands.append(msg)
+                            else:
+                                self._queued.append(msg)
                     i += 1
                 elif ch in ("\x7f", "\x08"):
                     self._draft = self._draft[:-1]
@@ -1477,7 +1719,7 @@ class TerminalChat:
                 if msg.startswith(("/", "!")):
                     keep.append(msg)
                 else:
-                    out.append(msg)
+                    out.append(self._pastes.expand(msg))
             self._queued = keep
             return out
 
@@ -1518,6 +1760,8 @@ class TerminalChat:
                 fd = sys.stdin.fileno()
                 old_term = termios.tcgetattr(fd)
                 tty.setcbreak(fd)
+                sys.stdout.write("\x1b[?2004h")
+                sys.stdout.flush()
             except Exception:
                 fd, old_term = None, None
 
@@ -1526,12 +1770,16 @@ class TerminalChat:
         def drain_questions(live):
             while not questions.empty():
                 if fd is not None and old_term is not None:
+                    sys.stdout.write("\x1b[?2004l")
+                    sys.stdout.flush()
                     termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
                 try:
                     self._answer(questions.get(), live, activity, event)
                 finally:
                     if fd is not None and old_term is not None:
                         tty.setcbreak(fd)
+                        sys.stdout.write("\x1b[?2004h")
+                        sys.stdout.flush()
 
         def wait(live=None):
             while worker.is_alive():
@@ -1545,8 +1793,10 @@ class TerminalChat:
                                 text = decoder.decode(raw)
                                 if text:
                                     self._feed_key(text)
+                                    self._drain_immediate_commands(activity)
                     else:
                         worker.join(0.1)
+                    self._drain_immediate_commands(activity)
                     drain_questions(live)
                 except KeyboardInterrupt:
                     event.cancel.set()
@@ -1568,6 +1818,8 @@ class TerminalChat:
                     self._selected_queued = None
                     self._draft, self._saved_draft = self._saved_draft, ""
             if fd is not None and old_term is not None:
+                sys.stdout.write("\x1b[?2004l")
+                sys.stdout.flush()
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
         self.last = event
         self._count(activity)

@@ -10,7 +10,7 @@ from rich.console import Console
 
 from modulus.core.models import FlowConfig, StepConfig
 from modulus.core.parser import TomlParser
-from modulus.core.resources.agent import Agent
+from modulus.core.resources.agent import Agent, Stopped
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import NoOneToAsk, ask_user, asking, can_ask, pick
@@ -141,3 +141,62 @@ def test_tool_value_error_omits_exception_type():
     assert res.is_error is True
     assert res.content == "Error: the person declined to run this command"
     assert "ValueError" not in res.content
+
+
+class _FailingLLM(ScriptedLLM):
+    def __init__(self, fail_count: int, *responses):
+        super().__init__(*responses)
+        self.fail_count = fail_count
+        self.attempts = 0
+
+    def get_model(self):
+        return "test-model"
+
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        self.attempts += 1
+        if self.attempts <= self.fail_count:
+            raise ConnectionError("connection reset by peer")
+        return super().chat(messages, system, tools, on_delta)
+
+
+def test_model_call_failure_retry_succeeds_when_asking():
+    llm = _FailingLLM(1, "recovered")
+    agent = Agent("a", llm)
+    asked = []
+
+    def asker(question, choices):
+        asked.append((question, choices))
+        return "Retry"
+
+    with asking(asker):
+        result = agent.message("hello")
+
+    assert result == "recovered"
+    assert llm.attempts == 2
+    assert len(asked) == 1
+    question, choices = asked[0]
+    assert "test-model" in question
+    assert "ConnectionError" in question
+    assert "connection reset by peer" in question
+    assert choices == ["Retry", "Stop"]
+
+
+def test_model_call_failure_stop_raises_stopped_when_asking():
+    llm = _FailingLLM(1, "recovered")
+    agent = Agent("a", llm)
+
+    with asking(lambda question, choices: "Stop"):
+        with pytest.raises(Stopped):
+            agent.message("hello")
+
+    assert llm.attempts == 1
+
+
+def test_model_call_failure_propagates_without_asking():
+    llm = _FailingLLM(1, "recovered")
+    agent = Agent("a", llm)
+
+    with pytest.raises(ConnectionError, match="connection reset by peer"):
+        agent.message("hello")
+
+    assert llm.attempts == 1

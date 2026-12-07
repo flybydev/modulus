@@ -574,3 +574,65 @@ def test_requests_in_different_conversations_run_at_the_same_time(tmp_path):
     assert two("alice", "alice") >= 0.6        # one conversation takes turns
     config.params["one_at_a_time"] = True
     assert two("alice", "bob") >= 0.6
+
+
+def test_flow_isolation_worktree_parsing():
+    parser = TomlParser()
+    cfg = parser.parse_flow_text("f", '[flow]\nisolation = "worktree"\n[step.a]\nagent = "a"')
+    assert cfg.isolation == "worktree"
+
+    cfg_none = parser.parse_flow_text("f", '[step.a]\nagent = "a"')
+    assert cfg_none.isolation is None
+
+    with pytest.raises(ValueError, match="isolation"):
+        parser.parse_flow_text("f", '[flow]\nisolation = "invalid"\n[step.a]\nagent = "a"')
+
+
+def test_flow_isolation_worktree_runs_in_separate_worktree(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+
+    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "test@example.com"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True, capture_output=True)
+    (tmp_path / "README.md").write_text("init\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "README.md"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-m", "init"], check=True, capture_output=True)
+    orig_branch = subprocess.run(
+        ["git", "-C", str(tmp_path), "rev-parse", "--abbrev-ref", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+
+    observed = {}
+
+    class ObservingLLM(ScriptedLLM):
+        def chat(self, messages, system=None, tools=None, on_delta=None):
+            ws = WORKSPACE_OVERRIDE.get()
+            observed["ws"] = ws
+            observed["origin_ws"] = ORIGIN_WORKSPACE.get()
+            observed["origin_br"] = ORIGIN_BRANCH.get()
+            if ws:
+                observed["branch"] = subprocess.run(
+                    ["git", "-C", ws, "rev-parse", "--abbrev-ref", "HEAD"],
+                    check=True, capture_output=True, text=True,
+                ).stdout.strip()
+            return super().chat(messages, system=system, tools=tools, on_delta=on_delta)
+
+    parser = TomlParser()
+    cfg = parser.parse_flow_text("myflow", '[flow]\nisolation = "worktree"\n[step.a]\nagent = "a"')
+    flow = Flow(cfg, {"a": Agent("a", ObservingLLM("done"))})
+
+    assert WORKSPACE_OVERRIDE.get() is None
+    flow.run("hi")
+
+    assert observed["ws"] is not None
+    assert Path(observed["ws"]).resolve() != tmp_path.resolve()
+    assert observed["branch"].startswith("modulus/")
+    assert Path(observed["origin_ws"]).resolve() == tmp_path.resolve()
+    assert observed["origin_br"] == orig_branch
+    assert WORKSPACE_OVERRIDE.get() is None
+    assert not Path(observed["ws"]).exists()

@@ -17,15 +17,17 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from modulus.core.resources.human import drain_interjections, steer_requested, steering
+from modulus.core.resources.human import ask_user, can_ask, drain_interjections, steer_requested, steering
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.llm.prices import cost, money
 from modulus.core.resources.memory import ConversationMemory, Memory, Turn, VectorMemory
 from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
 
-# Per-call workspace override (used by AgentTool isolation = "worktree") so concurrent workers don't share os.environ
+# Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
 WORKSPACE_OVERRIDE: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("modulus_workspace", default=None)
+ORIGIN_WORKSPACE: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("modulus_origin_workspace", default=None)
+ORIGIN_BRANCH: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("modulus_origin_branch", default=None)
 
 DEFAULT_MAX_ITER = 5
 REMEMBER_MODES = ("exchanges", "none")
@@ -586,14 +588,29 @@ class Agent:
                     if deadline is not None and time.monotonic() >= deadline and not isinstance(e, TimeoutError):
                         raise TimeoutError(f"timed out after {self._timeout:g}s") from e
                     fallback = getattr(llm, "fallback", None)
-                    if fallback is None or not worth_retrying(e):
-                        raise
-                    warn(f"{llm.get_model()} failed ({type(e).__name__}: {str(e)[:120]}): this turn uses its "
-                         f"fallback, {fallback.get_model()}")
-                    if type(fallback) is not type(llm):
-                        # Turns as another provider returned them (thinking blocks, signatures) can't be sent on
-                        _rebuild(messages)
-                    llm = fallback
+                    if fallback is not None and worth_retrying(e):
+                        warn(f"{llm.get_model()} failed ({type(e).__name__}: {str(e)[:120]}): this turn uses its "
+                             f"fallback, {fallback.get_model()}")
+                        if type(fallback) is not type(llm):
+                            # Turns as another provider returned them (thinking blocks, signatures) can't be sent on
+                            _rebuild(messages)
+                        llm = fallback
+                        continue
+                    if can_ask():
+                        detail = str(e).strip()
+                        if len(detail) > 200:
+                            detail = detail[:197] + "..."
+                        model_name = llm.get_model() if hasattr(llm, "get_model") else self.name
+                        question = (f"Model call failed ({model_name}: {type(e).__name__}: {detail}). "
+                                    f"How would you like to proceed?")
+                        choice = ask_user(question, ["Retry", "Stop"])
+                        if self.cancel is not None and self.cancel.is_set():
+                            raise Stopped() from e
+                        if choice.strip().lower() == "retry":
+                            continue
+                        if choice.strip().lower() == "stop":
+                            raise Stopped() from e
+                    raise
             if llm is not self.llm:
                 turn["model"] = llm.get_model()
             if response.thinking:

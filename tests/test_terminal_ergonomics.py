@@ -6,12 +6,14 @@
 import importlib
 import io
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 from rich.console import Console
 
 from modulus.core.resources.memory.conversation import LocalConversationMemory
-from modulus.core.resources.runtime.terminal import DONE, TerminalChat, append_log
+from modulus.core.resources.runtime.terminal import DONE, Activity, TerminalChat, append_log
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
 
@@ -544,3 +546,138 @@ def test_delete_runs_in_terminal(tmp_path, monkeypatch):
     assert store.get("aaaa1111") is None and store.get("bbbb2222") is not None
     chat.handle("/runs delete all")
     assert store.list() == []
+
+
+def test_paste_store_collapses_and_expands():
+    from modulus.core.resources.runtime.terminal import PASTE_MIN_CHARS, _PasteStore
+
+    store = _PasteStore()
+    assert store.store("short text") == "short text"
+
+    multi = "line1\nline2\nline3"
+    p1 = store.store(multi)
+    assert p1 == "[Pasted text #1 +3 lines]"
+    assert store.expand(p1) == multi
+
+    long_line = "x" * PASTE_MIN_CHARS
+    p2 = store.store(long_line)
+    assert p2 == f"[Pasted text #2 ({PASTE_MIN_CHARS} chars)]"
+    assert store.expand(p2) == long_line
+
+    combined = f"before {p1} middle {p2} after"
+    assert store.expand(combined) == f"before {multi} middle {long_line} after"
+
+
+def test_feed_key_bracketed_paste_expands_on_drain_and_loop():
+    chat, _ = _chat()
+    chat._feed_key("\x1b[200~line1\nline2\nline3\x1b[201~")
+    assert chat._draft == "[Pasted text #1 +3 lines]"
+    chat._feed_key("\r")
+    assert list(chat._queued) == ["[Pasted text #1 +3 lines]"]
+    assert chat._drain_interjections() == ["line1\nline2\nline3"]
+
+    chat2, buf2 = _chat()
+    seen = []
+    chat2.handle = lambda text: seen.append(text) or True
+    chat2.read = lambda: None
+    chat2._feed_key("\x1b[200~alpha\n")
+    chat2._feed_key("beta\x1b[201~")
+    assert chat2._draft == "[Pasted text #1 +2 lines]"
+    chat2._feed_key("\r")
+    assert list(chat2._queued) == ["[Pasted text #1 +2 lines]"]
+
+    assert chat2._loop() is True
+    assert seen == ["alpha\nbeta"]
+    assert "> [Pasted text #1 +2 lines]" in buf2.getvalue()
+
+
+def test_parallel_command_runs_in_background_and_lists_status():
+    chat, buf = _chat()
+
+    def _push(node, text, session_id, on_event, event):
+        event.text = f"reply:{text}"
+
+    chat.deployment.push = _push
+
+    assert chat.handle("/parallel hello world") is True
+    assert 1 in chat._parallel_runs
+    chat._parallel_runs[1]["thread"].join(timeout=5)
+
+    assert chat._parallel_runs[1]["status"] == "done"
+    assert chat._parallel_runs[1]["result"] == "reply:hello world"
+
+    buf.truncate(0)
+    buf.seek(0)
+    assert chat.handle("/parallel") is True
+    out = buf.getvalue()
+    assert "#1" in out
+    assert "done" in out
+    assert "hello world" in out
+
+
+def test_btw_command_runs_in_isolated_session_and_prints_reply():
+    chat, buf = _chat()
+    seen = []
+    done = threading.Event()
+
+    def _push(node, text, session_id, on_event, event):
+        seen.append((text, session_id))
+        event.text = f"answer:{text}"
+        done.set()
+
+    chat.deployment.push = _push
+
+    assert chat.handle("/btw what is 2+2?") is True
+    assert done.wait(timeout=5)
+    # Give the worker thread a moment to print the reply after setting event.text
+    for _ in range(50):
+        if "answer:what is 2+2?" in buf.getvalue():
+            break
+        time.sleep(0.01)
+
+    assert len(seen) == 1
+    assert seen[0][0] == "what is 2+2?"
+    assert seen[0][1] != chat.session_id
+    assert seen[0][1].startswith(f"{chat.session_id}-btw-")
+    assert "answer:what is 2+2?" in buf.getvalue()
+
+
+def test_feed_key_runs_non_interfering_commands_immediately_and_queues_rest():
+    chat, buf = _chat()
+    # Non-interfering commands go to _immediate_commands, not _queued
+    chat._feed_key("/btw quick question\r/cost\r/thinking\r/sessions\r/profile\r!echo hi\r")
+    assert list(chat._queued) == []
+    assert list(chat._immediate_commands) == [
+        "/btw quick question",
+        "/cost",
+        "/thinking",
+        "/sessions",
+        "/profile",
+        "!echo hi",
+    ]
+
+    # Interfering commands and normal messages stay in _queued
+    chat._feed_key("/new\r/compact\r/undo\r/resume\r/quit\r/sessions 2\r/profile fast\rnormal msg\r")
+    assert list(chat._queued) == [
+        "/new",
+        "/compact",
+        "/undo",
+        "/resume",
+        "/quit",
+        "/sessions 2",
+        "/profile fast",
+        "normal msg",
+    ]
+
+
+def test_drain_immediate_commands_runs_commands_and_syncs_thinking():
+    chat, buf = _chat()
+    activity = Activity(chat.console, show_thinking=False)
+    chat._feed_key("/thinking\r/cost\r")
+    assert list(chat._queued) == []
+
+    chat._drain_immediate_commands(activity)
+    assert list(chat._immediate_commands) == []
+    assert chat.show_thinking is True
+    assert activity.show_thinking is True
+    assert "Thinking is shown in full" in buf.getvalue()

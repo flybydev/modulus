@@ -6,6 +6,8 @@ max_rounds = 3
 on_max_rounds = "give_up"
 # The most one request may cost, in dollars, across every agent in it
 max_cost = 5.0
+# Run each flow in its own git branch/worktree so concurrent runs don't collide
+isolation = "worktree"
 
 # A leading @ask, @quick or @task (@deep) picks the route without asking a model
 [step.rules]

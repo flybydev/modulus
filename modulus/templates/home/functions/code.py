@@ -1944,10 +1944,16 @@ def now() -> str:
     root = workspace()
     parts = []
     if _is_git():
+        from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
         branch = _run(["git", "branch", "--show-current"], 10)[1].strip() or "(detached HEAD)"
         status = _run(["git", "status", "--short"], 30)[1].splitlines()
         parts.append(f"Branch {branch}. "
                      + (f"{len(status)} changed or new file(s) not committed:" if status else "No uncommitted changes."))
+        orig_br = ORIGIN_BRANCH.get()
+        orig_ws = ORIGIN_WORKSPACE.get()
+        if orig_br and orig_ws and orig_br != branch:
+            parts.append(f"Origin branch: {orig_br} (in {orig_ws}). "
+                         f"When your changes are tested and ready, commit them on {branch} and merge {branch} into {orig_br}.")
         if status:
             parts.append("\n".join(status[:30]) + (f"\n[... {len(status) - 30} more]" if len(status) > 30 else ""))
         log = _run(["git", "log", "--oneline", "-8"], 10)[1].strip()

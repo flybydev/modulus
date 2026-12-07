@@ -342,13 +342,17 @@ class TomlParser():
         on_max_rounds = settings.get("on_max_rounds")
         if on_max_rounds is not None and (not isinstance(on_max_rounds, str) or not on_max_rounds):
             raise ValueError(f"flow {name} has invalid 'on_max_rounds': expected a step name")
-        known_keys = {"description", "start", "max_rounds", "on_max_rounds"}
+        isolation = settings.get("isolation")
+        if isolation is not None and isolation != "worktree":
+            raise ValueError(f"flow {name} has invalid 'isolation': expected 'worktree'")
+        known_keys = {"description", "start", "max_rounds", "on_max_rounds", "isolation"}
         return FlowConfig(
             name=name,
             description=str(settings.get("description", "")),
             start=_names(settings.get("start"), f"flow {name}", "start"),
             max_rounds=max_rounds,
             on_max_rounds=on_max_rounds,
+            isolation=isolation,
             steps=steps,
             params={k: v for k, v in settings.items() if k not in known_keys},
         )

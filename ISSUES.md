@@ -4,7 +4,10 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Critical issues
 
-None known.
+- **Modulus Code (coder) runs run_tests too much, and should not do so when editing documentation
+  only for example. Modulus Code should have a richer understanding of when to run run_tests, so
+  the user doesn't wait after every change.
+
 
 ## Warnings
 
@@ -19,6 +22,10 @@ None known.
   `workflow_dispatch`, which skips the tag and version check. Anyone with write access could
   dispatch it from a branch. Removing the reviewer without restricting the environment to `v*`
   tags (which only admins can create) would let them publish.
+- **Run traces leave out cache writes.** Each turn in a trace records `input_tokens`,
+  `cached_input_tokens` and `output_tokens`, but not `cache_write_tokens`
+  (`modulus/core/resources/agent.py`, around line 615). The turn's `cost` does include cache writes,
+  but a token breakdown built from traces can't be checked against a Claude bill.
 
 ## Missing features
 
@@ -26,3 +33,19 @@ None known.
   memory, so a mistyped command cannot be taken back.
 - **Finished runs can't be deleted from the chat.** `/runs delete` only reaches unfinished runs, the
   ones `/runs` lists. Finished ones need `modulus runs <deployment> --delete --all`.
+- **No OS-level sandboxing for shell commands.** Claude Code, Gemini CLI, and Codex CLI isolate
+  command execution using OS-level sandboxes (Seatbelt on macOS, bubblewrap/Landlock or Docker on
+  Linux) to restrict filesystem writes and network access. Modulus relies on interactive approval
+  prompts and Ctrl+C process-tree termination.
+- **No LSP (Language Server Protocol) integration.** OpenCode connects to language servers so the
+  agent receives real-time diagnostics, type errors, and symbol definitions/references without
+  needing to run a full build or test suite.
+- **No IDE extensions (VS Code, JetBrains, Cursor).** Claude Code, Gemini CLI, and Codex CLI
+  integrate directly into IDEs for inline diffs, active-selection context, and side-by-side review,
+  whereas Modulus only offers a terminal TUI and a browser-based flow editor.
+- **No lifecycle hooks for tool calls.** Claude Code supports deterministic user hooks
+  (`PreToolUse`, `PostToolUse`, etc.) to run linters, formatters, or policy checks around tool
+  execution without modifying the agent or flow definitions.
+- **No streaming JSON output in `-p` mode.** Claude Code's `--output-format stream-json` emits
+  newline-delimited JSON events as the agent works, whereas Modulus's `--output-format json`
+  only outputs the result after the run finishes.

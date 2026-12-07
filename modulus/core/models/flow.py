@@ -113,5 +113,6 @@ class FlowConfig:
     max_rounds: int = DEFAULT_MAX_ROUNDS
     # Where a loop cut off by max_rounds goes, instead of ending the flow with whatever came last
     on_max_rounds: Optional[str] = None
+    isolation: Optional[str] = None                  # "worktree": run the flow in its own git branch/worktree
     steps: Dict[str, StepConfig] = field(default_factory=dict)
     params: Dict[str, Any] = field(default_factory=dict)

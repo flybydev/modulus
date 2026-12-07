@@ -29,11 +29,16 @@ import contextvars
 import json
 import os
 import re
+import secrets
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -311,6 +316,55 @@ class Arrival:
     error: bool = False
 
 
+@contextmanager
+def _flow_worktree(flow_name: str):
+    """
+    Run a flow in its own git worktree and branch so concurrent flow runs (or multiple terminal
+    instances) don't collide on the working tree. Subagents with isolation = "worktree" inherit
+    WORKSPACE_OVERRIDE and automatically branch from this flow's branch.
+    """
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+    base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
+    top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True)
+    if top.returncode != 0:
+        yield
+        return
+    repo_root = top.stdout.strip()
+    orig_br = subprocess.run(["git", "-C", repo_root, "rev-parse", "--abbrev-ref", "HEAD"],
+                             capture_output=True, text=True)
+    origin_branch = orig_br.stdout.strip() if orig_br.returncode == 0 else "HEAD"
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
+    branch = f"modulus/{safe_name}-{secrets.token_hex(4)}"
+    wt_dir = tempfile.mkdtemp(prefix=f"modulus-flow-{safe_name}-")
+    add = subprocess.run(["git", "-C", repo_root, "worktree", "add", "-b", branch, wt_dir, "HEAD"],
+                         capture_output=True, text=True)
+    if add.returncode != 0:
+        shutil.rmtree(wt_dir, ignore_errors=True)
+        yield
+        return
+    tok_ws = WORKSPACE_OVERRIDE.set(wt_dir)
+    tok_orig_ws = ORIGIN_WORKSPACE.set(repo_root)
+    tok_orig_br = ORIGIN_BRANCH.set(origin_branch)
+    try:
+        yield
+    finally:
+        WORKSPACE_OVERRIDE.reset(tok_ws)
+        ORIGIN_WORKSPACE.reset(tok_orig_ws)
+        ORIGIN_BRANCH.reset(tok_orig_br)
+        subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
+                       capture_output=True)
+        shutil.rmtree(wt_dir, ignore_errors=True)
+        # Clean up the branch if it has no unmerged commits relative to the origin branch
+        if origin_branch and origin_branch != "HEAD":
+            ahead = subprocess.run(
+                ["git", "-C", repo_root, "rev-list", "--count", f"{origin_branch}..{branch}"],
+                capture_output=True, text=True,
+            )
+            if ahead.returncode == 0 and ahead.stdout.strip() == "0":
+                subprocess.run(["git", "-C", repo_root, "branch", "-d", branch], capture_output=True)
+
+
 class Flow:
     def __init__(self, config: FlowConfig, agents: Dict[str, Agent], node_types: Optional[NodeTypes] = None,
                  root: Path = Path("."), vars: Optional[Dict[str, Any]] = None,
@@ -382,6 +436,19 @@ class Flow:
         argument replaces it for this run); `budget` is the budget of whatever runs this flow (a flow
         step, or the chat's session limit), which this run spends from too.
         """
+        if self.config.isolation == "worktree" and depth == 0:
+            with _flow_worktree(self.name):
+                return self._run_impl(input_text, session_id=session_id, query=query,
+                                      on_event=on_event, cancel=cancel, depth=depth,
+                                      checkpoint=checkpoint, budget=budget, max_cost=max_cost)
+        return self._run_impl(input_text, session_id=session_id, query=query,
+                              on_event=on_event, cancel=cancel, depth=depth,
+                              checkpoint=checkpoint, budget=budget, max_cost=max_cost)
+
+    def _run_impl(self, input_text: str, session_id: Optional[str] = None, query: Optional[str] = None,
+                  on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
+                  cancel: Optional[threading.Event] = None, depth: int = 0, checkpoint=None,
+                  budget: Optional[Budget] = None, max_cost: Optional[float] = None) -> FlowResult:
         query = query if query is not None else input_text
         budget = Budget(max_cost if max_cost is not None else self.config.params.get("max_cost"), budget)
         self.last_budget = budget
