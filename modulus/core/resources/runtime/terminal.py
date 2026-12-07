@@ -1281,7 +1281,10 @@ class TerminalChat:
                     if buf.complete_state:
                         buf.complete_next()
                         return
-                    in_history = buf.working_index < len(buf.working_lines) - 1
+                    lines = getattr(buf, "_working_lines", None)
+                    if lines is None:
+                        lines = getattr(buf, "working_lines", None)
+                    in_history = lines is not None and buf.working_index < len(lines) - 1
                     if in_history:
                         buf.auto_down()
                         return
@@ -1394,7 +1397,9 @@ class TerminalChat:
             session = getattr(self, "_session", None)
             buf = getattr(session, "default_buffer", None) if session is not None else None
         if buf is not None:
-            lines = getattr(buf, "working_lines", None)
+            lines = getattr(buf, "_working_lines", None)
+            if lines is None:
+                lines = getattr(buf, "working_lines", None)
             idx = getattr(buf, "working_index", None)
             if lines is not None and idx is not None and len(lines) > 1 and 0 <= idx < len(lines) - 1:
                 label = f" History {idx + 1}/{len(lines) - 1} "
