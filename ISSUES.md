@@ -59,9 +59,11 @@ None.
   persisted and restored across session resumes, but each task's in-memory `history` list still has
   no line or size cap, so very long tasks grow it unbounded.
 - **No graceful handling or context saving when budget cap is reached or agents are interrupted.**
-  When a budget cap is hit or an agent run is interrupted, the agent should handle it more
-  gracefully and save a summary/context of its progress so that saying "continue" resumes from
-  where it left off instead of re-reading and re-exploring everything from scratch.
+  When an agent or flow is nearing its budget, it should leave a bit of buffer to write what it
+  was working on and what it still needs to do, and when a budget cap is hit or an agent run is
+  interrupted, it should handle it gracefully and save that summary/context so that resuming
+  (e.g. saying "continue") picks up from where it left off instead of re-reading and re-exploring
+  everything from scratch.
 - **No easy way to cap effort or choose scope in `modulus flow`.** `modulus flow` tends to go
   overboard by default, and there is no simple control to distinguish a quick, simple app from
   robust, enterprise-grade software. Need an easier way to cap effort and specify desired
