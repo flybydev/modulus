@@ -1080,3 +1080,127 @@ def test_parallel_command_updates_progress_from_real_events():
         assert info["input_tokens"] == 500
         assert info["output_tokens"] == 120
         assert info["cost"] == 0.02
+
+
+def test_dashboard_renders_machine_models_and_navigates_tasks():
+    from types import SimpleNamespace
+    from modulus.core.resources.runtime.dashboard import (
+        DashboardState,
+        apply_dashboard_action,
+        collect_machine_info,
+        collect_provider_model_info,
+    )
+    from modulus.core.resources.runtime.terminal import HELP, Running
+
+    # Machine info returns standard fields without crashing
+    m = collect_machine_info()
+    assert m["host"]
+    assert m["cpus"] >= 1
+    assert "ip" in m
+
+    chat, buf = _chat()
+    # Attach a fake agent with provider/model/pricing and spent stats
+    fake_provider = SimpleNamespace(config=SimpleNamespace(type="anthropic"))
+    fake_llm = SimpleNamespace(
+        provider=fake_provider,
+        params={},
+        get_model=lambda: "claude-sonnet-5-5",
+    )
+    fake_agent = SimpleNamespace(llm=fake_llm)
+    chat.deployment.flows = {"main": SimpleNamespace(agents={"coder": fake_agent})}
+    chat.deployment.prices = {}
+    chat.spent = {"cost": 0.15, "requests": 2, "input": 10000, "output": 2000, "agents": {"coder": 0.15}}
+
+    # Add an active agent + subagent
+    act = Activity(chat.console)
+    act.running = [
+        Running("code", "lead", "coder", True, 0, time.monotonic() - 5.0, tool="read_file", text="Reading main.py"),
+        Running("code", "explore", "explorer", True, 1, time.monotonic() - 2.0, text="Searching tests"),
+    ]
+    chat._active_activity = act
+
+    # Add a running parallel task
+    cancel1 = threading.Event()
+    chat._parallel_runs = {
+        1: {
+            "prompt": "audit security",
+            "status": "running",
+            "started": time.monotonic() - 3.0,
+            "elapsed": None,
+            "result": None,
+            "error": None,
+            "thread": None,
+            "cancel": cancel1,
+            "doing": "running search",
+            "live_text": "Checking auth handlers...",
+            "events": ["tool search"],
+            "input_tokens": 800,
+            "output_tokens": 150,
+            "cost": 0.01,
+        }
+    }
+
+    pm = collect_provider_model_info(chat)
+    assert len(pm["rows"]) == 1
+    assert pm["rows"][0]["provider"] == "anthropic"
+    assert pm["rows"][0]["model"] == "claude-sonnet-5-5"
+    assert pm["rows"][0]["price"]["input"] == 2.0
+    assert pm["total_cost"] >= 0.16
+
+    state = DashboardState(chat)
+    # Items: main, agent coder, subagent explorer, parallel #1
+    assert len(state.items) == 4
+    assert state.items[0]["kind"] == "main"
+    assert state.items[1]["kind"] == "agent"
+    assert state.items[2]["kind"] == "agent"
+    assert state.items[3]["kind"] == "parallel"
+    assert "Checking auth handlers" in state.items[3]["snippet"]
+
+    # Render to string and verify all sections appear
+    out_buf = io.StringIO()
+    c = Console(file=out_buf, force_terminal=False, color_system=None, width=120)
+    c.print(state.render(width=120, height=40))
+    rendered = out_buf.getvalue()
+    assert "Modulus Dashboard" in rendered
+    assert "Machine" in rendered
+    assert "Providers & Models" in rendered
+    assert "anthropic" in rendered
+    assert "claude-sonnet-5-5" in rendered
+    assert "audit security" in rendered
+    assert "Checking auth handlers" in rendered
+
+    # Navigate down to subagent explorer (index 2) and press Enter
+    assert state.handle_key("\x1b[B") is None
+    assert state.handle_key("\x1b[B") is None
+    assert state.selected == 2
+    action = state.handle_key("\r")
+    assert action == {"action": "open", "item": state.items[2]}
+    assert apply_dashboard_action(chat, action) == "agent"
+    assert act.view_index == 1
+
+    # Navigate down to parallel #1 (index 3) and press Enter
+    assert state.handle_key("\x1b[B") is None
+    assert state.selected == 3
+    action_p = state.handle_key("\r")
+    assert action_p["action"] == "open"
+    assert action_p["item"]["kind"] == "parallel"
+    assert apply_dashboard_action(chat, action_p) == "parallel_active"
+    assert chat._viewing_parallel == 1
+
+    # Press 'x' to stop parallel #1, then 'd' to dismiss it
+    state.handle_key("x")
+    assert cancel1.is_set()
+    assert chat._parallel_runs[1]["status"] == "stopped"
+    state.handle_key("d")
+    assert 1 not in chat._parallel_runs
+
+    # Esc / q exits
+    assert state.handle_key("q") == {"action": "exit"}
+    assert state.handle_key("\x1b") == {"action": "exit"}
+
+    # /dashboard command works in handle() and is in HELP
+    assert "/dashboard" in dict(HELP)
+    buf.truncate(0)
+    buf.seek(0)
+    assert chat.handle("/dashboard") is True
+    assert "Modulus Dashboard" in buf.getvalue()

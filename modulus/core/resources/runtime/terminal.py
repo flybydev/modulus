@@ -66,6 +66,7 @@ HELP = [
     ("/runs", "runs that were paused (Ctrl+C), failed, or cut off when modulus stopped (/runs delete <number, id or all> forgets them)"),
     ("/resume", "carry on with the latest of those runs from the step it was on (/resume <id or number> for another)"),
     ("/parallel", "run or manage background tasks: /parallel <prompt>, /parallel #id, /parallel stop #id, /parallel clear (↓ selects below input)"),
+    ("/dashboard", "open the fullscreen TUI dashboard (machine stats, models/costs, and navigable tasks/agents)"),
     ("/btw", "ask a quick side question in the background without interrupting or adding to this conversation"),
     ("/thinking", "show the models' thinking in full, or just how long they thought"),
     ("/budget", "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"),
@@ -1396,6 +1397,8 @@ class TerminalChat:
             elif command == "/parallel":
                 arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
                 self.parallel_command(arg)
+            elif command == "/dashboard":
+                self.dashboard_command()
             elif command == "/btw":
                 arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
                 self.btw_command(arg)
@@ -1405,6 +1408,11 @@ class TerminalChat:
             return True
         self.send(text)
         return True
+
+    def dashboard_command(self) -> None:
+        """Open the fullscreen TUI dashboard showing machine stats, models/costs, and tasks/agents."""
+        from modulus.core.resources.runtime.dashboard import run_dashboard
+        run_dashboard(self)
 
     def _parallel_snapshot(self) -> List[Dict[str, Any]]:
         """Return a thread-safe snapshot of parallel tasks for rendering (caller holds _input_lock)."""

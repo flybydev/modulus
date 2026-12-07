@@ -1,0 +1,710 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Fullscreen TUI dashboard for TerminalChat (/dashboard).
+
+Shows live machine stats (CPU, RAM, disk, network), configured providers/models
+with pricing and session token/cost usage, and all parallel tasks, agents, and
+subagents with live snippets. Arrow keys navigate items and Enter opens that
+item's chat view directly.
+"""
+from __future__ import annotations
+
+import os
+import platform
+import select
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from rich.columns import Columns
+from rich.console import Group
+from rich.live import Live
+from rich.panel import Panel
+from rich.table import Table
+from rich.text import Text
+
+from modulus.core.resources.llm.prices import money, price_for
+
+
+def _fmt_bytes(num: Optional[float]) -> str:
+    if num is None or num < 0:
+        return "n/a"
+    units = ("B", "KB", "MB", "GB", "TB")
+    val = float(num)
+    for unit in units:
+        if val < 1024.0 or unit == units[-1]:
+            return f"{val:.1f} {unit}" if unit != "B" else f"{int(val)} B"
+        val /= 1024.0
+    return f"{val:.1f} TB"
+
+
+def _fmt_duration(seconds: float) -> str:
+    total = int(round(max(0.0, seconds)))
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        return f"{total // 60}m {total % 60}s"
+    return f"{total // 3600}h {total % 3600 // 60}m"
+
+
+def _clip(text: str, width: int) -> str:
+    clean = " ".join(str(text or "").split())
+    if width <= 1:
+        return clean[:width]
+    return clean if len(clean) <= width else clean[: width - 1] + "…"
+
+
+def _bar(pct: Optional[float], width: int = 12) -> str:
+    if pct is None:
+        return ""
+    clamped = max(0.0, min(100.0, pct))
+    filled = int(round((clamped / 100.0) * width))
+    return "[" + ("#" * filled) + ("-" * (width - filled)) + f"] {clamped:4.0f}%"
+
+
+def _memory_stats() -> Tuple[Optional[int], Optional[int]]:
+    """Return (used_bytes, total_bytes) using OS-native probes with no third-party deps."""
+    if sys.platform == "darwin":
+        try:
+            total_out = subprocess.check_output(
+                ["sysctl", "-n", "hw.memsize"], stderr=subprocess.DEVNULL, timeout=1.0
+            ).decode().strip()
+            total = int(total_out)
+            vm_out = subprocess.check_output(
+                ["vm_stat"], stderr=subprocess.DEVNULL, timeout=1.0
+            ).decode()
+            page_size = 4096
+            pages: Dict[str, int] = {}
+            for line in vm_out.splitlines():
+                if "page size of" in line:
+                    for tok in line.split():
+                        if tok.isdigit():
+                            page_size = int(tok)
+                            break
+                elif ":" in line:
+                    key, val = line.split(":", 1)
+                    val = val.strip().rstrip(".")
+                    if val.isdigit():
+                        pages[key.strip()] = int(val)
+            active = pages.get("Pages active", 0)
+            wired = pages.get("Pages wired down", 0)
+            compressed = pages.get("Pages occupied by compressor", 0)
+            used = (active + wired + compressed) * page_size
+            return min(used, total), total
+        except Exception:
+            return None, None
+
+    if os.path.exists("/proc/meminfo"):
+        try:
+            info: Dict[str, int] = {}
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if ":" in line:
+                        key, rest = line.split(":", 1)
+                        parts = rest.split()
+                        if parts and parts[0].isdigit():
+                            info[key.strip()] = int(parts[0]) * 1024
+            total = info.get("MemTotal")
+            avail = info.get("MemAvailable", info.get("MemFree"))
+            if total is not None and avail is not None:
+                return max(0, total - avail), total
+        except Exception:
+            return None, None
+
+    return None, None
+
+
+def _network_stats() -> Dict[str, Any]:
+    """Return local IP and cumulative RX/TX bytes when available."""
+    ip = "127.0.0.1"
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.settimeout(0.1)
+            sock.connect(("8.8.8.8", 80))
+            ip = sock.getsockname()[0]
+        finally:
+            sock.close()
+    except Exception:
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+        except Exception:
+            ip = "n/a"
+
+    rx_bytes: Optional[int] = None
+    tx_bytes: Optional[int] = None
+    if os.path.exists("/proc/net/dev"):
+        try:
+            rx_total = 0
+            tx_total = 0
+            with open("/proc/net/dev", "r", encoding="utf-8") as f:
+                for line in f.readlines()[2:]:
+                    if ":" not in line:
+                        continue
+                    iface, data = line.split(":", 1)
+                    if iface.strip() == "lo":
+                        continue
+                    cols = data.split()
+                    if len(cols) >= 9:
+                        rx_total += int(cols[0])
+                        tx_total += int(cols[8])
+            rx_bytes, tx_bytes = rx_total, tx_total
+        except Exception:
+            pass
+    elif sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["netstat", "-ibn"], stderr=subprocess.DEVNULL, timeout=1.0
+            ).decode()
+            seen = set()
+            rx_total = 0
+            tx_total = 0
+            for line in out.splitlines()[1:]:
+                cols = line.split()
+                if len(cols) < 10:
+                    continue
+                iface = cols[0]
+                if iface.startswith("lo") or "<Link#" not in cols[2]:
+                    continue
+                if iface in seen:
+                    continue
+                seen.add(iface)
+                if cols[6].isdigit() and cols[9].isdigit():
+                    rx_total += int(cols[6])
+                    tx_total += int(cols[9])
+            if seen:
+                rx_bytes, tx_bytes = rx_total, tx_total
+        except Exception:
+            pass
+
+    return {"ip": ip, "rx_bytes": rx_bytes, "tx_bytes": tx_bytes}
+
+
+def collect_machine_info() -> Dict[str, Any]:
+    """Collect standard machine info (host, OS, CPU, RAM, disk, network)."""
+    cpus = os.cpu_count() or 1
+    try:
+        load1, load5, load15 = os.getloadavg()
+        cpu_pct = min(100.0, (load1 / max(1, cpus)) * 100.0)
+    except Exception:
+        load1 = load5 = load15 = None
+        cpu_pct = None
+
+    ram_used, ram_total = _memory_stats()
+    ram_pct = (ram_used / ram_total * 100.0) if (ram_used is not None and ram_total) else None
+
+    try:
+        disk = shutil.disk_usage(os.getcwd())
+        disk_used, disk_total = disk.used, disk.total
+        disk_pct = (disk.used / disk.total * 100.0) if disk.total else None
+    except Exception:
+        disk_used = disk_total = disk_pct = None
+
+    net = _network_stats()
+    return {
+        "host": platform.node() or "localhost",
+        "os": f"{platform.system()} {platform.release()} ({platform.machine()})",
+        "python": platform.python_version(),
+        "cpus": cpus,
+        "load": (load1, load5, load15) if load1 is not None else None,
+        "cpu_pct": cpu_pct,
+        "ram_used": ram_used,
+        "ram_total": ram_total,
+        "ram_pct": ram_pct,
+        "disk_used": disk_used,
+        "disk_total": disk_total,
+        "disk_pct": disk_pct,
+        "ip": net["ip"],
+        "rx_bytes": net["rx_bytes"],
+        "tx_bytes": net["tx_bytes"],
+    }
+
+
+def _provider_name(agent: Any) -> str:
+    llm = getattr(agent, "llm", None)
+    if llm is None:
+        return "unknown"
+    provider = getattr(llm, "provider", None)
+    if provider is not None:
+        cfg = getattr(provider, "config", None)
+        if cfg is not None and getattr(cfg, "type", None):
+            return str(cfg.type)
+        name = type(provider).__name__
+        if name.endswith("Provider"):
+            name = name[:-8]
+        return name.lower() or "unknown"
+    name = type(llm).__name__
+    if name.endswith("LLM"):
+        name = name[:-3]
+    return name.lower() or "unknown"
+
+
+def _agent_model(agent: Any) -> str:
+    llm = getattr(agent, "llm", None)
+    if llm is None:
+        return "unknown"
+    if hasattr(llm, "get_model"):
+        try:
+            return str(llm.get_model())
+        except Exception:
+            pass
+    return str(getattr(llm, "model", "unknown"))
+
+
+def collect_provider_model_info(chat: Any) -> Dict[str, Any]:
+    """Collect configured providers, models, pricing, and session/live token & cost usage."""
+    deployment = getattr(chat, "deployment", None)
+    prices_table = getattr(deployment, "prices", None) if deployment is not None else None
+
+    spent = getattr(chat, "spent", None) or {}
+    agent_costs: Dict[str, float] = dict(spent.get("agents") or {})
+    total_cost = float(spent.get("cost") or 0.0)
+    total_input = int(spent.get("input") or 0)
+    total_output = int(spent.get("output") or 0)
+    total_requests = int(spent.get("requests") or 0)
+
+    active = getattr(chat, "_active_activity", None)
+    if active is not None:
+        total_cost += float(getattr(active, "cost", 0.0) or 0.0)
+        total_input += int(getattr(active, "input_tokens", 0) or 0)
+        total_output += int(getattr(active, "output_tokens", 0) or 0)
+        for name, c in (getattr(active, "cost_by_agent", None) or {}).items():
+            agent_costs[name] = agent_costs.get(name, 0.0) + float(c or 0.0)
+
+    parallel_tasks: List[Dict[str, Any]] = []
+    lock = getattr(chat, "_input_lock", None)
+    if lock is not None and hasattr(chat, "_parallel_snapshot"):
+        with lock:
+            parallel_tasks = chat._parallel_snapshot()
+    for t in parallel_tasks:
+        total_cost += float(t.get("cost") or 0.0)
+        total_input += int(t.get("input_tokens") or 0)
+        total_output += int(t.get("output_tokens") or 0)
+
+    rows: List[Dict[str, Any]] = []
+    seen_agents = set()
+    flows = getattr(deployment, "flows", None) or {}
+    for flow in flows.values():
+        agents = getattr(flow, "agents", None) or {}
+        for agent_name, agent in agents.items():
+            if agent_name in seen_agents:
+                continue
+            seen_agents.add(agent_name)
+            provider = _provider_name(agent)
+            model = _agent_model(agent)
+            llm = getattr(agent, "llm", None)
+            params = getattr(llm, "params", None) or {}
+            price = price_for(model, params, prices_table)
+            rows.append({
+                "agent": agent_name,
+                "provider": provider,
+                "model": model,
+                "price": price,
+                "cost": agent_costs.get(agent_name, 0.0),
+            })
+
+    # Include any agent that incurred cost even if not in top-level flow.agents
+    for agent_name, c in agent_costs.items():
+        if agent_name not in seen_agents:
+            rows.append({
+                "agent": agent_name,
+                "provider": "—",
+                "model": "—",
+                "price": None,
+                "cost": c,
+            })
+
+    return {
+        "rows": rows,
+        "total_cost": total_cost,
+        "total_input": total_input,
+        "total_output": total_output,
+        "total_requests": total_requests,
+        "session_limit": getattr(chat, "session_limit", None),
+        "request_limit": getattr(chat, "request_limit", None),
+    }
+
+
+def collect_dashboard_items(chat: Any) -> List[Dict[str, Any]]:
+    """Build the navigable list of main session, active agents/subagents, and parallel tasks."""
+    items: List[Dict[str, Any]] = []
+    active = getattr(chat, "_active_activity", None)
+    running_agents = list(getattr(active, "running", None) or []) if active is not None else []
+
+    # 1. Main session entry
+    if running_agents:
+        top = running_agents[0]
+        doing = f"calling {top.tool}" if getattr(top, "tool", None) else "working"
+        snippet = getattr(top, "text", "") or getattr(top, "thinking", "") or doing
+        items.append({
+            "kind": "main",
+            "id": None,
+            "title": f"main ({getattr(chat, 'session_id', 'session')})",
+            "status": "running",
+            "doing": doing,
+            "snippet": _clip(snippet, 120),
+            "elapsed": time.monotonic() - getattr(top, "started", time.monotonic()),
+            "tokens": int(getattr(active, "output_tokens", 0) or 0),
+            "cost": float(getattr(active, "cost", 0.0) or 0.0),
+            "depth": 0,
+        })
+    else:
+        spent = getattr(chat, "spent", None) or {}
+        reqs = int(spent.get("requests") or 0)
+        items.append({
+            "kind": "main",
+            "id": None,
+            "title": f"main ({getattr(chat, 'session_id', 'session')})",
+            "status": "idle",
+            "doing": f"{reqs} request{'s' if reqs != 1 else ''} completed",
+            "snippet": "Press Enter to return to the main chat session.",
+            "elapsed": 0.0,
+            "tokens": int(spent.get("output") or 0),
+            "cost": float(spent.get("cost") or 0.0),
+            "depth": 0,
+        })
+
+    # 2. Active agents & subagents
+    for idx, state in enumerate(running_agents):
+        depth = int(getattr(state, "depth", 0) or 0)
+        name = getattr(state, "name", None) or getattr(state, "step", "agent")
+        tool = getattr(state, "tool", None)
+        doing = f"running {tool}" if tool else (f"turn {state.turn}" if getattr(state, "turn", 0) else "working")
+        snippet = getattr(state, "text", "") or getattr(state, "thinking", "") or doing
+        items.append({
+            "kind": "agent",
+            "id": idx,
+            "title": f"{'subagent' if depth > 0 else 'agent'} {name}",
+            "status": "running",
+            "doing": doing,
+            "snippet": _clip(snippet, 120),
+            "elapsed": time.monotonic() - getattr(state, "started", time.monotonic()),
+            "tokens": int(getattr(state, "output_tokens", 0) or 0),
+            "cost": float(getattr(state, "cost", 0.0) or 0.0),
+            "depth": depth + 1,
+        })
+
+    # 3. Parallel tasks
+    parallel_tasks: List[Dict[str, Any]] = []
+    lock = getattr(chat, "_input_lock", None)
+    if lock is not None and hasattr(chat, "_parallel_snapshot"):
+        with lock:
+            parallel_tasks = chat._parallel_snapshot()
+
+    for t in parallel_tasks:
+        status = t.get("status") or "running"
+        doing = t.get("doing") or status
+        live_text = (t.get("live_text") or "").strip()
+        result = (t.get("result") or "").strip()
+        error = (t.get("error") or "").strip()
+        events = t.get("events") or []
+        if status == "error" and error:
+            snippet = error
+        elif status == "done" and result:
+            snippet = result
+        elif live_text:
+            snippet = live_text.splitlines()[-1]
+        elif events:
+            snippet = events[-1]
+        else:
+            snippet = t.get("prompt") or ""
+
+        items.append({
+            "kind": "parallel",
+            "id": t["id"],
+            "title": f"parallel #{t['id']} · {_clip(t.get('prompt') or '', 42)}",
+            "status": status,
+            "doing": doing,
+            "snippet": _clip(snippet, 120),
+            "elapsed": float(t.get("elapsed") or 0.0),
+            "tokens": int(t.get("output_tokens") or 0),
+            "cost": float(t.get("cost") or 0.0),
+            "depth": 0,
+        })
+
+    return items
+
+
+class DashboardState:
+    """Interactive state and renderer for /dashboard."""
+
+    def __init__(self, chat: Any, machine_ttl: float = 2.0):
+        self.chat = chat
+        self.machine_ttl = machine_ttl
+        self._machine: Optional[Dict[str, Any]] = None
+        self._machine_at: float = 0.0
+        self.selected: int = 0
+        self.started: float = time.monotonic()
+        self.items: List[Dict[str, Any]] = []
+        self.refresh(force_machine=True)
+
+    def refresh(self, force_machine: bool = False) -> None:
+        now = time.monotonic()
+        if force_machine or self._machine is None or (now - self._machine_at) >= self.machine_ttl:
+            self._machine = collect_machine_info()
+            self._machine_at = now
+        self.items = collect_dashboard_items(self.chat)
+        if self.items:
+            self.selected = max(0, min(self.selected, len(self.items) - 1))
+        else:
+            self.selected = 0
+
+    def selected_item(self) -> Optional[Dict[str, Any]]:
+        if 0 <= self.selected < len(self.items):
+            return self.items[self.selected]
+        return None
+
+    def handle_key(self, key: str) -> Optional[Dict[str, Any]]:
+        """Process a keypress; returns an action dict when exiting or opening an item."""
+        if key in ("\x1b", "q", "Q", "\x03"):
+            return {"action": "exit"}
+        if key in ("\x1b[A", "k", "K"):
+            if self.items:
+                self.selected = (self.selected - 1) % len(self.items)
+            return None
+        if key in ("\x1b[B", "j", "J"):
+            if self.items:
+                self.selected = (self.selected + 1) % len(self.items)
+            return None
+        if key in ("r", "R"):
+            self.refresh(force_machine=True)
+            return None
+        if key in ("\r", "\n"):
+            item = self.selected_item()
+            if item is not None:
+                return {"action": "open", "item": item}
+            return {"action": "exit"}
+        if key in ("x", "X"):
+            item = self.selected_item()
+            if item is not None and item["kind"] == "parallel":
+                pid = item["id"]
+                with self.chat._input_lock:
+                    info = self.chat._parallel_runs.get(pid)
+                    if info and info["status"] == "running":
+                        info["cancel"].set()
+                        info["status"] = "stopped"
+                        info["doing"] = "stopped"
+                        info["elapsed"] = time.monotonic() - info["started"]
+                self.refresh()
+            return None
+        if key in ("d", "D"):
+            item = self.selected_item()
+            if item is not None and item["kind"] == "parallel":
+                pid = item["id"]
+                with self.chat._input_lock:
+                    info = self.chat._parallel_runs.get(pid)
+                    if info and info["status"] != "running":
+                        del self.chat._parallel_runs[pid]
+                        if self.chat._selected_parallel == pid:
+                            self.chat._selected_parallel = None
+                        if self.chat._viewing_parallel == pid:
+                            self.chat._viewing_parallel = None
+                self.refresh()
+            return None
+        return None
+
+    def _render_machine_panel(self) -> Panel:
+        m = self._machine or collect_machine_info()
+        tbl = Table.grid(padding=(0, 1))
+        tbl.add_column(style="bold cyan", no_wrap=True)
+        tbl.add_column()
+        tbl.add_row("Host", f"{m['host']} · Python {m['python']}")
+        tbl.add_row("OS", m["os"])
+        if m["load"] is not None:
+            l1, l5, l15 = m["load"]
+            tbl.add_row("CPU", f"{m['cpus']} cores · load {l1:.2f} {l5:.2f} {l15:.2f} {_bar(m['cpu_pct'])}")
+        else:
+            tbl.add_row("CPU", f"{m['cpus']} cores")
+        if m["ram_total"] is not None:
+            tbl.add_row("RAM", f"{_fmt_bytes(m['ram_used'])} / {_fmt_bytes(m['ram_total'])} {_bar(m['ram_pct'])}")
+        else:
+            tbl.add_row("RAM", "n/a")
+        if m["disk_total"] is not None:
+            tbl.add_row("Disk", f"{_fmt_bytes(m['disk_used'])} / {_fmt_bytes(m['disk_total'])} {_bar(m['disk_pct'])}")
+        else:
+            tbl.add_row("Disk", "n/a")
+        net_line = f"{m['ip']}"
+        if m["rx_bytes"] is not None and m["tx_bytes"] is not None:
+            net_line += f" · RX {_fmt_bytes(m['rx_bytes'])} / TX {_fmt_bytes(m['tx_bytes'])}"
+        tbl.add_row("Net", net_line)
+        return Panel(tbl, title="Machine", border_style="cyan")
+
+    def _render_models_panel(self) -> Panel:
+        info = collect_provider_model_info(self.chat)
+        tbl = Table(show_header=True, header_style="bold", box=None, pad_edge=False)
+        tbl.add_column("Agent", style="bold")
+        tbl.add_column("Provider", style="cyan")
+        tbl.add_column("Model")
+        tbl.add_column("Price ($/1M)", style="dim")
+        tbl.add_column("Cost", justify="right", style="green")
+
+        if info["rows"]:
+            for r in info["rows"]:
+                price = r["price"]
+                if price:
+                    p_str = f"in ${price['input']:g} / out ${price['output']:g}"
+                else:
+                    p_str = "n/a"
+                tbl.add_row(r["agent"], r["provider"], r["model"], p_str, money(r["cost"]))
+        else:
+            tbl.add_row("—", "—", "no agents loaded", "—", money(0.0))
+
+        summary = Text()
+        summary.append(f"Total: {money(info['total_cost'])}", style="bold green")
+        summary.append(
+            f" · {info['total_input']:,} in / {info['total_output']:,} out tokens"
+            f" · {info['total_requests']} req",
+            style="dim",
+        )
+        if info["session_limit"] is not None:
+            summary.append(f" · budget {money(info['session_limit'])}", style="yellow")
+        return Panel(Group(tbl, Text(""), summary), title="Providers & Models", border_style="magenta")
+
+    def _render_tasks_panel(self, width: int) -> Panel:
+        lines: List[Text] = []
+        snippet_width = max(30, width - 14)
+        for idx, item in enumerate(self.items):
+            is_sel = idx == self.selected
+            prefix = "▸ " if is_sel else "  "
+            indent = "  " * int(item.get("depth") or 0)
+            status = item["status"]
+            badge_style = (
+                "bold green" if status == "done"
+                else ("bold red" if status in ("error", "stopped")
+                      else ("bold cyan" if status == "running" else "dim"))
+            )
+            row_style = "reverse" if is_sel else ""
+            header = Text.assemble(
+                (prefix + indent, "bold cyan" if is_sel else "dim"),
+                (item["title"], "bold" if is_sel else ""),
+                ("  ", ""),
+                (f"[{status}]", badge_style),
+                (f"  {_fmt_duration(item['elapsed'])}", "dim"),
+                (f" · {item['doing']}", "cyan" if status == "running" else "dim"),
+                (f" · {money(item['cost'])}" if item["cost"] else "", "green"),
+            )
+            if row_style:
+                header.stylize(row_style)
+            lines.append(header)
+            if item.get("snippet"):
+                lines.append(Text(f"    {indent}{_clip(item['snippet'], snippet_width)}", style="dim"))
+
+        if not lines:
+            lines.append(Text("  No active sessions, agents, or parallel tasks.", style="dim"))
+
+        return Panel(
+            Group(*lines),
+            title="Tasks, Agents & Subagents  (↑/↓ select · Enter open chat · x stop · d dismiss)",
+            border_style="green",
+        )
+
+    def render(self, width: int = 100, height: int = 30) -> Group:
+        self.refresh()
+        header = Text.assemble(
+            (" Modulus Dashboard ", "bold black on cyan"),
+            (f"  session {getattr(self.chat, 'session_id', '—')}", "dim"),
+            (f" · up {_fmt_duration(time.monotonic() - self.started)}", "dim"),
+            ("  ·  ↑/↓ navigate · Enter open chat · r refresh · Esc/q exit", "dim"),
+        )
+        machine_panel = self._render_machine_panel()
+        models_panel = self._render_models_panel()
+        if width >= 110:
+            top = Columns([machine_panel, models_panel], expand=True, equal=False)
+        else:
+            top = Group(machine_panel, models_panel)
+        tasks_panel = self._render_tasks_panel(width)
+        return Group(header, Text(""), top, tasks_panel)
+
+
+def apply_dashboard_action(chat: Any, action: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Apply the selected dashboard action to TerminalChat. Returns 'parallel_view' if idle chat should open it."""
+    if not action or action.get("action") != "open":
+        return None
+    item = action.get("item") or {}
+    kind = item.get("kind")
+    if kind == "parallel":
+        pid = item.get("id")
+        with chat._input_lock:
+            chat._selected_parallel = pid
+            chat._viewing_parallel = pid
+        if getattr(chat, "_active_activity", None) is None and hasattr(chat, "_watch_parallel_view"):
+            return "parallel_view"
+        return "parallel_active"
+    if kind == "agent":
+        active = getattr(chat, "_active_activity", None)
+        if active is not None:
+            with chat._input_lock:
+                chat._viewing_parallel = None
+            with active.lock:
+                idx = item.get("id")
+                if isinstance(idx, int) and 0 <= idx < len(active.running):
+                    active.view_index = idx
+        return "agent"
+    # Main session
+    with chat._input_lock:
+        chat._viewing_parallel = None
+    active = getattr(chat, "_active_activity", None)
+    if active is not None:
+        with active.lock:
+            active.view_index = None
+    return "main"
+
+
+def _read_key(fd: int, timeout: float = 0.15) -> Optional[str]:
+    ready, _, _ = select.select([fd], [], [], timeout)
+    if not ready:
+        return None
+    ch = os.read(fd, 1).decode("utf-8", errors="replace")
+    if ch == "\x1b":
+        # Read escape sequence if immediately available (e.g. arrow keys \x1b[A / \x1b[B)
+        r2, _, _ = select.select([fd], [], [], 0.03)
+        if r2:
+            seq = os.read(fd, 2).decode("utf-8", errors="replace")
+            return ch + seq
+    return ch
+
+
+def run_dashboard(chat: Any) -> Optional[Dict[str, Any]]:
+    """Take over the TUI with the fullscreen dashboard until the user exits or opens an item."""
+    state = DashboardState(chat)
+    console = chat.console
+
+    if not sys.stdin.isatty():
+        console.print(state.render(width=console.width, height=console.height))
+        return None
+
+    import termios
+    import tty
+
+    fd = sys.stdin.fileno()
+    old_settings = termios.tcgetattr(fd)
+    action: Optional[Dict[str, Any]] = None
+    try:
+        tty.setcbreak(fd)
+        with Live(
+            state.render(width=console.width, height=console.height),
+            console=console,
+            screen=True,
+            refresh_per_second=6,
+            transient=True,
+        ) as live:
+            while True:
+                key = _read_key(fd, timeout=0.15)
+                if key is not None:
+                    action = state.handle_key(key)
+                    if action is not None:
+                        break
+                live.update(state.render(width=console.width, height=console.height))
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+    result = apply_dashboard_action(chat, action)
+    if result == "parallel_view":
+        chat._watch_parallel_view()
+    return action
