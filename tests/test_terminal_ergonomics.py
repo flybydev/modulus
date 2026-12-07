@@ -681,3 +681,126 @@ def test_drain_immediate_commands_runs_commands_and_syncs_thinking():
     assert chat.show_thinking is True
     assert activity.show_thinking is True
     assert "Thinking is shown in full" in buf.getvalue()
+
+
+def test_format_live_line_bold_and_inline_code():
+    from modulus.core.resources.runtime.terminal import _format_live_line
+
+    t1 = _format_live_line("**Adding input history**", "dim italic")
+    assert t1.plain == "Adding input history"
+    assert any("bold" in str(s.style) and "dim" not in str(s.style) for s in t1.spans)
+
+    t2 = _format_live_line("run `pytest -q` now", "dim")
+    assert t2.plain == "run pytest -q now"
+    code_spans = [s for s in t2.spans if t2.plain[s.start:s.end] == "pytest -q"]
+    assert code_spans and "bold cyan" in str(code_spans[0].style)
+
+
+def test_btw_bottom_subwindow_and_esc_dismiss():
+    chat, _ = _chat()
+    chat._in_watch = True
+
+    chat.btw_command("quick q")
+    assert chat._btw_panel is not None
+    assert chat._btw_panel["question"] == "quick q"
+
+    activity = Activity(
+        chat.console,
+        input_box=lambda: (chat._draft, list(chat._queued), chat._selected_queued, {"btw": dict(chat._btw_panel) if chat._btw_panel else None}),
+    )
+    render_buf = io.StringIO()
+    render_console = Console(file=render_buf, force_terminal=False, color_system=None, width=80)
+    render_console.print(activity._render())
+    out = render_buf.getvalue()
+    assert "esc to dismiss" in out
+    assert "quick q" in out
+
+    chat._feed_key("\x1b")
+    assert chat._btw_panel is None
+
+
+def test_subagent_view_switching_with_down_arrow():
+    from modulus.core.resources.runtime.terminal import Running
+
+    chat, _ = _chat()
+    activity = Activity(chat.console)
+    activity.running = [
+        Running("1", "s1", "coder", True, 0, time.monotonic()),
+        Running("2", "s2", "explore", True, 1, time.monotonic()),
+    ]
+
+    render_buf = io.StringIO()
+    render_console = Console(file=render_buf, force_terminal=False, color_system=None, width=100)
+    render_console.print(activity._render())
+    assert "agents (↓ switch):" in render_buf.getvalue()
+
+    chat._active_activity = activity
+    chat._feed_key("\x1b[B")
+    assert activity.view_index == 0
+    chat._feed_key("\x1b[B")
+    assert activity.view_index == 1
+
+
+def test_slash_autocomplete_matching_popup_and_tab_completion():
+    from modulus.core.resources.runtime.terminal import _match_slash_commands
+
+    matches = _match_slash_commands("/he")
+    assert matches
+    assert matches[0][0] == "/help"
+    assert (matches[0][2], matches[0][3]) == (0, 3)
+
+    sub_matches = _match_slash_commands("/ew")
+    assert any(cmd == "/new" for cmd, _, _, _ in sub_matches)
+
+    chat, _ = _chat()
+    chat._draft = "/he"
+    chat._cursor = len(chat._draft)
+
+    activity = Activity(
+        chat.console,
+        input_box=lambda: (chat._draft, list(chat._queued), chat._selected_queued, {"cursor": chat._cursor, "slash_idx": chat._slash_idx}),
+    )
+    render_buf = io.StringIO()
+    render_console = Console(file=render_buf, force_terminal=False, color_system=None, width=80)
+    render_console.print(activity._render())
+    assert "/help" in render_buf.getvalue()
+
+    chat._feed_key("\t")
+    assert chat._draft == "/help"
+    assert chat._cursor == len("/help")
+
+
+def test_cursor_movement_home_end_delete_and_input_history():
+    chat, _ = _chat()
+    chat._feed_key("ac")
+    chat._feed_key("\x1b[D")
+    chat._feed_key("b")
+    assert chat._draft == "abc"
+
+    chat._feed_key("\x1b[H")
+    chat._feed_key("\x1b[3~")
+    assert chat._draft == "bc"
+
+    chat._record_history("first")
+    chat._record_history("second")
+
+    chat._feed_key("\x1b[A")
+    assert chat._draft == "second"
+    chat._feed_key("\x1b[A")
+    assert chat._draft == "first"
+    chat._feed_key("\x1b[B")
+    assert chat._draft == "second"
+    chat._feed_key("\x1b[B")
+    assert chat._draft == "bc"
+
+
+def test_activity_render_narrow_console_does_not_raise():
+    from modulus.core.resources.runtime.terminal import Running
+
+    narrow_buf = io.StringIO()
+    narrow_console = Console(file=narrow_buf, force_terminal=False, color_system=None, width=18)
+    activity = Activity(narrow_console)
+    activity.running = [Running("1", "s1", "coder", True, 0, time.monotonic())]
+    rendered = activity._render()
+    narrow_console.print(rendered)
+    assert narrow_buf.getvalue()

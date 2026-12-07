@@ -100,8 +100,11 @@ cd examples/memory && modulus verify      # check a project without running it
 - One test file per area: `test_flow.py`, `test_nodes.py`, `test_subflows.py`, `test_editor.py`,
   `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and Flow),
   `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
-  `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`, `test_skills.py`, `test_gemini.py`,
-  `test_anthropic.py`.
+  `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,
+  `test_terminal_ergonomics.py` (terminal chat ergonomics: paste collapsing, queued message
+  editing/reordering, `/btw`, `/parallel`, `/` autocomplete, cursor/history, subagent view
+  switching, dynamic resize), `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
+  `test_skills.py`, `test_gemini.py`, `test_anthropic.py`.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
 - The `modulus` command on a developer's machine may be installed into a different Python than
@@ -186,6 +189,14 @@ request's stop flag; the lead's flow step has `keep_context = true`, so a round 
 continues its conversation; `modulus code` (`cli/commands/code.py`) creates or updates the home
 project and hands over to `modulus run coder`, which runs the setup (`cli/setup.py`, driven by `[setup]` in
 the template's modulus.toml) and keeps the last session per folder for `--continue`.
+Flows also support `isolation = "worktree"` (`core/models/flow.py`, `core/resources/flow.py`),
+running top-level flows in a temporary git worktree/branch and setting `WORKSPACE_OVERRIDE`,
+`ORIGIN_WORKSPACE`, and `ORIGIN_BRANCH` contextvars (used by `flows/code.toml`).
+`tests/conftest.py` clears `MODULUS_CWD` in an autouse fixture so tests started from inside
+`modulus code` never create worktrees of the parent repository. Parallel tool execution in `Agent`
+(`core/resources/agent.py`) must capture `contextvars.copy_context()` on the calling thread before
+submitting to `ThreadPoolExecutor` so worker threads inherit `WORKSPACE_OVERRIDE`, `Budget`, and
+`asking()`.
 
 ### Add a config key or block type
 

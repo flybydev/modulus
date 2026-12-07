@@ -20,6 +20,7 @@ import os
 import queue
 import re
 import secrets
+import signal
 import sys
 import threading
 import time
@@ -90,6 +91,46 @@ def duration(seconds: float) -> str:
 def clip(text: str, width: int) -> str:
     text = " ".join(str(text).split())
     return text if len(text) <= width else text[:width - 1] + "…"
+
+
+_LIVE_INLINE_RE = re.compile(r"\*\*([^\n*]+?)\*\*|`([^\n`]+?)`")
+
+
+def _format_live_line(line: str, base_style: str) -> Text:
+    """Format inline **bold** (removing markers, without dim) and `code` spans in a live line."""
+    out = Text()
+    pos = 0
+    for m in _LIVE_INLINE_RE.finditer(line):
+        if m.start() > pos:
+            out.append(line[pos:m.start()], style=base_style)
+        if m.group(1) is not None:
+            out.append(m.group(1), style="bold")
+        else:
+            out.append(m.group(2), style="bold cyan")
+        pos = m.end()
+    if pos < len(line):
+        out.append(line[pos:], style=base_style)
+    return out
+
+
+def _match_slash_commands(prefix: str) -> List[Tuple[str, str, int, int]]:
+    """Return (cmd, desc, match_start, match_end) for HELP commands starting with '/'."""
+    if not prefix.startswith("/") or " " in prefix:
+        return []
+    pref_matches: List[Tuple[str, str, int, int]] = []
+    sub_matches: List[Tuple[str, str, int, int]] = []
+    q = prefix.lower()
+    for cmd, desc in HELP:
+        if not cmd.startswith("/"):
+            continue
+        low = cmd.lower()
+        if low.startswith(q):
+            pref_matches.append((cmd, desc, 0, len(prefix)))
+        elif len(q) > 1:
+            idx = low.find(q[1:], 1)
+            if idx != -1:
+                sub_matches.append((cmd, desc, idx, idx + len(q) - 1))
+    return pref_matches + sub_matches
 
 
 PROGRESS_LINE = re.compile(r"^([.sFxEX·•█▓▒░=#-]+)\s+(\[\s*(\d{1,3})%\s*\]|(\d{1,3})%)$")
@@ -260,11 +301,22 @@ class Activity:
         # Dollars the request's model calls cost so far, for models with known prices
         self.cost = 0.0
         self.stopping = False
+        self.view_index: Optional[int] = None
         self.lock = threading.RLock()
         # One spinner for the whole request: it animates by how long ago it was first drawn
         self.spinner = Spinner("dots", style=ACCENT)
         # The status as last drawn, shown when it can't be drawn afresh (see __rich__)
         self._frame = Text("")
+
+    def cycle_agent(self, delta: int = 1) -> bool:
+        """Switch which running subagent is shown in the live view."""
+        with self.lock:
+            if len(self.running) <= 1:
+                self.view_index = None
+                return False
+            cur = self.view_index if (self.view_index is not None and 0 <= self.view_index < len(self.running)) else len(self.running) - 1
+            self.view_index = (cur + delta) % len(self.running)
+            return True
 
     # ---------- printing ----------
 
@@ -404,7 +456,7 @@ class Activity:
 
     def _print_diff(self, depth: int, said: str, diff: str) -> None:
         """A change a tool made: what it said, how many lines it added and removed, and the lines themselves."""
-        width = self.console.width - (depth + 2) * 2
+        width = max(20, self.console.width - (depth + 2) * 2)
         rows, added, removed = diff_lines(diff, width)
         parts = [("⎿  ", "dim"), (clip(said.rstrip(":"), width - 16), "")]
         counts = ([(f"+{added}", DONE)] if added else []) + ([(f"-{removed}", "red")] if removed else [])
@@ -518,7 +570,7 @@ class Activity:
             line.append(f"  {duration(now - state.started)}", style="dim")
         if state.log:
             # The latest output of a long command or test run, so it's clear it's getting somewhere
-            append_log(line, state.log, self.console.width - 6)
+            append_log(line, state.log, max(self.console.width - 6, 10))
         return line
 
     def __rich__(self):
@@ -535,15 +587,36 @@ class Activity:
 
     def _render(self):
         """The status: what the model is writing, the steps so far, what's happening and the totals."""
-        state = self.running[-1] if self.running else None
+        if self.running:
+            active_idx = self.view_index if (self.view_index is not None and 0 <= self.view_index < len(self.running)) else len(self.running) - 1
+            state = self.running[active_idx]
+        else:
+            active_idx = 0
+            state = None
         parts = []
+        if len(self.running) > 1:
+            bar = Text("  agents (↓ switch): ", style="dim")
+            for idx, r in enumerate(self.running):
+                if idx > 0:
+                    bar.append("  ", style="dim")
+                label = f"{idx + 1}: {r.name}"
+                if idx == active_idx:
+                    bar.append(f"[{label}]", style=f"bold {ACCENT}")
+                else:
+                    bar.append(label, style="dim")
+            parts.append(bar)
         if state is not None:
             live_text = without_route(state.text) or (state.thinking if self.show_thinking or not state.text else "")
             tail = [line for line in live_text.strip().splitlines() if line.strip()][-LIVE_LINES:]
             if tail:
                 style = "dim italic" if not state.text else "dim"
-                parts.append(Padding(Text("\n".join(clip(t, self.console.width - 8) for t in tail), style=style),
-                                     (0, 0, 0, state.depth * 2 + 2)))
+                w = max(self.console.width - 8, 10)
+                formatted = Text()
+                for idx, t in enumerate(tail):
+                    if idx > 0:
+                        formatted.append("\n")
+                    formatted.append_text(_format_live_line(clip(t, w), style))
+                parts.append(Padding(formatted, (0, 0, 0, state.depth * 2 + 2)))
         trail = self._trail()
         if trail is not None:
             parts.append(Text(""))
@@ -570,6 +643,10 @@ class Activity:
             box = self.input_box()
             draft, queued = box[0], box[1]
             selected = box[2] if len(box) > 2 else None
+            meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
+            cursor = max(0, min(int(meta.get("cursor", len(draft))), len(draft)))
+            slash_idx = int(meta.get("slash_idx", 0))
+            btw = meta.get("btw")
             if selected is not None and not (0 <= selected < len(queued)):
                 selected = None
             start = 0 if selected is None or len(queued) <= 3 else max(0, min(selected - 1, len(queued) - 3))
@@ -587,8 +664,31 @@ class Activity:
                 parts.append(Text(f"  … and {len(queued) - end} more queued", style="dim"))
             parts.append(Rule(style="dim"))
             prompt_label = (f"edit [{selected + 1}/{len(queued)}]> ", f"bold {ACCENT}") if selected is not None else ("> ", "bold")
-            parts.append(Text.assemble(prompt_label, (draft, ""), ("█", "dim")))
+            if cursor < len(draft):
+                parts.append(Text.assemble(prompt_label, (draft[:cursor], ""), (draft[cursor], "reverse"), (draft[cursor + 1:], "")))
+            else:
+                parts.append(Text.assemble(prompt_label, (draft, ""), ("█", "dim")))
             parts.append(Rule(style="dim"))
+            if selected is None and draft.startswith("/") and " " not in draft:
+                matches = _match_slash_commands(draft)
+                if matches:
+                    sel_m = slash_idx % len(matches)
+                    w_desc = max(self.console.width - 28, 10)
+                    for m_idx, (cmd, desc, ms, me) in enumerate(matches[:6]):
+                        row = Text()
+                        if m_idx == sel_m:
+                            row.append("  ▸ ", style=f"bold {ACCENT}")
+                        else:
+                            row.append("    ", style="dim")
+                        if ms > 0:
+                            row.append(cmd[:ms], style="")
+                        if me > ms:
+                            row.append(cmd[ms:me], style="bold")
+                        if me < len(cmd):
+                            row.append(cmd[me:], style="")
+                        if desc:
+                            row.append("  " + clip(desc, w_desc), style="dim")
+                        parts.append(row)
             if selected is not None:
                 hint = "  enter saves · ↑/↓ select · ctrl/alt+↑/↓ reorder · esc cancel"
             elif queued:
@@ -596,6 +696,27 @@ class Activity:
             else:
                 hint = "  enter queues message · ctrl+o sends now · ctrl+c stops reply"
             parts.append(Text(hint, style="dim"))
+            if btw:
+                status = btw.get("status", "running")
+                border = "cyan" if status == "running" else ("green" if status == "done" else "red")
+                q_title = clip(btw.get("question", ""), max(self.console.width - 24, 10))
+                if status == "running":
+                    title = f"[btw] {q_title} (running)"
+                    body_text = "Thinking…"
+                else:
+                    elapsed_s = duration(float(btw.get("elapsed", 0.0)))
+                    title = f"[btw] {q_title} ({elapsed_s})"
+                    raw_ans = (btw.get("answer") or "").strip() or ("(no output)" if status == "done" else "failed")
+                    w_body = max(self.console.width - 8, 10)
+                    body_lines = [clip(ln, w_body) for ln in raw_ans.splitlines()[:6]]
+                    body_text = "\n".join(body_lines)
+                parts.append(Panel(
+                    Text(body_text, style="dim" if status == "running" else ""),
+                    title=title,
+                    subtitle="esc to dismiss",
+                    border_style=border,
+                    padding=(0, 1),
+                ))
         return Group(*parts)
 
 
@@ -704,6 +825,14 @@ class TerminalChat:
         self._parallel_seq: int = 0
         self._immediate_commands: deque[str] = deque()
         self._btw_seq: int = 0
+        self._btw_panel: Optional[Dict[str, Any]] = None
+        self._in_watch: bool = False
+        self._active_activity: Optional[Activity] = None
+        self._cursor: int = 0
+        self._history: List[str] = []
+        self._history_idx: Optional[int] = None
+        self._history_saved: str = ""
+        self._slash_idx: int = 0
 
     @property
     def deployment(self):
@@ -835,9 +964,15 @@ class TerminalChat:
                     def get_completions(self, document, complete_event):
                         before = document.text_before_cursor
                         if before.startswith("/") and " " not in before:
-                            for cmd, desc in HELP:
-                                if cmd.startswith("/") and cmd.startswith(before):
-                                    yield Completion(cmd, start_position=-len(before), display_meta=desc)
+                            for cmd, desc, ms, me in _match_slash_commands(before):
+                                disp = []
+                                if ms > 0:
+                                    disp.append(("", cmd[:ms]))
+                                if me > ms:
+                                    disp.append(("bold", cmd[ms:me]))
+                                if me < len(cmd):
+                                    disp.append(("", cmd[me:]))
+                                yield Completion(cmd, start_position=-len(before), display=disp or cmd, display_meta=desc)
                             return
                         word = document.get_word_before_cursor(WORD=True)
                         if word.startswith("@"):
@@ -852,6 +987,18 @@ class TerminalChat:
                                         return
 
                 kb = KeyBindings()
+
+                @kb.add("tab")
+                def _tab_complete(event):
+                    buf = event.current_buffer
+                    if buf.complete_state:
+                        comp = buf.complete_state.current_completion or (
+                            buf.complete_state.completions[0] if buf.complete_state.completions else None
+                        )
+                        if comp is not None:
+                            buf.apply_completion(comp)
+                    else:
+                        buf.start_completion(select_first=True)
 
                 @kb.add("enter")
                 def _submit(event):
@@ -908,7 +1055,7 @@ class TerminalChat:
     def _box_bottom(self):
         from prompt_toolkit.formatted_text import ANSI
         return ANSI(
-            f"\x1b[2m{'─' * self.console.width}\n"
+            f"\x1b[2m{'─' * max(10, self.console.width)}\n"
             f"  shift+enter newline · /help · ctrl+c clears/stops · ctrl+d quits\x1b[0m"
         )
 
@@ -959,6 +1106,7 @@ class TerminalChat:
             if text is None:
                 self.console.print()
                 return True
+            self._record_history(text.strip())
             if not self.handle(text.strip()):
                 return True
 
@@ -1131,6 +1279,14 @@ class TerminalChat:
         with self._input_lock:
             self._btw_seq += 1
             bid = self._btw_seq
+            in_watch = self._in_watch
+            self._btw_panel = {
+                "id": bid,
+                "question": question,
+                "status": "running",
+                "answer": "",
+                "elapsed": 0.0,
+            }
 
         btw_session = f"{self.session_id}-btw-{bid}"
         started = time.monotonic()
@@ -1141,21 +1297,43 @@ class TerminalChat:
                     deployment.push(self.node, expanded, btw_session, None, event)
             except Exception as e:
                 elapsed = time.monotonic() - started
-                self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red"))
+                with self._input_lock:
+                    if self._btw_panel and self._btw_panel.get("id") == bid:
+                        self._btw_panel["status"] = "error"
+                        self._btw_panel["answer"] = str(e)
+                        self._btw_panel["elapsed"] = elapsed
+                    watching = self._in_watch
+                if not watching:
+                    self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red"))
                 return
             elapsed = time.monotonic() - started
             if event.error:
                 msg = event.error.get("message", "failed")
-                self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(msg, 120)}", style="red"))
+                with self._input_lock:
+                    if self._btw_panel and self._btw_panel.get("id") == bid:
+                        self._btw_panel["status"] = "error"
+                        self._btw_panel["answer"] = msg
+                        self._btw_panel["elapsed"] = elapsed
+                    watching = self._in_watch
+                if not watching:
+                    self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(msg, 120)}", style="red"))
             else:
                 reply = (event.text or "").strip()
-                self.console.print(Text(f"\n⏺ [btw] {clip(question, 80)} ({duration(elapsed)})", style="green"))
-                if reply:
-                    self.console.print(Markdown(reply))
+                with self._input_lock:
+                    if self._btw_panel and self._btw_panel.get("id") == bid:
+                        self._btw_panel["status"] = "done"
+                        self._btw_panel["answer"] = reply
+                        self._btw_panel["elapsed"] = elapsed
+                    watching = self._in_watch
+                if not watching:
+                    self.console.print(Text(f"\n⏺ [btw] {clip(question, 80)} ({duration(elapsed)})", style="green"))
+                    if reply:
+                        self.console.print(Markdown(reply))
 
         thread = threading.Thread(target=_worker, name=f"modulus-btw-{bid}", daemon=True)
         thread.start()
-        self.console.print(Text(f"  ⏺ [btw] {clip(question, 100)}", style="cyan"))
+        if not in_watch:
+            self.console.print(Text(f"  ⏺ [btw] {clip(question, 100)}", style="cyan"))
 
     def profile_command(self, args: List[str]) -> None:
         """List [profile.<name>] tables from modulus.toml, or switch to one mid-session."""
@@ -1511,7 +1689,7 @@ class TerminalChat:
             when = time.strftime("%b %d %H:%M", time.localtime(info["started"] or 0))
             self.console.print(Text.assemble((f"  {n}. ", "bold"), (info["id"][:8], ACCENT), (f"  {info['status']}", "yellow"),
                                              (f"  {when}", "dim"), (f"  at {info['step']}" if info.get("step") else "", "dim")))
-            self.console.print(Text("     " + clip(info["text"], self.console.width - 8), style="dim"))
+            self.console.print(Text("     " + clip(info["text"], max(self.console.width - 8, 10)), style="dim"))
         self.console.print(Text("  /resume to carry on with the first, /resume <number or id> for another", style="dim"))
 
     def resume(self, which: Optional[str] = None):
@@ -1525,7 +1703,7 @@ class TerminalChat:
         info = record.describe()
         self.console.print(Text.assemble(("  Resuming ", "dim"), (record.id[:8], ACCENT),
                                          (f" from {info['step']}" if info.get("step") else "", "dim"), (": ", "dim"),
-                                         (clip(info["text"], self.console.width - 40), "")))
+                                         (clip(info["text"], max(self.console.width - 40, 10)), "")))
         if record.data.get("session_id"):
             self.session_id = record.data["session_id"]
         deployment = self.deployment
@@ -1615,9 +1793,39 @@ class TerminalChat:
                 if activity is not None:
                     activity.show_thinking = self.show_thinking
 
+    def _record_history(self, msg: str) -> None:
+        if msg and (not self._history or self._history[-1] != msg):
+            self._history.append(msg)
+        self._history_idx = None
+        self._history_saved = ""
+
+    def _browse_history(self, delta: int) -> None:
+        """Move through input history (caller holds _input_lock)."""
+        if not self._history:
+            return
+        if delta < 0:
+            if self._history_idx is None:
+                self._history_saved = self._draft
+                self._history_idx = len(self._history) - 1
+            elif self._history_idx > 0:
+                self._history_idx -= 1
+            self._draft = self._history[self._history_idx]
+        else:
+            if self._history_idx is None:
+                return
+            if self._history_idx + 1 < len(self._history):
+                self._history_idx += 1
+                self._draft = self._history[self._history_idx]
+            else:
+                self._history_idx = None
+                self._draft = self._history_saved
+                self._history_saved = ""
+        self._cursor = len(self._draft)
+
     def _feed_key(self, data: str) -> None:
         """Update the live input draft or queue a message from raw keystrokes while a reply runs."""
         with self._input_lock:
+            self._cursor = max(0, min(self._cursor, len(self._draft)))
             i = 0
             while i < len(data):
                 if self._in_paste:
@@ -1626,7 +1834,9 @@ class TerminalChat:
                         self._paste_buf += data[i:]
                         break
                     self._paste_buf += data[i:end]
-                    self._draft += self._pastes.store(self._paste_buf)
+                    pasted = self._pastes.store(self._paste_buf)
+                    self._draft = self._draft[:self._cursor] + pasted + self._draft[self._cursor:]
+                    self._cursor += len(pasted)
                     self._paste_buf = ""
                     self._in_paste = False
                     i = end + len("\x1b[201~")
@@ -1643,17 +1853,33 @@ class TerminalChat:
                         self._selected_queued = None
                         self._draft = self._saved_draft
                         self._saved_draft = ""
+                        self._cursor = len(self._draft)
                     else:
                         msg = self._draft.strip()
                         self._draft = ""
+                        self._cursor = 0
+                        self._slash_idx = 0
                         if msg:
+                            self._record_history(msg)
                             if self._can_run_while_busy(msg):
                                 self._immediate_commands.append(msg)
                             else:
                                 self._queued.append(msg)
                     i += 1
+                elif ch == "\t":
+                    if self._selected_queued is None:
+                        matches = _match_slash_commands(self._draft)
+                        if matches:
+                            cmd = matches[self._slash_idx % len(matches)][0]
+                            self._draft = cmd
+                            self._cursor = len(self._draft)
+                            self._slash_idx = 0
+                    i += 1
                 elif ch in ("\x7f", "\x08"):
-                    self._draft = self._draft[:-1]
+                    if self._cursor > 0:
+                        self._draft = self._draft[:self._cursor - 1] + self._draft[self._cursor:]
+                        self._cursor -= 1
+                        self._slash_idx = 0
                     i += 1
                 elif ch == "\x0f":
                     # Ctrl-O: flush any draft and immediately interject queued messages into the running agent
@@ -1664,13 +1890,24 @@ class TerminalChat:
                         self._saved_draft = ""
                     msg = self._draft.strip()
                     self._draft = ""
+                    self._cursor = 0
+                    self._slash_idx = 0
                     if msg:
+                        self._record_history(msg)
                         self._queued.append(msg)
                     if any(not m.startswith(("/", "!")) for m in self._queued):
                         self._steer_now.set()
                     i += 1
                 elif ch == "\x15":
                     self._draft = ""
+                    self._cursor = 0
+                    self._slash_idx = 0
+                    i += 1
+                elif ch == "\x01":
+                    self._cursor = 0
+                    i += 1
+                elif ch == "\x05":
+                    self._cursor = len(self._draft)
                     i += 1
                 elif ch == "\x1b":
                     if i + 1 >= len(data):
@@ -1678,6 +1915,9 @@ class TerminalChat:
                             self._selected_queued = None
                             self._draft = self._saved_draft
                             self._saved_draft = ""
+                            self._cursor = len(self._draft)
+                        elif self._btw_panel is not None:
+                            self._btw_panel = None
                         i += 1
                     elif data[i + 1] == "\x1b" and i + 3 < len(data) and data[i + 2] in ("[", "O") and data[i + 3] in ("A", "B"):
                         self._move_selected_queued(-1 if data[i + 3] == "A" else 1)
@@ -1691,9 +1931,38 @@ class TerminalChat:
                             i += 1
                         seq = data[start:i]
                         if seq in ("\x1b[A", "\x1bOA"):
-                            self._select_queued(-1)
+                            if self._selected_queued is None and _match_slash_commands(self._draft):
+                                self._slash_idx -= 1
+                            elif self._selected_queued is not None or (self._queued and self._history_idx is None):
+                                self._select_queued(-1)
+                                self._cursor = len(self._draft)
+                            else:
+                                self._browse_history(-1)
                         elif seq in ("\x1b[B", "\x1bOB"):
-                            self._select_queued(1)
+                            if self._selected_queued is None and _match_slash_commands(self._draft):
+                                self._slash_idx += 1
+                            elif self._selected_queued is not None:
+                                self._select_queued(1)
+                                self._cursor = len(self._draft)
+                            elif self._history_idx is not None:
+                                self._browse_history(1)
+                            elif self._active_activity is not None and self._active_activity.cycle_agent(1):
+                                pass
+                            else:
+                                self._select_queued(1)
+                                self._cursor = len(self._draft)
+                        elif seq in ("\x1b[D", "\x1bOD"):
+                            self._cursor = max(0, self._cursor - 1)
+                        elif seq in ("\x1b[C", "\x1bOC"):
+                            self._cursor = min(len(self._draft), self._cursor + 1)
+                        elif seq in ("\x1b[H", "\x1bOH"):
+                            self._cursor = 0
+                        elif seq in ("\x1b[F", "\x1bOF"):
+                            self._cursor = len(self._draft)
+                        elif seq == "\x1b[3~":
+                            if self._cursor < len(self._draft):
+                                self._draft = self._draft[:self._cursor] + self._draft[self._cursor + 1:]
+                                self._slash_idx = 0
                         elif seq in ("\x1b[1;5A", "\x1b[5A", "\x1b[1;3A"):
                             self._move_selected_queued(-1)
                         elif seq in ("\x1b[1;5B", "\x1b[5B", "\x1b[1;3B"):
@@ -1701,7 +1970,9 @@ class TerminalChat:
                     else:
                         i += 1
                 elif ch >= " ":
-                    self._draft += ch
+                    self._draft = self._draft[:self._cursor] + ch + self._draft[self._cursor:]
+                    self._cursor += 1
+                    self._slash_idx = 0
                     i += 1
                 else:
                     i += 1
@@ -1725,12 +1996,24 @@ class TerminalChat:
 
     def _watch(self, event, start):
         """Run start(activity) in the background, showing its progress, then the reply."""
-        def _snapshot_input() -> Tuple[str, List[str], Optional[int]]:
+        def _snapshot_input() -> Tuple[str, List[str], Optional[int], Dict[str, Any]]:
             with self._input_lock:
-                return self._draft, list(self._queued), self._selected_queued
+                return (
+                    self._draft,
+                    list(self._queued),
+                    self._selected_queued,
+                    {
+                        "cursor": self._cursor,
+                        "slash_idx": self._slash_idx,
+                        "btw": dict(self._btw_panel) if self._btw_panel else None,
+                    },
+                )
 
         input_box = _snapshot_input if self.console.is_terminal else None
         activity = Activity(self.console, self.show_thinking, self.reports, input_box=input_box)
+        self._active_activity = activity
+        with self._input_lock:
+            self._in_watch = True
         self.reports.status("working", "Working", force=True)
         questions: "queue.Queue[Dict[str, Any]]" = queue.Queue()
 
@@ -1781,9 +2064,20 @@ class TerminalChat:
                         sys.stdout.write("\x1b[?2004h")
                         sys.stdout.flush()
 
+        resized = threading.Event()
+        prev_sigwinch = None
+        if self.console.is_terminal and hasattr(signal, "SIGWINCH") and threading.current_thread() is threading.main_thread():
+            def _on_winch(_signum, _frame):
+                resized.set()
+            prev_sigwinch = signal.signal(signal.SIGWINCH, _on_winch)
+
         def wait(live=None):
             while worker.is_alive():
                 try:
+                    if resized.is_set():
+                        resized.clear()
+                        if live is not None:
+                            live.refresh()
                     drain_questions(live)
                     if fd is not None:
                         ready, _, _ = select.select([fd], [], [], 0.05)
@@ -1812,7 +2106,11 @@ class TerminalChat:
                 # Into a file or a pipe: no status line, which would write a frame ten times a second
                 wait()
         finally:
+            if prev_sigwinch is not None:
+                signal.signal(signal.SIGWINCH, prev_sigwinch)
+            self._active_activity = None
             with self._input_lock:
+                self._in_watch = False
                 if self._selected_queued is not None:
                     self._commit_selected_queued(delete_if_empty=False)
                     self._selected_queued = None

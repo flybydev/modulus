@@ -275,3 +275,35 @@ def test_verify_rejects_unknown_isolation(tmp_path):
     )
     problems = verify_agent_tools(load_project(tmp_path))
     assert any("unknown isolation 'docker'" in p for p in problems)
+
+
+def test_parallel_read_only_tools_inherit_workspace_override(tmp_path):
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    from modulus.core.resources.tool import Function
+
+    seen = []
+    lock = threading.Lock()
+
+    def read_ws(label: str) -> str:
+        with lock:
+            seen.append((label, WORKSPACE_OVERRIDE.get()))
+        return f"ok:{label}"
+
+    class ReadOnlyFunction(Function):
+        read_only = True
+
+    tool = ReadOnlyFunction("read_ws", read_ws)
+    three = LLMResponse(text="", tool_calls=[
+        ToolCall(id=str(n), name="read_ws", arguments={"label": f"t{n}"})
+        for n in range(3)
+    ])
+    agent = Agent("lead", ScriptedLLM(three, "done"), tools={"read_ws": tool})
+
+    token = WORKSPACE_OVERRIDE.set(str(tmp_path))
+    try:
+        assert agent.message("go") == "done"
+    finally:
+        WORKSPACE_OVERRIDE.reset(token)
+
+    assert len(seen) == 3
+    assert all(ws == str(tmp_path) for _, ws in seen)

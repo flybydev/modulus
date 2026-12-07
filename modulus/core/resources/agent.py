@@ -685,7 +685,10 @@ class Agent:
                     emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, json.dumps(call.arguments))})
                 started = time.monotonic()
                 with ThreadPoolExecutor(max_workers=min(8, len(response.tool_calls))) as pool:
-                    ran = list(pool.map(lambda c: contextvars.copy_context().run(self._run_tool, c), response.tool_calls))
+                    # Copy context on the calling thread so worker threads inherit WORKSPACE_OVERRIDE,
+                    # ORIGIN_WORKSPACE, ORIGIN_BRANCH, Budget, and asking() contextvars.
+                    futures = [pool.submit(contextvars.copy_context().run, self._run_tool, c) for c in response.tool_calls]
+                    ran = [f.result() for f in futures]
             for i, call in enumerate(response.tool_calls):
                 check()
                 arguments = json.dumps(call.arguments, ensure_ascii=False) if call.arguments is not None else call.raw_arguments
