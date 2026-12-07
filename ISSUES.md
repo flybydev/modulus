@@ -68,3 +68,5 @@ None.
   overboard by default, and there is no simple control to distinguish a quick, simple app from
   robust, enterprise-grade software. Need an easier way to cap effort and specify desired
   rigor/scope.
+- **No full UI test harness using Rex.** Build a full test harness for UI so that `modulus` and
+  `modulus code` can test UI changes end-to-end using Rex.
