@@ -672,15 +672,15 @@ def test_feed_key_runs_non_interfering_commands_immediately_and_queues_rest():
 
 def test_drain_immediate_commands_runs_commands_and_syncs_thinking():
     chat, buf = _chat()
-    activity = Activity(chat.console, show_thinking=False)
+    activity = Activity(chat.console, show_thinking=True)
     chat._feed_key("/thinking\r/cost\r")
     assert list(chat._queued) == []
 
     chat._drain_immediate_commands(activity)
     assert list(chat._immediate_commands) == []
-    assert chat.show_thinking is True
-    assert activity.show_thinking is True
-    assert "Thinking is shown in full" in buf.getvalue()
+    assert chat.show_thinking is False
+    assert activity.show_thinking is False
+    assert "Thinking is summarised" in buf.getvalue()
 
 
 def test_format_live_line_bold_and_inline_code():

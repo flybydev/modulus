@@ -189,7 +189,8 @@ def test_terminal_commands():
     chat, out, _ = terminal_chat()
     session = chat.session_id
     assert chat.handle("/new") and chat.session_id != session
-    assert chat.handle("/thinking") and chat.show_thinking
+    assert chat.show_thinking
+    assert chat.handle("/thinking") and not chat.show_thinking
     assert chat.handle("/help") and "/trace" in out.getvalue()
     assert chat.handle("/bogus") and "Unknown command" in out.getvalue()
     assert chat.handle("/quit") is False

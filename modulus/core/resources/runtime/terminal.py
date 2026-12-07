@@ -278,7 +278,7 @@ class Activity:
     below them (it's the renderable of a rich Live). Events come from the thread running the request.
     """
 
-    def __init__(self, console: Console, show_thinking: bool = False, reports: Optional[TerminalReports] = None,
+    def __init__(self, console: Console, show_thinking: bool = True, reports: Optional[TerminalReports] = None,
                  input_box: Optional[Callable[[], Tuple[str, List[str]]]] = None):
         self.console = console
         self.show_thinking = show_thinking
@@ -884,7 +884,7 @@ class TerminalChat:
         self.read = read or self._read
         # A given session carries on an earlier conversation (with persisted conversation memory)
         self.session_id = session_id or secrets.token_hex(6)
-        self.show_thinking = False
+        self.show_thinking = True
         self.last = None            # the last request's Event, for /trace
         self.interactive = sys.stdin.isatty() and self.console.is_terminal
         # Tab status and restart for terminals that support them (Rex), written only to a real terminal
