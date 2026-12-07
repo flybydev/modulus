@@ -1317,6 +1317,7 @@ class TerminalChat:
         return ANSI("\n".join(lines))
 
     def run(self) -> None:
+        self.console.clear()
         self.banner()
         self._restore_parallel_runs()
         deployment = self.deployment

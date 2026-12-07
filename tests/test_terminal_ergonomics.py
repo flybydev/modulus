@@ -1874,3 +1874,18 @@ def test_multiple_parallel_agents_full_history_and_view_swapping():
     assert chat._viewing_parallel == 2
 
 
+def test_terminal_chat_clears_screen_on_start(monkeypatch):
+    chat, _ = _chat()
+    chat.deployment.root = "/tmp"
+    order = []
+    monkeypatch.setattr(chat.console, "clear", lambda: order.append("clear"))
+    monkeypatch.setattr(chat, "banner", lambda: order.append("banner"))
+    monkeypatch.setattr(chat, "_restore_parallel_runs", lambda: None)
+    monkeypatch.setattr(chat, "_loop", lambda: False)
+
+    chat.run()
+
+    assert order == ["clear", "banner"]
+
+
+
