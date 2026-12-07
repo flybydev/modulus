@@ -1245,7 +1245,7 @@ class TerminalChat:
                     info["error"] = msg
                 self.console.print(Text(f"\n✕ [parallel #{pid}] failed ({duration(elapsed)}): {clip(msg, 120)}", style="red"))
             else:
-                reply = (event.text or "").strip()
+                reply = (event.response or "").strip()
                 with self._input_lock:
                     info["status"] = "done"
                     info["elapsed"] = elapsed
@@ -1318,7 +1318,7 @@ class TerminalChat:
                 if not watching:
                     self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(msg, 120)}", style="red"))
             else:
-                reply = (event.text or "").strip()
+                reply = (event.response or "").strip()
                 with self._input_lock:
                     if self._btw_panel and self._btw_panel.get("id") == bid:
                         self._btw_panel["status"] = "done"

@@ -595,7 +595,7 @@ def test_parallel_command_runs_in_background_and_lists_status():
     chat, buf = _chat()
 
     def _push(node, text, session_id, on_event, event):
-        event.text = f"reply:{text}"
+        event.response = f"reply:{text}"
 
     chat.deployment.push = _push
 
@@ -622,14 +622,14 @@ def test_btw_command_runs_in_isolated_session_and_prints_reply():
 
     def _push(node, text, session_id, on_event, event):
         seen.append((text, session_id))
-        event.text = f"answer:{text}"
+        event.response = f"answer:{text}"
         done.set()
 
     chat.deployment.push = _push
 
     assert chat.handle("/btw what is 2+2?") is True
     assert done.wait(timeout=5)
-    # Give the worker thread a moment to print the reply after setting event.text
+    # Give the worker thread a moment to print the reply after setting event.response
     for _ in range(50):
         if "answer:what is 2+2?" in buf.getvalue():
             break
