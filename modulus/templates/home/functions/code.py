@@ -1137,7 +1137,7 @@ def _approve_rex_open(command: str, direction: str) -> Optional[str]:
 
 @function("Open a new Rex terminal pane beside the current session and optionally run a shell command in it. "
           "Always asks the person for permission first. Returns the new pane's block ID, which you can pass "
-          "to read_terminal and close_terminal. Only works when running inside Rex terminal.")
+          "to send_terminal, wait_terminal, read_terminal, and close_terminal. Only works when running inside Rex terminal.")
 def open_terminal(command: Annotated[str, "Shell command to run in the new pane (empty for an interactive shell)"] = "",
                   direction: Annotated[str, "Where to place the pane: right, left, above, or below"] = "right",
                   label: Annotated[str, "Optional short label for the new pane"] = "",
@@ -1243,26 +1243,50 @@ def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane 
     return f"closed Rex pane {target}"
 
 
-def _run_cancellable(args: List[str], timeout: float = 60) -> Tuple[int, str, bool]:
-    """Run a subprocess while polling `_stop_flag()`, returning (returncode, output, timed_out)."""
-    stopped = _stop_flag()
+def _run_cancellable(args: List[str], timeout: float = 60,
+                     stopped: Optional[Callable[[], bool]] = None) -> Tuple[int, str, bool]:
+    """Run a subprocess while polling `_stop_flag()`, returning (returncode, output, timed_out). Raises Stopped on cancel."""
+    import signal
+    import threading
+    from modulus.core.resources.agent import Stopped
+
+    stopped = stopped if stopped is not None else _stop_flag()
     try:
         proc = subprocess.Popen(args, cwd=workspace(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, start_new_session=True,
+                                stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
                                 env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat"})
     except OSError as e:
         return 1, str(e), False
+
+    output: List[str] = []
+
+    def read() -> None:
+        if proc.stdout is not None:
+            for line in proc.stdout:
+                output.append(line)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+
+    def kill() -> None:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait()
+        reader.join(1)
+
     deadline = time.monotonic() + timeout
     while proc.poll() is None:
         if stopped is not None and stopped():
-            _kill_group(proc)
-            return -1, "stopped", False
+            kill()
+            raise Stopped()
         if time.monotonic() >= deadline:
-            _kill_group(proc)
-            return -1, f"timed out after {int(timeout)}s", True
+            kill()
+            return -1, "".join(output) or f"timed out after {int(timeout)}s", True
         time.sleep(0.1)
-    out = proc.stdout.read() if proc.stdout else ""
-    return proc.returncode or 0, out, False
+    reader.join(5)
+    return proc.returncode or 0, "".join(output), False
 
 
 @function("Send text or a special key to a Rex terminal pane (wraps `rex send` and `rex send-key`). "
@@ -1343,9 +1367,8 @@ def wait_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
             raise ValueError("waiting on another Rex terminal pane needs a person's approval")
         if answer != "yes":
             raise ValueError("the person declined to wait on this Rex terminal pane")
-    code, output, timed_out = _run_cancellable([rex, "wait", "-b", target, "--timeout", f"{timeout}s"], timeout=timeout + 5)
-    if code == -1 and not timed_out:
-        raise ValueError("stopped while waiting for Rex pane")
+    code, output, timed_out = _run_cancellable([rex, "wait", "-b", target, "--timeout", f"{timeout + 5}s"],
+                                               timeout=timeout)
     cap_code, cap_out = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
     screen = _clip_middle(cap_out.rstrip()) if (cap_code == 0 and cap_out.rstrip()) else "(no output)"
     if timed_out:
