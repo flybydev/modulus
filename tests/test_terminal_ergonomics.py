@@ -1478,10 +1478,22 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
             "rx_bytes": 100_000 + 204_800,
             "tx_bytes": 50_000 + 102_400,
         },
+        {
+            **base_sample,
+            "cpu_pct": 100.0,
+            "gpu_pct": 100.0,
+            "gpu_name": "Apple M3 Pro",
+            "battery_pct": 83.0,
+            "battery_charging": False,
+            "battery_status": "batt",
+            "rx_bytes": 100_000 + 409_600,
+            "tx_bytes": 50_000 + 204_800,
+        },
     ])
     monkeypatch.setattr(dash_mod, "collect_machine_info", lambda: dict(next(hw_samples)))
     now[0] = 300.0
-    state_hw = dash_mod.DashboardState(chat, machine_ttl=1.0)
+    chat_hw, _ = _chat()
+    state_hw = dash_mod.DashboardState(chat_hw, machine_ttl=1.0)
     now[0] = 302.0
     state_hw.refresh()
 
@@ -1491,19 +1503,44 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
     assert len(state_hw._history["net_rx"]) == 1
     assert len(state_hw._history["net_tx"]) == 1
 
+    # Reopening DashboardState(chat_hw) preserves prior history and _prev_net
+    now[0] = 304.0
+    state_hw2 = dash_mod.DashboardState(chat_hw, machine_ttl=1.0)
+    assert list(state_hw2._history["cpu"]) == [30.0, 65.0, 100.0]
+    assert list(state_hw2._history["gpu"]) == [40.0, 75.0, 100.0]
+    assert list(state_hw2._history["battery"]) == [85.0, 84.0, 83.0]
+    assert len(state_hw2._history["net_rx"]) == 2
+    assert len(state_hw2._history["net_tx"]) == 2
+
+    # 80-column render must not crop the latest '█' bar alongside peak network labels
     buf2 = io.StringIO()
-    c2 = Console(file=buf2, force_terminal=False, color_system=None, width=100)
-    c2.print(state_hw.render(width=100, height=40))
-    rendered_hw = buf2.getvalue()
-    assert "Graphs" in rendered_hw
-    assert "CPU" in rendered_hw
-    assert "GPU" in rendered_hw
-    assert "75%" in rendered_hw
-    assert "Battery" in rendered_hw
-    assert "84% batt" in rendered_hw
-    assert "Net ↓" in rendered_hw
-    assert "Net ↑" in rendered_hw
-    assert "100.0 KB/s" in rendered_hw
-    assert "50.0 KB/s" in rendered_hw
+    c2 = Console(file=buf2, force_terminal=False, color_system=None, width=80)
+    c2.print(state_hw2._render_graphs_panel(80))
+    rendered_80 = buf2.getvalue()
+    assert "Graphs" in rendered_80
+    assert "CPU" in rendered_80
+    assert "GPU" in rendered_80
+    assert "100%" in rendered_80
+    assert "Battery" in rendered_80
+    assert "83% batt" in rendered_80
+    assert "Net ↓" in rendered_80
+    assert "Net ↑" in rendered_80
+    assert "100.0 KB/s (pk 100.0 KB/s)" in rendered_80
+    assert "50.0 KB/s (pk 50.0 KB/s)" in rendered_80
+    net_rx_line = next(line for line in rendered_80.splitlines() if "Net ↓" in line)
+    assert "█" in net_rx_line
+
+    # 3. macOS _battery_stats() handles "not charging" as AC/not-charging rather than "chg"
+    monkeypatch.setattr(dash_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        dash_mod.subprocess,
+        "check_output",
+        lambda *a, **kw: (
+            b"Now drawing from 'AC Power'\n"
+            b" -InternalBattery-0 (id=123)\t80%; AC attached; not charging present: true\n"
+        ),
+    )
+    batt = dash_mod._battery_stats()
+    assert batt == {"pct": 80.0, "charging": False, "status": "ac"}
 
 

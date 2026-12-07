@@ -280,14 +280,17 @@ def _battery_stats() -> Optional[Dict[str, Any]]:
                         if "discharging" in low:
                             status = "batt"
                             charging = False
-                        elif "charged" in low or pct >= 100.0 and "ac power" in out.lower():
+                        elif "not charging" in low:
+                            status = "ac"
+                            charging = False
+                        elif "charged" in low or (pct >= 100.0 and "ac power" in out.lower()):
                             status = "full"
                             charging = False
-                        elif "charging" in low or "ac power" in out.lower():
+                        elif "charging" in low:
                             status = "chg"
                             charging = True
                         else:
-                            status = "batt"
+                            status = "ac" if "ac power" in out.lower() else "batt"
                             charging = False
                         return {"pct": pct, "charging": charging, "status": status}
         except Exception:
@@ -628,14 +631,24 @@ class DashboardState:
         self.history_len = max(10, history_len)
         self._machine: Optional[Dict[str, Any]] = None
         self._machine_at: float = 0.0
-        self._prev_net: Optional[Tuple[float, int, int]] = None
-        self._history: Dict[str, Deque[float]] = {
-            "cpu": deque(maxlen=self.history_len),
-            "gpu": deque(maxlen=self.history_len),
-            "battery": deque(maxlen=self.history_len),
-            "net_rx": deque(maxlen=self.history_len),
-            "net_tx": deque(maxlen=self.history_len),
-        }
+        self._prev_net: Optional[Tuple[float, int, int]] = getattr(chat, "_dashboard_prev_net", None)
+        existing_hist = getattr(chat, "_dashboard_history", None)
+        if isinstance(existing_hist, dict) and all(
+            k in existing_hist for k in ("cpu", "gpu", "battery", "net_rx", "net_tx")
+        ):
+            self._history: Dict[str, Deque[float]] = existing_hist
+        else:
+            self._history = {
+                "cpu": deque(maxlen=self.history_len),
+                "gpu": deque(maxlen=self.history_len),
+                "battery": deque(maxlen=self.history_len),
+                "net_rx": deque(maxlen=self.history_len),
+                "net_tx": deque(maxlen=self.history_len),
+            }
+            try:
+                setattr(chat, "_dashboard_history", self._history)
+            except Exception:
+                pass
         self.selected: int = 0
         self.started: float = time.monotonic()
         self.items: List[Dict[str, Any]] = []
@@ -657,6 +670,10 @@ class DashboardState:
                         rx_bps = max(0.0, (rx - prev_rx) / dt)
                         tx_bps = max(0.0, (tx - prev_tx) / dt)
                 self._prev_net = (now, rx, tx)
+                try:
+                    setattr(self.chat, "_dashboard_prev_net", self._prev_net)
+                except Exception:
+                    pass
             info["rx_bps"] = rx_bps
             info["tx_bps"] = tx_bps
             self._machine = info
@@ -786,11 +803,8 @@ class DashboardState:
 
     def _render_graphs_panel(self, width: int) -> Panel:
         m = self._machine or {}
-        graph_width = max(16, min(self.history_len, width - 38))
-        tbl = Table.grid(expand=True, padding=(0, 2))
-        tbl.add_column(style="bold", no_wrap=True)
-        tbl.add_column(ratio=1, no_wrap=True)
-        tbl.add_column(justify="right", no_wrap=True)
+        # Build row metadata first so we can size the sparkline to fit without right-edge cropping
+        rows_spec: List[Tuple[str, str, Deque[float], float, float, str, str, str]] = []
 
         # CPU usage over time (0-100%)
         cpu_hist = self._history["cpu"]
@@ -800,22 +814,14 @@ class DashboardState:
             else ("yellow" if (cpu_now is not None and cpu_now >= 50.0) else "cyan")
         )
         cpu_val = f"{cpu_now:3.0f}%" if cpu_now is not None else "n/a"
-        tbl.add_row(
-            Text("CPU", style="bold cyan"),
-            Text(_sparkline(cpu_hist, width=graph_width, min_val=0.0, max_val=100.0), style=cpu_style),
-            Text(cpu_val, style=cpu_style),
-        )
+        rows_spec.append(("CPU", "bold cyan", cpu_hist, 0.0, 100.0, cpu_style, cpu_val, cpu_style))
 
         # GPU usage over time (only if GPU telemetry exists)
         gpu_hist = self._history["gpu"]
         gpu_now = m.get("gpu_pct")
         if gpu_now is not None or gpu_hist:
             gpu_val = f"{gpu_now:3.0f}%" if gpu_now is not None else "n/a"
-            tbl.add_row(
-                Text("GPU", style="bold magenta"),
-                Text(_sparkline(gpu_hist, width=graph_width, min_val=0.0, max_val=100.0), style="magenta"),
-                Text(gpu_val, style="magenta"),
-            )
+            rows_spec.append(("GPU", "bold magenta", gpu_hist, 0.0, 100.0, "magenta", gpu_val, "magenta"))
 
         # Battery over time (only if battery exists)
         batt_hist = self._history["battery"]
@@ -827,11 +833,7 @@ class DashboardState:
                 else ("yellow" if (batt_now is not None and batt_now <= 40.0 and b_status == "batt") else "green")
             )
             batt_val = f"{batt_now:3.0f}% {b_status}" if batt_now is not None else "n/a"
-            tbl.add_row(
-                Text("Battery", style="bold green"),
-                Text(_sparkline(batt_hist, width=graph_width, min_val=0.0, max_val=100.0), style=batt_style),
-                Text(batt_val, style=batt_style),
-            )
+            rows_spec.append(("Battery", "bold green", batt_hist, 0.0, 100.0, batt_style, batt_val, batt_style))
 
         # Network RX / TX over time (auto-scaled to peak, min 1 KB/s)
         rx_hist = self._history["net_rx"]
@@ -846,16 +848,31 @@ class DashboardState:
             rx_label = f"{rx_label} (pk {_fmt_rate(rx_peak)})"
         if tx_peak > 0:
             tx_label = f"{tx_label} (pk {_fmt_rate(tx_peak)})"
-        tbl.add_row(
-            Text("Net ↓", style="bold green"),
-            Text(_sparkline(rx_hist, width=graph_width, min_val=0.0, max_val=rx_max), style="green"),
-            Text(rx_label, style="green" if m.get("rx_bps") is not None else "dim"),
-        )
-        tbl.add_row(
-            Text("Net ↑", style="bold cyan"),
-            Text(_sparkline(tx_hist, width=graph_width, min_val=0.0, max_val=tx_max), style="cyan"),
-            Text(tx_label, style="cyan" if m.get("tx_bps") is not None else "dim"),
-        )
+        rows_spec.append((
+            "Net ↓", "bold green", rx_hist, 0.0, rx_max, "green",
+            rx_label, "green" if m.get("rx_bps") is not None else "dim",
+        ))
+        rows_spec.append((
+            "Net ↑", "bold cyan", tx_hist, 0.0, tx_max, "cyan",
+            tx_label, "cyan" if m.get("tx_bps") is not None else "dim",
+        ))
+
+        max_label_len = max(len(r[0]) for r in rows_spec)
+        max_val_len = max(len(r[6]) for r in rows_spec)
+        # Panel border + inner padding (4) + 2 column gaps with padding=(0, 1) (4) = 8
+        graph_width = max(4, min(self.history_len, width - 8 - max_label_len - max_val_len))
+
+        tbl = Table.grid(expand=True, padding=(0, 1))
+        tbl.add_column(style="bold", no_wrap=True)
+        tbl.add_column(ratio=1, no_wrap=True)
+        tbl.add_column(justify="right", no_wrap=True)
+
+        for label, label_style, hist, lo, hi, spark_style, val_text, val_style in rows_spec:
+            tbl.add_row(
+                Text(label, style=label_style),
+                Text(_sparkline(hist, width=graph_width, min_val=lo, max_val=hi), style=spark_style),
+                Text(val_text, style=val_style),
+            )
 
         return Panel(tbl, title="Graphs", border_style="blue")
 
