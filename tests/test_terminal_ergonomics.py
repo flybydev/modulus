@@ -1402,3 +1402,295 @@ def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
     assert len(pct_cols) == 3
     assert len(set(pct_cols)) == 1
 
+
+def _render_activity_to_text(activity) -> str:
+    buf = io.StringIO()
+    c = Console(file=buf, force_terminal=False, color_system=None, width=100)
+    c.print(activity._render())
+    return buf.getvalue()
+
+
+def test_history_indicator_busy_and_idle():
+    # Busy mode
+    chat, _ = _chat()
+    chat._history = ["first cmd", "second cmd"]
+    chat._draft = "wip"
+    chat._cursor = 3
+
+    # Snapshot helper mirrors _snapshot_input() meta["history_pos"]
+    def _meta():
+        hist_pos = (
+            (chat._history_idx + 1, len(chat._history))
+            if chat._history_idx is not None
+            else None
+        )
+        return {
+            "cursor": chat._cursor,
+            "history_pos": hist_pos,
+            "slash_idx": chat._slash_idx,
+            "slash_dismissed": chat._slash_dismissed,
+        }
+
+    act = Activity(
+        chat.console,
+        input_box=lambda: (chat._draft, list(chat._queued), chat._selected_queued, _meta()),
+    )
+
+    assert _meta()["history_pos"] is None
+    assert "History " not in _render_activity_to_text(act)
+
+    chat._feed_key("\x1b[A")
+    assert _meta()["history_pos"] == (2, 2)
+    assert "History 2/2" in _render_activity_to_text(act)
+
+    chat._feed_key("\x1b[A")
+    assert _meta()["history_pos"] == (1, 2)
+    assert "History 1/2" in _render_activity_to_text(act)
+
+    # Return to draft
+    chat._feed_key("\x1b[B\x1b[B")
+    assert _meta()["history_pos"] is None
+    assert "History " not in _render_activity_to_text(act)
+
+    # Idle mode: chat._box_top(buf)
+    buf_hist_1 = SimpleNamespace(working_index=0, working_lines=["one", "two", ""])
+    top_1 = chat._box_top(buf_hist_1).value
+    assert "History 1/2" in top_1
+
+    buf_hist_2 = SimpleNamespace(working_index=1, working_lines=["one", "two", ""])
+    top_2 = chat._box_top(buf_hist_2).value
+    assert "History 2/2" in top_2
+
+    buf_draft = SimpleNamespace(working_index=2, working_lines=["one", "two", ""])
+    top_draft = chat._box_top(buf_draft).value
+    assert "History " not in top_draft
+
+
+def _get_kb_handlers(chat):
+    session = chat._prompt_session()
+    assert session is not None
+    handlers = {}
+    for binding in session.key_bindings.bindings:
+        key_tuple = tuple(getattr(k, "value", k) for k in binding.keys)
+        handlers[key_tuple] = binding.handler
+    return handlers
+
+
+def test_command_menu_esc_dismiss_and_history_arrows():
+    # Busy mode
+    chat, _ = _chat()
+    chat._history = ["old one", "old two"]
+    act = Activity(
+        chat.console,
+        input_box=lambda: (
+            chat._draft,
+            list(chat._queued),
+            chat._selected_queued,
+            {
+                "cursor": chat._cursor,
+                "slash_idx": chat._slash_idx,
+                "slash_dismissed": chat._slash_dismissed,
+            },
+        ),
+    )
+
+    chat._feed_key("/he")
+    assert chat._slash_dismissed is False
+    assert chat._slash_idx == 0
+    assert "/help" in _render_activity_to_text(act)
+
+    # Up/Down moves _slash_idx when menu is active
+    chat._feed_key("\x1b[B")
+    assert chat._slash_idx >= 0
+    assert chat._history_idx is None
+
+    # Esc dismisses slash menu so Up/Down scrolls _history and render hides menu
+    chat._feed_key("\x1b")
+    assert chat._slash_dismissed is True
+    assert "/help" not in _render_activity_to_text(act)
+
+    chat._feed_key("\x1b[A")
+    assert chat._history_idx == 1
+    assert chat._draft == "old two"
+
+    # Typing another char re-enables the slash menu
+    chat._feed_key("\x1b[B")  # back to "/he"
+    chat._feed_key("l")
+    assert chat._slash_dismissed is False
+    assert "/help" in _render_activity_to_text(act)
+
+    # Idle mode
+    idle_chat, _ = _chat()
+    handlers = _get_kb_handlers(idle_chat)
+    calls = []
+
+    class FakeBuf:
+        def __init__(self):
+            self.complete_state = object()
+            self.working_index = 1
+            self.working_lines = ["prev", ""]
+            self.document = SimpleNamespace(on_last_line=True)
+
+        def complete_previous(self):
+            calls.append("complete_previous")
+
+        def complete_next(self):
+            calls.append("complete_next")
+
+        def cancel_completion(self):
+            calls.append("cancel_completion")
+            self.complete_state = None
+
+        def auto_up(self):
+            calls.append("auto_up")
+
+        def auto_down(self):
+            calls.append("auto_down")
+
+    buf = FakeBuf()
+    event = SimpleNamespace(current_buffer=buf, app=SimpleNamespace(invalidate=lambda: None))
+
+    handlers[("up",)](event)
+    handlers[("down",)](event)
+    assert calls == ["complete_previous", "complete_next"]
+
+    handlers[("escape",)](event)
+    assert calls[-1] == "cancel_completion"
+    assert buf.complete_state is None
+
+    handlers[("up",)](event)
+    handlers[("down",)](event)
+    assert calls[-2:] == ["auto_up", "auto_down"]
+
+
+def test_history_before_parallel_selection_on_down_arrow():
+    # Idle mode
+    idle_chat, _ = _chat()
+    idle_chat._parallel_runs = {1: {"id": 1, "prompt": "task", "status": "running"}}
+    handlers = _get_kb_handlers(idle_chat)
+
+    class FakeHistBuf:
+        def __init__(self):
+            self.complete_state = None
+            self.working_index = 0
+            self.working_lines = ["old1", "old2", ""]
+            self.document = SimpleNamespace(on_last_line=True)
+            self.auto_down_calls = 0
+
+        def auto_down(self):
+            self.auto_down_calls += 1
+            if self.working_index < len(self.working_lines) - 1:
+                self.working_index += 1
+
+    buf = FakeHistBuf()
+    event = SimpleNamespace(current_buffer=buf, app=SimpleNamespace(invalidate=lambda: None))
+
+    # First two Downs advance through history to the draft without selecting parallel
+    handlers[("down",)](event)
+    assert buf.working_index == 1
+    assert idle_chat._selected_parallel is None
+
+    handlers[("down",)](event)
+    assert buf.working_index == 2
+    assert idle_chat._selected_parallel is None
+
+    # Now at draft, Down selects the first parallel run
+    handlers[("down",)](event)
+    assert idle_chat._selected_parallel == 1
+
+    # Busy mode
+    busy_chat, _ = _chat()
+    busy_chat._history = ["h1", "h2"]
+    busy_chat._parallel_runs = {1: {"id": 1, "prompt": "task", "status": "running"}}
+    busy_chat._feed_key("\x1b[A\x1b[A")
+    assert busy_chat._history_idx == 0
+    assert busy_chat._selected_parallel is None
+
+    busy_chat._feed_key("\x1b[B")
+    assert busy_chat._history_idx == 1
+    assert busy_chat._selected_parallel is None
+
+    busy_chat._feed_key("\x1b[B")
+    assert busy_chat._history_idx is None
+    assert busy_chat._selected_parallel is None
+
+    busy_chat._feed_key("\x1b[B")
+    assert busy_chat._selected_parallel == 1
+
+
+def test_double_esc_clear_and_reset(monkeypatch):
+    # Busy mode: scrolling history -> double Esc clears draft and resets history_idx/cursor
+    chat, _ = _chat()
+    chat._history = ["first", "second"]
+    chat._feed_key("\x1b[A")
+    assert chat._history_idx == 1
+    assert chat._draft == "second"
+
+    chat._feed_key("\x1b\x1b")
+    assert chat._draft == ""
+    assert chat._history_idx is None
+    assert chat._cursor == 0
+
+    # Busy mode: selecting /parallel -> first Esc exits parallel, second Esc clears draft
+    chat._parallel_runs = {1: {"id": 1, "prompt": "task", "status": "running"}}
+    chat._draft = "keep me"
+    chat._selected_parallel = 1
+    chat._feed_key("\x1b")
+    assert chat._selected_parallel is None
+    assert chat._draft == "keep me"
+    chat._feed_key("\x1b")
+    assert chat._draft == ""
+
+    # Busy mode: normal text -> double Esc clears draft
+    chat._feed_key("hello world")
+    assert chat._draft == "hello world"
+    chat._feed_key("\x1b\x1b")
+    assert chat._draft == ""
+
+    # Idle mode
+    idle_chat, _ = _chat()
+    handlers = _get_kb_handlers(idle_chat)
+    now = [100.0]
+    monkeypatch.setattr("modulus.core.resources.runtime.terminal.time.monotonic", lambda: now[0])
+
+    class FakeResetBuf:
+        def __init__(self, working_index=1):
+            self.complete_state = None
+            self.working_index = working_index
+            self.working_lines = ["hist", ""]
+            self.reset_calls = 0
+
+        def reset(self):
+            self.reset_calls += 1
+
+    # Idle mode: scrolling history
+    buf_hist = FakeResetBuf(working_index=0)
+    ev_hist = SimpleNamespace(current_buffer=buf_hist, app=SimpleNamespace(invalidate=lambda: None))
+    handlers[("escape",)](ev_hist)
+    assert buf_hist.reset_calls == 0
+    now[0] += 0.2
+    handlers[("escape",)](ev_hist)
+    assert buf_hist.reset_calls == 1
+
+    # Idle mode: normal text
+    buf_norm = FakeResetBuf(working_index=1)
+    ev_norm = SimpleNamespace(current_buffer=buf_norm, app=SimpleNamespace(invalidate=lambda: None))
+    handlers[("escape",)](ev_norm)
+    assert buf_norm.reset_calls == 0
+    now[0] += 0.2
+    handlers[("escape",)](ev_norm)
+    assert buf_norm.reset_calls == 1
+
+    # Idle mode: selecting /parallel (first Esc exits parallel, second Esc resets)
+    idle_chat._parallel_runs = {1: {"id": 1, "prompt": "task", "status": "running"}}
+    idle_chat._selected_parallel = 1
+    buf_par = FakeResetBuf(working_index=1)
+    ev_par = SimpleNamespace(current_buffer=buf_par, app=SimpleNamespace(invalidate=lambda: None))
+    handlers[("escape",)](ev_par)
+    assert idle_chat._selected_parallel is None
+    assert buf_par.reset_calls == 0
+    now[0] += 0.2
+    handlers[("escape",)](ev_par)
+    assert buf_par.reset_calls == 1
+
+
