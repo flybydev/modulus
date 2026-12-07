@@ -44,6 +44,12 @@ def _fmt_bytes(num: Optional[float]) -> str:
     return f"{val:.1f} TB"
 
 
+def _fmt_rate(bps: Optional[float]) -> str:
+    if bps is None or bps < 0:
+        return "—"
+    return f"{_fmt_bytes(bps)}/s"
+
+
 def _fmt_duration(seconds: float) -> str:
     total = int(round(max(0.0, seconds)))
     if total < 60:
@@ -60,12 +66,12 @@ def _clip(text: str, width: int) -> str:
     return clean if len(clean) <= width else clean[: width - 1] + "…"
 
 
-def _bar(pct: Optional[float], width: int = 12) -> str:
+def _bar(pct: Optional[float], width: int = 10) -> str:
     if pct is None:
         return ""
     clamped = max(0.0, min(100.0, pct))
     filled = int(round((clamped / 100.0) * width))
-    return "[" + ("#" * filled) + ("-" * (width - filled)) + f"] {clamped:4.0f}%"
+    return "[" + ("#" * filled) + ("-" * (width - filled)) + f"] {clamped:3.0f}%"
 
 
 def _memory_stats() -> Tuple[Optional[int], Optional[int]]:
@@ -485,11 +491,12 @@ def collect_dashboard_items(chat: Any) -> List[Dict[str, Any]]:
 class DashboardState:
     """Interactive state and renderer for /dashboard."""
 
-    def __init__(self, chat: Any, machine_ttl: float = 2.0):
+    def __init__(self, chat: Any, machine_ttl: float = 1.0):
         self.chat = chat
         self.machine_ttl = machine_ttl
         self._machine: Optional[Dict[str, Any]] = None
         self._machine_at: float = 0.0
+        self._prev_net: Optional[Tuple[float, int, int]] = None
         self.selected: int = 0
         self.started: float = time.monotonic()
         self.items: List[Dict[str, Any]] = []
@@ -498,7 +505,22 @@ class DashboardState:
     def refresh(self, force_machine: bool = False) -> None:
         now = time.monotonic()
         if force_machine or self._machine is None or (now - self._machine_at) >= self.machine_ttl:
-            self._machine = collect_machine_info()
+            info = collect_machine_info()
+            rx = info.get("rx_bytes")
+            tx = info.get("tx_bytes")
+            rx_bps: Optional[float] = None
+            tx_bps: Optional[float] = None
+            if rx is not None and tx is not None:
+                if self._prev_net is not None:
+                    prev_t, prev_rx, prev_tx = self._prev_net
+                    dt = now - prev_t
+                    if dt > 0:
+                        rx_bps = max(0.0, (rx - prev_rx) / dt)
+                        tx_bps = max(0.0, (tx - prev_tx) / dt)
+                self._prev_net = (now, rx, tx)
+            info["rx_bps"] = rx_bps
+            info["tx_bps"] = tx_bps
+            self._machine = info
             self._machine_at = now
         self.items = collect_dashboard_items(self.chat)
         if self.items:
@@ -562,28 +584,49 @@ class DashboardState:
 
     def _render_machine_panel(self) -> Panel:
         m = self._machine or collect_machine_info()
-        tbl = Table.grid(padding=(0, 1))
+        tbl = Table.grid(expand=True, padding=(0, 2))
         tbl.add_column(style="bold cyan", no_wrap=True)
-        tbl.add_column()
-        tbl.add_row("Host", f"{m['host']} · Python {m['python']}")
-        tbl.add_row("OS", m["os"])
+        tbl.add_column(ratio=1)
+        tbl.add_column(justify="right", no_wrap=True)
+
+        tbl.add_row("Host", m["host"], Text(f"Python {m['python']}", style="dim"))
+        tbl.add_row("OS", m["os"], "")
         if m["load"] is not None:
             l1, l5, l15 = m["load"]
-            tbl.add_row("CPU", f"{m['cpus']} cores · load {l1:.2f} {l5:.2f} {l15:.2f} {_bar(m['cpu_pct'])}")
+            tbl.add_row("CPU", f"{m['cpus']} cores · load {l1:.2f} {l5:.2f} {l15:.2f}", _bar(m["cpu_pct"]))
         else:
-            tbl.add_row("CPU", f"{m['cpus']} cores")
+            tbl.add_row("CPU", f"{m['cpus']} cores", "")
         if m["ram_total"] is not None:
-            tbl.add_row("RAM", f"{_fmt_bytes(m['ram_used'])} / {_fmt_bytes(m['ram_total'])} {_bar(m['ram_pct'])}")
+            tbl.add_row("RAM", f"{_fmt_bytes(m['ram_used'])} / {_fmt_bytes(m['ram_total'])}", _bar(m["ram_pct"]))
         else:
-            tbl.add_row("RAM", "n/a")
+            tbl.add_row("RAM", "n/a", "")
         if m["disk_total"] is not None:
-            tbl.add_row("Disk", f"{_fmt_bytes(m['disk_used'])} / {_fmt_bytes(m['disk_total'])} {_bar(m['disk_pct'])}")
+            tbl.add_row("Disk", f"{_fmt_bytes(m['disk_used'])} / {_fmt_bytes(m['disk_total'])}", _bar(m["disk_pct"]))
         else:
-            tbl.add_row("Disk", "n/a")
-        net_line = f"{m['ip']}"
-        if m["rx_bytes"] is not None and m["tx_bytes"] is not None:
-            net_line += f" · RX {_fmt_bytes(m['rx_bytes'])} / TX {_fmt_bytes(m['tx_bytes'])}"
-        tbl.add_row("Net", net_line)
+            tbl.add_row("Disk", "n/a", "")
+
+        ip = m["ip"]
+        online = ip not in ("127.0.0.1", "n/a", "")
+        net_left = Text.assemble(
+            (ip, ""),
+            (" · ", "dim"),
+            ("online" if online else "offline", "green" if online else "yellow"),
+        )
+        if m.get("rx_bytes") is not None and m.get("tx_bytes") is not None:
+            net_right = Text.assemble(
+                ("↓ ", "green"),
+                (_fmt_rate(m.get("rx_bps")), ""),
+                ("  ↑ ", "cyan"),
+                (_fmt_rate(m.get("tx_bps")), ""),
+            )
+            tbl.add_row("Net", net_left, net_right)
+            tbl.add_row(
+                "",
+                Text("Total", style="dim"),
+                Text(f"RX {_fmt_bytes(m['rx_bytes'])} · TX {_fmt_bytes(m['tx_bytes'])}", style="dim"),
+            )
+        else:
+            tbl.add_row("Net", net_left, Text("n/a", style="dim"))
         return Panel(tbl, title="Machine", border_style="cyan")
 
     def _render_models_panel(self) -> Panel:

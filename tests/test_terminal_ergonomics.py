@@ -1331,3 +1331,74 @@ def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatc
     finally:
         os.close(r_fd)
         os.close(w_fd)
+
+
+def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
+    from modulus.core.resources.runtime import dashboard as dash_mod
+
+    samples = iter([
+        {
+            "host": "workstation",
+            "os": "Darwin 24.0.0 (arm64)",
+            "python": "3.12.0",
+            "cpus": 8,
+            "load": (1.6, 1.4, 1.2),
+            "cpu_pct": 20.0,
+            "ram_used": 8 * 1024**3,
+            "ram_total": 16 * 1024**3,
+            "ram_pct": 50.0,
+            "disk_used": 100 * 1024**3,
+            "disk_total": 500 * 1024**3,
+            "disk_pct": 20.0,
+            "ip": "192.168.1.42",
+            "rx_bytes": 1_000_000,
+            "tx_bytes": 500_000,
+        },
+        {
+            "host": "workstation",
+            "os": "Darwin 24.0.0 (arm64)",
+            "python": "3.12.0",
+            "cpus": 8,
+            "load": (1.6, 1.4, 1.2),
+            "cpu_pct": 20.0,
+            "ram_used": 8 * 1024**3,
+            "ram_total": 16 * 1024**3,
+            "ram_pct": 50.0,
+            "disk_used": 100 * 1024**3,
+            "disk_total": 500 * 1024**3,
+            "disk_pct": 20.0,
+            "ip": "192.168.1.42",
+            "rx_bytes": 1_000_000 + 204_800,  # +200 KB in 2s -> 100.0 KB/s
+            "tx_bytes": 500_000 + 51_200,     # +50 KB in 2s -> 25.0 KB/s
+        },
+    ])
+    now = [100.0]
+    monkeypatch.setattr(dash_mod, "collect_machine_info", lambda: dict(next(samples)))
+    monkeypatch.setattr(dash_mod.time, "monotonic", lambda: now[0])
+
+    chat, _ = _chat()
+    state = dash_mod.DashboardState(chat, machine_ttl=1.0)
+    assert state._machine["rx_bps"] is None
+    assert state._machine["tx_bps"] is None
+
+    # Advance clock by 2 seconds and refresh to compute live download/uplink rates
+    now[0] = 102.0
+    state.refresh()
+    assert state._machine["rx_bps"] == 102_400.0
+    assert state._machine["tx_bps"] == 25_600.0
+
+    buf = io.StringIO()
+    c = Console(file=buf, force_terminal=False, color_system=None, width=80)
+    c.print(state._render_machine_panel())
+    rendered = buf.getvalue()
+
+    assert "online" in rendered
+    assert "↓ 100.0 KB/s" in rendered
+    assert "↑ 25.0 KB/s" in rendered
+    assert "RX" in rendered and "TX" in rendered
+
+    # CPU, RAM, and Disk '%' signs must all line up at the exact same column
+    pct_cols = [line.index("%") for line in rendered.splitlines() if "%" in line]
+    assert len(pct_cols) == 3
+    assert len(set(pct_cols)) == 1
+
