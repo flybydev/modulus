@@ -17,6 +17,10 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   `cached_input_tokens` and `output_tokens`, but not `cache_write_tokens`
   (`modulus/core/resources/agent.py`, around line 615). The turn's `cost` does include cache writes,
   but a token breakdown built from traces can't be checked against a Claude bill.
+- **Hardcoded per-tool-call budget cap ($0.75) and limited budget customization.** Some tool calls
+  max out at $0.75 even when the session and run budgets are set much higher. Budget limits need
+  more robust handling and customization options exposed through Modulus code rather than relying on
+  hardcoded per-call caps.
 
 ## Missing features
 
