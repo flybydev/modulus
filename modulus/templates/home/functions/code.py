@@ -2044,7 +2044,8 @@ def _before() -> dict:
 
 
 @function("Run the workspace's tests (the project's test command) and report what passed and failed, "
-          "compared with before the current change.")
+          "compared with before the current change. Skip for documentation-only edits unless asked; "
+          "prefer running a single test file via run_command while iterating.")
 def run_tests() -> str:
     result = _test_run()
     if result["command"] is None:
@@ -2197,6 +2198,8 @@ def baseline(text: str, ctx) -> str:
     """
     route = _route_from(ctx)
     root = workspace()
+    if ctx is not None and hasattr(ctx, "stopped"):
+        _step_stopped["now"] = ctx.stopped
     if ctx is not None and hasattr(ctx, "log"):
         _step_log["now"] = ctx.log
     # A new task: the last one's todo list and plan don't apply to it
@@ -2204,12 +2207,17 @@ def baseline(text: str, ctx) -> str:
     _plans.pop(root, None)
     if route == "plan":
         _plans[root] = "pending"
+    stopped = ctx.stopped if ctx is not None and hasattr(ctx, "stopped") else (lambda: False)
+    if stopped():
+        return json.dumps({"route": route, "tests_before_the_change": "cancelled"})
     state = _tree_state()
+    if stopped():
+        return json.dumps({"route": route, "tests_before_the_change": "cancelled"})
     _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked(), "at": time.time()}
     known = _results.get((root, state)) if state else None
     if known is not None:
         _baseline[root].update(command=known["command"], failing=known["failing"], ok=known["ok"], summary=known["summary"])
-    elif not state and (_var("TEST_BASELINE") or "true").lower() != "false":
+    elif not state and not stopped() and (_var("TEST_BASELINE") or "true").lower() != "false":
         result = _test_run()
         _baseline[root].update(command=result["command"], failing=result["failing"], ok=result["ok"],
                                summary=result["summary"])

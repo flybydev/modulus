@@ -1888,4 +1888,36 @@ def test_terminal_chat_clears_screen_on_start(monkeypatch):
     assert order == ["clear", "banner"]
 
 
+def test_double_ctrl_c_detaches_from_stuck_worker(monkeypatch):
+    from modulus.core.resources.deployment import Event
+
+    chat, _ = _chat()
+    event = Event(origin="chat")
+    release = threading.Event()
+    calls = 0
+
+    def fake_join(self, timeout=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise KeyboardInterrupt
+        assert event.cancel.is_set() is True
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(threading.Thread, "join", fake_join)
+
+    def stuck_start(_activity):
+        release.wait(timeout=5)
+
+    try:
+        chat._watch(event, stuck_start)
+    finally:
+        release.set()
+
+    assert calls == 2
+    assert event.cancel.is_set() is True
+    assert event.error == {"stopped": True, "message": "Stopped by user"}
+
+
+
 

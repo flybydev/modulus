@@ -979,3 +979,27 @@ def test_dangerous_commands_force_one_time_prompt_even_when_allowed(repo, tmp_pa
     question, choices = prompts[0]
     assert "Warning:" in question and ".git" in question
     assert choices == ["yes", "no"]
+
+
+def test_baseline_respects_ctx_stopped(repo, monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+    code_globals = code("baseline").__globals__
+    monkeypatch.setitem(code_globals, "_snapshot", lambda: calls.append("_snapshot"))
+    monkeypatch.setitem(code_globals, "_test_run", lambda *a, **kw: calls.append("_test_run"))
+
+    ctx = SimpleNamespace(outputs={"route": '{"route": "task"}'}, stopped=lambda: True)
+    result = json.loads(code("baseline")("fix something", ctx))
+
+    assert result["tests_before_the_change"] == "cancelled"
+    assert calls == []
+
+
+def test_coder_prompts_skip_tests_for_documentation_only_edits():
+    prompts_dir = Path(__file__).resolve().parent.parent / "modulus/templates/home/prompts"
+    coder_prompt = (prompts_dir / "coder.prompt").read_text()
+    coder_quick_prompt = (prompts_dir / "coder_quick.prompt").read_text()
+
+    assert "Skip running tests for documentation-only" in coder_prompt
+    assert "Skip tests for documentation-only" in coder_quick_prompt
