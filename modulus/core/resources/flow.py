@@ -316,6 +316,129 @@ class Arrival:
     error: bool = False
 
 
+_MERGE_THREAD_LOCK = threading.Lock()
+
+
+@contextmanager
+def _git_merge_lock(repo_root: str):
+    """Serialize merges into `repo_root` across both threads and separate OS processes."""
+    common = subprocess.run(
+        ["git", "-C", repo_root, "rev-parse", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    lock_dir = Path(common.stdout.strip()) if common.returncode == 0 else Path(repo_root) / ".git"
+    if not lock_dir.is_absolute():
+        lock_dir = Path(repo_root) / lock_dir
+    lock_path = lock_dir / "modulus-merge.lock"
+    with _MERGE_THREAD_LOCK:
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None
+        if fcntl is None:
+            yield
+            return
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "a+") as f:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def merge_flow_branch(
+    origin_workspace: str,
+    origin_branch: str,
+    branch: str,
+    worktree: Optional[str] = None,
+) -> tuple[bool, str]:
+    """
+    Safely merge an isolated flow branch back into `origin_branch` in `origin_workspace`.
+
+    Acquires a cross-process lock so concurrent sessions and /parallel tasks don't race on
+    .git/index.lock. If `origin_workspace` has uncommitted changes, temporarily stashes them
+    around the merge and restores them afterwards; if the stash pop or merge conflicts, rolls
+    back cleanly and leaves `branch` intact for manual resolution.
+    """
+    with _git_merge_lock(origin_workspace):
+        cur = subprocess.run(
+            ["git", "-C", origin_workspace, "rev-parse", "--abbrev-ref", "HEAD"],
+            capture_output=True, text=True,
+        )
+        current_branch = cur.stdout.strip() if cur.returncode == 0 else ""
+        if origin_branch and origin_branch != "HEAD" and current_branch != origin_branch:
+            return (
+                False,
+                f"Origin checkout ({origin_workspace}) is on '{current_branch}', not '{origin_branch}'. "
+                f"Kept branch {branch}.",
+            )
+
+        head = subprocess.run(
+            ["git", "-C", origin_workspace, "rev-parse", "HEAD"],
+            capture_output=True, text=True,
+        )
+        pre_merge_head = head.stdout.strip() if head.returncode == 0 else ""
+
+        status = subprocess.run(
+            ["git", "-C", origin_workspace, "status", "--porcelain"],
+            capture_output=True, text=True,
+        )
+        stashed = False
+        if status.returncode == 0 and status.stdout.strip():
+            stash = subprocess.run(
+                ["git", "-C", origin_workspace, "stash", "push", "--include-untracked",
+                 "-m", f"modulus-auto-stash-{branch}"],
+                capture_output=True, text=True,
+            )
+            if stash.returncode != 0:
+                err = (stash.stderr or stash.stdout).strip()
+                return (
+                    False,
+                    f"Could not stash uncommitted changes in {origin_workspace}: {err}. Kept branch {branch}.",
+                )
+            stashed = "No local changes to save" not in (stash.stdout or "")
+
+        merge = subprocess.run(
+            ["git", "-C", origin_workspace, "merge", "--no-edit", branch],
+            capture_output=True, text=True,
+        )
+        if merge.returncode != 0:
+            err = (merge.stderr or merge.stdout).strip()
+            subprocess.run(["git", "-C", origin_workspace, "merge", "--abort"], capture_output=True)
+            if stashed:
+                subprocess.run(["git", "-C", origin_workspace, "stash", "pop"], capture_output=True)
+            return (
+                False,
+                f"Merge conflict merging {branch} into {origin_branch}: {err}. "
+                f"Aborted merge and kept branch {branch}.",
+            )
+
+        if stashed:
+            pop = subprocess.run(
+                ["git", "-C", origin_workspace, "stash", "pop"],
+                capture_output=True, text=True,
+            )
+            if pop.returncode != 0:
+                if pre_merge_head:
+                    subprocess.run(
+                        ["git", "-C", origin_workspace, "reset", "--hard", pre_merge_head],
+                        capture_output=True,
+                    )
+                subprocess.run(["git", "-C", origin_workspace, "stash", "pop"], capture_output=True)
+                return (
+                    False,
+                    f"Uncommitted changes in {origin_workspace} conflict with {branch}. "
+                    f"Restored your working tree and kept branch {branch}; merge it once those edits "
+                    f"are committed or stashed.",
+                )
+
+        if worktree:
+            subprocess.run(["git", "-C", worktree, "checkout", "--detach"], capture_output=True)
+        subprocess.run(["git", "-C", origin_workspace, "branch", "-d", branch], capture_output=True)
+        return (True, f"Merged {branch} into {origin_branch} and deleted {branch}.")
+
+
 @contextmanager
 def _flow_worktree(flow_name: str):
     """

@@ -5,7 +5,7 @@ llm = "cheap"
 # Brief workspace context: reads AGENTS.md only when a change needs it, saving ~4k tokens per turn
 context = "functions/code.environment_brief"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "ask_user"]
+tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "ask_user"]
 # Skills: the home project's skills/, and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["@cwd/.modulus/skills", "@cwd/.claude/skills"]
@@ -79,6 +79,10 @@ function = "functions/code.run_command"
 [tool.run_tests]
 type = "function"
 function = "functions/code.run_tests"
+
+[tool.merge_to_origin]
+type = "function"
+function = "functions/code.merge_to_origin"
 
 [tool.ask_user]
 type = "function"
