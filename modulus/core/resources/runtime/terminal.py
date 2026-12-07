@@ -1189,7 +1189,6 @@ class TerminalChat:
                     prompt_continuation=lambda width, line_number, is_soft_wrap: "  ",
                     key_bindings=kb,
                     history=history,
-                    enable_history_search=True,
                     completer=_Completer(),
                     complete_while_typing=True,
                     refresh_interval=0.5,
