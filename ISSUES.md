@@ -53,3 +53,4 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 - **No streaming JSON output in `-p` mode.** Claude Code's `--output-format stream-json` emits
   newline-delimited JSON events as the agent works, whereas Modulus's `--output-format json`
   only outputs the result after the run finishes.
+- Parallel task history is kept in memory without a cap and is lost when the chat exits; very long tasks grow it unbounded.

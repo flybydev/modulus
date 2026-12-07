@@ -6,7 +6,7 @@ llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "todo_write", "ask_user", "explore", "delegate", "review", "web_search", "web_fetch", "read_process", "stop_process", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "close_terminal"]
+tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "todo_write", "ask_user", "explore", "delegate", "review", "web_search", "web_fetch", "read_process", "stop_process", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "close_terminal", "read_crash_log"]
 # Skills: the home project's skills/, and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["@cwd/.modulus/skills", "@cwd/.claude/skills"]
@@ -161,3 +161,7 @@ function = "functions/code.wait_terminal"
 [tool.close_terminal]
 type = "function"
 function = "functions/code.close_terminal"
+
+[tool.read_crash_log]
+type = "function"
+function = "functions/code.read_crash_log"

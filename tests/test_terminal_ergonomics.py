@@ -1835,3 +1835,42 @@ def test_double_esc_clear_and_reset(monkeypatch):
     assert buf_par.reset_calls == 1
 
 
+def test_multiple_parallel_agents_full_history_and_view_swapping():
+    chat, _ = _chat()
+    chat.deployment.push = lambda node, text, session, on_event, event: None
+    for pid in (1, 2):
+        chat._parallel_runs[pid] = {
+            "prompt": f"task {pid}", "status": "running", "started": time.monotonic(),
+            "elapsed": None, "result": None, "error": None, "thread": None,
+            "cancel": threading.Event(), "doing": "running", "live_text": "", "events": [],
+            "history": [f"> step s{pid}"] + [f"line {pid}-{n}" for n in range(40)],
+            "partial": f"streaming {pid}", "input_tokens": 0, "output_tokens": 0, "cost": 0.0,
+        }
+
+    def render_out() -> str:
+        buf = io.StringIO()
+        c = Console(file=buf, force_terminal=False, color_system=None, width=100, height=200)
+        act = Activity(c, input_box=lambda: (
+            chat._draft, list(chat._queued), chat._selected_queued,
+            {"parallel": chat._parallel_snapshot(), "viewing_parallel": chat._viewing_parallel},
+        ))
+        c.print(act._render())
+        return buf.getvalue()
+
+    chat._viewing_parallel = 1
+    out = render_out()
+    # Older lines than the live tail are kept, and so is text still streaming
+    assert "> step s1" in out and "line 1-0" in out and "line 1-39" in out and "streaming 1" in out
+    assert "line 2-0" not in out
+
+    chat._feed_key("\x1b[C")
+    assert chat._viewing_parallel == 2
+    out = render_out()
+    assert "line 2-0" in out and "line 1-0" not in out
+
+    chat._feed_key("\x1b[D")
+    assert chat._viewing_parallel == 1
+    chat._feed_key("\x1b[D")
+    assert chat._viewing_parallel == 2
+
+

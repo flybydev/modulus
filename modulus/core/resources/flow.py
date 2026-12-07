@@ -352,6 +352,7 @@ def merge_flow_branch(
     origin_branch: str,
     branch: str,
     worktree: Optional[str] = None,
+    delete_branch: bool = True,
 ) -> tuple[bool, str]:
     """
     Safely merge an isolated flow branch back into `origin_branch` in `origin_workspace`.
@@ -359,7 +360,8 @@ def merge_flow_branch(
     Acquires a cross-process lock so concurrent sessions and /parallel tasks don't race on
     .git/index.lock. If `origin_workspace` has uncommitted changes, temporarily stashes them
     around the merge and restores them afterwards; if the stash pop or merge conflicts, rolls
-    back cleanly and leaves `branch` intact for manual resolution.
+    back cleanly and leaves `branch` intact for manual resolution. When `delete_branch` is True,
+    deletes `branch` after a successful merge.
     """
     with _git_merge_lock(origin_workspace):
         cur = subprocess.run(
@@ -386,6 +388,10 @@ def merge_flow_branch(
         )
         stashed = False
         if status.returncode == 0 and status.stdout.strip():
+            before_stash = subprocess.run(
+                ["git", "-C", origin_workspace, "rev-parse", "--verify", "-q", "refs/stash"],
+                capture_output=True, text=True,
+            ).stdout.strip()
             stash = subprocess.run(
                 ["git", "-C", origin_workspace, "stash", "push", "--include-untracked",
                  "-m", f"modulus-auto-stash-{branch}"],
@@ -397,7 +403,11 @@ def merge_flow_branch(
                     False,
                     f"Could not stash uncommitted changes in {origin_workspace}: {err}. Kept branch {branch}.",
                 )
-            stashed = "No local changes to save" not in (stash.stdout or "")
+            after_stash = subprocess.run(
+                ["git", "-C", origin_workspace, "rev-parse", "--verify", "-q", "refs/stash"],
+                capture_output=True, text=True,
+            ).stdout.strip()
+            stashed = bool(after_stash and after_stash != before_stash)
 
         merge = subprocess.run(
             ["git", "-C", origin_workspace, "merge", "--no-edit", branch],
@@ -425,18 +435,44 @@ def merge_flow_branch(
                         ["git", "-C", origin_workspace, "reset", "--hard", pre_merge_head],
                         capture_output=True,
                     )
-                subprocess.run(["git", "-C", origin_workspace, "stash", "pop"], capture_output=True)
+                # Remove untracked files that the failed stash pop already unpacked so the
+                # recovery stash pop doesn't abort with "already exists, no checkout".
+                untracked = subprocess.run(
+                    ["git", "-C", origin_workspace, "ls-tree", "-r", "-z", "--name-only", "stash@{0}^3"],
+                    capture_output=True,
+                )
+                if untracked.returncode == 0 and untracked.stdout:
+                    root_path = Path(origin_workspace).resolve()
+                    for raw_name in untracked.stdout.split(b"\x00"):
+                        if not raw_name:
+                            continue
+                        target = (root_path / raw_name.decode("utf-8", errors="surrogateescape")).resolve()
+                        if root_path in target.parents and target.exists() and not target.is_dir():
+                            target.unlink(missing_ok=True)
+                recovery = subprocess.run(
+                    ["git", "-C", origin_workspace, "stash", "pop"],
+                    capture_output=True, text=True,
+                )
+                if recovery.returncode == 0:
+                    return (
+                        False,
+                        f"Uncommitted changes in {origin_workspace} conflict with {branch}. "
+                        f"Restored your working tree and kept branch {branch}; merge it once those edits "
+                        f"are committed or stashed.",
+                    )
                 return (
                     False,
                     f"Uncommitted changes in {origin_workspace} conflict with {branch}. "
-                    f"Restored your working tree and kept branch {branch}; merge it once those edits "
-                    f"are committed or stashed.",
+                    f"Rolled back the merge and kept branch {branch}, but could not auto-pop stash@{{0}}; "
+                    f"your uncommitted edits are preserved in `git stash list`.",
                 )
 
-        if worktree:
-            subprocess.run(["git", "-C", worktree, "checkout", "--detach"], capture_output=True)
-        subprocess.run(["git", "-C", origin_workspace, "branch", "-d", branch], capture_output=True)
-        return (True, f"Merged {branch} into {origin_branch} and deleted {branch}.")
+        if delete_branch:
+            if worktree:
+                subprocess.run(["git", "-C", worktree, "checkout", "--detach"], capture_output=True)
+            subprocess.run(["git", "-C", origin_workspace, "branch", "-d", branch], capture_output=True)
+            return (True, f"Merged {branch} into {origin_branch} and deleted {branch}.")
+        return (True, f"Merged {branch} into {origin_branch}.")
 
 
 @contextmanager

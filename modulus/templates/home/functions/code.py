@@ -2524,18 +2524,65 @@ def merge_to_origin() -> str:
     return msg if ok else f"Merge failed: {msg}"
 
 
+def read_crash_log(crash_id: str = "latest", list_recent: bool = False) -> str:
+    """Inspect crash logs saved by previous Modulus runs.
+
+    Set list_recent=True to list recent crash logs, or pass crash_id (default: "latest")
+    to read the full traceback and context of a crash.
+    """
+    from modulus.core.crash import list_crashes, read_crash
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    orig_ws = ORIGIN_WORKSPACE.get()
+    cwd = str(orig_ws or workspace())
+    if list_recent:
+        items = list_crashes(limit=10)
+        if not items:
+            return "No crash logs found."
+        lines = []
+        for item in items:
+            msg = (item.get("exception_message") or "").splitlines()[0][:120]
+            lines.append(
+                f"{item.get('id')}  {item.get('timestamp')}  {item.get('exception_type')}: {msg}  (cwd: {item.get('cwd')})"
+            )
+        return "\n".join(lines)
+
+    if not crash_id or crash_id == "latest":
+        data = read_crash("latest", cwd=cwd) or read_crash("latest")
+    else:
+        data = read_crash(crash_id)
+    if not data:
+        return f"No crash log found for '{crash_id}'."
+    cmd = " ".join(data.get("command") or [])
+    header = [
+        f"Crash ID: {data.get('id')}",
+        f"Timestamp: {data.get('timestamp')}",
+        f"Command: {cmd}",
+        f"Workspace (cwd): {data.get('cwd')}",
+        f"Project: {data.get('project')}",
+        f"Version: {data.get('version')} (Python {data.get('python')}, {data.get('platform')})",
+        f"Thread: {data.get('thread')}",
+        f"Exception: {data.get('exception_type')}: {data.get('exception_message')}",
+        f"File: {data.get('path')}",
+    ]
+    tb = (data.get("traceback") or "").rstrip()
+    return "\n".join(header) + "\n\n" + tb
+
+
 def now() -> str:
     """The workspace right now, added to each request the coding agents get: branch, uncommitted changes, recent commits, the todo list."""
+    from modulus.core.crash import latest_crash
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+
     root = workspace()
     parts = []
+    orig_br = ORIGIN_BRANCH.get()
+    orig_ws = ORIGIN_WORKSPACE.get()
     if _is_git():
-        from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
         branch = _run(["git", "branch", "--show-current"], 10)[1].strip() or "(detached HEAD)"
         status = _run(["git", "status", "--short"], 30)[1].splitlines()
         parts.append(f"Branch {branch}. "
                      + (f"{len(status)} changed or new file(s) not committed:" if status else "No uncommitted changes."))
-        orig_br = ORIGIN_BRANCH.get()
-        orig_ws = ORIGIN_WORKSPACE.get()
         if orig_br and orig_ws and orig_br != branch:
             parts.append(f"Origin branch: {orig_br} (in {orig_ws}). "
                          f"When your changes are tested and ready, commit them on {branch} and call merge_to_origin "
@@ -2545,6 +2592,14 @@ def now() -> str:
         log = _run(["git", "log", "--oneline", "-8"], 10)[1].strip()
         if log:
             parts.append("Recent commits:\n" + log)
+    crash = latest_crash(cwd=str(orig_ws or root)) or latest_crash()
+    if crash:
+        msg = (crash.get("exception_message") or "").splitlines()[0][:160]
+        parts.append(
+            f"Recent crash log: {crash.get('id')} ({crash.get('timestamp')}) - "
+            f"{crash.get('exception_type')}: {msg}. "
+            f"Use read_crash_log to inspect the full traceback if asked about it."
+        )
     todos = _todos.get(root)
     if todos:
         parts.append("Your todo list so far:\n" + "\n".join(todos))

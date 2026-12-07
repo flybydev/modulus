@@ -272,6 +272,18 @@ class Running:
     cost: float = 0.0
 
 
+def _flush_partial(info: Dict[str, Any]) -> None:
+    """Move a parallel task's streamed text into its history as lines."""
+    text = info.get("partial", "")
+    info["partial"] = ""
+    info["history"].extend(ln for ln in text.splitlines() if ln.strip())
+
+
+def _full_history(info: Dict[str, Any]) -> List[str]:
+    """Every line a parallel task has produced so far, including text still streaming."""
+    return list(info.get("history") or []) + [ln for ln in (info.get("partial") or "").splitlines() if ln.strip()]
+
+
 class Activity:
     """
     Prints a request's progress events (see Flow.run) as they arrive, and renders the status line
@@ -669,15 +681,16 @@ class Activity:
                     ("  (esc main)", "dim"),
                 )
                 parts.append(header)
-                p_events = viewed_task.get("events") or []
                 w_ev = max(self.console.width - 6, 10)
-                for ev_line in p_events[-5:]:
-                    parts.append(Text("    " + clip(ev_line, w_ev), style="dim"))
+                p_history = viewed_task.get("history") or []
+                room = max(self.console.height - 12, LIVE_LINES)
+                if len(parallel) > 1:
+                    header.append("  (←/→ switch)", style="dim")
+                if len(p_history) > room:
+                    parts.append(Text(f"    … {len(p_history) - room} earlier lines", style="dim"))
+                for ln in p_history[-room:]:
+                    parts.append(Text("    " + clip(ln, w_ev), style="dim"))
                 if p_status == "running":
-                    p_live = (viewed_task.get("live_text") or "").strip()
-                    p_tail = [ln for ln in p_live.splitlines() if ln.strip()][-LIVE_LINES:]
-                    for ln in p_tail:
-                        parts.append(Text("    " + clip(ln, w_ev), style="dim"))
                     p_doing = viewed_task.get("doing") or "running"
                     p_details = [p_elapsed]
                     if viewed_task.get("input_tokens"):
@@ -1314,6 +1327,8 @@ class TerminalChat:
             if self._loop():
                 # Left on purpose (not the terminal closing): nothing to start again
                 self.reports.clear_resume()
+                self.console.print(Text("Resume this session with:", style="dim"))
+                self.console.print("modulus code --continue")
         finally:
             self.reports.clear_status()
 
@@ -1508,6 +1523,7 @@ class TerminalChat:
                 "doing": info.get("doing", ""),
                 "live_text": info.get("live_text", ""),
                 "events": list(info.get("events") or []),
+                "history": _full_history(info),
                 "result": info.get("result"),
                 "error": info.get("error"),
                 "input_tokens": info.get("input_tokens", 0),
@@ -1515,6 +1531,15 @@ class TerminalChat:
                 "cost": info.get("cost", 0.0),
             })
         return out
+
+    def _swap_parallel_view(self, delta: int) -> bool:
+        """Switch the viewed parallel task to the next or previous one (caller holds _input_lock)."""
+        pids = list(self._parallel_runs.keys())
+        if self._viewing_parallel not in pids or len(pids) < 2:
+            return False
+        self._viewing_parallel = pids[(pids.index(self._viewing_parallel) + delta) % len(pids)]
+        self._selected_parallel = self._viewing_parallel
+        return True
 
     def _select_parallel(self, delta: int) -> bool:
         """Move selection through parallel tasks below the input (caller holds _input_lock)."""
@@ -1694,6 +1719,8 @@ class TerminalChat:
                 "doing": "starting",
                 "live_text": "",
                 "events": [],
+                "history": [],
+                "partial": "",
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cost": 0.0,
@@ -1707,6 +1734,8 @@ class TerminalChat:
             with self._input_lock:
                 if info["status"] != "running":
                     return
+                if ev in ("tool", "step", "turn_done"):
+                    _flush_partial(info)
                 if ev == "delta":
                     if e.get("kind") == "thinking":
                         info["doing"] = "thinking"
@@ -1715,9 +1744,11 @@ class TerminalChat:
                     else:
                         info["doing"] = "writing"
                         info["live_text"] = (info["live_text"] + (e.get("text") or ""))[-2000:]
+                        info["partial"] += e.get("text") or ""
                 elif ev == "tool":
                     name = e.get("name") or "tool"
                     info["doing"] = f"running {name}"
+                    info["history"].append(f"> tool {name}")
                     info["events"].append(f"tool {name}")
                     if len(info["events"]) > 30:
                         info["events"] = info["events"][-30:]
@@ -1728,6 +1759,7 @@ class TerminalChat:
                 elif ev == "step":
                     step = e.get("step") or e.get("agent") or "step"
                     info["doing"] = f"step {step}"
+                    info["history"].append(f"> step {step}")
                     info["events"].append(f"step {step}")
                     if len(info["events"]) > 30:
                         info["events"] = info["events"][-30:]
@@ -2503,7 +2535,9 @@ class TerminalChat:
                         if i < len(data):
                             i += 1
                         seq = data[start:i]
-                        if seq in ("\x1b[A", "\x1bOA"):
+                        if self._viewing_parallel is not None and seq in ("\x1b[A", "\x1bOA", "\x1b[B", "\x1bOB", "\x1b[C", "\x1bOC", "\x1b[D", "\x1bOD"):
+                            self._swap_parallel_view(1 if seq[-1] in "BC" else -1)
+                        elif seq in ("\x1b[A", "\x1bOA"):
                             if self._selected_parallel is not None:
                                 self._select_parallel(-1)
                             elif self._selected_queued is None and not self._slash_dismissed and _match_slash_commands(self._draft):
