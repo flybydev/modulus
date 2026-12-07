@@ -755,9 +755,13 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
     def fake_run(args, timeout=30):
         calls.append(args)
         if args[1] == "split":
-            return 0, '{"block_id": "block:new-1"}'
+            return 0, '{"block_ids": ["block:new-1"]}'
         if args[1] == "capture":
             return 0, "hello from rex\n"
+        if args[1] == "send":
+            return 0, ""
+        if args[1] == "send-key":
+            return 0, ""
         if args[1] == "block" and args[2] == "close":
             return 0, ""
         return 1, "unexpected"
@@ -785,6 +789,44 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
 
     assert code("read_terminal")("block:new-1") == "hello from rex"
     assert code("read_terminal")("demo") == "hello from rex"
+
+    # send_terminal: safe text and keys work on known pane without asking
+    assert "sent text" in code("send_terminal")("block:new-1", text="echo hi")
+    assert calls[-1] == ["/usr/local/bin/rex", "send", "-b", "block:new-1", "--", "echo hi\n"]
+    assert "sent key ctrl-c" in code("send_terminal")("block:new-1", key="ctrl-c")
+    assert calls[-1] == ["/usr/local/bin/rex", "send-key", "-b", "block:new-1", "ctrl-c"]
+
+    # send_terminal: unsafe command on known pane asks for approval
+    with asking(lambda q, c: "no"):
+        with pytest.raises(ValueError, match="declined"):
+            code("send_terminal")("block:new-1", text="npm run dev")
+
+    # send_terminal: unknown pane asks for approval
+    with asking(lambda q, c: "no"):
+        with pytest.raises(ValueError, match="declined"):
+            code("send_terminal")("block:other", text="echo hi")
+        with pytest.raises(ValueError, match="declined"):
+            code("send_terminal")("block:other", key="ctrl-c")
+
+    # wait_terminal: known pane waits without asking and returns exit status + screen
+    wait_calls = []
+    def fake_cancellable(args, timeout=60):
+        wait_calls.append(args)
+        return 0, "", False
+    monkeypatch.setitem(g, "_run_cancellable", fake_cancellable)
+    wait_out = code("wait_terminal")("block:new-1", timeout=30)
+    assert "finished (exit 0)" in wait_out and "hello from rex" in wait_out
+    assert wait_calls[-1] == ["/usr/local/bin/rex", "wait", "-b", "block:new-1", "--timeout", "30s"]
+
+    # wait_terminal: unknown pane asks for approval
+    with asking(lambda q, c: "no"):
+        with pytest.raises(ValueError, match="declined"):
+            code("wait_terminal")("block:other")
+
+    # wait_terminal: timeout returns screen output
+    monkeypatch.setitem(g, "_run_cancellable", lambda args, timeout=60: (-1, "timed out", True))
+    assert "timed out after 5s" in code("wait_terminal")("block:new-1", timeout=5)
+
     assert code("close_terminal")("block:new-1") == "closed Rex pane block:new-1"
 
     # Reading or closing an unknown pane asks permission
@@ -804,6 +846,12 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
     # Second call with same unsafe command runs without asking again
     with asking(lambda q, c: (_ for _ in ()).throw(AssertionError("should not ask again"))):
         code("open_terminal")("npm run dev")
+
+
+def test_triage_prompt_routes_rex_terminal_requests_to_task():
+    prompt = (Path(__file__).resolve().parent.parent / "modulus/templates/home/prompts/coder_triage.prompt").read_text()
+    assert "Rex terminal pane" in prompt
+    assert '"open a terminal and run the dev server" -> {"route": "task"' in prompt
 
 
 def test_worktree_permissions_persist_under_origin_workspace(repo, tmp_path, monkeypatch):

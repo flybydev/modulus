@@ -1183,7 +1183,11 @@ def open_terminal(command: Annotated[str, "Shell command to run in the new pane 
     try:
         data = json.loads(output)
         if isinstance(data, dict):
-            block_id = str(data.get("block_id") or data.get("id") or (data.get("block") or {}).get("id") or "")
+            ids = data.get("block_ids")
+            if isinstance(ids, list) and ids:
+                block_id = str(ids[0] or "")
+            if not block_id:
+                block_id = str(data.get("block_id") or data.get("id") or (data.get("block") or {}).get("id") or "")
     except ValueError:
         pass
     if block_id:
@@ -1237,6 +1241,117 @@ def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane 
         raise ValueError(f"rex block close failed (exit {code}): {output.strip() or 'no output'}")
     _rex_panes.discard(target)
     return f"closed Rex pane {target}"
+
+
+def _run_cancellable(args: List[str], timeout: float = 60) -> Tuple[int, str, bool]:
+    """Run a subprocess while polling `_stop_flag()`, returning (returncode, output, timed_out)."""
+    stopped = _stop_flag()
+    try:
+        proc = subprocess.Popen(args, cwd=workspace(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, start_new_session=True,
+                                env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat"})
+    except OSError as e:
+        return 1, str(e), False
+    deadline = time.monotonic() + timeout
+    while proc.poll() is None:
+        if stopped is not None and stopped():
+            _kill_group(proc)
+            return -1, "stopped", False
+        if time.monotonic() >= deadline:
+            _kill_group(proc)
+            return -1, f"timed out after {int(timeout)}s", True
+        time.sleep(0.1)
+    out = proc.stdout.read() if proc.stdout else ""
+    return proc.returncode or 0, out, False
+
+
+@function("Send text or a special key to a Rex terminal pane (wraps `rex send` and `rex send-key`). "
+          "Pass `text` to type into the pane (with `enter=True` by default), or `key` for a special key "
+          "like `ctrl-c`, `enter`, `esc`, or `tab`. Commands and panes not opened in this session ask first.")
+def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"],
+                  text: Annotated[str, "Text or command to type into the pane (leave empty when using `key`)"] = "",
+                  key: Annotated[str, "Special key to send via `rex send-key`, e.g. ctrl-c, enter, esc, tab"] = "",
+                  enter: Annotated[bool, "Press Enter after sending `text` (default true)"] = True) -> str:
+    rex = _rex_available()
+    if not rex:
+        raise ValueError("Rex terminal is not available in this session")
+    target = block.strip()
+    if not target:
+        raise ValueError("block is required")
+    key = key.strip()
+    if not text and not key:
+        raise ValueError("either text or key is required")
+    if text and key:
+        raise ValueError("pass either text or key, not both")
+
+    if text:
+        stripped = text.strip()
+        if stripped:
+            rule = denied_by(stripped)
+            if rule:
+                raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
+                                 f"do without it, or ask the person")
+            touched = [t for t in stripped.replace("=", " ").split() if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))]
+            if touched:
+                _secrets_allowed(", ".join(touched[:3]))
+        if target not in _rex_panes:
+            try:
+                answer = ask_person(f"Send text to Rex terminal pane `{target}`?\n\n  {stripped or text}", ["yes", "no"])
+            except NoOneToAsk:
+                raise ValueError("sending to another Rex terminal pane needs a person's approval")
+            if answer != "yes":
+                raise ValueError("the person declined to send text to this Rex terminal pane")
+        elif stripped and not command_is_safe(stripped):
+            refused = _approve(stripped)
+            if refused:
+                raise ValueError(refused)
+        payload = text + ("\n" if enter and not text.endswith("\n") else "")
+        code, output = _run([rex, "send", "-b", target, "--", payload], timeout=15)
+        if code != 0:
+            raise ValueError(f"rex send failed (exit {code}): {output.strip() or 'no output'}")
+        return f"sent text to Rex pane {target}"
+
+    if target not in _rex_panes:
+        try:
+            answer = ask_person(f"Send key `{key}` to Rex terminal pane `{target}`?", ["yes", "no"])
+        except NoOneToAsk:
+            raise ValueError("sending keys to another Rex terminal pane needs a person's approval")
+        if answer != "yes":
+            raise ValueError("the person declined to send a key to this Rex terminal pane")
+    code, output = _run([rex, "send-key", "-b", target, key], timeout=15)
+    if code != 0:
+        raise ValueError(f"rex send-key failed (exit {code}): {output.strip() or 'no output'}")
+    return f"sent key {key} to Rex pane {target}"
+
+
+@function("Wait for a command in a Rex terminal pane to finish (wraps `rex wait`), polling for cancellation, "
+          "and return its exit status along with the pane's screen output. Panes opened in this session wait "
+          "straight away; waiting on any other pane asks first.")
+def wait_terminal(block: Annotated[str, "The block ID or label of the Rex pane"],
+                  timeout: Annotated[int, "Maximum seconds to wait (default 60, max 600)"] = 60) -> str:
+    rex = _rex_available()
+    if not rex:
+        raise ValueError("Rex terminal is not available in this session")
+    target = block.strip()
+    if not target:
+        raise ValueError("block is required")
+    timeout = max(1, min(int(timeout), 600))
+    if target not in _rex_panes:
+        try:
+            answer = ask_person(f"Wait for Rex terminal pane `{target}`?", ["yes", "no"])
+        except NoOneToAsk:
+            raise ValueError("waiting on another Rex terminal pane needs a person's approval")
+        if answer != "yes":
+            raise ValueError("the person declined to wait on this Rex terminal pane")
+    code, output, timed_out = _run_cancellable([rex, "wait", "-b", target, "--timeout", f"{timeout}s"], timeout=timeout + 5)
+    if code == -1 and not timed_out:
+        raise ValueError("stopped while waiting for Rex pane")
+    cap_code, cap_out = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
+    screen = _clip_middle(cap_out.rstrip()) if (cap_code == 0 and cap_out.rstrip()) else "(no output)"
+    if timed_out:
+        return f"timed out after {timeout}s waiting for Rex pane {target}\n\n{screen}"
+    detail = f": {output.strip()}" if output.strip() else ""
+    return f"Rex pane {target} finished (exit {code}){detail}\n\n{screen}"
 
 
 # ---------------------------------------------------------------------------
@@ -2087,6 +2202,7 @@ def environment() -> str:
     parts.append(f"Test command: {command}" if command else "No test command found (TEST_COMMAND isn't set).")
     if _rex_available():
         parts.append("Terminal: Rex (you can open a visible pane beside the user with open_terminal, "
+                     "send text or keys with send_terminal, wait for it with wait_terminal, "
                      "read its output with read_terminal, and close it with close_terminal).")
     for name in GUIDES:
         guide = root / name
