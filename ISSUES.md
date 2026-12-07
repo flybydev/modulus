@@ -4,14 +4,7 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Critical issues
 
-- **Terminal chat can hang and ignore Ctrl+C.** Observed in a `modulus code` session (run
-  `0397976c1a0e`, stuck at `step=baseline` with an empty trace) where Ctrl+C did not interrupt the
-  session and the terminal window had to be closed. Needs investigation into raw-mode input /
-  `event.cancel` handling in `modulus/core/resources/runtime/terminal.py`.
-- **Modulus Code (coder) runs `run_tests` too much.** The coder prompts instruct agents to run
-  `run_tests` after changes without exempting documentation-only edits, so users wait on tests even
-  when only Markdown or docs changed. Modulus Code should have a richer understanding of when to run
-  `run_tests`.
+*(None currently.)*
 
 ## Warnings
 

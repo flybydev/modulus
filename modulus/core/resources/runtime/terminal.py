@@ -2846,6 +2846,16 @@ class TerminalChat:
                 resized.set()
             prev_sigwinch = signal.signal(signal.SIGWINCH, _on_winch)
 
+        def _handle_interrupt() -> bool:
+            """First Ctrl+C requests cooperative stop; a second Ctrl+C detaches from a stuck worker."""
+            if event.cancel.is_set():
+                if not event.error:
+                    event.error = {"stopped": True, "message": "Stopped by user"}
+                return True
+            event.cancel.set()
+            activity.stopping = True
+            return False
+
         def wait(live=None):
             while worker.is_alive():
                 try:
@@ -2860,6 +2870,10 @@ class TerminalChat:
                             raw = os.read(fd, 4096)
                             if raw:
                                 text = decoder.decode(raw)
+                                if "\x03" in text:
+                                    if _handle_interrupt():
+                                        break
+                                    text = text.replace("\x03", "")
                                 if text:
                                     self._feed_key(text)
                                     self._drain_immediate_commands(activity)
@@ -2868,8 +2882,8 @@ class TerminalChat:
                     self._drain_immediate_commands(activity)
                     drain_questions(live)
                 except KeyboardInterrupt:
-                    event.cancel.set()
-                    activity.stopping = True
+                    if _handle_interrupt():
+                        break
 
         try:
             if self.console.is_terminal:
