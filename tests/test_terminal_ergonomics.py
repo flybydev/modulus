@@ -496,3 +496,51 @@ def test_profile_command_interactive_menu_selects_profile():
     chat.profile_command([])
     assert switched == ["fast"]
     assert "Switched to profile 'fast'" in buf.getvalue()
+
+
+def test_rename_and_delete_sessions(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_cmd, "SESSIONS", tmp_path / "sessions")
+    ws = str(tmp_path / "repo")
+    monkeypatch.setenv("MODULUS_CWD", ws)
+    memory = LocalConversationMemory("conv", {})
+    chat, buf = _chat(memories={"agent": {"conv": memory}})
+    s1 = run_cmd.session_for("coder", ws, carry_on=False)
+    run_cmd.record_session("coder", ws, s1, snippet="first message")
+    chat.session_id = s1
+
+    # /rename names the current session, and the name survives later messages
+    assert chat.handle("/rename parser fix") is True
+    run_cmd.record_session("coder", ws, s1, snippet="more")
+    assert run_cmd.list_sessions("coder", ws)[0]["name"] == "parser fix"
+    buf.truncate(0)
+    buf.seek(0)
+    chat.handle("/sessions")
+    assert "parser fix" in buf.getvalue()
+
+    # another session can be renamed by number, and deleted by id
+    s2 = run_cmd.session_for("coder", ws, carry_on=False)
+    chat.handle("/sessions rename 2 old one")
+    assert [e.get("name") for e in run_cmd.list_sessions("coder", ws)] == [None, "old one"]
+    chat.handle(f"/sessions delete {s2[:4]}")
+    assert [e["id"] for e in run_cmd.list_sessions("coder", ws)] == [s1]
+
+    # deleting the current session starts a new one
+    chat.handle("/sessions delete 1")
+    assert chat.session_id != s1
+    assert [e["id"] for e in run_cmd.list_sessions("coder", ws)] == [chat.session_id]
+
+
+def test_delete_runs_in_terminal(tmp_path, monkeypatch):
+    from modulus.core.runs import RunStore
+    monkeypatch.chdir(tmp_path)
+    store = RunStore(tmp_path, "dep")
+    first = store.create("aaaa1111", "chat", "one", None)
+    store.create("bbbb2222", "chat", "two", None).set(status="paused")
+    first.set(status="failed")
+    chat, buf = _chat()
+    chat.deployment.run_store = store
+
+    chat.handle("/runs delete aaaa")
+    assert store.get("aaaa1111") is None and store.get("bbbb2222") is not None
+    chat.handle("/runs delete all")
+    assert store.list() == []

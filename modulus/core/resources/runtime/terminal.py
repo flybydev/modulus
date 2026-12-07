@@ -58,10 +58,11 @@ NEW_FILE_LINES = 12
 HELP = [
     ("/new", "start a new conversation (agents with conversation memory forget this one)"),
     ("/compact", "shorten older turns in conversation memory so later turns use fewer tokens"),
-    ("/sessions", "list recent conversations in this folder, or switch to one (/sessions <number or id>)"),
+    ("/sessions", "list recent conversations in this folder, switch to one (/sessions <number or id>), or /sessions delete <number, id or all>"),
+    ("/rename", "name this conversation (/rename <name>), or another one (/sessions rename <number or id> <name>)"),
     ("!command", "run a shell command directly in this folder without a model turn"),
     ("/trace", "every step of the last reply: inputs, tool calls, outputs and routes"),
-    ("/runs", "runs that were paused (Ctrl+C), failed, or cut off when modulus stopped"),
+    ("/runs", "runs that were paused (Ctrl+C), failed, or cut off when modulus stopped (/runs delete <number, id or all> forgets them)"),
     ("/resume", "carry on with the latest of those runs from the step it was on (/resume <id or number> for another)"),
     ("/thinking", "show the models' thinking in full, or just how long they thought"),
     ("/budget", "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"),
@@ -950,8 +951,13 @@ class TerminalChat:
                 self.print_cost()
             elif command == "/profile":
                 self.profile_command(text.split()[1:])
+            elif command == "/rename":
+                self.rename_command(text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else "")
             elif command == "/runs":
-                self.print_runs()
+                if text.split()[1:2] == ["delete"]:
+                    self.delete_runs(text.split()[2:])
+                else:
+                    self.print_runs()
             elif command == "/undo":
                 self.undo()
             elif command == "/resume":
@@ -1119,22 +1125,19 @@ class TerminalChat:
 
     def sessions_command(self, args: list) -> None:
         """List recent sessions for this folder, or switch to one by number or id."""
-        from modulus.cli.commands.run import list_sessions
+        from modulus.cli.commands.run import find_session, list_sessions, session_label
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         entries = list_sessions(self.deployment.name, ws)
         if not entries:
             self.console.print(Text("  No saved sessions for this folder yet", style="dim"))
             return
+        if args and args[0] in ("delete", "rename"):
+            self._manage_sessions(args, entries, ws)
+            return
         if args:
             pick = args[0]
-            chosen = None
-            if pick.isdigit() and 1 <= int(pick) <= len(entries):
-                chosen = entries[int(pick) - 1]["id"]
-            else:
-                for e in entries:
-                    if e["id"].startswith(pick):
-                        chosen = e["id"]
-                        break
+            found = find_session(entries, pick)
+            chosen = found["id"] if found else None
             if chosen is None:
                 self.console.print(Text(f"  No session matching {pick!r}", style="yellow"))
                 return
@@ -1146,8 +1149,82 @@ class TerminalChat:
         for i, e in enumerate(entries[:10], 1):
             mark = " (current)" if e["id"] == self.session_id else ""
             when = f"  {e['updated']}" if e.get("updated") else ""
-            snip = f"  {e['snippet']}" if e.get("snippet") else ""
+            snip = f"  {session_label(e)}" if session_label(e) else ""
             self.console.print(Text(f"  {i}. {e['id']}{when}{snip}{mark}", style="bold" if mark else "dim"))
+
+    def _manage_sessions(self, args: list, entries: list, ws: str) -> None:
+        """/sessions delete <number, id or all> and /sessions rename <number or id> <name>."""
+        from modulus.cli.commands.run import delete_session, find_session, rename_session
+        name = self.deployment.name
+        if args[0] == "rename":
+            found = find_session(entries, args[1]) if len(args) > 1 else None
+            if found is None or len(args) < 3:
+                self.console.print(Text("  Use /sessions rename <number or id> <name>", style="yellow"))
+                return
+            rename_session(name, ws, found["id"], " ".join(args[2:]))
+            self.console.print(Text(f"  Renamed session {found['id']}", style="dim"))
+            return
+        if len(args) < 2:
+            self.console.print(Text("  Use /sessions delete <number, id or all>", style="yellow"))
+            return
+        if args[1] == "all":
+            doomed = list(entries)
+        else:
+            found = find_session(entries, args[1])
+            if found is None:
+                self.console.print(Text(f"  No session matching {args[1]!r}", style="yellow"))
+                return
+            doomed = [found]
+        for entry in doomed:
+            delete_session(name, ws, entry["id"])
+            self._clear_memories(entry["id"])
+        self.console.print(Text(f"  Deleted {len(doomed)} session{'s' if len(doomed) != 1 else ''}", style="dim"))
+        if any(e["id"] == self.session_id for e in doomed):
+            from modulus.cli.commands.run import record_session
+            self.session_id = secrets.token_hex(6)
+            record_session(name, ws, self.session_id)
+            self.console.print(Text("  That was this conversation: started a new one", style="dim"))
+
+    def _clear_memories(self, session_id: str) -> None:
+        """Drop a session's turns from every conversation memory."""
+        seen = set()
+        for memories in self.deployment.memories.values():
+            for memory in memories.values():
+                if id(memory) not in seen and hasattr(memory, "clear"):
+                    seen.add(id(memory))
+                    memory.clear(session_id)
+
+    def rename_command(self, name: str) -> None:
+        """/rename <name>: name this conversation, so /sessions shows it instead of the first message."""
+        from modulus.cli.commands.run import record_session, rename_session
+        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        if not name.strip():
+            self.console.print(Text("  Use /rename <name>", style="yellow"))
+            return
+        record_session(self.deployment.name, ws, self.session_id)
+        rename_session(self.deployment.name, ws, self.session_id, name)
+        self.console.print(Text(f"  Renamed this conversation to {' '.join(name.split())[:60]!r}", style="dim"))
+
+    def delete_runs(self, args: list) -> None:
+        """/runs delete <number, id or all>: forget unfinished runs (the numbers /runs shows)."""
+        runs = self._resumable()
+        if not args:
+            self.console.print(Text("  Use /runs delete <number, id or all>", style="yellow"))
+            return
+        if args[0] == "all":
+            doomed = runs
+        else:
+            wanted = args[0]
+            if wanted.isdigit() and 1 <= int(wanted) <= len(runs) and len(wanted) < 4:
+                doomed = [runs[int(wanted) - 1]]
+            else:
+                doomed = [r for r in runs if r.id.startswith(wanted)][:1]
+        if not doomed:
+            self.console.print(Text("  No matching unfinished run: /runs lists them", style="yellow"))
+            return
+        for record in doomed:
+            record.remove()
+        self.console.print(Text(f"  Deleted {len(doomed)} run{'s' if len(doomed) != 1 else ''}", style="dim"))
 
     def send(self, text: str):
         """Send a message through the terminal node, showing what runs, then the reply."""

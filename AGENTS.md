@@ -134,6 +134,10 @@ cd examples/memory && modulus verify      # check a project without running it
   (or the README's `modulus code` section) that describes it, `examples/` if they use it, and `ROADMAP.md` if it finishes or changes an item.
 - **Commits.** One subject line in the imperative ("Add Gemini and Vertex AI providers"), then a
   short body of what changed and why.
+- **Track issues in `ISSUES.md`.** Always record issues you encounter while working on Modulus in
+  `ISSUES.md`, and keep it up to date as issues are discovered or resolved. Group entries into three
+  sections: **Critical issues**, **Warnings**, and **Missing features** (features you think are
+  missing).
 
 ## Recipes
 

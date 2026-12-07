@@ -32,6 +32,7 @@ Every command works on the project in the current folder when it has a `modulus.
 | --- | --- |
 | `modulus runs [deployment]` | Runs that were paused, failed or cut off, to resume. `--all` lists finished runs too, `--failed` only failed ones. |
 | `modulus runs <id>` | One run: its request, each step with its time, cost and tool calls, and the answer (`--output-format json` for everything). `modulus runs <deployment> <number>` picks one by its place in the list. |
+| `modulus runs <id> --delete` | Delete one run. `modulus runs <deployment> --delete` deletes the runs that deployment's list shows (add `--all` or `--failed` to change which). |
 | `modulus resume [deployment] [number or id]` | Carry on a paused, failed or cut-off run from the step it was on (the latest, by default). |
 | `modulus replay <id>` | Run a kept run's request again with the files as they are now, and show the old and new answers, times and costs (`--deployment` when the id is ambiguous). |
 

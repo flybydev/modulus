@@ -57,7 +57,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     coders = ["coder", "coder_ask", "coder_explore", "coder_quick", "coder_review", "coder_triage", "coder_worker"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
-        "modulus.toml", "agents/flow.toml", "flows/build.toml", "deployments/flow.toml",
+        "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/build.toml", "deployments/flow.toml",
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
         "functions/eng_calc.py", "functions/code.py", "flows/code.toml", "deployments/coder.toml",
         "agents/flow_review.toml", "prompts/flow_review.prompt", "skills/new-skill/SKILL.md", "skills/commit/SKILL.md",

@@ -50,9 +50,10 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `/budget` | What a reply may cost: `/budget 5` (dollars per reply, in place of the flow's `max_cost`), `/budget session 20` (for this chat: when it's spent, new messages wait until you raise it), `/budget off`. |
 | `/cost` | What this chat has cost so far, with tokens in and out, by agent. |
 | `/compact` | Summarise older turns in conversation memory to shorten the context. |
-| `/sessions` | List recent sessions for this folder, or switch to one (`/sessions 2`, `/sessions <id>`). |
+| `/sessions` | List recent sessions for this folder, or switch to one (`/sessions 2`, `/sessions <id>`). `/sessions delete 2` (a number, an id or `all`) forgets sessions and their conversation memory; `/sessions rename 2 <name>` names another one. |
+| `/rename` | Name this conversation (`/rename parser fix`): `/sessions` and `--resume` show the name instead of the first message. |
 | `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). |
-| `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on (`/resume 2`, `/resume <id>`). |
+| `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on (`/resume 2`, `/resume <id>`). `/runs delete 2` (a number, an id or `all`) forgets them. |
 | `/new` | A new conversation: agents with conversation memory forget this one. |
 | `/help`, `/quit` | |
 
@@ -125,6 +126,7 @@ A run that finishes keeps its file as history, with its answer, what it cost and
 modulus runs --all                 # every kept run, newest first (--failed: only failed ones)
 modulus runs 4b4cf7d2              # one run: the request, each step with its time, cost and tool calls, the answer
 modulus runs coder 3 --all         # the third run in coder's list (--output-format json for everything)
+modulus runs 4b4cf7d2 --delete    # delete one run (`modulus runs coder --delete --all` deletes every kept run of coder)
 modulus replay 4b4cf7d2            # run the same request again with the files as they are now
 ```
 

@@ -10,6 +10,7 @@ import io
 import json
 import re
 import threading
+from types import SimpleNamespace
 
 import pytest
 from rich.console import Console
@@ -272,3 +273,28 @@ def test_runs_lists_shows_and_replays_kept_runs(tmp_path, monkeypatch, capsys):
     out = plain()
     assert "Before  done" in out and "You said: hello" in out and "Now  done" in out and "Heard: hello" in out
     assert not runs("nothing-like-this")
+
+
+def test_modulus_runs_delete_keeps_runs_that_are_still_going(tmp_path, monkeypatch, capsys):
+    import importlib
+    runs_cmd = importlib.import_module("modulus.cli.commands.runs")
+
+    monkeypatch.chdir(tmp_path)
+    store = RunStore(tmp_path, "dep")
+    store.create("aaaa1111", "chat", "one", None).set(status="done")
+    store.create("bbbb2222", "chat", "two", None)   # running, and this process is alive
+    project = SimpleNamespace(deployments={"dep": SimpleNamespace(params={})})
+
+    # --all reaches the finished run but leaves the live one alone
+    assert runs_cmd.delete_runs(project, "dep", None, True, False) is True
+    assert "still running" in capsys.readouterr().out
+    assert [r.id for r in store.list()] == ["bbbb2222"]
+
+    # naming a live run directly deletes nothing either
+    assert runs_cmd.delete_runs(project, "dep", "bbbb", True, False) is False
+    assert [r.id for r in store.list()] == ["bbbb2222"]
+
+    # a run found by id alone is deleted once it is finished
+    store.get("bbbb2222").set(status="done")
+    assert runs_cmd.delete_runs(project, "bbbb2222", None, False, False) is True
+    assert store.list() == []

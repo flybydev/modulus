@@ -52,13 +52,48 @@ def _find(project, wanted: str, deployment: Optional[str] = None) -> Optional[Tu
     return None
 
 
+def delete_runs(project, deployment: Optional[str], run_id: Optional[str], all_: bool, failed: bool) -> bool:
+    """
+    `modulus runs --delete`: remove one run (`<id>` or `<deployment> <id|number>`), or with a deployment and no
+    run, every run its list would show (unfinished; --all every kept one; --failed the failed ones).
+    """
+    if deployment and deployment not in project.deployments and run_id is None:
+        found = _find(project, deployment)
+        doomed = [found[1]] if found else []
+    elif deployment and run_id is not None:
+        store = _store(project, deployment)
+        record = store.lookup(run_id, _listed(store, all_, failed))
+        doomed = [record] if record is not None else []
+    elif deployment:
+        doomed = _listed(_store(project, deployment), all_, failed)
+    else:
+        print(f"{Fore.RED}Say which runs to delete: a run's id, or a deployment (`modulus runs <deployment> --delete`){Style.RESET_ALL}")
+        return False
+    # status reads "running" only while the owning process is alive: deleting that file would be undone
+    # by its next checkpoint.
+    live = [r for r in doomed if r.status == "running"]
+    doomed = [r for r in doomed if r.status != "running"]
+    if live:
+        print(f"Kept {len(live)} run{'s' if len(live) != 1 else ''} that {'are' if len(live) != 1 else 'is'} still running")
+    if not doomed:
+        if not live:
+            print(f"{Fore.RED}No matching runs to delete: `modulus runs --all` lists them{Style.RESET_ALL}")
+        return False
+    for record in doomed:
+        record.remove()
+    print(f"Deleted {len(doomed)} run{'s' if len(doomed) != 1 else ''}")
+    return True
+
+
 def runs(deployment: Optional[str] = None, run_id: Optional[str] = None, all_: bool = False,
-         failed: bool = False, output_format: str = "text") -> bool:
+         failed: bool = False, output_format: str = "text", delete: bool = False) -> bool:
     """
     List runs: the unfinished ones (to resume), or every kept one with --all, or the failed ones. With an id
-    (`modulus runs <id>` or `modulus runs <deployment> <id|number>`), show one run.
+    (`modulus runs <id>` or `modulus runs <deployment> <id|number>`), show one run. With --delete, remove them.
     """
     project = load_project(".")
+    if delete:
+        return delete_runs(project, deployment, run_id, all_, failed)
     if deployment and deployment not in project.deployments and run_id is None:
         # `modulus runs <id>`
         found = _find(project, deployment)
