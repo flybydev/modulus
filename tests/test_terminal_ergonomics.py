@@ -289,9 +289,105 @@ def test_feed_key_queues_messages_and_edits_draft():
     assert list(chat._queued) == ["hello"]
     assert chat._draft == ""
 
-    chat._feed_key("oops\x15second\x1b[A\npart")
+    chat._feed_key("oops\x15second\x1b[C\npart")
     assert list(chat._queued) == ["hello", "second"]
     assert chat._draft == "part"
+
+
+def test_feed_key_selects_edits_and_deletes_queued_messages():
+    chat, _ = _chat()
+    chat._feed_key("first\rsecond\rwip")
+    assert list(chat._queued) == ["first", "second"]
+    assert chat._draft == "wip"
+
+    # Up arrow selects the last queued message and saves the draft
+    chat._feed_key("\x1b[A")
+    assert chat._selected_queued == 1
+    assert chat._draft == "second"
+
+    # Edit it and press Enter to save and restore the draft
+    chat._feed_key(" edited\r")
+    assert list(chat._queued) == ["first", "second edited"]
+    assert chat._selected_queued is None
+    assert chat._draft == "wip"
+
+    # Up twice reaches the first queued message; Escape cancels without changing it
+    chat._feed_key("\x1b[A\x1b[A nope")
+    assert chat._selected_queued == 0
+    chat._feed_key("\x1b")
+    assert list(chat._queued) == ["first", "second edited"]
+    assert chat._selected_queued is None
+    assert chat._draft == "wip"
+
+    # Clearing a selected queued message and pressing Enter removes it
+    chat._feed_key("\x1b[A\x15\r")
+    assert list(chat._queued) == ["first"]
+    assert chat._selected_queued is None
+    assert chat._draft == "wip"
+
+
+def test_feed_key_reorders_queued_messages_with_ctrl_and_alt_arrows():
+    chat, _ = _chat()
+    chat._feed_key("commit and push\rrun tests\rfix lint\r")
+    assert list(chat._queued) == ["commit and push", "run tests", "fix lint"]
+
+    # Select "commit and push" (index 0) and move it to the end with Ctrl+Down
+    chat._feed_key("\x1b[A\x1b[A\x1b[A")
+    assert chat._selected_queued == 0
+    chat._feed_key("\x1b[1;5B\x1b[1;5B")
+    assert list(chat._queued) == ["run tests", "fix lint", "commit and push"]
+    assert chat._selected_queued == 2
+
+    # Move it back up one slot with Alt+Up (CSI and DECCKM double-ESC)
+    chat._feed_key("\x1b[1;3A")
+    assert list(chat._queued) == ["run tests", "commit and push", "fix lint"]
+    assert chat._selected_queued == 1
+    chat._feed_key("\x1b\x1bOA")
+    assert list(chat._queued) == ["commit and push", "run tests", "fix lint"]
+    assert chat._selected_queued == 0
+
+    # Pressing Down past the end exits selection
+    chat._feed_key("\x1b[B\x1b[B\x1b[B")
+    assert chat._selected_queued is None
+
+
+def test_drain_and_loop_preserve_selection_and_saved_draft():
+    chat, _ = _chat()
+    chat._feed_key("first\rsecond\rwip")
+    # Select "first" and start editing it
+    chat._feed_key("\x1b[A\x1b[A edited")
+    assert chat._selected_queued == 0
+    assert chat._draft == "first edited"
+    assert chat._saved_draft == "wip"
+
+    # Background drain must not yank queued messages while the user is editing/reordering
+    assert chat._drain_interjections() == []
+    assert list(chat._queued) == ["first", "second"]
+    assert chat._selected_queued == 0
+    assert chat._draft == "first edited"
+
+    # When _loop drains the queue, it commits the edit and restores the saved draft
+    seen = []
+    chat.handle = lambda text: seen.append(text) or True
+    chat.read = lambda: None
+    assert chat._loop() is True
+    assert seen == ["first edited", "second"]
+    assert chat._selected_queued is None
+    assert chat._draft == "wip"
+    assert chat._saved_draft == ""
+
+
+def test_activity_renders_selected_queued_message():
+    from modulus.core.resources.runtime.terminal import Activity
+
+    buf = io.StringIO()
+    console = Console(file=buf, force_terminal=False, color_system=None, width=80)
+    activity = Activity(console, input_box=lambda: ("editing", ["first", "second"], 1))
+    console.print(activity._render())
+    out = buf.getvalue()
+    assert "▸ queued: second" in out
+    assert "edit [2/2]> editing" in out
+    assert "ctrl/alt+↑/↓ reorder" in out
 
 
 def test_loop_drains_queued_messages_before_reading():

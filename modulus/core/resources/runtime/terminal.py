@@ -564,16 +564,35 @@ class Activity:
         self.spinner.update(text=doing)
         parts.append(self.spinner)
         if self.input_box is not None:
-            draft, queued = self.input_box()
-            for msg in queued[:3]:
-                parts.append(Text.assemble(("  queued: ", "dim bold"),
-                                           (clip(msg.replace("\n", " "), max(self.console.width - 12, 10)), "dim")))
-            if len(queued) > 3:
-                parts.append(Text(f"  … and {len(queued) - 3} more queued", style="dim"))
+            box = self.input_box()
+            draft, queued = box[0], box[1]
+            selected = box[2] if len(box) > 2 else None
+            if selected is not None and not (0 <= selected < len(queued)):
+                selected = None
+            start = 0 if selected is None or len(queued) <= 3 else max(0, min(selected - 1, len(queued) - 3))
+            end = min(len(queued), start + 3)
+            if start > 0:
+                parts.append(Text(f"  … {start} earlier queued", style="dim"))
+            for idx in range(start, end):
+                msg = queued[idx]
+                clipped = clip(msg.replace("\n", " "), max(self.console.width - 12, 10))
+                if idx == selected:
+                    parts.append(Text.assemble(("▸ queued: ", f"bold {ACCENT}"), (clipped, "")))
+                else:
+                    parts.append(Text.assemble(("  queued: ", "dim bold"), (clipped, "dim")))
+            if end < len(queued):
+                parts.append(Text(f"  … and {len(queued) - end} more queued", style="dim"))
             parts.append(Rule(style="dim"))
-            parts.append(Text.assemble(("> ", "bold"), (draft, ""), ("█", "dim")))
+            prompt_label = (f"edit [{selected + 1}/{len(queued)}]> ", f"bold {ACCENT}") if selected is not None else ("> ", "bold")
+            parts.append(Text.assemble(prompt_label, (draft, ""), ("█", "dim")))
             parts.append(Rule(style="dim"))
-            parts.append(Text("  enter queues message · ctrl+o sends now · ctrl+c stops reply", style="dim"))
+            if selected is not None:
+                hint = "  enter saves · ↑/↓ select · ctrl/alt+↑/↓ reorder · esc cancel"
+            elif queued:
+                hint = "  enter queues message · ↑/↓ edit queued · ctrl+o sends now · ctrl+c stops"
+            else:
+                hint = "  enter queues message · ctrl+o sends now · ctrl+c stops reply"
+            parts.append(Text(hint, style="dim"))
         return Group(*parts)
 
 
@@ -637,6 +656,8 @@ class TerminalChat:
         self._input_lock = threading.Lock()
         self._queued: deque[str] = deque()
         self._draft: str = ""
+        self._selected_queued: Optional[int] = None
+        self._saved_draft: str = ""
         self._steer_now = threading.Event()
 
     @property
@@ -861,6 +882,10 @@ class TerminalChat:
         interrupted = 0.0
         while True:
             with self._input_lock:
+                if self._selected_queued is not None:
+                    self._commit_selected_queued(delete_if_empty=False)
+                    self._selected_queued = None
+                    self._draft, self._saved_draft = self._saved_draft, ""
                 queued_text = self._queued.popleft() if self._queued else None
             if queued_text is not None:
                 text = queued_text
@@ -1245,6 +1270,51 @@ class TerminalChat:
             return None
         return self._watch(event, lambda activity: deployment.resume(record.id, activity.on_event, event))
 
+    def _commit_selected_queued(self, delete_if_empty: bool = False) -> None:
+        """Save the current draft back into the selected queued slot (caller holds _input_lock)."""
+        idx = self._selected_queued
+        if idx is None or not (0 <= idx < len(self._queued)):
+            return
+        msg = self._draft.strip()
+        if msg:
+            self._queued[idx] = msg
+        elif delete_if_empty:
+            del self._queued[idx]
+
+    def _select_queued(self, delta: int) -> None:
+        """Move the queued-message selection up (-1) or down (+1) (caller holds _input_lock)."""
+        if not self._queued:
+            self._selected_queued = None
+            return
+        if self._selected_queued is None:
+            if delta < 0:
+                self._saved_draft = self._draft
+                self._selected_queued = len(self._queued) - 1
+                self._draft = self._queued[self._selected_queued]
+            return
+        self._commit_selected_queued(delete_if_empty=False)
+        nxt = self._selected_queued + delta
+        if nxt < 0:
+            nxt = 0
+        if nxt >= len(self._queued):
+            self._selected_queued = None
+            self._draft = self._saved_draft
+            self._saved_draft = ""
+        else:
+            self._selected_queued = nxt
+            self._draft = self._queued[nxt]
+
+    def _move_selected_queued(self, delta: int) -> None:
+        """Reorder the selected queued message up (-1) or down (+1) (caller holds _input_lock)."""
+        idx = self._selected_queued
+        if idx is None or not (0 <= idx < len(self._queued)):
+            return
+        self._commit_selected_queued(delete_if_empty=False)
+        nxt = idx + delta
+        if 0 <= nxt < len(self._queued):
+            self._queued[idx], self._queued[nxt] = self._queued[nxt], self._queued[idx]
+            self._selected_queued = nxt
+
     def _feed_key(self, data: str) -> None:
         """Update the live input draft or queue a message from raw keystrokes while a reply runs."""
         with self._input_lock:
@@ -1252,16 +1322,27 @@ class TerminalChat:
             while i < len(data):
                 ch = data[i]
                 if ch in ("\r", "\n"):
-                    msg = self._draft.strip()
-                    self._draft = ""
-                    if msg:
-                        self._queued.append(msg)
+                    if self._selected_queued is not None:
+                        self._commit_selected_queued(delete_if_empty=True)
+                        self._selected_queued = None
+                        self._draft = self._saved_draft
+                        self._saved_draft = ""
+                    else:
+                        msg = self._draft.strip()
+                        self._draft = ""
+                        if msg:
+                            self._queued.append(msg)
                     i += 1
                 elif ch in ("\x7f", "\x08"):
                     self._draft = self._draft[:-1]
                     i += 1
                 elif ch == "\x0f":
                     # Ctrl-O: flush any draft and immediately interject queued messages into the running agent
+                    if self._selected_queued is not None:
+                        self._commit_selected_queued(delete_if_empty=True)
+                        self._selected_queued = None
+                        self._draft = self._saved_draft
+                        self._saved_draft = ""
                     msg = self._draft.strip()
                     self._draft = ""
                     if msg:
@@ -1273,14 +1354,33 @@ class TerminalChat:
                     self._draft = ""
                     i += 1
                 elif ch == "\x1b":
-                    # Skip ANSI escape sequences (arrow keys, etc.)
-                    i += 1
-                    if i < len(data) and data[i] in ("[", "O"):
+                    if i + 1 >= len(data):
+                        if self._selected_queued is not None:
+                            self._selected_queued = None
+                            self._draft = self._saved_draft
+                            self._saved_draft = ""
                         i += 1
+                    elif data[i + 1] == "\x1b" and i + 3 < len(data) and data[i + 2] in ("[", "O") and data[i + 3] in ("A", "B"):
+                        self._move_selected_queued(-1 if data[i + 3] == "A" else 1)
+                        i += 4
+                    elif data[i + 1] in ("[", "O"):
+                        start = i
+                        i += 2
                         while i < len(data) and not ("@" <= data[i] <= "~"):
                             i += 1
                         if i < len(data):
                             i += 1
+                        seq = data[start:i]
+                        if seq in ("\x1b[A", "\x1bOA"):
+                            self._select_queued(-1)
+                        elif seq in ("\x1b[B", "\x1bOB"):
+                            self._select_queued(1)
+                        elif seq in ("\x1b[1;5A", "\x1b[5A", "\x1b[1;3A"):
+                            self._move_selected_queued(-1)
+                        elif seq in ("\x1b[1;5B", "\x1b[5B", "\x1b[1;3B"):
+                            self._move_selected_queued(1)
+                    else:
+                        i += 1
                 elif ch >= " ":
                     self._draft += ch
                     i += 1
@@ -1291,7 +1391,7 @@ class TerminalChat:
         """Pop non-command queued messages to interject into the running agent."""
         with self._input_lock:
             self._steer_now.clear()
-            if not self._queued:
+            if not self._queued or self._selected_queued is not None:
                 return []
             keep: deque[str] = deque()
             out: List[str] = []
@@ -1306,9 +1406,9 @@ class TerminalChat:
 
     def _watch(self, event, start):
         """Run start(activity) in the background, showing its progress, then the reply."""
-        def _snapshot_input() -> Tuple[str, List[str]]:
+        def _snapshot_input() -> Tuple[str, List[str], Optional[int]]:
             with self._input_lock:
-                return self._draft, list(self._queued)
+                return self._draft, list(self._queued), self._selected_queued
 
         input_box = _snapshot_input if self.console.is_terminal else None
         activity = Activity(self.console, self.show_thinking, self.reports, input_box=input_box)
@@ -1385,6 +1485,11 @@ class TerminalChat:
                 # Into a file or a pipe: no status line, which would write a frame ten times a second
                 wait()
         finally:
+            with self._input_lock:
+                if self._selected_queued is not None:
+                    self._commit_selected_queued(delete_if_empty=False)
+                    self._selected_queued = None
+                    self._draft, self._saved_draft = self._saved_draft, ""
             if fd is not None and old_term is not None:
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
         self.last = event
