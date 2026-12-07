@@ -1,0 +1,7 @@
+{
+  "source": "dgalarza/claude-code-workflows",
+  "url": "https://github.com/dgalarza/claude-code-workflows.git",
+  "path": "skills/agent-ready",
+  "commit": "ce0799437dd0450c27a121df36708a930d878815",
+  "is_local": false
+}

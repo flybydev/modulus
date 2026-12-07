@@ -1,0 +1,7 @@
+{
+  "source": "josiahsiegel/claude-plugin-marketplace",
+  "url": "https://github.com/josiahsiegel/claude-plugin-marketplace.git",
+  "path": "plugins/tui-master/skills/tui-visual-design",
+  "commit": "5a1b1123b9e50aa9a66a61005ca6fe012cc7442d",
+  "is_local": false
+}
