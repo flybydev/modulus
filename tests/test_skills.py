@@ -16,7 +16,7 @@ from modulus.core.skills import SkillError, SkillSet, available, read_skill
 
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 
-from tests.test_memory import ScriptedLLM
+from tests.fakes import ScriptedLLM
 
 
 def load(name):

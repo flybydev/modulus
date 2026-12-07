@@ -16,7 +16,7 @@ from modulus.core.resources.agent import Agent
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow, pick_route
 
-from tests.test_memory import ScriptedLLM
+from tests.fakes import ScriptedLLM
 
 
 def agents(**replies):

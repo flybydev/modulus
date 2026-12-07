@@ -19,7 +19,7 @@ from modulus.core.build import build_flows, load_function
 from modulus.core.project import load_project
 from modulus.core.resources.human import asking
 
-from tests.test_memory import ScriptedLLM, tool_call
+from tests.fakes import ScriptedLLM, tool_call
 
 
 def code(name):

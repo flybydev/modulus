@@ -14,7 +14,7 @@ from modulus.core.resources.agent import Agent
 from modulus.core.resources.flow import Flow, FlowError
 
 from tests.test_flow import AGENT, agents, last_input, project_problems
-from tests.test_memory import ScriptedLLM
+from tests.fakes import ScriptedLLM
 
 ROUTER = '''
 [step.router]

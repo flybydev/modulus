@@ -20,7 +20,7 @@ from modulus.core.resources.flow import Flow, FlowError, condition_holds
 from modulus.core.resources.llm.messages import LLMResponse
 
 from tests.test_flow import AGENT, agents, last_input, project_problems
-from tests.test_memory import ScriptedLLM, tool_call
+from tests.fakes import ScriptedLLM, tool_call
 
 
 def step(name, agent=None, **kw):

@@ -21,7 +21,7 @@ from modulus.core.resources.memory import LocalMemory
 from modulus.core.resources.runtime.fastapi_runtime import build_app
 from modulus.core.resources.tool import Tool
 from modulus.editor.server import serve
-from tests.test_memory import FakeEmbedder, ScriptedLLM
+from tests.fakes import FakeEmbedder, ScriptedLLM
 
 
 def test_budget_charge_is_thread_safe():

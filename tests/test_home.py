@@ -28,7 +28,7 @@ from modulus.core.resources.runtime.terminal import TerminalChat, short_args
 from modulus.core.resources.tool import Function, function
 
 from tests.test_flow import AGENT, agents, project_problems
-from tests.test_memory import ScriptedLLM, tool_call
+from tests.fakes import ScriptedLLM, tool_call
 
 
 # ----------------------------

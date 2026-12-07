@@ -8,7 +8,7 @@ from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
 
-from tests.test_memory import ScriptedLLM
+from tests.fakes import ScriptedLLM
 
 
 class Growing(ScriptedLLM):

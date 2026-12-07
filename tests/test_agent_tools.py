@@ -11,7 +11,7 @@ from modulus.core.resources.agent import Agent, AgentTool, Stopped
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 
 from tests.test_flow import AGENT, project_problems
-from tests.test_memory import ScriptedLLM, tool_call
+from tests.fakes import ScriptedLLM, tool_call
 
 
 def delegating(lead_replies, worker_replies):

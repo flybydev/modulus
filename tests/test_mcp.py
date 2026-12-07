@@ -17,7 +17,7 @@ from modulus.core.resources import mcp
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.mcp import MCPError, MCPServer, check_settings, mcp_tools
 
-from tests.test_memory import ScriptedLLM, tool_call
+from tests.fakes import ScriptedLLM, tool_call
 
 TOOLS = [
     {"name": "add", "description": "Add two numbers", "annotations": {"readOnlyHint": True},

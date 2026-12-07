@@ -17,7 +17,7 @@ from modulus.core.resources.human import NoOneToAsk, ask_user, asking, can_ask, 
 from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.resources.tool import Function, function
 
-from tests.test_memory import ScriptedLLM, tool_call
+from tests.fakes import ScriptedLLM, tool_call
 
 
 def test_answers_are_read_against_the_choices():

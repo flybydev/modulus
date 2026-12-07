@@ -18,7 +18,7 @@ from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.resources.tool import Function, function
 
 from tests.test_cost import PricedLLM
-from tests.test_memory import ScriptedLLM
+from tests.fakes import ScriptedLLM
 
 
 @function("Read slowly", read_only=True)
