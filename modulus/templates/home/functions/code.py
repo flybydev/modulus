@@ -2548,7 +2548,9 @@ def read_crash_log(crash_id: str = "latest", list_recent: bool = False) -> str:
         return "\n".join(lines)
 
     if not crash_id or crash_id == "latest":
-        data = read_crash("latest", cwd=cwd) or read_crash("latest")
+        data = read_crash("latest", cwd=cwd)
+        if not data:
+            return f"No crash logs found for workspace {cwd}. Pass list_recent=True to list crashes across all workspaces."
     else:
         data = read_crash(crash_id)
     if not data:
@@ -2592,14 +2594,23 @@ def now() -> str:
         log = _run(["git", "log", "--oneline", "-8"], 10)[1].strip()
         if log:
             parts.append("Recent commits:\n" + log)
-    crash = latest_crash(cwd=str(orig_ws or root)) or latest_crash()
+    crash = latest_crash(cwd=str(orig_ws or root))
     if crash:
-        msg = (crash.get("exception_message") or "").splitlines()[0][:160]
-        parts.append(
-            f"Recent crash log: {crash.get('id')} ({crash.get('timestamp')}) - "
-            f"{crash.get('exception_type')}: {msg}. "
-            f"Use read_crash_log to inspect the full traceback if asked about it."
-        )
+        ts = crash.get("timestamp") or ""
+        recent = False
+        try:
+            from datetime import datetime, timezone
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(ts)).total_seconds()
+            recent = age <= 24 * 3600
+        except (ValueError, TypeError):
+            recent = False
+        if recent:
+            msg = (crash.get("exception_message") or "").splitlines()[0][:160]
+            parts.append(
+                f"Recent crash log: {crash.get('id')} ({ts}) - "
+                f"{crash.get('exception_type')}: {msg}. "
+                f"Use read_crash_log to inspect the full traceback if asked about it."
+            )
     todos = _todos.get(root)
     if todos:
         parts.append("Your todo list so far:\n" + "\n".join(todos))

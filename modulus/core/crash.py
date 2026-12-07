@@ -5,8 +5,8 @@
 """Crash log recording and inspection.
 
 Uncaught exceptions in the CLI or background threads are written as JSON files
-under ``.modulus/crashes/`` (with secrets scrubbed) so the next run—such as
-``modulus code``—can inspect and evaluate what went wrong.
+under ``.modulus/crashes/`` (with secrets scrubbed) so later runs can inspect
+and evaluate what went wrong.
 """
 
 from __future__ import annotations
@@ -33,6 +33,10 @@ MAX_CRASHES = 20
 _SECRET_PATTERNS = [
     re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"),
     re.compile(r"\bAIza[A-Za-z0-9_\-]{20,}\b"),
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"),
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\btvly-[A-Za-z0-9_\-]{16,}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9\-]{16,}\b"),
     re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9_\-\.]{16,}"),
     re.compile(r"(?i)((?:api[_-]?key|token|secret|password)\s*[=:]\s*['\"]?)([^\s'\",;]{8,})"),
 ]
@@ -48,10 +52,10 @@ def scrub_secrets(text: str) -> str:
         if len(value) >= 8 and any(m in name.upper() for m in _SECRET_ENV_MARKERS):
             if value in out:
                 out = out.replace(value, f"<redacted:{name}>")
-    out = _SECRET_PATTERNS[0].sub("<redacted>", out)
-    out = _SECRET_PATTERNS[1].sub("<redacted>", out)
-    out = _SECRET_PATTERNS[2].sub(r"\1<redacted>", out)
-    out = _SECRET_PATTERNS[3].sub(r"\1<redacted>", out)
+    for pattern in _SECRET_PATTERNS[:6]:
+        out = pattern.sub("<redacted>", out)
+    out = _SECRET_PATTERNS[6].sub(r"\1<redacted>", out)
+    out = _SECRET_PATTERNS[7].sub(r"\1<redacted>", out)
     return out
 
 
@@ -94,6 +98,10 @@ def record_crash(
     try:
         directory = crashes_dir(project_root)
         directory.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(directory, 0o700)
+        except OSError:
+            pass
         now = datetime.now(timezone.utc)
         crash_id = f"{now.strftime('%Y-%m-%dT%H-%M-%SZ')}-{uuid.uuid4().hex[:8]}"
         tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
@@ -113,7 +121,9 @@ def record_crash(
             "traceback": scrub_secrets(tb_text),
         }
         path = directory / f"{crash_id}.json"
-        path.write_text(json.dumps(entry, indent=2), encoding="utf-8")
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(entry, indent=2))
         _prune(directory)
         return path
     except Exception:

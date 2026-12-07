@@ -446,8 +446,14 @@ def merge_flow_branch(
                     for raw_name in untracked.stdout.split(b"\x00"):
                         if not raw_name:
                             continue
-                        target = (root_path / raw_name.decode("utf-8", errors="surrogateescape")).resolve()
-                        if root_path in target.parents and target.exists() and not target.is_dir():
+                        rel = Path(raw_name.decode("utf-8", errors="surrogateescape"))
+                        if rel.is_absolute() or ".." in rel.parts:
+                            continue
+                        target = root_path / rel
+                        parent = target.parent.resolve()
+                        if parent != root_path and root_path not in parent.parents:
+                            continue
+                        if target.is_symlink() or (target.exists() and not target.is_dir()):
                             target.unlink(missing_ok=True)
                 recovery = subprocess.run(
                     ["git", "-C", origin_workspace, "stash", "pop"],

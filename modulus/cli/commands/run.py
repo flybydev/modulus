@@ -344,7 +344,7 @@ def setup_if_needed(setup: bool, interactive: bool) -> bool:
 def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: bool = True,
         everything: bool = False, session_id: Optional[str] = None, prompt: Optional[str] = None,
         output_format: str = "text", max_cost: Optional[float] = None, carry_on: bool = False,
-        setup: bool = False, resume_session: bool = False, profile: Optional[str] = None) -> bool:
+        setup: bool = False, resume_session: bool | str | None = False, profile: Optional[str] = None) -> bool:
     """
     Start a deployment (the named one, or one the user picks; with `everything`, all of them):
     pull the Ollama models its agents need, serve its api and web nodes, open the chat page, run
@@ -393,7 +393,12 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
         names = [chosen]
         ws = os.environ.get("MODULUS_CWD", os.getcwd())
         if resume_session and session_id is None:
-            session_id = pick_session(chosen, ws)
+            if isinstance(resume_session, str) and resume_session not in ("", "pick"):
+                matched = find_session(list_sessions(chosen, ws), resume_session)
+                session_id = matched["id"] if matched else resume_session
+                record_session(chosen, ws, session_id)
+            else:
+                session_id = pick_session(chosen, ws)
         # Remembered as this folder's last conversation, for --continue
         session_id = session_id or session_for(chosen, ws, False)
     else:

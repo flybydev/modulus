@@ -27,7 +27,7 @@ def ensure_coder(root: Path) -> None:
 
 
 def code(setup: bool = False, open_browser: bool = False, carry_on: bool = False, prompt: Optional[str] = None,
-         output_format: str = "text", max_cost: Optional[float] = None, resume_session: bool = False,
+         output_format: str = "text", max_cost: Optional[float] = None, resume_session: bool | str | None = False,
          profile: Optional[str] = None) -> bool:
     """Set the coder up when it hasn't been (or with `setup`), then start it: a chat, or one request with `prompt`."""
     import contextlib

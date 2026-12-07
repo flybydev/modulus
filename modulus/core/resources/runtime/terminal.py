@@ -705,9 +705,10 @@ class Activity:
                         (f"  · {' · '.join(p_details)}", "dim"),
                     ))
                 elif p_status == "done":
-                    p_res = (viewed_task.get("result") or "").strip() or "(no output)"
-                    for ln in p_res.splitlines()[:6]:
-                        parts.append(Text("    " + clip(ln, w_ev)))
+                    if not p_history:
+                        p_res = (viewed_task.get("result") or "").strip() or "(no output)"
+                        for ln in p_res.splitlines()[:6]:
+                            parts.append(Text("    " + clip(ln, w_ev)))
                 else:
                     p_err = (viewed_task.get("error") or p_status).strip()
                     parts.append(Text("    " + clip(p_err, w_ev), style="red"))
@@ -1317,6 +1318,7 @@ class TerminalChat:
 
     def run(self) -> None:
         self.banner()
+        self._restore_parallel_runs()
         deployment = self.deployment
         node = deployment.config.nodes.get(self.node)
         self.reports.title = str(node.params.get("title") or self.node) if node else self.node
@@ -1327,8 +1329,10 @@ class TerminalChat:
             if self._loop():
                 # Left on purpose (not the terminal closing): nothing to start again
                 self.reports.clear_resume()
+                default_hint = f"modulus run {deployment.name} --resume {{session}}"
+                hint_tpl = str(node.params.get("resume_command") or default_hint) if node else default_hint
                 self.console.print(Text("Resume this session with:", style="dim"))
-                self.console.print("modulus code --continue")
+                self.console.print(hint_tpl.format(session=self.session_id))
         finally:
             self.reports.clear_status()
 
@@ -1815,6 +1819,148 @@ class TerminalChat:
         thread.start()
         self.console.print(Text(f"  ⏺ [parallel #{pid}] started: {clip(prompt, 100)}", style="cyan"))
 
+    def _restore_parallel_runs(self) -> None:
+        """Restore completed parallel tasks and resume unfinished ones belonging to this session."""
+        deployment = self.deployment
+        run_store = getattr(deployment, "run_store", None)
+        if run_store is None:
+            return
+        prefix = f"{self.session_id}-p"
+        by_pid: Dict[int, Any] = {}
+        for record in run_store.list():
+            sid = str(record.data.get("session_id") or "")
+            if not sid.startswith(prefix):
+                continue
+            suffix = sid[len(prefix):]
+            if not suffix.isdigit():
+                continue
+            pid = int(suffix)
+            if pid not in by_pid:
+                by_pid[pid] = record
+        if not by_pid:
+            return
+        resumed = 0
+        for pid in sorted(by_pid):
+            record = by_pid[pid]
+            with self._input_lock:
+                self._parallel_seq = max(self._parallel_seq, pid)
+                if pid in self._parallel_runs:
+                    continue
+            desc = record.describe()
+            prompt_text = desc.get("text") or ""
+            status = record.status
+            if status == "done":
+                out = str(record.data.get("output") or "")
+                with self._input_lock:
+                    self._parallel_runs[pid] = {
+                        "id": pid,
+                        "prompt": prompt_text,
+                        "status": "done",
+                        "started": time.monotonic(),
+                        "elapsed": 0.0,
+                        "result": out,
+                        "error": None,
+                        "thread": None,
+                        "cancel": threading.Event(),
+                        "doing": "done",
+                        "live_text": out[-2000:],
+                        "events": [],
+                        "history": out.splitlines(),
+                        "partial": "",
+                        "input_tokens": 0,
+                        "output_tokens": 0,
+                        "cost": float(record.data.get("cost") or 0.0),
+                    }
+                continue
+            if status not in ("interrupted", "paused", "failed"):
+                continue
+            event = deployment.new_event(record.data.get("node") or self.node)
+            if not self._limit(event):
+                continue
+            info: Dict[str, Any] = {
+                "id": pid,
+                "prompt": prompt_text,
+                "status": "running",
+                "started": time.monotonic(),
+                "elapsed": None,
+                "result": None,
+                "error": None,
+                "thread": None,
+                "cancel": event.cancel,
+                "doing": "resuming",
+                "live_text": "",
+                "events": [],
+                "history": [],
+                "partial": "",
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost": float(record.data.get("cost") or 0.0),
+            }
+            with self._input_lock:
+                self._parallel_runs[pid] = info
+
+            def _make_worker(rec_id: str, p_id: int, p_info: Dict[str, Any], p_event: Any):
+                def _on_ev(e: Dict[str, Any]) -> None:
+                    ev = e.get("event") or ""
+                    with self._input_lock:
+                        if p_info["status"] != "running":
+                            return
+                        if ev in ("tool", "step", "turn_done"):
+                            _flush_partial(p_info)
+                        if ev == "delta":
+                            if e.get("kind") == "thinking":
+                                p_info["doing"] = "thinking"
+                            else:
+                                p_info["doing"] = "writing"
+                                p_info["partial"] += e.get("text") or ""
+                            p_info["live_text"] = (p_info["live_text"] + (e.get("text") or ""))[-2000:]
+                        elif ev == "tool":
+                            name = e.get("name") or "tool"
+                            p_info["doing"] = f"running {name}"
+                            p_info["history"].append(f"> tool {name}")
+                            p_info["events"].append(f"tool {name}")
+                        elif ev == "step":
+                            step = e.get("step") or e.get("agent") or "step"
+                            p_info["doing"] = f"step {step}"
+                            p_info["history"].append(f"> step {step}")
+                            p_info["events"].append(f"step {step}")
+                        elif ev == "turn_done":
+                            p_info["input_tokens"] += int(e.get("input_tokens") or 0)
+                            p_info["output_tokens"] += int(e.get("output_tokens") or 0)
+                            p_info["cost"] += float(e.get("cost") or 0.0)
+
+                def _run() -> None:
+                    try:
+                        with asking(None):
+                            deployment.resume(rec_id, _on_ev, p_event)
+                    except Exception as e:
+                        elapsed = time.monotonic() - p_info["started"]
+                        with self._input_lock:
+                            if p_info["status"] == "running":
+                                p_info["status"] = "stopped" if p_event.cancel.is_set() else "error"
+                                p_info["elapsed"] = elapsed
+                                p_info["error"] = "stopped" if p_event.cancel.is_set() else str(e)
+                                p_info["doing"] = p_info["status"]
+                        return
+                    elapsed = time.monotonic() - p_info["started"]
+                    with self._input_lock:
+                        _flush_partial(p_info)
+                        if p_info["status"] == "running":
+                            p_info["status"] = "stopped" if p_event.cancel.is_set() else "done"
+                            p_info["elapsed"] = elapsed
+                            p_info["result"] = str(p_event.response or "")
+                            p_info["doing"] = p_info["status"]
+                return _run
+
+            t = threading.Thread(target=_make_worker(record.id, pid, info, event), name=f"modulus-parallel-{pid}", daemon=True)
+            with self._input_lock:
+                info["thread"] = t
+            t.start()
+            resumed += 1
+            self.console.print(Text(f"  ⏺ [parallel #{pid}] resumed: {clip(prompt_text, 100)}", style="cyan"))
+        if resumed:
+            self.console.print(Text("  Type /parallel to check status, or keep chatting normally.", style="dim"))
+
     def btw_command(self, question: str) -> None:
         """Ask a side question in a background thread without interrupting or polluting this conversation."""
         question = question.strip()
@@ -2064,6 +2210,7 @@ class TerminalChat:
                 return
             from modulus.cli.commands.run import record_session
             self.session_id = chosen
+            self._restore_parallel_runs()
             record_session(self.deployment.name, ws, chosen)
             self.console.print(Text(f"  Switched to session {chosen}", style="dim"))
             return

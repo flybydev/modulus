@@ -242,6 +242,7 @@ const KIND_DEFS = {
           inputField({ label: "response", hint: "The node whose output is the chat's reply" }),
           { key: "title", kind: "string", placeholder: "Chat" },
           { key: "undo", kind: "string", placeholder: "functions/file.fn", function_path: true, hint: "A function /undo calls with the time the last request started, to take back what it did (the coder puts files back)" },
+          { key: "resume_command", kind: "string", placeholder: "modulus run <name> --resume {session}", hint: "Command shown on exit to resume this session ({session} is replaced with the session id)" },
         ],
         defaults: () => ({}),
       },

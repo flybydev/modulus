@@ -27,7 +27,7 @@ def ensure_flow(root: Path) -> None:
 
 
 def flow(setup: bool = False, open_browser: bool = False, carry_on: bool = False, prompt: Optional[str] = None,
-         output_format: str = "text", max_cost: Optional[float] = None, resume_session: bool = False) -> bool:
+         output_format: str = "text", max_cost: Optional[float] = None, resume_session: bool | str | None = False) -> bool:
     """Set Flow up when it hasn't been (or with `setup`), then start it: a chat, or one request with `prompt`."""
     import contextlib
     import sys

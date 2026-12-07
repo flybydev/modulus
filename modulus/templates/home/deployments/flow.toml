@@ -7,6 +7,7 @@ title = "Modulus Flow"
 input = "build"
 # /undo puts back files the last request changed, and deletes files it created
 undo = "functions/flow.undo"
+resume_command = "modulus flow --resume {session}"
 
 [flow.build]
 flow = "build"

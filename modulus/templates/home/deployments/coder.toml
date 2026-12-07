@@ -8,6 +8,7 @@ title = "Coder"
 input = "code"
 # /undo puts back the files the last request changed
 undo = "functions/code.undo"
+resume_command = "modulus code --resume {session}"
 
 [flow.code]
 flow = "code"

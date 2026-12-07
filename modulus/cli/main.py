@@ -76,7 +76,7 @@ def plan() -> None:
 def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
          open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser"),
          carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation in this folder"),
-         resume: bool = typer.Option(False, "--resume", "-r", help="Pick a recent conversation in this folder to resume"),
+         resume: Optional[str] = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
          prompt: Optional[str] = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
                                               "the answer (text piped in is added to it)"),
          output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
@@ -92,7 +92,7 @@ def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questi
 def flow(setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
          open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser"),
          carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation in this folder"),
-         resume: bool = typer.Option(False, "--resume", "-r", help="Pick a recent conversation in this folder to resume"),
+         resume: Optional[str] = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
          prompt: Optional[str] = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
                                               "the answer (text piped in is added to it)"),
          output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
@@ -137,7 +137,7 @@ def run(
     max_cost: Optional[float] = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, in dollars"),
     carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation with this "
                                   "deployment in this folder"),
-    resume: bool = typer.Option(False, "--resume", "-r", help="Pick a recent conversation in this folder to resume"),
+    resume: Optional[str] = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
     setup: bool = typer.Option(False, "--setup", help="Ask the project's setup questions ([setup] in modulus.toml) again"),
     profile: Optional[str] = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
 ) -> None:
