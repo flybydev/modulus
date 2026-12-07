@@ -1258,13 +1258,12 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
     assert pm["total_cost"] >= 0.16
 
     state = DashboardState(chat)
-    # Items: main, agent coder, subagent explorer, parallel #1
-    assert len(state.items) == 4
-    assert state.items[0]["kind"] == "main"
+    # Items: agent coder, subagent explorer, parallel #1
+    assert len(state.items) == 3
+    assert state.items[0]["kind"] == "agent"
     assert state.items[1]["kind"] == "agent"
-    assert state.items[2]["kind"] == "agent"
-    assert state.items[3]["kind"] == "parallel"
-    assert "Checking auth handlers" in state.items[3]["snippet"]
+    assert state.items[2]["kind"] == "parallel"
+    assert "Checking auth handlers" in state.items[2]["snippet"]
 
     # Render to string and verify all sections appear
     out_buf = io.StringIO()
@@ -1279,18 +1278,17 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
     assert "audit security" in rendered
     assert "Checking auth handlers" in rendered
 
-    # Navigate down to subagent explorer (index 2) and press Enter
+    # Navigate down to subagent explorer (index 1) and press Enter
     assert state.handle_key("\x1b[B") is None
-    assert state.handle_key("\x1b[B") is None
-    assert state.selected == 2
+    assert state.selected == 1
     action = state.handle_key("\r")
-    assert action == {"action": "open", "item": state.items[2]}
+    assert action == {"action": "open", "item": state.items[1]}
     assert apply_dashboard_action(chat, action) == "agent"
     assert act.view_index == 1
 
-    # Navigate down to parallel #1 (index 3) and press Enter
+    # Navigate down to parallel #1 (index 2) and press Enter
     assert state.handle_key("\x1b[B") is None
-    assert state.selected == 3
+    assert state.selected == 2
     action_p = state.handle_key("\r")
     assert action_p["action"] == "open"
     assert action_p["item"]["kind"] == "parallel"
@@ -1390,9 +1388,9 @@ def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatc
         }
     }
     state = dash_mod.DashboardState(chat)
-    # SS3 Down selects parallel #1
+    # SS3 Down keeps parallel #1 selected at index 0
     assert state.handle_key("\x1bOB") is None
-    assert state.selected == 1
+    assert state.selected == 0
     action = state.handle_key("\r")
     assert dash_mod.apply_dashboard_action(chat, action) == "parallel_view"
     assert chat._viewing_parallel == 1

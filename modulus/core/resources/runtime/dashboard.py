@@ -510,58 +510,19 @@ def collect_provider_model_info(chat: Any) -> Dict[str, Any]:
 
 
 def collect_dashboard_items(chat: Any) -> List[Dict[str, Any]]:
-    """Build the navigable list of main session, active agents/subagents, and parallel tasks."""
+    """Build the navigable list of active agents/subagents and parallel tasks."""
     items: List[Dict[str, Any]] = []
     active = getattr(chat, "_active_activity", None)
     running_agents: List[Any] = []
-    active_output_tokens = 0
-    active_cost = 0.0
     if active is not None:
         alock = getattr(active, "lock", None)
         if alock is not None:
             with alock:
                 running_agents = list(getattr(active, "running", None) or [])
-                active_output_tokens = int(getattr(active, "output_tokens", 0) or 0)
-                active_cost = float(getattr(active, "cost", 0.0) or 0.0)
         else:
             running_agents = list(getattr(active, "running", None) or [])
-            active_output_tokens = int(getattr(active, "output_tokens", 0) or 0)
-            active_cost = float(getattr(active, "cost", 0.0) or 0.0)
 
-    # 1. Main session entry
-    if running_agents:
-        top = running_agents[0]
-        doing = f"calling {top.tool}" if getattr(top, "tool", None) else "working"
-        snippet = getattr(top, "text", "") or getattr(top, "thinking", "") or doing
-        items.append({
-            "kind": "main",
-            "id": None,
-            "title": f"main ({getattr(chat, 'session_id', 'session')})",
-            "status": "running",
-            "doing": doing,
-            "snippet": _clip(snippet, 120),
-            "elapsed": time.monotonic() - getattr(top, "started", time.monotonic()),
-            "tokens": active_output_tokens,
-            "cost": active_cost,
-            "depth": 0,
-        })
-    else:
-        spent = getattr(chat, "spent", None) or {}
-        reqs = int(spent.get("requests") or 0)
-        items.append({
-            "kind": "main",
-            "id": None,
-            "title": f"main ({getattr(chat, 'session_id', 'session')})",
-            "status": "idle",
-            "doing": f"{reqs} request{'s' if reqs != 1 else ''} completed",
-            "snippet": "Press Enter to return to the main chat session.",
-            "elapsed": 0.0,
-            "tokens": int(spent.get("output") or 0),
-            "cost": float(spent.get("cost") or 0.0),
-            "depth": 0,
-        })
-
-    # 2. Active agents & subagents
+    # 1. Active agents & subagents
     for idx, state in enumerate(running_agents):
         depth = int(getattr(state, "depth", 0) or 0)
         name = getattr(state, "name", None) or getattr(state, "step", "agent")
@@ -581,7 +542,7 @@ def collect_dashboard_items(chat: Any) -> List[Dict[str, Any]]:
             "depth": depth + 1,
         })
 
-    # 3. Parallel tasks
+    # 2. Parallel tasks
     parallel_tasks: List[Dict[str, Any]] = []
     lock = getattr(chat, "_input_lock", None)
     if lock is not None and hasattr(chat, "_parallel_snapshot"):
@@ -937,7 +898,7 @@ class DashboardState:
                 lines.append(Text(f"    {indent}{_clip(item['snippet'], snippet_width)}", style="dim"))
 
         if not lines:
-            lines.append(Text("  No active sessions, agents, or parallel tasks.", style="dim"))
+            lines.append(Text("  No active agents or parallel tasks.", style="dim"))
 
         return Panel(
             Group(*lines),
