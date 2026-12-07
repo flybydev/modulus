@@ -62,3 +62,7 @@ None.
   When a budget cap is hit or an agent run is interrupted, the agent should handle it more
   gracefully and save a summary/context of its progress so that saying "continue" resumes from
   where it left off instead of re-reading and re-exploring everything from scratch.
+- **No easy way to cap effort or choose scope in `modulus flow`.** `modulus flow` tends to go
+  overboard by default, and there is no simple control to distinguish a quick, simple app from
+  robust, enterprise-grade software. Need an easier way to cap effort and specify desired
+  rigor/scope.
