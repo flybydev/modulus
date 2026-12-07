@@ -54,7 +54,7 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `/rename` | Name this conversation (`/rename parser fix`): `/sessions` and `--resume` show the name instead of the first message. |
 | `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). |
 | `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on (`/resume 2`, `/resume <id>`). `/runs delete 2` (a number, an id or `all`) forgets them. |
-| `/dashboard` | Open a fullscreen TUI dashboard showing machine stats (CPU, RAM, disk, network), configured providers/models with pricing and session cost, and all active agents, subagents, and parallel tasks. Use arrow keys and Enter to open a task or agent's live view, `x` to stop a running parallel task, `d` to dismiss a finished one, and `Esc` or `q` to return. |
+| `/dashboard` | Open a fullscreen TUI dashboard showing machine stats (CPU, GPU when available, RAM, disk, battery when present, network), live sparkline graphs over time (CPU, GPU, battery, network RX/TX), configured providers/models with pricing and session cost, and all active agents, subagents, and parallel tasks. Use arrow keys and Enter to open a task or agent's live view, `x` to stop a running parallel task, `d` to dismiss a finished one, and `Esc` or `q` to return. |
 | `/new` | A new conversation: agents with conversation memory forget this one. |
 | `/help`, `/quit` | |
 

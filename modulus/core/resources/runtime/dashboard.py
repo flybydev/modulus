@@ -12,15 +12,18 @@ item's chat view directly.
 """
 from __future__ import annotations
 
+from collections import deque
+import glob
 import os
 import platform
+import re
 import select
 import shutil
 import socket
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Deque, Dict, List, Optional, Sequence, Tuple
 
 from rich.columns import Columns
 from rich.console import Group
@@ -66,12 +69,38 @@ def _clip(text: str, width: int) -> str:
     return clean if len(clean) <= width else clean[: width - 1] + "…"
 
 
+_SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
+
+
 def _bar(pct: Optional[float], width: int = 10) -> str:
     if pct is None:
         return ""
     clamped = max(0.0, min(100.0, pct))
     filled = int(round((clamped / 100.0) * width))
     return "[" + ("#" * filled) + ("-" * (width - filled)) + f"] {clamped:3.0f}%"
+
+
+def _sparkline(
+    values: Sequence[float],
+    width: int = 36,
+    min_val: float = 0.0,
+    max_val: Optional[float] = 100.0,
+) -> str:
+    """Render a right-aligned Unicode block sparkline of recent samples."""
+    width = max(4, width)
+    if not values:
+        return "·" * width
+    recent = list(values)[-width:]
+    hi = max_val if max_val is not None else max(max(recent), min_val + 1.0)
+    span = max(1e-9, hi - min_val)
+    chars: List[str] = []
+    n_blocks = len(_SPARK_BLOCKS) - 1
+    for v in recent:
+        norm = max(0.0, min(1.0, (float(v) - min_val) / span))
+        idx = int(round(norm * n_blocks))
+        chars.append(_SPARK_BLOCKS[idx])
+    pad = "·" * max(0, width - len(chars))
+    return pad + "".join(chars)
 
 
 def _memory_stats() -> Tuple[Optional[int], Optional[int]]:
@@ -192,8 +221,103 @@ def _network_stats() -> Dict[str, Any]:
     return {"ip": ip, "rx_bytes": rx_bytes, "tx_bytes": tx_bytes}
 
 
+def _gpu_stats() -> Optional[Dict[str, Any]]:
+    """Return GPU utilization percent and name when available, or None."""
+    if shutil.which("nvidia-smi"):
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=utilization.gpu,name", "--format=csv,noheader,nounits"],
+                stderr=subprocess.DEVNULL,
+                timeout=0.5,
+            ).decode()
+            for line in out.splitlines():
+                if "," in line:
+                    pct_s, name = line.split(",", 1)
+                    return {"pct": max(0.0, min(100.0, float(pct_s.strip()))), "name": name.strip() or "GPU"}
+        except Exception:
+            pass
+
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["ioreg", "-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
+                stderr=subprocess.DEVNULL,
+                timeout=0.5,
+            ).decode(errors="replace")
+            m = re.search(r'"(?:Device Utilization %|GPU Activity\(%\))"\s*=\s*(\d+)', out)
+            if m:
+                pct = max(0.0, min(100.0, float(m.group(1))))
+                nm = re.search(r'"model"\s*=\s*"([^"]+)"', out)
+                name = nm.group(1).strip() if nm else "GPU"
+                return {"pct": pct, "name": name}
+        except Exception:
+            pass
+
+    for path in sorted(glob.glob("/sys/class/drm/card*/device/gpu_busy_percent")):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                val = float(f.read().strip())
+            return {"pct": max(0.0, min(100.0, val)), "name": "GPU"}
+        except Exception:
+            continue
+
+    return None
+
+
+def _battery_stats() -> Optional[Dict[str, Any]]:
+    """Return battery percentage and charging status when a battery is present, or None."""
+    if sys.platform == "darwin":
+        try:
+            out = subprocess.check_output(
+                ["pmset", "-g", "batt"], stderr=subprocess.DEVNULL, timeout=0.5
+            ).decode(errors="replace")
+            for line in out.splitlines():
+                if "InternalBattery" in line or "%" in line:
+                    m = re.search(r"(\d+)%", line)
+                    if m:
+                        pct = max(0.0, min(100.0, float(m.group(1))))
+                        low = line.lower()
+                        if "discharging" in low:
+                            status = "batt"
+                            charging = False
+                        elif "charged" in low or pct >= 100.0 and "ac power" in out.lower():
+                            status = "full"
+                            charging = False
+                        elif "charging" in low or "ac power" in out.lower():
+                            status = "chg"
+                            charging = True
+                        else:
+                            status = "batt"
+                            charging = False
+                        return {"pct": pct, "charging": charging, "status": status}
+        except Exception:
+            pass
+        return None
+
+    for cap_path in sorted(glob.glob("/sys/class/power_supply/BAT*/capacity")):
+        try:
+            with open(cap_path, "r", encoding="utf-8") as f:
+                pct = max(0.0, min(100.0, float(f.read().strip())))
+            status_path = os.path.join(os.path.dirname(cap_path), "status")
+            raw_status = ""
+            if os.path.exists(status_path):
+                with open(status_path, "r", encoding="utf-8") as f:
+                    raw_status = f.read().strip().lower()
+            if raw_status == "charging":
+                status, charging = "chg", True
+            elif raw_status == "full":
+                status, charging = "full", False
+            else:
+                status, charging = "batt", False
+            return {"pct": pct, "charging": charging, "status": status}
+        except Exception:
+            continue
+
+    return None
+
+
 def collect_machine_info() -> Dict[str, Any]:
-    """Collect standard machine info (host, OS, CPU, RAM, disk, network)."""
+    """Collect standard machine info (host, OS, CPU, GPU, RAM, disk, battery, network)."""
     cpus = os.cpu_count() or 1
     try:
         load1, load5, load15 = os.getloadavg()
@@ -212,6 +336,8 @@ def collect_machine_info() -> Dict[str, Any]:
     except Exception:
         disk_used = disk_total = disk_pct = None
 
+    gpu = _gpu_stats()
+    batt = _battery_stats()
     net = _network_stats()
     return {
         "host": platform.node() or "localhost",
@@ -220,6 +346,11 @@ def collect_machine_info() -> Dict[str, Any]:
         "cpus": cpus,
         "load": (load1, load5, load15) if load1 is not None else None,
         "cpu_pct": cpu_pct,
+        "gpu_pct": gpu["pct"] if gpu else None,
+        "gpu_name": gpu["name"] if gpu else None,
+        "battery_pct": batt["pct"] if batt else None,
+        "battery_charging": batt["charging"] if batt else None,
+        "battery_status": batt["status"] if batt else None,
         "ram_used": ram_used,
         "ram_total": ram_total,
         "ram_pct": ram_pct,
@@ -491,12 +622,20 @@ def collect_dashboard_items(chat: Any) -> List[Dict[str, Any]]:
 class DashboardState:
     """Interactive state and renderer for /dashboard."""
 
-    def __init__(self, chat: Any, machine_ttl: float = 1.0):
+    def __init__(self, chat: Any, machine_ttl: float = 1.0, history_len: int = 60):
         self.chat = chat
         self.machine_ttl = machine_ttl
+        self.history_len = max(10, history_len)
         self._machine: Optional[Dict[str, Any]] = None
         self._machine_at: float = 0.0
         self._prev_net: Optional[Tuple[float, int, int]] = None
+        self._history: Dict[str, Deque[float]] = {
+            "cpu": deque(maxlen=self.history_len),
+            "gpu": deque(maxlen=self.history_len),
+            "battery": deque(maxlen=self.history_len),
+            "net_rx": deque(maxlen=self.history_len),
+            "net_tx": deque(maxlen=self.history_len),
+        }
         self.selected: int = 0
         self.started: float = time.monotonic()
         self.items: List[Dict[str, Any]] = []
@@ -522,6 +661,17 @@ class DashboardState:
             info["tx_bps"] = tx_bps
             self._machine = info
             self._machine_at = now
+
+            if info.get("cpu_pct") is not None:
+                self._history["cpu"].append(float(info["cpu_pct"]))
+            if info.get("gpu_pct") is not None:
+                self._history["gpu"].append(float(info["gpu_pct"]))
+            if info.get("battery_pct") is not None:
+                self._history["battery"].append(float(info["battery_pct"]))
+            if rx_bps is not None:
+                self._history["net_rx"].append(float(rx_bps))
+            if tx_bps is not None:
+                self._history["net_tx"].append(float(tx_bps))
         self.items = collect_dashboard_items(self.chat)
         if self.items:
             self.selected = max(0, min(self.selected, len(self.items) - 1))
@@ -596,6 +746,8 @@ class DashboardState:
             tbl.add_row("CPU", f"{m['cpus']} cores · load {l1:.2f} {l5:.2f} {l15:.2f}", _bar(m["cpu_pct"]))
         else:
             tbl.add_row("CPU", f"{m['cpus']} cores", "")
+        if m.get("gpu_pct") is not None:
+            tbl.add_row("GPU", _clip(m.get("gpu_name") or "GPU", 28), _bar(m["gpu_pct"]))
         if m["ram_total"] is not None:
             tbl.add_row("RAM", f"{_fmt_bytes(m['ram_used'])} / {_fmt_bytes(m['ram_total'])}", _bar(m["ram_pct"]))
         else:
@@ -604,6 +756,9 @@ class DashboardState:
             tbl.add_row("Disk", f"{_fmt_bytes(m['disk_used'])} / {_fmt_bytes(m['disk_total'])}", _bar(m["disk_pct"]))
         else:
             tbl.add_row("Disk", "n/a", "")
+        if m.get("battery_pct") is not None:
+            b_status = m.get("battery_status") or ("chg" if m.get("battery_charging") else "batt")
+            tbl.add_row("Battery", b_status, _bar(m["battery_pct"]))
 
         ip = m["ip"]
         online = ip not in ("127.0.0.1", "n/a", "")
@@ -628,6 +783,81 @@ class DashboardState:
         else:
             tbl.add_row("Net", net_left, Text("n/a", style="dim"))
         return Panel(tbl, title="Machine", border_style="cyan")
+
+    def _render_graphs_panel(self, width: int) -> Panel:
+        m = self._machine or {}
+        graph_width = max(16, min(self.history_len, width - 38))
+        tbl = Table.grid(expand=True, padding=(0, 2))
+        tbl.add_column(style="bold", no_wrap=True)
+        tbl.add_column(ratio=1, no_wrap=True)
+        tbl.add_column(justify="right", no_wrap=True)
+
+        # CPU usage over time (0-100%)
+        cpu_hist = self._history["cpu"]
+        cpu_now = m.get("cpu_pct")
+        cpu_style = (
+            "red" if (cpu_now is not None and cpu_now >= 80.0)
+            else ("yellow" if (cpu_now is not None and cpu_now >= 50.0) else "cyan")
+        )
+        cpu_val = f"{cpu_now:3.0f}%" if cpu_now is not None else "n/a"
+        tbl.add_row(
+            Text("CPU", style="bold cyan"),
+            Text(_sparkline(cpu_hist, width=graph_width, min_val=0.0, max_val=100.0), style=cpu_style),
+            Text(cpu_val, style=cpu_style),
+        )
+
+        # GPU usage over time (only if GPU telemetry exists)
+        gpu_hist = self._history["gpu"]
+        gpu_now = m.get("gpu_pct")
+        if gpu_now is not None or gpu_hist:
+            gpu_val = f"{gpu_now:3.0f}%" if gpu_now is not None else "n/a"
+            tbl.add_row(
+                Text("GPU", style="bold magenta"),
+                Text(_sparkline(gpu_hist, width=graph_width, min_val=0.0, max_val=100.0), style="magenta"),
+                Text(gpu_val, style="magenta"),
+            )
+
+        # Battery over time (only if battery exists)
+        batt_hist = self._history["battery"]
+        batt_now = m.get("battery_pct")
+        if batt_now is not None or batt_hist:
+            b_status = m.get("battery_status") or ("chg" if m.get("battery_charging") else "batt")
+            batt_style = (
+                "red" if (batt_now is not None and batt_now <= 20.0 and b_status == "batt")
+                else ("yellow" if (batt_now is not None and batt_now <= 40.0 and b_status == "batt") else "green")
+            )
+            batt_val = f"{batt_now:3.0f}% {b_status}" if batt_now is not None else "n/a"
+            tbl.add_row(
+                Text("Battery", style="bold green"),
+                Text(_sparkline(batt_hist, width=graph_width, min_val=0.0, max_val=100.0), style=batt_style),
+                Text(batt_val, style=batt_style),
+            )
+
+        # Network RX / TX over time (auto-scaled to peak, min 1 KB/s)
+        rx_hist = self._history["net_rx"]
+        tx_hist = self._history["net_tx"]
+        rx_peak = max(rx_hist) if rx_hist else 0.0
+        tx_peak = max(tx_hist) if tx_hist else 0.0
+        rx_max = max(rx_peak, 1024.0)
+        tx_max = max(tx_peak, 1024.0)
+        rx_label = _fmt_rate(m.get("rx_bps"))
+        tx_label = _fmt_rate(m.get("tx_bps"))
+        if rx_peak > 0:
+            rx_label = f"{rx_label} (pk {_fmt_rate(rx_peak)})"
+        if tx_peak > 0:
+            tx_label = f"{tx_label} (pk {_fmt_rate(tx_peak)})"
+        tbl.add_row(
+            Text("Net ↓", style="bold green"),
+            Text(_sparkline(rx_hist, width=graph_width, min_val=0.0, max_val=rx_max), style="green"),
+            Text(rx_label, style="green" if m.get("rx_bps") is not None else "dim"),
+        )
+        tbl.add_row(
+            Text("Net ↑", style="bold cyan"),
+            Text(_sparkline(tx_hist, width=graph_width, min_val=0.0, max_val=tx_max), style="cyan"),
+            Text(tx_label, style="cyan" if m.get("tx_bps") is not None else "dim"),
+        )
+
+        return Panel(tbl, title="Graphs", border_style="blue")
 
     def _render_models_panel(self) -> Panel:
         info = collect_provider_model_info(self.chat)
@@ -712,8 +942,9 @@ class DashboardState:
             top = Columns([machine_panel, models_panel], expand=True, equal=False)
         else:
             top = Group(machine_panel, models_panel)
+        graphs_panel = self._render_graphs_panel(width)
         tasks_panel = self._render_tasks_panel(width)
-        return Group(header, Text(""), top, tasks_panel)
+        return Group(header, Text(""), top, graphs_panel, tasks_panel)
 
 
 def apply_dashboard_action(chat: Any, action: Optional[Dict[str, Any]]) -> Optional[str]:

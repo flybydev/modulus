@@ -1402,3 +1402,108 @@ def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
     assert len(pct_cols) == 3
     assert len(set(pct_cols)) == 1
 
+
+def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
+    from modulus.core.resources.runtime import dashboard as dash_mod
+
+    # Sparkline helper: empty, partial, and full-range
+    assert dash_mod._sparkline([], width=6) == "······"
+    s = dash_mod._sparkline([0.0, 50.0, 100.0], width=6, min_val=0.0, max_val=100.0)
+    assert len(s) == 6
+    assert s.startswith("···")
+    assert s[3] == "▁"
+    assert s[-1] == "█"
+
+    # 1. Machine without GPU or battery: Graphs panel omits GPU and Battery rows
+    base_sample = {
+        "host": "server",
+        "os": "Linux 6.8 (x86_64)",
+        "python": "3.12.0",
+        "cpus": 4,
+        "load": (1.0, 0.8, 0.5),
+        "cpu_pct": 25.0,
+        "gpu_pct": None,
+        "gpu_name": None,
+        "battery_pct": None,
+        "battery_charging": None,
+        "battery_status": None,
+        "ram_used": 4 * 1024**3,
+        "ram_total": 16 * 1024**3,
+        "ram_pct": 25.0,
+        "disk_used": 50 * 1024**3,
+        "disk_total": 200 * 1024**3,
+        "disk_pct": 25.0,
+        "ip": "10.0.0.5",
+        "rx_bytes": 10_000,
+        "tx_bytes": 5_000,
+    }
+    now = [200.0]
+    monkeypatch.setattr(dash_mod, "collect_machine_info", lambda: dict(base_sample))
+    monkeypatch.setattr(dash_mod.time, "monotonic", lambda: now[0])
+
+    chat, _ = _chat()
+    state = dash_mod.DashboardState(chat, machine_ttl=1.0)
+    buf = io.StringIO()
+    c = Console(file=buf, force_terminal=False, color_system=None, width=100)
+    c.print(state._render_graphs_panel(100))
+    rendered_no_hw = buf.getvalue()
+    assert "Graphs" in rendered_no_hw
+    assert "CPU" in rendered_no_hw
+    assert "Net ↓" in rendered_no_hw
+    assert "Net ↑" in rendered_no_hw
+    assert "GPU" not in rendered_no_hw
+    assert "Battery" not in rendered_no_hw
+
+    # 2. Machine with GPU and battery: Graphs panel includes CPU, GPU, Battery, Net ↓, Net ↑
+    hw_samples = iter([
+        {
+            **base_sample,
+            "cpu_pct": 30.0,
+            "gpu_pct": 40.0,
+            "gpu_name": "Apple M3 Pro",
+            "battery_pct": 85.0,
+            "battery_charging": False,
+            "battery_status": "batt",
+            "rx_bytes": 100_000,
+            "tx_bytes": 50_000,
+        },
+        {
+            **base_sample,
+            "cpu_pct": 65.0,
+            "gpu_pct": 75.0,
+            "gpu_name": "Apple M3 Pro",
+            "battery_pct": 84.0,
+            "battery_charging": False,
+            "battery_status": "batt",
+            "rx_bytes": 100_000 + 204_800,
+            "tx_bytes": 50_000 + 102_400,
+        },
+    ])
+    monkeypatch.setattr(dash_mod, "collect_machine_info", lambda: dict(next(hw_samples)))
+    now[0] = 300.0
+    state_hw = dash_mod.DashboardState(chat, machine_ttl=1.0)
+    now[0] = 302.0
+    state_hw.refresh()
+
+    assert list(state_hw._history["cpu"]) == [30.0, 65.0]
+    assert list(state_hw._history["gpu"]) == [40.0, 75.0]
+    assert list(state_hw._history["battery"]) == [85.0, 84.0]
+    assert len(state_hw._history["net_rx"]) == 1
+    assert len(state_hw._history["net_tx"]) == 1
+
+    buf2 = io.StringIO()
+    c2 = Console(file=buf2, force_terminal=False, color_system=None, width=100)
+    c2.print(state_hw.render(width=100, height=40))
+    rendered_hw = buf2.getvalue()
+    assert "Graphs" in rendered_hw
+    assert "CPU" in rendered_hw
+    assert "GPU" in rendered_hw
+    assert "75%" in rendered_hw
+    assert "Battery" in rendered_hw
+    assert "84% batt" in rendered_hw
+    assert "Net ↓" in rendered_hw
+    assert "Net ↑" in rendered_hw
+    assert "100.0 KB/s" in rendered_hw
+    assert "50.0 KB/s" in rendered_hw
+
+
