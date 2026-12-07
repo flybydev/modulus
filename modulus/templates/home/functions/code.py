@@ -710,8 +710,17 @@ def _program(tokens: List[str]) -> Tuple[Optional[str], List[str]]:
     return (os.path.basename(tokens[0]), tokens[1:]) if tokens else (None, [])
 
 
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh"}
+
+
+def _has_short_flag(arg: str, flag: str) -> bool:
+    return arg.startswith("-") and not arg.startswith("--") and flag in arg[1:]
+
+
 def _approval_key(program: str, args: List[str]) -> str:
     """What "don't ask again" covers: the program and its subcommand (`npm install`, not every `npm` command)."""
+    if program in SHELLS and any(_has_short_flag(a, "c") for a in args):
+        return f"{program} -c"
     sub = next((a for a in args if not a.startswith("-")), "")
     # A subcommand is a plain word (install, commit); a file name or path isn't one
     return f"{program} {sub}" if re.fullmatch(r"[a-z][a-z0-9-]*", sub) else program
@@ -848,6 +857,12 @@ _RAW_DEVICE_WRITE = re.compile(r">\s*/dev/(sd|hd|nvme|disk|vd|xvd|mmcblk)[a-z0-9
 _PIPE_TO_SHELL = re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da|k|c)?sh\b")
 
 
+_SUDO_ARG_FLAGS = {"-u", "-g", "-C", "-D", "-R", "-T", "-h", "-p", "-r", "-t"}
+_ENV_ARG_FLAGS = {"-u", "-C", "-S"}
+_REDIRECT_OPS = {">", ">>", ">|", "&>", ">&", "<", "<<", "<<<", "<>"}
+_SUBSHELL_CMD = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
+
+
 def _dangerous_delete_target(target: str) -> Optional[str]:
     """Why deleting `target` is dangerous, or None when it looks like an ordinary path."""
     raw = target.strip()
@@ -857,6 +872,8 @@ def _dangerous_delete_target(target: str) -> Optional[str]:
         return "deletes the filesystem root"
     if raw in ("~", "~/*", "$HOME", "${HOME}", "$HOME/*", "${HOME}/*") or raw.startswith(("~/", "$HOME/", "${HOME}/")) and raw.rstrip("/") in ("~", "$HOME", "${HOME}"):
         return "deletes the home directory"
+    if raw in ("$PWD", "${PWD}", "$PWD/*", "${PWD}/*"):
+        return "deletes the current workspace or parent directory"
     trimmed = raw.rstrip("/")
     if trimmed in SYSTEM_DIRS or (trimmed.endswith("/*") and trimmed[:-2] in SYSTEM_DIRS):
         return f"deletes system directory {raw}"
@@ -865,9 +882,10 @@ def _dangerous_delete_target(target: str) -> Optional[str]:
         return "deletes git history (.git)"
     if raw in (".", "./", "*", "./*", "..", "../", "../*"):
         return "deletes the current workspace or parent directory"
-    if not any(c in raw for c in ("$", "*", "?", "`")):
+    candidate = trimmed[:-2] if trimmed.endswith("/*") else trimmed
+    if candidate and not any(c in candidate for c in ("$", "*", "?", "`")):
         try:
-            resolved = (workspace() / os.path.expanduser(raw)).resolve()
+            resolved = (workspace() / os.path.expanduser(candidate)).resolve()
             roots = {workspace(), _permission_workspace()}
             for root in roots:
                 if resolved == root or resolved in root.parents:
@@ -878,34 +896,76 @@ def _dangerous_delete_target(target: str) -> Optional[str]:
 
 
 def _split_for_danger(command: str) -> List[List[str]]:
-    """Split a command into segments for danger inspection, falling back when redirects prevent _segments()."""
+    """Split a command into segments for danger inspection, handling subshells, &, and redirects."""
     cleaned = command.replace("2>&1", " ").replace("2>/dev/null", " ")
-    segs = _segments(cleaned)
-    if segs is not None:
-        return segs
-    out: List[List[str]] = []
-    for chunk in re.split(r"&&|\|\||[;|\n]", cleaned):
-        try:
-            tokens = shlex.split(chunk)
-        except ValueError:
-            tokens = chunk.split()
-        if tokens:
-            out.append(tokens)
-    return out
+    try:
+        lexer = shlex.shlex(cleaned, posix=True, punctuation_chars="();<>|&\n")
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        out: List[List[str]] = []
+        for chunk in re.split(r"&&|\|\||[;|&()\n]", cleaned):
+            toks = chunk.split()
+            if toks:
+                out.append(toks)
+        return out
+
+    segments: List[List[str]] = [[]]
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        stripped_nl = tok.replace("\n", "")
+        if "\n" in tok and (stripped_nl in SEPARATORS or stripped_nl in {"&", "(", ")"} or not stripped_nl):
+            segments.append([])
+            i += 1
+            continue
+        if tok in SEPARATORS or tok in {"&", "(", ")"}:
+            segments.append([])
+            i += 1
+            continue
+        if tok in _REDIRECT_OPS:
+            if segments[-1] and segments[-1][-1].isdigit():
+                segments[-1].pop()
+            i += 2  # skip operator and its target
+            continue
+        segments[-1].append(tok)
+        i += 1
+    return [s for s in segments if s]
 
 
-def _segment_dangerous_reason(tokens: List[str]) -> Optional[str]:
+def _segment_dangerous_reason(tokens: List[str], _depth: int = 0) -> Optional[str]:
     """Why a single command segment is dangerous, or None."""
+    if _depth > 4:
+        return None
     while tokens and ASSIGNMENT.match(tokens[0]):
         tokens = tokens[1:]
     while tokens and os.path.basename(tokens[0]) in ("sudo", "env", "command", "nohup"):
+        wrapper = os.path.basename(tokens[0])
+        arg_flags = _SUDO_ARG_FLAGS if wrapper == "sudo" else (_ENV_ARG_FLAGS if wrapper == "env" else set())
         tokens = tokens[1:]
-        while tokens and (tokens[0].startswith("-") or ASSIGNMENT.match(tokens[0])):
-            tokens = tokens[1:]
+        while tokens:
+            if tokens[0] in arg_flags:
+                tokens = tokens[2:]
+            elif tokens[0].startswith("-") or ASSIGNMENT.match(tokens[0]):
+                tokens = tokens[1:]
+            else:
+                break
     if not tokens:
         return None
     program = os.path.basename(tokens[0])
     args = tokens[1:]
+
+    if program == "eval" and args:
+        return dangerous_reason(" ".join(args), _depth=_depth + 1)
+
+    if program in SHELLS:
+        for i, a in enumerate(args):
+            if _has_short_flag(a, "c") and i + 1 < len(args):
+                reason = dangerous_reason(args[i + 1], _depth=_depth + 1)
+                if reason:
+                    return reason
+                break
 
     if program in ("rm", "shred", "unlink", "rmdir"):
         targets: List[str] = []
@@ -981,19 +1041,27 @@ def _segment_dangerous_reason(tokens: List[str]) -> Optional[str]:
     return None
 
 
-def dangerous_reason(command: str) -> Optional[str]:
+def dangerous_reason(command: str, _depth: int = 0) -> Optional[str]:
     """
     Why `command` is considered dangerous, or None. Dangerous commands always require explicit one-time
     approval even when their program is allowed in permissions.toml or for the session.
     """
+    if _depth > 4:
+        return None
     if _FORK_BOMB.search(command):
         return "looks like a fork bomb"
     if _RAW_DEVICE_WRITE.search(command):
         return "writes directly to a block device"
     if _PIPE_TO_SHELL.search(command):
         return "pipes a remote download directly into a shell"
+    for match in _SUBSHELL_CMD.finditer(command):
+        inner = match.group(1) or match.group(2)
+        if inner:
+            reason = dangerous_reason(inner, _depth=_depth + 1)
+            if reason:
+                return reason
     for segment in _split_for_danger(command):
-        reason = _segment_dangerous_reason(segment)
+        reason = _segment_dangerous_reason(segment, _depth=_depth)
         if reason:
             return reason
     return None

@@ -898,6 +898,19 @@ def test_worktree_permissions_persist_under_origin_workspace(repo, tmp_path, mon
     ("rm -rf /", True),
     ("rm -rf /*", True),
     ("sudo rm -rf /etc", True),
+    ("sudo -u root rm -rf /", True),
+    ("env -u HOME rm -rf /", True),
+    ("bash -c 'rm -rf /'", True),
+    ("sh -lc 'rm -rf .git'", True),
+    ("eval 'rm -rf /'", True),
+    ("(rm -rf /)", True),
+    ("echo $(rm -rf .git)", True),
+    ("sleep 1 & rm -rf /", True),
+    ("rm -rf .git>/dev/null", True),
+    ("rm -rf />/dev/null", True),
+    ("rm -rf $PWD", True),
+    ("rm -rf ${PWD}/*", True),
+    ("rm -rf ../../*", True),
     ("rm -rf ~", True),
     ("rm -rf $HOME", True),
     ("rm -rf .", True),
@@ -944,8 +957,13 @@ def test_dangerous_commands_force_one_time_prompt_even_when_allowed(repo, tmp_pa
     assert not safe("rm -rf /")
     assert not safe("rm -rf .git")
     assert not safe(f"rm -rf {repo}")
+    assert not safe(f"rm -rf {repo}/*")
     assert not safe("git push --force origin main")
     assert not safe("git reset --hard")
+    # Approving `bash` (e.g. from `bash scripts/test.sh`) must not auto-allow `bash -c ...`
+    code("_approved").add("bash")
+    assert not safe("bash -c 'echo hi'")
+    assert not safe("bash -c 'rm -rf /'")
 
     # Running a dangerous command still asks, with only yes/no (no "don't ask again" / "always allow") and a warning
     prompts = []
