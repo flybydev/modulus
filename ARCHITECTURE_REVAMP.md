@@ -58,17 +58,17 @@ Secondary structural debt:
 - [x] Separate pure provider/credential detection from interactive prompts in `modulus/cli/setup.py`.
 
 ### Phase 4: Core Engine Splits (`flow/`, `agent/`, `pdf/`)
-- [ ] Split `modulus/core/resources/flow.py` into `modulus/core/resources/flow/`:
+- [x] Split `modulus/core/resources/flow.py` into `modulus/core/resources/flow/`:
   - `__init__.py` (re-exports)
   - `graph.py` (`starts_of`, `back_edges`, `forward_reach`, `take_edges`, `condition_holds`)
   - `routing.py` (`route_prompt`, `pick_route`)
   - `engine.py` (`Flow` execution engine & checkpointing)
-- [ ] Split `modulus/core/resources/agent.py` into `modulus/core/resources/agent/`:
+- [x] Split `modulus/core/resources/agent.py` into `modulus/core/resources/agent/`:
   - `__init__.py` (re-exports)
   - `budget.py` (`Budget` chain & cost tracking)
   - `loop.py` (`Agent` tool loop, compaction, retry, memory recall/save)
   - `subagent.py` (`AgentTool` delegation using `core/worktree.py`)
-- [ ] Split `modulus/core/pdf.py` into `modulus/core/pdf/` (`__init__.py`, `writer.py`, `layout.py`, `charts.py`).
+- [x] Split `modulus/core/pdf.py` into `modulus/core/pdf/` (`__init__.py`, `writer.py`, `layout.py`, `charts.py`).
 
 ### Phase 5: TUI Decomposition (`terminal/` & `dashboard/`)
 - [ ] Split `modulus/core/resources/runtime/dashboard.py` into `dashboard/`:

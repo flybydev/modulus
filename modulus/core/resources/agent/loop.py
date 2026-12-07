@@ -23,7 +23,7 @@ from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.llm.prices import cost, money
 from modulus.core.resources.memory import ConversationMemory, Memory, Turn, VectorMemory
 from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
-from modulus.core.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tree
+from modulus.core.resources.agent.budget import Budget
 
 # Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
 WORKSPACE_OVERRIDE: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("modulus_workspace", default=None)
@@ -110,37 +110,6 @@ class Conversation:
     messages: List[Message]
     start: int
     system: Optional[str]
-
-
-class Budget:
-    """
-    Dollars a request may spend (`max_cost`), with the budgets it's part of: an agent's is inside
-    the flow's, and an agent it hands a task to spends from both. Every model call is charged all
-    the way up, so a limit anywhere in the chain stops the work under it.
-    """
-
-    def __init__(self, limit: Optional[float] = None, parent: Optional["Budget"] = None):
-        self.limit = limit
-        self.parent = parent
-        self.spent = 0.0
-        self._lock = threading.Lock()
-
-    def charge(self, dollars: float) -> None:
-        budget = self
-        while budget is not None:
-            with budget._lock:
-                budget.spent += dollars
-            budget = budget.parent
-
-    def exceeded(self) -> Optional["Budget"]:
-        """The innermost budget that's used up, or None."""
-        budget = self
-        while budget is not None:
-            with budget._lock:
-                if budget.limit is not None and budget.spent >= budget.limit:
-                    return budget
-            budget = budget.parent
-        return None
 
 
 class Stopped(Exception):
@@ -365,6 +334,8 @@ class Agent:
         if call.arguments is None:
             content = f"Error: arguments were not valid JSON: {call.raw_arguments!r}"
             return ToolResult(call.id, call.name, content, is_error=True)
+
+        from modulus.core.resources.agent.subagent import AgentTool
 
         token = _running.set(self)
         try:
@@ -759,136 +730,6 @@ class Agent:
                                  f"({money(broke.spent)} spent)]" if broke is not None else
                                  f"[{self.name} stopped after {self.max_iter} rounds of tool calls without answering]")
         return text, bool(response.text)
-
-
-class AgentTool(Tool):
-    """
-    Another agent as a tool (`[tool.x] type = "agent"`): the calling agent hands it a task, it works
-    on it with its own model, prompt and tools, starting from nothing but the task, and its answer is
-    the tool's result. A lead agent on a strong model can hand simple, well-described work to agents
-    on cheaper ones, and keep its own context for the decisions.
-
-    The agent is set by build_flows once every agent is built (`agent_name` names its file).
-    """
-
-    def __init__(self, name: str, agent_name: str, description: Optional[str] = None,
-                 read_only: bool = False, isolation: Optional[str] = None):
-        super().__init__(name)
-        self.agent_name = agent_name
-        self.description = description
-        self.agent: Optional[Agent] = None
-        # The agent only looks (searches, reads): several tasks for it asked for in one turn run at the same time
-        self.read_only = read_only
-        # "worktree": each call runs in its own temporary git worktree (in parallel) and appends its diff
-        self.isolation = isolation
-
-    def spec(self) -> ToolSpec:
-        about = self.description or (
-            f"Hand a task to the {self.agent_name} agent and get its answer back. It sees nothing of this "
-            "conversation, only the task you write, so include what it needs: the goal, the files and facts "
-            "involved, constraints, and what to report back.")
-        return ToolSpec(name=self.name, description=about, parameters={
-            "type": "object",
-            "properties": {"task": {"type": "string", "description": (
-                "The complete task: what to do, the context it needs (files, names, decisions made), "
-                "and what its answer should contain")}},
-            "required": ["task"],
-            "additionalProperties": False,
-        })
-
-    def run(self, arguments: Dict[str, Any]) -> Any:
-        raise RuntimeError(f"agent tool '{self.name}' runs through call(), from an agent")
-
-    def call(self, arguments: Dict[str, Any], caller: Optional[Agent] = None) -> str:
-        from modulus.core.resources.tool import validate_arguments
-
-        task = validate_arguments(arguments, self.spec().parameters)["task"]
-        agent = self.agent
-        if agent is None:
-            raise RuntimeError(f"agent tool '{self.name}': agent '{self.agent_name}' wasn't built")
-        depth = (caller.depth if caller is not None else 0) + 1
-        if depth > MAX_AGENT_DEPTH:
-            raise ValueError(f"agents can hand tasks on at most {MAX_AGENT_DEPTH} levels deep: do this one yourself")
-        if caller is not None and agent.name in (*caller.chain, caller.name):
-            raise ValueError(f"{agent.name} is already working on a task higher up the chain: do this one yourself")
-        # A copy of its own: the same agent can take several tasks at once (several searches in one turn)
-        agent = agent.fork()
-
-        emit = caller.on_event if caller is not None else None
-        where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1}
-        if emit:
-            emit({"event": "step", **where, "depth": 1, "from": [caller.name]})
-        # Its events show nested under the caller; ones from agents it hands work to keep their own names
-        agent.on_event = (lambda event: emit({**where, **event, "depth": event.get("depth", 0) + 1})) if emit else None
-        agent.cancel = caller.cancel if caller is not None else None
-        agent.depth = depth
-        agent.chain = (*caller.chain, caller.name) if caller is not None else ()
-        # It spends from the caller's budget, and the caller's sees what it spent
-        agent.parent_budget = caller.budget if caller is not None else None
-        deadline = getattr(caller, "_deadline", None)
-        remaining = None if deadline is None else max(0.001, deadline - time.monotonic())
-        started = time.monotonic()
-        error = None
-        try:
-            with steering(None):
-                if self.isolation == "worktree":
-                    return self._run_in_worktree(agent, task, remaining)
-                return agent.message(task, save=False, timeout=remaining)
-        except Exception as e:
-            error = f"{type(e).__name__}: {e}"
-            raise
-        finally:
-            if emit:
-                emit({"event": "step_done", **where, "depth": 1, "elapsed": round(time.monotonic() - started, 3),
-                      "route": None, "next": [], "cost": agent.last_cost or None, **({"error": error} if error else {})})
-
-    def _run_in_worktree(self, agent: "Agent", task: str, remaining: Optional[float]) -> str:
-        """
-        Run the sub-agent in a detached temporary git worktree snapshotted from the current working
-        tree (including uncommitted edits and untracked files), then apply its diff back automatically.
-        """
-        base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
-        top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True)
-        if top.returncode != 0 or not top.stdout.strip():
-            return agent.message(task, save=False, timeout=remaining)
-        repo_root = top.stdout.strip()
-        with _WORKTREE_APPLY_LOCK:
-            snap_oid = _snapshot_working_tree(repo_root)
-        wt_dir = tempfile.mkdtemp(prefix="modulus-worktree-")
-        added = subprocess.run(["git", "-C", repo_root, "worktree", "add", "--detach", wt_dir, snap_oid],
-                               capture_output=True, text=True)
-        if added.returncode != 0:
-            shutil.rmtree(wt_dir, ignore_errors=True)
-            raise RuntimeError(f"couldn't create git worktree: {added.stderr.strip() or added.stdout.strip()}")
-        token = WORKSPACE_OVERRIDE.set(wt_dir)
-        diff_bytes = b""
-        changed_files: List[str] = []
-        try:
-            reply = agent.message(task, save=False, timeout=remaining)
-            subprocess.run(["git", "-C", wt_dir, "add", "-N", "."], capture_output=True, text=True)
-            diff_bytes = subprocess.run(["git", "-C", wt_dir, "diff", "--binary", snap_oid],
-                                        capture_output=True).stdout
-            names = subprocess.run(["git", "-C", wt_dir, "diff", "--name-only", snap_oid],
-                                   capture_output=True, text=True).stdout.strip()
-            if names:
-                changed_files = [line for line in names.splitlines() if line.strip()]
-        finally:
-            WORKSPACE_OVERRIDE.reset(token)
-            subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
-                           capture_output=True, text=True)
-            shutil.rmtree(wt_dir, ignore_errors=True)
-        if not diff_bytes.strip():
-            return reply
-        with _WORKTREE_APPLY_LOCK:
-            applied = subprocess.run(["git", "-C", repo_root, "apply", "--binary"],
-                                     input=diff_bytes, capture_output=True)
-        if applied.returncode == 0:
-            files_note = ", ".join(changed_files) if changed_files else "workspace"
-            return f"{reply}\n\n[worktree changes applied: {files_note}]"
-        err = (applied.stderr or applied.stdout).decode("utf-8", errors="replace").strip()
-        diff_text = diff_bytes.decode("utf-8", errors="replace").strip()
-        return f"{reply}\n\n[worktree patch failed to apply: {err}]\n```diff\n{diff_text}\n```"
 
 
 def _rebuild(messages: List[Message]) -> None:
