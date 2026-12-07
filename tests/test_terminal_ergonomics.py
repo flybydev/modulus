@@ -2029,5 +2029,68 @@ def test_double_ctrl_c_detaches_from_stuck_worker(monkeypatch):
     assert event.error == {"stopped": True, "message": "Stopped by user"}
 
 
+def test_parallel_view_renders_identical_activity_formatting():
+    gate = threading.Event()
+    saw_tool = threading.Event()
+    chat, _ = _chat()
+
+    def _push(node, text, session_id, on_event, event):
+        on_event({"event": "step", "flow": "code", "step": "rules", "type": "function", "depth": 0})
+        on_event({"event": "step_done", "flow": "code", "step": "rules", "type": "function", "depth": 0})
+        on_event({"event": "step", "flow": "code", "step": "lead", "agent": "coder", "depth": 0})
+        on_event({"event": "turn", "flow": "code", "step": "lead", "turn": 1, "max": 10})
+        on_event({"event": "delta", "flow": "code", "step": "lead", "kind": "text", "text": "Checking files."})
+        on_event({"event": "tool", "flow": "code", "step": "lead", "name": "run_command", "arguments": {"command": "ls"}})
+        saw_tool.set()
+        gate.wait(timeout=2.0)
+        on_event({"event": "tool_done", "flow": "code", "step": "lead", "name": "run_command", "result": "ok"})
+        on_event({"event": "turn_done", "flow": "code", "step": "lead", "input_tokens": 500, "output_tokens": 120, "cost": 0.02})
+        on_event({"event": "step_done", "flow": "code", "step": "lead", "agent": "coder", "depth": 0})
+        event.response = "Plan complete."
+        return event
+
+    chat.deployment.push = _push
+    chat.parallel_command("plan modularization")
+    assert saw_tool.wait(timeout=2.0)
+
+    chat._viewing_parallel = 1
+
+    def _snap():
+        with chat._input_lock:
+            return (
+                "",
+                [],
+                None,
+                {"parallel": chat._parallel_snapshot(), "viewing_parallel": chat._viewing_parallel},
+            )
+
+    host = Activity(Console(file=io.StringIO(), width=100, force_terminal=False), input_box=_snap)
+    buf = io.StringIO()
+    Console(file=buf, width=100, force_terminal=False).print(host._render())
+    running_out = buf.getvalue()
+
+    # Formatted Activity output, not raw "> step ..." / "> tool ..." lines
+    assert "> step rules" not in running_out
+    assert "> tool run_command" not in running_out
+    assert "⏺ rules" in running_out
+    assert "⏺ coder" in running_out
+    assert "run_command" in running_out
+    assert "rules ✓" in running_out
+
+    gate.set()
+    chat._parallel_runs[1]["thread"].join(timeout=2.0)
+
+    buf2 = io.StringIO()
+    Console(file=buf2, width=100, force_terminal=False).print(host._render())
+    done_out = buf2.getvalue()
+
+    assert "⏺" in done_out
+    assert "Plan complete." in done_out
+    assert "500 tokens sent" in done_out
+    assert "120 written" in done_out
+    assert "$0.02" in done_out
+
+
+
 
 

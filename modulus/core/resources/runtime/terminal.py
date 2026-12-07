@@ -291,13 +291,16 @@ class Activity:
     """
 
     def __init__(self, console: Console, show_thinking: bool = True, reports: Optional[TerminalReports] = None,
-                 input_box: Optional[Callable[[], Tuple[str, List[str]]]] = None):
+                 input_box: Optional[Callable[[], Tuple[str, List[str]]]] = None, capture: bool = False):
         self.console = console
         self.show_thinking = show_thinking
         # The terminal's tab status (OSC 7501), kept up to date with what's running
         self.reports = reports
         # Optional (draft, queued) supplier so the input box stays visible while a reply is running
         self.input_box = input_box
+        # When True, _emit captures Rich renderables in self.printed instead of printing to console
+        self.capture = capture
+        self.printed: List[Any] = []
         # Not on screen (a log file): each step gets the time it started, to follow a long run
         self.timestamps = not console.is_terminal
         self.running: List[Running] = []
@@ -334,6 +337,14 @@ class Activity:
         return any(p.get("id") == vp for p in (meta.get("parallel") or ()))
 
     def _emit(self, *args) -> None:
+        if self.capture:
+            if not args:
+                self.printed.append(Text(""))
+            elif len(args) == 1:
+                self.printed.append(args[0])
+            else:
+                self.printed.append(Group(*args))
+            return
         if self._is_viewing_parallel():
             self._buffered_prints.append(args)
             return
@@ -691,6 +702,38 @@ class Activity:
             parts.append(Text(""))
         p_status = viewed_task.get("status", "running")
         p_elapsed = duration(float(viewed_task.get("elapsed", 0.0)))
+        p_activity = viewed_task.get("activity")
+        if isinstance(p_activity, Activity):
+            with p_activity.lock:
+                printed = list(p_activity.printed)
+                live_parts = p_activity._render_main_content() if p_status == "running" else []
+            room = max(self.console.height - 16, LIVE_LINES)
+            if len(printed) > room:
+                parts.append(Text(f"  … {len(printed) - room} earlier lines", style="dim"))
+            parts.extend(printed[-room:])
+            if p_status == "running":
+                parts.extend(live_parts)
+            elif p_status == "done":
+                p_res = (viewed_task.get("result") or "").strip()
+                if p_res:
+                    parts.append(Text(""))
+                    grid = Table.grid(padding=(0, 1))
+                    grid.add_column(width=1, no_wrap=True)
+                    grid.add_column()
+                    grid.add_row(Text("⏺", style=f"bold {ACCENT}"), Markdown(p_res))
+                    parts.append(grid)
+                footer = [p_elapsed, f"{p_activity.steps} step{'s' if p_activity.steps != 1 else ''}"]
+                if p_activity.input_tokens:
+                    footer.append(f"{tokens(p_activity.input_tokens)} tokens sent")
+                if p_activity.output_tokens:
+                    footer.append(f"{tokens(p_activity.output_tokens)} written")
+                if p_activity.cost:
+                    footer.append(money(p_activity.cost))
+                parts.append(Text("  " + " · ".join(footer), style="dim"))
+            else:
+                p_err = (viewed_task.get("error") or p_status).strip()
+                parts.append(Text.assemble(("⏺ ", "red"), (p_err, "red")))
+            return parts
         p_history = viewed_task.get("history") or []
         room = max(self.console.height - 14, LIVE_LINES)
         if len(p_history) > room:
@@ -1619,6 +1662,7 @@ class TerminalChat:
                 "input_tokens": info.get("input_tokens", 0),
                 "output_tokens": info.get("output_tokens", 0),
                 "cost": info.get("cost", 0.0),
+                "activity": info.get("activity"),
             })
         return out
 
@@ -1795,6 +1839,7 @@ class TerminalChat:
         if not self._limit(event):
             return
 
+        p_activity = Activity(self.console, show_thinking=self.show_thinking, capture=True)
         with self._input_lock:
             self._parallel_seq += 1
             pid = self._parallel_seq
@@ -1815,49 +1860,14 @@ class TerminalChat:
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cost": 0.0,
+                "activity": p_activity,
             }
             self._parallel_runs[pid] = info
 
         run_session = f"{self.session_id}-p{pid}"
 
         def _on_parallel_event(e: Dict[str, Any]) -> None:
-            ev = e.get("event") or ""
-            with self._input_lock:
-                if info["status"] != "running":
-                    return
-                if ev in ("tool", "step", "turn_done"):
-                    _flush_partial(info)
-                if ev == "delta":
-                    if e.get("kind") == "thinking":
-                        info["doing"] = "thinking"
-                        if not info["live_text"]:
-                            info["live_text"] = (info["live_text"] + (e.get("text") or ""))[-2000:]
-                    else:
-                        info["doing"] = "writing"
-                        info["live_text"] = (info["live_text"] + (e.get("text") or ""))[-2000:]
-                        info["partial"] += e.get("text") or ""
-                elif ev == "tool":
-                    name = e.get("name") or "tool"
-                    info["doing"] = f"running {name}"
-                    info["history"].append(f"> tool {name}")
-                    info["events"].append(f"tool {name}")
-                    if len(info["events"]) > 30:
-                        info["events"] = info["events"][-30:]
-                elif ev == "tool_done":
-                    info["doing"] = "thinking"
-                elif ev == "turn":
-                    info["doing"] = "thinking"
-                elif ev == "step":
-                    step = e.get("step") or e.get("agent") or "step"
-                    info["doing"] = f"step {step}"
-                    info["history"].append(f"> step {step}")
-                    info["events"].append(f"step {step}")
-                    if len(info["events"]) > 30:
-                        info["events"] = info["events"][-30:]
-                elif ev == "turn_done":
-                    info["input_tokens"] += int(e.get("input_tokens") or 0)
-                    info["output_tokens"] += int(e.get("output_tokens") or 0)
-                    info["cost"] += float(e.get("cost") or 0.0)
+            self._handle_parallel_event(info, e)
 
         def _worker():
             try:
@@ -1905,6 +1915,52 @@ class TerminalChat:
             info["thread"] = thread
         thread.start()
         self.console.print(Text(f"  ⏺ [parallel #{pid}] started: {clip(prompt, 100)}", style="cyan"))
+
+    def _handle_parallel_event(self, info: Dict[str, Any], e: Dict[str, Any]) -> None:
+        """Forward a parallel task's event to its Activity and update summary fields."""
+        with self._input_lock:
+            if info["status"] != "running":
+                return
+            p_activity = info.get("activity")
+        if isinstance(p_activity, Activity):
+            p_activity.on_event(e)
+        ev = e.get("event") or ""
+        with self._input_lock:
+            if info["status"] != "running":
+                return
+            if ev in ("tool", "step", "turn_done"):
+                _flush_partial(info)
+            if ev == "delta":
+                if e.get("kind") == "thinking":
+                    info["doing"] = "thinking"
+                    if not info["live_text"]:
+                        info["live_text"] = (info["live_text"] + (e.get("text") or ""))[-2000:]
+                else:
+                    info["doing"] = "writing"
+                    info["live_text"] = (info["live_text"] + (e.get("text") or ""))[-2000:]
+                    info["partial"] += e.get("text") or ""
+            elif ev == "tool":
+                name = e.get("name") or "tool"
+                info["doing"] = f"running {name}"
+                info["history"].append(f"> tool {name}")
+                info["events"].append(f"tool {name}")
+                if len(info["events"]) > 30:
+                    info["events"] = info["events"][-30:]
+            elif ev == "tool_done":
+                info["doing"] = "thinking"
+            elif ev == "turn":
+                info["doing"] = "thinking"
+            elif ev == "step":
+                step = e.get("step") or e.get("agent") or "step"
+                info["doing"] = f"step {step}"
+                info["history"].append(f"> step {step}")
+                info["events"].append(f"step {step}")
+                if len(info["events"]) > 30:
+                    info["events"] = info["events"][-30:]
+            elif ev == "turn_done":
+                info["input_tokens"] += int(e.get("input_tokens") or 0)
+                info["output_tokens"] += int(e.get("output_tokens") or 0)
+                info["cost"] += float(e.get("cost") or 0.0)
 
     def _restore_parallel_runs(self) -> None:
         """Restore completed parallel tasks and resume unfinished ones belonging to this session."""
@@ -1964,6 +2020,7 @@ class TerminalChat:
             event = deployment.new_event(record.data.get("node") or self.node)
             if not self._limit(event):
                 continue
+            p_activity = Activity(self.console, show_thinking=self.show_thinking, capture=True)
             info: Dict[str, Any] = {
                 "id": pid,
                 "prompt": prompt_text,
@@ -1982,39 +2039,14 @@ class TerminalChat:
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "cost": float(record.data.get("cost") or 0.0),
+                "activity": p_activity,
             }
             with self._input_lock:
                 self._parallel_runs[pid] = info
 
             def _make_worker(rec_id: str, p_id: int, p_info: Dict[str, Any], p_event: Any):
                 def _on_ev(e: Dict[str, Any]) -> None:
-                    ev = e.get("event") or ""
-                    with self._input_lock:
-                        if p_info["status"] != "running":
-                            return
-                        if ev in ("tool", "step", "turn_done"):
-                            _flush_partial(p_info)
-                        if ev == "delta":
-                            if e.get("kind") == "thinking":
-                                p_info["doing"] = "thinking"
-                            else:
-                                p_info["doing"] = "writing"
-                                p_info["partial"] += e.get("text") or ""
-                            p_info["live_text"] = (p_info["live_text"] + (e.get("text") or ""))[-2000:]
-                        elif ev == "tool":
-                            name = e.get("name") or "tool"
-                            p_info["doing"] = f"running {name}"
-                            p_info["history"].append(f"> tool {name}")
-                            p_info["events"].append(f"tool {name}")
-                        elif ev == "step":
-                            step = e.get("step") or e.get("agent") or "step"
-                            p_info["doing"] = f"step {step}"
-                            p_info["history"].append(f"> step {step}")
-                            p_info["events"].append(f"step {step}")
-                        elif ev == "turn_done":
-                            p_info["input_tokens"] += int(e.get("input_tokens") or 0)
-                            p_info["output_tokens"] += int(e.get("output_tokens") or 0)
-                            p_info["cost"] += float(e.get("cost") or 0.0)
+                    self._handle_parallel_event(p_info, e)
 
                 def _run() -> None:
                     try:
