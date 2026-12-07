@@ -598,15 +598,15 @@ class Activity:
         finally:
             self.lock.release()
 
-    def _render(self):
-        """The status: what the model is writing, the steps so far, what's happening and the totals."""
+    def _render_main_content(self) -> List[Any]:
+        """Render the main agent (or selected subagent) content pane."""
         if self.running:
             active_idx = self.view_index if (self.view_index is not None and 0 <= self.view_index < len(self.running)) else len(self.running) - 1
             state = self.running[active_idx]
         else:
             active_idx = 0
             state = None
-        parts = []
+        parts: List[Any] = []
         if len(self.running) > 1:
             bar = Text("  agents (↓ switch): ", style="dim")
             for idx, r in enumerate(self.running):
@@ -652,167 +652,189 @@ class Activity:
         doing.append(f"\n  {' · '.join(details)}", style="dim")
         self.spinner.update(text=doing)
         parts.append(self.spinner)
-        if self.input_box is not None:
-            box = self.input_box()
-            draft, queued = box[0], box[1]
-            selected = box[2] if len(box) > 2 else None
-            meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
-            cursor = max(0, min(int(meta.get("cursor", len(draft))), len(draft)))
-            slash_idx = int(meta.get("slash_idx", 0))
-            slash_dismissed = bool(meta.get("slash_dismissed", False))
-            history_pos = meta.get("history_pos")
-            btw = meta.get("btw")
-            parallel = meta.get("parallel") or []
-            selected_parallel = meta.get("selected_parallel")
-            viewing_parallel = meta.get("viewing_parallel")
-            viewed_task = next((t for t in parallel if t.get("id") == viewing_parallel), None) if viewing_parallel is not None else None
-            if viewed_task is not None:
-                # Full switch to the selected parallel task: show only its own prompt,
-                # history, and output with no reference to the main agent or other tasks.
-                parts = []
-                p_prompt = (viewed_task.get("prompt") or "").strip()
-                if p_prompt:
-                    parts.append(Text.assemble(("> ", "bold"), (p_prompt, "")))
-                    parts.append(Text(""))
-                p_status = viewed_task.get("status", "running")
-                p_elapsed = duration(float(viewed_task.get("elapsed", 0.0)))
-                p_history = viewed_task.get("history") or []
-                room = max(self.console.height - 6, LIVE_LINES)
-                for ln in p_history[-room:]:
-                    if ln.startswith("> "):
-                        parts.append(Text(ln, style="dim"))
-                    else:
-                        parts.append(Text(ln))
-                if p_status == "running":
-                    p_doing = viewed_task.get("doing") or "running"
-                    p_details = [p_elapsed]
-                    if viewed_task.get("input_tokens"):
-                        p_details.append(f"↑ {tokens(int(viewed_task['input_tokens']))} sent")
-                    if viewed_task.get("output_tokens"):
-                        p_details.append(f"↓ {tokens(int(viewed_task['output_tokens']))}")
-                    if viewed_task.get("cost"):
-                        p_details.append(money(float(viewed_task["cost"])))
-                    parts.append(Text(""))
-                    parts.append(Text.assemble(
-                        ("● ", "cyan"),
-                        (p_doing, ""),
-                        (f"  · {' · '.join(p_details)}", "dim"),
-                    ))
-                elif p_status == "done":
-                    if not p_history:
-                        p_res = (viewed_task.get("result") or "").strip() or "(no output)"
-                        parts.append(Text(p_res))
-                else:
-                    p_err = (viewed_task.get("error") or p_status).strip()
-                    parts.append(Text(p_err, style="red"))
-                return Group(*parts)
-            if selected is not None and not (0 <= selected < len(queued)):
-                selected = None
-            start = 0 if selected is None or len(queued) <= 3 else max(0, min(selected - 1, len(queued) - 3))
-            end = min(len(queued), start + 3)
-            if start > 0:
-                parts.append(Text(f"  … {start} earlier queued", style="dim"))
-            for idx in range(start, end):
-                msg = queued[idx]
-                clipped = clip(msg.replace("\n", " "), max(self.console.width - 12, 10))
-                if idx == selected:
-                    parts.append(Text.assemble(("▸ queued: ", f"bold {ACCENT}"), (clipped, "")))
-                else:
-                    parts.append(Text.assemble(("  queued: ", "dim bold"), (clipped, "dim")))
-            if end < len(queued):
-                parts.append(Text(f"  … and {len(queued) - end} more queued", style="dim"))
-            if history_pos is not None:
-                parts.append(Rule(title=f"History {history_pos[0]}/{history_pos[1]}", style="dim"))
+        return parts
+
+    def _render_parallel_content(self, viewed_task: Dict[str, Any]) -> List[Any]:
+        """Render a parallel task's content pane (same UI chrome sits below it)."""
+        parts: List[Any] = []
+        p_prompt = (viewed_task.get("prompt") or "").strip()
+        if p_prompt:
+            parts.append(Text.assemble(("> ", "bold"), (p_prompt, "")))
+            parts.append(Text(""))
+        p_status = viewed_task.get("status", "running")
+        p_elapsed = duration(float(viewed_task.get("elapsed", 0.0)))
+        p_history = viewed_task.get("history") or []
+        room = max(self.console.height - 14, LIVE_LINES)
+        if len(p_history) > room:
+            parts.append(Text(f"  … {len(p_history) - room} earlier lines", style="dim"))
+        for ln in p_history[-room:]:
+            if ln.startswith("> "):
+                parts.append(Text(ln, style="dim"))
             else:
-                parts.append(Rule(style="dim"))
-            prompt_label = (f"edit [{selected + 1}/{len(queued)}]> ", f"bold {ACCENT}") if selected is not None else ("> ", "bold")
-            if cursor < len(draft):
-                parts.append(Text.assemble(prompt_label, (draft[:cursor], ""), (draft[cursor], "reverse"), (draft[cursor + 1:], "")))
+                parts.append(Text(ln))
+        if p_status == "running":
+            p_doing = viewed_task.get("doing") or "running"
+            p_details = [p_elapsed]
+            if viewed_task.get("input_tokens"):
+                p_details.append(f"↑ {tokens(int(viewed_task['input_tokens']))} sent")
+            if viewed_task.get("output_tokens"):
+                p_details.append(f"↓ {tokens(int(viewed_task['output_tokens']))}")
+            if viewed_task.get("cost"):
+                p_details.append(money(float(viewed_task["cost"])))
+            parts.append(Text(""))
+            parts.append(Text.assemble(
+                ("● ", "cyan"),
+                (p_doing, ""),
+                (f"  · {' · '.join(p_details)}", "dim"),
+            ))
+        elif p_status == "done":
+            if not p_history:
+                p_res = (viewed_task.get("result") or "").strip() or "(no output)"
+                parts.append(Text(p_res))
+        else:
+            p_err = (viewed_task.get("error") or p_status).strip()
+            parts.append(Text(p_err, style="red"))
+        return parts
+
+    def _render_input_chrome(self, box, viewed_task: Optional[Dict[str, Any]]) -> List[Any]:
+        """Render the shared input box, queued messages, hints, parallel tasks list, and btw panel."""
+        parts: List[Any] = []
+        draft, queued = box[0], box[1]
+        selected = box[2] if len(box) > 2 else None
+        meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
+        cursor = max(0, min(int(meta.get("cursor", len(draft))), len(draft)))
+        slash_idx = int(meta.get("slash_idx", 0))
+        slash_dismissed = bool(meta.get("slash_dismissed", False))
+        history_pos = meta.get("history_pos")
+        btw = meta.get("btw")
+        parallel = meta.get("parallel") or []
+        selected_parallel = meta.get("selected_parallel")
+        viewing_parallel = meta.get("viewing_parallel")
+        if selected is not None and not (0 <= selected < len(queued)):
+            selected = None
+        start = 0 if selected is None or len(queued) <= 3 else max(0, min(selected - 1, len(queued) - 3))
+        end = min(len(queued), start + 3)
+        if start > 0:
+            parts.append(Text(f"  … {start} earlier queued", style="dim"))
+        for idx in range(start, end):
+            msg = queued[idx]
+            clipped = clip(msg.replace("\n", " "), max(self.console.width - 12, 10))
+            if idx == selected:
+                parts.append(Text.assemble(("▸ queued: ", f"bold {ACCENT}"), (clipped, "")))
             else:
-                parts.append(Text.assemble(prompt_label, (draft, ""), ("█", "dim")))
+                parts.append(Text.assemble(("  queued: ", "dim bold"), (clipped, "dim")))
+        if end < len(queued):
+            parts.append(Text(f"  … and {len(queued) - end} more queued", style="dim"))
+        if history_pos is not None:
+            parts.append(Rule(title=f"History {history_pos[0]}/{history_pos[1]}", style="dim"))
+        else:
             parts.append(Rule(style="dim"))
-            if selected is None and not slash_dismissed and draft.startswith("/") and " " not in draft:
-                matches = _match_slash_commands(draft)
-                if matches:
-                    sel_m = slash_idx % len(matches)
-                    w_desc = max(self.console.width - 28, 10)
-                    for m_idx, (cmd, desc, ms, me) in enumerate(matches[:6]):
-                        row = Text()
-                        if m_idx == sel_m:
-                            row.append("  ▸ ", style=f"bold {ACCENT}")
-                        else:
-                            row.append("    ", style="dim")
-                        if ms > 0:
-                            row.append(cmd[:ms], style="")
-                        if me > ms:
-                            row.append(cmd[ms:me], style="bold")
-                        if me < len(cmd):
-                            row.append(cmd[me:], style="")
-                        if desc:
-                            row.append("  " + clip(desc, w_desc), style="dim")
-                        parts.append(row)
-            if selected is not None:
-                hint = "  enter saves · ↑/↓ select · ctrl/alt+↑/↓ reorder · esc cancel"
-            elif selected_parallel is not None:
-                hint = "  ↑/↓ select task · enter view · x stop · d dismiss · esc back"
-            elif viewed_task is not None:
-                hint = "  viewing parallel task · ↓ select tasks · esc return to main"
-            elif queued:
-                hint = "  enter queues message · ↑/↓ edit queued · ctrl+o sends now · ctrl+c stops"
-            elif parallel:
-                hint = "  enter queues message · ↓ parallel tasks · ctrl+o sends now · ctrl+c stops"
-            else:
-                hint = "  enter queues message · ctrl+o sends now · ctrl+c stops reply"
-            parts.append(Text(hint, style="dim"))
-            if parallel:
-                parts.append(Text("  parallel tasks:", style="dim"))
-                sel_pos = next((i for i, t in enumerate(parallel) if t.get("id") == selected_parallel), None)
-                p_start = 0 if sel_pos is None or len(parallel) <= 5 else max(0, min(sel_pos - 2, len(parallel) - 5))
-                p_end = min(len(parallel), p_start + 5)
-                if p_start > 0:
-                    parts.append(Text(f"    … {p_start} earlier", style="dim"))
-                w_p = max(self.console.width - 36, 10)
-                for t in parallel[p_start:p_end]:
-                    tid = t.get("id")
-                    t_status = t.get("status", "running")
-                    t_elapsed = duration(float(t.get("elapsed", 0.0)))
-                    glyph = "●" if t_status == "running" else ("✓" if t_status == "done" else "✕")
-                    g_style = "cyan" if t_status == "running" else ("green" if t_status == "done" else "red")
-                    is_sel = tid == selected_parallel
-                    is_view = tid == viewing_parallel
+        prompt_label = (f"edit [{selected + 1}/{len(queued)}]> ", f"bold {ACCENT}") if selected is not None else ("> ", "bold")
+        if cursor < len(draft):
+            parts.append(Text.assemble(prompt_label, (draft[:cursor], ""), (draft[cursor], "reverse"), (draft[cursor + 1:], "")))
+        else:
+            parts.append(Text.assemble(prompt_label, (draft, ""), ("█", "dim")))
+        parts.append(Rule(style="dim"))
+        if selected is None and not slash_dismissed and draft.startswith("/") and " " not in draft:
+            matches = _match_slash_commands(draft)
+            if matches:
+                sel_m = slash_idx % len(matches)
+                w_desc = max(self.console.width - 28, 10)
+                for m_idx, (cmd, desc, ms, me) in enumerate(matches[:6]):
                     row = Text()
-                    row.append("  ▸ " if is_sel else "    ", style=f"bold {ACCENT}" if is_sel else "dim")
-                    row.append(f"{glyph} ", style=g_style)
-                    row.append(f"#{tid} ", style=f"bold {ACCENT}" if is_sel else "bold")
-                    t_doing = f" · {t['doing']}" if t_status == "running" and t.get("doing") else ""
-                    row.append(f"[{t_status} {t_elapsed}{t_doing}] ", style=g_style)
-                    row.append(clip(t.get("prompt", "").replace("\n", " "), w_p), style="" if is_sel else "dim")
-                    if is_view:
-                        row.append(" [viewing]", style=f"bold {ACCENT}")
+                    if m_idx == sel_m:
+                        row.append("  ▸ ", style=f"bold {ACCENT}")
+                    else:
+                        row.append("    ", style="dim")
+                    if ms > 0:
+                        row.append(cmd[:ms], style="")
+                    if me > ms:
+                        row.append(cmd[ms:me], style="bold")
+                    if me < len(cmd):
+                        row.append(cmd[me:], style="")
+                    if desc:
+                        row.append("  " + clip(desc, w_desc), style="dim")
                     parts.append(row)
-                if p_end < len(parallel):
-                    parts.append(Text(f"    … and {len(parallel) - p_end} more", style="dim"))
-            if btw:
-                status = btw.get("status", "running")
-                border = "cyan" if status == "running" else ("green" if status == "done" else "red")
-                q_title = clip(btw.get("question", ""), max(self.console.width - 24, 10))
-                if status == "running":
-                    title = f"[btw] {q_title} (running)"
-                    body_text = "Thinking…"
-                else:
-                    elapsed_s = duration(float(btw.get("elapsed", 0.0)))
-                    title = f"[btw] {q_title} ({elapsed_s})"
-                    raw_ans = (btw.get("answer") or "").strip() or ("(no output)" if status == "done" else "failed")
-                    w_body = max(self.console.width - 8, 10)
-                    body_lines = [clip(ln, w_body) for ln in raw_ans.splitlines()[:6]]
-                    body_text = "\n".join(body_lines)
-                parts.append(Panel(
-                    Text(body_text, style="dim" if status == "running" else ""),
-                    title=title,
-                    subtitle="esc to dismiss",
-                    border_style=border,
-                    padding=(0, 1),
-                ))
+        if selected is not None:
+            hint = "  enter saves · ↑/↓ select · ctrl/alt+↑/↓ reorder · esc cancel"
+        elif selected_parallel is not None:
+            hint = "  ↑/↓ select task · enter view · x stop · d dismiss · esc back"
+        elif viewed_task is not None:
+            hint = "  viewing parallel task · ←/→ switch · ↓ select tasks · esc return to main"
+        elif queued:
+            hint = "  enter queues message · ↑/↓ edit queued · ctrl+o sends now · ctrl+c stops"
+        elif parallel:
+            hint = "  enter queues message · ↓ parallel tasks · ctrl+o sends now · ctrl+c stops"
+        else:
+            hint = "  enter queues message · ctrl+o sends now · ctrl+c stops reply"
+        parts.append(Text(hint, style="dim"))
+        if parallel:
+            parts.append(Text("  parallel tasks:", style="dim"))
+            sel_pos = next((i for i, t in enumerate(parallel) if t.get("id") == selected_parallel), None)
+            p_start = 0 if sel_pos is None or len(parallel) <= 5 else max(0, min(sel_pos - 2, len(parallel) - 5))
+            p_end = min(len(parallel), p_start + 5)
+            if p_start > 0:
+                parts.append(Text(f"    … {p_start} earlier", style="dim"))
+            w_p = max(self.console.width - 36, 10)
+            for t in parallel[p_start:p_end]:
+                tid = t.get("id")
+                t_status = t.get("status", "running")
+                t_elapsed = duration(float(t.get("elapsed", 0.0)))
+                glyph = "●" if t_status == "running" else ("✓" if t_status == "done" else "✕")
+                g_style = "cyan" if t_status == "running" else ("green" if t_status == "done" else "red")
+                is_sel = tid == selected_parallel
+                is_view = tid == viewing_parallel
+                row = Text()
+                row.append("  ▸ " if is_sel else "    ", style=f"bold {ACCENT}" if is_sel else "dim")
+                row.append(f"{glyph} ", style=g_style)
+                row.append(f"#{tid} ", style=f"bold {ACCENT}" if is_sel else "bold")
+                t_doing = f" · {t['doing']}" if t_status == "running" and t.get("doing") else ""
+                row.append(f"[{t_status} {t_elapsed}{t_doing}] ", style=g_style)
+                row.append(clip(t.get("prompt", "").replace("\n", " "), w_p), style="" if is_sel else "dim")
+                if is_view:
+                    row.append(" [viewing]", style=f"bold {ACCENT}")
+                parts.append(row)
+            if p_end < len(parallel):
+                parts.append(Text(f"    … and {len(parallel) - p_end} more", style="dim"))
+        if btw:
+            status = btw.get("status", "running")
+            border = "cyan" if status == "running" else ("green" if status == "done" else "red")
+            q_title = clip(btw.get("question", ""), max(self.console.width - 24, 10))
+            if status == "running":
+                title = f"[btw] {q_title} (running)"
+                body_text = "Thinking…"
+            else:
+                elapsed_s = duration(float(btw.get("elapsed", 0.0)))
+                title = f"[btw] {q_title} ({elapsed_s})"
+                raw_ans = (btw.get("answer") or "").strip() or ("(no output)" if status == "done" else "failed")
+                w_body = max(self.console.width - 8, 10)
+                body_lines = [clip(ln, w_body) for ln in raw_ans.splitlines()[:6]]
+                body_text = "\n".join(body_lines)
+            parts.append(Panel(
+                Text(body_text, style="dim" if status == "running" else ""),
+                title=title,
+                subtitle="esc to dismiss",
+                border_style=border,
+                padding=(0, 1),
+            ))
+        return parts
+
+    def _render(self):
+        """Render the active view's content pane above the shared input chrome."""
+        box = self.input_box() if self.input_box is not None else None
+        viewed_task = None
+        if box is not None:
+            meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
+            parallel = meta.get("parallel") or []
+            viewing_parallel = meta.get("viewing_parallel")
+            if viewing_parallel is not None:
+                viewed_task = next((t for t in parallel if t.get("id") == viewing_parallel), None)
+        if viewed_task is not None:
+            parts = self._render_parallel_content(viewed_task)
+        else:
+            parts = self._render_main_content()
+        if box is not None:
+            parts.extend(self._render_input_chrome(box, viewed_task))
         return Group(*parts)
 
 
@@ -1017,6 +1039,8 @@ class TerminalChat:
         else:
             sys.stdout.write("\r\x1b[J")
         sys.stdout.flush()
+        if text == "\x00__view_parallel__":
+            return text
         if text.strip():
             lines = text.splitlines() or [text]
             self.console.print(Text("> " + "\n  ".join(lines), style="bold"))
@@ -1409,6 +1433,8 @@ class TerminalChat:
         old_term = termios.tcgetattr(fd)
         try:
             tty.setcbreak(fd)
+            sys.stdout.write("\x1b[?2004h")
+            sys.stdout.flush()
             with self._input_lock:
                 self._in_watch = True
             with Live(activity, console=self.console, refresh_per_second=12, screen=True,
@@ -1434,6 +1460,8 @@ class TerminalChat:
         finally:
             with self._input_lock:
                 self._in_watch = False
+            sys.stdout.write("\x1b[?2004l")
+            sys.stdout.flush()
             termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
 
     # ---------- messages and commands ----------
