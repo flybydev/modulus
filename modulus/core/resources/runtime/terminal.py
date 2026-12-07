@@ -2230,7 +2230,7 @@ class TerminalChat:
                 return
             label = active if active is not None else "default"
             self.console.print(Text(f"  Active profile: {label}", style="dim"))
-            if not self.interactive:
+            if not self.interactive or self._in_watch:
                 for name in sorted(profiles):
                     marker = "* " if name == active else "  "
                     summary = ", ".join(f"{k}={_safe_profile_value(k, v)}" for k, v in profiles[name].items())
@@ -2646,7 +2646,7 @@ class TerminalChat:
         cmd = parts[0].lower()
         if cmd in ("/new", "/compact", "/undo", "/resume", "/quit", "/exit", "/q"):
             return False
-        if cmd in ("/sessions", "/profile"):
+        if cmd == "/sessions":
             return len(parts) == 1
         return True
 

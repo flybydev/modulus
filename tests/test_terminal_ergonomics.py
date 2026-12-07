@@ -645,7 +645,7 @@ def test_btw_command_runs_in_isolated_session_and_prints_reply():
 def test_feed_key_runs_non_interfering_commands_immediately_and_queues_rest():
     chat, buf = _chat()
     # Non-interfering commands go to _immediate_commands, not _queued
-    chat._feed_key("/btw quick question\r/cost\r/thinking\r/sessions\r/profile\r!echo hi\r")
+    chat._feed_key("/btw quick question\r/cost\r/thinking\r/sessions\r/profile\r/profile fast\r!echo hi\r")
     assert list(chat._queued) == []
     assert list(chat._immediate_commands) == [
         "/btw quick question",
@@ -653,11 +653,12 @@ def test_feed_key_runs_non_interfering_commands_immediately_and_queues_rest():
         "/thinking",
         "/sessions",
         "/profile",
+        "/profile fast",
         "!echo hi",
     ]
 
     # Interfering commands and normal messages stay in _queued
-    chat._feed_key("/new\r/compact\r/undo\r/resume\r/quit\r/sessions 2\r/profile fast\rnormal msg\r")
+    chat._feed_key("/new\r/compact\r/undo\r/resume\r/quit\r/sessions 2\rnormal msg\r")
     assert list(chat._queued) == [
         "/new",
         "/compact",
@@ -665,9 +666,33 @@ def test_feed_key_runs_non_interfering_commands_immediately_and_queues_rest():
         "/resume",
         "/quit",
         "/sessions 2",
-        "/profile fast",
         "normal msg",
     ]
+
+
+def test_profile_command_lists_without_picker_while_busy():
+    from types import SimpleNamespace
+    from io import StringIO
+    from rich.console import Console
+
+    switched = []
+    source = SimpleNamespace(
+        profile=None,
+        profiles=lambda: {"claude": {"model": "claude-sonnet"}, "fast": {"model": "gemini-flash"}},
+        set_profile=lambda target: (switched.append(target), {"ok": True})[1],
+    )
+    buf = StringIO()
+    chat = TerminalChat(source, node="chat", console=Console(file=buf, force_terminal=False))
+    chat.interactive = True
+    chat._in_watch = True
+    chat._choose = lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("_choose must not run while busy"))
+
+    chat.profile_command([])
+    out = buf.getvalue()
+    assert "Active profile: default" in out
+    assert "claude" in out
+    assert "fast" in out
+    assert switched == []
 
 
 def test_drain_immediate_commands_runs_commands_and_syncs_thinking():
