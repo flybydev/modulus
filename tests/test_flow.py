@@ -706,3 +706,117 @@ def test_flow_isolation_worktree_deletes_merged_branch_and_detached_head(tmp_pat
         check=True, capture_output=True, text=True,
     ).stdout.strip()
     assert remaining == ""
+
+
+def _init_git_repo(repo: Path):
+    import subprocess
+    subprocess.run(["git", "-C", str(repo), "init"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "t@t"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "t"], check=True, capture_output=True)
+    (repo / "a.txt").write_text("line1\n")
+    (repo / "b.txt").write_text("b1\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def test_merge_flow_branch_with_dirty_origin_preserves_edits(tmp_path):
+    import subprocess
+    from modulus.core.resources.flow import merge_flow_branch
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    orig_br = _init_git_repo(repo)
+
+    wt = tmp_path / "wt1"
+    branch = "modulus/code-dirty1"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", branch, str(wt), "HEAD"],
+                   check=True, capture_output=True)
+    (wt / "a.txt").write_text("line1-from-branch\n")
+    subprocess.run(["git", "-C", str(wt), "add", "a.txt"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt), "commit", "-m", "update a"], check=True, capture_output=True)
+
+    # Dirty the origin checkout with both tracked and untracked edits
+    (repo / "b.txt").write_text("b1-uncommitted\n")
+    (repo / "notes.txt").write_text("wip\n")
+
+    ok, msg = merge_flow_branch(str(repo), orig_br, branch, worktree=str(wt))
+    assert ok, msg
+    assert (repo / "a.txt").read_text() == "line1-from-branch\n"
+    assert (repo / "b.txt").read_text() == "b1-uncommitted\n"
+    assert (repo / "notes.txt").read_text() == "wip\n"
+    remaining = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--list", branch],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert remaining == ""
+    subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+
+
+def test_merge_flow_branch_dirty_origin_conflict_rolls_back(tmp_path):
+    import subprocess
+    from modulus.core.resources.flow import merge_flow_branch
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    orig_br = _init_git_repo(repo)
+
+    wt = tmp_path / "wt2"
+    branch = "modulus/code-conflict1"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", branch, str(wt), "HEAD"],
+                   check=True, capture_output=True)
+    (wt / "a.txt").write_text("from-branch\n")
+    subprocess.run(["git", "-C", str(wt), "add", "a.txt"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(wt), "commit", "-m", "branch edit"], check=True, capture_output=True)
+
+    # Conflicting uncommitted edit on the same line in origin
+    (repo / "a.txt").write_text("from-user-uncommitted\n")
+
+    ok, msg = merge_flow_branch(str(repo), orig_br, branch, worktree=str(wt))
+    assert not ok
+    assert "conflict" in msg.lower()
+    assert (repo / "a.txt").read_text() == "from-user-uncommitted\n"
+    remaining = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--list", branch],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert branch in remaining
+    subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+
+
+def test_merge_flow_branch_concurrent_merges_serialize(tmp_path):
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+    from modulus.core.resources.flow import merge_flow_branch
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    orig_br = _init_git_repo(repo)
+
+    branches = []
+    for i in range(3):
+        wt = tmp_path / f"wt_{i}"
+        br = f"modulus/code-conc{i}"
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", br, str(wt), "HEAD"],
+                       check=True, capture_output=True)
+        (wt / f"f{i}.txt").write_text(f"content-{i}\n")
+        subprocess.run(["git", "-C", str(wt), "add", f"f{i}.txt"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(wt), "commit", "-m", f"add f{i}"], check=True, capture_output=True)
+        branches.append((br, wt))
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(lambda bw: merge_flow_branch(str(repo), orig_br, bw[0], worktree=str(bw[1])), branches))
+
+    for ok, msg in results:
+        assert ok, msg
+    for i, (br, wt) in enumerate(branches):
+        assert (repo / f"f{i}.txt").read_text() == f"content-{i}\n"
+        remaining = subprocess.run(
+            ["git", "-C", str(repo), "branch", "--list", br],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        assert remaining == ""
+        subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)

@@ -2431,6 +2431,31 @@ def environment_brief() -> str:
     return "\n\n".join(parts)
 
 
+def merge_to_origin() -> str:
+    """
+    Merge the current isolated flow branch into the user's origin branch and delete the flow branch.
+    Serializes merges across concurrent sessions and /parallel tasks, and safely stashes/restores
+    uncommitted changes in the origin checkout. Commit your tested changes on the flow branch first.
+    """
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+    from modulus.core.resources.flow import merge_flow_branch
+
+    orig_ws = ORIGIN_WORKSPACE.get()
+    orig_br = ORIGIN_BRANCH.get()
+    if not orig_ws or not orig_br:
+        return "Not running in an isolated flow worktree; nothing to merge."
+    if not _is_git():
+        return "Workspace is not a git repository."
+    branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
+    if not branch or branch == orig_br:
+        return f"Current branch ({branch or 'detached HEAD'}) is not a separate flow branch."
+    status = _run(["git", "status", "--porcelain"], 30)[1].strip()
+    if status:
+        return "Uncommitted changes remain in the flow worktree; commit them before calling merge_to_origin."
+    ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(workspace()))
+    return msg if ok else f"Merge failed: {msg}"
+
+
 def now() -> str:
     """The workspace right now, added to each request the coding agents get: branch, uncommitted changes, recent commits, the todo list."""
     root = workspace()
@@ -2445,8 +2470,8 @@ def now() -> str:
         orig_ws = ORIGIN_WORKSPACE.get()
         if orig_br and orig_ws and orig_br != branch:
             parts.append(f"Origin branch: {orig_br} (in {orig_ws}). "
-                         f"When your changes are tested and ready, commit them on {branch}, merge {branch} into {orig_br}, "
-                         f"and delete {branch} (or delete it once an experiment/test is done).")
+                         f"When your changes are tested and ready, commit them on {branch} and call merge_to_origin "
+                         f"to merge {branch} into {orig_br} and delete {branch} (or delete it once an experiment/test is done).")
         if status:
             parts.append("\n".join(status[:30]) + (f"\n[... {len(status) - 30} more]" if len(status) > 30 else ""))
         log = _run(["git", "log", "--oneline", "-8"], 10)[1].strip()
