@@ -647,6 +647,8 @@ class Activity:
             meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
             cursor = max(0, min(int(meta.get("cursor", len(draft))), len(draft)))
             slash_idx = int(meta.get("slash_idx", 0))
+            slash_dismissed = bool(meta.get("slash_dismissed", False))
+            history_pos = meta.get("history_pos")
             btw = meta.get("btw")
             parallel = meta.get("parallel") or []
             selected_parallel = meta.get("selected_parallel")
@@ -711,14 +713,17 @@ class Activity:
                     parts.append(Text.assemble(("  queued: ", "dim bold"), (clipped, "dim")))
             if end < len(queued):
                 parts.append(Text(f"  … and {len(queued) - end} more queued", style="dim"))
-            parts.append(Rule(style="dim"))
+            if history_pos is not None:
+                parts.append(Rule(title=f"History {history_pos[0]}/{history_pos[1]}", style="dim"))
+            else:
+                parts.append(Rule(style="dim"))
             prompt_label = (f"edit [{selected + 1}/{len(queued)}]> ", f"bold {ACCENT}") if selected is not None else ("> ", "bold")
             if cursor < len(draft):
                 parts.append(Text.assemble(prompt_label, (draft[:cursor], ""), (draft[cursor], "reverse"), (draft[cursor + 1:], "")))
             else:
                 parts.append(Text.assemble(prompt_label, (draft, ""), ("█", "dim")))
             parts.append(Rule(style="dim"))
-            if selected is None and draft.startswith("/") and " " not in draft:
+            if selected is None and not slash_dismissed and draft.startswith("/") and " " not in draft:
                 matches = _match_slash_commands(draft)
                 if matches:
                     sel_m = slash_idx % len(matches)
@@ -918,6 +923,8 @@ class TerminalChat:
         self._history_idx: Optional[int] = None
         self._history_saved: str = ""
         self._slash_idx: int = 0
+        self._slash_dismissed: bool = False
+        self._last_esc_at: float = 0.0
 
     @property
     def deployment(self):
@@ -959,7 +966,6 @@ class TerminalChat:
         if not self.interactive:
             line = sys.stdin.readline()
             return line.rstrip("\n") if line else None
-        self.console.print(Rule(style="dim"))
         session = self._prompt_session()
         if session is not None:
             # Enable xterm modifyOtherKeys mode 1 so Shift+Enter sends \x1b[27;2;13~ instead of \r,
@@ -967,15 +973,21 @@ class TerminalChat:
             sys.stdout.write("\x1b[>4;1m")
             sys.stdout.flush()
             try:
-                # It erases what it drew when the message is sent, leaving the cursor under the top rule
+                # Top rule is part of the prompt message so it updates live (e.g. History X/Y)
+                # and is erased automatically when erase_when_done=True.
                 with self._input_lock:
                     default, self._draft = self._draft, ""
-                text = session.prompt("> ", default=default, bottom_toolbar=lambda: self._box_bottom())
+                text = session.prompt(
+                    lambda: self._box_top(),
+                    default=default,
+                    bottom_toolbar=lambda: self._box_bottom(),
+                )
             finally:
                 sys.stdout.write("\x1b[>4;0m")
                 sys.stdout.flush()
-            rows = 0
+            rows = -1
         else:
+            self.console.print(Rule(style="dim"))
             with self._input_lock:
                 default, self._draft = self._draft, ""
             if default:
@@ -992,7 +1004,10 @@ class TerminalChat:
                 text = input("> ")
             rows = max(1, math.ceil((2 + len(text)) / max(self.console.width, 1)))
         # Replace the box with the message, as it will stay in the transcript
-        sys.stdout.write(f"\x1b[{rows + 1}A\r\x1b[J")
+        if rows >= 0:
+            sys.stdout.write(f"\x1b[{rows + 1}A\r\x1b[J")
+        else:
+            sys.stdout.write("\r\x1b[J")
         sys.stdout.flush()
         if text.strip():
             lines = text.splitlines() or [text]
@@ -1080,6 +1095,7 @@ class TerminalChat:
 
                 @kb.add("tab")
                 def _tab_complete(event):
+                    self._last_esc_at = 0.0
                     buf = event.current_buffer
                     if buf.complete_state:
                         comp = buf.complete_state.current_completion or (
@@ -1092,6 +1108,7 @@ class TerminalChat:
 
                 @kb.add("enter")
                 def _submit(event):
+                    self._last_esc_at = 0.0
                     with self._input_lock:
                         if self._selected_parallel is not None and self._selected_parallel in self._parallel_runs:
                             self._viewing_parallel = self._selected_parallel
@@ -1110,23 +1127,30 @@ class TerminalChat:
 
                 @kb.add("down")
                 def _down(event):
+                    self._last_esc_at = 0.0
                     buf = event.current_buffer
                     with self._input_lock:
                         if self._selected_parallel is not None:
                             self._select_parallel(1)
                             event.app.invalidate()
                             return
-                        if not buf.complete_state and self._parallel_runs and buf.document.on_last_line:
+                    if buf.complete_state:
+                        buf.complete_next()
+                        return
+                    in_history = buf.working_index < len(buf.working_lines) - 1
+                    if in_history:
+                        buf.auto_down()
+                        return
+                    with self._input_lock:
+                        if self._parallel_runs and buf.document.on_last_line:
                             self._select_parallel(1)
                             event.app.invalidate()
                             return
-                    if buf.complete_state:
-                        buf.complete_next()
-                    else:
-                        buf.auto_down()
+                    buf.auto_down()
 
                 @kb.add("up")
                 def _up(event):
+                    self._last_esc_at = 0.0
                     buf = event.current_buffer
                     with self._input_lock:
                         if self._selected_parallel is not None:
@@ -1138,13 +1162,27 @@ class TerminalChat:
                     else:
                         buf.auto_up()
 
-                if parallel_selected is not None:
-                    @kb.add("escape", filter=parallel_selected)
-                    def _esc_parallel(event):
-                        with self._input_lock:
+                @kb.add("escape")
+                def _escape(event):
+                    buf = event.current_buffer
+                    now = time.monotonic()
+                    double_esc = (now - self._last_esc_at) <= 1.0
+                    dismissed = False
+                    with self._input_lock:
+                        if self._selected_parallel is not None:
                             self._selected_parallel = None
-                        event.app.invalidate()
+                            dismissed = True
+                    if not dismissed and buf.complete_state:
+                        buf.cancel_completion()
+                        dismissed = True
+                    if double_esc and not dismissed:
+                        buf.reset()
+                        self._last_esc_at = 0.0
+                    else:
+                        self._last_esc_at = now
+                    event.app.invalidate()
 
+                if parallel_selected is not None:
                     @kb.add("x", filter=parallel_selected)
                     def _stop_parallel(event):
                         with self._input_lock:
@@ -1160,15 +1198,18 @@ class TerminalChat:
                 @kb.add("escape", "enter")
                 @kb.add("c-j")
                 def _newline(event):
+                    self._last_esc_at = 0.0
                     event.current_buffer.insert_text("\n")
 
                 if hasattr(Keys, "BracketedPaste"):
                     @kb.add(Keys.BracketedPaste)
                     def _paste(event):
+                        self._last_esc_at = 0.0
                         event.current_buffer.insert_text(self._pastes.store(event.data))
 
                 @kb.add("c-c")
                 def _clear_or_abort(event):
+                    self._last_esc_at = 0.0
                     buf = event.current_buffer
                     if buf.text:
                         buf.reset()
@@ -1194,7 +1235,32 @@ class TerminalChat:
                     refresh_interval=0.5,
                     style=Style.from_dict({"bottom-toolbar": "noreverse"}),
                 )
+                if hasattr(self._session, "default_buffer"):
+                    self._session.default_buffer.on_text_changed += lambda _: setattr(self, "_last_esc_at", 0.0)
         return self._session or None
+
+    def _box_top(self, buf=None):
+        from prompt_toolkit.formatted_text import ANSI
+        width = max(10, self.console.width)
+        label = ""
+        if buf is None:
+            session = getattr(self, "_session", None)
+            buf = getattr(session, "default_buffer", None) if session is not None else None
+        if buf is not None:
+            lines = getattr(buf, "working_lines", None)
+            idx = getattr(buf, "working_index", None)
+            if lines is not None and idx is not None and len(lines) > 1 and 0 <= idx < len(lines) - 1:
+                label = f" History {idx + 1}/{len(lines) - 1} "
+        if label and len(label) < width:
+            rem = width - len(label)
+            left = rem // 2
+            right = rem - left
+            rule = f"{'─' * left}{label}{'─' * right}"
+        elif label:
+            rule = label.strip()
+        else:
+            rule = "─" * width
+        return ANSI(f"\x1b[2m{rule}\x1b[0m\n> ")
 
     def _box_bottom(self):
         from prompt_toolkit.formatted_text import ANSI
@@ -1311,6 +1377,8 @@ class TerminalChat:
                     {
                         "cursor": self._cursor,
                         "slash_idx": self._slash_idx,
+                        "slash_dismissed": self._slash_dismissed,
+                        "history_pos": (self._history_idx + 1, len(self._history)) if self._history_idx is not None else None,
                         "btw": dict(self._btw_panel) if self._btw_panel else None,
                         "parallel": self._parallel_snapshot(),
                         "selected_parallel": self._selected_parallel,
@@ -2278,6 +2346,17 @@ class TerminalChat:
                 self._history_saved = ""
         self._cursor = len(self._draft)
 
+    def _reset_input(self) -> None:
+        """Clear the live input draft and reset history/menu/parallel selection (caller holds _input_lock)."""
+        self._draft = ""
+        self._cursor = 0
+        self._slash_idx = 0
+        self._slash_dismissed = False
+        self._history_idx = None
+        self._history_saved = ""
+        self._selected_parallel = None
+        self._last_esc_at = 0.0
+
     def _feed_key(self, data: str) -> None:
         """Update the live input draft or queue a message from raw keystrokes while a reply runs."""
         with self._input_lock:
@@ -2295,6 +2374,7 @@ class TerminalChat:
                     self._cursor += len(pasted)
                     self._paste_buf = ""
                     self._in_paste = False
+                    self._last_esc_at = 0.0
                     i = end + len("\x1b[201~")
                     continue
                 if data.startswith("\x1b[200~", i):
@@ -2303,6 +2383,8 @@ class TerminalChat:
                     i += len("\x1b[200~")
                     continue
                 ch = data[i]
+                if ch != "\x1b":
+                    self._last_esc_at = 0.0
                 if ch in ("\r", "\n"):
                     if self._selected_queued is not None:
                         self._commit_selected_queued(delete_if_empty=True)
@@ -2318,6 +2400,7 @@ class TerminalChat:
                         self._draft = ""
                         self._cursor = 0
                         self._slash_idx = 0
+                        self._slash_dismissed = False
                         if msg:
                             self._record_history(msg)
                             if self._can_run_while_busy(msg):
@@ -2333,6 +2416,7 @@ class TerminalChat:
                             self._draft = cmd
                             self._cursor = len(self._draft)
                             self._slash_idx = 0
+                            self._slash_dismissed = False
                     i += 1
                 elif ch in ("\x7f", "\x08"):
                     if self._selected_parallel is not None:
@@ -2341,6 +2425,7 @@ class TerminalChat:
                         self._draft = self._draft[:self._cursor - 1] + self._draft[self._cursor:]
                         self._cursor -= 1
                         self._slash_idx = 0
+                        self._slash_dismissed = False
                     i += 1
                 elif ch == "\x0f":
                     # Ctrl-O: flush any draft and immediately interject queued messages into the running agent
@@ -2353,6 +2438,7 @@ class TerminalChat:
                     self._draft = ""
                     self._cursor = 0
                     self._slash_idx = 0
+                    self._slash_dismissed = False
                     if msg:
                         self._record_history(msg)
                         self._queued.append(msg)
@@ -2363,6 +2449,7 @@ class TerminalChat:
                     self._draft = ""
                     self._cursor = 0
                     self._slash_idx = 0
+                    self._slash_dismissed = False
                     i += 1
                 elif ch == "\x01":
                     self._cursor = 0
@@ -2371,23 +2458,44 @@ class TerminalChat:
                     self._cursor = len(self._draft)
                     i += 1
                 elif ch == "\x1b":
-                    if i + 1 >= len(data):
+                    if data[i + 1:i + 2] == "\x1b" and i + 3 < len(data) and data[i + 2] in ("[", "O") and data[i + 3] in ("A", "B"):
+                        self._last_esc_at = 0.0
+                        self._move_selected_queued(-1 if data[i + 3] == "A" else 1)
+                        i += 4
+                    elif i + 1 >= len(data) or data[i + 1] == "\x1b":
+                        now = time.monotonic()
+                        double_esc = (now - self._last_esc_at) <= 1.0
+                        dismissed = False
                         if self._selected_queued is not None:
                             self._selected_queued = None
                             self._draft = self._saved_draft
                             self._saved_draft = ""
                             self._cursor = len(self._draft)
+                            dismissed = True
                         elif self._viewing_parallel is not None:
                             self._viewing_parallel = None
+                            dismissed = True
                         elif self._selected_parallel is not None:
                             self._selected_parallel = None
+                            dismissed = True
                         elif self._btw_panel is not None:
                             self._btw_panel = None
+                            dismissed = True
+                        elif (
+                            not self._slash_dismissed
+                            and self._draft.startswith("/")
+                            and " " not in self._draft
+                            and _match_slash_commands(self._draft)
+                        ):
+                            self._slash_dismissed = True
+                            dismissed = True
+                        if double_esc and not dismissed:
+                            self._reset_input()
+                        else:
+                            self._last_esc_at = now
                         i += 1
-                    elif data[i + 1] == "\x1b" and i + 3 < len(data) and data[i + 2] in ("[", "O") and data[i + 3] in ("A", "B"):
-                        self._move_selected_queued(-1 if data[i + 3] == "A" else 1)
-                        i += 4
                     elif data[i + 1] in ("[", "O"):
+                        self._last_esc_at = 0.0
                         start = i
                         i += 2
                         while i < len(data) and not ("@" <= data[i] <= "~"):
@@ -2398,7 +2506,7 @@ class TerminalChat:
                         if seq in ("\x1b[A", "\x1bOA"):
                             if self._selected_parallel is not None:
                                 self._select_parallel(-1)
-                            elif self._selected_queued is None and _match_slash_commands(self._draft):
+                            elif self._selected_queued is None and not self._slash_dismissed and _match_slash_commands(self._draft):
                                 self._slash_idx -= 1
                             elif self._selected_queued is not None or (self._queued and self._history_idx is None):
                                 self._select_queued(-1)
@@ -2406,7 +2514,7 @@ class TerminalChat:
                             else:
                                 self._browse_history(-1)
                         elif seq in ("\x1b[B", "\x1bOB"):
-                            if self._selected_queued is None and _match_slash_commands(self._draft):
+                            if self._selected_queued is None and not self._slash_dismissed and _match_slash_commands(self._draft):
                                 self._slash_idx += 1
                             elif self._selected_queued is not None:
                                 self._select_queued(1)
@@ -2434,6 +2542,7 @@ class TerminalChat:
                             if self._cursor < len(self._draft):
                                 self._draft = self._draft[:self._cursor] + self._draft[self._cursor + 1:]
                                 self._slash_idx = 0
+                                self._slash_dismissed = False
                         elif seq in ("\x1b[1;5A", "\x1b[5A", "\x1b[1;3A"):
                             self._move_selected_queued(-1)
                         elif seq in ("\x1b[1;5B", "\x1b[5B", "\x1b[1;3B"):
@@ -2451,6 +2560,7 @@ class TerminalChat:
                         self._draft = self._draft[:self._cursor] + ch + self._draft[self._cursor:]
                         self._cursor += 1
                         self._slash_idx = 0
+                        self._slash_dismissed = False
                     i += 1
                 else:
                     i += 1
@@ -2483,6 +2593,8 @@ class TerminalChat:
                     {
                         "cursor": self._cursor,
                         "slash_idx": self._slash_idx,
+                        "slash_dismissed": self._slash_dismissed,
+                        "history_pos": (self._history_idx + 1, len(self._history)) if self._history_idx is not None else None,
                         "btw": dict(self._btw_panel) if self._btw_panel else None,
                         "parallel": self._parallel_snapshot(),
                         "selected_parallel": self._selected_parallel,
