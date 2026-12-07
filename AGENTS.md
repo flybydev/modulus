@@ -140,6 +140,21 @@ cd examples/memory && modulus verify      # check a project without running it
   (or the README's `modulus code` section) that describes it, `examples/` if they use it, and `ROADMAP.md` if it finishes or changes an item.
 - **Commits.** One subject line in the imperative ("Add Gemini and Vertex AI providers"), then a
   short body of what changed and why.
+- **Versioning.** `pyproject.toml` (`[project].version`) is the single source of truth, and pushing
+  a `v*` tag triggers `.github/workflows/publish.yml` to publish `flyby-modulus` to PyPI (which
+  asserts the tag matches `pyproject.toml`). Agents bump the version and create a local `vX.Y.Z`
+  tag automatically on qualifying changes using SemVer (`MAJOR.MINOR.PATCH`, currently `0.x.y`):
+  - **Patch (`0.x.Z`)**: bug fixes, small UX or ergonomic improvements, prompt/template tweaks.
+  - **Minor (`0.X.0`)**: new user-facing features, new CLI commands or flags, new providers or node
+    types, or breaking changes while in `0.x`.
+  - **Major (`1.0.0+`)**: never bumped automatically; only when explicitly requested.
+  - **No bump**: pure docs, tests, internal refactors, or `AGENTS.md`/`ISSUES.md`/`ROADMAP.md`
+    updates.
+  - **How to apply**: check `pyproject.toml` and `git tag -l 'v*' --sort=-v:refname` first to avoid
+    collisions, update `version` in `pyproject.toml` (in the feature/fix commit or a `Bump version to
+    X.Y.Z` commit), and tag the commit on `main` as `vX.Y.Z` (after `merge_to_origin` when working in
+    a flow worktree: `git -C <origin> tag vX.Y.Z main`). Never push tags automatically unless asked,
+    so the user controls when PyPI publishes.
 - **Track issues in `ISSUES.md`.** Always record issues you encounter while working on Modulus in
   `ISSUES.md`, and keep it up to date as issues are discovered or resolved. Group entries into three
   sections: **Critical issues**, **Warnings**, and **Missing features** (features you think are
