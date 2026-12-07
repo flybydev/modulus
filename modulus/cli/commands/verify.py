@@ -647,8 +647,8 @@ def verify_agent_skills(resource) -> Iterator[str]:
 
 
 def verify_skills(project: Project) -> List[str]:
-    """Every skill folder Modulus would look in: each SKILL.md has a name, a description and instructions."""
-    from modulus.core.skills import scan, search_path
+    """Every skill folder Modulus would look in: each SKILL.md has a name, a description, instructions, and no high-risk security findings."""
+    from modulus.core.skills import audit_skill, scan, search_path
     extra = [d for name in project.agents
              for d in (project.agents[name].get("agent").params.get("skill_dirs") or []
                        if project.agents[name].get("agent") is not None else [])
@@ -656,12 +656,23 @@ def verify_skills(project: Project) -> List[str]:
     problems = []
     root = Path(project.root).resolve()
     for folder in search_path(project.root, extra):
-        for file, problem in scan(folder)[1].items():
+        found, scan_problems = scan(folder)
+        for file, problem in scan_problems.items():
             try:
                 shown = file.resolve().relative_to(root).as_posix()
             except ValueError:
                 shown = str(file).replace(str(Path.home()), "~", 1)
             problems.append(f"{shown}: {problem}")
+        for sk in found.values():
+            audit = audit_skill(sk)
+            for finding in audit.high:
+                target_file = sk.folder / finding.file
+                try:
+                    shown = target_file.resolve().relative_to(root).as_posix()
+                except ValueError:
+                    shown = str(target_file).replace(str(Path.home()), "~", 1)
+                loc = f"{shown}:{finding.line}" if finding.line else shown
+                problems.append(f"{loc}: security [{finding.category}]: {finding.message}")
     return problems
 
 

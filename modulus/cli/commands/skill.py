@@ -13,9 +13,11 @@ import typer
 from modulus.core.project import PROJECT_FILE, find_root, home
 from modulus.core.skills import (
     FetchedSkill,
+    audit_skill,
     fetch_skills,
     install_skill,
     list_installed_skills,
+    read_skill,
     remove_skill,
     update_skill,
 )
@@ -52,6 +54,12 @@ def _print_preview(fetched: FetchedSkill, source: str, commit: Optional[str]) ->
     if fetched.scripts:
         typer.echo(f"Note: contains {len(fetched.scripts)} script file(s): {', '.join(fetched.scripts)}")
 
+    if fetched.audit.ok:
+        typer.echo("Security check: passed (no issues found)")
+    else:
+        typer.echo(f"SECURITY WARNING: {fetched.audit.summary()}:")
+        typer.echo(fetched.audit.format_report(indent="  "))
+
     typer.echo("\n--- SKILL.md ---")
     typer.echo(sk.body)
     typer.echo("--- end SKILL.md ---\n")
@@ -63,6 +71,7 @@ def skill_add(
     use_project: bool = False,
     yes: bool = False,
     force: bool = False,
+    allow_risky: bool = False,
     project_opt: Optional[str] = None,
 ) -> bool:
     """Fetch a skill from GitHub, a git URL, or a local path, preview it, and install it."""
@@ -104,6 +113,20 @@ def skill_add(
             installed_any = False
             for item in chosen:
                 _print_preview(item, res.source, res.commit)
+                if item.audit.has_high and not allow_risky:
+                    if yes:
+                        typer.echo(
+                            f"Refusing to install '{item.skill.name}': high-severity security findings detected "
+                            f"(pass --allow-risky to override).",
+                            err=True,
+                        )
+                        return False
+                    if not typer.confirm(
+                        f"WARNING: '{item.skill.name}' has high-severity security findings. Install anyway?",
+                        default=False,
+                    ):
+                        typer.echo("Cancelled.")
+                        continue
                 target = dest / item.skill.name
                 overwrite = force
                 if target.exists() and not overwrite:
@@ -114,7 +137,7 @@ def skill_add(
                         typer.echo("Cancelled.")
                         continue
                     overwrite = True
-                elif not yes:
+                elif not yes and not item.audit.has_high:
                     if not typer.confirm(f"Install '{item.skill.name}' into {dest}?"):
                         typer.echo("Cancelled.")
                         continue
@@ -165,7 +188,12 @@ def skill_remove(name: str, use_project: bool = False, project_opt: Optional[str
         return False
 
 
-def skill_update(name: Optional[str] = None, use_project: bool = False, project_opt: Optional[str] = None) -> bool:
+def skill_update(
+    name: Optional[str] = None,
+    use_project: bool = False,
+    allow_risky: bool = False,
+    project_opt: Optional[str] = None,
+) -> bool:
     """Update one or all tracked skills in the target skills folder."""
     dest = _target_dir(use_project, project_opt)
     if not dest.is_dir():
@@ -180,9 +208,58 @@ def skill_update(name: Optional[str] = None, use_project: bool = False, project_
     ok = True
     for n in names:
         try:
-            _, msg = update_skill(n, dest)
+            updated, msg = update_skill(n, dest, allow_risky=allow_risky)
             typer.echo(f"  {n}: {msg}")
+            if not updated and msg.startswith("blocked by security check"):
+                ok = False
         except Exception as e:
             typer.echo(f"  {n}: error: {e}", err=True)
+            ok = False
+    return ok
+
+
+def skill_verify(
+    name: Optional[str] = None,
+    use_project: bool = False,
+    project_opt: Optional[str] = None,
+) -> bool:
+    """Audit one or all installed skills for prompt injection and malicious patterns."""
+    if name:
+        dest = _target_dir(use_project, project_opt)
+        folder = dest / name.strip()
+        if not folder.is_dir():
+            typer.echo(f"Error: skill '{name}' not found in {dest}.", err=True)
+            return False
+        try:
+            sk = read_skill(folder)
+        except Exception as e:
+            typer.echo(f"Error: {e}", err=True)
+            return False
+        audit = audit_skill(sk)
+        typer.echo(f"{sk.name} ({folder}): {audit.summary()}")
+        if not audit.ok:
+            typer.echo(audit.format_report(indent="  "))
+        return not audit.has_high
+
+    cwd = Path.cwd().resolve()
+    root = Path(project_opt).resolve() if project_opt else find_root(None)
+    project = root if (root / PROJECT_FILE).is_file() else None
+    extra = []
+    if project is None and (cwd / ".modulus" / "skills").is_dir():
+        extra.append(str(cwd / ".modulus" / "skills"))
+
+    items = list_installed_skills(project=project, extra=extra)
+    if not items:
+        typer.echo("No skills installed.")
+        return True
+
+    ok = True
+    for item in items:
+        sk = read_skill(item["folder"])
+        audit = audit_skill(sk)
+        typer.echo(f"  {sk.name} ({item['scope']}): {audit.summary()}")
+        if not audit.ok:
+            typer.echo(audit.format_report(indent="    "))
+        if audit.has_high:
             ok = False
     return ok

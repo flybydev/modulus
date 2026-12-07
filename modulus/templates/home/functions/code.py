@@ -2673,15 +2673,28 @@ def add_skill(source: str, skill: str = "", project: bool = False) -> str:
                 f"\nWarning: contains {len(item.scripts)} script file(s): {', '.join(item.scripts)}"
                 if item.scripts else ""
             )
+            if item.audit.ok:
+                security_section = "\nSecurity check: passed (no issues found)"
+                header = f"Install skill '{sk.name}' into {dest}?"
+            else:
+                security_section = (
+                    f"\nSECURITY WARNING ({item.audit.summary()}):\n"
+                    + item.audit.format_report(indent="  ")
+                )
+                header = (
+                    f"SECURITY WARNING: Skill '{sk.name}' has high-risk findings. Install into {dest} anyway?"
+                    if item.audit.has_high
+                    else f"Install skill '{sk.name}' into {dest}?"
+                )
             skipped_note = ("\nNotes:\n" + "\n".join(f"  - {n}" for n in res.skipped_plugins)) if res.skipped_plugins else ""
             overwrite_note = f"\nNote: this will overwrite the existing skill at {target}." if target.exists() else ""
             preview = sk.body if len(sk.body) <= 1500 else sk.body[:1500] + "\n... (truncated)"
 
             question = (
-                f"Install skill '{sk.name}' into {dest}?\n"
+                f"{header}\n"
                 f"Description: {sk.description}\n"
                 f"Source: {loc}{rev}"
-                f"{file_lines}{script_warn}{skipped_note}{overwrite_note}\n\n"
+                f"{file_lines}{script_warn}{security_section}{skipped_note}{overwrite_note}\n\n"
                 f"--- SKILL.md ---\n{preview}\n--- end SKILL.md ---"
             )
             try:

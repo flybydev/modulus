@@ -215,10 +215,13 @@ def skill_add_cmd(
     project: bool = typer.Option(False, "--project", help="Install into this project's skills/ (or .modulus/skills/) instead of ~/.modulus/skills/"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Install without asking for confirmation"),
     force: bool = typer.Option(False, "--force", "-f", help="Overwrite an existing skill of the same name"),
+    allow_risky: bool = typer.Option(False, "--allow-risky", help="Allow installing a skill even when high-severity security findings are detected"),
 ) -> None:
-    """Fetch a skill, show its SKILL.md and files, and install it."""
+    """Fetch a skill, audit it for prompt injection and malicious patterns, and install it."""
     project_opt = ctx.parent.obj if ctx.parent else None
-    if not commands.skill_add(source, skill_name=skill, use_project=project, yes=yes, force=force, project_opt=project_opt):
+    if not commands.skill_add(
+        source, skill_name=skill, use_project=project, yes=yes, force=force, allow_risky=allow_risky, project_opt=project_opt,
+    ):
         raise typer.Exit(1)
 
 
@@ -247,8 +250,21 @@ def skill_update_cmd(
     ctx: typer.Context,
     name: Optional[str] = typer.Argument(None, help="Only this skill (default: every tracked skill)"),
     project: bool = typer.Option(False, "--project", help="Update skills in this project's skills/ (or .modulus/skills/) instead of ~/.modulus/skills/"),
+    allow_risky: bool = typer.Option(False, "--allow-risky", help="Allow updating a skill even when high-severity security findings are detected"),
 ) -> None:
     """Re-fetch and update installed skills from their recorded source."""
     project_opt = ctx.parent.obj if ctx.parent else None
-    if not commands.skill_update(name, use_project=project, project_opt=project_opt):
+    if not commands.skill_update(name, use_project=project, allow_risky=allow_risky, project_opt=project_opt):
+        raise typer.Exit(1)
+
+
+@skill_app.command("verify")
+def skill_verify_cmd(
+    ctx: typer.Context,
+    name: Optional[str] = typer.Argument(None, help="Only this skill (default: every installed skill)"),
+    project: bool = typer.Option(False, "--project", help="Check a skill in this project's skills/ (or .modulus/skills/) instead of ~/.modulus/skills/"),
+) -> None:
+    """Audit installed skills for prompt injection, hidden text, and malicious patterns."""
+    project_opt = ctx.parent.obj if ctx.parent else None
+    if not commands.skill_verify(name, use_project=project, project_opt=project_opt):
         raise typer.Exit(1)
