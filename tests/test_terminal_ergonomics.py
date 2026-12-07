@@ -1014,9 +1014,17 @@ def test_parallel_view_typing_paste_and_buffering():
     assert len(act._buffered_prints) == 1
 
     chat._viewing_parallel = None
-    c.print(act._render())
+    act.flush_buffered()
     assert "main step output" in buf.getvalue()
     assert act._buffered_prints == []
+
+    # _drain_immediate_commands expands paste placeholders before calling handle()
+    seen: list[str] = []
+    chat.handle = lambda cmd: seen.append(cmd) or True
+    token = chat._pastes.store("line1\nline2\nline3\nline4")
+    chat._immediate_commands.append(f"/btw {token}")
+    chat._drain_immediate_commands()
+    assert seen == ["/btw line1\nline2\nline3\nline4"]
 
 
 def test_parallel_subcommands_view_stop_clear_and_idle_toolbar():

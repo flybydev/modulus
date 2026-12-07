@@ -328,7 +328,10 @@ class Activity:
             return False
         box = self.input_box()
         meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
-        return meta.get("viewing_parallel") is not None
+        vp = meta.get("viewing_parallel")
+        if vp is None:
+            return False
+        return any(p.get("id") == vp for p in (meta.get("parallel") or ()))
 
     def _emit(self, *args) -> None:
         if self._is_viewing_parallel():
@@ -857,11 +860,6 @@ class Activity:
         if viewed_task is not None:
             parts = self._render_parallel_content(viewed_task)
         else:
-            if self._buffered_prints:
-                pending = self._buffered_prints
-                self._buffered_prints = []
-                for args in pending:
-                    self.console.print(*args)
             parts = self._render_main_content()
         if box is not None:
             parts.extend(self._render_input_chrome(box, viewed_task))
@@ -1232,7 +1230,10 @@ class TerminalChat:
                     double_esc = (now - self._last_esc_at) <= 1.0
                     dismissed = False
                     with self._input_lock:
-                        if self._selected_parallel is not None:
+                        if self._viewing_parallel is not None:
+                            self._viewing_parallel = None
+                            dismissed = True
+                        elif self._selected_parallel is not None:
                             self._selected_parallel = None
                             dismissed = True
                     if not dismissed and buf.complete_state:
@@ -1491,10 +1492,10 @@ class TerminalChat:
                       redirect_stdout=False, redirect_stderr=False) as live:
                 while True:
                     with self._input_lock:
-                        if self._queued:
+                        if self._queued or self._immediate_commands:
                             self._viewing_parallel = None
                             break
-                        if self._viewing_parallel is None or self._immediate_commands:
+                        if self._viewing_parallel is None:
                             break
                     if resized[0]:
                         resized[0] = False
@@ -2578,7 +2579,7 @@ class TerminalChat:
                     daemon=True,
                 ).start()
             else:
-                self.handle(cmd)
+                self.handle(self._pastes.expand(cmd).strip())
                 if activity is not None:
                     activity.show_thinking = self.show_thinking
 
@@ -2967,6 +2968,8 @@ class TerminalChat:
                     else:
                         worker.join(0.1)
                     self._drain_immediate_commands(activity)
+                    if self._viewing_parallel is None:
+                        activity.flush_buffered()
                     drain_questions(live)
                 except KeyboardInterrupt:
                     if _handle_interrupt():
@@ -2987,6 +2990,7 @@ class TerminalChat:
             self._active_activity = None
             with self._input_lock:
                 self._in_watch = False
+                self._viewing_parallel = None
                 if self._selected_queued is not None:
                     self._commit_selected_queued(delete_if_empty=False)
                     self._selected_queued = None
@@ -2995,6 +2999,7 @@ class TerminalChat:
                 sys.stdout.write("\x1b[?2004l")
                 sys.stdout.flush()
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
+        activity.flush_buffered()
         self.last = event
         self._count(activity)
         self.print_reply(event, activity)
