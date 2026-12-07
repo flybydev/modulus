@@ -428,8 +428,27 @@ def make_handler(project: Project, host_check: HostCheck):
             self._send(status, json.dumps(data).encode("utf-8"), "application/json")
 
         def _body(self) -> Any:
-            length = int(self.headers.get("Content-Length") or 0)
-            return json.loads(self.rfile.read(length) or b"{}")
+            raw_len = self.headers.get("Content-Length") or "0"
+            try:
+                length = int(raw_len)
+            except ValueError:
+                self._json({"error": "invalid Content-Length"}, HTTPStatus.BAD_REQUEST)
+                return None
+            if length < 0:
+                self._json({"error": "invalid Content-Length"}, HTTPStatus.BAD_REQUEST)
+                return None
+            if length > 10 * 1024 * 1024:
+                self._json({"error": "request body too large"}, HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                return None
+            try:
+                data = json.loads(self.rfile.read(length) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                self._json({"error": "invalid JSON body"}, HTTPStatus.BAD_REQUEST)
+                return None
+            if not isinstance(data, dict):
+                self._json({"error": "JSON body must be an object"}, HTTPStatus.BAD_REQUEST)
+                return None
+            return data
 
         def _local(self) -> bool:
             # Refuse requests addressed to any other hostname (DNS rebinding); see HostCheck
@@ -507,6 +526,8 @@ def make_handler(project: Project, host_check: HostCheck):
             if not self._local():
                 return
             body = self._body()
+            if body is None:
+                return
             try:
                 kind, name = doc_key(body) if self.path in ("/api/preview", "/api/save", "/api/create",
                                                             "/api/delete") else (body.get("kind"), None)
@@ -570,6 +591,8 @@ def make_handler(project: Project, host_check: HostCheck):
                 return
             if self.path == "/api/layout":
                 body = self._body()
+                if body is None:
+                    return
                 try:
                     kind, name = doc_key(body)
                 except ValueError:

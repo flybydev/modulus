@@ -743,14 +743,15 @@ class Flow:
                 entry["tokens"] = token_totals(ran.last_turns, ran.llm)
                 if ran.last_cost:
                     entry["cost"] = round(ran.last_cost, 6)
-                agent.adopt(ran)
             entry["elapsed"] = round(time.monotonic() - started, 3)
-            return {"name": name, "step": step, "agent": ran, "where": where, "entry": entry,
-                    "reply": reply, "failure": failure}
+            return {"name": name, "step": step, "agent": ran, "shared_agent": agent if ran is not None else None,
+                    "where": where, "entry": entry, "reply": reply, "failure": failure}
 
         def finish(done: Dict[str, Any]) -> Optional[FlowResult]:
             """Send a step's answer (or error) on, in the order steps would have run one at a time. A result ends the flow."""
             name, step, ran, where, entry = done["name"], done["step"], done["agent"], done["where"], done["entry"]
+            if done.get("shared_agent") is not None and ran is not None:
+                done["shared_agent"].adopt(ran)
             reply, failure = done["reply"], done["failure"]
             runs[name] = runs.get(name, 0) + 1
             trace.append(entry)

@@ -4,14 +4,7 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Critical issues
 
-- **Unhandled `_SteerNow` on the final forced-answer turn (`modulus/core/resources/agent.py:744`).** Inside the main tool loop, `chat()` is wrapped in `try ... except _SteerNow:`, but the final forced-answer `chat()` call after the loop exits (on stuck, budget exhausted, or `max_iter` reached) is not. If `steer_requested()` becomes true while streaming that final turn, `on_delta` raises `_SteerNow` and crashes the agent and flow.
-- **Unsynchronized `Budget.charge()` and `Budget.exceeded()` across parallel sub-agents (`modulus/core/resources/agent.py:126-140`, `687-691`).** Parallel `read_only` or `worktree` `AgentTool` calls share `caller.budget` across `ThreadPoolExecutor` threads and mutate `budget.spent += dollars` without a lock, risking lost cost updates or missed budget limits.
-- **Unsynchronized `stdin.write()` in MCP `_Stdio.send()` (`modulus/core/resources/mcp.py:74-78`).** `self.process.stdin.write(...)` and `flush()` run outside `self.lock`. Concurrent `read_only` `MCPTool` calls against the same server can interleave writes and corrupt JSON-RPC framing.
-- **Shared `Agent.adopt()` race in parallel flow steps (`modulus/core/resources/flow.py:746`, `839-843`).** Parallel steps in `Flow._run_impl()` call `agent.adopt(ran)` without synchronization; if two parallel steps share an `Agent` instance, they concurrently mutate its `last_*` attributes.
-- **Unprotected concurrent access to `LocalMemory` (`modulus/core/resources/memory/local.py:36-165`).** Unlike `LocalConversationMemory`, `LocalMemory` has no lock around `_items`, `_vectors`, or `_save()`. Concurrent `add()`, `delete()`, `search()`, or `sync_sources()` calls can desynchronize in-memory state or corrupt `items.jsonl` and `vectors.npy`.
-- **Unsynchronized `Deployment.runs` dictionary (`modulus/core/resources/deployment.py:172, 203, 208`; `modulus/core/live.py:220`).** Concurrent request threads and `stop()` / `summary()` mutate and iterate `runs` without a lock.
-- **Unauthenticated stop and memory endpoints on `0.0.0.0` (`modulus/core/resources/runtime/fastapi_runtime.py:203-209, 333-385, 403`).** `POST /_modulus/deployments/{name}/stop` (and `/{run_id}`) and the `/_modulus/memory/...` routes do not check `TOKEN_HEADER`, unlike reload/test/start routes. Because `FastAPIServer` binds to `0.0.0.0` by default, any unauthenticated network client can stop active runs or read, modify, and delete agent memories.
-- **Unchecked `Content-Length` and JSON parsing in editor server (`modulus/editor/server.py:430-432`).** `_body()` parses `Content-Length` with `int(...)` and `json.loads(...)` with no size cap and no `ValueError`/`JSONDecodeError` handling, allowing unhandled 500s on malformed input or memory exhaustion on oversized payloads.
+None.
 
 ## Warnings
 

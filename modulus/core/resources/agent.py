@@ -122,19 +122,22 @@ class Budget:
         self.limit = limit
         self.parent = parent
         self.spent = 0.0
+        self._lock = threading.Lock()
 
     def charge(self, dollars: float) -> None:
         budget = self
         while budget is not None:
-            budget.spent += dollars
+            with budget._lock:
+                budget.spent += dollars
             budget = budget.parent
 
     def exceeded(self) -> Optional["Budget"]:
         """The innermost budget that's used up, or None."""
         budget = self
         while budget is not None:
-            if budget.limit is not None and budget.spent >= budget.limit:
-                return budget
+            with budget._lock:
+                if budget.limit is not None and budget.spent >= budget.limit:
+                    return budget
             budget = budget.parent
         return None
 
@@ -741,7 +744,15 @@ class Agent:
             "You have reached the tool call limit. Do not call any more tools; "
             "answer now using the information you have."
         )))
-        response = chat()
+        while True:
+            try:
+                response = chat()
+                break
+            except _SteerNow:
+                if not interject():
+                    from modulus.core.resources.llm.messages import LLMResponse
+                    response = LLMResponse(text="")
+                    break
         text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
                                  f"[{self.name} stopped: its budget of {money(broke.limit)} is used up "
                                  f"({money(broke.spent)} spent)]" if broke is not None else

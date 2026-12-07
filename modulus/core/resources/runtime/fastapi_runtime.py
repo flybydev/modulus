@@ -200,12 +200,18 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
             raise HTTPException(404, f"Nothing with id '{run_id}' is running in {name} (it may have just finished)")
         return {"stopped": stopped_ids}
 
+    def require_token(request: Request, action: str) -> None:
+        if token and not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
+            raise HTTPException(403, f"{action} needs the token in .modulus/run/<deployment>.json")
+
     @app.post(DEPLOYMENTS_ROUTE + "/{name}/stop")
-    async def stop_all(name: str):
+    async def stop_all(name: str, request: Request):
+        require_token(request, "Stopping runs")
         return stop_runs(name, None)
 
     @app.post(DEPLOYMENTS_ROUTE + "/{name}/stop/{run_id}")
-    async def stop_one(name: str, run_id: str):
+    async def stop_one(name: str, run_id: str, request: Request):
+        require_token(request, "Stopping runs")
         return stop_runs(name, run_id)
 
     @app.get("/", include_in_schema=False)
@@ -275,7 +281,7 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
             raise HTTPException(404)
         return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
-    add_memory_routes(app, lambda: live.deployment.memories)
+    add_memory_routes(app, lambda: live.deployment.memories, token=token)
 
     # Last, so the routes above come first: api and web nodes, by path
     @app.api_route("/{path:path}", methods=["GET", "POST"], include_in_schema=False)
@@ -330,7 +336,7 @@ async def _test_lines(root: Path, body: Dict[str, Any], request: Request):
         cancel.set()
 
 
-def add_memory_routes(app: FastAPI, memories) -> None:
+def add_memory_routes(app: FastAPI, memories, token: Optional[str] = None) -> None:
     """
         GET    /_modulus/memory                             every memory's summary
         GET    /_modulus/memory/<agent>/<name>?q=&offset=   vector: newest items, or search results for q
@@ -341,6 +347,10 @@ def add_memory_routes(app: FastAPI, memories) -> None:
     # `memories` is agent -> name -> Memory, or a function returning it (it changes when a deployment reloads)
     current = memories if callable(memories) else (lambda: memories)
 
+    def require_token(request: Request) -> None:
+        if token and not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
+            raise HTTPException(403, "Accessing memory needs the token in .modulus/run/<deployment>.json")
+
     def get(agent: str, name: str) -> Memory:
         memory = current().get(agent, {}).get(name)
         if memory is None:
@@ -348,12 +358,14 @@ def add_memory_routes(app: FastAPI, memories) -> None:
         return memory
 
     @app.get(MEMORY_ROUTE)
-    async def list_memories():
+    async def list_memories(request: Request):
+        require_token(request)
         return [{**(await run_in_threadpool(m.describe)), "agent": agent}
                 for agent, ms in current().items() for m in ms.values()]
 
     @app.get(MEMORY_ROUTE + "/{agent}/{name}")
-    async def read_memory(agent: str, name: str, q: str = "", offset: int = 0, limit: int = 50):
+    async def read_memory(agent: str, name: str, request: Request, q: str = "", offset: int = 0, limit: int = 50):
+        require_token(request)
         memory = get(agent, name)
         if isinstance(memory, ConversationMemory):
             return {"memory": memory.describe(), "sessions": memory.sessions()}
@@ -367,6 +379,7 @@ def add_memory_routes(app: FastAPI, memories) -> None:
 
     @app.post(MEMORY_ROUTE + "/{agent}/{name}")
     async def add_to_memory(agent: str, name: str, request: Request):
+        require_token(request)
         memory = get(agent, name)
         if not isinstance(memory, VectorMemory):
             raise HTTPException(400, f"Memory '{name}' is a {memory.type} memory; only vector memories take notes")
@@ -376,7 +389,8 @@ def add_memory_routes(app: FastAPI, memories) -> None:
         return {"id": await run_in_threadpool(memory.add, text, {"kind": "note", "added_by": "chat"})}
 
     @app.delete(MEMORY_ROUTE + "/{agent}/{name}/{item_id}")
-    async def delete_from_memory(agent: str, name: str, item_id: str):
+    async def delete_from_memory(agent: str, name: str, item_id: str, request: Request):
+        require_token(request)
         memory = get(agent, name)
         removed = memory.clear(item_id) if isinstance(memory, ConversationMemory) else memory.delete(item_id)
         if not removed:
