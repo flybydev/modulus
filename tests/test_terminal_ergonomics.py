@@ -973,3 +973,69 @@ def test_parallel_subcommands_view_stop_clear_and_idle_toolbar():
     # /parallel clear removes finished tasks
     chat.parallel_command("clear")
     assert chat._parallel_runs == {}
+
+
+def test_parallel_keys_with_draft_subagents_and_idle_selection():
+    from modulus.core.resources.runtime.terminal import HELP, Running
+
+    chat, buf = _chat()
+    cancel1 = threading.Event()
+    chat._parallel_runs = {
+        1: {
+            "prompt": "bg task",
+            "status": "running",
+            "started": time.monotonic() - 1.0,
+            "elapsed": None,
+            "result": None,
+            "error": None,
+            "thread": None,
+            "cancel": cancel1,
+            "doing": "thinking",
+            "live_text": "hello",
+            "events": ["step coder"],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost": 0.0,
+        },
+    }
+
+    # Even with multiple foreground subagents active, Down arrow reaches parallel tasks
+    act = Activity(chat.console)
+    act.running = [
+        Running("1", "s1", "a1", True, 0, time.monotonic()),
+        Running("2", "s2", "a2", True, 0, time.monotonic()),
+    ]
+    chat._active_activity = act
+    chat._draft = "wip"
+    chat._cursor = 3
+
+    chat._feed_key("\x1b[B")
+    assert chat._selected_parallel == 1
+
+    # Idle _box_bottom shows selection indicator and contextual hint
+    toolbar = str(chat._box_bottom().value)
+    assert "▸" in toolbar
+    assert "enter view" in toolbar
+
+    # Backspace unfocuses parallel selection without mutating _draft
+    chat._feed_key("\x7f")
+    assert chat._selected_parallel is None
+    assert chat._draft == "wip"
+
+    # Re-select and press x/d with non-empty _draft
+    chat._feed_key("\x1b[B")
+    assert chat._selected_parallel == 1
+    chat._feed_key("x")
+    assert cancel1.is_set()
+    assert chat._parallel_runs[1]["status"] == "stopped"
+    assert chat._draft == "wip"
+
+    chat._feed_key("d")
+    assert 1 not in chat._parallel_runs
+    assert chat._draft == "wip"
+
+    # HELP documents the new /parallel subcommands
+    parallel_help = dict(HELP)["/parallel"]
+    assert "#id" in parallel_help
+    assert "stop" in parallel_help
+    assert "clear" in parallel_help
