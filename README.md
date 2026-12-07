@@ -135,6 +135,7 @@ It's also an ordinary Modulus application. `modulus code` is `modulus run coder`
 cd ~/code/my-project
 modulus code                          # chat with the coder about this repository
 modulus code --continue               # carry on the last conversation in this folder (-c)
+modulus code --resume <session_id>    # resume a specific conversation by ID (-r)
 modulus code -p "fix the flaky auth test"                 # one request, then print the answer and exit
 git diff | modulus code -p "review this change"           # text piped in is added to the request
 modulus code -p "..." --output-format json --max-cost 1   # the answer with its cost, run id and trace
@@ -162,7 +163,12 @@ In the chat:
 | `/cost` | What this chat has cost so far, by agent, with tokens in and out. |
 | `/trace` | Every step of the last reply: inputs, tool calls and results, warnings, routes. |
 | `/runs`, `/resume` | Requests that were stopped or failed part way, and carrying one on from where it stopped. |
-| `/thinking` | Show the models' thinking in full, or only how long they thought. |
+| `/parallel` | Run a task in the background alongside the current chat, and switch between parallel task views. |
+| `/btw` | Ask a quick side question without disturbing the main conversation. |
+| `/dashboard` | Open a fullscreen TUI dashboard showing machine telemetry, models/costs, and active tasks. |
+| `/sessions` | List, switch, rename, or delete saved sessions. |
+| `/compact` | Shorten the conversation history on demand. |
+| `/thinking` | Toggle showing the models' thinking in full (default) or only how long they thought. |
 | `/new` | Start a new conversation. |
 
 The conversation is kept on disk for a week, so `--continue` picks up where you left off, even after a restart. With `-p`, nobody is there to approve commands, so commands that would ask aren't run, and a `@plan` request answers with its plan.
@@ -220,6 +226,8 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `read_process`, `stop_process` | What a background command printed since the last look; stopping it and everything it started. Anything left running is stopped when Modulus exits. |
 | `open_terminal`, `send_terminal`, `wait_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, opens a visible pane beside the session (asking permission first) to run a command, sends text or keys to it, waits for it to finish, reads its screen, and closes it. |
 | `run_tests` | The repository's tests, compared with before the change. |
+| `merge_to_origin` | Merges an isolated flow worktree branch back into the origin branch, serializing concurrent merges and handling dirty checkouts. |
+| `read_crash_log` | Lists and reads crash logs saved by previous Modulus runs. |
 | `todo_write` | The task's todo list, shown with each request. |
 | `ask_user` | A question for you, with choices when there are clear options. |
 | `web_search` | Search the public web (documentation, error messages, changelogs) and return titles, URLs and snippets. |

@@ -57,7 +57,7 @@ applications built from the features below, and the best worked example of them.
 | Area | Files |
 | --- | --- |
 | CLI entry and commands | `modulus/cli/main.py`, `modulus/cli/commands/*.py`, `modulus/cli/pick.py` |
-| `modulus run` for one request (`-p`), `--continue`, a project's first-run setup (`[setup]`: providers, keys, models); `modulus code`, its alias | `modulus/cli/commands/run.py`, `modulus/cli/setup.py`, `modulus/cli/commands/code.py` |
+| `modulus run` for one request (`-p`), `--continue`, `--resume`, a project's first-run setup (`[setup]`: providers, keys, models); `modulus code`, its alias | `modulus/cli/commands/run.py`, `modulus/cli/setup.py`, `modulus/cli/commands/code.py` |
 | Config dataclasses and parsing | `modulus/core/models/`, `modulus/core/parser.py`, `modulus/core/project.py` |
 | Config checks | `modulus/cli/commands/verify.py` |
 | Building runtime objects | `modulus/core/build.py`, `modulus/core/resources/registry.py` |
@@ -72,7 +72,9 @@ applications built from the features below, and the best worked example of them.
 | Flow engine | `modulus/core/resources/flow.py` |
 | Node types (manifest loading, templates) and built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
 | Deployment graph, HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/` |
+| Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard.py` |
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
+| Crash log recording, secret scrubbing, and crash handlers | `modulus/core/crash.py` |
 | Live reload, pause and resume, run history (`modulus runs`, `replay`) | `modulus/core/live.py`, `modulus/core/runs.py`, `modulus/cli/commands/runs.py` |
 | Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf.py` |
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
@@ -102,9 +104,10 @@ cd examples/memory && modulus verify      # check a project without running it
   `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
   `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,
   `test_terminal_ergonomics.py` (terminal chat ergonomics: paste collapsing, queued message
-  editing/reordering, `/btw`, `/parallel`, `/` autocomplete, cursor/history, subagent view
-  switching, dynamic resize), `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
-  `test_skills.py`, `test_gemini.py`, `test_anthropic.py`.
+  editing/reordering, `/btw`, `/parallel` and restoration on resume, `/dashboard`, `/` autocomplete,
+  cursor/history, subagent view switching, dynamic resize), `test_crash.py`, `test_documents.py`,
+  `test_pdf.py`, `test_evals.py`, `test_mcp.py`, `test_skills.py`, `test_gemini.py`,
+  `test_anthropic.py`.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
 - The `modulus` command on a developer's machine may be installed into a different Python than
@@ -191,7 +194,12 @@ project and hands over to `modulus run coder`, which runs the setup (`cli/setup.
 the template's modulus.toml) and keeps the last session per folder for `--continue`.
 Flows also support `isolation = "worktree"` (`core/models/flow.py`, `core/resources/flow.py`),
 running top-level flows in a temporary git worktree/branch and setting `WORKSPACE_OVERRIDE`,
-`ORIGIN_WORKSPACE`, and `ORIGIN_BRANCH` contextvars (used by `flows/code.toml`).
+`ORIGIN_WORKSPACE`, and `ORIGIN_BRANCH` contextvars (used by `flows/code.toml`). In `functions/code.py`,
+`merge_to_origin` serializes merges from flow worktrees back into the origin branch and safely
+stashes/restores dirty origin checkouts, `read_crash_log` inspects crash logs from `core/crash.py`,
+`dangerous_reason` forces one-time approval for destructive commands even when allowed by
+`permissions.toml`, and `open_terminal`/`send_terminal`/`wait_terminal`/`read_terminal`/`close_terminal`
+manage Rex terminal panes.
 `tests/conftest.py` clears `MODULUS_CWD` in an autouse fixture so tests started from inside
 `modulus code` never create worktrees of the parent repository. Parallel tool execution in `Agent`
 (`core/resources/agent.py`) must capture `contextvars.copy_context()` on the calling thread before

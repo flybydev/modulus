@@ -8,19 +8,13 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   `0397976c1a0e`, stuck at `step=baseline` with an empty trace) where Ctrl+C did not interrupt the
   session and the terminal window had to be closed. Needs investigation into raw-mode input /
   `event.cancel` handling in `modulus/core/resources/runtime/terminal.py`.
-- **Modulus Code (coder) runs run_tests too much, and should not do so when editing documentation
-  only for example. Modulus Code should have a richer understanding of when to run run_tests, so
-  the user doesn't wait after every change.
-
+- **Modulus Code (coder) runs `run_tests` too much.** The coder prompts instruct agents to run
+  `run_tests` after changes without exempting documentation-only edits, so users wait on tests even
+  when only Markdown or docs changed. Modulus Code should have a richer understanding of when to run
+  `run_tests`.
 
 ## Warnings
 
-- **Gemini 4 costs are overstated.** The `[prices]` entries for `gemini-4-hydrogen`, `gemini-4-neon`
-  and `gemini-4-carbon` in `modulus/templates/home/modulus.toml` have no `cached_input` price, so
-  tokens read from Gemini's implicit cache are charged at the full input price. In the coder's runs
-  about 83% of input tokens were cache hits, and Modulus reported about $51 for usage Google billed
-  at about $32. `max_cost` budgets stop runs early for the same reason. Fix: add the published
-  cached input prices once they're confirmed (Vertex billing shows cached input as its own SKU).
 - **Publishing to PyPI relies on the `pypi` environment's required reviewer.** The environment has
   no deployment branch or tag policy, and `.github/workflows/publish.yml` also runs on
   `workflow_dispatch`, which skips the tag and version check. Anyone with write access could
@@ -37,10 +31,6 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   memory, so a mistyped command cannot be taken back.
 - **Finished runs can't be deleted from the chat.** `/runs delete` only reaches unfinished runs, the
   ones `/runs` lists. Finished ones need `modulus runs <deployment> --delete --all`.
-- **No OS-level sandboxing for shell commands.** Claude Code, Gemini CLI, and Codex CLI isolate
-  command execution using OS-level sandboxes (Seatbelt on macOS, bubblewrap/Landlock or Docker on
-  Linux) to restrict filesystem writes and network access. Modulus relies on interactive approval
-  prompts and Ctrl+C process-tree termination.
 - **No LSP (Language Server Protocol) integration.** OpenCode connects to language servers so the
   agent receives real-time diagnostics, type errors, and symbol definitions/references without
   needing to run a full build or test suite.
@@ -53,4 +43,6 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 - **No streaming JSON output in `-p` mode.** Claude Code's `--output-format stream-json` emits
   newline-delimited JSON events as the agent works, whereas Modulus's `--output-format json`
   only outputs the result after the run finishes.
-- Parallel task history is kept in memory without a cap and is lost when the chat exits; very long tasks grow it unbounded.
+- **Parallel task history has no size cap.** Completed and unfinished `/parallel` tasks are now
+  persisted and restored across session resumes, but each task's in-memory `history` list still has
+  no line or size cap, so very long tasks grow it unbounded.

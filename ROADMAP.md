@@ -45,7 +45,7 @@ Releasing Modulus to PyPI as `flyby-modulus`, with `modulus code` as a peer to C
 - [x] README install instructions point at PyPI and the real repository.
 - [x] `pip install` from the repository into a clean virtualenv: `modulus init` and `modulus verify`
   work, the home template (agents, prompts, skills) is installed.
-- [ ] Set `version = "1.0.0"`, and confirm `flyby-modulus` is free on PyPI.
+- [ ] Set `version = "1.0.0"` when ready for 1.0 (`flyby-modulus` is published on PyPI, currently `0.4.1`).
 - [ ] Build the wheel and sdist (`python -m build`) and check they carry every non-Python file:
   `modulus/templates/home/**` (including `skills/*/SKILL.md`), `modulus/editor/static/**`,
   `modulus/core/resources/runtime/static/**`, `modulus/core/nodes/builtin/**`. Install the wheel in a
