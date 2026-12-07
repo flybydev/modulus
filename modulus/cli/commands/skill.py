@@ -113,6 +113,7 @@ def skill_add(
             installed_any = False
             for item in chosen:
                 _print_preview(item, res.source, res.commit)
+                confirmed = False
                 if item.audit.has_high and not allow_risky:
                     if yes:
                         typer.echo(
@@ -127,6 +128,7 @@ def skill_add(
                     ):
                         typer.echo("Cancelled.")
                         continue
+                    confirmed = True
                 target = dest / item.skill.name
                 overwrite = force
                 if target.exists() and not overwrite:
@@ -137,7 +139,7 @@ def skill_add(
                         typer.echo("Cancelled.")
                         continue
                     overwrite = True
-                elif not yes and not item.audit.has_high:
+                elif not yes and not confirmed:
                     if not typer.confirm(f"Install '{item.skill.name}' into {dest}?"):
                         typer.echo("Cancelled.")
                         continue
@@ -224,29 +226,44 @@ def skill_verify(
     project_opt: Optional[str] = None,
 ) -> bool:
     """Audit one or all installed skills for prompt injection and malicious patterns."""
-    if name:
-        dest = _target_dir(use_project, project_opt)
-        folder = dest / name.strip()
-        if not folder.is_dir():
-            typer.echo(f"Error: skill '{name}' not found in {dest}.", err=True)
-            return False
-        try:
-            sk = read_skill(folder)
-        except Exception as e:
-            typer.echo(f"Error: {e}", err=True)
-            return False
-        audit = audit_skill(sk)
-        typer.echo(f"{sk.name} ({folder}): {audit.summary()}")
-        if not audit.ok:
-            typer.echo(audit.format_report(indent="  "))
-        return not audit.has_high
-
     cwd = Path.cwd().resolve()
     root = Path(project_opt).resolve() if project_opt else find_root(None)
     project = root if (root / PROJECT_FILE).is_file() else None
     extra = []
     if project is None and (cwd / ".modulus" / "skills").is_dir():
         extra.append(str(cwd / ".modulus" / "skills"))
+    if (cwd / ".claude" / "skills").is_dir():
+        extra.append(str(cwd / ".claude" / "skills"))
+
+    if name:
+        wanted = name.strip()
+        if use_project:
+            dest = _target_dir(True, project_opt)
+            folder = dest / wanted
+            if not folder.is_dir():
+                typer.echo(f"Error: skill '{name}' not found in {dest}.", err=True)
+                return False
+            folders = [(folder, "project")]
+        else:
+            matches = [item for item in list_installed_skills(project=project, extra=extra) if item["name"] == wanted]
+            if not matches:
+                typer.echo(f"Error: skill '{name}' not found.", err=True)
+                return False
+            folders = [(m["folder"], m["scope"]) for m in matches]
+        ok = True
+        for folder, scope in folders:
+            try:
+                sk = read_skill(folder)
+            except Exception as e:
+                typer.echo(f"Error: {e}", err=True)
+                return False
+            audit = audit_skill(sk)
+            typer.echo(f"{sk.name} ({scope}: {folder}): {audit.summary()}")
+            if not audit.ok:
+                typer.echo(audit.format_report(indent="  "))
+            if audit.has_high:
+                ok = False
+        return ok
 
     items = list_installed_skills(project=project, extra=extra)
     if not items:
