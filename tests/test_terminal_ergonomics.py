@@ -804,3 +804,172 @@ def test_activity_render_narrow_console_does_not_raise():
     rendered = activity._render()
     narrow_console.print(rendered)
     assert narrow_buf.getvalue()
+
+
+def test_parallel_tasks_list_below_input_and_view_switching():
+    chat, _ = _chat()
+    cancel1 = threading.Event()
+    chat._parallel_runs = {
+        1: {
+            "prompt": "refactor parser",
+            "status": "running",
+            "started": time.monotonic() - 4.0,
+            "elapsed": None,
+            "result": None,
+            "error": None,
+            "thread": None,
+            "cancel": cancel1,
+            "doing": "running read_file",
+            "live_text": "Reading parser.py...",
+            "events": ["step coder", "tool read_file"],
+            "input_tokens": 1200,
+            "output_tokens": 300,
+            "cost": 0.01,
+        },
+        2: {
+            "prompt": "write docs",
+            "status": "done",
+            "started": time.monotonic() - 10.0,
+            "elapsed": 6.0,
+            "result": "Updated docs/cli.md cleanly.",
+            "error": None,
+            "thread": None,
+            "cancel": threading.Event(),
+            "doing": "done",
+            "live_text": "",
+            "events": ["step coder"],
+            "input_tokens": 500,
+            "output_tokens": 100,
+            "cost": 0.0,
+        },
+    }
+
+    def render_out() -> str:
+        buf = io.StringIO()
+        c = Console(file=buf, force_terminal=False, color_system=None, width=100)
+        act = Activity(
+            c,
+            input_box=lambda: (
+                chat._draft,
+                list(chat._queued),
+                chat._selected_queued,
+                {
+                    "cursor": chat._cursor,
+                    "slash_idx": chat._slash_idx,
+                    "parallel": chat._parallel_snapshot(),
+                    "selected_parallel": chat._selected_parallel,
+                    "viewing_parallel": chat._viewing_parallel,
+                },
+            ),
+        )
+        c.print(act._render())
+        return buf.getvalue()
+
+    # Parallel tasks appear below the input box
+    initial = render_out()
+    assert "parallel tasks:" in initial
+    assert "#1" in initial
+    assert "refactor parser" in initial
+    assert "running read_file" in initial
+    assert "#2" in initial
+    assert "write docs" in initial
+    assert initial.index("> ") < initial.index("parallel tasks:")
+
+    # Down arrow selects #1, then #2; Up arrow goes back to #1 then unfocuses
+    chat._feed_key("\x1b[B")
+    assert chat._selected_parallel == 1
+    assert "▸ ● #1" in render_out()
+
+    chat._feed_key("\x1b[B")
+    assert chat._selected_parallel == 2
+
+    # Enter switches to #2's view
+    chat._feed_key("\r")
+    assert chat._viewing_parallel == 2
+    viewed = render_out()
+    assert "parallel #2" in viewed
+    assert "Updated docs/cli.md cleanly." in viewed
+    assert "[viewing]" in viewed
+
+    # Esc returns to main view first, second Esc unfocuses selection
+    chat._feed_key("\x1b")
+    assert chat._viewing_parallel is None
+    assert chat._selected_parallel == 2
+
+    chat._feed_key("\x1b")
+    assert chat._selected_parallel is None
+
+    # Select #1 and press x to stop it
+    chat._feed_key("\x1b[B")
+    assert chat._selected_parallel == 1
+    chat._feed_key("x")
+    assert cancel1.is_set()
+    assert chat._parallel_runs[1]["status"] == "stopped"
+
+    # Press d to dismiss stopped #1
+    chat._feed_key("d")
+    assert 1 not in chat._parallel_runs
+    assert chat._selected_parallel == 2
+
+    # Typing a normal character unfocuses and enters the draft
+    chat._feed_key("h")
+    assert chat._selected_parallel is None
+    assert chat._draft == "h"
+
+
+def test_parallel_subcommands_view_stop_clear_and_idle_toolbar():
+    chat, buf = _chat()
+    cancel1 = threading.Event()
+    chat._parallel_runs = {
+        1: {
+            "prompt": "task one",
+            "status": "running",
+            "started": time.monotonic() - 2.0,
+            "elapsed": None,
+            "result": None,
+            "error": None,
+            "thread": None,
+            "cancel": cancel1,
+            "doing": "thinking",
+            "live_text": "working...",
+            "events": ["step coder"],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost": 0.0,
+        },
+        2: {
+            "prompt": "task two",
+            "status": "done",
+            "started": time.monotonic() - 5.0,
+            "elapsed": 3.0,
+            "result": "all finished",
+            "error": None,
+            "thread": None,
+            "cancel": threading.Event(),
+            "doing": "done",
+            "live_text": "",
+            "events": [],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost": 0.0,
+        },
+    }
+
+    # Idle bottom toolbar includes parallel tasks
+    toolbar = str(chat._box_bottom().value)
+    assert "parallel tasks" in toolbar
+    assert "#1" in toolbar
+    assert "#2" in toolbar
+
+    # /parallel #2 prints detail
+    chat.parallel_command("#2")
+    assert "all finished" in buf.getvalue()
+
+    # /parallel stop #1 cancels #1
+    chat.parallel_command("stop #1")
+    assert cancel1.is_set()
+    assert chat._parallel_runs[1]["status"] == "stopped"
+
+    # /parallel clear removes finished tasks
+    chat.parallel_command("clear")
+    assert chat._parallel_runs == {}

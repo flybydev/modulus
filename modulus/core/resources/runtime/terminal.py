@@ -647,6 +647,54 @@ class Activity:
             cursor = max(0, min(int(meta.get("cursor", len(draft))), len(draft)))
             slash_idx = int(meta.get("slash_idx", 0))
             btw = meta.get("btw")
+            parallel = meta.get("parallel") or []
+            selected_parallel = meta.get("selected_parallel")
+            viewing_parallel = meta.get("viewing_parallel")
+            viewed_task = next((t for t in parallel if t.get("id") == viewing_parallel), None) if viewing_parallel is not None else None
+            if viewed_task is not None:
+                # Replace the main live area with the selected parallel task's view
+                parts = []
+                p_status = viewed_task.get("status", "running")
+                p_color = "cyan" if p_status == "running" else ("green" if p_status == "done" else "red")
+                p_elapsed = duration(float(viewed_task.get("elapsed", 0.0)))
+                p_prompt = clip(viewed_task.get("prompt", ""), max(self.console.width - 42, 10))
+                header = Text.assemble(
+                    ("  parallel ", "dim"),
+                    (f"#{viewed_task['id']}", f"bold {ACCENT}"),
+                    (f" [{p_status} {p_elapsed}] ", p_color),
+                    (p_prompt, "bold"),
+                    ("  (esc main)", "dim"),
+                )
+                parts.append(header)
+                p_events = viewed_task.get("events") or []
+                w_ev = max(self.console.width - 6, 10)
+                for ev_line in p_events[-5:]:
+                    parts.append(Text("    " + clip(ev_line, w_ev), style="dim"))
+                if p_status == "running":
+                    p_live = (viewed_task.get("live_text") or "").strip()
+                    p_tail = [ln for ln in p_live.splitlines() if ln.strip()][-LIVE_LINES:]
+                    for ln in p_tail:
+                        parts.append(Text("    " + clip(ln, w_ev), style="dim"))
+                    p_doing = viewed_task.get("doing") or "running"
+                    p_details = [p_elapsed]
+                    if viewed_task.get("input_tokens"):
+                        p_details.append(f"↑ {tokens(int(viewed_task['input_tokens']))} sent")
+                    if viewed_task.get("output_tokens"):
+                        p_details.append(f"↓ {tokens(int(viewed_task['output_tokens']))}")
+                    if viewed_task.get("cost"):
+                        p_details.append(money(float(viewed_task["cost"])))
+                    parts.append(Text.assemble(
+                        ("  ● ", "cyan"),
+                        (p_doing, ""),
+                        (f"  · {' · '.join(p_details)}", "dim"),
+                    ))
+                elif p_status == "done":
+                    p_res = (viewed_task.get("result") or "").strip() or "(no output)"
+                    for ln in p_res.splitlines()[:6]:
+                        parts.append(Text("    " + clip(ln, w_ev)))
+                else:
+                    p_err = (viewed_task.get("error") or p_status).strip()
+                    parts.append(Text("    " + clip(p_err, w_ev), style="red"))
             if selected is not None and not (0 <= selected < len(queued)):
                 selected = None
             start = 0 if selected is None or len(queued) <= 3 else max(0, min(selected - 1, len(queued) - 3))
@@ -691,11 +739,45 @@ class Activity:
                         parts.append(row)
             if selected is not None:
                 hint = "  enter saves · ↑/↓ select · ctrl/alt+↑/↓ reorder · esc cancel"
+            elif selected_parallel is not None:
+                hint = "  ↑/↓ select task · enter view · x stop · d dismiss · esc back"
+            elif viewed_task is not None:
+                hint = "  viewing parallel task · ↓ select tasks · esc return to main"
             elif queued:
                 hint = "  enter queues message · ↑/↓ edit queued · ctrl+o sends now · ctrl+c stops"
+            elif parallel:
+                hint = "  enter queues message · ↓ parallel tasks · ctrl+o sends now · ctrl+c stops"
             else:
                 hint = "  enter queues message · ctrl+o sends now · ctrl+c stops reply"
             parts.append(Text(hint, style="dim"))
+            if parallel:
+                parts.append(Text("  parallel tasks:", style="dim"))
+                sel_pos = next((i for i, t in enumerate(parallel) if t.get("id") == selected_parallel), None)
+                p_start = 0 if sel_pos is None or len(parallel) <= 5 else max(0, min(sel_pos - 2, len(parallel) - 5))
+                p_end = min(len(parallel), p_start + 5)
+                if p_start > 0:
+                    parts.append(Text(f"    … {p_start} earlier", style="dim"))
+                w_p = max(self.console.width - 36, 10)
+                for t in parallel[p_start:p_end]:
+                    tid = t.get("id")
+                    t_status = t.get("status", "running")
+                    t_elapsed = duration(float(t.get("elapsed", 0.0)))
+                    glyph = "●" if t_status == "running" else ("✓" if t_status == "done" else "✕")
+                    g_style = "cyan" if t_status == "running" else ("green" if t_status == "done" else "red")
+                    is_sel = tid == selected_parallel
+                    is_view = tid == viewing_parallel
+                    row = Text()
+                    row.append("  ▸ " if is_sel else "    ", style=f"bold {ACCENT}" if is_sel else "dim")
+                    row.append(f"{glyph} ", style=g_style)
+                    row.append(f"#{tid} ", style=f"bold {ACCENT}" if is_sel else "bold")
+                    t_doing = f" · {t['doing']}" if t_status == "running" and t.get("doing") else ""
+                    row.append(f"[{t_status} {t_elapsed}{t_doing}] ", style=g_style)
+                    row.append(clip(t.get("prompt", "").replace("\n", " "), w_p), style="" if is_sel else "dim")
+                    if is_view:
+                        row.append(" [viewing]", style=f"bold {ACCENT}")
+                    parts.append(row)
+                if p_end < len(parallel):
+                    parts.append(Text(f"    … and {len(parallel) - p_end} more", style="dim"))
             if btw:
                 status = btw.get("status", "running")
                 border = "cyan" if status == "running" else ("green" if status == "done" else "red")
@@ -823,6 +905,8 @@ class TerminalChat:
         self._paste_buf = ""
         self._parallel_runs: Dict[int, Dict[str, Any]] = {}
         self._parallel_seq: int = 0
+        self._selected_parallel: Optional[int] = None
+        self._viewing_parallel: Optional[int] = None
         self._immediate_commands: deque[str] = deque()
         self._btw_seq: int = 0
         self._btw_panel: Optional[Dict[str, Any]] = None
@@ -1054,10 +1138,28 @@ class TerminalChat:
 
     def _box_bottom(self):
         from prompt_toolkit.formatted_text import ANSI
-        return ANSI(
-            f"\x1b[2m{'─' * max(10, self.console.width)}\n"
-            f"  shift+enter newline · /help · ctrl+c clears/stops · ctrl+d quits\x1b[0m"
-        )
+        lines = [
+            f"\x1b[2m{'─' * max(10, self.console.width)}",
+            "  shift+enter newline · /help · ctrl+c clears/stops · ctrl+d quits\x1b[0m",
+        ]
+        with self._input_lock:
+            tasks = self._parallel_snapshot()
+        if tasks:
+            lines.append("\x1b[2m  parallel tasks (/parallel #id to view · /parallel stop #id · /parallel clear):\x1b[0m")
+            w_p = max(self.console.width - 36, 10)
+            for t in tasks[:5]:
+                status = t["status"]
+                glyph = "●" if status == "running" else ("✓" if status == "done" else "✕")
+                color = "\x1b[36m" if status == "running" else ("\x1b[32m" if status == "done" else "\x1b[31m")
+                doing = f" · {t['doing']}" if status == "running" and t.get("doing") else ""
+                prompt_s = clip(t["prompt"].replace("\n", " "), w_p)
+                lines.append(
+                    f"    {color}{glyph}\x1b[0m \x1b[1m#{t['id']}\x1b[0m "
+                    f"{color}[{status} {duration(t['elapsed'])}{doing}]\x1b[0m \x1b[2m{prompt_s}\x1b[0m"
+                )
+            if len(tasks) > 5:
+                lines.append(f"\x1b[2m    … and {len(tasks) - 5} more\x1b[0m")
+        return ANSI("\n".join(lines))
 
     def run(self) -> None:
         self.banner()
@@ -1173,26 +1275,178 @@ class TerminalChat:
         self.send(text)
         return True
 
+    def _parallel_snapshot(self) -> List[Dict[str, Any]]:
+        """Return a thread-safe snapshot of parallel tasks for rendering (caller holds _input_lock)."""
+        now = time.monotonic()
+        out: List[Dict[str, Any]] = []
+        for pid, info in self._parallel_runs.items():
+            elapsed = info.get("elapsed")
+            if elapsed is None:
+                elapsed = max(0.0, now - info["started"])
+            out.append({
+                "id": pid,
+                "prompt": info["prompt"],
+                "status": info["status"],
+                "elapsed": elapsed,
+                "doing": info.get("doing", ""),
+                "live_text": info.get("live_text", ""),
+                "events": list(info.get("events") or []),
+                "result": info.get("result"),
+                "error": info.get("error"),
+                "input_tokens": info.get("input_tokens", 0),
+                "output_tokens": info.get("output_tokens", 0),
+                "cost": info.get("cost", 0.0),
+            })
+        return out
+
+    def _select_parallel(self, delta: int) -> bool:
+        """Move selection through parallel tasks below the input (caller holds _input_lock)."""
+        pids = list(self._parallel_runs.keys())
+        if not pids:
+            self._selected_parallel = None
+            return False
+        if self._selected_parallel is None:
+            if delta > 0:
+                self._selected_parallel = pids[0]
+                return True
+            return False
+        if self._selected_parallel not in pids:
+            self._selected_parallel = pids[0]
+            return True
+        idx = pids.index(self._selected_parallel)
+        nxt = idx + delta
+        if nxt < 0:
+            self._selected_parallel = None
+            return True
+        if nxt >= len(pids):
+            self._selected_parallel = pids[-1]
+            return True
+        self._selected_parallel = pids[nxt]
+        return True
+
+    def _stop_selected_parallel(self) -> bool:
+        """Cancel the currently selected running parallel task (caller holds _input_lock)."""
+        pid = self._selected_parallel
+        if pid is None or pid not in self._parallel_runs:
+            return False
+        info = self._parallel_runs[pid]
+        if info["status"] != "running":
+            return False
+        cancel = info.get("cancel")
+        if cancel is not None:
+            cancel.set()
+        info["status"] = "stopped"
+        info["elapsed"] = time.monotonic() - info["started"]
+        info["doing"] = "stopped"
+        return True
+
+    def _dismiss_selected_parallel(self) -> bool:
+        """Remove a finished parallel task from the list (caller holds _input_lock)."""
+        pid = self._selected_parallel
+        if pid is None or pid not in self._parallel_runs:
+            return False
+        info = self._parallel_runs[pid]
+        if info["status"] == "running":
+            return False
+        pids = list(self._parallel_runs.keys())
+        idx = pids.index(pid)
+        del self._parallel_runs[pid]
+        if self._viewing_parallel == pid:
+            self._viewing_parallel = None
+        rem = list(self._parallel_runs.keys())
+        if not rem:
+            self._selected_parallel = None
+        else:
+            self._selected_parallel = rem[min(idx, len(rem) - 1)]
+        return True
+
+    def _print_parallel_detail(self, pid: int) -> None:
+        """Print a detailed view of one parallel task."""
+        with self._input_lock:
+            info = self._parallel_runs.get(pid)
+            if info is None:
+                self.console.print(Text(f"  No parallel task #{pid}.", style="yellow"))
+                return
+            snap = next((t for t in self._parallel_snapshot() if t["id"] == pid), None)
+        if snap is None:
+            return
+        status = snap["status"]
+        style = "green" if status == "done" else ("red" if status in ("error", "stopped") else "cyan")
+        self.console.print(Text.assemble(
+            (f"  parallel #{pid} ", "bold"),
+            (f"[{status} {duration(snap['elapsed'])}] ", style),
+            (snap["prompt"], ""),
+        ))
+        for ev_line in snap["events"][-10:]:
+            self.console.print(Text(f"    {ev_line}", style="dim"))
+        if status == "done":
+            body = (snap["result"] or "").strip() or "(no output)"
+            self.console.print(Padding(Text(body), (0, 0, 0, 4)))
+        elif status in ("error", "stopped"):
+            msg = snap["error"] or status
+            self.console.print(Text(f"    {msg}", style="red"))
+        elif snap["live_text"].strip():
+            for ln in snap["live_text"].strip().splitlines()[-6:]:
+                self.console.print(Text(f"    {ln}", style="dim"))
+
     def parallel_command(self, prompt: str) -> None:
-        """Start a prompt in a background thread so multiple tasks can run in parallel, or list runs."""
+        """Start a prompt in a background thread so multiple tasks can run in parallel, or manage runs."""
         prompt = prompt.strip()
         if not prompt:
             with self._input_lock:
-                items = list(self._parallel_runs.items())
-            if not items:
+                tasks = self._parallel_snapshot()
+            if not tasks:
                 self.console.print(Text("  No parallel runs yet. Use /parallel <prompt> to start one.", style="dim"))
                 return
-            for pid, info in items:
-                elapsed = info.get("elapsed")
-                if elapsed is None:
-                    elapsed = time.monotonic() - info["started"]
-                status = info["status"]
-                style = "green" if status == "done" else ("red" if status == "error" else "cyan")
+            for t in tasks:
+                status = t["status"]
+                style = "green" if status == "done" else ("red" if status in ("error", "stopped") else "cyan")
+                doing = f" · {t['doing']}" if status == "running" and t.get("doing") else ""
                 self.console.print(Text.assemble(
-                    (f"  #{pid} ", "bold"),
-                    (f"[{status} {duration(elapsed)}] ", style),
-                    (clip(info["prompt"], 80), "dim"),
+                    (f"  #{t['id']} ", "bold"),
+                    (f"[{status} {duration(t['elapsed'])}{doing}] ", style),
+                    (clip(t["prompt"], 80), "dim"),
                 ))
+            return
+
+        if prompt == "clear":
+            with self._input_lock:
+                finished = [pid for pid, info in self._parallel_runs.items() if info["status"] != "running"]
+                for pid in finished:
+                    del self._parallel_runs[pid]
+                    if self._selected_parallel == pid:
+                        self._selected_parallel = None
+                    if self._viewing_parallel == pid:
+                        self._viewing_parallel = None
+            self.console.print(Text(f"  Cleared {len(finished)} finished parallel task{'s' if len(finished) != 1 else ''}.", style="dim"))
+            return
+
+        if prompt.startswith("#") and prompt[1:].isdigit():
+            self._print_parallel_detail(int(prompt[1:]))
+            return
+
+        parts = prompt.split(None, 1)
+        if len(parts) == 2 and parts[0] == "view" and parts[1].lstrip("#").isdigit():
+            self._print_parallel_detail(int(parts[1].lstrip("#")))
+            return
+
+        if len(parts) == 2 and parts[0] == "stop" and parts[1].lstrip("#").isdigit():
+            pid = int(parts[1].lstrip("#"))
+            with self._input_lock:
+                info = self._parallel_runs.get(pid)
+                if info is None:
+                    self.console.print(Text(f"  No parallel task #{pid}.", style="yellow"))
+                    return
+                if info["status"] != "running":
+                    self.console.print(Text(f"  Parallel task #{pid} is already {info['status']}.", style="dim"))
+                    return
+                cancel = info.get("cancel")
+                if cancel is not None:
+                    cancel.set()
+                info["status"] = "stopped"
+                info["elapsed"] = time.monotonic() - info["started"]
+                info["doing"] = "stopped"
+            self.console.print(Text(f"  ✕ [parallel #{pid}] stopped", style="red"))
             return
 
         expanded = self._pastes.expand(prompt)
@@ -1219,30 +1473,79 @@ class TerminalChat:
                 "result": None,
                 "error": None,
                 "thread": None,
+                "cancel": event.cancel,
+                "doing": "starting",
+                "live_text": "",
+                "events": [],
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cost": 0.0,
             }
             self._parallel_runs[pid] = info
 
         run_session = f"{self.session_id}-p{pid}"
 
+        def _on_parallel_event(e: Dict[str, Any]) -> None:
+            kind = e.get("kind") or ""
+            with self._input_lock:
+                if info["status"] != "running":
+                    return
+                if kind == "text_delta":
+                    info["doing"] = "writing"
+                    info["live_text"] = (info["live_text"] + (e.get("text") or ""))[-2000:]
+                elif kind == "thinking_delta":
+                    info["doing"] = "thinking"
+                    if not info["live_text"]:
+                        info["live_text"] = (info["live_text"] + (e.get("text") or ""))[-2000:]
+                elif kind == "tool_start":
+                    name = e.get("tool") or "tool"
+                    info["doing"] = f"running {name}"
+                    info["events"].append(f"tool {name}")
+                    if len(info["events"]) > 30:
+                        info["events"] = info["events"][-30:]
+                elif kind == "tool_end":
+                    info["doing"] = "thinking"
+                elif kind == "step_start":
+                    step = e.get("step") or e.get("agent") or "step"
+                    info["doing"] = f"step {step}"
+                    info["events"].append(f"step {step}")
+                    if len(info["events"]) > 30:
+                        info["events"] = info["events"][-30:]
+                elif kind == "llm_end":
+                    info["input_tokens"] += int(e.get("input_tokens") or 0)
+                    info["output_tokens"] += int(e.get("output_tokens") or 0)
+                    info["cost"] += float(e.get("cost") or 0.0)
+
         def _worker():
             try:
                 with asking(None):
-                    deployment.push(self.node, expanded, run_session, None, event)
+                    deployment.push(self.node, expanded, run_session, _on_parallel_event, event)
             except Exception as e:
                 elapsed = time.monotonic() - info["started"]
                 with self._input_lock:
-                    info["status"] = "error"
-                    info["elapsed"] = elapsed
-                    info["error"] = str(e)
-                self.console.print(Text(f"\n✕ [parallel #{pid}] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red"))
+                    if info["status"] == "running":
+                        info["status"] = "stopped" if event.cancel.is_set() else "error"
+                        info["elapsed"] = elapsed
+                        info["error"] = "stopped" if event.cancel.is_set() else str(e)
+                        info["doing"] = info["status"]
+                if not event.cancel.is_set():
+                    self.console.print(Text(f"\n✕ [parallel #{pid}] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red"))
                 return
             elapsed = time.monotonic() - info["started"]
+            if event.cancel.is_set():
+                with self._input_lock:
+                    info["status"] = "stopped"
+                    info["elapsed"] = elapsed
+                    info["error"] = "stopped"
+                    info["doing"] = "stopped"
+                return
             if event.error:
                 msg = event.error.get("message", "failed")
                 with self._input_lock:
                     info["status"] = "error"
                     info["elapsed"] = elapsed
                     info["error"] = msg
+                    info["doing"] = "error"
                 self.console.print(Text(f"\n✕ [parallel #{pid}] failed ({duration(elapsed)}): {clip(msg, 120)}", style="red"))
             else:
                 reply = (event.text or "").strip()
@@ -1250,6 +1553,7 @@ class TerminalChat:
                     info["status"] = "done"
                     info["elapsed"] = elapsed
                     info["result"] = reply
+                    info["doing"] = "done"
                 summary = clip(reply.splitlines()[0] if reply else "done", 120)
                 self.console.print(Text(f"\n⏺ [parallel #{pid}] done ({duration(elapsed)}): {summary}", style="green"))
 
@@ -1854,6 +2158,9 @@ class TerminalChat:
                         self._draft = self._saved_draft
                         self._saved_draft = ""
                         self._cursor = len(self._draft)
+                    elif self._selected_parallel is not None:
+                        if self._selected_parallel in self._parallel_runs:
+                            self._viewing_parallel = self._selected_parallel
                     else:
                         msg = self._draft.strip()
                         self._draft = ""
@@ -1916,6 +2223,10 @@ class TerminalChat:
                             self._draft = self._saved_draft
                             self._saved_draft = ""
                             self._cursor = len(self._draft)
+                        elif self._viewing_parallel is not None:
+                            self._viewing_parallel = None
+                        elif self._selected_parallel is not None:
+                            self._selected_parallel = None
                         elif self._btw_panel is not None:
                             self._btw_panel = None
                         i += 1
@@ -1931,7 +2242,9 @@ class TerminalChat:
                             i += 1
                         seq = data[start:i]
                         if seq in ("\x1b[A", "\x1bOA"):
-                            if self._selected_queued is None and _match_slash_commands(self._draft):
+                            if self._selected_parallel is not None:
+                                self._select_parallel(-1)
+                            elif self._selected_queued is None and _match_slash_commands(self._draft):
                                 self._slash_idx -= 1
                             elif self._selected_queued is not None or (self._queued and self._history_idx is None):
                                 self._select_queued(-1)
@@ -1946,8 +2259,12 @@ class TerminalChat:
                                 self._cursor = len(self._draft)
                             elif self._history_idx is not None:
                                 self._browse_history(1)
+                            elif self._selected_parallel is not None:
+                                self._select_parallel(1)
                             elif self._active_activity is not None and self._active_activity.cycle_agent(1):
                                 pass
+                            elif self._parallel_runs:
+                                self._select_parallel(1)
                             else:
                                 self._select_queued(1)
                                 self._cursor = len(self._draft)
@@ -1970,9 +2287,16 @@ class TerminalChat:
                     else:
                         i += 1
                 elif ch >= " ":
-                    self._draft = self._draft[:self._cursor] + ch + self._draft[self._cursor:]
-                    self._cursor += 1
-                    self._slash_idx = 0
+                    if self._selected_parallel is not None and not self._draft and ch == "x":
+                        self._stop_selected_parallel()
+                    elif self._selected_parallel is not None and not self._draft and ch == "d":
+                        self._dismiss_selected_parallel()
+                    else:
+                        if self._selected_parallel is not None:
+                            self._selected_parallel = None
+                        self._draft = self._draft[:self._cursor] + ch + self._draft[self._cursor:]
+                        self._cursor += 1
+                        self._slash_idx = 0
                     i += 1
                 else:
                     i += 1
@@ -2006,6 +2330,9 @@ class TerminalChat:
                         "cursor": self._cursor,
                         "slash_idx": self._slash_idx,
                         "btw": dict(self._btw_panel) if self._btw_panel else None,
+                        "parallel": self._parallel_snapshot(),
+                        "selected_parallel": self._selected_parallel,
+                        "viewing_parallel": self._viewing_parallel,
                     },
                 )
 
