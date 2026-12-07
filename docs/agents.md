@@ -264,11 +264,12 @@ Use `modulus skill` to fetch skills from GitHub, any git URL, or a local folder 
 ```bash
 modulus skill add owner/repo[/path] [--skill name] [--project]
 modulus skill list
+modulus skill verify [name] [--project]
 modulus skill update [name] [--project]
 modulus skill remove name [--project]
 ```
 
-By default, skills are installed into `~/.modulus/skills/`; pass `--project` to install into the current project's `skills/` (or `.modulus/skills/` in a repository without `modulus.toml`). Before installing, `modulus skill add` validates the skill, prints its `SKILL.md` and file list (flagging any scripts), and asks for confirmation. Each installed skill stores a `.source` metadata file so `modulus skill list` shows where it came from and `modulus skill update` can re-fetch it.
+By default, skills are installed into `~/.modulus/skills/`; pass `--project` to install into the current project's `skills/` (or `.modulus/skills/` in a repository without `modulus.toml`). Before installing or updating, Modulus audits the skill's `SKILL.md` and bundled files for prompt injection, hidden text (invisible Unicode, suspicious HTML comments, hidden CSS), credential access, exfiltration, dangerous shell commands, and escaping symlinks. `modulus skill add` prints the security report alongside `SKILL.md` and the file list, and refuses to install high-risk skills under `--yes` unless `--allow-risky` is also passed. `modulus skill verify` and `modulus verify` run the same audit on installed skills, and `load_skill` prepends a security warning banner if an agent loads a skill with findings. Each installed skill stores a `.source` metadata file so `modulus skill list` shows where it came from and `modulus skill update` can re-fetch it.
 
 In `modulus code`, the coder also has an `add_skill` tool that follows the same preview-and-approval flow. Once approved and installed, the coder can call `load_skill` immediately in the same session and recall it in future sessions.
 

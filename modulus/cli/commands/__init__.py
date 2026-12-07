@@ -14,5 +14,5 @@ from .plan import plan
 from .run import run
 from .runs import replay, resume, runs
 from .show import show
-from .skill import skill_add, skill_list, skill_remove, skill_update
+from .skill import skill_add, skill_list, skill_remove, skill_update, skill_verify
 from .verify import verify
