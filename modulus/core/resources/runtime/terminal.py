@@ -667,29 +667,22 @@ class Activity:
             viewing_parallel = meta.get("viewing_parallel")
             viewed_task = next((t for t in parallel if t.get("id") == viewing_parallel), None) if viewing_parallel is not None else None
             if viewed_task is not None:
-                # Replace the main live area with the selected parallel task's view
+                # Full switch to the selected parallel task: show only its own prompt,
+                # history, and output with no reference to the main agent or other tasks.
                 parts = []
+                p_prompt = (viewed_task.get("prompt") or "").strip()
+                if p_prompt:
+                    parts.append(Text.assemble(("> ", "bold"), (p_prompt, "")))
+                    parts.append(Text(""))
                 p_status = viewed_task.get("status", "running")
-                p_color = "cyan" if p_status == "running" else ("green" if p_status == "done" else "red")
                 p_elapsed = duration(float(viewed_task.get("elapsed", 0.0)))
-                p_prompt = clip(viewed_task.get("prompt", ""), max(self.console.width - 42, 10))
-                header = Text.assemble(
-                    ("  parallel ", "dim"),
-                    (f"#{viewed_task['id']}", f"bold {ACCENT}"),
-                    (f" [{p_status} {p_elapsed}] ", p_color),
-                    (p_prompt, "bold"),
-                    ("  (esc main)", "dim"),
-                )
-                parts.append(header)
-                w_ev = max(self.console.width - 6, 10)
                 p_history = viewed_task.get("history") or []
-                room = max(self.console.height - 12, LIVE_LINES)
-                if len(parallel) > 1:
-                    header.append("  (←/→ switch)", style="dim")
-                if len(p_history) > room:
-                    parts.append(Text(f"    … {len(p_history) - room} earlier lines", style="dim"))
+                room = max(self.console.height - 6, LIVE_LINES)
                 for ln in p_history[-room:]:
-                    parts.append(Text("    " + clip(ln, w_ev), style="dim"))
+                    if ln.startswith("> "):
+                        parts.append(Text(ln, style="dim"))
+                    else:
+                        parts.append(Text(ln))
                 if p_status == "running":
                     p_doing = viewed_task.get("doing") or "running"
                     p_details = [p_elapsed]
@@ -699,19 +692,20 @@ class Activity:
                         p_details.append(f"↓ {tokens(int(viewed_task['output_tokens']))}")
                     if viewed_task.get("cost"):
                         p_details.append(money(float(viewed_task["cost"])))
+                    parts.append(Text(""))
                     parts.append(Text.assemble(
-                        ("  ● ", "cyan"),
+                        ("● ", "cyan"),
                         (p_doing, ""),
                         (f"  · {' · '.join(p_details)}", "dim"),
                     ))
                 elif p_status == "done":
                     if not p_history:
                         p_res = (viewed_task.get("result") or "").strip() or "(no output)"
-                        for ln in p_res.splitlines()[:6]:
-                            parts.append(Text("    " + clip(ln, w_ev)))
+                        parts.append(Text(p_res))
                 else:
                     p_err = (viewed_task.get("error") or p_status).strip()
-                    parts.append(Text("    " + clip(p_err, w_ev), style="red"))
+                    parts.append(Text(p_err, style="red"))
+                return Group(*parts)
             if selected is not None and not (0 <= selected < len(queued)):
                 selected = None
             start = 0 if selected is None or len(queued) <= 3 else max(0, min(selected - 1, len(queued) - 3))
@@ -1417,7 +1411,7 @@ class TerminalChat:
             tty.setcbreak(fd)
             with self._input_lock:
                 self._in_watch = True
-            with Live(activity, console=self.console, refresh_per_second=12, transient=True,
+            with Live(activity, console=self.console, refresh_per_second=12, screen=True,
                       redirect_stdout=False, redirect_stderr=False) as live:
                 while True:
                     with self._input_lock:
