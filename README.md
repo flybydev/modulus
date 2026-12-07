@@ -218,6 +218,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `write_file` | Creates a file, or replaces one it has read. |
 | `run_command` | A shell command in the workspace, stoppable with Ctrl+C. With `background = true`, it starts something that keeps running, like a dev server, and returns at once. |
 | `read_process`, `stop_process` | What a background command printed since the last look; stopping it and everything it started. Anything left running is stopped when Modulus exits. |
+| `open_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, opens a visible pane beside the session (asking permission first) to run a command, reads its screen, and closes it. |
 | `run_tests` | The repository's tests, compared with before the change. |
 | `todo_write` | The task's todo list, shown with each request. |
 | `ask_user` | A question for you, with choices when there are clear options. |

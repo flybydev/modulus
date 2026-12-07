@@ -784,12 +784,26 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
     assert calls[0][-4:] == ["--shell=none", "--", "bash", "-lc", "echo hi"][-4:]
 
     assert code("read_terminal")("block:new-1") == "hello from rex"
+    assert code("read_terminal")("demo") == "hello from rex"
     assert code("close_terminal")("block:new-1") == "closed Rex pane block:new-1"
 
-    # Closing an unknown pane asks permission
+    # Reading or closing an unknown pane asks permission
     with asking(lambda q, c: "no"):
         with pytest.raises(ValueError, match="declined"):
+            code("read_terminal")("block:other")
+        with pytest.raises(ValueError, match="declined"):
             code("close_terminal")("block:other")
+
+    # Unsafe command with "don't ask again" approves both rex:open and the command key
+    g["_approved"].clear()
+    asked.clear()
+    with asking(lambda q, c: asked.append((q, c)) or c[1]):
+        code("open_terminal")("npm run dev")
+    assert len(asked) == 1
+    assert any("always allow" in c for c in asked[0][1])
+    # Second call with same unsafe command runs without asking again
+    with asking(lambda q, c: (_ for _ in ()).throw(AssertionError("should not ask again"))):
+        code("open_terminal")("npm run dev")
 
 
 def test_worktree_permissions_persist_under_origin_workspace(repo, tmp_path, monkeypatch):
