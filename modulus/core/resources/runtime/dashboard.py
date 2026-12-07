@@ -1009,8 +1009,12 @@ def run_dashboard(chat: Any) -> Optional[Dict[str, Any]]:
         console.print(state.render(width=console.width, height=console.height))
         return None
 
+    import signal
     import termios
+    import threading
     import tty
+
+    from modulus.core.resources.runtime.terminal import _handle_live_resize
 
     # Pause any outer Rich Live (e.g. when /dashboard is invoked mid-turn from _watch)
     live_stack = list(getattr(console, "_live_stack", ()))
@@ -1025,6 +1029,16 @@ def run_dashboard(chat: Any) -> Optional[Dict[str, Any]]:
 
     fd = sys.stdin.fileno()
     old_settings = termios.tcgetattr(fd)
+    resized = threading.Event()
+    prev_winch = None
+    if hasattr(signal, "SIGWINCH") and threading.current_thread() is threading.main_thread():
+        def _on_winch(_signum, _frame):
+            resized.set()
+        try:
+            prev_winch = signal.signal(signal.SIGWINCH, _on_winch)
+        except ValueError:
+            prev_winch = None
+
     action: Optional[Dict[str, Any]] = None
     try:
         tty.setcbreak(fd)
@@ -1035,7 +1049,14 @@ def run_dashboard(chat: Any) -> Optional[Dict[str, Any]]:
             refresh_per_second=6,
             transient=True,
         ) as live:
+            last_size = (console.width, console.height)
             while True:
+                cur_size = (console.width, console.height)
+                if resized.is_set() or cur_size != last_size:
+                    resized.clear()
+                    last_size = cur_size
+                    _handle_live_resize(live, console, screen=True)
+                    live.update(state.render(width=console.width, height=console.height), refresh=True)
                 key = _read_key(fd, timeout=0.15)
                 if key is not None:
                     action = state.handle_key(key)
@@ -1043,6 +1064,11 @@ def run_dashboard(chat: Any) -> Optional[Dict[str, Any]]:
                         break
                 live.update(state.render(width=console.width, height=console.height))
     finally:
+        if prev_winch is not None and hasattr(signal, "SIGWINCH"):
+            try:
+                signal.signal(signal.SIGWINCH, prev_winch)
+            except ValueError:
+                pass
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
         if in_watch:
             sys.stdout.write("\x1b[?2004h")

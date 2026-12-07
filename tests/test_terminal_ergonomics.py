@@ -2189,6 +2189,78 @@ def test_print_parallel_detail_uses_activity_and_markdown_formatting():
     assert "$0.01" in text
 
 
+def test_handle_live_resize_clears_alternate_screen_and_resets_shape(monkeypatch):
+    import sys
+    from modulus.core.resources.runtime.terminal import _handle_live_resize
+
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+
+    class _FakeRender:
+        _shape = (100, 20)
+
+    class _FakeLive:
+        _live_render = _FakeRender()
+
+    class _FakeConsole:
+        is_terminal = True
+        width = 60
+        height = 20
+
+    live = _FakeLive()
+    _handle_live_resize(live, _FakeConsole(), screen=True)
+    assert buf.getvalue() == "\x1b[2J\x1b[H"
+    assert live._live_render._shape is None
+
+
+def test_handle_live_resize_inline_shrink_erases_wrapped_rows(monkeypatch):
+    import sys
+    from modulus.core.resources.runtime.terminal import _handle_live_resize
+
+    buf = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", buf)
+
+    class _FakeRender:
+        _shape = (100, 6)
+
+    class _FakeLive:
+        _live_render = _FakeRender()
+
+    class _FakeConsole:
+        is_terminal = True
+        width = 60
+        height = 24
+
+    live = _FakeLive()
+    _handle_live_resize(live, _FakeConsole(), screen=False)
+    out = buf.getvalue()
+    # old_h=6 -> 5 base rows up + 2 * (ceil(100/60) - 1) = 7 rows up
+    assert out.count("\x1b[1A\x1b[2K") == 7
+    assert out.endswith("\x1b[J")
+    assert live._live_render._shape is None
+
+
+def test_narrow_terminal_clips_hints_without_wrapping():
+    import re
+    chat, _ = _chat()
+    chat.console = Console(file=io.StringIO(), width=30, height=20, force_terminal=False)
+
+    # _box_bottom should clip hint to console width
+    bottom = chat._box_bottom().value
+    lines = bottom.splitlines()
+    clean_hint = re.sub(r"\x1b\[[0-9;]*m", "", lines[1])
+    assert len(clean_hint) <= 30
+
+    # Activity._render_input_chrome should clip hint to console width
+    act = Activity(chat.console, input_box=lambda: ("", [], None, {}))
+    parts = act._render_input_chrome(("", [], None, {}), None)
+    opts = chat.console.options.update(width=30)
+    hint_part = parts[-1]
+    rendered_hint_lines = chat.console.render_lines(hint_part, opts, pad=False)
+    assert len(rendered_hint_lines) == 1
+
+
+
 
 
 

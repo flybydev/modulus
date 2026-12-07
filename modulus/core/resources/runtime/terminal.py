@@ -56,6 +56,28 @@ REMOVED = "#fbe3e3 on #5c2328"
 # Lines of a change shown in the chat (the rest is summarized), and of a new file
 DIFF_LINES = 40
 NEW_FILE_LINES = 12
+
+
+def _handle_live_resize(live: Any, console: Console, *, screen: bool = False) -> None:
+    """Reset Rich Live cursor/screen state on terminal resize so reflowed lines don't leave ghosts."""
+    live_render = getattr(live, "_live_render", None)
+    shape = getattr(live_render, "_shape", None) if live_render is not None else None
+    if screen:
+        if getattr(console, "is_terminal", False):
+            sys.stdout.write("\x1b[2J\x1b[H")
+            sys.stdout.flush()
+        if live_render is not None and hasattr(live_render, "_shape"):
+            live_render._shape = None
+    elif shape is not None and getattr(console, "is_terminal", False):
+        old_w, old_h = shape
+        new_w = max(getattr(console, "width", 0), 1)
+        new_h = max(getattr(console, "height", 1), 1)
+        extra = 2 * (math.ceil(old_w / new_w) - 1) if old_w > new_w else 0
+        rows_up = min(max(old_h - 1 + extra, 0), max(new_h - 1, 0))
+        sys.stdout.write("\r\x1b[2K" + ("\x1b[1A\x1b[2K" * rows_up) + "\x1b[J")
+        sys.stdout.flush()
+        if hasattr(live_render, "_shape"):
+            live_render._shape = None
 HELP = [
     ("/new", "start a new conversation (agents with conversation memory forget this one)"),
     ("/compact", "shorten older turns in conversation memory so later turns use fewer tokens"),
@@ -864,7 +886,7 @@ class Activity:
             hint = "  enter queues message · ↓ parallel tasks · ctrl+o sends now · ctrl+c stops"
         else:
             hint = "  enter queues message · ctrl+o sends now · ctrl+c stops reply"
-        parts.append(Text(hint, style="dim"))
+        parts.append(Text(clip(hint, max(self.console.width, 10)), style="dim"))
         if parallel:
             parts.append(Text("  parallel tasks:", style="dim"))
             sel_pos = next((i for i, t in enumerate(parallel) if t.get("id") == selected_parallel), None)
@@ -1425,9 +1447,10 @@ class TerminalChat:
             hint = "  shift+enter newline · ↓ parallel tasks · /help · ctrl+c clears/stops · ctrl+d quits"
         else:
             hint = "  shift+enter newline · /help · ctrl+c clears/stops · ctrl+d quits"
+        width = max(10, self.console.width)
         lines = [
-            f"\x1b[2m{'─' * max(10, self.console.width)}",
-            f"{hint}\x1b[0m",
+            f"\x1b[2m{'─' * width}",
+            f"{clip(hint, width)}\x1b[0m",
         ]
         if tasks:
             lines.append("\x1b[2m  parallel tasks:\x1b[0m")
@@ -1578,6 +1601,7 @@ class TerminalChat:
                 self._in_watch = True
             with Live(activity, console=self.console, refresh_per_second=12, screen=True,
                       redirect_stdout=False, redirect_stderr=False) as live:
+                last_size = (self.console.width, self.console.height)
                 while True:
                     with self._input_lock:
                         if self._queued or self._immediate_commands:
@@ -1585,8 +1609,11 @@ class TerminalChat:
                             break
                         if self._viewing_parallel is None:
                             break
-                    if resized[0]:
+                    cur_size = (self.console.width, self.console.height)
+                    if resized[0] or cur_size != last_size:
                         resized[0] = False
+                        last_size = cur_size
+                        _handle_live_resize(live, self.console, screen=True)
                         live.refresh()
                     ready, _, _ = select.select([fd], [], [], 0.08)
                     if ready:
@@ -3033,11 +3060,15 @@ class TerminalChat:
             return False
 
         def wait(live=None):
+            last_size = (self.console.width, self.console.height)
             while worker.is_alive():
                 try:
-                    if resized.is_set():
+                    cur_size = (self.console.width, self.console.height)
+                    if resized.is_set() or cur_size != last_size:
                         resized.clear()
+                        last_size = cur_size
                         if live is not None:
+                            _handle_live_resize(live, self.console, screen=False)
                             live.refresh()
                     drain_questions(live)
                     if fd is not None:
