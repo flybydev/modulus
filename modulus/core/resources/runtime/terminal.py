@@ -1617,32 +1617,35 @@ class TerminalChat:
         run_session = f"{self.session_id}-p{pid}"
 
         def _on_parallel_event(e: Dict[str, Any]) -> None:
-            kind = e.get("kind") or ""
+            ev = e.get("event") or ""
             with self._input_lock:
                 if info["status"] != "running":
                     return
-                if kind == "text_delta":
-                    info["doing"] = "writing"
-                    info["live_text"] = (info["live_text"] + (e.get("text") or ""))[-2000:]
-                elif kind == "thinking_delta":
-                    info["doing"] = "thinking"
-                    if not info["live_text"]:
+                if ev == "delta":
+                    if e.get("kind") == "thinking":
+                        info["doing"] = "thinking"
+                        if not info["live_text"]:
+                            info["live_text"] = (info["live_text"] + (e.get("text") or ""))[-2000:]
+                    else:
+                        info["doing"] = "writing"
                         info["live_text"] = (info["live_text"] + (e.get("text") or ""))[-2000:]
-                elif kind == "tool_start":
-                    name = e.get("tool") or "tool"
+                elif ev == "tool":
+                    name = e.get("name") or "tool"
                     info["doing"] = f"running {name}"
                     info["events"].append(f"tool {name}")
                     if len(info["events"]) > 30:
                         info["events"] = info["events"][-30:]
-                elif kind == "tool_end":
+                elif ev == "tool_done":
                     info["doing"] = "thinking"
-                elif kind == "step_start":
+                elif ev == "turn":
+                    info["doing"] = "thinking"
+                elif ev == "step":
                     step = e.get("step") or e.get("agent") or "step"
                     info["doing"] = f"step {step}"
                     info["events"].append(f"step {step}")
                     if len(info["events"]) > 30:
                         info["events"] = info["events"][-30:]
-                elif kind == "llm_end":
+                elif ev == "turn_done":
                     info["input_tokens"] += int(e.get("input_tokens") or 0)
                     info["output_tokens"] += int(e.get("output_tokens") or 0)
                     info["cost"] += float(e.get("cost") or 0.0)

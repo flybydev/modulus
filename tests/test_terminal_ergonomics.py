@@ -1039,3 +1039,44 @@ def test_parallel_keys_with_draft_subagents_and_idle_selection():
     assert "#id" in parallel_help
     assert "stop" in parallel_help
     assert "clear" in parallel_help
+
+
+def test_parallel_command_updates_progress_from_real_events():
+    gate = threading.Event()
+    saw_tool = threading.Event()
+    chat, _ = _chat()
+
+    def _push(node, text, session_id, on_event, event):
+        on_event({"event": "step", "step": "coder", "agent": "coder"})
+        on_event({"event": "turn", "turn": 1, "max": 10})
+        on_event({"event": "delta", "kind": "thinking", "text": "planning"})
+        on_event({"event": "tool", "name": "read_file"})
+        saw_tool.set()
+        gate.wait(timeout=2.0)
+        on_event({"event": "tool_done", "name": "read_file", "result": "ok"})
+        on_event({"event": "delta", "kind": "text", "text": "All done."})
+        on_event({"event": "turn_done", "input_tokens": 500, "output_tokens": 120, "cost": 0.02})
+        event.response = "All done."
+        return event
+
+    chat.deployment.push = _push
+    chat.parallel_command("check status")
+    assert saw_tool.wait(timeout=2.0)
+
+    with chat._input_lock:
+        info = chat._parallel_runs[1]
+        assert info["doing"] == "running read_file"
+        assert "step coder" in info["events"]
+        assert "tool read_file" in info["events"]
+
+    gate.set()
+    chat._parallel_runs[1]["thread"].join(timeout=2.0)
+
+    with chat._input_lock:
+        info = chat._parallel_runs[1]
+        assert info["status"] == "done"
+        assert info["doing"] == "done"
+        assert "All done." in info["live_text"]
+        assert info["input_tokens"] == 500
+        assert info["output_tokens"] == 120
+        assert info["cost"] == 0.02
