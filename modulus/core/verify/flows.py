@@ -1,0 +1,281 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import re
+from pathlib import Path
+from typing import Dict, Iterator, List
+
+from modulus.core.build import ollama_servers
+from modulus.core.models.deployment import INPUT_NODES, OUTPUT_NODES, REPLY_NODES, SERVER_NODES
+from modulus.core.models.flow import EXIT
+from modulus.core.nodes import load_node_types
+from modulus.core.nodes.text import check_template
+from modulus.core.parser import NAME_PATTERN
+from modulus.core.project import Project, relative_path
+from modulus.core.resources.flow import edge_targets, starts_of
+from modulus.core.verify.agents import verify_agent_file, verify_agent_tools, verify_skills
+from modulus.core.verify.resources import function_problem, one_of, positive_number
+
+
+def verify_condition(condition, where: str) -> Iterator[str]:
+    if condition.regex:
+        try:
+            re.compile(condition.regex)
+        except re.error as e:
+            yield f"{where} has an invalid regex: {e}"
+    op = condition.op or ("==" if condition.value is not None else "exists")
+    if condition.json is not None and op in (">", ">=", "<", "<=") and (
+            isinstance(condition.value, bool) or not isinstance(condition.value, (int, float))):
+        yield f"{where} compares {condition.json} {op} with something that isn't a number"
+    if condition.json is not None and op == "in" and not isinstance(condition.value, list):
+        yield f"{where} uses op = \"in\", so 'value' should be a list"
+    if condition.function is not None:
+        problem = function_problem(condition.function)
+        if problem:
+            yield f"{where}: 'function' {problem}"
+
+
+def flow_path(start: str, target: str, project: Project, seen=None) -> List[str]:
+    """The flows from `start` to `target` through flow steps, or [] if its flow steps never get there."""
+    if start == target:
+        return [start]
+    seen = (seen or set()) | {start}
+    flow = project.flows.get(start)
+    for step in flow.steps.values() if flow else []:
+        if step.is_flow and step.flow not in seen:
+            rest = flow_path(step.flow, target, project, seen)
+            if rest:
+                return [start] + rest
+    return []
+
+
+def verify_flow_step(flow, step, project: Project) -> Iterator[str]:
+    if step.flow not in project.flows:
+        yield (f"runs flow '{step.flow}', which doesn't exist yet (flows/{step.flow}.toml): create it"
+               f"{one_of(n for n in project.flows if n != flow.name)}")
+        return
+    circle = flow_path(step.flow, flow.name, project)
+    if circle:
+        yield f"runs flow '{step.flow}', which leads back here ({' → '.join([flow.name] + circle)}), so it would never end"
+    template = step.params.get("input")
+    if template is not None:
+        problem = check_template(str(template))
+        if problem:
+            yield f"has a problem in its 'input' template: {problem}"
+    for key in step.params:
+        if key != "input":
+            yield f"has '{key}', which a flow step doesn't take (it takes 'flow' and 'input')"
+
+
+def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
+    if not flow.steps:
+        yield "The flow has no steps yet: add an agent"
+        return
+    node_types = node_types if node_types is not None else load_node_types(project.root)
+
+    if flow.max_rounds < 1:
+        yield "max_rounds must be at least 1"
+    if not positive_number(flow.params.get("max_cost")):
+        yield "invalid 'max_cost': expected the most one run may cost, in dollars, like 2.00"
+    if flow.on_max_rounds is not None and flow.on_max_rounds not in flow.steps:
+        yield f"on_max_rounds names step '{flow.on_max_rounds}', which doesn't exist{one_of(flow.steps)}"
+
+    for name, step in flow.steps.items():
+        where = f"Step '{name}'"
+        if step.is_agent:
+            if not isinstance(step.params.get("previous_answer", True), bool):
+                yield f"{where} has invalid 'previous_answer': true (the default) or false"
+            if step.agent not in project.agents:
+                yield (f"{where} uses agent '{step.agent}', which doesn't exist yet (agents/{step.agent}.toml): "
+                       f"create it{one_of(project.agents)}")
+        elif step.is_flow:
+            yield from (f"{where} {p}" for p in verify_flow_step(flow, step, project))
+        elif step.type not in node_types:
+            yield (f"{where} has type '{step.type}', which isn't a node type "
+                   f"(available: agent, flow, {', '.join(sorted(node_types.types))})")
+        else:
+            yield from (f"{where} ({step.type}) {p}" for p in node_types.get(step.type).check(step.params))
+        if step.next and step.routes:
+            yield f"{where} has both 'next' and 'routes': use routes alone to choose between paths"
+        targets = set()
+        for edge in step.next:
+            if edge.to == EXIT:
+                yield f"{where}: leave 'next' empty to finish the flow there (\"@exit\" is for routes)"
+            elif edge.to not in flow.steps:
+                yield f"{where} leads to step '{edge.to}', which doesn't exist: add a [step.{edge.to}] block{one_of(flow.steps)}"
+            elif edge.to in targets:
+                yield f"{where} leads to '{edge.to}' twice; combine the conditions, or use one edge"
+            targets.add(edge.to)
+            if edge.condition is not None:
+                yield from verify_condition(edge.condition, f"{where} edge to '{edge.to}'")
+        if any(e.otherwise for e in step.next) and not any(e.conditional for e in step.next):
+            yield f"{where} has an 'else' edge but no conditional ('if') edges for it to be the alternative to"
+        labels = set()
+        for route in step.routes:
+            if not NAME_PATTERN.match(route.label):
+                yield f"{where} has a route with an invalid label '{route.label}' (letters, digits, - and _ only)"
+            elif route.label.lower() in labels:
+                yield f"{where} has two routes labelled '{route.label}'"
+            labels.add(route.label.lower())
+            if route.to != EXIT and route.to not in flow.steps:
+                yield (f"{where} route '{route.label}' leads to step '{route.to}', which doesn't exist: add a "
+                       f"[step.{route.to}] block, or lead to \"@exit\" to end the flow{one_of(flow.steps)}")
+            if route.condition is not None:
+                yield from verify_condition(route.condition, f"{where} route '{route.label}'")
+            if not step.is_agent and route.when and route.condition is None:
+                yield (f"{where} route '{route.label}' is chosen by 'when', but a {step.type} step has no agent "
+                       f"to choose: give it a condition (if, contains or regex)")
+        if len(step.routes) == 1:
+            yield f"{where} has a single route: add another to choose between, or use 'next'"
+        if step.on_error is not None:
+            if step.on_error == name:
+                yield f"{where} sends its errors to itself; use 'retries' to try it again"
+            elif step.on_error != EXIT and step.on_error not in flow.steps:
+                yield f"{where} sends errors to step '{step.on_error}', which doesn't exist"
+        if step.timeout is not None and step.timeout <= 0:
+            yield f"{where} has timeout {step.timeout:g}; leave it out for no limit"
+
+    for name in flow.start:
+        if name not in flow.steps:
+            yield f"start names step '{name}', which doesn't exist"
+
+    starts = [s for s in starts_of(flow) if s in flow.steps]
+    if not starts:
+        yield "Every step has another leading into it, so the flow can't tell where to begin: set 'start'"
+        return
+
+    # The on_max_rounds step is reached when a loop runs out of rounds
+    first = starts + [flow.on_max_rounds] if flow.on_max_rounds in flow.steps else starts
+    reached, todo = set(first), list(first)
+    while todo:
+        for target in edge_targets(flow.steps[todo.pop()]):
+            if target in flow.steps and target not in reached:
+                reached.add(target)
+                todo.append(target)
+    for name in flow.steps:
+        if name not in reached:
+            yield f"Step '{name}' is never reached from the start"
+
+
+def verify_deployment(deployment, project: Project) -> Iterator[str]:
+    nodes = deployment.nodes
+    if not nodes:
+        yield "The deployment has no nodes yet"
+        return
+
+    servers = [n for n in nodes.values() if n.type in SERVER_NODES]
+    if servers and deployment.port is None:
+        yield "Set a port under [deployment] to serve its api and web nodes"
+    if not isinstance(deployment.params.get("one_at_a_time", False), bool):
+        yield "[deployment] has invalid 'one_at_a_time': expected true or false"
+    keep = deployment.params.get("keep_runs")
+    if keep is not None and (isinstance(keep, bool) or not isinstance(keep, int) or keep < 0):
+        yield "[deployment] has invalid 'keep_runs': expected how many finished runs to keep, like 200 (0: none)"
+    terminals = [n.name for n in nodes.values() if n.type == "terminal"]
+    if len(terminals) > 1:
+        yield f"It has {len(terminals)} terminal nodes ({', '.join(terminals)}); a deployment can only chat in one terminal"
+
+    paths: Dict[str, str] = {}
+    consumers: Dict[str, List[str]] = {}
+    for node in nodes.values():
+        where = f"{node.type}.{node.name}"
+        if node.type in INPUT_NODES:
+            if not node.inputs and node.type != "file":
+                yield f"{where} isn't connected: set its input"
+            for source in node.inputs:
+                if source not in nodes:
+                    yield f"{where} takes its input from '{source}', which isn't a node in this deployment"
+                elif nodes[source].type not in OUTPUT_NODES or (nodes[source].type == "file" and nodes[source].inputs):
+                    what = "writes to its file and has no output" if nodes[source].type == "file" else "has no output"
+                    yield f"{where} takes its input from {nodes[source].type}.{source}, which {what}"
+                else:
+                    consumers.setdefault(source, []).append(node.name)
+        elif node.inputs:
+            yield f"{where} doesn't take an input"
+
+        if node.type == "flow" and node.flow not in project.flows:
+            yield (f"{where} runs flow '{node.flow}', which doesn't exist yet (flows/{node.flow}.toml): "
+                   f"create it{one_of(project.flows)}")
+        if node.type == "terminal" and node.params.get("undo") is not None:
+            undo = node.params["undo"]
+            problem = ("it should be \"functions/<file>.<function>\"" if not isinstance(undo, str) or "." not in undo
+                       else function_problem(undo))
+            if problem:
+                yield f"{where}'s undo = {undo!r} can't be used: {problem}"
+        if node.type == "text" and not str(node.params.get("text", "")).strip():
+            yield f"{where} has no text"
+        if node.type == "file" and not node.inputs:
+            # An input: it reads its file when the deployment starts
+            if not node.params.get("path"):
+                yield f"{where} has no input, so it reads a file when the deployment starts: set its path"
+            else:
+                path = Path(str(node.params["path"])).expanduser()
+                path = path if path.is_absolute() else project.root / path
+                if not path.is_file():
+                    yield f"{where} reads {node.params['path']}, which doesn't exist"
+                elif not any(node.name in n.inputs for n in nodes.values()):
+                    yield f"{where} reads {node.params['path']}, but no node takes it as input"
+        if node.type in SERVER_NODES:
+            if node.path.startswith("/_modulus"):
+                yield f"{where}: paths under /_modulus are reserved"
+            elif node.path in paths:
+                yield f"{where} and {paths[node.path]} both use the path {node.path}"
+            paths[node.path] = where
+
+    def downstream(start: str) -> set:
+        seen, todo = set(), [start]
+        while todo:
+            for name in consumers.get(todo.pop(), []):
+                if name not in seen:
+                    seen.add(name)
+                    # A value that reaches an api, web or terminal node becomes a response there; it goes no further
+                    if nodes[name].type not in REPLY_NODES:
+                        todo.append(name)
+        return seen
+
+    for node in (n for n in nodes.values() if n.type in REPLY_NODES):
+        if node.inputs and node.name not in downstream(node.name):
+            yield (f"{node.type}.{node.name}: its requests never come back to it, so it would never respond. "
+                   f"Connect its output to the flow whose output is its input")
+    for node in nodes.values():
+        if node.type == "flow" and node.name in downstream(node.name):
+            yield f"flow.{node.name} feeds back into itself; to repeat agents, use a loop inside the flow"
+
+
+def verify_project(project: Project) -> List[str]:
+    """Every problem in the project, each starting with the file it's in."""
+    problems = [f"{path}: {error}" for path, error in project.errors.items()]
+    memory_paths: Dict[str, str] = {}
+    for name in project.agents:
+        problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(project.agent_resources(name), name, memory_paths)]
+    problems += verify_agent_tools(project)
+    problems += verify_skills(project)
+    node_types = load_node_types(project.root)
+    problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
+    for name, flow in project.flows.items():
+        problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project, node_types)]
+    ports: Dict[int, str] = {}
+    for name, deployment in project.deployments.items():
+        problems += [f"{relative_path('deployment', name)}: {p}" for p in verify_deployment(deployment, project)]
+        # `modulus run` starts every deployment, so two can't share a port
+        if deployment.port is not None and any(n.type in SERVER_NODES for n in deployment.nodes.values()):
+            other = ports.setdefault(deployment.port, name)
+            if other != name:
+                problems.append(f"{relative_path('deployment', name)}: port {deployment.port} is also used by "
+                                f"deployment {other}; modulus run starts every deployment, so give it another port")
+    return problems
+
+
+def verify_ollama_online(project: Project) -> List[str]:
+    """Check that every Ollama server is reachable and has the models the agents use."""
+    problems = []
+    for provider, models, users in ollama_servers(project, project.agents):
+        try:
+            available = provider.list_models()
+        except Exception as e:
+            problems.append(f"Cannot reach Ollama at {provider.host} ({', '.join(users)}): {e}")
+            continue
+        for model in sorted(models - available):
+            problems.append(f"Ollama at {provider.host}: model '{model}' is not pulled (run `modulus apply`)")
+    return problems

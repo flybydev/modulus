@@ -53,9 +53,9 @@ Secondary structural debt:
   - `registry.py` (`parse_source`, `fetch_skills`, `install_skill`, `update_skill`, `remove_skill`)
 
 ### Phase 3: Decouple CLI from Core (`verify/`, `sessions.py`, `setup_detect.py`)
-- [ ] Move validation engine from `modulus/cli/commands/verify.py` to `modulus/core/verify/` (`__init__.py`, `resources.py`, `agents.py`, `flows.py`); keep `cli/commands/verify.py` as a thin Typer wrapper + re-export shim.
-- [ ] Move session CRUD from `modulus/cli/commands/run.py` to `modulus/core/sessions.py`; keep `cli/commands/run.py` as a thin adapter.
-- [ ] Separate pure provider/credential detection from interactive prompts in `modulus/cli/setup.py`.
+- [x] Move validation engine from `modulus/cli/commands/verify.py` to `modulus/core/verify/` (`__init__.py`, `resources.py`, `agents.py`, `flows.py`); keep `cli/commands/verify.py` as a thin Typer wrapper + re-export shim.
+- [x] Move session CRUD from `modulus/cli/commands/run.py` to `modulus/core/sessions.py`; keep `cli/commands/run.py` as a thin adapter.
+- [x] Separate pure provider/credential detection from interactive prompts in `modulus/cli/setup.py`.
 
 ### Phase 4: Core Engine Splits (`flow/`, `agent/`, `pdf/`)
 - [ ] Split `modulus/core/resources/flow.py` into `modulus/core/resources/flow/`:
