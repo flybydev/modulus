@@ -109,6 +109,7 @@ class Deployment:
         # Requests that are running or waiting for the lock, by id (see stop). Shared with the
         # deployment's earlier versions too, which may still be finishing a request.
         self.runs: Dict[str, Event] = runs if runs is not None else {}
+        self._runs_lock = threading.Lock()
 
     def nodes_of(self, *types: str) -> List[NodeConfig]:
         return [n for n in self.config.nodes.values() if n.type in types]
@@ -169,7 +170,8 @@ class Deployment:
                 watcher(progress)
         event.on_event = track
 
-        self.runs[event.id] = event
+        with self._runs_lock:
+            self.runs[event.id] = event
         try:
             # Wait for the requests ahead, but give up waiting if this one is stopped meanwhile
             lock = self.locks.get(None if self.config.params.get("one_at_a_time") else session_id)
@@ -200,12 +202,18 @@ class Deployment:
                         event.record.set(status="paused" if event.error.get("stopped") else "failed",
                                          error=event.error["message"], step=event.error.get("step") or event.step)
         finally:
-            self.runs.pop(event.id, None)
+            with self._runs_lock:
+                self.runs.pop(event.id, None)
         return event
+
+    def active_runs(self) -> List[Event]:
+        """Snapshot of currently active or waiting runs."""
+        with self._runs_lock:
+            return list(self.runs.values())
 
     def stop(self, run_id: Optional[str] = None) -> List[str]:
         """Stop one request (or all of them). Returns the ids that were asked to stop."""
-        targets = [e for e in list(self.runs.values()) if run_id in (None, e.id)]
+        targets = [e for e in self.active_runs() if run_id in (None, e.id)]
         for event in targets:
             event.cancel.set()
         return [e.id for e in targets]

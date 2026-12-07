@@ -145,9 +145,9 @@ class LocalMemory(VectorMemory):
                 return []
             scores = self._vectors @ self._embed([query])[0]
             order = np.argsort(-scores)[:k]
-            items = self._items
-        return [MemoryItem(items[i].id, items[i].text, items[i].metadata, items[i].created, float(scores[i]))
-                for i in order if scores[i] >= min_score]
+            return [MemoryItem(self._items[i].id, self._items[i].text, self._items[i].metadata,
+                               self._items[i].created, float(scores[i]))
+                    for i in order if scores[i] >= min_score]
 
     def items(self, offset: int = 0, limit: int = 50) -> Tuple[List[MemoryItem], int]:
         with self.lock:
@@ -164,7 +164,8 @@ class LocalMemory(VectorMemory):
             return True
 
     def count(self) -> int:
-        return len(self._items)
+        with self.lock:
+            return len(self._items)
 
     def describe(self) -> Dict[str, Any]:
         with self.lock:

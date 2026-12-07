@@ -72,10 +72,11 @@ class _Stdio:
             self.errors = (self.errors + [line.rstrip()])[-20:]
 
     def send(self, message: Dict[str, Any], timeout: float) -> Optional[Dict[str, Any]]:
-        if self.process.poll() is not None:
-            raise MCPError(f"the server exited (code {self.process.returncode}): {' '.join(self.errors[-3:])}")
-        self.process.stdin.write(json.dumps(message) + "\n")
-        self.process.stdin.flush()
+        with self.lock:
+            if self.process.poll() is not None:
+                raise MCPError(f"the server exited (code {self.process.returncode}): {' '.join(self.errors[-3:])}")
+            self.process.stdin.write(json.dumps(message) + "\n")
+            self.process.stdin.flush()
         if "id" not in message:
             return None
         with self.arrived:
