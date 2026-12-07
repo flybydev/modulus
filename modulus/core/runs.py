@@ -25,6 +25,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from modulus.core.process import is_pid_alive as _alive
+
 RUNS_DIR = Path(".modulus") / "runs"
 # Statuses: "running" (in this or another process), "paused" (stopped), "failed" (a step failed), "done"
 RESUMABLE = ("paused", "failed", "interrupted")
@@ -33,14 +35,6 @@ KEEP_RUNS = 50
 KEEP_DAYS = 14
 # Finished runs kept per deployment, unless its keep_runs says otherwise
 KEEP_FINISHED = 200
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except OSError:
-        return False
 
 
 class RunRecord:

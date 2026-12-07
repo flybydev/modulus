@@ -24,6 +24,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from modulus.core.process import is_pid_alive as _alive
+
 from modulus.core.build import build_flows
 from modulus.core.models.deployment import SERVER_NODES
 from modulus.core.nodes import PROJECT_NODES_DIR
@@ -245,16 +247,6 @@ def remove_run_file(root: Path, name: str) -> None:
             path.unlink()
     except (OSError, ValueError):
         pass
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
 
 
 def running_deployments(root: Path = Path(".")) -> List[Dict[str, Any]]:

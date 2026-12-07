@@ -44,9 +44,9 @@ Secondary structural debt:
 - [x] Extract `FakeEmbedder`, `BrokenEmbedder`, `ScriptedLLM`, and `tool_call` from `tests/test_memory.py` into `tests/fakes.py` and update all 14 importing test files.
 
 ### Phase 2: Core Shared Utilities & `skills/` Split
-- [ ] Extract `modulus/core/worktree.py` (shared git worktree + merge-lock utility, deduplicating `agent.py` and `flow.py`).
-- [ ] Extract `modulus/core/process.py` (shared `_alive(pid)` and process helpers, deduplicating `live.py` and `runs.py`).
-- [ ] Split `modulus/core/skills.py` into `modulus/core/skills/`:
+- [x] Extract `modulus/core/worktree.py` (shared git worktree + merge-lock utility, deduplicating `agent.py` and `flow.py`).
+- [x] Extract `modulus/core/process.py` (shared `_alive(pid)` and process helpers, deduplicating `live.py` and `runs.py`).
+- [x] Split `modulus/core/skills.py` into `modulus/core/skills/`:
   - `__init__.py` (public API re-exports)
   - `loader.py` (frontmatter/YAML parsing, `read_skill`, `scan`, `SkillSet`, `load_skill_tool`)
   - `audit.py` (`SecurityFinding`, `SkillAudit`, `audit_skill`)

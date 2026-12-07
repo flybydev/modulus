@@ -23,6 +23,7 @@ from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.llm.prices import cost, money
 from modulus.core.resources.memory import ConversationMemory, Memory, Turn, VectorMemory
 from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
+from modulus.core.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tree
 
 # Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
 WORKSPACE_OVERRIDE: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("modulus_workspace", default=None)
@@ -888,44 +889,6 @@ class AgentTool(Tool):
         err = (applied.stderr or applied.stdout).decode("utf-8", errors="replace").strip()
         diff_text = diff_bytes.decode("utf-8", errors="replace").strip()
         return f"{reply}\n\n[worktree patch failed to apply: {err}]\n```diff\n{diff_text}\n```"
-
-
-_WORKTREE_APPLY_LOCK = threading.Lock()
-
-
-def _snapshot_working_tree(repo_root: str) -> str:
-    """Create a temporary commit of the working tree (tracked + untracked) without touching the real index."""
-    fd, tmp_idx = tempfile.mkstemp(prefix="modulus-idx-")
-    os.close(fd)
-    os.unlink(tmp_idx)
-    env = {
-        **os.environ,
-        "GIT_INDEX_FILE": tmp_idx,
-        "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME", "Modulus"),
-        "GIT_AUTHOR_EMAIL": os.environ.get("GIT_AUTHOR_EMAIL", "modulus@local"),
-        "GIT_COMMITTER_NAME": os.environ.get("GIT_COMMITTER_NAME", "Modulus"),
-        "GIT_COMMITTER_EMAIL": os.environ.get("GIT_COMMITTER_EMAIL", "modulus@local"),
-    }
-    try:
-        add = subprocess.run(["git", "-C", repo_root, "add", "-A"], capture_output=True, text=True, env=env)
-        if add.returncode != 0:
-            raise RuntimeError(f"couldn't snapshot working tree: {add.stderr.strip() or add.stdout.strip()}")
-        tree = subprocess.run(["git", "-C", repo_root, "write-tree"], capture_output=True, text=True, env=env)
-        if tree.returncode != 0:
-            raise RuntimeError(f"couldn't write snapshot tree: {tree.stderr.strip() or tree.stdout.strip()}")
-        tree_oid = tree.stdout.strip()
-        has_head = subprocess.run(["git", "-C", repo_root, "rev-parse", "--verify", "HEAD"],
-                                  capture_output=True, text=True).returncode == 0
-        cmd = ["git", "-C", repo_root, "commit-tree", tree_oid, "-m", "modulus worktree snapshot"]
-        if has_head:
-            cmd[4:4] = ["-p", "HEAD"]
-        commit = subprocess.run(cmd, capture_output=True, text=True, env=env)
-        if commit.returncode != 0:
-            raise RuntimeError(f"couldn't create snapshot commit: {commit.stderr.strip() or commit.stdout.strip()}")
-        return commit.stdout.strip()
-    finally:
-        if os.path.exists(tmp_idx):
-            os.unlink(tmp_idx)
 
 
 def _rebuild(messages: List[Message]) -> None:
