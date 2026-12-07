@@ -883,9 +883,10 @@ def test_parallel_tasks_list_below_input_and_view_switching():
     chat._feed_key("\x1b[B")
     assert chat._selected_parallel == 2
 
-    # Enter switches to #2's view: loads #2's content pane above the exact same shared input chrome
+    # Enter switches to #2's view and clears list selection so typing works normally
     chat._feed_key("\r")
     assert chat._viewing_parallel == 2
+    assert chat._selected_parallel is None
     viewed = render_out()
     assert "write docs" in viewed
     assert "Updated docs/cli.md cleanly." in viewed
@@ -896,12 +897,9 @@ def test_parallel_tasks_list_below_input_and_view_switching():
     assert "[viewing]" in viewed
     assert viewed.index("Updated docs/cli.md cleanly.") < viewed.index("parallel tasks:")
 
-    # Esc returns to main view first, second Esc unfocuses selection
+    # Esc returns to main view
     chat._feed_key("\x1b")
     assert chat._viewing_parallel is None
-    assert chat._selected_parallel == 2
-
-    chat._feed_key("\x1b")
     assert chat._selected_parallel is None
 
     # Select #1 and press x to stop it
@@ -920,6 +918,105 @@ def test_parallel_tasks_list_below_input_and_view_switching():
     chat._feed_key("h")
     assert chat._selected_parallel is None
     assert chat._draft == "h"
+
+
+def test_parallel_view_typing_paste_and_buffering():
+    chat, _ = _chat()
+    cancel1 = threading.Event()
+    chat._parallel_runs = {
+        1: {
+            "prompt": "task one",
+            "status": "running",
+            "started": time.monotonic(),
+            "elapsed": None,
+            "result": None,
+            "error": None,
+            "thread": None,
+            "cancel": cancel1,
+            "doing": "working",
+            "live_text": "",
+            "events": [],
+            "history": [],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost": 0.0,
+        },
+        2: {
+            "prompt": "task two",
+            "status": "done",
+            "started": time.monotonic(),
+            "elapsed": 1.0,
+            "result": "all good",
+            "error": None,
+            "thread": None,
+            "cancel": threading.Event(),
+            "doing": "done",
+            "live_text": "",
+            "events": [],
+            "history": [],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost": 0.0,
+        },
+    }
+
+    # Enter parallel view #1
+    chat._feed_key("\x1b[B")
+    chat._feed_key("\r")
+    assert chat._viewing_parallel == 1
+    assert chat._selected_parallel is None
+
+    # Left/right arrows swap parallel views when draft is empty
+    chat._feed_key("\x1b[C")
+    assert chat._viewing_parallel == 2
+    assert chat._selected_parallel is None
+
+    # Typing 'x' or 'd' enters the draft instead of stopping/dismissing a task
+    chat._feed_key("xd")
+    assert chat._draft == "xd"
+    assert not cancel1.is_set()
+    assert 2 in chat._parallel_runs
+
+    # Left/right arrows move the cursor inside the draft instead of swapping views
+    chat._feed_key("\x1b[D")
+    assert chat._viewing_parallel == 2
+    assert chat._cursor == 1
+
+    # Split bracketed paste end marker across two _feed_key calls
+    chat._draft = ""
+    chat._cursor = 0
+    chat._feed_key("\x1b[200~hello world\x1b[20")
+    assert chat._in_paste is True
+    chat._feed_key("1~!")
+    assert chat._in_paste is False
+    assert chat._draft == "hello world!"
+
+    # Activity buffers main-agent console prints while viewing a parallel task and flushes on return
+    buf = io.StringIO()
+    c = Console(file=buf, force_terminal=False, color_system=None, width=100)
+    act = Activity(
+        c,
+        input_box=lambda: (
+            chat._draft,
+            list(chat._queued),
+            chat._selected_queued,
+            {
+                "cursor": chat._cursor,
+                "slash_idx": chat._slash_idx,
+                "parallel": chat._parallel_snapshot(),
+                "selected_parallel": chat._selected_parallel,
+                "viewing_parallel": chat._viewing_parallel,
+            },
+        ),
+    )
+    act._print(0, ("main step output", ""))
+    assert buf.getvalue() == ""
+    assert len(act._buffered_prints) == 1
+
+    chat._viewing_parallel = None
+    c.print(act._render())
+    assert "main step output" in buf.getvalue()
+    assert act._buffered_prints == []
 
 
 def test_parallel_subcommands_view_stop_clear_and_idle_toolbar():

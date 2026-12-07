@@ -320,6 +320,31 @@ class Activity:
         self.spinner = Spinner("dots", style=ACCENT)
         # The status as last drawn, shown when it can't be drawn afresh (see __rich__)
         self._frame = Text("")
+        # Main-agent prints buffered while a parallel task view is active
+        self._buffered_prints: List[Any] = []
+
+    def _is_viewing_parallel(self) -> bool:
+        if self.input_box is None:
+            return False
+        box = self.input_box()
+        meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
+        return meta.get("viewing_parallel") is not None
+
+    def _emit(self, *args) -> None:
+        if self._is_viewing_parallel():
+            self._buffered_prints.append(args)
+            return
+        self.console.print(*args)
+
+    def flush_buffered(self) -> None:
+        """Print any main-agent output buffered while viewing a parallel task."""
+        with self.lock:
+            if not self._buffered_prints:
+                return
+            pending = self._buffered_prints
+            self._buffered_prints = []
+        for args in pending:
+            self.console.print(*args)
 
     def cycle_agent(self, delta: int = 1) -> bool:
         """Switch which running subagent is shown in the live view."""
@@ -335,7 +360,7 @@ class Activity:
 
     def _print(self, depth: int, *parts, style: Optional[str] = None) -> None:
         text = Text.assemble(*parts, style=style or "")
-        self.console.print(Padding(text, (0, 0, 0, depth * 2)))
+        self._emit(Padding(text, (0, 0, 0, depth * 2)))
 
     def _find(self, e: Dict[str, Any]) -> Optional[Running]:
         for state in reversed(self.running):
@@ -352,7 +377,7 @@ class Activity:
         label = f"✻ Thought for {duration(secs)}" if secs >= 1 else "✻ Thought briefly"
         if self.show_thinking:
             self._print(state.depth + 1, (label, f"{ACCENT} italic"))
-            self.console.print(Padding(Text(state.thinking.strip(), style="dim italic"), (0, 0, 0, state.depth * 2 + 4)))
+            self._emit(Padding(Text(state.thinking.strip(), style="dim italic"), (0, 0, 0, state.depth * 2 + 4)))
         else:
             self._print(state.depth + 1, (label, "dim italic"), (" (/thinking to see it)", "dim"))
         state.thinking, state.think_started, state.think_secs = "", None, None
@@ -392,7 +417,7 @@ class Activity:
         if depth == 0:
             # A little air between the request's steps
             if self.trail:
-                self.console.print()
+                self._emit()
             self.trail.append([e.get("step") or name, "running"])
         when = time.strftime("%H:%M:%S ") if self.timestamps else ""
         color = ACCENT if is_agent else NODE
@@ -439,7 +464,7 @@ class Activity:
         self._thoughts(state)
         if e.get("text"):
             # What the model wrote next to its tool calls: its reasoning, for models that don't think out loud
-            self.console.print(Padding(Text(e["text"].strip()), (0, 0, 0, state.depth * 2 + 2)))
+            self._emit(Padding(Text(e["text"].strip()), (0, 0, 0, state.depth * 2 + 2)))
             state.text = ""
 
     def _on_tool(self, e):
@@ -477,7 +502,7 @@ class Activity:
             parts += [("  " if n == 0 else " ", ""), (text, f"bold {style}")]
         self._print(depth + 2, *parts)
         for row in rows:
-            self.console.print(Padding(row, (0, 0, 0, (depth + 2) * 2 + 1)))
+            self._emit(Padding(row, (0, 0, 0, (depth + 2) * 2 + 1)))
 
     def _on_warning(self, e):
         self._print(e.get("depth", 0) + 1, ("⚠ " + str(e.get("text")), "yellow"))
@@ -832,6 +857,11 @@ class Activity:
         if viewed_task is not None:
             parts = self._render_parallel_content(viewed_task)
         else:
+            if self._buffered_prints:
+                pending = self._buffered_prints
+                self._buffered_prints = []
+                for args in pending:
+                    self.console.print(*args)
             parts = self._render_main_content()
         if box is not None:
             parts.extend(self._render_input_chrome(box, viewed_task))
@@ -1144,6 +1174,7 @@ class TerminalChat:
                     with self._input_lock:
                         if self._selected_parallel is not None and self._selected_parallel in self._parallel_runs:
                             self._viewing_parallel = self._selected_parallel
+                            self._selected_parallel = None
                             event.app.exit(result="\x00__view_parallel__")
                             return
                     buf = event.current_buffer
@@ -1364,7 +1395,14 @@ class TerminalChat:
                     self._commit_selected_queued(delete_if_empty=False)
                     self._selected_queued = None
                     self._draft, self._saved_draft = self._saved_draft, ""
-                queued_text = self._queued.popleft() if self._queued else None
+                imm_cmd = self._immediate_commands.popleft() if self._immediate_commands else None
+                queued_text = self._queued.popleft() if (imm_cmd is None and self._queued) else None
+                if queued_text is not None:
+                    self._viewing_parallel = None
+            if imm_cmd is not None:
+                if not self.handle(self._pastes.expand(imm_cmd).strip()):
+                    return True
+                continue
             if queued_text is not None:
                 text = queued_text
                 if text.strip():
@@ -1431,6 +1469,18 @@ class TerminalChat:
 
         fd = sys.stdin.fileno()
         old_term = termios.tcgetattr(fd)
+        import codecs
+        import signal
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        resized = [False]
+        prev_winch = None
+        if hasattr(signal, "SIGWINCH"):
+            def _on_winch(_signum, _frame):
+                resized[0] = True
+            try:
+                prev_winch = signal.signal(signal.SIGWINCH, _on_winch)
+            except ValueError:
+                prev_winch = None
         try:
             tty.setcbreak(fd)
             sys.stdout.write("\x1b[?2004h")
@@ -1441,23 +1491,35 @@ class TerminalChat:
                       redirect_stdout=False, redirect_stderr=False) as live:
                 while True:
                     with self._input_lock:
-                        if self._viewing_parallel is None or self._queued or self._immediate_commands:
+                        if self._queued:
+                            self._viewing_parallel = None
                             break
+                        if self._viewing_parallel is None or self._immediate_commands:
+                            break
+                    if resized[0]:
+                        resized[0] = False
+                        live.refresh()
                     ready, _, _ = select.select([fd], [], [], 0.08)
                     if ready:
-                        data = os.read(fd, 64)
+                        data = os.read(fd, 4096)
                         if not data:
                             with self._input_lock:
                                 self._viewing_parallel = None
                             break
-                        text = data.decode("utf-8", errors="replace")
+                        text = decoder.decode(data, final=False)
                         if "\x03" in text:
                             with self._input_lock:
                                 self._viewing_parallel = None
                             break
-                        self._feed_key(text)
+                        if text:
+                            self._feed_key(text)
                     live.update(activity)
         finally:
+            if prev_winch is not None and hasattr(signal, "SIGWINCH"):
+                try:
+                    signal.signal(signal.SIGWINCH, prev_winch)
+                except ValueError:
+                    pass
             with self._input_lock:
                 self._in_watch = False
             sys.stdout.write("\x1b[?2004l")
@@ -1565,7 +1627,8 @@ class TerminalChat:
         if self._viewing_parallel not in pids or len(pids) < 2:
             return False
         self._viewing_parallel = pids[(pids.index(self._viewing_parallel) + delta) % len(pids)]
-        self._selected_parallel = self._viewing_parallel
+        if self._selected_parallel is not None:
+            self._selected_parallel = self._viewing_parallel
         return True
 
     def _select_parallel(self, delta: int) -> bool:
@@ -1735,7 +1798,7 @@ class TerminalChat:
             self._parallel_seq += 1
             pid = self._parallel_seq
             info: Dict[str, Any] = {
-                "prompt": prompt,
+                "prompt": expanded,
                 "status": "running",
                 "started": time.monotonic(),
                 "elapsed": None,
@@ -2566,18 +2629,19 @@ class TerminalChat:
             i = 0
             while i < len(data):
                 if self._in_paste:
-                    end = data.find("\x1b[201~", i)
+                    self._paste_buf += data[i:]
+                    end = self._paste_buf.find("\x1b[201~")
                     if end == -1:
-                        self._paste_buf += data[i:]
                         break
-                    self._paste_buf += data[i:end]
-                    pasted = self._pastes.store(self._paste_buf)
+                    pasted = self._pastes.store(self._paste_buf[:end])
+                    remainder = self._paste_buf[end + len("\x1b[201~"):]
                     self._draft = self._draft[:self._cursor] + pasted + self._draft[self._cursor:]
                     self._cursor += len(pasted)
                     self._paste_buf = ""
                     self._in_paste = False
                     self._last_esc_at = 0.0
-                    i = end + len("\x1b[201~")
+                    data = remainder
+                    i = 0
                     continue
                 if data.startswith("\x1b[200~", i):
                     self._in_paste = True
@@ -2597,6 +2661,7 @@ class TerminalChat:
                     elif self._selected_parallel is not None:
                         if self._selected_parallel in self._parallel_runs:
                             self._viewing_parallel = self._selected_parallel
+                            self._selected_parallel = None
                     else:
                         msg = self._draft.strip()
                         self._draft = ""
@@ -2705,8 +2770,8 @@ class TerminalChat:
                         if i < len(data):
                             i += 1
                         seq = data[start:i]
-                        if self._viewing_parallel is not None and seq in ("\x1b[A", "\x1bOA", "\x1b[B", "\x1bOB", "\x1b[C", "\x1bOC", "\x1b[D", "\x1bOD"):
-                            self._swap_parallel_view(1 if seq[-1] in "BC" else -1)
+                        if self._viewing_parallel is not None and not self._draft and self._selected_queued is None and self._selected_parallel is None and seq in ("\x1b[C", "\x1bOC", "\x1b[D", "\x1bOD"):
+                            self._swap_parallel_view(1 if seq[-1] == "C" else -1)
                         elif seq in ("\x1b[A", "\x1bOA"):
                             if self._selected_parallel is not None:
                                 self._select_parallel(-1)
