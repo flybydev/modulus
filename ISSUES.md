@@ -35,6 +35,7 @@ None.
 - **Dynamic tool loading and shared memory scoping (`modulus/core/build.py:174, 192-193, 295-298`).** `load_function()` reuses the same module name `"_modulus_dynamic_module"` and does not check `spec is None`; `_shared_conversations` is a process-global dict not scoped by project root.
 - **Document reading edge cases (`modulus/core/documents.py:53, 78-82`).** `read_pages()` reads files with `path.read_bytes()` without a size limit, and `_pdf_pages()` on macOS does not convert `TimeoutExpired` or `JSONDecodeError` into `DocumentError`.
 - **Tool validation and schema edge cases (`modulus/core/resources/tool.py:132-136, 263-268`).** `_validate()` does not retry `"3.14"` as `float` when `allowed` is `["integer", "number"]`, and `type_to_schema` for `tuple[T1, T2]` only inspects `args[0]`.
+- **`/btw <question>` response is hard to read and unclear how to clear.** The response shows up at the bottom of the screen with only two lines, making it impossible to see the full response, and it's not clear how to dismiss/clear it once asked.
 
 ## Missing features
 
