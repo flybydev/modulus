@@ -816,7 +816,7 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
     monkeypatch.setitem(g, "_run_cancellable", fake_cancellable)
     wait_out = code("wait_terminal")("block:new-1", timeout=30)
     assert "finished (exit 0)" in wait_out and "hello from rex" in wait_out
-    assert wait_calls[-1] == ["/usr/local/bin/rex", "wait", "-b", "block:new-1", "--timeout", "35s"]
+    assert wait_calls[-1] == ["/usr/local/bin/rex", "wait", "-b", "block:new-1", "--for", "35s"]
 
     # wait_terminal: unknown pane asks for approval
     with asking(lambda q, c: "no"):

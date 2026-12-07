@@ -1608,7 +1608,7 @@ def wait_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
             raise ValueError("waiting on another Rex terminal pane needs a person's approval")
         if answer != "yes":
             raise ValueError("the person declined to wait on this Rex terminal pane")
-    code, output, timed_out = _run_cancellable([rex, "wait", "-b", target, "--timeout", f"{timeout + 5}s"],
+    code, output, timed_out = _run_cancellable([rex, "wait", "-b", target, "--for", f"{timeout + 5}s"],
                                                timeout=timeout)
     cap_code, cap_out = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
     screen = _clip_middle(cap_out.rstrip()) if (cap_code == 0 and cap_out.rstrip()) else "(no output)"
