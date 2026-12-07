@@ -839,8 +839,170 @@ def _segment_safe(tokens: List[str], allow: Optional[List[str]] = None) -> bool:
     return True if rule is None else bool(rule(args))
 
 
+SYSTEM_DIRS = {
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc", "/root",
+    "/sbin", "/sys", "/usr", "/var", "/System", "/Library", "/Applications", "/Users", "/home",
+}
+_FORK_BOMB = re.compile(r":\s*\(\s*\)\s*\{.*:\s*\|\s*:.*\}\s*;")
+_RAW_DEVICE_WRITE = re.compile(r">\s*/dev/(sd|hd|nvme|disk|vd|xvd|mmcblk)[a-z0-9]*")
+_PIPE_TO_SHELL = re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da|k|c)?sh\b")
+
+
+def _dangerous_delete_target(target: str) -> Optional[str]:
+    """Why deleting `target` is dangerous, or None when it looks like an ordinary path."""
+    raw = target.strip()
+    if not raw:
+        return None
+    if raw in ("/", "/*"):
+        return "deletes the filesystem root"
+    if raw in ("~", "~/*", "$HOME", "${HOME}", "$HOME/*", "${HOME}/*") or raw.startswith(("~/", "$HOME/", "${HOME}/")) and raw.rstrip("/") in ("~", "$HOME", "${HOME}"):
+        return "deletes the home directory"
+    trimmed = raw.rstrip("/")
+    if trimmed in SYSTEM_DIRS or (trimmed.endswith("/*") and trimmed[:-2] in SYSTEM_DIRS):
+        return f"deletes system directory {raw}"
+    parts = Path(trimmed).parts
+    if ".git" in parts:
+        return "deletes git history (.git)"
+    if raw in (".", "./", "*", "./*", "..", "../", "../*"):
+        return "deletes the current workspace or parent directory"
+    if not any(c in raw for c in ("$", "*", "?", "`")):
+        try:
+            resolved = (workspace() / os.path.expanduser(raw)).resolve()
+            roots = {workspace(), _permission_workspace()}
+            for root in roots:
+                if resolved == root or resolved in root.parents:
+                    return "deletes the current workspace or a parent directory"
+        except OSError:
+            pass
+    return None
+
+
+def _split_for_danger(command: str) -> List[List[str]]:
+    """Split a command into segments for danger inspection, falling back when redirects prevent _segments()."""
+    cleaned = command.replace("2>&1", " ").replace("2>/dev/null", " ")
+    segs = _segments(cleaned)
+    if segs is not None:
+        return segs
+    out: List[List[str]] = []
+    for chunk in re.split(r"&&|\|\||[;|\n]", cleaned):
+        try:
+            tokens = shlex.split(chunk)
+        except ValueError:
+            tokens = chunk.split()
+        if tokens:
+            out.append(tokens)
+    return out
+
+
+def _segment_dangerous_reason(tokens: List[str]) -> Optional[str]:
+    """Why a single command segment is dangerous, or None."""
+    while tokens and ASSIGNMENT.match(tokens[0]):
+        tokens = tokens[1:]
+    while tokens and os.path.basename(tokens[0]) in ("sudo", "env", "command", "nohup"):
+        tokens = tokens[1:]
+        while tokens and (tokens[0].startswith("-") or ASSIGNMENT.match(tokens[0])):
+            tokens = tokens[1:]
+    if not tokens:
+        return None
+    program = os.path.basename(tokens[0])
+    args = tokens[1:]
+
+    if program in ("rm", "shred", "unlink", "rmdir"):
+        targets: List[str] = []
+        after_dd = False
+        for a in args:
+            if after_dd:
+                targets.append(a)
+            elif a == "--":
+                after_dd = True
+            elif not a.startswith("-"):
+                targets.append(a)
+        for target in targets:
+            reason = _dangerous_delete_target(target)
+            if reason:
+                return reason
+
+    if program == "find" and ("-delete" in args or any(
+        args[i] in ("-exec", "-execdir") and i + 1 < len(args) and os.path.basename(args[i + 1]) == "rm"
+        for i in range(len(args))
+    )):
+        paths = []
+        for a in args:
+            if a.startswith("-") or a in ("(", "!"):
+                break
+            paths.append(a)
+        for p in (paths or ["."]):
+            reason = _dangerous_delete_target(p)
+            if reason:
+                return f"recursively deletes files ({reason})"
+
+    if program == "git":
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            if args[i] in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(args):
+                i += 2
+            else:
+                i += 1
+        if i < len(args):
+            sub, rest = args[i], args[i + 1:]
+            if sub == "push" and any(a in ("-f", "--force") for a in rest):
+                return "force-pushes git history"
+            if sub == "reset" and "--hard" in rest:
+                return "discards uncommitted changes (git reset --hard)"
+            if sub == "clean" and any(
+                a == "--force" or (a.startswith("-") and not a.startswith("--") and "f" in a[1:])
+                for a in rest
+            ):
+                return "deletes untracked files (git clean -f)"
+            if sub in ("checkout", "restore") and "." in rest:
+                return f"discards all uncommitted changes (git {sub} .)"
+
+    if program in ("chmod", "chown"):
+        recursive = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--") and "R" in a[1:]) for a in args)
+        if recursive:
+            for a in args:
+                if not a.startswith("-"):
+                    trimmed = a.rstrip("/")
+                    if a in ("/", "/*", "~", "$HOME", "${HOME}") or trimmed in SYSTEM_DIRS:
+                        return f"recursively changes permissions or ownership on {a}"
+
+    if program == "dd" and any(a.startswith("of=/dev/") for a in args):
+        return "writes directly to a device (dd)"
+
+    if program == "mkfs" or program.startswith("mkfs.") or program in ("fdisk", "parted", "wipefs"):
+        return f"modifies disk partitions or filesystems ({program})"
+
+    if program == "diskutil" and args and args[0] in ("eraseDisk", "eraseVolume", "zeroDisk", "randomDisk", "partitionDisk"):
+        return f"erases or repartitions a disk (diskutil {args[0]})"
+
+    if program in ("shutdown", "reboot", "halt", "poweroff"):
+        return f"shuts down or reboots the machine ({program})"
+
+    return None
+
+
+def dangerous_reason(command: str) -> Optional[str]:
+    """
+    Why `command` is considered dangerous, or None. Dangerous commands always require explicit one-time
+    approval even when their program is allowed in permissions.toml or for the session.
+    """
+    if _FORK_BOMB.search(command):
+        return "looks like a fork bomb"
+    if _RAW_DEVICE_WRITE.search(command):
+        return "writes directly to a block device"
+    if _PIPE_TO_SHELL.search(command):
+        return "pipes a remote download directly into a shell"
+    for segment in _split_for_danger(command):
+        reason = _segment_dangerous_reason(segment)
+        if reason:
+            return reason
+    return None
+
+
 def command_is_safe(command: str) -> bool:
     """True when every program in the command is one that runs without asking, with no redirects or substitution."""
+    if dangerous_reason(command):
+        return False
     cleaned = command.replace("2>&1", " ").replace("2>/dev/null", " ")
     if "`" in cleaned or "$(" in cleaned:
         return False
@@ -881,13 +1043,20 @@ def _approve(command: str) -> Optional[str]:
     """
     Ask the person to approve a command. Returns None when approved, else what to tell the agent. The options
     to stop asking name every part of the command that needs approval (in `git add x && git commit`, after
-    `git add` was allowed, that's `git commit`), so what's saved is what was asked about.
+    `git add` was allowed, that's `git commit`), so what's saved is what was asked about. Dangerous commands
+    always require one-time approval and never offer "don't ask again" or "always allow".
     """
-    keys = _unapproved_keys(command) or []
+    danger = dangerous_reason(command)
+    keys = [] if danger else (_unapproved_keys(command) or [])
     named = ", ".join(f"`{k}`" for k in keys)
     choices = (["yes", f"yes, and don't ask again for {named}", f"yes, and always allow {named} in this workspace", "no"]
                if keys else ["yes", "no"])
-    needs = f"\n\nNeeds your approval: {named}" if keys else ""
+    if danger:
+        needs = f"\n\nWarning: {danger}. This command always requires one-time approval."
+    elif keys:
+        needs = f"\n\nNeeds your approval: {named}"
+    else:
+        needs = ""
     try:
         answer = ask_person(f"Run this command in {workspace()}?\n\n  $ {command}{needs}", choices)
     except NoOneToAsk:
@@ -1092,15 +1261,19 @@ def _rex_available() -> Optional[str]:
 
 def _approve_rex_open(command: str, direction: str) -> Optional[str]:
     """Ask the person to approve opening a Rex terminal pane (and running `command` in it, if given)."""
+    danger = dangerous_reason(command) if command else None
     safe = not command or command_is_safe(command)
     if "rex:open" in _approved:
         return None if safe else _approve(command)
-    keys = [] if safe else _unapproved_keys(command)
+    keys = [] if (safe or danger) else _unapproved_keys(command)
     if command:
         body = f"Open a new Rex terminal pane ({direction}) in {workspace()} and run:\n\n  $ {command}"
     else:
         body = f"Open a new Rex terminal pane ({direction}) in {workspace()}?"
-    if safe:
+    if danger:
+        body += f"\n\nWarning: {danger}. This command always requires one-time approval."
+        choices = ["yes", "no"]
+    elif safe:
         choices = ["yes", "yes, and don't ask again for opening Rex panes", "no"]
     elif keys:
         named = ", ".join(f"`{k}`" for k in keys)

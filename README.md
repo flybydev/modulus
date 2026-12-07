@@ -247,6 +247,7 @@ The coder can read anything in the workspace and change files freely when the wo
   ```
 
   A pattern without `*` covers the command and the command with more arguments. A deny rule wins over everything, including the commands that would run without asking.
+- **Dangerous commands always ask.** Built-in checks catch destructive commands (`rm -rf /`, deleting `.git` or the workspace, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout .`, `find . -delete`, `dd` to `/dev/`, `mkfs`, `curl ... | sh`, fork bombs, and similar). These always force a one-time `yes`/`no` confirmation with a warning, even when the command is allowed in `permissions.toml` or for the session.
 - **The web, carefully.** `web_search` and `web_fetch` ask before reaching out (`web_fetch` once per site), and `web_fetch` never reads addresses on your machine or private network, even through a redirect. `WEB_FETCH = "allow"` stops asking, `"off"` turns it off.
 - **A sandbox, if you want one.** With `SANDBOX = "on"`, commands run inside the operating system's sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), able to write only in the workspace and temporary folders.
 - **Undo.** `/undo` puts back what the last request changed.
