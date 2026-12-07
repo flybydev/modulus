@@ -98,7 +98,7 @@ def check(root: Path, kind: str, name: str, text: Optional[str] = None) -> List[
     the problems in this file.
     """
     # Imported here so the editor doesn't pull in the CLI package at import time
-    from modulus.cli.commands.verify import verify_project
+    from modulus.core.verify import verify_project
 
     overrides = {} if text is None else {(kind, name): text}
     prefix = relative_path(kind, name) + ": "
@@ -212,7 +212,7 @@ class Project:
     def library(self) -> Dict[str, Any]:
         """Every agent, flow and deployment, with what the editor shows about each in its sidebar and menus."""
         # Imported here so the editor doesn't pull in the CLI package at import time
-        from modulus.cli.commands.verify import verify_project
+        from modulus.core.verify import verify_project
 
         project = load_project(self.root)
         node_types = load_node_types(self.root)

@@ -33,7 +33,7 @@ def run_test(root: Path, kind: str, name: str, message: str,
              on_event: Optional[Callable[[Dict[str, Any]], None]] = None, cancel=None,
              session_id: Optional[str] = None, max_cost: float = TEST_MAX_COST) -> Dict[str, Any]:
     """Build the agent or flow from the files and run it on `message`: {output, trace, cost, elapsed}."""
-    from modulus.cli.commands.verify import verify_project
+    from modulus.core.verify import verify_project
     from modulus.core.build import build_flows
     from modulus.core.resources.agent import Budget
 

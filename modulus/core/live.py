@@ -112,7 +112,7 @@ class LiveDeployment:
 
     def _build(self, pull: bool = True) -> Deployment:
         # Imported here: the CLI package imports this module
-        from modulus.cli.commands.verify import verify_project
+        from modulus.core.verify import verify_project
 
         project = load_project(self.root, profile=self.profile)
         config = project.deployment(self.requested)

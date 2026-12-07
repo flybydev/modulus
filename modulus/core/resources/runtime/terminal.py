@@ -1660,7 +1660,7 @@ class TerminalChat:
                 for name, what in HELP:
                     self.console.print(Text.assemble(("  " + name.ljust(11), "bold"), (what, "dim")))
             elif command == "/new":
-                from modulus.cli.commands.run import record_session
+                from modulus.core.sessions import record_session
                 self.session_id = secrets.token_hex(6)
                 ws = os.environ.get("MODULUS_CWD") or os.getcwd()
                 record_session(self.deployment.name, ws, self.session_id)
@@ -2394,7 +2394,7 @@ class TerminalChat:
 
     def sessions_command(self, args: list) -> None:
         """List recent sessions for this folder, or switch to one by number or id."""
-        from modulus.cli.commands.run import find_session, list_sessions, session_label
+        from modulus.core.sessions import find_session, list_sessions, session_label
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         entries = list_sessions(self.deployment.name, ws)
         if not entries:
@@ -2410,7 +2410,7 @@ class TerminalChat:
             if chosen is None:
                 self.console.print(Text(f"  No session matching {pick!r}", style="yellow"))
                 return
-            from modulus.cli.commands.run import record_session
+            from modulus.core.sessions import record_session
             self.session_id = chosen
             self._restore_parallel_runs()
             record_session(self.deployment.name, ws, chosen)
@@ -2424,7 +2424,7 @@ class TerminalChat:
 
     def _manage_sessions(self, args: list, entries: list, ws: str) -> None:
         """/sessions delete <number, id or all> and /sessions rename <number or id> <name>."""
-        from modulus.cli.commands.run import delete_session, find_session, rename_session
+        from modulus.core.sessions import delete_session, find_session, rename_session
         name = self.deployment.name
         if args[0] == "rename":
             found = find_session(entries, args[1]) if len(args) > 1 else None
@@ -2450,7 +2450,7 @@ class TerminalChat:
             self._clear_memories(entry["id"])
         self.console.print(Text(f"  Deleted {len(doomed)} session{'s' if len(doomed) != 1 else ''}", style="dim"))
         if any(e["id"] == self.session_id for e in doomed):
-            from modulus.cli.commands.run import record_session
+            from modulus.core.sessions import record_session
             self.session_id = secrets.token_hex(6)
             record_session(name, ws, self.session_id)
             self.console.print(Text("  That was this conversation: started a new one", style="dim"))
@@ -2466,7 +2466,7 @@ class TerminalChat:
 
     def rename_command(self, name: str) -> None:
         """/rename <name>: name this conversation, so /sessions shows it instead of the first message."""
-        from modulus.cli.commands.run import record_session, rename_session
+        from modulus.core.sessions import record_session, rename_session
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         if not name.strip():
             self.console.print(Text("  Use /rename <name>", style="yellow"))
@@ -2498,7 +2498,7 @@ class TerminalChat:
 
     def send(self, text: str):
         """Send a message through the terminal node, showing what runs, then the reply."""
-        from modulus.cli.commands.run import record_session
+        from modulus.core.sessions import record_session
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         record_session(self.deployment.name, ws, self.session_id, snippet=text)
         reload = getattr(self.source, "reload", None)

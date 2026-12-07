@@ -33,13 +33,20 @@ from modulus.core.setup_detect import (
     _safe_error,
     anthropic_signed_in,
     check_provider,
-    detected_providers,
+    detected_providers as _detected_providers,
     google_signed_in,
     needs_setup,
     save_secret,
     setup_config,
     write_vars,
 )
+
+
+def detected_providers() -> List[str]:
+    return _detected_providers(
+        anthropic_signed_in_fn=anthropic_signed_in,
+        google_signed_in_fn=google_signed_in,
+    )
 
 
 class Ask:
@@ -188,7 +195,7 @@ def run_setup(root: Path, ask: Optional[Ask] = None) -> Dict[str, str]:
                                     "efforts": [], "command": "modulus run --setup"}
     current = _current_vars(path)
     names = list(PROVIDERS)
-    detected = detected_providers(anthropic_signed_in_fn=anthropic_signed_in, google_signed_in_fn=google_signed_in)
+    detected = detected_providers()
 
     ask.say(f"Setting up {config['title']}. Your answers go in {path} (`{config['command']}` changes them).")
     ask.say("Keys stay yours: Modulus records only where a key is, never shows it, and sends it only to its provider.\n")

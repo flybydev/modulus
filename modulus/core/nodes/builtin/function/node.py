@@ -16,7 +16,7 @@ def run(input, config, ctx):
 
 def check(config):
     # Imported here: the CLI package imports the node types
-    from modulus.cli.commands.verify import function_problem
+    from modulus.core.verify import function_problem
 
     function = config.get("function")
     if isinstance(function, str):
