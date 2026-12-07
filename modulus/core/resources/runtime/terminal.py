@@ -65,7 +65,7 @@ HELP = [
     ("/trace", "every step of the last reply: inputs, tool calls, outputs and routes"),
     ("/runs", "runs that were paused (Ctrl+C), failed, or cut off when modulus stopped (/runs delete <number, id or all> forgets them)"),
     ("/resume", "carry on with the latest of those runs from the step it was on (/resume <id or number> for another)"),
-    ("/parallel", "start a prompt in the background in parallel (/parallel <prompt>, or /parallel to list them)"),
+    ("/parallel", "run or manage background tasks: /parallel <prompt>, /parallel #id, /parallel stop #id, /parallel clear (↓ selects below input)"),
     ("/btw", "ask a quick side question in the background without interrupting or adding to this conversation"),
     ("/thinking", "show the models' thinking in full, or just how long they thought"),
     ("/budget", "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"),
@@ -1070,7 +1070,12 @@ class TerminalChat:
                                     if found >= 40:
                                         return
 
+                try:
+                    from prompt_toolkit.filters import Condition
+                except ImportError:
+                    Condition = None
                 kb = KeyBindings()
+                parallel_selected = Condition(lambda: self._selected_parallel is not None) if Condition is not None else None
 
                 @kb.add("tab")
                 def _tab_complete(event):
@@ -1086,6 +1091,11 @@ class TerminalChat:
 
                 @kb.add("enter")
                 def _submit(event):
+                    with self._input_lock:
+                        if self._selected_parallel is not None and self._selected_parallel in self._parallel_runs:
+                            self._viewing_parallel = self._selected_parallel
+                            event.app.exit(result="\x00__view_parallel__")
+                            return
                     buf = event.current_buffer
                     if buf.complete_state and buf.complete_state.current_completion:
                         buf.apply_completion(buf.complete_state.current_completion)
@@ -1096,6 +1106,55 @@ class TerminalChat:
                         buf.insert_text("\n")
                         return
                     buf.validate_and_handle()
+
+                @kb.add("down")
+                def _down(event):
+                    buf = event.current_buffer
+                    with self._input_lock:
+                        if self._selected_parallel is not None:
+                            self._select_parallel(1)
+                            event.app.invalidate()
+                            return
+                        if not buf.complete_state and self._parallel_runs and buf.document.on_last_line:
+                            self._select_parallel(1)
+                            event.app.invalidate()
+                            return
+                    if buf.complete_state:
+                        buf.complete_next()
+                    else:
+                        buf.auto_down()
+
+                @kb.add("up")
+                def _up(event):
+                    buf = event.current_buffer
+                    with self._input_lock:
+                        if self._selected_parallel is not None:
+                            self._select_parallel(-1)
+                            event.app.invalidate()
+                            return
+                    if buf.complete_state:
+                        buf.complete_previous()
+                    else:
+                        buf.auto_up()
+
+                if parallel_selected is not None:
+                    @kb.add("escape", filter=parallel_selected)
+                    def _esc_parallel(event):
+                        with self._input_lock:
+                            self._selected_parallel = None
+                        event.app.invalidate()
+
+                    @kb.add("x", filter=parallel_selected)
+                    def _stop_parallel(event):
+                        with self._input_lock:
+                            self._stop_selected_parallel()
+                        event.app.invalidate()
+
+                    @kb.add("d", filter=parallel_selected)
+                    def _dismiss_parallel(event):
+                        with self._input_lock:
+                            self._dismiss_selected_parallel()
+                        event.app.invalidate()
 
                 @kb.add("escape", "enter")
                 @kb.add("c-j")
@@ -1132,33 +1191,49 @@ class TerminalChat:
                     enable_history_search=True,
                     completer=_Completer(),
                     complete_while_typing=True,
+                    refresh_interval=0.5,
                     style=Style.from_dict({"bottom-toolbar": "noreverse"}),
                 )
         return self._session or None
 
     def _box_bottom(self):
         from prompt_toolkit.formatted_text import ANSI
-        lines = [
-            f"\x1b[2m{'─' * max(10, self.console.width)}",
-            "  shift+enter newline · /help · ctrl+c clears/stops · ctrl+d quits\x1b[0m",
-        ]
         with self._input_lock:
             tasks = self._parallel_snapshot()
+            selected_parallel = self._selected_parallel
+        if selected_parallel is not None and tasks:
+            hint = "  ↑/↓ select task · enter view · x stop · d dismiss · esc back"
+        elif tasks:
+            hint = "  shift+enter newline · ↓ parallel tasks · /help · ctrl+c clears/stops · ctrl+d quits"
+        else:
+            hint = "  shift+enter newline · /help · ctrl+c clears/stops · ctrl+d quits"
+        lines = [
+            f"\x1b[2m{'─' * max(10, self.console.width)}",
+            f"{hint}\x1b[0m",
+        ]
         if tasks:
-            lines.append("\x1b[2m  parallel tasks (/parallel #id to view · /parallel stop #id · /parallel clear):\x1b[0m")
+            lines.append("\x1b[2m  parallel tasks:\x1b[0m")
+            sel_pos = next((i for i, t in enumerate(tasks) if t["id"] == selected_parallel), None)
+            p_start = 0 if sel_pos is None or len(tasks) <= 5 else max(0, min(sel_pos - 2, len(tasks) - 5))
+            p_end = min(len(tasks), p_start + 5)
+            if p_start > 0:
+                lines.append(f"\x1b[2m    … {p_start} earlier\x1b[0m")
             w_p = max(self.console.width - 36, 10)
-            for t in tasks[:5]:
+            for t in tasks[p_start:p_end]:
                 status = t["status"]
                 glyph = "●" if status == "running" else ("✓" if status == "done" else "✕")
                 color = "\x1b[36m" if status == "running" else ("\x1b[32m" if status == "done" else "\x1b[31m")
                 doing = f" · {t['doing']}" if status == "running" and t.get("doing") else ""
                 prompt_s = clip(t["prompt"].replace("\n", " "), w_p)
+                is_sel = t["id"] == selected_parallel
+                prefix = "  \x1b[1;36m▸\x1b[0m " if is_sel else "    "
+                p_style = "" if is_sel else "\x1b[2m"
                 lines.append(
-                    f"    {color}{glyph}\x1b[0m \x1b[1m#{t['id']}\x1b[0m "
-                    f"{color}[{status} {duration(t['elapsed'])}{doing}]\x1b[0m \x1b[2m{prompt_s}\x1b[0m"
+                    f"{prefix}{color}{glyph}\x1b[0m \x1b[1m#{t['id']}\x1b[0m "
+                    f"{color}[{status} {duration(t['elapsed'])}{doing}]\x1b[0m {p_style}{prompt_s}\x1b[0m"
                 )
-            if len(tasks) > 5:
-                lines.append(f"\x1b[2m    … and {len(tasks) - 5} more\x1b[0m")
+            if p_end < len(tasks):
+                lines.append(f"\x1b[2m    … and {len(tasks) - p_end} more\x1b[0m")
         return ANSI("\n".join(lines))
 
     def run(self) -> None:
@@ -1208,9 +1283,65 @@ class TerminalChat:
             if text is None:
                 self.console.print()
                 return True
+            if text == "\x00__view_parallel__":
+                self._watch_parallel_view()
+                continue
             self._record_history(text.strip())
             if not self.handle(text.strip()):
                 return True
+
+    def _watch_parallel_view(self) -> None:
+        """Show a live interactive view of the selected parallel task while idle until Esc."""
+        with self._input_lock:
+            pid = self._viewing_parallel
+        if pid is None:
+            return
+        if not sys.stdin.isatty():
+            self._print_parallel_detail(pid)
+            with self._input_lock:
+                self._viewing_parallel = None
+            return
+
+        def _snapshot():
+            with self._input_lock:
+                return (
+                    self._draft,
+                    list(self._queued),
+                    self._selected_queued,
+                    {
+                        "cursor": self._cursor,
+                        "slash_idx": self._slash_idx,
+                        "btw": dict(self._btw_panel) if self._btw_panel else None,
+                        "parallel": self._parallel_snapshot(),
+                        "selected_parallel": self._selected_parallel,
+                        "viewing_parallel": self._viewing_parallel,
+                    },
+                )
+
+        activity = Activity(self.console, show_thinking=self.show_thinking, input_box=_snapshot)
+        done = threading.Event()
+        cancel = threading.Event()
+
+        def _poll_exit():
+            while not done.is_set():
+                with self._input_lock:
+                    if self._viewing_parallel is None or self._queued or self._immediate_commands:
+                        done.set()
+                        return
+                if cancel.is_set():
+                    with self._input_lock:
+                        self._viewing_parallel = None
+                    done.set()
+                    return
+                time.sleep(0.05)
+
+        watcher = threading.Thread(target=_poll_exit, daemon=True)
+        watcher.start()
+        with Live(activity._render(), console=self.console, refresh_per_second=12, transient=True) as live:
+            activity.live = live
+            self._watch(done, cancel, activity)
+            done.set()
+        watcher.join(timeout=0.5)
 
     # ---------- messages and commands ----------
 
@@ -2183,7 +2314,9 @@ class TerminalChat:
                             self._slash_idx = 0
                     i += 1
                 elif ch in ("\x7f", "\x08"):
-                    if self._cursor > 0:
+                    if self._selected_parallel is not None:
+                        self._selected_parallel = None
+                    elif self._cursor > 0:
                         self._draft = self._draft[:self._cursor - 1] + self._draft[self._cursor:]
                         self._cursor -= 1
                         self._slash_idx = 0
@@ -2261,10 +2394,10 @@ class TerminalChat:
                                 self._browse_history(1)
                             elif self._selected_parallel is not None:
                                 self._select_parallel(1)
-                            elif self._active_activity is not None and self._active_activity.cycle_agent(1):
-                                pass
                             elif self._parallel_runs:
                                 self._select_parallel(1)
+                            elif self._active_activity is not None and self._active_activity.cycle_agent(1):
+                                pass
                             else:
                                 self._select_queued(1)
                                 self._cursor = len(self._draft)
@@ -2287,9 +2420,9 @@ class TerminalChat:
                     else:
                         i += 1
                 elif ch >= " ":
-                    if self._selected_parallel is not None and not self._draft and ch == "x":
+                    if self._selected_parallel is not None and ch == "x":
                         self._stop_selected_parallel()
-                    elif self._selected_parallel is not None and not self._draft and ch == "d":
+                    elif self._selected_parallel is not None and ch == "d":
                         self._dismiss_selected_parallel()
                     else:
                         if self._selected_parallel is not None:
