@@ -257,6 +257,21 @@ Skills are found in the home project's `skills/` (every project), the project's 
 
 `modulus verify` checks every skill folder it would search (each needs a `SKILL.md` whose frontmatter has a `name` matching the folder, in lowercase letters, digits and hyphens, a description under 1024 characters, and instructions after it), and every agent's `skills`. Treat a skill from a repository you cloned like its AGENTS.md: it's instructions someone else wrote.
 
+### Installing and updating skills
+
+Use `modulus skill` to fetch skills from GitHub, any git URL, or a local folder (including repositories that use Claude Code's `.claude-plugin/marketplace.json`; only skills are imported and other plugin components are noted as skipped):
+
+```bash
+modulus skill add owner/repo[/path] [--skill name] [--project]
+modulus skill list
+modulus skill update [name] [--project]
+modulus skill remove name [--project]
+```
+
+By default, skills are installed into `~/.modulus/skills/`; pass `--project` to install into the current project's `skills/` (or `.modulus/skills/` in a repository without `modulus.toml`). Before installing, `modulus skill add` validates the skill, prints its `SKILL.md` and file list (flagging any scripts), and asks for confirmation. Each installed skill stores a `.source` metadata file so `modulus skill list` shows where it came from and `modulus skill update` can re-fetch it.
+
+In `modulus code`, the coder also has an `add_skill` tool that follows the same preview-and-approval flow. Once approved and installed, the coder can call `load_skill` immediately in the same session and recall it in future sessions.
+
 ## Working with documents
 
 Agents can work with PDFs, Word files (.docx) and text files three ways:

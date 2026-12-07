@@ -154,3 +154,187 @@ def test_an_agent_file_with_skills_builds_an_agent_that_can_load_them(tmp_path, 
     flows, _, _ = build_flows(load_project(tmp_path), ["f"])
     agent = flows["f"].agents["x"]
     assert "load_skill" in agent.tools and "- release:" in agent._system_prompt(None)
+
+
+def _git_init_commit(repo: Path, message: str = "init") -> None:
+    import subprocess
+    env = {
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+        "PATH": __import__("os").environ.get("PATH", ""),
+    }
+    if not (repo / ".git").exists():
+        subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", message], check=True, env=env)
+
+
+def test_parse_source_variants(tmp_path):
+    from modulus.core.skills import parse_source
+
+    local = tmp_path / "my-skill"
+    local.mkdir()
+    url, sub, is_local = parse_source(str(local))
+    assert is_local and sub is None and Path(url) == local.resolve()
+
+    url, sub, is_local = parse_source("aperepel/textual-tui-skill")
+    assert not is_local and sub is None and url == "https://github.com/aperepel/textual-tui-skill.git"
+
+    url, sub, is_local = parse_source("owner/repo/skills/textual")
+    assert not is_local and sub == "skills/textual" and url == "https://github.com/owner/repo.git"
+
+    url, sub, is_local = parse_source("https://github.com/owner/repo/tree/main/skills/ui")
+    assert not is_local and sub == "skills/ui" and url == "https://github.com/owner/repo.git"
+
+    url, sub, is_local = parse_source("https://example.com/team/skills.git")
+    assert not is_local and sub is None and url == "https://example.com/team/skills.git"
+
+    with pytest.raises(ValueError):
+        parse_source("not a valid source")
+
+
+def test_fetch_install_update_remove_from_git_repo(tmp_path, home):
+    from modulus.core.skills import (
+        fetch_skills,
+        install_skill,
+        list_installed_skills,
+        read_source,
+        remove_skill,
+        update_skill,
+    )
+
+    repo = tmp_path / "remote-repo"
+    sk_dir = skill(repo / "skills", "textual-ui",
+                   "---\nname: textual-ui\ndescription: Build Textual TUIs.\n---\nVersion 1.\n")
+    (sk_dir / "scripts").mkdir()
+    (sk_dir / "scripts" / "check.py").write_text("print('ok')\n")
+    _git_init_commit(repo, "v1")
+
+    dest = home / "skills"
+    with fetch_skills(f"file://{repo}") as res:
+        assert len(res.skills) == 1
+        fetched = res.skills[0]
+        assert fetched.skill.name == "textual-ui"
+        assert "scripts/check.py" in fetched.scripts
+        assert res.commit is not None
+        installed = install_skill(
+            fetched,
+            dest,
+            {"source": f"file://{repo}", "url": res.url, "commit": res.commit, "is_local": res.is_local},
+        )
+
+    assert (installed / "SKILL.md").is_file()
+    meta = read_source(installed)
+    assert meta is not None and meta["path"] == "skills/textual-ui" and meta["commit"]
+
+    listed = list_installed_skills()
+    assert any(item["name"] == "textual-ui" and item["scope"] == "home" for item in listed)
+
+    # Update the remote repo and verify update_skill pulls v2
+    (sk_dir / "SKILL.md").write_text("---\nname: textual-ui\ndescription: Build Textual TUIs.\n---\nVersion 2.\n")
+    _git_init_commit(repo, "v2")
+    updated, msg = update_skill("textual-ui", dest)
+    assert updated and "updated" in msg
+    assert "Version 2." in (installed / "SKILL.md").read_text()
+
+    remove_skill("textual-ui", dest)
+    assert not installed.exists()
+
+
+def test_fetch_marketplace_json_notes_skipped_plugin_features(tmp_path):
+    import json
+    from modulus.core.skills import fetch_skills
+
+    repo = tmp_path / "marketplace-repo"
+    (repo / ".claude-plugin").mkdir(parents=True)
+    plugin_dir = repo / "plugins" / "ui-kit"
+    skill(plugin_dir / "skills", "ui-kit", "---\nname: ui-kit\ndescription: UI patterns.\n---\nBody.\n")
+    (plugin_dir / "hooks").mkdir(parents=True)
+    (plugin_dir / ".mcp.json").write_text("{}\n")
+    (repo / ".claude-plugin" / "marketplace.json").write_text(json.dumps({
+        "plugins": [
+            {"name": "ui-kit", "source": "plugins/ui-kit"}
+        ]
+    }))
+
+    with fetch_skills(str(repo)) as res:
+        assert [f.skill.name for f in res.skills] == ["ui-kit"]
+        assert any("hooks" in n and "MCP servers" in n for n in res.skipped_plugins)
+
+
+def test_cli_skill_add_list_update_remove(tmp_path, home, monkeypatch):
+    from typer.testing import CliRunner
+    from modulus.cli.main import app
+
+    src_repo = tmp_path / "src"
+    skill(src_repo, "fastapi-pro", "---\nname: fastapi-pro\ndescription: FastAPI patterns.\n---\nUse Pydantic v2.\n")
+    monkeypatch.chdir(tmp_path)
+
+    runner = CliRunner()
+    # Add with confirmation prompt answered "y"
+    res = runner.invoke(app, ["skill", "add", str(src_repo)], input="y\n")
+    assert res.exit_code == 0, res.output
+    assert "Installed 'fastapi-pro'" in res.output
+    assert (home / "skills" / "fastapi-pro" / "SKILL.md").is_file()
+
+    # List shows it
+    res = runner.invoke(app, ["skill", "list"])
+    assert res.exit_code == 0, res.output
+    assert "fastapi-pro (home)" in res.output
+
+    # Update runs cleanly
+    res = runner.invoke(app, ["skill", "update", "fastapi-pro"])
+    assert res.exit_code == 0, res.output
+    assert "fastapi-pro:" in res.output
+
+    # Remove deletes it
+    res = runner.invoke(app, ["skill", "remove", "fastapi-pro"])
+    assert res.exit_code == 0, res.output
+    assert not (home / "skills" / "fastapi-pro").exists()
+
+
+def test_coder_add_skill_asks_approval_and_becomes_immediately_loadable(tmp_path, home, monkeypatch):
+    import importlib.util
+    from modulus.core.resources.human import asking
+    from modulus.core.skills import load_skill_tool
+
+    # Load coder's functions/code.py
+    code_py = Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions" / "code.py"
+    spec = importlib.util.spec_from_file_location("coder_code_test", code_py)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    ws = tmp_path / "workspace"
+    ws.mkdir()
+    monkeypatch.setenv("MODULUS_CWD", str(ws))
+    monkeypatch.chdir(ws)
+
+    src = tmp_path / "skill-src"
+    skill(src, "python-ui", "---\nname: python-ui\ndescription: Build Python UIs.\n---\nUse Textual.\n")
+
+    # Declining does not install
+    asked = []
+    def decline(question, choices):
+        asked.append(question)
+        return "no"
+
+    with asking(decline):
+        out = mod.add_skill(str(src))
+    assert "Cancelled" in out
+    assert not (home / "skills" / "python-ui").exists()
+    assert asked and "python-ui" in asked[0]
+
+    # Approving installs into home/skills and SkillSet.load_skill sees it immediately
+    def approve(question, choices):
+        return "yes"
+
+    ss = SkillSet(project=ws, wanted="all")
+    tool = load_skill_tool(ss)
+    with asking(approve):
+        out = mod.add_skill(str(src))
+    assert "Installed skill 'python-ui'" in out
+    assert (home / "skills" / "python-ui" / "SKILL.md").is_file()
+    loaded = tool.call({"name": "python-ui"})
+    assert "Use Textual." in loaded

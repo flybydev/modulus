@@ -25,6 +25,9 @@ def main(ctx: typer.Context,
     # The folder the command was started in, before moving to the project: tools like the coder's
     # work on it ("the repository you ran `modulus run coder` in")
     os.environ["MODULUS_CWD"] = os.getcwd()
+    if ctx.invoked_subcommand == "skill":
+        ctx.obj = project
+        return
     if ctx.invoked_subcommand in ("code", "flow"):
         # The coder and Flow live in the home project (created if it isn't there yet), wherever they're started from
         root = Path(project).resolve() if project else home()
@@ -198,3 +201,54 @@ def config(
 @app.command()
 def destroy() -> None:
     commands.destroy()
+
+
+skill_app = typer.Typer(help="Install, list, update and remove skills.")
+app.add_typer(skill_app, name="skill")
+
+
+@skill_app.command("add")
+def skill_add_cmd(
+    ctx: typer.Context,
+    source: str = typer.Argument(..., help="GitHub shorthand (owner/repo[/path]), git URL, or local folder"),
+    skill: Optional[str] = typer.Option(None, "--skill", "-s", help="Which skill to install when the source has several"),
+    project: bool = typer.Option(False, "--project", help="Install into this project's skills/ (or .modulus/skills/) instead of ~/.modulus/skills/"),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Install without asking for confirmation"),
+    force: bool = typer.Option(False, "--force", "-f", help="Overwrite an existing skill of the same name"),
+) -> None:
+    """Fetch a skill, show its SKILL.md and files, and install it."""
+    project_opt = ctx.parent.obj if ctx.parent else None
+    if not commands.skill_add(source, skill_name=skill, use_project=project, yes=yes, force=force, project_opt=project_opt):
+        raise typer.Exit(1)
+
+
+@skill_app.command("list")
+def skill_list_cmd(ctx: typer.Context) -> None:
+    """List installed skills and where they came from."""
+    project_opt = ctx.parent.obj if ctx.parent else None
+    if not commands.skill_list(project_opt=project_opt):
+        raise typer.Exit(1)
+
+
+@skill_app.command("remove")
+def skill_remove_cmd(
+    ctx: typer.Context,
+    name: str = typer.Argument(..., help="The skill's name"),
+    project: bool = typer.Option(False, "--project", help="Remove from this project's skills/ (or .modulus/skills/) instead of ~/.modulus/skills/"),
+) -> None:
+    """Remove an installed skill."""
+    project_opt = ctx.parent.obj if ctx.parent else None
+    if not commands.skill_remove(name, use_project=project, project_opt=project_opt):
+        raise typer.Exit(1)
+
+
+@skill_app.command("update")
+def skill_update_cmd(
+    ctx: typer.Context,
+    name: Optional[str] = typer.Argument(None, help="Only this skill (default: every tracked skill)"),
+    project: bool = typer.Option(False, "--project", help="Update skills in this project's skills/ (or .modulus/skills/) instead of ~/.modulus/skills/"),
+) -> None:
+    """Re-fetch and update installed skills from their recorded source."""
+    project_opt = ctx.parent.obj if ctx.parent else None
+    if not commands.skill_update(name, use_project=project, project_opt=project_opt):
+        raise typer.Exit(1)
