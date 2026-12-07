@@ -355,14 +355,14 @@ def _flow_worktree(flow_name: str):
         subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
                        capture_output=True)
         shutil.rmtree(wt_dir, ignore_errors=True)
-        # Clean up the branch if it has no unmerged commits relative to the origin branch
-        if origin_branch and origin_branch != "HEAD":
-            ahead = subprocess.run(
-                ["git", "-C", repo_root, "rev-list", "--count", f"{origin_branch}..{branch}"],
-                capture_output=True, text=True,
-            )
-            if ahead.returncode == 0 and ahead.stdout.strip() == "0":
-                subprocess.run(["git", "-C", repo_root, "branch", "-d", branch], capture_output=True)
+        # Clean up the branch if it has no unmerged commits relative to the origin branch (or HEAD)
+        ref = origin_branch if origin_branch else "HEAD"
+        ahead = subprocess.run(
+            ["git", "-C", repo_root, "rev-list", "--count", f"{ref}..{branch}"],
+            capture_output=True, text=True,
+        )
+        if ahead.returncode == 0 and ahead.stdout.strip() == "0":
+            subprocess.run(["git", "-C", repo_root, "branch", "-D", branch], capture_output=True)
 
 
 class Flow:

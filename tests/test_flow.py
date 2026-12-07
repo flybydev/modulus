@@ -636,3 +636,73 @@ def test_flow_isolation_worktree_runs_in_separate_worktree(tmp_path, monkeypatch
     assert observed["origin_br"] == orig_branch
     assert WORKSPACE_OVERRIDE.get() is None
     assert not Path(observed["ws"]).exists()
+    branches = subprocess.run(
+        ["git", "-C", str(tmp_path), "branch", "--list", observed["branch"]],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert branches == ""
+
+
+def test_flow_isolation_worktree_deletes_merged_branch_and_detached_head(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+
+    subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "test@example.com"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "config", "user.name", "Test"], check=True, capture_output=True)
+    (tmp_path / "README.md").write_text("init\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-m", "init"], check=True, capture_output=True)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+
+    observed = {}
+
+    class MergingLLM(ScriptedLLM):
+        def chat(self, messages, system=None, tools=None, on_delta=None):
+            ws = WORKSPACE_OVERRIDE.get()
+            orig_ws = ORIGIN_WORKSPACE.get()
+            orig_br = ORIGIN_BRANCH.get()
+            branch = subprocess.run(
+                ["git", "-C", ws, "rev-parse", "--abbrev-ref", "HEAD"],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+            observed["branch"] = branch
+            (Path(ws) / "feature.txt").write_text("hello\n")
+            subprocess.run(["git", "-C", ws, "add", "feature.txt"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", ws, "commit", "-m", "add feature"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", orig_ws, "merge", "--no-edit", branch], check=True, capture_output=True)
+            # Even if origin repo switches away from orig_br, merged branch should still be deleted
+            subprocess.run(["git", "-C", orig_ws, "checkout", "-b", "other"], check=True, capture_output=True)
+            return super().chat(messages, system=system, tools=tools, on_delta=on_delta)
+
+    parser = TomlParser()
+    cfg = parser.parse_flow_text("myflow", '[flow]\nisolation = "worktree"\n[step.a]\nagent = "a"')
+    Flow(cfg, {"a": Agent("a", MergingLLM("done"))}).run("hi")
+
+    remaining = subprocess.run(
+        ["git", "-C", str(tmp_path), "branch", "--list", observed["branch"]],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert remaining == ""
+
+    # Detached HEAD in origin repo should also clean up an empty flow branch
+    subprocess.run(["git", "-C", str(tmp_path), "checkout", "--detach"], check=True, capture_output=True)
+    detached_obs = {}
+
+    class DetachedLLM(ScriptedLLM):
+        def chat(self, messages, system=None, tools=None, on_delta=None):
+            ws = WORKSPACE_OVERRIDE.get()
+            detached_obs["branch"] = subprocess.run(
+                ["git", "-C", ws, "rev-parse", "--abbrev-ref", "HEAD"],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+            return super().chat(messages, system=system, tools=tools, on_delta=on_delta)
+
+    Flow(cfg, {"a": Agent("a", DetachedLLM("done"))}).run("hi")
+    remaining = subprocess.run(
+        ["git", "-C", str(tmp_path), "branch", "--list", detached_obs["branch"]],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert remaining == ""
