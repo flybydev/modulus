@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from modulus.core.resources.human import drain_interjections, steer_requested, steering
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.llm.prices import cost, money
@@ -526,9 +527,21 @@ class Agent:
                 self.last_warnings.append(text)
                 emit({"event": "warning", "text": text})
 
+        class _SteerNow(Exception):
+            pass
+
         def check():
             if self.cancel is not None and self.cancel.is_set():
                 raise Stopped()
+
+        def interject() -> bool:
+            queued = drain_interjections()
+            if not queued:
+                return False
+            text = "\n\n".join(queued)
+            messages.append(Message(role="user", content=text))
+            emit({"event": "interject", "text": text})
+            return True
 
         def chat():
             check()
@@ -548,6 +561,8 @@ class Agent:
             if self.on_event or self.cancel is not None:
                 def on_delta(kind, text):
                     check()
+                    if steer_requested():
+                        raise _SteerNow()
                     if deadline is not None and time.monotonic() > deadline:
                         raise TimeoutError(f"timed out after {self._timeout:g}s")
                     if self.on_event:
@@ -561,7 +576,7 @@ class Agent:
                 try:
                     response = llm.chat(messages, system=system, tools=tool_specs or None, **call)
                     break
-                except Stopped:
+                except (Stopped, _SteerNow):
                     raise
                 except Exception as e:
                     # Stopping closes the connection under the request, which surfaces as a network error
@@ -628,10 +643,17 @@ class Agent:
         broke = None
         cleared = False
         for _ in range(self.max_iter):
-            response = chat()
+            try:
+                response = chat()
+            except _SteerNow:
+                if interject():
+                    continue
+                raise
             messages.append(response.to_message())
 
             if not response.tool_calls:
+                if interject():
+                    continue
                 return response.text, bool(response.text)
 
             results = []
@@ -652,6 +674,8 @@ class Agent:
                 arguments = json.dumps(call.arguments, ensure_ascii=False) if call.arguments is not None else call.raw_arguments
                 if together:
                     result = ran[i]
+                elif steer_requested():
+                    result = ToolResult(tool_call_id=call.id, content="Skipped: user interjected with a new message.", is_error=True)
                 else:
                     emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, arguments)})
                     started = time.monotonic()
@@ -672,6 +696,7 @@ class Agent:
                 self.last_turns[-1]["calls"].append(len(self.last_tool_calls))
                 self.last_tool_calls.append(ToolCallRecord(call.name, call.arguments, result.content, result.is_error))
             messages.append(Message(role="tool", tool_results=results))
+            interject()
             if stuck:
                 warn(f"stopped calling tools: it made the same {stuck} call {REPEAT_STOP} times with the same result")
                 break
@@ -773,9 +798,10 @@ class AgentTool(Tool):
         started = time.monotonic()
         error = None
         try:
-            if self.isolation == "worktree":
-                return self._run_in_worktree(agent, task, remaining)
-            return agent.message(task, save=False, timeout=remaining)
+            with steering(None):
+                if self.isolation == "worktree":
+                    return self._run_in_worktree(agent, task, remaining)
+                return agent.message(task, save=False, timeout=remaining)
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
             raise

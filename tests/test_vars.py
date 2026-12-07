@@ -89,3 +89,179 @@ def test_init_takes_the_google_cloud_project_from_the_credentials(tmp_path, monk
     monkeypatch.setenv("CLOUDSDK_CONFIG", str(gcloud))
     init_home(tmp_path / "home")
     assert 'GCP_PROJECT = "my-proj"' in (tmp_path / "home" / "modulus.toml").read_text()
+
+
+def test_profile_overlays_vars_and_chained_references(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_EMBED_MODEL", "embed-1")
+    (tmp_path / "modulus.toml").write_text(
+        '[vars]\n'
+        'PROVIDER = "openai"\n'
+        'PROVIDER_STRONG = "@var:PROVIDER"\n'
+        'MODEL_STRONG = "gpt-5"\n'
+        '\n'
+        '[profile.gemini]\n'
+        'PROVIDER = "gemini"\n'
+        'MODEL_STRONG = "gemini-4-carbon"\n'
+        '\n'
+        '[profile.mix]\n'
+        'PROVIDER_STRONG = "anthropic"\n'
+        'MODEL_STRONG = "claude-opus-5-5"\n'
+    )
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "lead.toml").write_text(
+        AGENT.replace('type = "@var:PROVIDER"', 'type = "@var:PROVIDER_STRONG"')
+    )
+
+    default = load_project(tmp_path)
+    assert default.active_profile is None
+    assert default.agents["lead"]["provider"]["p"].type == "openai"
+    assert default.agents["lead"]["llm"]["main"].model == "gpt-5"
+
+    gemini = load_project(tmp_path, profile="gemini")
+    assert gemini.active_profile == "gemini"
+    assert gemini.agents["lead"]["provider"]["p"].type == "gemini"
+    assert gemini.agents["lead"]["llm"]["main"].model == "gemini-4-carbon"
+
+    mix = load_project(tmp_path, profile="mix")
+    assert mix.active_profile == "mix"
+    assert mix.agents["lead"]["provider"]["p"].type == "anthropic"
+    assert mix.agents["lead"]["llm"]["main"].model == "claude-opus-5-5"
+
+
+def test_unknown_profile_raises_with_available_names(tmp_path):
+    import pytest
+    (tmp_path / "modulus.toml").write_text('[vars]\nX = "1"\n[profile.fast]\nX = "2"\n')
+    with pytest.raises(ValueError, match="Unknown profile 'missing'.*available: fast"):
+        load_project(tmp_path, profile="missing")
+
+
+def test_live_deployment_and_terminal_profile_switching(tmp_path):
+    from io import StringIO
+    from rich.console import Console
+    from modulus.core.live import LiveDeployment
+    from modulus.core.resources.runtime.terminal import TerminalChat
+
+    (tmp_path / "modulus.toml").write_text(
+        '[vars]\n'
+        'GREETING = "hi"\n'
+        '\n'
+        '[profile.formal]\n'
+        'GREETING = "hello"\n'
+    )
+    (tmp_path / "flows").mkdir()
+    (tmp_path / "flows" / "main.toml").write_text(
+        '[flow]\n'
+        'description = "echo"\n'
+        '[step.say]\n'
+        'type = "template"\n'
+        'template = "{input}"\n'
+    )
+    (tmp_path / "deployments").mkdir()
+    (tmp_path / "deployments" / "app.toml").write_text(
+        '[deployment]\n'
+        '[terminal.chat]\n'
+        'input = "main"\n'
+        '[flow.main]\n'
+        'flow = "main"\n'
+        'input = "chat"\n'
+    )
+
+    live = LiveDeployment("app", tmp_path)
+    live.start()
+    assert live.profile is None
+    assert "formal" in live.profiles()
+
+    out = StringIO()
+    chat = TerminalChat(live, "chat", session_id="s1")
+    chat.console = Console(file=out, force_terminal=False, color_system=None)
+
+    assert chat.handle("/profile") is True
+    assert "Active profile: default" in out.getvalue()
+    assert "formal" in out.getvalue()
+
+    assert chat.handle("/profile formal") is True
+    assert live.profile == "formal"
+    assert "Switched to profile 'formal'" in out.getvalue()
+
+    assert chat.handle("/profile missing") is True
+    assert live.profile == "formal"
+    assert "Unknown profile 'missing'" in out.getvalue()
+
+    assert chat.handle("/profile default") is True
+    assert live.profile is None
+    assert "Switched to default profile" in out.getvalue()
+
+
+def test_cli_run_rejects_unknown_profile(tmp_path):
+    (tmp_path / "modulus.toml").write_text('[vars]\nX = "1"\n')
+    result = CliRunner().invoke(app, ["--project", str(tmp_path), "run", "--profile", "nope"])
+    assert result.exit_code == 1
+    assert "Unknown profile 'nope'" in result.output
+
+
+def test_profile_reports_modulus_toml_parse_error_instead_of_unknown_profile(tmp_path):
+    import pytest
+    (tmp_path / "modulus.toml").write_text('[vars]\nX = "1"\n[profile.bad]\nNUM = 123\n')
+    with pytest.raises(ValueError, match=r"modulus\.toml:.*\[profile\.bad\]"):
+        load_project(tmp_path, profile="bad")
+
+
+def test_home_profiles_override_explicit_tier_providers(tmp_path):
+    from modulus.cli.commands.init import init_home
+
+    home = tmp_path / "home"
+    init_home(home)
+    # Simulate run_setup having written literal provider names for each tier
+    settings = (home / "modulus.toml").read_text()
+    for tier in ("PROVIDER_CHEAP", "PROVIDER_MID", "PROVIDER_STRONG"):
+        settings = settings.replace(f'{tier} = "@var:PROVIDER"', f'{tier} = "anthropic"')
+    (home / "modulus.toml").write_text(settings)
+
+    project = load_project(home, profile="gemini")
+    for name in ("coder", "coder_quick", "coder_ask", "coder_explore", "coder_worker", "coder_review"):
+        provider = next(iter(project.agents[name]["provider"].values()))
+        assert provider.type == "vertex", f"{name} kept provider {provider.type}"
+
+
+def test_merge_settings_adds_profile_tables_to_existing_home(tmp_path):
+    from modulus.cli.commands.init import merge_settings
+    from modulus.cli.commands.init import HOME_TEMPLATE
+
+    template = (HOME_TEMPLATE / "modulus.toml").read_text()
+    old = '[vars]\nPROVIDER = "anthropic"\n\n[prices]\n"m" = { input = 1.0, output = 2.0 }\n\n[setup]\ntitle = "t"\n'
+    merged, added = merge_settings(old, template)
+    assert "[profile.*]" in added
+    assert "[profile.gemini]" in merged
+    assert "[profile.claude]" in merged
+
+
+def test_terminal_profile_masks_raw_secrets(tmp_path):
+    from io import StringIO
+    from rich.console import Console
+    from modulus.core.live import LiveDeployment
+    from modulus.core.resources.runtime.terminal import TerminalChat
+
+    (tmp_path / "modulus.toml").write_text(
+        '[vars]\nX = "1"\n'
+        '[profile.secret]\n'
+        'OPENAI_API_KEY = "sk-super-secret"\n'
+        'ANTHROPIC_API_KEY = "@env:ANTHROPIC_API_KEY"\n'
+    )
+    (tmp_path / "flows").mkdir()
+    (tmp_path / "flows" / "main.toml").write_text('[step.say]\ntype = "template"\ntemplate = "{input}"\n')
+    (tmp_path / "deployments").mkdir()
+    (tmp_path / "deployments" / "app.toml").write_text(
+        '[terminal.chat]\ninput = "main"\n[flow.main]\nflow = "main"\ninput = "chat"\n'
+    )
+
+    live = LiveDeployment("app", tmp_path)
+    live.start()
+    out = StringIO()
+    chat = TerminalChat(live, "chat", session_id="s1")
+    chat.console = Console(file=out, force_terminal=False, color_system=None)
+
+    chat.handle("/profile")
+    text = out.getvalue()
+    assert "sk-super-secret" not in text
+    assert "OPENAI_API_KEY=***" in text
+    assert "ANTHROPIC_API_KEY=@env:ANTHROPIC_API_KEY" in text

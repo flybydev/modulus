@@ -33,8 +33,9 @@ class Runner:
     couldn't start before, since `modulus run` began.
     """
 
-    def __init__(self, pull: bool = True):
+    def __init__(self, pull: bool = True, profile: Optional[str] = None):
         self.pull = pull
+        self.profile = profile
         self.lives: Dict[str, LiveDeployment] = {}   # every running deployment: the chat page's hub
         self.servers: List[Tuple[str, FastAPIServer]] = []
         self.lock = threading.Lock()
@@ -68,7 +69,11 @@ class Runner:
         if name in self.lives:
             result["problems"] = ["it's already running"]
             return result
-        project = load_project(".")
+        try:
+            project = load_project(".", profile=self.profile)
+        except ValueError as e:
+            result["problems"] = [str(e)]
+            return result
         if name not in project.deployments:
             error = project.errors.get(relative_path("deployment", name))
             result["problems"] = [error or f"there's no deployment called {name}"]
@@ -96,7 +101,7 @@ class Runner:
 
         print(f"[modulus] Starting deployment: {name}")
         # Reloads pull models the changed agents need, unless --no-pull
-        live = LiveDeployment(name, Path("."), pull=apply_ollama_models if self.pull else None)
+        live = LiveDeployment(name, Path("."), pull=apply_ollama_models if self.pull else None, profile=self.profile)
         try:
             live.start()
         except ReloadError as e:
@@ -239,12 +244,13 @@ def piped_input(wait: float = 0.5) -> str:
     return sys.stdin.read() if ready else ""
 
 
-def headless(name: str, prompt: str, session: str, output_format: str, max_cost: Optional[float]) -> bool:
+def headless(name: str, prompt: str, session: str, output_format: str, max_cost: Optional[float],
+             profile: Optional[str] = None) -> bool:
     """One request through a deployment without a chat: print the answer (or JSON), True when it worked."""
     # Only the answer goes to stdout, for scripts to read; anything printed on the way goes to stderr
     with contextlib.redirect_stdout(sys.stderr):
         try:
-            deployment = LiveDeployment(name, Path(".")).start()
+            deployment = LiveDeployment(name, Path("."), profile=profile).start()
         except (ReloadError, ValueError) as e:
             problems = getattr(e, "problems", None) or [str(e)]
             print(f"Deployment {name} can't start:\n" + "\n".join(f"  {p}" for p in problems), file=sys.stderr)
@@ -289,7 +295,7 @@ def setup_if_needed(setup: bool, interactive: bool) -> bool:
 def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: bool = True,
         everything: bool = False, session_id: Optional[str] = None, prompt: Optional[str] = None,
         output_format: str = "text", max_cost: Optional[float] = None, carry_on: bool = False,
-        setup: bool = False, resume_session: bool = False) -> bool:
+        setup: bool = False, resume_session: bool = False, profile: Optional[str] = None) -> bool:
     """
     Start a deployment (the named one, or one the user picks; with `everything`, all of them):
     pull the Ollama models its agents need, serve its api and web nodes, open the chat page, run
@@ -313,7 +319,11 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
         if not setup_if_needed(setup, interactive=prompt is None):
             return False
 
-    project = load_project(".")
+    try:
+        project = load_project(".", profile=profile)
+    except ValueError as e:
+        print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=sys.stderr if prompt is not None else sys.stdout)
+        return False
     if prompt is not None or carry_on:
         name = deployment_name or (next(iter(project.deployments)) if len(project.deployments) == 1 else None)
         if name is None or name not in project.deployments:
@@ -325,7 +335,7 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
             piped = piped_input()
             if piped.strip():
                 prompt = f"{prompt}\n\n## Input\n\n{piped}"
-            return headless(name, prompt, session_id, output_format, max_cost)
+            return headless(name, prompt, session_id, output_format, max_cost, profile=profile)
         deployment_name = name
     if not everything:
         chosen = choose_deployment(project, deployment_name, "run")
@@ -346,7 +356,7 @@ def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: 
             print(f"{Fore.RED}This project has no deployments to run. Add one to deployments/.{Style.RESET_ALL}")
             return False
 
-    runner = Runner(pull)
+    runner = Runner(pull, profile=profile)
     started = [name for name in names if runner.start(name)["ok"]]
     if not started:
         return False

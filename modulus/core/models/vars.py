@@ -11,3 +11,5 @@ class VarsConfig:
     values: Dict[str, str]
     # [prices]: model name -> dollars per million tokens ({"input", "output", "cached_input", "cache_write"})
     prices: Dict[str, Dict[str, float]] = field(default_factory=dict)
+    # [profile.<name>]: named overrides for [vars], e.g. to switch providers and models together
+    profiles: Dict[str, Dict[str, str]] = field(default_factory=dict)

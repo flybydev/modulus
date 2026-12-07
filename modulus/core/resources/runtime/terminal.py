@@ -13,6 +13,7 @@ The reply is shown as Markdown. Ctrl+C stops a reply; /trace shows every step of
 Before each message the deployment is reloaded if its files changed, so edits take effect without
 restarting.
 """
+import codecs
 import json
 import math
 import os
@@ -22,6 +23,7 @@ import secrets
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -37,7 +39,7 @@ from rich.table import Table
 from rich.text import Text
 
 from modulus.core.resources.flow import ROUTE_LINE
-from modulus.core.resources.human import asking, pick
+from modulus.core.resources.human import asking, pick, steering
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
 
@@ -64,6 +66,7 @@ HELP = [
     ("/thinking", "show the models' thinking in full, or just how long they thought"),
     ("/budget", "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"),
     ("/cost", "what this chat has cost so far, by agent"),
+    ("/profile", "list or switch [profile.<name>] from modulus.toml (/profile <name>, or /profile default)"),
     ("/undo", "take back the last request: the agents forget it, and files it changed are put back (when the deployment can)"),
     ("/help", "this list"),
     ("/quit", "leave (or Ctrl+D)"),
@@ -230,11 +233,14 @@ class Activity:
     below them (it's the renderable of a rich Live). Events come from the thread running the request.
     """
 
-    def __init__(self, console: Console, show_thinking: bool = False, reports: Optional[TerminalReports] = None):
+    def __init__(self, console: Console, show_thinking: bool = False, reports: Optional[TerminalReports] = None,
+                 input_box: Optional[Callable[[], Tuple[str, List[str]]]] = None):
         self.console = console
         self.show_thinking = show_thinking
         # The terminal's tab status (OSC 7501), kept up to date with what's running
         self.reports = reports
+        # Optional (draft, queued) supplier so the input box stays visible while a reply is running
+        self.input_box = input_box
         # Not on screen (a log file): each step gets the time it started, to follow a long run
         self.timestamps = not console.is_terminal
         self.running: List[Running] = []
@@ -293,6 +299,11 @@ class Activity:
                 if state is not None:
                     doing = f"{state.name} is calling {state.tool}" if state.tool else f"{state.name} is working"
                     self.reports.status("working", doing)
+
+    def _on_interject(self, e):
+        text = str(e.get("text") or "").strip()
+        if text:
+            self._print(0, ("❯ ", f"bold {ACCENT}"), (clip(text.replace("\n", " "), max(self.console.width - 6, 10)), "bold"))
 
     def _on_step(self, e):
         depth = e.get("depth", 0)
@@ -552,6 +563,17 @@ class Activity:
         doing.append(f"\n  {' · '.join(details)}", style="dim")
         self.spinner.update(text=doing)
         parts.append(self.spinner)
+        if self.input_box is not None:
+            draft, queued = self.input_box()
+            for msg in queued[:3]:
+                parts.append(Text.assemble(("  queued: ", "dim bold"),
+                                           (clip(msg.replace("\n", " "), max(self.console.width - 12, 10)), "dim")))
+            if len(queued) > 3:
+                parts.append(Text(f"  … and {len(queued) - 3} more queued", style="dim"))
+            parts.append(Rule(style="dim"))
+            parts.append(Text.assemble(("> ", "bold"), (draft, ""), ("█", "dim")))
+            parts.append(Rule(style="dim"))
+            parts.append(Text("  enter queues message · ctrl+o sends now · ctrl+c stops reply", style="dim"))
         return Group(*parts)
 
 
@@ -578,6 +600,15 @@ def _workspace_files(root: str) -> List[str]:
     return files
 
 
+def _safe_profile_value(key: str, value: str) -> str:
+    """Mask raw secret-like values in /profile output while leaving @env:/@file: references readable."""
+    upper = key.upper()
+    if value and not value.startswith(("@env:", "@file:", "@var:")) and upper.endswith(
+            ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")):
+        return "***"
+    return value
+
+
 class TerminalChat:
     """
     Chat with a deployment through its terminal node. `source` is a LiveDeployment (reloaded before
@@ -602,6 +633,11 @@ class TerminalChat:
         self.request_limit: Optional[float] = None
         self.session_limit: Optional[float] = None
         self.spent = {"cost": 0.0, "requests": 0, "input": 0, "output": 0, "agents": {}}
+        # Messages typed while a reply is running, and any unsubmitted draft carried into the next prompt
+        self._input_lock = threading.Lock()
+        self._queued: deque[str] = deque()
+        self._draft: str = ""
+        self._steer_now = threading.Event()
 
     @property
     def deployment(self):
@@ -652,13 +688,28 @@ class TerminalChat:
             sys.stdout.flush()
             try:
                 # It erases what it drew when the message is sent, leaving the cursor under the top rule
-                text = session.prompt("> ", bottom_toolbar=lambda: self._box_bottom())
+                with self._input_lock:
+                    default, self._draft = self._draft, ""
+                text = session.prompt("> ", default=default, bottom_toolbar=lambda: self._box_bottom())
             finally:
                 sys.stdout.write("\x1b[>4;0m")
                 sys.stdout.flush()
             rows = 0
         else:
-            text = input("> ")
+            with self._input_lock:
+                default, self._draft = self._draft, ""
+            if default:
+                try:
+                    import readline
+                    readline.set_startup_hook(lambda: readline.insert_text(default))
+                    try:
+                        text = input("> ")
+                    finally:
+                        readline.set_startup_hook(None)
+                except Exception:
+                    text = default + input(f"> {default}")
+            else:
+                text = input("> ")
             rows = max(1, math.ceil((2 + len(text)) / max(self.console.width, 1)))
         # Replace the box with the message, as it will stay in the transcript
         sys.stdout.write(f"\x1b[{rows + 1}A\r\x1b[J")
@@ -809,6 +860,16 @@ class TerminalChat:
         """Read and handle messages until the user leaves. True when they chose to."""
         interrupted = 0.0
         while True:
+            with self._input_lock:
+                queued_text = self._queued.popleft() if self._queued else None
+            if queued_text is not None:
+                text = queued_text
+                if text.strip():
+                    lines = text.splitlines() or [text]
+                    self.console.print(Text("> " + "\n  ".join(lines), style="bold"))
+                if not self.handle(text.strip()):
+                    return True
+                continue
             try:
                 text = self.read()
             except KeyboardInterrupt:
@@ -862,6 +923,8 @@ class TerminalChat:
                 self.budget_command(text.split()[1:])
             elif command == "/cost":
                 self.print_cost()
+            elif command == "/profile":
+                self.profile_command(text.split()[1:])
             elif command == "/runs":
                 self.print_runs()
             elif command == "/undo":
@@ -875,6 +938,58 @@ class TerminalChat:
             return True
         self.send(text)
         return True
+
+    def profile_command(self, args: List[str]) -> None:
+        """List [profile.<name>] tables from modulus.toml, or switch to one mid-session."""
+        set_profile = getattr(self.source, "set_profile", None)
+        if set_profile is None:
+            self.console.print(Text("  This deployment can't switch profiles while running", style="dim"))
+            return
+        if not args:
+            active = getattr(self.source, "profile", None)
+            try:
+                profiles = self.source.profiles() if hasattr(self.source, "profiles") else {}
+            except ValueError as e:
+                self.console.print(Text(f"  {e}", style="yellow"))
+                return
+            if not profiles:
+                self.console.print(Text("  No [profile.<name>] tables are defined in modulus.toml", style="dim"))
+                return
+            label = active if active is not None else "default"
+            self.console.print(Text(f"  Active profile: {label}", style="dim"))
+            if not self.interactive:
+                for name in sorted(profiles):
+                    marker = "* " if name == active else "  "
+                    summary = ", ".join(f"{k}={_safe_profile_value(k, v)}" for k, v in profiles[name].items())
+                    self.console.print(Text.assemble(("  " + marker + name, "bold" if name == active else ""),
+                                                     ("  " + summary, "dim")))
+                return
+            options: List[Tuple[Optional[str], str]] = [
+                (None, "default ([vars] in modulus.toml)" + (" (active)" if active is None else "")),
+            ]
+            for name in sorted(profiles):
+                summary = ", ".join(f"{k}={_safe_profile_value(k, v)}" for k, v in profiles[name].items())
+                tag = " (active)" if name == active else ""
+                options.append((name, f"{name}{tag}" + (f"  {summary}" if summary else "")))
+            labels = [opt[1] for opt in options]
+            try:
+                picked = self._choose(labels, allow_other=False)
+            except KeyboardInterrupt:
+                return
+            if picked is None or picked not in labels:
+                return
+            target = options[labels.index(picked)][0]
+        else:
+            target = None if args[0].lower() in ("default", "none", "off", "reset") else args[0]
+        result = set_profile(target)
+        if result.get("ok"):
+            if target is None:
+                self.console.print(Text("  Switched to default profile ([vars] in modulus.toml)", style="dim"))
+            else:
+                self.console.print(Text(f"  Switched to profile '{target}'", style="dim"))
+            return
+        for problem in result.get("problems", ["couldn't switch profile"]):
+            self.console.print(Text(f"  {problem}", style="yellow"))
 
     def undo(self) -> None:
         """
@@ -1130,9 +1245,73 @@ class TerminalChat:
             return None
         return self._watch(event, lambda activity: deployment.resume(record.id, activity.on_event, event))
 
+    def _feed_key(self, data: str) -> None:
+        """Update the live input draft or queue a message from raw keystrokes while a reply runs."""
+        with self._input_lock:
+            i = 0
+            while i < len(data):
+                ch = data[i]
+                if ch in ("\r", "\n"):
+                    msg = self._draft.strip()
+                    self._draft = ""
+                    if msg:
+                        self._queued.append(msg)
+                    i += 1
+                elif ch in ("\x7f", "\x08"):
+                    self._draft = self._draft[:-1]
+                    i += 1
+                elif ch == "\x0f":
+                    # Ctrl-O: flush any draft and immediately interject queued messages into the running agent
+                    msg = self._draft.strip()
+                    self._draft = ""
+                    if msg:
+                        self._queued.append(msg)
+                    if any(not m.startswith(("/", "!")) for m in self._queued):
+                        self._steer_now.set()
+                    i += 1
+                elif ch == "\x15":
+                    self._draft = ""
+                    i += 1
+                elif ch == "\x1b":
+                    # Skip ANSI escape sequences (arrow keys, etc.)
+                    i += 1
+                    if i < len(data) and data[i] in ("[", "O"):
+                        i += 1
+                        while i < len(data) and not ("@" <= data[i] <= "~"):
+                            i += 1
+                        if i < len(data):
+                            i += 1
+                elif ch >= " ":
+                    self._draft += ch
+                    i += 1
+                else:
+                    i += 1
+
+    def _drain_interjections(self) -> List[str]:
+        """Pop non-command queued messages to interject into the running agent."""
+        with self._input_lock:
+            self._steer_now.clear()
+            if not self._queued:
+                return []
+            keep: deque[str] = deque()
+            out: List[str] = []
+            while self._queued:
+                msg = self._queued.popleft()
+                if msg.startswith(("/", "!")):
+                    keep.append(msg)
+                else:
+                    out.append(msg)
+            self._queued = keep
+            return out
+
     def _watch(self, event, start):
         """Run start(activity) in the background, showing its progress, then the reply."""
-        activity = Activity(self.console, self.show_thinking, self.reports)
+        def _snapshot_input() -> Tuple[str, List[str]]:
+            with self._input_lock:
+                return self._draft, list(self._queued)
+
+        input_box = _snapshot_input if self.console.is_terminal else None
+        activity = Activity(self.console, self.show_thinking, self.reports, input_box=input_box)
         self.reports.status("working", "Working", force=True)
         questions: "queue.Queue[Dict[str, Any]]" = queue.Queue()
 
@@ -1143,31 +1322,71 @@ class TerminalChat:
             asked["done"].wait()
             return asked["answer"]
 
+        self._steer_now.clear()
+
         def work(activity):
-            with asking(ask):
+            with asking(ask), steering(self._drain_interjections, self._steer_now):
                 start(activity)
 
         worker = threading.Thread(target=work, args=(activity,), daemon=True)
         worker.start()
 
+        fd = None
+        old_term = None
+        if self.interactive:
+            try:
+                import select
+                import termios
+                import tty
+                fd = sys.stdin.fileno()
+                old_term = termios.tcgetattr(fd)
+                tty.setcbreak(fd)
+            except Exception:
+                fd, old_term = None, None
+
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+        def drain_questions(live):
+            while not questions.empty():
+                if fd is not None and old_term is not None:
+                    termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
+                try:
+                    self._answer(questions.get(), live, activity, event)
+                finally:
+                    if fd is not None and old_term is not None:
+                        tty.setcbreak(fd)
+
         def wait(live=None):
             while worker.is_alive():
                 try:
-                    worker.join(0.1)
-                    while not questions.empty():
-                        self._answer(questions.get(), live, activity, event)
+                    drain_questions(live)
+                    if fd is not None:
+                        ready, _, _ = select.select([fd], [], [], 0.05)
+                        if ready and questions.empty():
+                            raw = os.read(fd, 4096)
+                            if raw:
+                                text = decoder.decode(raw)
+                                if text:
+                                    self._feed_key(text)
+                    else:
+                        worker.join(0.1)
+                    drain_questions(live)
                 except KeyboardInterrupt:
                     event.cancel.set()
                     activity.stopping = True
 
-        if self.console.is_terminal:
-            with Live(activity, console=self.console, refresh_per_second=10, transient=True,
-                      redirect_stdout=False, redirect_stderr=False) as live:
-                wait(live)
-                live.update(Text(""))
-        else:
-            # Into a file or a pipe: no status line, which would write a frame ten times a second
-            wait()
+        try:
+            if self.console.is_terminal:
+                with Live(activity, console=self.console, refresh_per_second=10, transient=True,
+                          redirect_stdout=False, redirect_stderr=False) as live:
+                    wait(live)
+                    live.update(Text(""))
+            else:
+                # Into a file or a pipe: no status line, which would write a frame ten times a second
+                wait()
+        finally:
+            if fd is not None and old_term is not None:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
         self.last = event
         self._count(activity)
         self.print_reply(event, activity)
@@ -1220,13 +1439,13 @@ class TerminalChat:
         if live is not None:
             live.start()
 
-    def _choose(self, choices: List[str], read_key=None, write=None) -> Optional[str]:
+    def _choose(self, choices: List[str], read_key=None, write=None, allow_other: bool = True) -> Optional[str]:
         """
-        Interactive arrow-key menu for `choices`, plus a final numbered option to type a custom answer.
+        Interactive arrow-key menu for `choices`, optionally with a final numbered option to type a custom answer.
         Returns the chosen string, or None when the user picks "Other (type what to do instead)".
         Raises KeyboardInterrupt on Esc / Ctrl+C / Ctrl+D.
         """
-        items = list(choices) + ["Other (type what to do instead)"]
+        items = list(choices) + (["Other (type what to do instead)"] if allow_other else [])
         if read_key is not None:
             return self._choose_loop(choices, items, read_key, write or (lambda _s: None))
 

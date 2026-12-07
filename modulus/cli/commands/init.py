@@ -224,6 +224,21 @@ def merge_settings(current: str, template: str) -> Optional[Tuple[str, List[str]
             lines += [""] + template_lines[first:span[1]]
             added.append(f"[{table}]")
 
+    if "profile" in want and "profile" not in have:
+        starts = [i for i, l in enumerate(template_lines) if l.strip().startswith("[profile.")]
+        if starts:
+            first = starts[0]
+            while first > 0 and template_lines[first - 1].lstrip().startswith("#"):
+                first -= 1
+            end = len(template_lines)
+            for i in range(starts[-1] + 1, len(template_lines)):
+                s = template_lines[i].strip()
+                if s.startswith("[") and not s.startswith("[profile."):
+                    end = i
+                    break
+            lines += [""] + template_lines[first:end]
+            added.append("[profile.*]")
+
     return ("\n".join(lines).rstrip("\n") + "\n", added) if added else None
 
 

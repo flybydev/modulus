@@ -70,6 +70,7 @@ class Project:
     deployments: Dict[str, DeploymentConfig] = field(default_factory=dict)
     # Files that couldn't be read: relative path -> what's wrong
     errors: Dict[str, str] = field(default_factory=dict)
+    active_profile: Optional[str] = None
 
     def resolve(self, value: Any, depth: int = 0) -> Any:
         """`@env:NAME` and `@var:NAME` resolved, following a var that holds another reference (None when unset)."""
@@ -127,11 +128,12 @@ class Project:
 
 
 def load_project(root: Union[str, Path] = ".", overrides: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
-                 strict: bool = False) -> Project:
+                 strict: bool = False, profile: Optional[str] = None) -> Project:
     """
     Read every file of the project. `overrides` maps (kind, name) to text to use instead of what's on
     disk (None: as if the file didn't exist); the editor checks unsaved changes this way. Files that
-    can't be parsed are recorded in `project.errors`, or raised with strict=True.
+    can't be parsed are recorded in `project.errors`, or raised with strict=True. When `profile` is
+    given, its [profile.<name>] entries from modulus.toml overlay [vars] before references are resolved.
     """
     root = Path(root)
     overrides = overrides or {}
@@ -160,6 +162,15 @@ def load_project(root: Union[str, Path] = ".", overrides: Optional[Dict[Tuple[st
         project.vars = parser.parse_project_text(text, where)
 
     attempt("project", "", parse_project)
+    if profile is not None:
+        if PROJECT_FILE in project.errors:
+            raise ValueError(f"{PROJECT_FILE}: {project.errors[PROJECT_FILE]}")
+        if profile not in project.vars.profiles:
+            available = ", ".join(sorted(project.vars.profiles))
+            hint = f"available: {available}" if available else "no [profile.<name>] tables are defined in modulus.toml"
+            raise ValueError(f"Unknown profile '{profile}' ({hint})")
+        project.vars.values = {**project.vars.values, **project.vars.profiles[profile]}
+        project.active_profile = profile
 
     for kind in KINDS:
         names = set(list_names(root, kind)) | {n for (k, n) in overrides if k == kind}

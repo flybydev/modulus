@@ -420,8 +420,8 @@ class TomlParser():
 
         doc = parse(text).unwrap()
         for section in doc:
-            if section not in ("vars", "prices", "setup"):
-                _warn_unknown(section, ("vars", "prices", "setup"), path)
+            if section not in ("vars", "prices", "setup", "profile"):
+                _warn_unknown(section, ("vars", "prices", "setup", "profile"), path)
         config = self.parse_vars_block(doc.get("vars", {}))
         for model, price in doc.get("prices", {}).items():
             numbers = isinstance(price, dict) and all(
@@ -430,4 +430,11 @@ class TomlParser():
                 raise ValueError(f'[prices] "{model}" must be like {{ input = 0.5, output = 3.0 }} (dollars per '
                                  f"million tokens; also cached_input and cache_write)")
             config.prices[model] = {k: float(v) for k, v in price.items()}
+        profiles = doc.get("profile", {})
+        if not isinstance(profiles, dict):
+            raise ValueError("[profile] must contain named tables like [profile.gemini]")
+        for name, values in profiles.items():
+            if not isinstance(values, dict) or not all(isinstance(v, str) for v in values.values()):
+                raise ValueError(f'[profile.{name}] must be a table of string [vars] overrides, e.g. MODEL_MID = "..."')
+            config.profiles[name] = dict(values)
         return config

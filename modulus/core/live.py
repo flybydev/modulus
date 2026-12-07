@@ -87,11 +87,13 @@ def _fingerprint(root: Path, paths: List[str]) -> Dict[str, str]:
 
 class LiveDeployment:
     def __init__(self, name: Optional[str] = None, root: Path = Path("."),
-                 pull: Optional[Callable[[Any, List[str]], bool]] = None):
+                 pull: Optional[Callable[[Any, List[str]], bool]] = None,
+                 profile: Optional[str] = None):
         self.root = root
         self.requested = name
         # Pulls missing Ollama models for a list of agents; returns False if one couldn't be pulled
         self.pull = pull
+        self.profile = profile
         self.lock = SessionLocks()            # shared by every version of the deployment
         self.reload_lock = threading.Lock()   # one reload at a time
         self.runs: Dict[str, Any] = {}        # requests in progress, across versions (Deployment.runs)
@@ -110,7 +112,7 @@ class LiveDeployment:
         # Imported here: the CLI package imports this module
         from modulus.cli.commands.verify import verify_project
 
-        project = load_project(self.root)
+        project = load_project(self.root, profile=self.profile)
         config = project.deployment(self.requested)
         flow_names = project.deployment_flows(config)
         paths = used_files(project, config)
@@ -137,7 +139,7 @@ class LiveDeployment:
         with self.reload_lock:
             # Check what changed before building, so an unchanged project isn't rebuilt
             try:
-                project = load_project(self.root)
+                project = load_project(self.root, profile=self.profile)
                 paths = used_files(project, project.deployment(self.requested))
             except ValueError as e:
                 return {"ok": False, "problems": [str(e)], "version": self.version}
@@ -171,6 +173,39 @@ class LiveDeployment:
             for note in notes:
                 print(f"[modulus] {note}", flush=True)
             return {"ok": True, "changed": changed, "version": self.version, "notes": notes}
+
+    def profiles(self) -> Dict[str, Dict[str, str]]:
+        """Named [profile.<name>] tables currently defined in modulus.toml."""
+        project = load_project(self.root)
+        if "modulus.toml" in project.errors:
+            raise ValueError(f"modulus.toml: {project.errors['modulus.toml']}")
+        return dict(project.vars.profiles)
+
+    def set_profile(self, profile: Optional[str]) -> Dict[str, Any]:
+        """Switch to a named [profile.<name>] (or None for default [vars]) and rebuild in place."""
+        with self.reload_lock:
+            old_profile = self.profile
+            self.profile = profile
+            try:
+                new = self._build()
+            except ReloadError as e:
+                self.profile = old_profile
+                return {"ok": False, "problems": e.problems, "version": self.version}
+            except ValueError as e:
+                self.profile = old_profile
+                return {"ok": False, "problems": [str(e)], "version": self.version}
+            except Exception as e:
+                self.profile = old_profile
+                return {"ok": False, "problems": [f"{type(e).__name__}: {e}"], "version": self.version}
+
+            old = self.deployment.config
+            if (new.config.port, new.config.host) != (old.port, old.host):
+                new.config.port, new.config.host = old.port, old.host
+            self.deployment = new
+            self.fingerprints = self._next_fingerprints
+            self.version += 1
+            self.updated = time.time()
+            return {"ok": True, "profile": self.profile, "version": self.version}
 
     def status(self) -> Dict[str, Any]:
         return {"deployment": self.name, "version": self.version, "updated": self.updated,

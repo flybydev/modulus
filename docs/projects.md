@@ -97,6 +97,29 @@ effort = "@var:EFFORT_MID"
 
 Changing a tier moves every agent on it. Your own projects can use the same convention, or any other names.
 
+## Profiles
+
+A `[profile.<name>]` table in `modulus.toml` defines a named set of `[vars]` overrides, so you can switch providers, models or other settings together:
+
+```toml
+[profile.gemini]
+PROVIDER = "gemini"
+PROVIDER_CHEAP = "gemini"
+PROVIDER_MID = "gemini"
+PROVIDER_STRONG = "gemini"
+MODEL_CHEAP = "gemini-4-hydrogen"
+MODEL_MID = "gemini-4-neon"
+MODEL_STRONG = "gemini-4-carbon"
+
+[profile.mix]
+PROVIDER_STRONG = "anthropic"
+MODEL_STRONG = "claude-opus-5-5"
+PROVIDER_MID = "vertex"
+MODEL_MID = "gemini-4-neon"
+```
+
+Pass `--profile <name>` to `modulus run` or `modulus code` to start with a profile, or switch mid-session in a terminal chat with `/profile <name>` (`/profile` lists available profiles; `/profile default` resets to `[vars]`).
+
 ## First-run setup questions
 
 A project can ask questions the first time it runs: a `[setup]` table in `modulus.toml` makes `modulus run` ask which providers to use, where each key is, which model each tier runs and how hard the models think, and write the answers to `[vars]`. `modulus run --setup` asks again.

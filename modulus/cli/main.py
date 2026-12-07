@@ -81,9 +81,10 @@ def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questi
                                               "the answer (text piped in is added to it)"),
          output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
          max_cost: Optional[float] = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, "
-                                                  "in dollars")) -> None:
+                                                  "in dollars"),
+         profile: Optional[str] = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml")) -> None:
     """Open the coding agent on the folder you're in. The first time, it asks which providers and models to use."""
-    if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume):
+    if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile):
         raise typer.Exit(1)
 
 
@@ -138,11 +139,12 @@ def run(
                                   "deployment in this folder"),
     resume: bool = typer.Option(False, "--resume", "-r", help="Pick a recent conversation in this folder to resume"),
     setup: bool = typer.Option(False, "--setup", help="Ask the project's setup questions ([setup] in modulus.toml) again"),
+    profile: Optional[str] = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
 ) -> None:
     """Run a deployment: serve its API endpoints and chat page, chat in the terminal, and run its text inputs.
     With -p, send it one request and print the answer."""
     if not commands.run(deployment, open_browser, pull, all_, prompt=prompt, output_format=output_format,
-                        max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume):
+                        max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume, profile=profile):
         raise typer.Exit(1)
 
 

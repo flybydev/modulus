@@ -22,13 +22,16 @@ The asker is a context variable, so it follows the request into the threads a fl
 timeouts (they run with a copy of the context), and not into other requests.
 """
 import contextvars
+import threading
 from contextlib import contextmanager
-from typing import Callable, Iterator, List, Optional
+from typing import Callable, Iterator, List, Optional, Tuple
 
 # (question, choices or None) -> the answer: one of the choices, or what the person typed instead
 Asker = Callable[[str, Optional[List[str]]], str]
+Steerer = Tuple[Callable[[], List[str]], Optional[threading.Event]]
 
 _asker: contextvars.ContextVar[Optional[Asker]] = contextvars.ContextVar("modulus_asker", default=None)
+_steerer: contextvars.ContextVar[Optional[Steerer]] = contextvars.ContextVar("modulus_steerer", default=None)
 
 
 class NoOneToAsk(Exception):
@@ -62,6 +65,33 @@ def asking(asker: Optional[Asker]) -> Iterator[None]:
         yield
     finally:
         _asker.reset(token)
+
+
+def drain_interjections() -> List[str]:
+    """Pop any messages the user queued to interject into the running agent."""
+    steerer = _steerer.get()
+    if steerer is None:
+        return []
+    return list(steerer[0]() or [])
+
+
+def steer_requested() -> bool:
+    """True when the user asked to interject immediately (e.g. Ctrl-O) rather than waiting for the turn to end."""
+    steerer = _steerer.get()
+    if steerer is None or steerer[1] is None:
+        return False
+    return steerer[1].is_set()
+
+
+@contextmanager
+def steering(drain: Optional[Callable[[], List[str]]],
+             interrupt: Optional[threading.Event] = None) -> Iterator[None]:
+    """Let the running agent drain queued user messages mid-run (None: disable steering, e.g. in sub-agents)."""
+    token = _steerer.set((drain, interrupt) if drain is not None else None)
+    try:
+        yield
+    finally:
+        _steerer.reset(token)
 
 
 def pick(answer: str, choices: Optional[List[str]]) -> str:

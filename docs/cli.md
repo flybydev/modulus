@@ -17,13 +17,13 @@ Every command works on the project in the current folder when it has a `modulus.
 
 | Command | |
 | --- | --- |
-| `modulus run [deployment]` | Run a deployment: serve its API and chat page, chat in the terminal, run its text inputs. Without a name, choose from a list. `--all` runs every deployment; `--no-open` doesn't open the chat page; `--no-pull` skips pulling Ollama models. |
+| `modulus run [deployment]` | Run a deployment: serve its API and chat page, chat in the terminal, run its text inputs. Without a name, choose from a list. `--all` runs every deployment; `--no-open` doesn't open the chat page; `--no-pull` skips pulling Ollama models; `--profile <name>` applies `[profile.<name>]` from `modulus.toml`. |
 | `modulus run <deployment> -p "..."` | Send one request, print the answer and exit. Text piped in is added to the request. `--output-format json` prints the answer with its error, cost, run id, session and trace; `--max-cost` limits what it may spend. |
 | `modulus run <deployment> --continue` | Carry on the last conversation with the deployment in this folder (`-c`; with or without `-p`). |
 | `modulus run <deployment> --resume` | Pick from recent conversations with the deployment in this folder (`-r`). |
 | `modulus run --setup` | Ask the project's setup questions (`[setup]` in `modulus.toml`) again. |
 | `modulus apply [deployment]` | Update running deployments from the files on disk without restarting them, and start the project's deployments that aren't running yet. With none running, pull the Ollama models the agents use. |
-| `modulus code` | The coding agent, on the folder you're in: `modulus run coder` in the home project, creating it the first time. Takes the same `-p`, `--output-format`, `--max-cost`, `--continue`, `--resume` and `--setup`. See [Modulus code](../README.md#modulus-code). |
+| `modulus code` | The coding agent, on the folder you're in: `modulus run coder` in the home project, creating it the first time. Takes the same `-p`, `--output-format`, `--max-cost`, `--continue`, `--resume`, `--setup` and `--profile`. See [Modulus code](../README.md#modulus-code). |
 | `modulus flow` | Modulus Flow, on the home project (`modulus run flow`, creating it the first time). Takes `--setup`, `--open`, `--continue` (`-c`), `--resume` (`-r`), `-p` (`--print`), `--output-format`, `--max-cost`. See [Modulus Flow](../README.md#modulus-flow). |
 
 ## Runs

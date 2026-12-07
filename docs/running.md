@@ -40,7 +40,7 @@ While it works, the status line at the bottom shows:
 
 A tool can attach a diff to its result for the screen (`ToolOutput(text, diff=...)`, see [Agents](agents.md#python-functions)), and a long-running tool or function step can report progress through `ctx.log(text)` or a `log` event. The reply is rendered as Markdown.
 
-Ctrl+C stops a reply at once, including any command a tool is running (twice at the prompt to leave; Ctrl+D leaves too). Before each message, files you've changed are reloaded, so edits take effect without a restart. Type `@` to complete workspace file paths, and use Shift+Enter (or a trailing `\`) for a newline in the prompt.
+Ctrl+C stops a reply at once, including any command a tool is running (twice at the prompt to leave; Ctrl+D leaves too). While a reply is running, the input box stays at the bottom so you can type and press Enter to queue follow-up messages (or keep typing into the next prompt). Before each message, files you've changed are reloaded, so edits take effect without a restart. Type `@` to complete workspace file paths, and use Shift+Enter (or a trailing `\`) for a newline in the prompt.
 
 | Command | |
 | --- | --- |

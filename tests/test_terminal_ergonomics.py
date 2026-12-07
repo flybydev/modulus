@@ -281,3 +281,122 @@ def test_multiline_input_keybindings(tmp_path, monkeypatch):
         # Ctrl+C clears non-empty input, then next text submits cleanly
         pipe.send_text("discard me\x03kept\r")
         assert session.prompt() == "kept"
+
+
+def test_feed_key_queues_messages_and_edits_draft():
+    chat, _ = _chat()
+    chat._feed_key("helx\x7flo\r")
+    assert list(chat._queued) == ["hello"]
+    assert chat._draft == ""
+
+    chat._feed_key("oops\x15second\x1b[A\npart")
+    assert list(chat._queued) == ["hello", "second"]
+    assert chat._draft == "part"
+
+
+def test_loop_drains_queued_messages_before_reading():
+    chat, buf = _chat()
+    seen = []
+    chat.handle = lambda text: seen.append(text) or True
+    chat.read = lambda: None
+    chat._queued.extend(["first", "second"])
+
+    assert chat._loop() is True
+    assert seen == ["first", "second"]
+    assert "> first" in buf.getvalue() and "> second" in buf.getvalue()
+
+
+def test_activity_renders_input_box_and_queued_messages():
+    from modulus.core.resources.runtime.terminal import Activity
+
+    buf = io.StringIO()
+    console = Console(file=buf, force_terminal=False, color_system=None, width=80)
+    activity = Activity(console, input_box=lambda: ("typing now", ["next one", "after that"]))
+    console.print(activity._render())
+    out = buf.getvalue()
+    assert "queued: next one" in out
+    assert "queued: after that" in out
+    assert "> typing now" in out
+    assert "enter queues message" in out
+
+
+def test_ctrl_o_flushes_draft_and_sets_steer_now():
+    chat, _ = _chat()
+    chat._feed_key("urgent fix\x0f")
+    assert list(chat._queued) == ["urgent fix"]
+    assert chat._draft == ""
+    assert chat._steer_now.is_set()
+
+    # Slash commands stay in _queued for the terminal loop; non-commands are drained for the agent
+    chat._queued.append("/cost")
+    drained = chat._drain_interjections()
+    assert drained == ["urgent fix"]
+    assert list(chat._queued) == ["/cost"]
+    assert not chat._steer_now.is_set()
+
+
+def test_agent_interjects_queued_messages_naturally_and_on_ctrl_o():
+    import threading
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.human import steering
+    from modulus.core.resources.llm.llm import LLM
+    from modulus.core.resources.llm.messages import LLMResponse
+
+    seen_messages = []
+    queued = ["also check edge cases"]
+    steer_now = threading.Event()
+
+    class _FakeLLM(LLM):
+        def __init__(self):
+            self.calls = 0
+
+        def get_model(self):
+            return "fake"
+
+        def chat(self, messages, system=None, tools=None, on_delta=None, **kwargs):
+            self.calls += 1
+            seen_messages.append([m.content for m in messages if m.role == "user"])
+            if self.calls == 1 and on_delta is not None:
+                steer_now.set()
+                on_delta("text", "partial")
+            return LLMResponse(text=f"reply-{self.calls}", stop_reason="end_turn")
+
+    def drain():
+        out = list(queued)
+        queued.clear()
+        steer_now.clear()
+        return out
+
+    events = []
+    agent = Agent("coder", _FakeLLM())
+    agent.on_event = events.append
+    with steering(drain, steer_now):
+        reply = agent.message("start task", save=False)
+
+    assert reply == "reply-2"
+    assert seen_messages == [["start task"], ["start task", "also check edge cases"]]
+    assert any(e.get("event") == "interject" and "also check edge cases" in e.get("text", "") for e in events)
+
+
+def test_profile_command_interactive_menu_selects_profile():
+    chat, buf = _chat()
+    chat.interactive = True
+    switched = []
+
+    class _Source:
+        profile = None
+
+        def profiles(self):
+            return {"fast": {"model": "haiku"}, "deep": {"model": "opus"}}
+
+        def set_profile(self, name):
+            switched.append(name)
+            self.profile = name
+            return {"ok": True}
+
+    chat.source = _Source()
+    chat._choose = lambda choices, allow_other=True: next(c for c in choices if c.startswith("fast"))
+
+    chat.profile_command([])
+    assert switched == ["fast"]
+    assert "Switched to profile 'fast'" in buf.getvalue()
