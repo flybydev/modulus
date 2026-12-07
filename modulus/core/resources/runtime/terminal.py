@@ -284,6 +284,52 @@ def _full_history(info: Dict[str, Any]) -> List[str]:
     return list(info.get("history") or []) + [ln for ln in (info.get("partial") or "").splitlines() if ln.strip()]
 
 
+def _segments_to_text(line) -> Text:
+    """Rebuild a Rich Text line from rendered Segments, preserving styles."""
+    t = Text()
+    for seg in line:
+        if not seg.control:
+            t.append(seg.text, style=seg.style or "")
+    return t
+
+
+def _parallel_outcome_parts(viewed_task: Dict[str, Any], p_activity: Optional["Activity"]) -> List[Any]:
+    """Render a finished/stopped/errored parallel task's reply and footer identically to print_reply."""
+    parts: List[Any] = []
+    p_status = viewed_task.get("status", "running")
+    p_elapsed = duration(float(viewed_task.get("elapsed", 0.0)))
+    if p_status == "done":
+        p_res = (viewed_task.get("result") or "").strip()
+        parts.append(Text(""))
+        grid = Table.grid(padding=(0, 1))
+        grid.add_column(width=1, no_wrap=True)
+        grid.add_column()
+        grid.add_row(Text("⏺", style=f"bold {ACCENT}"), Markdown(p_res or "*(empty answer)*"))
+        parts.append(grid)
+    elif p_status == "stopped":
+        p_err = (viewed_task.get("error") or "Stopped").strip()
+        parts.append(Text.assemble(("⏺ ", "yellow"), (p_err, "bold yellow")))
+    else:
+        p_err = (viewed_task.get("error") or p_status).strip()
+        parts.append(Text.assemble(("⏺ ", "red"), (p_err, "red")))
+    footer = [p_elapsed]
+    if isinstance(p_activity, Activity):
+        footer.append(f"{p_activity.steps} step{'s' if p_activity.steps != 1 else ''}")
+        in_tok, out_tok, cost = p_activity.input_tokens, p_activity.output_tokens, p_activity.cost
+    else:
+        in_tok = int(viewed_task.get("input_tokens") or 0)
+        out_tok = int(viewed_task.get("output_tokens") or 0)
+        cost = float(viewed_task.get("cost") or 0.0)
+    if in_tok:
+        footer.append(f"{tokens(in_tok)} tokens sent")
+    if out_tok:
+        footer.append(f"{tokens(out_tok)} written")
+    if cost:
+        footer.append(money(cost))
+    parts.append(Text("  " + " · ".join(footer), style="dim"))
+    return parts
+
+
 class Activity:
     """
     Prints a request's progress events (see Flow.run) as they arrive, and renders the status line
@@ -693,13 +739,14 @@ class Activity:
         parts.append(self.spinner)
         return parts
 
-    def _render_parallel_content(self, viewed_task: Dict[str, Any]) -> List[Any]:
-        """Render a parallel task's content pane (same UI chrome sits below it)."""
-        parts: List[Any] = []
+    def _render_parallel_parts(self, viewed_task: Dict[str, Any]) -> Tuple[List[Any], List[Any]]:
+        """Split a parallel task's view into scrollable body parts and pinned bottom parts."""
+        body: List[Any] = []
+        pinned: List[Any] = []
         p_prompt = (viewed_task.get("prompt") or "").strip()
         if p_prompt:
-            parts.append(Text.assemble(("> ", "bold"), (p_prompt, "")))
-            parts.append(Text(""))
+            body.append(Text.assemble(("> ", "bold"), (p_prompt, "")))
+            body.append(Text(""))
         p_status = viewed_task.get("status", "running")
         p_elapsed = duration(float(viewed_task.get("elapsed", 0.0)))
         p_activity = viewed_task.get("activity")
@@ -707,42 +754,21 @@ class Activity:
             with p_activity.lock:
                 printed = list(p_activity.printed)
                 live_parts = p_activity._render_main_content() if p_status == "running" else []
-            room = max(self.console.height - 16, LIVE_LINES)
-            if len(printed) > room:
-                parts.append(Text(f"  … {len(printed) - room} earlier lines", style="dim"))
-            parts.extend(printed[-room:])
+            body.extend(printed)
             if p_status == "running":
-                parts.extend(live_parts)
-            elif p_status == "done":
-                p_res = (viewed_task.get("result") or "").strip()
-                if p_res:
-                    parts.append(Text(""))
-                    grid = Table.grid(padding=(0, 1))
-                    grid.add_column(width=1, no_wrap=True)
-                    grid.add_column()
-                    grid.add_row(Text("⏺", style=f"bold {ACCENT}"), Markdown(p_res))
-                    parts.append(grid)
-                footer = [p_elapsed, f"{p_activity.steps} step{'s' if p_activity.steps != 1 else ''}"]
-                if p_activity.input_tokens:
-                    footer.append(f"{tokens(p_activity.input_tokens)} tokens sent")
-                if p_activity.output_tokens:
-                    footer.append(f"{tokens(p_activity.output_tokens)} written")
-                if p_activity.cost:
-                    footer.append(money(p_activity.cost))
-                parts.append(Text("  " + " · ".join(footer), style="dim"))
+                pinned.extend(live_parts)
             else:
-                p_err = (viewed_task.get("error") or p_status).strip()
-                parts.append(Text.assemble(("⏺ ", "red"), (p_err, "red")))
-            return parts
+                body.extend(_parallel_outcome_parts(viewed_task, p_activity))
+            return body, pinned
         p_history = viewed_task.get("history") or []
-        room = max(self.console.height - 14, LIVE_LINES)
-        if len(p_history) > room:
-            parts.append(Text(f"  … {len(p_history) - room} earlier lines", style="dim"))
-        for ln in p_history[-room:]:
+        if p_status == "done" and (viewed_task.get("result") or "").strip():
+            body.extend(_parallel_outcome_parts(viewed_task, None))
+            return body, pinned
+        for ln in p_history:
             if ln.startswith("> "):
-                parts.append(Text(ln, style="dim"))
+                body.append(Text(ln, style="dim"))
             else:
-                parts.append(Text(ln))
+                body.append(Text(ln))
         if p_status == "running":
             p_doing = viewed_task.get("doing") or "running"
             p_details = [p_elapsed]
@@ -752,20 +778,20 @@ class Activity:
                 p_details.append(f"↓ {tokens(int(viewed_task['output_tokens']))}")
             if viewed_task.get("cost"):
                 p_details.append(money(float(viewed_task["cost"])))
-            parts.append(Text(""))
-            parts.append(Text.assemble(
+            pinned.append(Text(""))
+            pinned.append(Text.assemble(
                 ("● ", "cyan"),
                 (p_doing, ""),
                 (f"  · {' · '.join(p_details)}", "dim"),
             ))
-        elif p_status == "done":
-            if not p_history:
-                p_res = (viewed_task.get("result") or "").strip() or "(no output)"
-                parts.append(Text(p_res))
         else:
-            p_err = (viewed_task.get("error") or p_status).strip()
-            parts.append(Text(p_err, style="red"))
-        return parts
+            body.extend(_parallel_outcome_parts(viewed_task, None))
+        return body, pinned
+
+    def _render_parallel_content(self, viewed_task: Dict[str, Any]) -> List[Any]:
+        """Render a parallel task's content pane (same UI chrome sits below it)."""
+        body, pinned = self._render_parallel_parts(viewed_task)
+        return body + pinned
 
     def _render_input_chrome(self, box, viewed_task: Optional[Dict[str, Any]]) -> List[Any]:
         """Render the shared input box, queued messages, hints, parallel tasks list, and btw panel."""
@@ -901,9 +927,23 @@ class Activity:
             if viewing_parallel is not None:
                 viewed_task = next((t for t in parallel if t.get("id") == viewing_parallel), None)
         if viewed_task is not None:
-            parts = self._render_parallel_content(viewed_task)
-        else:
-            parts = self._render_main_content()
+            body_parts, pinned_parts = self._render_parallel_parts(viewed_task)
+            chrome_parts = self._render_input_chrome(box, viewed_task) if box is not None else []
+            bottom_parts = pinned_parts + chrome_parts
+            opts = self.console.options.update(width=self.console.width)
+            bottom_lines = len(self.console.render_lines(Group(*bottom_parts), opts, pad=False)) if bottom_parts else 0
+            avail = max(self.console.height - bottom_lines, 1)
+            body_lines = self.console.render_lines(Group(*body_parts), opts, pad=False) if body_parts else []
+            if len(body_lines) > avail:
+                if avail > 1:
+                    omitted = len(body_lines) - (avail - 1)
+                    clipped: List[Any] = [Text(f"  … {omitted} earlier lines", style="dim")]
+                    clipped.extend(_segments_to_text(ln) for ln in body_lines[-(avail - 1):])
+                else:
+                    clipped = [_segments_to_text(body_lines[-1])]
+                return Group(*(clipped + bottom_parts))
+            return Group(*(body_parts + bottom_parts))
+        parts = self._render_main_content()
         if box is not None:
             parts.extend(self._render_input_chrome(box, viewed_task))
         return Group(*parts)
@@ -1748,20 +1788,31 @@ class TerminalChat:
         if snap is None:
             return
         status = snap["status"]
-        style = "green" if status == "done" else ("red" if status in ("error", "stopped") else "cyan")
+        style = "green" if status == "done" else ("yellow" if status == "stopped" else ("red" if status == "error" else "cyan"))
         self.console.print(Text.assemble(
             (f"  parallel #{pid} ", "bold"),
             (f"[{status} {duration(snap['elapsed'])}] ", style),
             (snap["prompt"], ""),
         ))
+        p_activity = snap.get("activity")
+        if isinstance(p_activity, Activity):
+            with p_activity.lock:
+                printed = list(p_activity.printed)
+                live_parts = p_activity._render_main_content() if status == "running" else []
+            for item in printed:
+                self.console.print(item)
+            if status == "running":
+                for item in live_parts:
+                    self.console.print(item)
+            else:
+                for item in _parallel_outcome_parts(snap, p_activity):
+                    self.console.print(item)
+            return
         for ev_line in snap["events"][-10:]:
             self.console.print(Text(f"    {ev_line}", style="dim"))
-        if status == "done":
-            body = (snap["result"] or "").strip() or "(no output)"
-            self.console.print(Padding(Text(body), (0, 0, 0, 4)))
-        elif status in ("error", "stopped"):
-            msg = snap["error"] or status
-            self.console.print(Text(f"    {msg}", style="red"))
+        if status != "running":
+            for item in _parallel_outcome_parts(snap, None):
+                self.console.print(item)
         elif snap["live_text"].strip():
             for ln in snap["live_text"].strip().splitlines()[-6:]:
                 self.console.print(Text(f"    {ln}", style="dim"))

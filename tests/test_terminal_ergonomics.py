@@ -2091,6 +2091,82 @@ def test_parallel_view_renders_identical_activity_formatting():
     assert "$0.02" in done_out
 
 
+def test_parallel_view_clips_to_terminal_height_preserving_tail_and_chrome():
+    console = Console(file=io.StringIO(), width=80, height=24, force_terminal=False)
+    p_act = Activity(console, capture=True)
+    p_act.on_event({"event": "step", "flow": "code", "step": "lead", "agent": "coder", "depth": 0})
+    p_act.on_event({"event": "turn", "flow": "code", "step": "lead", "turn": 1, "max": 5})
+    p_act.on_event({"event": "delta", "flow": "code", "step": "lead", "kind": "thinking",
+                    "text": "\n".join(f"thought line {i}" for i in range(15))})
+    p_act.on_event({"event": "turn_done", "flow": "code", "step": "lead",
+                    "input_tokens": 1200, "output_tokens": 300, "cost": 0.05})
+    p_act.on_event({"event": "step_done", "flow": "code", "step": "lead", "agent": "coder", "depth": 0})
+
+    long_md = "\n\n".join(f"Paragraph {i}: details for section {i}." for i in range(1, 25))
+    task = {
+        "id": 1,
+        "prompt": "plan modularization",
+        "status": "done",
+        "elapsed": 12.0,
+        "result": long_md,
+        "error": None,
+        "doing": "done",
+        "live_text": "",
+        "events": [],
+        "history": [],
+        "input_tokens": 1200,
+        "output_tokens": 300,
+        "cost": 0.05,
+        "activity": p_act,
+    }
+
+    def _snap():
+        return ("", [], None, {"parallel": [task], "viewing_parallel": 1})
+
+    host = Activity(console, input_box=_snap)
+    renderable = host._render()
+    opts = console.options.update(width=80)
+    lines = console.render_lines(renderable, opts, pad=False)
+    assert len(lines) <= 24
+
+    rendered = "\n".join("".join(seg.text for seg in ln if not seg.control) for ln in lines)
+    assert "earlier lines" in rendered
+    assert "Paragraph 24: details for section 24." in rendered
+    assert "$0.05" in rendered
+    assert "esc return to main" in rendered
+
+
+def test_print_parallel_detail_uses_activity_and_markdown_formatting():
+    chat, out = _chat()
+    p_act = Activity(chat.console, capture=True)
+    p_act.on_event({"event": "step", "flow": "code", "step": "rules", "type": "function", "depth": 0})
+    p_act.on_event({"event": "step_done", "flow": "code", "step": "rules", "type": "function", "depth": 0})
+    p_act.on_event({"event": "turn_done", "flow": "code", "step": "rules", "input_tokens": 100, "output_tokens": 50, "cost": 0.01})
+    chat._parallel_runs[1] = {
+        "prompt": "check",
+        "status": "done",
+        "started": time.monotonic() - 2.0,
+        "elapsed": 2.0,
+        "result": "All **good**.",
+        "error": None,
+        "doing": "done",
+        "live_text": "",
+        "events": ["step rules"],
+        "history": ["> step rules"],
+        "partial": "",
+        "input_tokens": 100,
+        "output_tokens": 50,
+        "cost": 0.01,
+        "activity": p_act,
+    }
+    chat._print_parallel_detail(1)
+    text = out.getvalue()
+    assert "⏺ rules" in text
+    assert "All good." in text
+    assert "$0.01" in text
+
+
+
 
 
 
