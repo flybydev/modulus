@@ -883,13 +883,17 @@ def test_parallel_tasks_list_below_input_and_view_switching():
     chat._feed_key("\x1b[B")
     assert chat._selected_parallel == 2
 
-    # Enter switches to #2's view
+    # Enter switches to #2's view: full switch with only #2's prompt/output and no reference to main or other tasks
     chat._feed_key("\r")
     assert chat._viewing_parallel == 2
     viewed = render_out()
-    assert "parallel #2" in viewed
+    assert "write docs" in viewed
     assert "Updated docs/cli.md cleanly." in viewed
-    assert "[viewing]" in viewed
+    assert "parallel #2" not in viewed
+    assert "esc main" not in viewed
+    assert "parallel tasks:" not in viewed
+    assert "[viewing]" not in viewed
+    assert "refactor parser" not in viewed
 
     # Esc returns to main view first, second Esc unfocuses selection
     chat._feed_key("\x1b")
