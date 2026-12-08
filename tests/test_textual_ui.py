@@ -197,6 +197,9 @@ def test_textual_chat_resizes_banner_and_has_no_horizontal_scrollbar():
     """Shrinking and growing the terminal must reflow the top banner box and never show a horizontal scrollbar."""
     async def _run():
         chat = _make_demo_chat(140, 40)
+        chat.deployment.root = pathlib.Path(
+            "/tmp/modulus-workspace/projects/very-long-project-directory-name-for-resize-testing"
+        )
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(140, 40)) as pilot:
             await pilot.pause(0.1)
