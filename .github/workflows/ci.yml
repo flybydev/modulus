@@ -26,7 +26,7 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Check for undefined names
-        run: ruff check --select F821 modulus tests
+        run: ruff check --select F821,F822,TC004 modulus tests
 
       - name: Run tests
         run: pytest -q

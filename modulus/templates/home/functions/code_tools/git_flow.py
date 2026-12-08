@@ -42,7 +42,12 @@ def test_command() -> Optional[str]:
             if origin_path != root:
                 roots.append(origin_path)
         venv = next(
-            (str(p) for base in roots for p in (base / ".venv/bin/python", base / "venv/bin/python") if p.is_file()),
+            (
+                str(p)
+                for base in roots
+                for p in (base / ".venv/bin/python", base / "venv/bin/python")
+                if p.is_file() and (p.parent / "pytest").is_file()
+            ),
             None,
         )
         if venv is None and shutil.which("pytest"):
@@ -129,8 +134,18 @@ def _run_tests_in(folder: Path, command: str) -> dict:
     report = _progress()
     if report is not None:
         report(f"running the tests: {command}" + ("" if folder == workspace() else " (on the files from before the change)"))
+    # Prepend the folder under test (and its src/ layout, if any) to PYTHONPATH so a worktree
+    # or baseline checkout always shadows an editable install in the origin repo's virtualenv.
+    py_paths = [str(folder / "src")] if (folder / "src").is_dir() else []
+    py_paths.append(str(folder))
+    existing_py = os.environ.get("PYTHONPATH")
+    if existing_py:
+        py_paths.append(existing_py)
+    test_env = {"PYTHONPATH": os.pathsep.join(py_paths)}
     try:
-        code, output = run_process(command, folder, TEST_TIMEOUT, _stop_flag() or _step_stopped.get("now"))
+        code, output = run_process(
+            command, folder, TEST_TIMEOUT, _stop_flag() or _step_stopped.get("now"), env=test_env,
+        )
         output = output.rstrip()
     except TimeoutError:
         output, code = f"the tests didn't finish in {TEST_TIMEOUT}s", 124

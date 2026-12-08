@@ -1031,6 +1031,11 @@ def test_test_command_falls_back_to_origin_workspace_venv(repo, tmp_path, monkey
     test_cmd = code("test_command")
     token = ORIGIN_WORKSPACE.set(str(origin))
     try:
+        # Without pytest installed in the venv, it must not be selected
+        cmd_without_pytest = test_cmd()
+        assert str(venv_python) not in (cmd_without_pytest or "")
+
+        (venv_python.parent / "pytest").write_text("#!/bin/sh\n")
         cmd = test_cmd()
     finally:
         ORIGIN_WORKSPACE.reset(token)
@@ -1038,3 +1043,21 @@ def test_test_command_falls_back_to_origin_workspace_venv(repo, tmp_path, monkey
     assert cmd is not None
     assert str(venv_python) in cmd
     assert "-m pytest" in cmd
+
+
+def test_run_tests_in_shadows_origin_src_layout(repo, tmp_path, monkeypatch):
+    # Simulate an origin checkout with src/mypkg on PYTHONPATH, and a worktree with a modified src/mypkg
+    origin_src = tmp_path / "origin" / "src"
+    (origin_src / "mypkg").mkdir(parents=True)
+    (origin_src / "mypkg" / "__init__.py").write_text("VALUE = 'origin'\n")
+
+    (repo / "src" / "mypkg").mkdir(parents=True)
+    (repo / "src" / "mypkg" / "__init__.py").write_text("VALUE = 'worktree'\n")
+    (repo / "tests").mkdir(exist_ok=True)
+    (repo / "tests" / "test_pkg.py").write_text("import mypkg\ndef test_val():\n    assert mypkg.VALUE == 'worktree'\n")
+
+    monkeypatch.setenv("PYTHONPATH", str(origin_src))
+    code("_step_stopped").clear()
+    run_in = code("_run_tests_in")
+    result = run_in(repo, f"{sys.executable} -m pytest tests/test_pkg.py -q -p no:cacheprovider")
+    assert result["ok"], result["output"]

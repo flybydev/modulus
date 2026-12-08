@@ -659,6 +659,3 @@ class Activity:
         if box is not None:
             parts.extend(self._render_input_chrome(box, viewed_task))
         return Group(*parts)
-
-
-_COMPLETER_SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".modulus"}
