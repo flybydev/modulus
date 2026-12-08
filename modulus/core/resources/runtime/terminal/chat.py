@@ -282,7 +282,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                         "slash_idx": self._slash_idx,
                         "slash_dismissed": self._slash_dismissed,
                         "history_pos": (self._history_idx + 1, len(self._history)) if self._history_idx is not None else None,
-                        "btw": dict(self._btw_panel) if self._btw_panel else None,
+                        "btw": self._view.btw_snapshot(),
                         "parallel": self._parallel_snapshot(),
                         "selected_parallel": self._selected_parallel,
                         "viewing_parallel": self._viewing_parallel,

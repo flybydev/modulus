@@ -37,13 +37,7 @@ class BtwMixin:
             self._btw_seq += 1
             bid = self._btw_seq
             in_watch = self._in_watch
-            self._btw_panel = {
-                "id": bid,
-                "question": question,
-                "status": "running",
-                "answer": "",
-                "elapsed": 0.0,
-            }
+            self._view.open_btw(bid, question)
 
         btw_session = f"{self.session_id}-btw-{bid}"
         started = time.monotonic()
@@ -55,10 +49,7 @@ class BtwMixin:
             except Exception as e:
                 elapsed = time.monotonic() - started
                 with self._input_lock:
-                    if self._btw_panel and self._btw_panel.get("id") == bid:
-                        self._btw_panel["status"] = "error"
-                        self._btw_panel["answer"] = str(e)
-                        self._btw_panel["elapsed"] = elapsed
+                    self._view.update_btw(bid, status="error", answer=str(e), elapsed=elapsed)
                     watching = self._in_watch
                 if not watching:
                     self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red"))
@@ -67,20 +58,14 @@ class BtwMixin:
             if event.error:
                 msg = event.error.get("message", "failed")
                 with self._input_lock:
-                    if self._btw_panel and self._btw_panel.get("id") == bid:
-                        self._btw_panel["status"] = "error"
-                        self._btw_panel["answer"] = msg
-                        self._btw_panel["elapsed"] = elapsed
+                    self._view.update_btw(bid, status="error", answer=msg, elapsed=elapsed)
                     watching = self._in_watch
                 if not watching:
                     self.console.print(Text(f"\n✕ [btw] failed ({duration(elapsed)}): {clip(msg, 120)}", style="red"))
             else:
                 reply = (event.response or "").strip()
                 with self._input_lock:
-                    if self._btw_panel and self._btw_panel.get("id") == bid:
-                        self._btw_panel["status"] = "done"
-                        self._btw_panel["answer"] = reply
-                        self._btw_panel["elapsed"] = elapsed
+                    self._view.update_btw(bid, status="done", answer=reply, elapsed=elapsed)
                     watching = self._in_watch
                 if not watching:
                     self.console.print(Text(f"\n⏺ [btw] {clip(question, 80)} ({duration(elapsed)})", style="green"))
