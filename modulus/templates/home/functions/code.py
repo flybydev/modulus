@@ -1987,8 +1987,10 @@ def related_tests(changed: List[str]) -> List[str]:
         if path.name.startswith("test_") or path.name.endswith("_test.py"):
             candidates = [path]
         else:
+            # Split packages are mirrored by tests/test_<package>_<module>.py (terminal/input.py)
             candidates = [Path("tests") / f"test_{path.stem}.py", path.parent / f"test_{path.stem}.py",
-                          path.parent / "tests" / f"test_{path.stem}.py"]
+                          path.parent / "tests" / f"test_{path.stem}.py",
+                          Path("tests") / f"test_{path.parent.name}_{path.stem}.py"]
         found += [c.as_posix() for c in candidates if (root / c).is_file() and c.as_posix() not in found]
     return found
 
@@ -2043,10 +2045,48 @@ def _before() -> dict:
     return before
 
 
+def _targeted_tests(paths: List[str], keyword: str, changed: bool) -> str:
+    """Run only some tests (pytest): the given files, the changed files' own tests, and/or a -k filter."""
+    command = test_command()
+    if command is None:
+        return "no test command found (set TEST_COMMAND)"
+    if "pytest" not in command:
+        return "targeted runs need pytest: call run_tests without arguments for the whole suite"
+    files = list(paths)
+    if changed:
+        known = changed_files_since_baseline()
+        if known is None:
+            return "can't tell what changed without a git snapshot: pass paths instead"
+        files += [f for f in related_tests(known) if f not in files]
+        if not files and not keyword:
+            return "no tests found for the changed files: pass paths or keyword, or run run_tests without arguments"
+    for name in files:
+        _resolve(name)
+    args = " ".join(shlex.quote(f) for f in files) + (f" -k {shlex.quote(keyword)}" if keyword else "")
+    result = _run_tests_in(workspace(), f"{command} {args}".strip())
+    before = _baseline.get(workspace(), {})
+    lines = [f"$ {result['command']}", f"Result: {result['summary']}"]
+    if result["failing"] and "failing" in before:
+        known_failing = set(before["failing"])
+        new = sorted(set(result["failing"]) - known_failing)
+        if new:
+            lines.append("New failures (not failing before the change): " + ", ".join(new))
+        if known_failing & set(result["failing"]):
+            lines.append("Failing before the change too: " + ", ".join(sorted(known_failing & set(result["failing"]))))
+    lines.append(result["output"])
+    return "\n".join(lines)
+
+
 @function("Run the workspace's tests (the project's test command) and report what passed and failed, "
-          "compared with before the current change. Skip for documentation-only edits unless asked; "
-          "prefer running a single test file via run_command while iterating.")
-def run_tests() -> str:
+          "compared with before the current change. Skip for documentation-only edits unless asked. "
+          "To iterate on a small change run only part of the suite (pytest): `changed=true` runs the tests of "
+          "the files changed so far, `paths` runs the given test files or folders, `keyword` is a -k filter. "
+          "Without arguments it runs everything: do that once before finishing a code change.")
+def run_tests(paths: Annotated[Optional[List[str]], "Test files or folders to run (pytest only)"] = None,
+              keyword: Annotated[str, "pytest -k expression selecting tests by name"] = "",
+              changed: Annotated[bool, "Run the tests belonging to the files changed so far"] = False) -> str:
+    if paths or keyword or changed:
+        return _targeted_tests(paths or [], keyword, changed)
     result = _test_run()
     if result["command"] is None:
         return result["summary"]

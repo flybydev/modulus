@@ -541,6 +541,19 @@ def test_failures_are_read_from_other_test_runners_too():
     assert failures("FAILED tests/test_a.py::test_x - assert 1 == 2") == ["tests/test_a.py::test_x"]
 
 
+def test_run_tests_can_run_part_of_the_suite(repo):
+    (repo / "pkg/other.py").write_text("def two():\n    return 2\n")
+    (repo / "tests/test_other.py").write_text("from pkg.other import two\n\n\ndef test_two():\n    assert two() == 2\n")
+    only_other = code("run_tests")(paths=["tests/test_other.py"])
+    assert "1 passed" in only_other and "test_calc" not in only_other
+    by_name = code("run_tests")(keyword="add")
+    assert "1 failed" in by_name and "test_add" in by_name
+    with pytest.raises(ValueError):
+        code("run_tests")(paths=["../outside"])
+    # Without a git snapshot from the baseline, "changed" says what it needs instead of running everything
+    assert "snapshot" in code("run_tests")(changed=True)
+
+
 def test_the_changed_modules_tests_run_first_and_a_failure_there_is_reported_at_once(repo):
     from types import SimpleNamespace
 

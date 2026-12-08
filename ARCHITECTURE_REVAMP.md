@@ -91,7 +91,7 @@ Secondary structural debt:
 - [ ] Split `modulus/templates/home/functions/code.py` into `modulus/templates/home/functions/code_tools/`:
   - `files.py`, `shell.py`, `rex.py`, `git_flow.py`, `web.py`, `meta.py`
 - [ ] Keep `modulus/templates/home/functions/code.py` as a re-export facade so all existing TOML `module = "functions.code"` references continue to work unchanged.
-- [ ] Add modular test execution support to `run_tests` (accepting optional test paths / `-k` filter or mapping changed files to mirrored test modules) and update coder prompts/flow checks so small changes run targeted tests by default instead of the full suite.
+- [x] Add modular test execution support to `run_tests` (`paths`, `keyword` for `-k`, and `changed=true` mapping changed files to mirrored test modules, including `tests/test_<package>_<module>.py`) and update the coder prompts so small changes run targeted tests while iterating and the full suite once before finishing. Covered by `test_run_tests_can_run_part_of_the_suite` in `tests/test_coder.py`.
 
 ### Phase 7: Editor JS Split & `ARCHITECTURE.md`
 - [ ] Split `modulus/editor/static/app.js` into focused modules (`state.js`, `canvas.js`, `inspector.js`, `api.js`), verified with `node --check` and `tests/test_editor.py`.
