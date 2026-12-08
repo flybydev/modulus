@@ -136,6 +136,8 @@ class ModulusTerminalApp(App[bool]):
         border: none;
         padding: 0;
         margin: 0;
+        overflow-x: hidden;
+        scrollbar-size-horizontal: 0;
         scrollbar-size-vertical: 1;
         scrollbar-background: transparent;
         scrollbar-color: ansi_bright_black;
@@ -173,9 +175,18 @@ class ModulusTerminalApp(App[bool]):
         self._user_quit = False
         self._main_thread_id = threading.get_ident()
         self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
+        self._transcript_items: List[Any] = []
+        self._last_reflow_width: int = 0
 
     def compose(self) -> ComposeResult:
-        yield RichLog(id="transcript", highlight=False, markup=False, auto_scroll=True, wrap=True)
+        yield RichLog(
+            id="transcript",
+            highlight=False,
+            markup=False,
+            auto_scroll=True,
+            wrap=True,
+            min_width=1,
+        )
         with Vertical(id="bottom-dock"):
             yield Static("", id="live-area")
 
@@ -183,6 +194,7 @@ class ModulusTerminalApp(App[bool]):
         self._main_thread_id = threading.get_ident()
         self.chat.console = self._proxy_console
         self.chat._textual_app = self
+        self._last_reflow_width = self.size.width
         self.chat.banner()
         self.chat._restore_parallel_runs()
         self._refresh_bottom()
@@ -192,8 +204,30 @@ class ModulusTerminalApp(App[bool]):
         self.chat.console = self._orig_console
         self.chat._textual_app = None
 
-    def on_resize(self, _event: events.Resize) -> None:
+    def on_resize(self, event: events.Resize) -> None:
+        if event.size.width != self._last_reflow_width:
+            self._last_reflow_width = event.size.width
+            self._reflow_transcript(event.size.width)
         self._refresh_bottom()
+
+    def _transcript_width(self, width: Optional[int] = None) -> int:
+        w = width if width is not None else self.size.width
+        if w <= 0:
+            w = self._orig_console.width
+        return max(20, w - 1)
+
+    def _reflow_transcript(self, width: Optional[int] = None) -> None:
+        try:
+            log = self.query_one("#transcript", RichLog)
+        except Exception:
+            return
+        at_bottom = log.is_vertical_scroll_end
+        target_w = self._transcript_width(width)
+        log.clear()
+        for item in self._transcript_items:
+            log.write(item, width=target_w, shrink=True, scroll_end=False)
+        if at_bottom:
+            log.scroll_end(animate=False)
 
     def write_transcript(self, renderable: Any) -> None:
         if threading.get_ident() == self._main_thread_id:
@@ -205,9 +239,12 @@ class ModulusTerminalApp(App[bool]):
                 pass
 
     def _write_transcript_now(self, renderable: Any) -> None:
+        self._transcript_items.append(renderable)
+        if len(self._transcript_items) > 2000:
+            self._transcript_items = self._transcript_items[-2000:]
         try:
             log = self.query_one("#transcript", RichLog)
-            log.write(renderable)
+            log.write(renderable, width=self._transcript_width(), shrink=True)
         except Exception:
             pass
 
@@ -221,6 +258,7 @@ class ModulusTerminalApp(App[bool]):
                 pass
 
     def _clear_transcript_now(self) -> None:
+        self._transcript_items.clear()
         try:
             log = self.query_one("#transcript", RichLog)
             log.clear()
