@@ -493,8 +493,24 @@ class ModulusTerminalApp(App[bool]):
             self._user_quit = True
             self.exit(True)
             return
+        cleared = False
+        with self.chat._input_lock:
+            if self.chat._draft:
+                self.chat._draft = ""
+                self.chat._cursor = 0
+                self.chat._history_idx = None
+                self.chat._slash_idx = 0
+                self.chat._slash_dismissed = False
+                cleared = True
+        if cleared:
+            self._refresh_bottom()
         self._interrupted_at = now
         self.write_transcript(Text("  Press Ctrl+C again to quit", style="dim"))
+
+    async def action_quit(self) -> None:
+        """Mark Ctrl+Q as an intentional user quit so session-resume cleanup runs."""
+        self._user_quit = True
+        self.exit(True)
 
     def _handle_question_key(self, event: events.Key) -> None:
         asked = self._pending_question
@@ -531,7 +547,12 @@ class ModulusTerminalApp(App[bool]):
                 chat._viewing_parallel = chat._selected_parallel
                 handled = True
             # If slash autocomplete popup is open, accept the highlighted command
-            elif chat._draft.startswith("/") and not chat._slash_dismissed:
+            # unless the user already typed a complete shorthand command like /q or /dash.
+            elif (
+                chat._draft.startswith("/")
+                and not chat._slash_dismissed
+                and chat._draft.strip().lower() not in ("/q", "/dash")
+            ):
                 matches = _match_slash_commands(chat._draft)
                 if matches and chat._draft.strip() != matches[chat._slash_idx % len(matches)][0]:
                     chosen = matches[chat._slash_idx % len(matches)][0]
