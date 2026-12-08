@@ -1,0 +1,479 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import importlib
+import io
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+from rich.console import Console
+
+from modulus.core.resources.memory.conversation import LocalConversationMemory
+from modulus.core.resources.runtime.terminal import DONE, Activity, TerminalChat, append_log
+from tests.tui_helpers import _chat, _get_kb_handlers, _render_activity_to_text
+
+run_cmd = importlib.import_module("modulus.cli.commands.run")
+
+
+def test_dashboard_renders_machine_models_and_navigates_tasks():
+    from types import SimpleNamespace
+    from modulus.core.resources.runtime.dashboard import (
+        DashboardState,
+        apply_dashboard_action,
+        collect_machine_info,
+        collect_provider_model_info,
+    )
+    from modulus.core.resources.runtime.terminal import HELP, Running
+
+    # Machine info returns standard fields without crashing
+    m = collect_machine_info()
+    assert m["host"]
+    assert m["cpus"] >= 1
+    assert "ip" in m
+
+    chat, buf = _chat()
+    # Attach a fake agent with provider/model/pricing and spent stats
+    fake_provider = SimpleNamespace(config=SimpleNamespace(type="anthropic"))
+    fake_llm = SimpleNamespace(
+        provider=fake_provider,
+        params={},
+        get_model=lambda: "claude-sonnet-5-5",
+    )
+    fake_agent = SimpleNamespace(llm=fake_llm)
+    chat.deployment.flows = {"main": SimpleNamespace(agents={"coder": fake_agent})}
+    chat.deployment.prices = {}
+    chat.spent = {"cost": 0.15, "requests": 2, "input": 10000, "output": 2000, "agents": {"coder": 0.15}}
+
+    # Add an active agent + subagent
+    act = Activity(chat.console)
+    act.running = [
+        Running("code", "lead", "coder", True, 0, time.monotonic() - 5.0, tool="read_file", text="Reading main.py"),
+        Running("code", "explore", "explorer", True, 1, time.monotonic() - 2.0, text="Searching tests"),
+    ]
+    chat._active_activity = act
+
+    # Add a running parallel task
+    cancel1 = threading.Event()
+    chat._parallel_runs = {
+        1: {
+            "prompt": "audit security",
+            "status": "running",
+            "started": time.monotonic() - 3.0,
+            "elapsed": None,
+            "result": None,
+            "error": None,
+            "thread": None,
+            "cancel": cancel1,
+            "doing": "running search",
+            "live_text": "Checking auth handlers...",
+            "events": ["tool search"],
+            "input_tokens": 800,
+            "output_tokens": 150,
+            "cost": 0.01,
+        }
+    }
+
+    pm = collect_provider_model_info(chat)
+    assert len(pm["rows"]) == 1
+    assert pm["rows"][0]["provider"] == "anthropic"
+    assert pm["rows"][0]["model"] == "claude-sonnet-5-5"
+    assert pm["rows"][0]["price"]["input"] == 2.0
+    assert pm["total_cost"] >= 0.16
+
+    state = DashboardState(chat)
+    # Items: agent coder, subagent explorer, parallel #1
+    assert len(state.items) == 3
+    assert state.items[0]["kind"] == "agent"
+    assert state.items[1]["kind"] == "agent"
+    assert state.items[2]["kind"] == "parallel"
+    assert "Checking auth handlers" in state.items[2]["snippet"]
+
+    # Render to string and verify all sections appear
+    out_buf = io.StringIO()
+    c = Console(file=out_buf, force_terminal=False, color_system=None, width=120)
+    c.print(state.render(width=120, height=40))
+    rendered = out_buf.getvalue()
+    assert "Modulus Dashboard" in rendered
+    assert "Machine" in rendered
+    assert "Providers & Models" in rendered
+    assert "anthropic" in rendered
+    assert "claude-sonnet-5-5" in rendered
+    assert "audit security" in rendered
+    assert "Checking auth handlers" in rendered
+
+    # Navigate down to subagent explorer (index 1) and press Enter
+    assert state.handle_key("\x1b[B") is None
+    assert state.selected == 1
+    action = state.handle_key("\r")
+    assert action == {"action": "open", "item": state.items[1]}
+    assert apply_dashboard_action(chat, action) == "agent"
+    assert act.view_index == 1
+
+    # Navigate down to parallel #1 (index 2) and press Enter
+    assert state.handle_key("\x1b[B") is None
+    assert state.selected == 2
+    action_p = state.handle_key("\r")
+    assert action_p["action"] == "open"
+    assert action_p["item"]["kind"] == "parallel"
+    assert apply_dashboard_action(chat, action_p) == "parallel_active"
+    assert chat._viewing_parallel == 1
+
+    # Press 'x' to stop parallel #1, then 'd' to dismiss it
+    state.handle_key("x")
+    assert cancel1.is_set()
+    assert chat._parallel_runs[1]["status"] == "stopped"
+    state.handle_key("d")
+    assert 1 not in chat._parallel_runs
+
+    # Esc / q exits
+    assert state.handle_key("q") == {"action": "exit"}
+    assert state.handle_key("\x1b") == {"action": "exit"}
+
+    # /dashboard command works in handle() and is in HELP
+    assert "/dashboard" in dict(HELP)
+    buf.truncate(0)
+    buf.seek(0)
+    assert chat.handle("/dashboard") is True
+    assert "Modulus Dashboard" in buf.getvalue()
+
+
+def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatch):
+    import os
+    import sys
+    from types import SimpleNamespace
+    from modulus.core.resources.runtime import dashboard as dash_mod
+
+    chat, _ = _chat()
+
+    # Subagent attached via AgentTool and agent inside a nested subflow
+    sub_llm = SimpleNamespace(
+        provider=SimpleNamespace(config=SimpleNamespace(type="google")),
+        params={},
+        get_model=lambda: "gemini-2.5-flash",
+    )
+    sub_agent = SimpleNamespace(name="explorer", llm=sub_llm, tools=[])
+    subflow_llm = SimpleNamespace(
+        provider=SimpleNamespace(config=SimpleNamespace(type="openai")),
+        params={},
+        get_model=lambda: "gpt-4o-mini",
+    )
+    subflow_agent = SimpleNamespace(name="helper", llm=subflow_llm, tools=[])
+    lead_llm = SimpleNamespace(
+        provider=SimpleNamespace(config=SimpleNamespace(type="anthropic")),
+        params={},
+        get_model=lambda: "claude-sonnet-5-5",
+    )
+    lead_agent = SimpleNamespace(name="coder", llm=lead_llm, tools=[SimpleNamespace(name="explore", agent=sub_agent)])
+    subflow = SimpleNamespace(agents={"helper": subflow_agent}, subflows={})
+    chat.deployment.flows = {"main": SimpleNamespace(agents={"coder": lead_agent}, subflows={"sub": subflow})}
+    chat.deployment.prices = {}
+
+    pm = dash_mod.collect_provider_model_info(chat)
+    by_name = {r["agent"]: r for r in pm["rows"]}
+    assert by_name["coder"]["provider"] == "anthropic"
+    assert by_name["explorer"]["provider"] == "google"
+    assert by_name["explorer"]["model"] == "gemini-2.5-flash"
+    assert by_name["helper"]["provider"] == "openai"
+    assert by_name["helper"]["model"] == "gpt-4o-mini"
+
+    # _read_key: full CSI sequence (>3 bytes), SS3 arrow, and EOF
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"\x1b[5~\x1bOB")
+        assert dash_mod._read_key(r_fd, timeout=0.5) == "\x1b[5~"
+        assert dash_mod._read_key(r_fd, timeout=0.5) == "\x1bOB"
+        os.close(w_fd)
+        w_fd = -1
+        assert dash_mod._read_key(r_fd, timeout=0.5) == "\x04"
+    finally:
+        os.close(r_fd)
+        if w_fd != -1:
+            os.close(w_fd)
+
+    # Idle parallel_view path + _watch_parallel_view without crashing
+    chat._active_activity = None
+    chat._parallel_runs = {
+        1: {
+            "prompt": "check lint",
+            "status": "running",
+            "started": time.monotonic() - 1.0,
+            "elapsed": None,
+            "result": None,
+            "error": None,
+            "thread": None,
+            "cancel": threading.Event(),
+            "doing": "running ruff",
+            "live_text": "ok",
+            "events": [],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cost": 0.0,
+        }
+    }
+    state = dash_mod.DashboardState(chat)
+    # SS3 Down keeps parallel #1 selected at index 0
+    assert state.handle_key("\x1bOB") is None
+    assert state.selected == 0
+    action = state.handle_key("\r")
+    assert dash_mod.apply_dashboard_action(chat, action) == "parallel_view"
+    assert chat._viewing_parallel == 1
+    # EOF exits cleanly
+    assert state.handle_key("\x04") == {"action": "exit"}
+
+    # run_dashboard pauses and restores an outer Live when invoked while busy
+    events_log = []
+
+    class FakeOuterLive:
+        def stop(self):
+            events_log.append("outer_stop")
+
+        def start(self):
+            events_log.append("outer_start")
+
+    outer = FakeOuterLive()
+    chat.console._live_stack.append(outer)
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"q")
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stdin, "fileno", lambda: r_fd)
+        import termios
+        import tty
+        monkeypatch.setattr(termios, "tcgetattr", lambda fd: [])
+        monkeypatch.setattr(termios, "tcsetattr", lambda fd, when, attrs: None)
+        monkeypatch.setattr(tty, "setcbreak", lambda fd: None)
+        res = dash_mod.run_dashboard(chat)
+        assert res == {"action": "exit"}
+        assert events_log == ["outer_stop", "outer_start"]
+    finally:
+        chat.console._live_stack.remove(outer)
+        os.close(r_fd)
+        os.close(w_fd)
+
+    # _watch_parallel_view runs cleanly in TTY mode and exits on Esc
+    chat._viewing_parallel = 1
+    r_fd, w_fd = os.pipe()
+    try:
+        os.write(w_fd, b"\x1b")
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        monkeypatch.setattr(sys.stdin, "fileno", lambda: r_fd)
+        chat._watch_parallel_view()
+        assert chat._viewing_parallel is None
+    finally:
+        os.close(r_fd)
+        os.close(w_fd)
+
+
+def test_dashboard_machine_alignment_and_live_network_rates(monkeypatch):
+    from modulus.core.resources.runtime import dashboard as dash_mod
+
+    samples = iter([
+        {
+            "host": "workstation",
+            "os": "Darwin 24.0.0 (arm64)",
+            "python": "3.12.0",
+            "cpus": 8,
+            "load": (1.6, 1.4, 1.2),
+            "cpu_pct": 20.0,
+            "ram_used": 8 * 1024**3,
+            "ram_total": 16 * 1024**3,
+            "ram_pct": 50.0,
+            "disk_used": 100 * 1024**3,
+            "disk_total": 500 * 1024**3,
+            "disk_pct": 20.0,
+            "ip": "192.168.1.42",
+            "rx_bytes": 1_000_000,
+            "tx_bytes": 500_000,
+        },
+        {
+            "host": "workstation",
+            "os": "Darwin 24.0.0 (arm64)",
+            "python": "3.12.0",
+            "cpus": 8,
+            "load": (1.6, 1.4, 1.2),
+            "cpu_pct": 20.0,
+            "ram_used": 8 * 1024**3,
+            "ram_total": 16 * 1024**3,
+            "ram_pct": 50.0,
+            "disk_used": 100 * 1024**3,
+            "disk_total": 500 * 1024**3,
+            "disk_pct": 20.0,
+            "ip": "192.168.1.42",
+            "rx_bytes": 1_000_000 + 204_800,  # +200 KB in 2s -> 100.0 KB/s
+            "tx_bytes": 500_000 + 51_200,     # +50 KB in 2s -> 25.0 KB/s
+        },
+    ])
+    now = [100.0]
+    monkeypatch.setattr(dash_mod, "collect_machine_info", lambda: dict(next(samples)))
+    monkeypatch.setattr(dash_mod.time, "monotonic", lambda: now[0])
+
+    chat, _ = _chat()
+    state = dash_mod.DashboardState(chat, machine_ttl=1.0)
+    assert state._machine["rx_bps"] is None
+    assert state._machine["tx_bps"] is None
+
+    # Advance clock by 2 seconds and refresh to compute live download/uplink rates
+    now[0] = 102.0
+    state.refresh()
+    assert state._machine["rx_bps"] == 102_400.0
+    assert state._machine["tx_bps"] == 25_600.0
+
+    buf = io.StringIO()
+    c = Console(file=buf, force_terminal=False, color_system=None, width=80)
+    c.print(state._render_machine_panel())
+    rendered = buf.getvalue()
+
+    assert "online" in rendered
+    assert "↓ 100.0 KB/s" in rendered
+    assert "↑ 25.0 KB/s" in rendered
+    assert "RX" in rendered and "TX" in rendered
+
+    # CPU, RAM, and Disk '%' signs must all line up at the exact same column
+    pct_cols = [line.index("%") for line in rendered.splitlines() if "%" in line]
+    assert len(pct_cols) == 3
+    assert len(set(pct_cols)) == 1
+
+
+def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
+    from modulus.core.resources.runtime import dashboard as dash_mod
+
+    # Sparkline helper: empty, partial, and full-range
+    assert dash_mod._sparkline([], width=6) == "······"
+    s = dash_mod._sparkline([0.0, 50.0, 100.0], width=6, min_val=0.0, max_val=100.0)
+    assert len(s) == 6
+    assert s.startswith("···")
+    assert s[3] == "▁"
+    assert s[-1] == "█"
+
+    # 1. Machine without GPU or battery: Graphs panel omits GPU and Battery rows
+    base_sample = {
+        "host": "server",
+        "os": "Linux 6.8 (x86_64)",
+        "python": "3.12.0",
+        "cpus": 4,
+        "load": (1.0, 0.8, 0.5),
+        "cpu_pct": 25.0,
+        "gpu_pct": None,
+        "gpu_name": None,
+        "battery_pct": None,
+        "battery_charging": None,
+        "battery_status": None,
+        "ram_used": 4 * 1024**3,
+        "ram_total": 16 * 1024**3,
+        "ram_pct": 25.0,
+        "disk_used": 50 * 1024**3,
+        "disk_total": 200 * 1024**3,
+        "disk_pct": 25.0,
+        "ip": "10.0.0.5",
+        "rx_bytes": 10_000,
+        "tx_bytes": 5_000,
+    }
+    now = [200.0]
+    monkeypatch.setattr(dash_mod, "collect_machine_info", lambda: dict(base_sample))
+    monkeypatch.setattr(dash_mod.time, "monotonic", lambda: now[0])
+
+    chat, _ = _chat()
+    state = dash_mod.DashboardState(chat, machine_ttl=1.0)
+    buf = io.StringIO()
+    c = Console(file=buf, force_terminal=False, color_system=None, width=100)
+    c.print(state._render_graphs_panel(100))
+    rendered_no_hw = buf.getvalue()
+    assert "Graphs" in rendered_no_hw
+    assert "CPU" in rendered_no_hw
+    assert "Net ↓" in rendered_no_hw
+    assert "Net ↑" in rendered_no_hw
+    assert "GPU" not in rendered_no_hw
+    assert "Battery" not in rendered_no_hw
+
+    # 2. Machine with GPU and battery: Graphs panel includes CPU, GPU, Battery, Net ↓, Net ↑
+    hw_samples = iter([
+        {
+            **base_sample,
+            "cpu_pct": 30.0,
+            "gpu_pct": 40.0,
+            "gpu_name": "Apple M3 Pro",
+            "battery_pct": 85.0,
+            "battery_charging": False,
+            "battery_status": "batt",
+            "rx_bytes": 100_000,
+            "tx_bytes": 50_000,
+        },
+        {
+            **base_sample,
+            "cpu_pct": 65.0,
+            "gpu_pct": 75.0,
+            "gpu_name": "Apple M3 Pro",
+            "battery_pct": 84.0,
+            "battery_charging": False,
+            "battery_status": "batt",
+            "rx_bytes": 100_000 + 204_800,
+            "tx_bytes": 50_000 + 102_400,
+        },
+        {
+            **base_sample,
+            "cpu_pct": 100.0,
+            "gpu_pct": 100.0,
+            "gpu_name": "Apple M3 Pro",
+            "battery_pct": 83.0,
+            "battery_charging": False,
+            "battery_status": "batt",
+            "rx_bytes": 100_000 + 409_600,
+            "tx_bytes": 50_000 + 204_800,
+        },
+    ])
+    monkeypatch.setattr(dash_mod, "collect_machine_info", lambda: dict(next(hw_samples)))
+    now[0] = 300.0
+    chat_hw, _ = _chat()
+    state_hw = dash_mod.DashboardState(chat_hw, machine_ttl=1.0)
+    now[0] = 302.0
+    state_hw.refresh()
+
+    assert list(state_hw._history["cpu"]) == [30.0, 65.0]
+    assert list(state_hw._history["gpu"]) == [40.0, 75.0]
+    assert list(state_hw._history["battery"]) == [85.0, 84.0]
+    assert len(state_hw._history["net_rx"]) == 1
+    assert len(state_hw._history["net_tx"]) == 1
+
+    # Reopening DashboardState(chat_hw) preserves prior history and _prev_net
+    now[0] = 304.0
+    state_hw2 = dash_mod.DashboardState(chat_hw, machine_ttl=1.0)
+    assert list(state_hw2._history["cpu"]) == [30.0, 65.0, 100.0]
+    assert list(state_hw2._history["gpu"]) == [40.0, 75.0, 100.0]
+    assert list(state_hw2._history["battery"]) == [85.0, 84.0, 83.0]
+    assert len(state_hw2._history["net_rx"]) == 2
+    assert len(state_hw2._history["net_tx"]) == 2
+
+    # 80-column render must not crop the latest '█' bar alongside peak network labels
+    buf2 = io.StringIO()
+    c2 = Console(file=buf2, force_terminal=False, color_system=None, width=80)
+    c2.print(state_hw2._render_graphs_panel(80))
+    rendered_80 = buf2.getvalue()
+    assert "Graphs" in rendered_80
+    assert "CPU" in rendered_80
+    assert "GPU" in rendered_80
+    assert "100%" in rendered_80
+    assert "Battery" in rendered_80
+    assert "83% batt" in rendered_80
+    assert "Net ↓" in rendered_80
+    assert "Net ↑" in rendered_80
+    assert "100.0 KB/s (pk 100.0 KB/s)" in rendered_80
+    assert "50.0 KB/s (pk 50.0 KB/s)" in rendered_80
+    net_rx_line = next(line for line in rendered_80.splitlines() if "Net ↓" in line)
+    assert "█" in net_rx_line
+
+    # 3. macOS _battery_stats() handles "not charging" as AC/not-charging rather than "chg"
+    monkeypatch.setattr(dash_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(
+        dash_mod.subprocess,
+        "check_output",
+        lambda *a, **kw: (
+            b"Now drawing from 'AC Power'\n"
+            b" -InternalBattery-0 (id=123)\t80%; AC attached; not charging present: true\n"
+        ),
+    )
+    batt = dash_mod._battery_stats()
+    assert batt == {"pct": 80.0, "charging": False, "status": "ac"}
+

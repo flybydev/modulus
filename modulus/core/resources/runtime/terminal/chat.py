@@ -1,0 +1,430 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import codecs
+import os
+import queue
+import secrets
+import signal
+import sys
+import threading
+import time
+from collections import deque
+from typing import Any, Dict, List, Optional, Tuple
+
+from rich.console import Console
+from rich.live import Live
+from rich.markdown import Markdown
+from rich.panel import Panel
+from rich.rule import Rule
+from rich.table import Table
+from rich.text import Text
+
+from modulus.core.resources.human import asking, steering
+from modulus.core.resources.llm.prices import money
+from modulus.core.resources.runtime.terminal.activity import Activity
+from modulus.core.resources.runtime.terminal.ask import AskMixin
+from modulus.core.resources.runtime.terminal.btw import BtwMixin
+from modulus.core.resources.runtime.terminal.commands import CommandsMixin
+from modulus.core.resources.runtime.terminal.formatting import (
+    ACCENT,
+    DONE,
+    _handle_live_resize,
+    duration,
+    shorten_home,
+    tokens,
+    without_route,
+)
+from modulus.core.resources.runtime.terminal.input import InputMixin
+from modulus.core.resources.runtime.terminal.parallel import ParallelMixin
+from modulus.core.resources.runtime.terminal.paste import _PasteStore
+from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
+
+
+class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin):
+    def __init__(self, source, node: str, console: Optional[Console] = None,
+                 read: Optional[Callable[[], Optional[str]]] = None, session_id: Optional[str] = None):
+        self.source = source
+        self.node = node
+        self.console = console or Console(highlight=False)
+        self.read = read or self._read
+        # A given session carries on an earlier conversation (with persisted conversation memory)
+        self.session_id = session_id or secrets.token_hex(6)
+        self.show_thinking = True
+        self.last = None            # the last request's Event, for /trace
+        self.interactive = sys.stdin.isatty() and self.console.is_terminal
+        # Tab status and restart for terminals that support them (Rex), written only to a real terminal
+        self.reports = TerminalReports(self.console.file)
+        # Spending limits set with /budget (None: the flows' own max_cost; no limit for the session),
+        # and what this chat has spent, for /cost
+        self.request_limit: Optional[float] = None
+        self.session_limit: Optional[float] = None
+        self.spent = {"cost": 0.0, "requests": 0, "input": 0, "output": 0, "agents": {}}
+        # Messages typed while a reply is running, and any unsubmitted draft carried into the next prompt
+        self._input_lock = threading.Lock()
+        self._queued: deque[str] = deque()
+        self._draft: str = ""
+        self._selected_queued: Optional[int] = None
+        self._saved_draft: str = ""
+        self._steer_now = threading.Event()
+        self._pastes = _PasteStore()
+        self._in_paste = False
+        self._paste_buf = ""
+        self._parallel_runs: Dict[int, Dict[str, Any]] = {}
+        self._parallel_seq: int = 0
+        self._selected_parallel: Optional[int] = None
+        self._viewing_parallel: Optional[int] = None
+        self._immediate_commands: deque[str] = deque()
+        self._btw_seq: int = 0
+        self._btw_panel: Optional[Dict[str, Any]] = None
+        self._in_watch: bool = False
+        self._active_activity: Optional[Activity] = None
+        self._cursor: int = 0
+        self._history: List[str] = []
+        self._history_idx: Optional[int] = None
+        self._history_saved: str = ""
+        self._slash_idx: int = 0
+        self._slash_dismissed: bool = False
+        self._last_esc_at: float = 0.0
+
+    @property
+    def deployment(self):
+        return self.source.deployment
+
+    # ---------- the welcome box and input ----------
+
+    def banner(self) -> None:
+        deployment = self.deployment
+        node = deployment.config.nodes.get(self.node)
+        title = str(node.params.get("title") or self.node) if node else self.node
+        info = next((n for n in deployment.info()["nodes"] if n["name"] == self.node), {})
+        models = []
+        for flow in deployment.flows.values():
+            for name in flow.agent_names():
+                agent = flow.agents.get(name)
+                if agent is not None:
+                    models.append(f"{name} · {agent.llm.get_model()}")
+        body = Text.assemble(("✻ ", ACCENT), (title, "bold"), "\n\n",
+                             ("deployment ", "dim"), deployment.name,
+                             ("  flows ", "dim"), " → ".join(info.get("flows") or []) or "—", "\n",
+                             ("agents ", "dim"), ", ".join(dict.fromkeys(models)) or "—", "\n",
+                             ("project ", "dim"), shorten_home(deployment.root.resolve()))
+        self.console.print(Panel(body, border_style=ACCENT, padding=(0, 1), expand=False))
+        self.console.print(Text("  /help for commands · ctrl+c pauses a reply · ctrl+d quits", style="dim"))
+        unfinished = self._resumable()
+        if unfinished:
+            self.console.print(Text(f"  {len(unfinished)} unfinished run{'s' if len(unfinished) > 1 else ''}: /runs to "
+                                    f"see {'them' if len(unfinished) > 1 else 'it'}, /resume to carry on", style="yellow"))
+        self.console.print()
+
+    def run(self) -> None:
+        self.console.clear()
+        self.banner()
+        self._restore_parallel_runs()
+        deployment = self.deployment
+        node = deployment.config.nodes.get(self.node)
+        self.reports.title = str(node.params.get("title") or self.node) if node else self.node
+        # So a terminal that restarts can open this chat again, in the folder it was started in
+        self.reports.resume(restart_command(str(deployment.root), deployment.name), os.environ.get("MODULUS_CWD"))
+        self.reports.status("idle")
+        try:
+            if self._loop():
+                # Left on purpose (not the terminal closing): nothing to start again
+                self.reports.clear_resume()
+                default_hint = f"modulus run {deployment.name} --resume {{session}}"
+                hint_tpl = str(node.params.get("resume_command") or default_hint) if node else default_hint
+                self.console.print(Text("Resume this session with:", style="dim"))
+                self.console.print(hint_tpl.format(session=self.session_id))
+        finally:
+            self.reports.clear_status()
+
+    def _loop(self) -> bool:
+        """Read and handle messages until the user leaves. True when they chose to."""
+        interrupted = 0.0
+        while True:
+            with self._input_lock:
+                if self._selected_queued is not None:
+                    self._commit_selected_queued(delete_if_empty=False)
+                    self._selected_queued = None
+                    self._draft, self._saved_draft = self._saved_draft, ""
+                imm_cmd = self._immediate_commands.popleft() if self._immediate_commands else None
+                queued_text = self._queued.popleft() if (imm_cmd is None and self._queued) else None
+                if queued_text is not None:
+                    self._viewing_parallel = None
+            if imm_cmd is not None:
+                if not self.handle(self._pastes.expand(imm_cmd).strip()):
+                    return True
+                continue
+            if queued_text is not None:
+                text = queued_text
+                if text.strip():
+                    lines = text.splitlines() or [text]
+                    self.console.print(Text("> " + "\n  ".join(lines), style="bold"))
+                if not self.handle(self._pastes.expand(text).strip()):
+                    return True
+                continue
+            try:
+                text = self.read()
+            except KeyboardInterrupt:
+                if time.monotonic() - interrupted < 2:
+                    self.console.print()
+                    return True
+                interrupted = time.monotonic()
+                self.console.print(Text("\n  Press Ctrl+C again to quit", style="dim"))
+                continue
+            except EOFError:
+                text = None
+            if text is None:
+                self.console.print()
+                return True
+            if text == "\x00__view_parallel__":
+                self._watch_parallel_view()
+                continue
+            self._record_history(text.strip())
+            if not self.handle(text.strip()):
+                return True
+
+    def send(self, text: str):
+        """Send a message through the terminal node, showing what runs, then the reply."""
+        from modulus.core.sessions import record_session
+        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        record_session(self.deployment.name, ws, self.session_id, snippet=text)
+        reload = getattr(self.source, "reload", None)
+        if reload is not None:
+            result = reload()
+            if not result.get("ok"):
+                self.console.print(Text("  The files have problems, so this runs the previous version:", style="yellow"))
+                for problem in result.get("problems", []):
+                    self.console.print(Text("    " + problem, style="yellow"))
+            elif result.get("changed"):
+                self.console.print(Text(f"  Reloaded: {', '.join(result['changed'])}", style="dim"))
+        deployment = self.deployment
+        event = deployment.new_event(self.node)
+        if not self._limit(event):
+            return event
+        return self._watch(event, lambda activity: deployment.push(self.node, text, self.session_id, activity.on_event, event))
+
+    # ---------- spending ----------
+
+    def _limit(self, event) -> bool:
+        """Put this chat's limits on a request. False (and why) when the session's budget is used up."""
+        from modulus.core.resources.agent import Budget
+
+        if self.session_limit is not None:
+            left = self.session_limit - self.spent["cost"]
+            if left <= 0:
+                self.console.print(Text(f"  This chat's budget of {money(self.session_limit)} is used up "
+                                        f"({money(self.spent['cost'])} spent). /budget session <dollars> to raise it, "
+                                        f"or /budget session off", style="yellow"))
+                self.console.print()
+                return False
+            event.budget = Budget(left)
+        event.max_cost = self.request_limit
+        return True
+
+    def _count(self, activity: "Activity") -> None:
+        s = self.spent
+        s["cost"] += activity.cost
+        s["requests"] += 1
+        s["input"] += activity.input_tokens
+        s["output"] += activity.output_tokens
+        for agent, dollars in activity.cost_by_agent.items():
+            s["agents"][agent] = s["agents"].get(agent, 0.0) + dollars
+
+    def _watch(self, event, start):
+        """Run start(activity) in the background, showing its progress, then the reply."""
+        def _snapshot_input() -> Tuple[str, List[str], Optional[int], Dict[str, Any]]:
+            with self._input_lock:
+                return (
+                    self._draft,
+                    list(self._queued),
+                    self._selected_queued,
+                    {
+                        "cursor": self._cursor,
+                        "slash_idx": self._slash_idx,
+                        "slash_dismissed": self._slash_dismissed,
+                        "history_pos": (self._history_idx + 1, len(self._history)) if self._history_idx is not None else None,
+                        "btw": dict(self._btw_panel) if self._btw_panel else None,
+                        "parallel": self._parallel_snapshot(),
+                        "selected_parallel": self._selected_parallel,
+                        "viewing_parallel": self._viewing_parallel,
+                    },
+                )
+
+        input_box = _snapshot_input if self.console.is_terminal else None
+        activity = Activity(self.console, self.show_thinking, self.reports, input_box=input_box)
+        self._active_activity = activity
+        with self._input_lock:
+            self._in_watch = True
+        self.reports.status("working", "Working", force=True)
+        questions: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+
+        def ask(question: str, choices: Optional[List[str]]) -> str:
+            # From the request's thread: the main thread asks (it owns the screen and the keyboard)
+            asked = {"question": question, "choices": choices, "answer": None, "done": threading.Event()}
+            questions.put(asked)
+            asked["done"].wait()
+            return asked["answer"]
+
+        self._steer_now.clear()
+
+        def work(activity):
+            with asking(ask), steering(self._drain_interjections, self._steer_now):
+                start(activity)
+
+        worker = threading.Thread(target=work, args=(activity,), daemon=True)
+        worker.start()
+
+        fd = None
+        old_term = None
+        if self.interactive:
+            try:
+                import select
+                import termios
+                import tty
+                fd = sys.stdin.fileno()
+                old_term = termios.tcgetattr(fd)
+                tty.setcbreak(fd)
+                sys.stdout.write("\x1b[?2004h")
+                sys.stdout.flush()
+            except Exception:
+                fd, old_term = None, None
+
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+
+        def drain_questions(live):
+            while not questions.empty():
+                if fd is not None and old_term is not None:
+                    sys.stdout.write("\x1b[?2004l")
+                    sys.stdout.flush()
+                    termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
+                try:
+                    self._answer(questions.get(), live, activity, event)
+                finally:
+                    if fd is not None and old_term is not None:
+                        tty.setcbreak(fd)
+                        sys.stdout.write("\x1b[?2004h")
+                        sys.stdout.flush()
+
+        resized = threading.Event()
+        prev_sigwinch = None
+        if self.console.is_terminal and hasattr(signal, "SIGWINCH") and threading.current_thread() is threading.main_thread():
+            def _on_winch(_signum, _frame):
+                resized.set()
+            prev_sigwinch = signal.signal(signal.SIGWINCH, _on_winch)
+
+        def _handle_interrupt() -> bool:
+            """First Ctrl+C requests cooperative stop; a second Ctrl+C detaches from a stuck worker."""
+            if event.cancel.is_set():
+                if not event.error:
+                    event.error = {"stopped": True, "message": "Stopped by user"}
+                return True
+            event.cancel.set()
+            activity.stopping = True
+            return False
+
+        def wait(live=None):
+            last_size = (self.console.width, self.console.height)
+            while worker.is_alive():
+                try:
+                    cur_size = (self.console.width, self.console.height)
+                    if resized.is_set() or cur_size != last_size:
+                        resized.clear()
+                        last_size = cur_size
+                        if live is not None:
+                            _handle_live_resize(live, self.console, screen=False)
+                            live.refresh()
+                    drain_questions(live)
+                    if fd is not None:
+                        ready, _, _ = select.select([fd], [], [], 0.05)
+                        if ready and questions.empty():
+                            raw = os.read(fd, 4096)
+                            if raw:
+                                text = decoder.decode(raw)
+                                if "\x03" in text:
+                                    if _handle_interrupt():
+                                        break
+                                    text = text.replace("\x03", "")
+                                if text:
+                                    self._feed_key(text)
+                                    self._drain_immediate_commands(activity)
+                    else:
+                        worker.join(0.1)
+                    self._drain_immediate_commands(activity)
+                    if self._viewing_parallel is None:
+                        activity.flush_buffered()
+                    drain_questions(live)
+                except KeyboardInterrupt:
+                    if _handle_interrupt():
+                        break
+
+        try:
+            if self.console.is_terminal:
+                with Live(activity, console=self.console, refresh_per_second=10, transient=True,
+                          redirect_stdout=False, redirect_stderr=False) as live:
+                    wait(live)
+                    live.update(Text(""))
+            else:
+                # Into a file or a pipe: no status line, which would write a frame ten times a second
+                wait()
+        finally:
+            if prev_sigwinch is not None:
+                signal.signal(signal.SIGWINCH, prev_sigwinch)
+            self._active_activity = None
+            with self._input_lock:
+                self._in_watch = False
+                self._viewing_parallel = None
+                if self._selected_queued is not None:
+                    self._commit_selected_queued(delete_if_empty=False)
+                    self._selected_queued = None
+                    self._draft, self._saved_draft = self._saved_draft, ""
+            if fd is not None and old_term is not None:
+                sys.stdout.write("\x1b[?2004l")
+                sys.stdout.flush()
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
+        activity.flush_buffered()
+        self.last = event
+        self._count(activity)
+        self.print_reply(event, activity)
+        return event
+
+    def print_reply(self, event, activity: Activity) -> None:
+        elapsed = time.monotonic() - activity.started
+        if event.error and event.error.get("stopped"):
+            self.reports.status("idle", "Paused", force=True)
+        elif event.error:
+            self.reports.status("error", str(event.error.get("message", "Failed")), force=True)
+        else:
+            reply = next((l.strip(" #*") for l in str(event.response or "").splitlines() if l.strip()), "Done")
+            self.reports.status("done", reply, force=True)
+        if event.error and event.error.get("stopped"):
+            self.console.print(Text.assemble(("⏺ ", "yellow"), ("Paused", "bold yellow"),
+                                              (f" during {event.error['step']}" if event.error.get("step") else "", "dim"),
+                                              ("  /resume carries on from there", "dim")))
+        elif event.error:
+            where = f"  (flow {event.error['flow']}, step {event.error['step']})" if event.error.get("step") else ""
+            self.console.print(Text.assemble(("⏺ ", "red"), (event.error["message"], "red"), (where, "dim")))
+            self.console.print(Text("  Fix the cause, then /resume runs it again from that step", style="dim"))
+        elif not event.responded:
+            self.console.print(Text.assemble(("⏺ ", "yellow"), ("No reply: nothing in the deployment leads back to "
+                                                              f"the terminal node {self.node}", "yellow")))
+        else:
+            self.console.print()
+            grid = Table.grid(padding=(0, 1))
+            grid.add_column(width=1, no_wrap=True)
+            grid.add_column()
+            grid.add_row(Text("⏺", style=f"bold {ACCENT}"), Markdown(event.response or "*(empty answer)*"))
+            self.console.print(grid)
+        footer = [duration(elapsed), f"{activity.steps} step{'s' if activity.steps != 1 else ''}"]
+        if activity.input_tokens:
+            footer.append(f"{tokens(activity.input_tokens)} tokens sent")
+        if activity.output_tokens:
+            footer.append(f"{tokens(activity.output_tokens)} written")
+        if activity.cost:
+            footer.append(money(activity.cost))
+        footer.append("/trace for every step")
+        self.console.print(Text("  " + " · ".join(footer), style="dim"))
+        self.console.print()
+
+    # ---------- /trace ----------

@@ -1,0 +1,482 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import os
+import secrets
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from rich.padding import Padding
+from rich.panel import Panel
+from rich.rule import Rule
+from rich.table import Table
+from rich.text import Text
+
+from modulus.core.resources.llm.prices import money
+from modulus.core.resources.runtime.terminal.formatting import (
+    ACCENT,
+    DONE,
+    HELP,
+    NODE,
+    _safe_profile_value,
+    clip,
+    duration,
+    short_args,
+    shorten_home,
+    tokens,
+)
+from modulus.core.resources.runtime.terminal_protocols import restart_command
+
+
+class CommandsMixin:
+    def handle(self, text: str) -> bool:
+        """Run a message or a /command. Returns False to quit."""
+        if not text:
+            return True
+        if text.startswith("!"):
+            self.run_shell(text[1:].strip())
+            self.console.print()
+            return True
+        if text.startswith("/"):
+            command = text.split()[0].lower()
+            if command in ("/quit", "/exit", "/q"):
+                return False
+            if command == "/help":
+                for name, what in HELP:
+                    self.console.print(Text.assemble(("  " + name.ljust(11), "bold"), (what, "dim")))
+            elif command == "/new":
+                from modulus.core.sessions import record_session
+                self.session_id = secrets.token_hex(6)
+                ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+                record_session(self.deployment.name, ws, self.session_id)
+                self.console.print(Text("  New conversation", style="dim"))
+            elif command == "/compact":
+                self.compact()
+            elif command == "/sessions":
+                self.sessions_command(text.split()[1:])
+            elif command == "/thinking":
+                self.show_thinking = not self.show_thinking
+                self.console.print(Text(f"  Thinking is {'shown in full' if self.show_thinking else 'summarised'}", style="dim"))
+            elif command == "/trace":
+                self.print_trace()
+            elif command == "/budget":
+                self.budget_command(text.split()[1:])
+            elif command == "/cost":
+                self.print_cost()
+            elif command == "/profile":
+                self.profile_command(text.split()[1:])
+            elif command == "/rename":
+                self.rename_command(text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else "")
+            elif command == "/runs":
+                if text.split()[1:2] == ["delete"]:
+                    self.delete_runs(text.split()[2:])
+                else:
+                    self.print_runs()
+            elif command == "/undo":
+                self.undo()
+            elif command == "/resume":
+                self.resume(text.split()[1] if len(text.split()) > 1 else None)
+                return True
+            elif command == "/parallel":
+                arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+                self.parallel_command(arg)
+            elif command == "/dashboard":
+                self.dashboard_command()
+            elif command == "/btw":
+                arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+                self.btw_command(arg)
+            else:
+                self.console.print(Text(f"  Unknown command {command}: /help lists them", style="yellow"))
+            self.console.print()
+            return True
+        self.send(text)
+        return True
+
+    def dashboard_command(self) -> None:
+        """Open the fullscreen TUI dashboard showing machine stats, models/costs, and tasks/agents."""
+        from modulus.core.resources.runtime.dashboard import run_dashboard
+        run_dashboard(self)
+
+    def profile_command(self, args: List[str]) -> None:
+        """List [profile.<name>] tables from modulus.toml, or switch to one mid-session."""
+        set_profile = getattr(self.source, "set_profile", None)
+        if set_profile is None:
+            self.console.print(Text("  This deployment can't switch profiles while running", style="dim"))
+            return
+        if not args:
+            active = getattr(self.source, "profile", None)
+            try:
+                profiles = self.source.profiles() if hasattr(self.source, "profiles") else {}
+            except ValueError as e:
+                self.console.print(Text(f"  {e}", style="yellow"))
+                return
+            if not profiles:
+                self.console.print(Text("  No [profile.<name>] tables are defined in modulus.toml", style="dim"))
+                return
+            label = active if active is not None else "default"
+            self.console.print(Text(f"  Active profile: {label}", style="dim"))
+            if not self.interactive or self._in_watch:
+                for name in sorted(profiles):
+                    marker = "* " if name == active else "  "
+                    summary = ", ".join(f"{k}={_safe_profile_value(k, v)}" for k, v in profiles[name].items())
+                    self.console.print(Text.assemble(("  " + marker + name, "bold" if name == active else ""),
+                                                     ("  " + summary, "dim")))
+                return
+            options: List[Tuple[Optional[str], str]] = [
+                (None, "default ([vars] in modulus.toml)" + (" (active)" if active is None else "")),
+            ]
+            for name in sorted(profiles):
+                summary = ", ".join(f"{k}={_safe_profile_value(k, v)}" for k, v in profiles[name].items())
+                tag = " (active)" if name == active else ""
+                options.append((name, f"{name}{tag}" + (f"  {summary}" if summary else "")))
+            labels = [opt[1] for opt in options]
+            try:
+                picked = self._choose(labels, allow_other=False)
+            except KeyboardInterrupt:
+                return
+            if picked is None or picked not in labels:
+                return
+            target = options[labels.index(picked)][0]
+        else:
+            target = None if args[0].lower() in ("default", "none", "off", "reset") else args[0]
+        result = set_profile(target)
+        if result.get("ok"):
+            if target is None:
+                self.console.print(Text("  Switched to default profile ([vars] in modulus.toml)", style="dim"))
+            else:
+                self.console.print(Text(f"  Switched to profile '{target}'", style="dim"))
+            return
+        for problem in result.get("problems", ["couldn't switch profile"]):
+            self.console.print(Text(f"  {problem}", style="yellow"))
+
+    def undo(self) -> None:
+        """
+        Take back the last request: its turns leave the conversation memories, and the terminal node's
+        `undo` function (a deployment's own, like the coder's, which puts changed files back) runs.
+        """
+        if self.last is None:
+            self.console.print(Text("  Nothing to undo yet", style="dim"))
+            return
+        deployment = self.deployment
+        since = self.last.started
+        node = deployment.config.nodes.get(self.node)
+        hook = node.params.get("undo") if node is not None else None
+        if hook:
+            from modulus.core.build import load_function
+            try:
+                said = load_function(str(hook))(since)
+                if said:
+                    self.console.print(Text("  " + str(said).replace("\n", "\n  ")))
+            except Exception as e:
+                self.console.print(Text(f"  Files weren't put back: {e}", style="yellow"))
+        forgotten = 0
+        seen = set()
+        for memories in deployment.memories.values():
+            for memory in memories.values():
+                if id(memory) not in seen and hasattr(memory, "forget_since"):
+                    seen.add(id(memory))
+                    forgotten += memory.forget_since(self.session_id, since)
+        self.console.print(Text(f"  Forgot the last request ({forgotten} saved turn{'s' if forgotten != 1 else ''})", style="dim"))
+        self.last = None
+
+    def run_shell(self, command: str, timeout: float = 120.0) -> None:
+        """Run a shell command directly in the workspace without a model turn (!command)."""
+        import signal
+        import subprocess
+        if not command:
+            self.console.print(Text("  Usage: !command (runs a shell command directly in this folder)", style="dim"))
+            return
+        cwd = os.environ.get("MODULUS_CWD") or os.getcwd()
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+        timed_out = threading.Event()
+
+        def _kill_group():
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                return
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+
+        def _on_timeout():
+            timed_out.set()
+            _kill_group()
+
+        timer = threading.Timer(timeout, _on_timeout)
+        timer.daemon = True
+        timer.start()
+        try:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                self.console.print(Text("  " + raw.rstrip("\r\n")))
+            proc.wait()
+        except KeyboardInterrupt:
+            _kill_group()
+            self.console.print(Text("  Stopped", style="yellow"))
+            return
+        finally:
+            timer.cancel()
+            if proc.stdout is not None:
+                proc.stdout.close()
+        if timed_out.is_set():
+            self.console.print(Text(f"  Timed out after {int(timeout)}s", style="yellow"))
+        elif proc.returncode != 0:
+            self.console.print(Text(f"  exit {proc.returncode}", style="yellow"))
+
+    def compact(self) -> None:
+        """Collapse older turns in every conversation memory for this session."""
+        compacted = 0
+        seen = set()
+        for memories in self.deployment.memories.values():
+            for memory in memories.values():
+                if id(memory) not in seen and hasattr(memory, "compact"):
+                    seen.add(id(memory))
+                    compacted += memory.compact(self.session_id)
+        if compacted:
+            self.console.print(Text(f"  Compacted {compacted} older turn{'s' if compacted != 1 else ''}", style="dim"))
+        else:
+            self.console.print(Text("  Nothing to compact yet", style="dim"))
+
+    def sessions_command(self, args: list) -> None:
+        """List recent sessions for this folder, or switch to one by number or id."""
+        from modulus.core.sessions import find_session, list_sessions, session_label
+        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        entries = list_sessions(self.deployment.name, ws)
+        if not entries:
+            self.console.print(Text("  No saved sessions for this folder yet", style="dim"))
+            return
+        if args and args[0] in ("delete", "rename"):
+            self._manage_sessions(args, entries, ws)
+            return
+        if args:
+            pick = args[0]
+            found = find_session(entries, pick)
+            chosen = found["id"] if found else None
+            if chosen is None:
+                self.console.print(Text(f"  No session matching {pick!r}", style="yellow"))
+                return
+            from modulus.core.sessions import record_session
+            self.session_id = chosen
+            self._restore_parallel_runs()
+            record_session(self.deployment.name, ws, chosen)
+            self.console.print(Text(f"  Switched to session {chosen}", style="dim"))
+            return
+        for i, e in enumerate(entries[:10], 1):
+            mark = " (current)" if e["id"] == self.session_id else ""
+            when = f"  {e['updated']}" if e.get("updated") else ""
+            snip = f"  {session_label(e)}" if session_label(e) else ""
+            self.console.print(Text(f"  {i}. {e['id']}{when}{snip}{mark}", style="bold" if mark else "dim"))
+
+    def _manage_sessions(self, args: list, entries: list, ws: str) -> None:
+        """/sessions delete <number, id or all> and /sessions rename <number or id> <name>."""
+        from modulus.core.sessions import delete_session, find_session, rename_session
+        name = self.deployment.name
+        if args[0] == "rename":
+            found = find_session(entries, args[1]) if len(args) > 1 else None
+            if found is None or len(args) < 3:
+                self.console.print(Text("  Use /sessions rename <number or id> <name>", style="yellow"))
+                return
+            rename_session(name, ws, found["id"], " ".join(args[2:]))
+            self.console.print(Text(f"  Renamed session {found['id']}", style="dim"))
+            return
+        if len(args) < 2:
+            self.console.print(Text("  Use /sessions delete <number, id or all>", style="yellow"))
+            return
+        if args[1] == "all":
+            doomed = list(entries)
+        else:
+            found = find_session(entries, args[1])
+            if found is None:
+                self.console.print(Text(f"  No session matching {args[1]!r}", style="yellow"))
+                return
+            doomed = [found]
+        for entry in doomed:
+            delete_session(name, ws, entry["id"])
+            self._clear_memories(entry["id"])
+        self.console.print(Text(f"  Deleted {len(doomed)} session{'s' if len(doomed) != 1 else ''}", style="dim"))
+        if any(e["id"] == self.session_id for e in doomed):
+            from modulus.core.sessions import record_session
+            self.session_id = secrets.token_hex(6)
+            record_session(name, ws, self.session_id)
+            self.console.print(Text("  That was this conversation: started a new one", style="dim"))
+
+    def _clear_memories(self, session_id: str) -> None:
+        """Drop a session's turns from every conversation memory."""
+        seen = set()
+        for memories in self.deployment.memories.values():
+            for memory in memories.values():
+                if id(memory) not in seen and hasattr(memory, "clear"):
+                    seen.add(id(memory))
+                    memory.clear(session_id)
+
+    def rename_command(self, name: str) -> None:
+        """/rename <name>: name this conversation, so /sessions shows it instead of the first message."""
+        from modulus.core.sessions import record_session, rename_session
+        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        if not name.strip():
+            self.console.print(Text("  Use /rename <name>", style="yellow"))
+            return
+        record_session(self.deployment.name, ws, self.session_id)
+        rename_session(self.deployment.name, ws, self.session_id, name)
+        self.console.print(Text(f"  Renamed this conversation to {' '.join(name.split())[:60]!r}", style="dim"))
+
+    def delete_runs(self, args: list) -> None:
+        """/runs delete <number, id or all>: forget unfinished runs (the numbers /runs shows)."""
+        runs = self._resumable()
+        if not args:
+            self.console.print(Text("  Use /runs delete <number, id or all>", style="yellow"))
+            return
+        if args[0] == "all":
+            doomed = runs
+        else:
+            wanted = args[0]
+            if wanted.isdigit() and 1 <= int(wanted) <= len(runs) and len(wanted) < 4:
+                doomed = [runs[int(wanted) - 1]]
+            else:
+                doomed = [r for r in runs if r.id.startswith(wanted)][:1]
+        if not doomed:
+            self.console.print(Text("  No matching unfinished run: /runs lists them", style="yellow"))
+            return
+        for record in doomed:
+            record.remove()
+        self.console.print(Text(f"  Deleted {len(doomed)} run{'s' if len(doomed) != 1 else ''}", style="dim"))
+
+    def budget_command(self, args: List[str]) -> None:
+        def amount(word: str) -> Optional[float]:
+            if word.lower() in ("off", "none", "0"):
+                return None
+            value = float(word.lstrip("$"))
+            if value <= 0:
+                raise ValueError
+            return value
+        try:
+            if args and args[0].lower() == "session":
+                if len(args) > 1:
+                    self.session_limit = amount(args[1])
+            elif args:
+                self.request_limit = amount(args[0])
+        except ValueError:
+            self.console.print(Text("  Use /budget 5, /budget session 20, or /budget off", style="yellow"))
+            return
+        per = money(self.request_limit) if self.request_limit is not None else "the flow's own max_cost"
+        session = (f"{money(self.session_limit)}, {money(self.spent['cost'])} spent so far"
+                   if self.session_limit is not None else f"no limit ({money(self.spent['cost'])} spent so far)")
+        self.console.print(Text.assemble(("  Each reply may cost ", "dim"), (per, "bold"), (" · this chat: ", "dim"),
+                                         (session, "bold")))
+
+    def print_cost(self) -> None:
+        s = self.spent
+        if not s["requests"]:
+            self.console.print(Text("  Nothing spent yet", style="dim"))
+            return
+        self.console.print(Text.assemble(("  This chat: ", "dim"), (money(s["cost"]), "bold"),
+                                         (f" over {s['requests']} repl{'y' if s['requests'] == 1 else 'ies'} · "
+                                          f"{tokens(s['input'])} tokens sent, {tokens(s['output'])} written", "dim")))
+        for agent, dollars in sorted(s["agents"].items(), key=lambda x: -x[1]):
+            share = dollars * 100 / s["cost"] if s["cost"] else 0
+            self.console.print(Text(f"    {agent:<16} {money(dollars):>8}  {share:3.0f}%", style="dim"))
+
+    def _resumable(self):
+        try:
+            return self.deployment.run_store.resumable()
+        except Exception:
+            return []
+
+    def print_runs(self) -> None:
+        runs = self._resumable()
+        if not runs:
+            self.console.print(Text("  No unfinished runs", style="dim"))
+            return
+        for n, record in enumerate(runs, 1):
+            info = record.describe()
+            when = time.strftime("%b %d %H:%M", time.localtime(info["started"] or 0))
+            self.console.print(Text.assemble((f"  {n}. ", "bold"), (info["id"][:8], ACCENT), (f"  {info['status']}", "yellow"),
+                                             (f"  {when}", "dim"), (f"  at {info['step']}" if info.get("step") else "", "dim")))
+            self.console.print(Text("     " + clip(info["text"], max(self.console.width - 8, 10)), style="dim"))
+        self.console.print(Text("  /resume to carry on with the first, /resume <number or id> for another", style="dim"))
+
+    def resume(self, which: Optional[str] = None):
+        """Carry on with a paused, failed or cut-off run, from the step it was on."""
+        record = self.deployment.run_store.find(which)
+        if record is None:
+            self.console.print(Text(f"  No unfinished run {which!r}: /runs lists them" if which else "  No unfinished runs",
+                                    style="yellow"))
+            self.console.print()
+            return None
+        info = record.describe()
+        self.console.print(Text.assemble(("  Resuming ", "dim"), (record.id[:8], ACCENT),
+                                         (f" from {info['step']}" if info.get("step") else "", "dim"), (": ", "dim"),
+                                         (clip(info["text"], max(self.console.width - 40, 10)), "")))
+        if record.data.get("session_id"):
+            self.session_id = record.data["session_id"]
+        deployment = self.deployment
+        event = deployment.new_event(record.data["node"])
+        if not self._limit(event):
+            return None
+        return self._watch(event, lambda activity: deployment.resume(record.id, activity.on_event, event))
+
+    def print_trace(self) -> None:
+        if self.last is None or not self.last.trace:
+            self.console.print(Text("  Nothing to show yet: send a message first", style="dim"))
+            return
+        for flow in self.last.trace:
+            self.console.print(Rule(Text(f"flow {flow['flow']}", style="bold"), style="dim", align="left"))
+            for entry in flow.get("steps") or []:
+                self._trace_step(entry, 0)
+
+    def _trace_step(self, st: Dict[str, Any], depth: int) -> None:
+        pad = lambda r, extra=0: Padding(r, (0, 0, 0, depth * 2 + extra))
+        if st.get("step") is None:
+            self.console.print(pad(Text(str(st.get("error")), style="red")))
+            return
+        name = st.get("agent") or st["step"]
+        details = [d for d in [
+            f"as {st['step']}" if st.get("agent") and st["step"] != st.get("agent") else None,
+            st.get("model") or (st.get("type") if not st.get("agent") else None),
+            f"round {st['round']}" if (st.get("round") or 1) > 1 else None,
+            duration(st.get("elapsed", 0)),
+            f"context {tokens(st['tokens']['context_used'])}/{tokens(st['tokens']['context'])}"
+            if st.get("tokens") and st["tokens"].get("context") else None,
+        ] if d]
+        self.console.print(pad(Text.assemble(("⏺ ", ACCENT), (name, "bold"), ("  " + " · ".join(details), "dim"))))
+        if st.get("thinking"):
+            self.console.print(pad(Text("✻ " + clip(st["thinking"], 300), style="dim italic"), 2))
+        for call in st.get("tool_calls") or []:
+            self.console.print(pad(Text.assemble(("⏺ ", "red" if call.get("is_error") else "green"), (call["name"], "bold"),
+                                                 f"({short_args(call.get('arguments'))})"), 2))
+            result = str(call.get("result") or "").strip().splitlines()
+            shown = "\n".join(result[:6]) + (f"\n… +{len(result) - 6} lines" if len(result) > 6 else "")
+            self.console.print(pad(Text("⎿  " + (shown or "(nothing)"), style="dim"), 4))
+        for warning in st.get("warnings") or []:
+            self.console.print(pad(Text("⚠ " + warning, style="yellow"), 2))
+        if st.get("error"):
+            self.console.print(pad(Text("✕ " + st["error"], style="red"), 2))
+        for inner in st.get("trace") or []:
+            self._trace_step(inner, depth + 1)
+        output = str(st.get("output") or "").strip()
+        if output:
+            lines = output.splitlines()
+            shown = "\n".join(lines[:20]) + (f"\n… +{len(lines) - 20} lines" if len(lines) > 20 else "")
+            self.console.print(pad(Text(shown), 2))
+        if st.get("route"):
+            to = "done" if st["route"]["to"] == "@exit" else st["route"]["to"]
+            self.console.print(pad(Text.assemble(("⎿  ", "dim"), (st["route"]["label"], f"bold {ACCENT}"), f" → {to}",
+                                                 (f"  ({st['route']['how']})", "dim")), 2))
+        elif st.get("next"):
+            self.console.print(pad(Text("⎿  → " + ", ".join(st["next"]), style="dim"), 2))

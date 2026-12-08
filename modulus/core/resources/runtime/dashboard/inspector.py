@@ -1,0 +1,282 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Deployment/chat inspection and action application for the TUI dashboard."""
+from __future__ import annotations
+
+import time
+from typing import Any, Dict, List, Optional, Protocol, Tuple
+
+from modulus.core.resources.llm.prices import price_for
+from modulus.core.resources.runtime.dashboard.telemetry import _clip
+
+
+class DashboardChatProtocol(Protocol):
+    """Narrow interface that dashboard reads/updates on TerminalChat."""
+
+    deployment: Any
+    spent: Dict[str, Any]
+    session_limit: Optional[float]
+    request_limit: Optional[float]
+    session_id: str
+    console: Any
+    _active_activity: Any
+    _input_lock: Any
+    _parallel_runs: Dict[Any, Dict[str, Any]]
+    _selected_parallel: Any
+    _viewing_parallel: Any
+
+    def _parallel_snapshot(self) -> List[Dict[str, Any]]: ...
+    def _watch_parallel_view(self) -> None: ...
+
+
+def _provider_name(agent: Any) -> str:
+    llm = getattr(agent, "llm", None)
+    if llm is None:
+        return "unknown"
+    provider = getattr(llm, "provider", None)
+    if provider is not None:
+        cfg = getattr(provider, "config", None)
+        if cfg is not None and getattr(cfg, "type", None):
+            return str(cfg.type)
+        name = type(provider).__name__
+        if name.endswith("Provider"):
+            name = name[:-8]
+        return name.lower() or "unknown"
+    name = type(llm).__name__
+    if name.endswith("LLM"):
+        name = name[:-3]
+    return name.lower() or "unknown"
+
+
+def _agent_model(agent: Any) -> str:
+    llm = getattr(agent, "llm", None)
+    if llm is None:
+        return "unknown"
+    if hasattr(llm, "get_model"):
+        try:
+            return str(llm.get_model())
+        except Exception:
+            pass
+    return str(getattr(llm, "model", "unknown"))
+
+
+def _iter_deployment_agents(deployment: Any) -> List[Tuple[str, Any]]:
+    """Collect all agents across flows, nested subflows, and AgentTool subagents."""
+    found: List[Tuple[str, Any]] = []
+    seen_agents = set()
+    seen_flows = set()
+
+    def _visit_agent(name: str, agent: Any) -> None:
+        if agent is None or name in seen_agents:
+            return
+        seen_agents.add(name)
+        found.append((name, agent))
+        for tool in getattr(agent, "tools", None) or ():
+            sub_agent = getattr(tool, "agent", None)
+            if sub_agent is not None:
+                sub_name = getattr(sub_agent, "name", None) or getattr(tool, "name", None) or "subagent"
+                _visit_agent(str(sub_name), sub_agent)
+
+    def _visit_flow(flow: Any) -> None:
+        if flow is None or id(flow) in seen_flows:
+            return
+        seen_flows.add(id(flow))
+        for agent_name, agent in (getattr(flow, "agents", None) or {}).items():
+            _visit_agent(str(agent_name), agent)
+        for subflow in (getattr(flow, "subflows", None) or {}).values():
+            _visit_flow(subflow)
+
+    for flow in (getattr(deployment, "flows", None) or {}).values():
+        _visit_flow(flow)
+    return found
+
+
+def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> Dict[str, Any]:
+    """Collect configured providers, models, pricing, and session/live token & cost usage."""
+    deployment = getattr(chat, "deployment", None)
+    prices_table = getattr(deployment, "prices", None) if deployment is not None else None
+
+    spent = getattr(chat, "spent", None) or {}
+    agent_costs: Dict[str, float] = dict(spent.get("agents") or {})
+    total_cost = float(spent.get("cost") or 0.0)
+    total_input = int(spent.get("input") or 0)
+    total_output = int(spent.get("output") or 0)
+    total_requests = int(spent.get("requests") or 0)
+
+    active = getattr(chat, "_active_activity", None)
+    if active is not None:
+        alock = getattr(active, "lock", None)
+        if alock is not None:
+            with alock:
+                a_cost = float(getattr(active, "cost", 0.0) or 0.0)
+                a_in = int(getattr(active, "input_tokens", 0) or 0)
+                a_out = int(getattr(active, "output_tokens", 0) or 0)
+                a_by_agent = dict(getattr(active, "cost_by_agent", None) or {})
+        else:
+            a_cost = float(getattr(active, "cost", 0.0) or 0.0)
+            a_in = int(getattr(active, "input_tokens", 0) or 0)
+            a_out = int(getattr(active, "output_tokens", 0) or 0)
+            a_by_agent = dict(getattr(active, "cost_by_agent", None) or {})
+        total_cost += a_cost
+        total_input += a_in
+        total_output += a_out
+        for name, c in a_by_agent.items():
+            agent_costs[name] = agent_costs.get(name, 0.0) + float(c or 0.0)
+
+    parallel_tasks: List[Dict[str, Any]] = []
+    lock = getattr(chat, "_input_lock", None)
+    if lock is not None and hasattr(chat, "_parallel_snapshot"):
+        with lock:
+            parallel_tasks = chat._parallel_snapshot()
+    for t in parallel_tasks:
+        total_cost += float(t.get("cost") or 0.0)
+        total_input += int(t.get("input_tokens") or 0)
+        total_output += int(t.get("output_tokens") or 0)
+
+    rows: List[Dict[str, Any]] = []
+    seen_agents = set()
+    for agent_name, agent in _iter_deployment_agents(deployment):
+        seen_agents.add(agent_name)
+        provider = _provider_name(agent)
+        model = _agent_model(agent)
+        llm = getattr(agent, "llm", None)
+        params = getattr(llm, "params", None) or {}
+        price = price_for(model, params, prices_table)
+        rows.append({
+            "agent": agent_name,
+            "provider": provider,
+            "model": model,
+            "price": price,
+            "cost": agent_costs.get(agent_name, 0.0),
+        })
+
+    # Include any agent that incurred cost even if not in top-level flow.agents
+    for agent_name, c in agent_costs.items():
+        if agent_name not in seen_agents:
+            rows.append({
+                "agent": agent_name,
+                "provider": "—",
+                "model": "—",
+                "price": None,
+                "cost": c,
+            })
+
+    return {
+        "rows": rows,
+        "total_cost": total_cost,
+        "total_input": total_input,
+        "total_output": total_output,
+        "total_requests": total_requests,
+        "session_limit": getattr(chat, "session_limit", None),
+        "request_limit": getattr(chat, "request_limit", None),
+    }
+
+
+def collect_dashboard_items(chat: DashboardChatProtocol | Any) -> List[Dict[str, Any]]:
+    """Build the navigable list of active agents/subagents and parallel tasks."""
+    items: List[Dict[str, Any]] = []
+    active = getattr(chat, "_active_activity", None)
+    running_agents: List[Any] = []
+    if active is not None:
+        alock = getattr(active, "lock", None)
+        if alock is not None:
+            with alock:
+                running_agents = list(getattr(active, "running", None) or [])
+        else:
+            running_agents = list(getattr(active, "running", None) or [])
+
+    # 1. Active agents & subagents
+    for idx, state in enumerate(running_agents):
+        depth = int(getattr(state, "depth", 0) or 0)
+        name = getattr(state, "name", None) or getattr(state, "step", "agent")
+        tool = getattr(state, "tool", None)
+        doing = f"running {tool}" if tool else (f"turn {state.turn}" if getattr(state, "turn", 0) else "working")
+        snippet = getattr(state, "text", "") or getattr(state, "thinking", "") or doing
+        items.append({
+            "kind": "agent",
+            "id": idx,
+            "title": f"{'subagent' if depth > 0 else 'agent'} {name}",
+            "status": "running",
+            "doing": doing,
+            "snippet": _clip(snippet, 120),
+            "elapsed": time.monotonic() - getattr(state, "started", time.monotonic()),
+            "tokens": int(getattr(state, "output_tokens", 0) or 0),
+            "cost": float(getattr(state, "cost", 0.0) or 0.0),
+            "depth": depth + 1,
+        })
+
+    # 2. Parallel tasks
+    parallel_tasks: List[Dict[str, Any]] = []
+    lock = getattr(chat, "_input_lock", None)
+    if lock is not None and hasattr(chat, "_parallel_snapshot"):
+        with lock:
+            parallel_tasks = chat._parallel_snapshot()
+
+    for t in parallel_tasks:
+        status = t.get("status") or "running"
+        doing = t.get("doing") or status
+        live_text = (t.get("live_text") or "").strip()
+        result = (t.get("result") or "").strip()
+        error = (t.get("error") or "").strip()
+        events = t.get("events") or []
+        if status == "error" and error:
+            snippet = error
+        elif status == "done" and result:
+            snippet = result
+        elif live_text:
+            snippet = live_text.splitlines()[-1]
+        elif events:
+            snippet = events[-1]
+        else:
+            snippet = t.get("prompt") or ""
+
+        items.append({
+            "kind": "parallel",
+            "id": t["id"],
+            "title": f"parallel #{t['id']} · {_clip(t.get('prompt') or '', 42)}",
+            "status": status,
+            "doing": doing,
+            "snippet": _clip(snippet, 120),
+            "elapsed": float(t.get("elapsed") or 0.0),
+            "tokens": int(t.get("output_tokens") or 0),
+            "cost": float(t.get("cost") or 0.0),
+            "depth": 0,
+        })
+
+    return items
+
+
+def apply_dashboard_action(chat: DashboardChatProtocol | Any, action: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Apply the selected dashboard action to TerminalChat. Returns 'parallel_view' if idle chat should open it."""
+    if not action or action.get("action") != "open":
+        return None
+    item = action.get("item") or {}
+    kind = item.get("kind")
+    if kind == "parallel":
+        pid = item.get("id")
+        with chat._input_lock:
+            chat._selected_parallel = pid
+            chat._viewing_parallel = pid
+        if getattr(chat, "_active_activity", None) is None and hasattr(chat, "_watch_parallel_view"):
+            return "parallel_view"
+        return "parallel_active"
+    if kind == "agent":
+        active = getattr(chat, "_active_activity", None)
+        if active is not None:
+            with chat._input_lock:
+                chat._viewing_parallel = None
+            with active.lock:
+                idx = item.get("id")
+                if isinstance(idx, int) and 0 <= idx < len(active.running):
+                    active.view_index = idx
+        return "agent"
+    # Main session
+    with chat._input_lock:
+        chat._viewing_parallel = None
+    active = getattr(chat, "_active_activity", None)
+    if active is not None:
+        with active.lock:
+            active.view_index = None
+    return "main"

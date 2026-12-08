@@ -1,0 +1,279 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import json
+import math
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, List, Optional, Tuple
+
+from rich.console import Console
+from rich.text import Text
+
+from modulus.core.resources.flow import ROUTE_LINE
+
+# Colors, chosen to read on dark and light terminals alike: agents in the accent, steps without a model in
+# blue, tools in green; added and removed lines with their own background (and foreground, so the text stays
+# readable whatever the terminal's own colors are)
+ACCENT = "#d97757"
+NODE = "#5f9ed7"
+TOOL = "#5faf5f"
+DONE = "#5faf5f"
+ADDED = "#e3f7e3 on #1e4d2b"
+REMOVED = "#fbe3e3 on #5c2328"
+# Lines of a change shown in the chat (the rest is summarized), and of a new file
+DIFF_LINES = 40
+NEW_FILE_LINES = 12
+
+
+def _handle_live_resize(live: Any, console: Console, *, screen: bool = False) -> None:
+    """Reset Rich Live cursor/screen state on terminal resize so reflowed lines don't leave ghosts."""
+    live_render = getattr(live, "_live_render", None)
+    shape = getattr(live_render, "_shape", None) if live_render is not None else None
+    if screen:
+        if getattr(console, "is_terminal", False):
+            sys.stdout.write("\x1b[2J\x1b[H")
+            sys.stdout.flush()
+        if live_render is not None and hasattr(live_render, "_shape"):
+            live_render._shape = None
+    elif shape is not None and getattr(console, "is_terminal", False):
+        old_w, old_h = shape
+        new_w = max(getattr(console, "width", 0), 1)
+        new_h = max(getattr(console, "height", 1), 1)
+        extra = 2 * (math.ceil(old_w / new_w) - 1) if old_w > new_w else 0
+        rows_up = min(max(old_h - 1 + extra, 0), max(new_h - 1, 0))
+        sys.stdout.write("\r\x1b[2K" + ("\x1b[1A\x1b[2K" * rows_up) + "\x1b[J")
+        sys.stdout.flush()
+        if hasattr(live_render, "_shape"):
+            live_render._shape = None
+HELP = [
+    ("/new", "start a new conversation (agents with conversation memory forget this one)"),
+    ("/compact", "shorten older turns in conversation memory so later turns use fewer tokens"),
+    ("/sessions", "list recent conversations in this folder, switch to one (/sessions <number or id>), or /sessions delete <number, id or all>"),
+    ("/rename", "name this conversation (/rename <name>), or another one (/sessions rename <number or id> <name>)"),
+    ("!command", "run a shell command directly in this folder without a model turn"),
+    ("/trace", "every step of the last reply: inputs, tool calls, outputs and routes"),
+    ("/runs", "runs that were paused (Ctrl+C), failed, or cut off when modulus stopped (/runs delete <number, id or all> forgets them)"),
+    ("/resume", "carry on with the latest of those runs from the step it was on (/resume <id or number> for another)"),
+    ("/parallel", "run or manage background tasks: /parallel <prompt>, /parallel #id, /parallel stop #id, /parallel clear (↓ selects below input)"),
+    ("/dashboard", "open the fullscreen TUI dashboard (machine stats, models/costs, and navigable tasks/agents)"),
+    ("/btw", "ask a quick side question in the background without interrupting or adding to this conversation"),
+    ("/thinking", "show the models' thinking in full, or just how long they thought"),
+    ("/budget", "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"),
+    ("/cost", "what this chat has cost so far, by agent"),
+    ("/profile", "list or switch [profile.<name>] from modulus.toml (/profile <name>, or /profile default)"),
+    ("/undo", "take back the last request: the agents forget it, and files it changed are put back (when the deployment can)"),
+    ("/help", "this list"),
+    ("/quit", "leave (or Ctrl+D)"),
+]
+LIVE_LINES = 4      # lines of what the model is writing shown above the status line
+
+
+def duration(seconds: float) -> str:
+    """0s, 59s, 1m 5s, 1h 2m: how long something took, to the second."""
+    total = int(round(max(0.0, seconds)))
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        return f"{total // 60}m {total % 60}s"
+    return f"{total // 3600}h {total % 3600 // 60}m"
+
+
+def clip(text: str, width: int) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+_LIVE_INLINE_RE = re.compile(r"\*\*([^\n*]+?)\*\*|`([^\n`]+?)`")
+
+
+def _format_live_line(line: str, base_style: str) -> Text:
+    """Format inline **bold** (removing markers, without dim) and `code` spans in a live line."""
+    out = Text()
+    pos = 0
+    for m in _LIVE_INLINE_RE.finditer(line):
+        if m.start() > pos:
+            out.append(line[pos:m.start()], style=base_style)
+        if m.group(1) is not None:
+            out.append(m.group(1), style="bold")
+        else:
+            out.append(m.group(2), style="bold cyan")
+        pos = m.end()
+    if pos < len(line):
+        out.append(line[pos:], style=base_style)
+    return out
+
+
+def _match_slash_commands(prefix: str) -> List[Tuple[str, str, int, int]]:
+    """Return (cmd, desc, match_start, match_end) for HELP commands starting with '/'."""
+    if not prefix.startswith("/") or " " in prefix:
+        return []
+    pref_matches: List[Tuple[str, str, int, int]] = []
+    sub_matches: List[Tuple[str, str, int, int]] = []
+    q = prefix.lower()
+    for cmd, desc in HELP:
+        if not cmd.startswith("/"):
+            continue
+        low = cmd.lower()
+        if low.startswith(q):
+            pref_matches.append((cmd, desc, 0, len(prefix)))
+        elif len(q) > 1:
+            idx = low.find(q[1:], 1)
+            if idx != -1:
+                sub_matches.append((cmd, desc, idx, idx + len(q) - 1))
+    return pref_matches + sub_matches
+
+
+PROGRESS_LINE = re.compile(r"^([.sFxEX·•█▓▒░=#-]+)\s+(\[\s*(\d{1,3})%\s*\]|(\d{1,3})%)$")
+
+
+def append_log(line: Text, log: str, width: int) -> None:
+    """Append a command's latest output line; fill progress bars in green proportionally."""
+    text = " ".join(str(log).split())
+    m = PROGRESS_LINE.match(text)
+    if m:
+        bar, label = m.group(1), m.group(2)
+        pct = min(100, int(m.group(3) or m.group(4)))
+        max_bar = max(1, width - len(label) - 1)
+        if len(bar) > max_bar:
+            bar = bar[:max_bar]
+        filled = round(len(bar) * pct / 100)
+        line.append("\n  ")
+        if filled:
+            line.append(bar[:filled], style=DONE)
+        if filled < len(bar):
+            line.append(bar[filled:], style="dim")
+        line.append(f" {label}", style="dim")
+        return
+    line.append(f"\n  {clip(text, width)}", style="dim italic")
+
+
+# Arguments that say what a call is about, shown alone like Claude Code's Write(path)
+PRIMARY_ARGS = ("path", "file", "filename", "url", "command", "query", "name", "city")
+JSON_STRING_FIELD = re.compile(r'"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def short_args(arguments: Any, width: int = 90) -> str:
+    """A tool call's arguments in one line: its path (or the like) alone, a lone value, or key=value pairs."""
+    try:
+        value = json.loads(arguments) if isinstance(arguments, str) else arguments
+    except ValueError:
+        # Cut short on the way here (long file contents): find its fields in the text that arrived
+        fields = dict(JSON_STRING_FIELD.findall(str(arguments)))
+        value = fields or None
+        if value is None:
+            return clip(arguments, width)
+    if isinstance(value, dict):
+        primary = next((value[k] for k in PRIMARY_ARGS if isinstance(value.get(k), str)), None)
+        if primary is not None:
+            return clip(primary, width) + (", …" if len(value) > 1 else "")
+        if len(value) == 1 and isinstance(next(iter(value.values())), (str, int, float)):
+            return clip(next(iter(value.values())), width)
+        return clip(", ".join(f"{k}={v if isinstance(v, str) else json.dumps(v)}" for k, v in value.items()), width)
+    return clip(json.dumps(value), width)
+
+
+def tokens(n: Optional[int]) -> str:
+    n = n or 0
+    return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
+
+
+def shorten_home(path) -> str:
+    text, home = str(path), str(Path.home())
+    return "~" + text[len(home):] if text == home or text.startswith(home + "/") else text
+
+
+def without_route(text: str) -> str:
+    return ROUTE_LINE.sub("", text or "").strip()
+
+
+HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def diff_lines(diff: str, width: int, limit: int = DIFF_LINES) -> Tuple[List[Text], int, int]:
+    """
+    A unified diff as lines to print: each with its line number (the old file's for a removed line, the
+    new file's otherwise), a + or -, and a background for changes. Returns the lines (cut at `limit`, with a
+    note of the rest), and how many lines were added and removed.
+    """
+    rows: List[Text] = []
+    added = removed = 0
+    old = new = 0
+    body = [l for l in diff.splitlines() if not l.startswith(("--- ", "+++ "))]
+    changes = [l for l in body if not HUNK.match(l)]
+    # A new file is all additions: its first lines are enough to see what it is
+    created = bool(changes) and all(l.startswith("+") for l in changes)
+    cap = NEW_FILE_LINES if created else limit
+    shown = 0
+    for line in body:
+        match = HUNK.match(line)
+        if match:
+            old, new = int(match.group(1)), int(match.group(2))
+            if rows and shown < cap:
+                rows.append(Text("     ⋮", style="dim"))
+            continue
+        sign, rest = line[:1], line[1:]
+        if sign == "+":
+            added += 1
+            number, style, new = new, ADDED, new + 1
+        elif sign == "-":
+            removed += 1
+            number, style, old = old, REMOVED, old + 1
+        else:
+            number, style, old, new = new, "dim", old + 1, new + 1
+        if shown >= cap:
+            continue
+        shown += 1
+        room = max(10, width - 6)
+        # Cut, not squeezed: a diff's indentation is part of what it shows
+        content = f"{sign if sign in '+-' else ' '} {rest}".expandtabs(4)
+        content = content if len(content) <= room else content[:room - 1] + "…"
+        row = Text(f"{number:>4} ", style="dim")
+        # Changed lines get their background across the width, so a change stands out at a glance
+        row.append(content.ljust(room) if style != "dim" else content, style=style)
+        rows.append(row)
+    if shown < len(changes):
+        rows.append(Text(f"     … {len(changes) - shown} more lines", style="dim"))
+    return rows, added, removed
+
+
+
+def _segments_to_text(line) -> Text:
+    """Rebuild a Rich Text line from rendered Segments, preserving styles."""
+    t = Text()
+    for seg in line:
+        if not seg.control:
+            t.append(seg.text, style=seg.style or "")
+    return t
+
+
+def _workspace_files(root: str) -> List[str]:
+    """List workspace files for @file completion, preferring git ls-files (respects .gitignore)."""
+    import subprocess
+    try:
+        res = subprocess.run(
+            ["git", "-C", root, "ls-files", "--cached", "--others", "--exclude-standard"],
+            capture_output=True, text=True, timeout=2.0,
+        )
+        if res.returncode == 0:
+            return [line.replace(os.sep, "/") for line in res.stdout.splitlines() if line]
+    except Exception:
+        pass
+    files: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in _COMPLETER_SKIP and not d.startswith("."))
+        for name in sorted(filenames):
+            files.append(os.path.relpath(os.path.join(dirpath, name), root).replace(os.sep, "/"))
+    return files
+
+
+def _safe_profile_value(key: str, value: str) -> str:
+    """Mask raw secret-like values in /profile output while leaving @env:/@file: references readable."""
+    upper = key.upper()
+    if value and not value.startswith(("@env:", "@file:", "@var:")) and upper.endswith(
+            ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")):
+        return "***"
+    return value

@@ -8,7 +8,7 @@ This document tracks the structural architecture revamp of Modulus.
 
 1. **Modern Python (`>=3.11,<4.0`)**: Target Python 3.11+ for wide adoption while unlocking `tomllib`, `StrEnum`, `Self`, `ExceptionGroup`, `Protocol` boundaries, and `@dataclass(slots=True)` for hot state objects. Add `ruff` for fast linting/formatting.
 2. **Low-cost agent development**: Break every god file (>500 lines) into focused 150-350 line modules with clear seams so an agent reading or editing one feature never loads 2,000-3,000+ lines of unrelated code into context.
-3. **Robust testing**: Separate pure state, rendering, and I/O (especially in the TUI), consolidate shared test fakes into `tests/fakes.py`, and mirror the module structure in `tests/`.
+3. **Robust, modular testing**: Separate pure state, rendering, and I/O (especially in the TUI), consolidate shared test fakes into `tests/fakes.py`, mirror the module structure in `tests/`, and support modular/targeted test execution (`run_tests` targeting specific test modules or changed-file subsets) so agents iterate quickly on small changes instead of running the full suite every time.
 
 ---
 
@@ -71,9 +71,9 @@ Secondary structural debt:
 - [x] Split `modulus/core/pdf.py` into `modulus/core/pdf/` (`__init__.py`, `writer.py`, `layout.py`, `charts.py`).
 
 ### Phase 5: TUI Decomposition (`terminal/` & `dashboard/`)
-- [ ] Split `modulus/core/resources/runtime/dashboard.py` into `dashboard/`:
+- [x] Split `modulus/core/resources/runtime/dashboard.py` into `dashboard/`:
   - `__init__.py`, `telemetry.py`, `inspector.py` (narrow `Protocol` boundary instead of private `TerminalChat._*` scraping), `view.py`, `loop.py`.
-- [ ] Split `modulus/core/resources/runtime/terminal.py` incrementally into `terminal/`:
+- [x] Split `modulus/core/resources/runtime/terminal.py` incrementally into `terminal/`:
   - `__init__.py` (re-exports `TerminalChat`, `Activity`, `Running`)
   - `state.py` (`Running`, `ParallelRun`, `BtwPanel`, `InputState`, `ChatState`)
   - `paste.py` (`_PasteStore`)
@@ -85,12 +85,13 @@ Secondary structural debt:
   - `btw.py` (`/btw` side-channel)
   - `ask.py` (`ask_user` / `_choose` / `_answer`)
   - `chat.py` (thin `TerminalChat` coordinator)
-- [ ] Split `tests/test_terminal_ergonomics.py` to mirror `terminal/` (`test_terminal_input.py`, `test_terminal_parallel.py`, `test_terminal_btw.py`, `test_terminal_commands.py`, `test_dashboard.py`) and add `tests/tui_helpers.py`.
+- [x] Split `tests/test_terminal_ergonomics.py` to mirror `terminal/` (`test_terminal_input.py`, `test_terminal_parallel.py`, `test_terminal_btw.py`, `test_terminal_commands.py`, `test_dashboard.py`) and add `tests/tui_helpers.py`.
 
 ### Phase 6: Home Coder Template (`functions/code_tools/`)
 - [ ] Split `modulus/templates/home/functions/code.py` into `modulus/templates/home/functions/code_tools/`:
   - `files.py`, `shell.py`, `rex.py`, `git_flow.py`, `web.py`, `meta.py`
 - [ ] Keep `modulus/templates/home/functions/code.py` as a re-export facade so all existing TOML `module = "functions.code"` references continue to work unchanged.
+- [ ] Add modular test execution support to `run_tests` (accepting optional test paths / `-k` filter or mapping changed files to mirrored test modules) and update coder prompts/flow checks so small changes run targeted tests by default instead of the full suite.
 
 ### Phase 7: Editor JS Split & `ARCHITECTURE.md`
 - [ ] Split `modulus/editor/static/app.js` into focused modules (`state.js`, `canvas.js`, `inspector.js`, `api.js`), verified with `node --check` and `tests/test_editor.py`.
