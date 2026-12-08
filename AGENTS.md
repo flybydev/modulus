@@ -35,17 +35,18 @@ applications built from the features below, and the best worked example of them.
    (`TomlParser`) into the dataclasses in `core/models/`. A file that can't be parsed is recorded
    in `project.errors` rather than stopping the load. `@var:` and `@env:` in a provider's `type`
    and an LLM's or embedding's `model` are resolved here, so everything after sees real values.
-2. **Check.** `cli/commands/verify.py` holds every config check. `modulus verify`, `modulus run`,
-   the editor's issues badge and Modulus Flow all use it.
+2. **Check.** `core/verify/` holds every config check (with a thin CLI wrapper in
+   `cli/commands/verify.py`). `modulus verify`, `modulus run`, the editor's issues badge and Modulus
+   Flow all use it.
 3. **Build.** `core/build.py` turns configs into runtime objects. `registry.py` maps a provider
    `type` to its Provider, LLM and EmbeddingModel classes.
 4. **Serve.** `core/live.py` keeps a deployment running and reloads it in place (`modulus apply`, the
    editor's Apply). `core/resources/deployment.py` passes values between deployment nodes.
-   `runtime/fastapi_runtime.py` serves api and web nodes, and `runtime/terminal.py` the terminal chat.
-5. **Run a flow.** `core/resources/flow.py` schedules steps: joins, conditions, routes, loops capped
+   `runtime/fastapi_runtime.py` serves api and web nodes, and `runtime/terminal/` the terminal chat.
+5. **Run a flow.** `core/resources/flow/` schedules steps: joins, conditions, routes, loops capped
    by `max_rounds`, retries, `on_error`, and subflows. `core/runs.py` checkpoints after every step so
    a stopped run can resume.
-6. **Run an agent.** `core/resources/agent.py` runs the tool loop: recall memories, call the LLM,
+6. **Run an agent.** `core/resources/agent/` runs the tool loop: recall memories, call the LLM,
    run tools, save the exchange, emit progress events. It charges each call's cost to a `Budget`
    chain (agent inside the flow, sub-agent inside its caller) and stops at `max_cost`, shortens long
    requests at `compact_at`, and runs agent tools (`AgentTool`: another agent as a tool, its events
@@ -57,26 +58,27 @@ applications built from the features below, and the best worked example of them.
 | Area | Files |
 | --- | --- |
 | CLI entry and commands | `modulus/cli/main.py`, `modulus/cli/commands/*.py`, `modulus/cli/pick.py` |
-| `modulus run` for one request (`-p`), `--continue`, `--resume`, a project's first-run setup (`[setup]`: providers, keys, models); `modulus code`, its alias | `modulus/cli/commands/run.py`, `modulus/cli/setup.py`, `modulus/cli/commands/code.py` |
+| `modulus run` for one request (`-p`), `--continue`, `--resume`, a project's first-run setup (`[setup]`: providers, keys, models); `modulus code`, its alias | `modulus/cli/commands/run.py`, `modulus/core/sessions.py`, `modulus/cli/setup.py`, `modulus/core/setup_detect.py`, `modulus/cli/commands/code.py` |
 | Config dataclasses and parsing | `modulus/core/models/`, `modulus/core/parser.py`, `modulus/core/project.py` |
-| Config checks | `modulus/cli/commands/verify.py` |
+| Config checks | `modulus/core/verify/` (`resources.py`, `agents.py`, `flows.py`), thin CLI wrapper `modulus/cli/commands/verify.py` |
 | Building runtime objects | `modulus/core/build.py`, `modulus/core/resources/registry.py` |
+| Shared worktree and process helpers | `modulus/core/worktree.py`, `modulus/core/process.py` |
 | Providers, LLMs, embeddings | `modulus/core/resources/{provider,llm,embedding}/` |
-| Agent loop, agent tools, budgets, compaction | `modulus/core/resources/agent.py` |
+| Agent loop, agent tools, budgets, compaction | `modulus/core/resources/agent/` (`budget.py`, `loop.py`, `subagent.py`) |
 | Prices and cost | `modulus/core/resources/llm/prices.py` (built-in prices; `[prices]` in modulus.toml) |
 | Asking the person running a request | `modulus/core/resources/human.py` (`ask_user`; the terminal chat answers) |
 | Tools from Python functions (JSON Schema from type hints) | `modulus/core/resources/tool.py` |
 | Tools from MCP servers (a small JSON-RPC client, stdio and streamable HTTP) | `modulus/core/resources/mcp.py` |
-| Skills (SKILL.md folders, the load_skill tool) | `modulus/core/skills.py` |
+| Skills (SKILL.md folders, auditing, registry, `load_skill` tool) | `modulus/core/skills/` (`loader.py`, `audit.py`, `registry.py`) |
 | Memory (conversation, numpy vector store, memory tools) | `modulus/core/resources/memory/` |
-| Flow engine | `modulus/core/resources/flow.py` |
+| Flow engine | `modulus/core/resources/flow/` (`graph.py`, `routing.py`, `engine.py`) |
 | Node types (manifest loading, templates) and built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
-| Deployment graph, HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/` |
-| Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard.py` |
+| Deployment graph, HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` |
+| Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard/` (`telemetry.py`, `inspector.py`, `view.py`, `loop.py`) |
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
 | Crash log recording, secret scrubbing, and crash handlers | `modulus/core/crash.py` |
 | Live reload, pause and resume, run history (`modulus runs`, `replay`) | `modulus/core/live.py`, `modulus/core/runs.py`, `modulus/cli/commands/runs.py` |
-| Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf.py` |
+| Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf/` (`writer.py`, `layout.py`, `charts.py`) |
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `state.js` (state, `h()` helper, schema helpers), `graph.js` (graph model, history, copy and paste), `api.js` (load and save), `canvas.js` (layout, viewport, rendering), `inspector.js` (inspector, prompt and file editors), `interaction.js` (menus, pointer, keyboard, boot), `library.js` (sidebar, file cache, wiring of buttons) |
 | Home project template: the coder and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/flow.py`, `agents/coder*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
@@ -94,7 +96,7 @@ cd examples/memory && modulus verify      # check a project without running it
 ```
 
 - Tests never call a real model or network service. They use fakes: a scripted LLM and a
-  bag-of-words embedder in `tests/test_memory.py`, fake Gemini and Anthropic clients (and a local
+  bag-of-words embedder in `tests/fakes.py`, fake Gemini and Anthropic clients (and a local
   stand-in for the Anthropic API) in `tests/test_gemini.py` and `tests/test_anthropic.py`, a
   temporary git repository for the coder in `tests/test_coder.py`, and a temporary folder for run
   checkpoints (`tests/conftest.py`). Follow that pattern. Live model runs cost money: do them only
@@ -103,11 +105,10 @@ cd examples/memory && modulus verify      # check a project without running it
   `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and Flow),
   `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
   `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,
-  `test_terminal_ergonomics.py` (terminal chat ergonomics: paste collapsing, queued message
-  editing/reordering, `/btw`, `/parallel` and restoration on resume, `/dashboard`, `/` autocomplete,
-  cursor/history, subagent view switching, dynamic resize), `test_crash.py`, `test_documents.py`,
-  `test_pdf.py`, `test_evals.py`, `test_mcp.py`, `test_skills.py`, `test_gemini.py`,
-  `test_anthropic.py`.
+  `test_terminal_input.py`, `test_terminal_commands.py`, `test_terminal_parallel.py`,
+  `test_terminal_btw.py`, `test_dashboard.py` (with shared helpers in `tests/tui_helpers.py`),
+  `test_crash.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
+  `test_skills.py`, `test_gemini.py`, `test_anthropic.py`.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
 - The `modulus` command on a developer's machine may be installed into a different Python than
