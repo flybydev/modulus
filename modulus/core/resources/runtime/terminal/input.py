@@ -448,7 +448,7 @@ class InputMixin:
             return len(parts) == 1
         return True
 
-    def _drain_immediate_commands(self, activity: Optional[Activity] = None) -> None:
+    def _drain_immediate_commands(self, activity: Optional["Activity"] = None) -> None:
         """Run any non-interfering commands entered while a reply is in flight."""
         with self._input_lock:
             if not self._immediate_commands:
