@@ -234,9 +234,12 @@ class Activity:
         state.output_tokens += e.get("output_tokens") or 0
         state.cost += e.get("cost") or 0
         self._thoughts(state)
-        if e.get("text"):
+        text = str(e.get("text") or "").strip()
+        if text:
             # What the model wrote next to its tool calls: its reasoning, for models that don't think out loud
-            self._emit(Padding(Text(e["text"].strip()), (0, 0, 0, state.depth * 2 + 2)))
+            self._emit()
+            self._print(state.depth + 1, ("• ", "dim"), (text, ""))
+            self._emit()
             state.text = ""
 
     def _on_tool(self, e):
