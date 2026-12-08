@@ -95,4 +95,4 @@ Secondary structural debt:
 
 ### Phase 7: Editor JS Split & `ARCHITECTURE.md`
 - [x] Split `modulus/editor/static/app.js` into classic scripts loaded in order by `index.html` (`state.js`, `graph.js`, `api.js`, `canvas.js`, `inspector.js`, `interaction.js`), verified with `node --check` and `tests/test_editor.py`.
-- [ ] Write a concise 1-page `ARCHITECTURE.md` and update the file-map table in `AGENTS.md`.
+- [x] Write a concise 1-page `ARCHITECTURE.md` and update the file-map table in `AGENTS.md`.

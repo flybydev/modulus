@@ -39,6 +39,10 @@ None.
 
 ## Missing features
 
+- **The coder's `functions/code.py` can't be split into a package yet.** `load_function` in
+  `modulus/core/build.py` loads each function file standalone by path (no sibling imports, reloads
+  tracked per file), and `tests/test_coder.py` patches the module's globals. Splitting it (ARCHITECTURE_REVAMP
+  Phase 6) needs loader support first. Waiting on a decision.
 - **`/sessions delete all` has no confirmation.** Deleting sessions also clears their conversation
   memory, so a mistyped command cannot be taken back.
 - **Finished runs can't be deleted from the chat.** `/runs delete` only reaches unfinished runs, the
