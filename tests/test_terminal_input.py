@@ -500,6 +500,8 @@ def test_history_indicator_busy_and_idle():
     assert "History " not in _render_activity_to_text(act)
 
     # Idle mode: chat._box_top(buf)
+    import pytest
+    pytest.importorskip("prompt_toolkit")
     buf_hist_1 = SimpleNamespace(working_index=0, working_lines=["one", "two", ""])
     top_1 = chat._box_top(buf_hist_1).value
     assert "History 1/2" in top_1
@@ -760,14 +762,9 @@ def test_handle_live_resize_inline_shrink_erases_wrapped_rows(monkeypatch):
 
 def test_narrow_terminal_clips_hints_without_wrapping():
     import re
+    import pytest
     chat, _ = _chat()
     chat.console = Console(file=io.StringIO(), width=30, height=20, force_terminal=False)
-
-    # _box_bottom should clip hint to console width
-    bottom = chat._box_bottom().value
-    lines = bottom.splitlines()
-    clean_hint = re.sub(r"\x1b\[[0-9;]*m", "", lines[1])
-    assert len(clean_hint) <= 30
 
     # Activity._render_input_chrome should clip hint to console width
     act = Activity(chat.console, input_box=lambda: ("", [], None, {}))
@@ -776,4 +773,11 @@ def test_narrow_terminal_clips_hints_without_wrapping():
     hint_part = parts[-1]
     rendered_hint_lines = chat.console.render_lines(hint_part, opts, pad=False)
     assert len(rendered_hint_lines) == 1
+
+    # _box_bottom should clip hint to console width
+    pytest.importorskip("prompt_toolkit")
+    bottom = chat._box_bottom().value
+    lines = bottom.splitlines()
+    clean_hint = re.sub(r"\x1b\[[0-9;]*m", "", lines[1])
+    assert len(clean_hint) <= 30
 

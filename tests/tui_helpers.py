@@ -26,6 +26,8 @@ def _render_activity_to_text(activity) -> str:
 
 
 def _get_kb_handlers(chat):
+    import pytest
+    pytest.importorskip("prompt_toolkit")
     session = chat._prompt_session()
     assert session is not None
     handlers = {}

@@ -4,7 +4,10 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Critical issues
 
-None.
+- **`modulus code` can stall or deadlock without detecting it.** `modulus code` needs a way to run
+  without ever stalling or getting stuck completely, and should recognize when it is stuck (for
+  example via a monitor/watchdog thread that detects lack of progress or hung tool/test calls and
+  surfaces or recovers from the stall).
 
 ## Warnings
 

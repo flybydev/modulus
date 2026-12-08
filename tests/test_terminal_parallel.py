@@ -302,6 +302,8 @@ def test_parallel_subcommands_view_stop_clear_and_idle_toolbar():
     }
 
     # Idle bottom toolbar includes parallel tasks
+    import pytest
+    pytest.importorskip("prompt_toolkit")
     toolbar = str(chat._box_bottom().value)
     assert "parallel tasks" in toolbar
     assert "#1" in toolbar
@@ -359,6 +361,8 @@ def test_parallel_keys_with_draft_subagents_and_idle_selection():
     assert chat._selected_parallel == 1
 
     # Idle _box_bottom shows selection indicator and contextual hint
+    import pytest
+    pytest.importorskip("prompt_toolkit")
     toolbar = str(chat._box_bottom().value)
     assert "▸" in toolbar
     assert "enter view" in toolbar
