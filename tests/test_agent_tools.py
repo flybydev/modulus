@@ -175,10 +175,16 @@ def test_worktree_isolation_runs_in_parallel_and_returns_patches(tmp_path, monke
         (ws / filename).write_text(text)
         return f"wrote {filename}"
 
-    worker = Agent("worker", ScriptedLLM(
-        tool_call("edit", filename="a.txt", text="changed\n"), "updated a",
-        tool_call("edit", filename="b.txt", text="new file\n"), "created b",
-    ), tools={"edit": Function("edit", edit_in_ws)})
+    class _TaskLLM:
+        def chat(self, messages, system="", tools=None, on_delta=None, timeout=None):
+            if any(m.role == "tool" for m in messages):
+                return LLMResponse(text="done")
+            prompt = messages[0].content
+            if "update a" in prompt:
+                return tool_call("edit", filename="a.txt", text="changed\n")
+            return tool_call("edit", filename="b.txt", text="new file\n")
+
+    worker = Agent("worker", _TaskLLM(), tools={"edit": Function("edit", edit_in_ws)})
     tool = AgentTool("delegate", "worker", isolation="worktree")
     tool.agent = worker
     two = LLMResponse(text="", tool_calls=[

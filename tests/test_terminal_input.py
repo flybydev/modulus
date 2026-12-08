@@ -752,8 +752,8 @@ def test_handle_live_resize_inline_shrink_erases_wrapped_rows(monkeypatch):
     live = _FakeLive()
     _handle_live_resize(live, _FakeConsole(), screen=False)
     out = buf.getvalue()
-    # old_h=6 -> 5 base rows up + 2 * (ceil(100/60) - 1) = 7 rows up
-    assert out.count("\x1b[1A\x1b[2K") == 7
+    # old_h=6, wrap_factor=ceil(100/60)=2 -> est_h=12 -> 11 rows up
+    assert out.count("\x1b[1A\x1b[2K") == 11
     assert out.endswith("\x1b[J")
     assert live._live_render._shape is None
 

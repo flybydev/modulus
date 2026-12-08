@@ -67,3 +67,41 @@ def test_btw_bottom_subwindow_and_esc_dismiss():
     chat._feed_key("\x1b")
     assert chat._btw_panel is None
 
+
+def test_btw_renders_wrapped_and_adaptive_height():
+    from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
+
+    state = TerminalViewState()
+    state.open_btw(1, "long answer")
+    lines = [f"line {i}: " + ("x" * 20) for i in range(12)]
+    state.update_btw(1, status="done", answer="\n".join(lines), elapsed=1.2)
+
+    buf = io.StringIO()
+    console = Console(file=buf, force_terminal=False, color_system=None, width=80, height=40)
+    activity = Activity(
+        console,
+        input_box=lambda: ("", [], None, {"btw": state.btw_snapshot()}),
+    )
+    console.print(activity._render())
+    out = buf.getvalue()
+    # On a 40-row terminal, max_lines is 20, so all 12 lines should be visible (not capped at 6)
+    assert "line 0:" in out
+    assert "line 11:" in out
+    assert state.dismiss_btw() is True
+    assert state.btw_panel is None
+
+
+def test_main_view_render_is_bounded_to_console_height():
+    buf = io.StringIO()
+    console = Console(file=buf, force_terminal=False, color_system=None, width=60, height=12)
+    activity = Activity(
+        console,
+        input_box=lambda: ("draft", [], None, {}),
+    )
+    for i in range(30):
+        activity.on_event({"type": "tool_call", "name": f"tool_{i}", "args": {}})
+    rendered = activity._render()
+    rendered_lines = console.render_lines(rendered, console.options.update(width=60), pad=False)
+    assert len(rendered_lines) <= 12
+
+

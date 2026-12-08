@@ -46,8 +46,9 @@ def _handle_live_resize(live: Any, console: Console, *, screen: bool = False) ->
         old_w, old_h = shape
         new_w = max(getattr(console, "width", 0), 1)
         new_h = max(getattr(console, "height", 1), 1)
-        extra = 2 * (math.ceil(old_w / new_w) - 1) if old_w > new_w else 0
-        rows_up = min(max(old_h - 1 + extra, 0), max(new_h - 1, 0))
+        wrap_factor = math.ceil(old_w / new_w) if old_w > new_w else 1
+        est_h = old_h * wrap_factor
+        rows_up = min(max(est_h - 1, 0), max(new_h - 1, 0))
         sys.stdout.write("\r\x1b[2K" + ("\x1b[1A\x1b[2K" * rows_up) + "\x1b[J")
         sys.stdout.flush()
         if hasattr(live_render, "_shape"):

@@ -38,6 +38,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
 )
 from modulus.core.resources.runtime.terminal.input import InputMixin
 from modulus.core.resources.runtime.terminal.parallel import ParallelMixin
+from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
 
@@ -63,9 +64,9 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self.spent = {"cost": 0.0, "requests": 0, "input": 0, "output": 0, "agents": {}}
         # Messages typed while a reply is running, and any unsubmitted draft carried into the next prompt
         self._input_lock = threading.Lock()
+        self._view = TerminalViewState()
         self._queued: deque[str] = deque()
         self._draft: str = ""
-        self._selected_queued: Optional[int] = None
         self._saved_draft: str = ""
         self._steer_now = threading.Event()
         self._pastes = _PasteStore()
@@ -73,12 +74,8 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._paste_buf = ""
         self._parallel_runs: Dict[int, Dict[str, Any]] = {}
         self._parallel_seq: int = 0
-        self._selected_parallel: Optional[int] = None
-        self._viewing_parallel: Optional[int] = None
         self._immediate_commands: deque[str] = deque()
         self._btw_seq: int = 0
-        self._btw_panel: Optional[Dict[str, Any]] = None
-        self._in_watch: bool = False
         self._active_activity: Optional[Activity] = None
         self._cursor: int = 0
         self._history: List[str] = []
@@ -87,6 +84,46 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._slash_idx: int = 0
         self._slash_dismissed: bool = False
         self._last_esc_at: float = 0.0
+
+    @property
+    def _in_watch(self) -> bool:
+        return self._view.in_watch
+
+    @_in_watch.setter
+    def _in_watch(self, value: bool) -> None:
+        self._view.in_watch = value
+
+    @property
+    def _viewing_parallel(self) -> Optional[int]:
+        return self._view.viewing_parallel
+
+    @_viewing_parallel.setter
+    def _viewing_parallel(self, value: Optional[int]) -> None:
+        self._view.viewing_parallel = value
+
+    @property
+    def _selected_parallel(self) -> Optional[int]:
+        return self._view.selected_parallel
+
+    @_selected_parallel.setter
+    def _selected_parallel(self, value: Optional[int]) -> None:
+        self._view.selected_parallel = value
+
+    @property
+    def _selected_queued(self) -> Optional[int]:
+        return self._view.selected_queued
+
+    @_selected_queued.setter
+    def _selected_queued(self, value: Optional[int]) -> None:
+        self._view.selected_queued = value
+
+    @property
+    def _btw_panel(self) -> Optional[Dict[str, Any]]:
+        return self._view.btw_panel
+
+    @_btw_panel.setter
+    def _btw_panel(self, value: Optional[Dict[str, Any]]) -> None:
+        self._view.btw_panel = value
 
     @property
     def deployment(self):
@@ -362,6 +399,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         try:
             if self.console.is_terminal:
                 with Live(activity, console=self.console, refresh_per_second=10, transient=True,
+                          vertical_overflow="crop",
                           redirect_stdout=False, redirect_stderr=False) as live:
                     wait(live)
                     live.update(Text(""))
