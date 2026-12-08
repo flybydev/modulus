@@ -81,7 +81,7 @@ applications built from the features below, and the best worked example of them.
 | Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf/` (`writer.py`, `layout.py`, `charts.py`) |
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `state.js` (state, `h()` helper, schema helpers), `graph.js` (graph model, history, copy and paste), `api.js` (load and save), `canvas.js` (layout, viewport, rendering), `inspector.js` (inspector, prompt and file editors), `interaction.js` (menus, pointer, keyboard, boot), `library.js` (sidebar, file cache, wiring of buttons) |
-| Home project template: the coder and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/flow.py`, `agents/coder*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
+| Home project template: the coder and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/`, `functions/flow.py`, `agents/coder*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
 | Evals (`modulus eval`) and the coder's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/coder.toml` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
 | Container | `Dockerfile`, `docker/entrypoint.sh`, `docker/flyby-service/` |

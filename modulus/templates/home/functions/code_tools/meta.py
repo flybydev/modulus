@@ -1,0 +1,296 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import os
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Annotated, List
+
+from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
+from modulus.core.resources.tool import function
+
+from code_tools.files import _files
+from code_tools.git_flow import APPROVALS, test_command
+from code_tools.rex import _rex_available
+from code_tools.state import (
+    GUIDES, GUIDE_CHARS, _is_git, _plans, _run, _todos, workspace,
+)
+
+TODO_LINE = re.compile(r"^\s*\[( |>|x|X)\]\s*(.+)$")
+
+
+@function("Write your todo list for this task: the whole list each time. Mark each item \"[ ] \" to do, "
+          "\"[>] \" in progress (one at a time), or \"[x] \" done. Use it for work with 3 or more steps, and "
+          "keep it current as you go.")
+def todo_write(items: Annotated[List[str], "Every item, like \"[x] Read the parser\", \"[>] Add the check\", \"[ ] Run the tests\""]) -> str:
+    parsed = []
+    for item in items:
+        match = TODO_LINE.match(item)
+        if not match:
+            raise ValueError(f"start each item with [ ], [>] or [x]: {item!r}")
+        parsed.append((match.group(1).lower(), match.group(2).strip()))
+    if sum(1 for mark, _ in parsed if mark == ">") > 1:
+        raise ValueError("mark one item in progress ([>]) at a time")
+    _todos[workspace()] = [f"[{mark}] {text}" for mark, text in parsed]
+    done = sum(1 for mark, _ in parsed if mark == "x")
+    now = next((text for mark, text in parsed if mark == ">"), None)
+    head = f"{done}/{len(parsed)} done" + (f" · now: {now}" if now else "")
+    return head + "\n" + "\n".join(_todos[workspace()])
+
+
+@function("Ask the person a question and wait for the answer: for a decision only they can make, or when the "
+          "request is unclear in a way that changes what you'd do. Not for things you can find out yourself.")
+def ask_user(question: Annotated[str, "The question, with the context needed to answer it"],
+             choices: Annotated[List[str], "Answers to pick from, if it's a choice (they can still type something else)"]
+             = None) -> str:
+    root = workspace()
+    try:
+        answer = ask_person(question, choices or None)
+    except NoOneToAsk:
+        if _plans.get(root) == "pending":
+            raise ValueError("no one can approve the plan here: report the plan as your answer, without changing files")
+        raise ValueError("no one can answer questions here: make the most sensible choice, and say what you assumed")
+    if _plans.get(root) == "pending" and answer.strip().lower() in APPROVALS:
+        _plans[root] = "approved"
+        return f"{answer} (the plan is approved: carry it out now)"
+    return answer
+
+def environment() -> str:
+    """
+    What the coding agents should know about where they work that rarely changes, for their system
+    prompt: the workspace, the test command and the repository's guide. What changes from one request
+    to the next is in now() instead, so the system prompt (and the provider's cache of it) stays the same.
+    """
+    root = workspace()
+    parts = ["## Where you're working", f"Workspace: {root}"]
+    parts.append("A git repository: the state of its files is at the end of each request."
+                 if _is_git() else "Not a git repository: changes can't be undone with git.")
+    command = test_command()
+    parts.append(f"Test command: {command}" if command else "No test command found (TEST_COMMAND isn't set).")
+    if _rex_available():
+        parts.append("Terminal: Rex (you can open a visible pane beside the user with open_terminal, "
+                     "send text or keys with send_terminal, wait for it with wait_terminal, "
+                     "read its output with read_terminal, and close it with close_terminal).")
+    for name in GUIDES:
+        guide = root / name
+        if guide.is_file():
+            text = guide.read_text(encoding="utf-8", errors="replace")
+            if text.strip().startswith("@") and len(text.strip().splitlines()) == 1:
+                continue   # CLAUDE.md that only imports AGENTS.md
+            cut = f"\n[... cut at {GUIDE_CHARS} characters: read {name} for the rest]" if len(text) > GUIDE_CHARS else ""
+            parts.append(f"## The repository's guide ({name}): follow it\n\n{text[:GUIDE_CHARS]}{cut}")
+            break
+    return "\n\n".join(parts)
+
+
+def environment_brief() -> str:
+    """
+    The environment for agents that answer questions and search rather than change code: the workspace and a
+    pointer to the repository's guide, without the guide itself (about 4,000 tokens for a typical AGENTS.md,
+    resent with every model call). They read it when a question needs it.
+    """
+    root = workspace()
+    parts = ["## Where you're working", f"Workspace: {root}",
+             "A git repository." if _is_git() else "Not a git repository."]
+    command = test_command()
+    if command:
+        parts.append(f"Test command: {command}")
+    guide = next((name for name in GUIDES if (root / name).is_file()), None)
+    if guide:
+        parts.append(f"The repository's guide is {guide}: read it (or the part you need, with search) when a question "
+                     f"is about how the code is organized or how changes are made here.")
+    return "\n\n".join(parts)
+
+def read_crash_log(crash_id: str = "latest", list_recent: bool = False) -> str:
+    """Inspect crash logs saved by previous Modulus runs.
+
+    Set list_recent=True to list recent crash logs, or pass crash_id (default: "latest")
+    to read the full traceback and context of a crash.
+    """
+    from modulus.core.crash import list_crashes, read_crash
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    orig_ws = ORIGIN_WORKSPACE.get()
+    cwd = str(orig_ws or workspace())
+    if list_recent:
+        items = list_crashes(limit=10)
+        if not items:
+            return "No crash logs found."
+        lines = []
+        for item in items:
+            msg = (item.get("exception_message") or "").splitlines()[0][:120]
+            lines.append(
+                f"{item.get('id')}  {item.get('timestamp')}  {item.get('exception_type')}: {msg}  (cwd: {item.get('cwd')})"
+            )
+        return "\n".join(lines)
+
+    if not crash_id or crash_id == "latest":
+        data = read_crash("latest", cwd=cwd)
+        if not data:
+            return f"No crash logs found for workspace {cwd}. Pass list_recent=True to list crashes across all workspaces."
+    else:
+        data = read_crash(crash_id)
+    if not data:
+        return f"No crash log found for '{crash_id}'."
+    cmd = " ".join(data.get("command") or [])
+    header = [
+        f"Crash ID: {data.get('id')}",
+        f"Timestamp: {data.get('timestamp')}",
+        f"Command: {cmd}",
+        f"Workspace (cwd): {data.get('cwd')}",
+        f"Project: {data.get('project')}",
+        f"Version: {data.get('version')} (Python {data.get('python')}, {data.get('platform')})",
+        f"Thread: {data.get('thread')}",
+        f"Exception: {data.get('exception_type')}: {data.get('exception_message')}",
+        f"File: {data.get('path')}",
+    ]
+    tb = (data.get("traceback") or "").rstrip()
+    return "\n".join(header) + "\n\n" + tb
+
+
+def now() -> str:
+    """The workspace right now, added to each request the coding agents get: branch, uncommitted changes, recent commits, the todo list."""
+    from modulus.core.crash import latest_crash
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+
+    root = workspace()
+    parts = []
+    orig_br = ORIGIN_BRANCH.get()
+    orig_ws = ORIGIN_WORKSPACE.get()
+    if _is_git():
+        branch = _run(["git", "branch", "--show-current"], 10)[1].strip() or "(detached HEAD)"
+        status = _run(["git", "status", "--short"], 30)[1].splitlines()
+        parts.append(f"Branch {branch}. "
+                     + (f"{len(status)} changed or new file(s) not committed:" if status else "No uncommitted changes."))
+        if orig_br and orig_ws and orig_br != branch:
+            parts.append(f"Origin branch: {orig_br} (in {orig_ws}). "
+                         f"When your changes are tested and ready, commit them on {branch} and call merge_to_origin "
+                         f"to merge {branch} into {orig_br} and delete {branch} (or delete it once an experiment/test is done).")
+        if status:
+            parts.append("\n".join(status[:30]) + (f"\n[... {len(status) - 30} more]" if len(status) > 30 else ""))
+        log = _run(["git", "log", "--oneline", "-8"], 10)[1].strip()
+        if log:
+            parts.append("Recent commits:\n" + log)
+    crash = latest_crash(cwd=str(orig_ws or root))
+    if crash:
+        ts = crash.get("timestamp") or ""
+        recent = False
+        try:
+            from datetime import datetime, timezone
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(ts)).total_seconds()
+            recent = age <= 24 * 3600
+        except (ValueError, TypeError):
+            recent = False
+        if recent:
+            msg = (crash.get("exception_message") or "").splitlines()[0][:160]
+            parts.append(
+                f"Recent crash log: {crash.get('id')} ({ts}) - "
+                f"{crash.get('exception_type')}: {msg}. "
+                f"Use read_crash_log to inspect the full traceback if asked about it."
+            )
+    todos = _todos.get(root)
+    if todos:
+        parts.append("Your todo list so far:\n" + "\n".join(todos))
+    return "## The workspace now\n\n" + "\n\n".join(parts) if parts else ""
+
+
+@function(
+    "Install a skill from GitHub (owner/repo[/path]), a git URL, or a local folder. "
+    "Always previews the skill and asks the user for approval before installing. "
+    "Once installed, call load_skill(name) to use it immediately; it will also be remembered in future sessions.",
+    params={
+        "source": "GitHub shorthand (owner/repo[/path]), git URL, or local path",
+        "skill": "Skill name to install when the source contains several skills (optional)",
+        "project": "Install into this workspace's .modulus/skills/ instead of ~/.modulus/skills/ (default false)",
+    },
+)
+def add_skill(source: str, skill: str = "", project: bool = False) -> str:
+    from modulus.core.project import home
+    from modulus.core.skills import fetch_skills, install_skill
+
+    dest = (workspace() / ".modulus" / "skills") if project else (home() / "skills")
+    try:
+        with fetch_skills(source) as res:
+            if not res.skills:
+                if res.problems:
+                    first_path, first_err = next(iter(res.problems.items()))
+                    return f"No valid skills found in {source} (invalid {first_path.parent.name}: {first_err})."
+                return f"No valid skills found in {source}."
+
+            if skill:
+                chosen = [f for f in res.skills if f.skill.name == skill.strip()]
+                if not chosen:
+                    names = ", ".join(f.skill.name for f in res.skills)
+                    return f"Skill '{skill}' not found in {source}. Available: {names}"
+            elif len(res.skills) == 1:
+                chosen = res.skills
+            else:
+                listing = "\n".join(f"- {f.skill.name}: {f.skill.description}" for f in res.skills)
+                return f"Found {len(res.skills)} skills in {source}. Call add_skill again with skill=<name>:\n{listing}"
+
+            item = chosen[0]
+            sk = item.skill
+            target = dest / sk.name
+            rev = f" ({res.commit[:8]})" if res.commit else ""
+            loc = f"{res.source} [{item.rel_path}]" if item.rel_path != "." else res.source
+            files = sk.files()
+            file_lines = ""
+            if files:
+                entries = [f"  - {f}" + (" [script]" if f in item.scripts else "") for f in files[:20]]
+                file_lines = "\nFiles:\n" + "\n".join(entries)
+            script_warn = (
+                f"\nWarning: contains {len(item.scripts)} script file(s): {', '.join(item.scripts)}"
+                if item.scripts else ""
+            )
+            if item.audit.ok:
+                security_section = "\nSecurity check: passed (no issues found)"
+                header = f"Install skill '{sk.name}' into {dest}?"
+            else:
+                security_section = (
+                    f"\nSECURITY WARNING ({item.audit.summary()}):\n"
+                    + item.audit.format_report(indent="  ")
+                )
+                header = (
+                    f"SECURITY WARNING: Skill '{sk.name}' has high-risk findings. Install into {dest} anyway?"
+                    if item.audit.has_high
+                    else f"Install skill '{sk.name}' into {dest}?"
+                )
+            skipped_note = ("\nNotes:\n" + "\n".join(f"  - {n}" for n in res.skipped_plugins)) if res.skipped_plugins else ""
+            overwrite_note = f"\nNote: this will overwrite the existing skill at {target}." if target.exists() else ""
+            preview = sk.body if len(sk.body) <= 1500 else sk.body[:1500] + "\n... (truncated)"
+
+            question = (
+                f"{header}\n"
+                f"Description: {sk.description}\n"
+                f"Source: {loc}{rev}"
+                f"{file_lines}{script_warn}{security_section}{skipped_note}{overwrite_note}\n\n"
+                f"--- SKILL.md ---\n{preview}\n--- end SKILL.md ---"
+            )
+            try:
+                answer = ask_person(question, ["yes", "no"]).strip().lower()
+            except NoOneToAsk:
+                return (
+                    f"Can't install skill '{sk.name}' without asking the user for approval. "
+                    f"Ask the user to run `modulus skill add {source}` interactively."
+                )
+            if answer not in APPROVALS:
+                return f"Cancelled: user declined to install skill '{sk.name}'."
+
+            source_info = {
+                "source": res.source,
+                "url": res.url,
+                "commit": res.commit,
+                "is_local": res.is_local,
+            }
+            installed = install_skill(item, dest, source_info, overwrite=True)
+            notes = (" Notes: " + "; ".join(res.skipped_plugins)) if res.skipped_plugins else ""
+            return (
+                f"Installed skill '{sk.name}' to {installed}.{notes} "
+                f"You can now call load_skill({sk.name!r}) to use it immediately."
+            )
+    except Exception as e:
+        return f"Failed to add skill from {source}: {e}"

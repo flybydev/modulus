@@ -1,0 +1,583 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import json
+import os
+import re
+import shlex
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Annotated, List, Optional, Tuple
+
+from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.tool import function
+
+from code_tools.files import _files
+from code_tools.shell import dangerous_reason
+from code_tools.state import (
+    GUIDES, GUIDE_CHARS, MAX_OUTPUT, SKIP_DIRS, TEST_TIMEOUT,
+    _baseline, _clip_middle, _is_git, _json, _plans, _progress, _rel,
+    _resolve, _results, _run, _step_log, _stop_flag, _todos, _tree_state,
+    _var, run_process, workspace,
+)
+
+def test_command() -> Optional[str]:
+    """The command that runs the workspace's tests: TEST_COMMAND if set, else one found from its files."""
+    configured = os.environ.get("CODER_TEST_COMMAND") or _var("TEST_COMMAND")
+    if configured:
+        return configured
+    root = workspace()
+    if (root / "pyproject.toml").is_file() or (root / "pytest.ini").is_file() or (root / "tests").is_dir() \
+            or (root / "setup.py").is_file():
+        # The repository's own virtualenv, else pytest on the PATH, else the Python that runs Modulus
+        venv = next((str(p) for p in (root / ".venv/bin/python", root / "venv/bin/python") if p.is_file()), None)
+        if venv is None and shutil.which("pytest"):
+            return "pytest -q -p no:cacheprovider"
+        return f"{shlex.quote(venv or sys.executable)} -m pytest -q -p no:cacheprovider"
+    if (root / "package.json").is_file():
+        try:
+            if json.loads((root / "package.json").read_text()).get("scripts", {}).get("test"):
+                return "npm test --silent"
+        except ValueError:
+            pass
+    if (root / "go.mod").is_file():
+        return "go test ./..."
+    if (root / "Cargo.toml").is_file():
+        return "cargo test -q"
+    if (root / "Makefile").is_file() and re.search(r"^test:", (root / "Makefile").read_text(), re.MULTILINE):
+        return "make test"
+    return None
+
+PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.MULTILINE)
+# What failed, by name, in other test runners' output: go test, cargo test, Jest and Vitest
+OTHER_FAILED = [
+    re.compile(r"^\s*--- FAIL: (\S+)", re.MULTILINE),                       # go: --- FAIL: TestParse (0.00s)
+    re.compile(r"^test (\S+) \.\.\. FAILED$", re.MULTILINE),                # cargo: test parser::tests::empty ... FAILED
+    re.compile(r"^\s*●\s+(.+?)\s*$", re.MULTILINE),                         # jest: ● Parser › handles empty input
+    re.compile(r"^\s*(?:FAIL|×|✗)\s+(\S+\.(?:test|spec)\.[jt]sx?\b.*?)\s*$", re.MULTILINE),   # vitest, jest files
+]
+PYTEST_SUMMARY = re.compile(r"^=*\s*(.*\d+ (?:passed|failed|error|errors|skipped).*?)\s*=*$", re.MULTILINE)
+
+
+def _test_run() -> dict:
+    """Run the tests on the files as they are now, or reuse the result for this exact state of the files."""
+    command = test_command()
+    if command is None:
+        return {"command": None, "ok": True, "failing": [], "summary": "no test command found (set TEST_COMMAND)",
+                "output": ""}
+    state = _tree_state()
+    key = (workspace(), state)
+    if state and key in _results:
+        return _results[key]
+    result = _run_tests_in(workspace(), command)
+    if state:
+        _results[key] = result
+    return result
+
+
+# What tells the tests a flow step's request was stopped (check and baseline set it from their ctx)
+_step_stopped: Dict[str, Callable[[], bool]] = {}
+
+
+def failures(output: str) -> List[str]:
+    """The names of the tests that failed, from pytest's output or another runner's."""
+    found = PYTEST_FAILED.findall(output)
+    if found:
+        return found
+    for pattern in OTHER_FAILED:
+        found += [name for name in pattern.findall(output) if not name.startswith("Console")]
+    return found
+
+
+def related_tests(changed: List[str]) -> List[str]:
+    """
+    Test files for the changed files, for a quick first run: changed test files themselves, and
+    tests/test_<module>.py (or test_<module>.py next to it) for each changed module. Python only.
+    """
+    root = workspace()
+    found: List[str] = []
+    for name in changed:
+        path = Path(name)
+        if path.suffix != ".py":
+            continue
+        if path.name.startswith("test_") or path.name.endswith("_test.py"):
+            candidates = [path]
+        else:
+            # Split packages are mirrored by tests/test_<package>_<module>.py (terminal/input.py)
+            candidates = [Path("tests") / f"test_{path.stem}.py", path.parent / f"test_{path.stem}.py",
+                          path.parent / "tests" / f"test_{path.stem}.py",
+                          Path("tests") / f"test_{path.parent.name}_{path.stem}.py"]
+        found += [c.as_posix() for c in candidates if (root / c).is_file() and c.as_posix() not in found]
+    return found
+
+
+def _run_tests_in(folder: Path, command: str) -> dict:
+    report = _progress()
+    if report is not None:
+        report(f"running the tests: {command}" + ("" if folder == workspace() else " (on the files from before the change)"))
+    try:
+        code, output = run_process(command, folder, TEST_TIMEOUT, _stop_flag() or _step_stopped.get("now"))
+        output = output.rstrip()
+    except TimeoutError:
+        output, code = f"the tests didn't finish in {TEST_TIMEOUT}s", 124
+    failing = sorted(set(failures(output)))
+    summaries = PYTEST_SUMMARY.findall(output)
+    summary = summaries[-1] if summaries else ("passed" if code == 0 else f"failed (exit code {code})")
+    return {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
+            "output": _clip_middle(output, 6000)}
+
+
+def _before() -> dict:
+    """
+    The tests' results before the change, worked out only when they're needed (something fails now):
+    run on the baseline's snapshot in a temporary git worktree, so the change in the workspace stays as
+    it is. Results already known for that state of the files are reused.
+    """
+    root = workspace()
+    before = _baseline.get(root, {})
+    if "failing" in before or not before.get("snapshot"):
+        return before
+    command = test_command()
+    cached = _results.get((root, before.get("state")))
+    if cached is not None and cached["command"] == command:
+        result = cached
+    else:
+        import tempfile
+        folder = Path(tempfile.mkdtemp(prefix="modulus-baseline-"))
+        try:
+            if _run(["git", "worktree", "add", "--detach", "--quiet", str(folder), before["snapshot"]], 120)[0] != 0:
+                return before
+            # Files git doesn't track yet aren't in the snapshot: copy the ones there were before the change
+            for name in before.get("untracked", []):
+                source, target = root / name, folder / name
+                if source.is_file():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(source, target)
+            result = _run_tests_in(folder, command)
+        finally:
+            _run(["git", "worktree", "remove", "--force", str(folder)], 60)
+            shutil.rmtree(folder, ignore_errors=True)
+    before.update(command=command, failing=result["failing"], ok=result["ok"], summary=result["summary"])
+    return before
+
+
+def _targeted_tests(paths: List[str], keyword: str, changed: bool) -> str:
+    """Run only some tests (pytest): the given files, the changed files' own tests, and/or a -k filter."""
+    command = test_command()
+    if command is None:
+        return "no test command found (set TEST_COMMAND)"
+    if "pytest" not in command:
+        return "targeted runs need pytest: call run_tests without arguments for the whole suite"
+    files = list(paths)
+    if changed:
+        known = changed_files_since_baseline()
+        if known is None:
+            return "can't tell what changed without a git snapshot: pass paths instead"
+        files += [f for f in related_tests(known) if f not in files]
+        if not files and not keyword:
+            return "no tests found for the changed files: pass paths or keyword, or run run_tests without arguments"
+    for name in files:
+        _resolve(name)
+    args = " ".join(shlex.quote(f) for f in files) + (f" -k {shlex.quote(keyword)}" if keyword else "")
+    result = _run_tests_in(workspace(), f"{command} {args}".strip())
+    before = _baseline.get(workspace(), {})
+    lines = [f"$ {result['command']}", f"Result: {result['summary']}"]
+    if result["failing"] and "failing" in before:
+        known_failing = set(before["failing"])
+        new = sorted(set(result["failing"]) - known_failing)
+        if new:
+            lines.append("New failures (not failing before the change): " + ", ".join(new))
+        if known_failing & set(result["failing"]):
+            lines.append("Failing before the change too: " + ", ".join(sorted(known_failing & set(result["failing"]))))
+    lines.append(result["output"])
+    return "\n".join(lines)
+
+
+@function("Run the workspace's tests (the project's test command) and report what passed and failed, "
+          "compared with before the current change. Skip for documentation-only edits unless asked. "
+          "To iterate on a small change run only part of the suite (pytest): `changed=true` runs the tests of "
+          "the files changed so far, `paths` runs the given test files or folders, `keyword` is a -k filter. "
+          "Without arguments it runs everything: do that once before finishing a code change.")
+def run_tests(paths: Annotated[Optional[List[str]], "Test files or folders to run (pytest only)"] = None,
+              keyword: Annotated[str, "pytest -k expression selecting tests by name"] = "",
+              changed: Annotated[bool, "Run the tests belonging to the files changed so far"] = False) -> str:
+    if paths or keyword or changed:
+        return _targeted_tests(paths or [], keyword, changed)
+    result = _test_run()
+    if result["command"] is None:
+        return result["summary"]
+    before = _before() if not result["ok"] else _baseline.get(workspace(), {})
+    lines = [f"$ {result['command']}", f"Result: {result['summary']}"]
+    if "failing" in before and before.get("command") == result["command"]:
+        new = sorted(set(result["failing"]) - set(before["failing"]))
+        fixed = sorted(set(before["failing"]) - set(result["failing"]))
+        if new:
+            lines.append("New failures (not failing before the change): " + ", ".join(new))
+        if fixed:
+            lines.append("Fixed by the change: " + ", ".join(fixed))
+        if before["failing"] and set(before["failing"]) & set(result["failing"]):
+            lines.append("Failing before the change too: " + ", ".join(sorted(set(before["failing"]) & set(result["failing"]))))
+    lines.append(result["output"])
+    return "\n".join(lines)
+
+PREFIXES = {"@ask": "ask", "@quick": "quick", "@task": "task", "@deep": "task", "@plan": "plan"}
+# Answers that approve a @plan request's plan
+APPROVALS = {"approve", "approved", "yes", "y", "ok", "go", "go ahead", "lgtm", "do it"}
+# Short read-only git inspection requests handled directly by coder_ask without a triage call or baseline
+_ASK_RE = re.compile(r"^(?:git\s+)?(?:status|diff|log)[\s.!?]*$", re.IGNORECASE)
+# Short commit requests handled directly by coder_quick without a triage call or the lead agent
+_QUICK_RE = re.compile(
+    r"^(?:please\s+)?commit(?:\s+(?:this|these(?:\s+changes)?|all(?:\s+changes)?|the\s+changes|everything|and\s+push))?[\s.!?]*$",
+    re.IGNORECASE,
+)
+
+
+def route_rules(text: str) -> str:
+    """
+    The route a request's own words settle: a leading @ask, @quick or @task (@deep) picks it,
+    short read-only git checks go straight to ask, and short commit requests go straight to quick;
+    anything else goes to the triage agent. JSON: {"route": "ask" | "quick" | "task" | "triage", "how": ...}.
+    """
+    stripped = text.strip()
+    first = stripped.split(maxsplit=1)[0].lower() if stripped else ""
+    if first in PREFIXES:
+        return json.dumps({"route": PREFIXES[first], "how": f"the request starts with {first}"})
+    if _ASK_RE.match(stripped):
+        return json.dumps({"route": "ask", "how": "short read-only git request"})
+    if _QUICK_RE.match(stripped):
+        return json.dumps({"route": "quick", "how": "short commit request"})
+    return json.dumps({"route": "triage", "how": "no prefix: the triage agent decides"})
+
+
+ROUTES = ("ask", "quick", "task", "plan")
+# The triage agent must be at least this sure to send a request to a smaller route than "task"
+MIN_CONFIDENCE = 0.5
+
+def route(text: str, ctx) -> str:
+    """
+    The route to take, from the rules (a prefix) or the triage agent. Anything that can't be read, an
+    unknown route, a triage agent that failed, or one that isn't sure enough goes to the lead agent.
+    JSON: {"route": "ask" | "quick" | "task", "how": why}.
+    """
+    rules = _json(ctx.outputs.get("rules"))
+    if rules.get("route") in ROUTES:
+        return json.dumps({"route": rules["route"], "how": rules.get("how", "rules")})
+    triage_routes = ("ask", "quick", "task")
+    answer = ctx.outputs.get("triage")
+    if not answer:
+        return json.dumps({"route": "task", "how": "the triage agent failed, so the lead agent takes it"})
+    triage = _json(answer)
+    picked = str(triage.get("route", "")).lower()
+    if picked not in triage_routes:
+        return json.dumps({"route": "task", "how": f"couldn't read the triage agent's answer: {answer[:200]!r}"})
+    try:
+        confidence = float(triage.get("confidence", 0))
+    except (TypeError, ValueError):
+        confidence = 0.0
+    if picked != "task" and confidence < MIN_CONFIDENCE:
+        return json.dumps({"route": "task", "how": f"triage said {picked} but only {confidence:.2f} sure"})
+    return json.dumps({"route": picked, "how": f"triage: {triage.get('reason', '')}".strip(), "confidence": confidence})
+
+
+def _route_from(ctx) -> str:
+    """The route the route step settled on (task when it can't be read)."""
+    picked = _json(ctx.outputs.get("route")).get("route")
+    return picked if picked in ROUTES else "task"
+
+
+def baseline(text: str, ctx) -> str:
+    """
+    Before a change: note the state of the files (a git snapshot, made without touching anything), so
+    only failures the change causes count. The tests aren't run now: after the change they run once, and
+    only if something fails are they run on this snapshot too (see _before). Outside a git repository
+    there's no snapshot, so they run now. JSON with the route to take.
+    """
+    route = _route_from(ctx)
+    root = workspace()
+    if ctx is not None and hasattr(ctx, "stopped"):
+        _step_stopped["now"] = ctx.stopped
+    if ctx is not None and hasattr(ctx, "log"):
+        _step_log["now"] = ctx.log
+    # A new task: the last one's todo list and plan don't apply to it
+    _todos.pop(root, None)
+    _plans.pop(root, None)
+    if route == "plan":
+        _plans[root] = "pending"
+    stopped = ctx.stopped if ctx is not None and hasattr(ctx, "stopped") else (lambda: False)
+    if stopped():
+        return json.dumps({"route": route, "tests_before_the_change": "cancelled"})
+    state = _tree_state()
+    if stopped():
+        return json.dumps({"route": route, "tests_before_the_change": "cancelled"})
+    _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked(), "at": time.time()}
+    known = _results.get((root, state)) if state else None
+    if known is not None:
+        _baseline[root].update(command=known["command"], failing=known["failing"], ok=known["ok"], summary=known["summary"])
+    elif not state and not stopped() and (_var("TEST_BASELINE") or "true").lower() != "false":
+        result = _test_run()
+        _baseline[root].update(command=result["command"], failing=result["failing"], ok=result["ok"],
+                               summary=result["summary"])
+    tests = _baseline[root].get("summary") or "run after the change (and before it only if something fails)"
+    if _baseline[root].get("failing"):
+        tests += f"; failing already: {', '.join(_baseline[root]['failing'][:20])}"
+    report = {"route": route, "tests_before_the_change": tests}
+    if route == "plan":
+        report["plan_first"] = ("The person asked for a plan first. Explore without changing anything, then write the "
+                                "plan (what changes where, and how you'll check it) and ask them to approve it with "
+                                "ask_user, choices \"approve\" and \"change it\". Files can't change until they approve. "
+                                "If they want changes, revise the plan and ask again; once approved, carry it out.")
+    return json.dumps(report)
+
+
+# Changes of at least this many lines, tests not counted, are reviewed before the coder reports (REVIEW_LINES
+# in [vars]; 0: never), at most REVIEW_ROUNDS times per request: after that the tests decide, since each review
+# costs a slow, careful model's turns and later rounds tend to find smaller things
+REVIEW_LINES = 60
+REVIEW_ROUNDS = 1
+# How much of the diff the reviewer gets in its input, so it doesn't spend turns reading it
+REVIEW_DIFF_CHARS = 40000
+
+
+def _snapshot() -> Optional[str]:
+    """A commit of the working tree as it is, made without changing anything (git stash create), or HEAD."""
+    if not _is_git():
+        return None
+    code, out = _run(["git", "stash", "create"], 30)
+    if code == 0 and out.strip():
+        return out.strip()
+    code, out = _run(["git", "rev-parse", "HEAD"], 10)
+    return out.strip() if code == 0 else None
+
+
+def _untracked() -> List[str]:
+    return _run(["git", "ls-files", "--others", "--exclude-standard"], 30)[1].splitlines() if _is_git() else []
+
+
+# Files no test or reviewer needs to look at: a change to only these is done once it's made
+DOC_SUFFIXES = {".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc", ".org", ".png", ".jpg", ".jpeg", ".gif",
+                ".svg", ".webp", ".ico", ".pdf"}
+DOC_NAMES = {"LICENSE", "LICENCE", "NOTICE", "AUTHORS", "CONTRIBUTORS", "CHANGELOG", "CHANGES", "COPYING"}
+
+
+def is_doc_file(name: str) -> bool:
+    path = Path(name)
+    return path.suffix.lower() in DOC_SUFFIXES or path.name.upper() in DOC_NAMES
+
+
+def changed_files_since_baseline() -> Optional[List[str]]:
+    """The files changed or created since the baseline (None without a git snapshot to compare with)."""
+    before = _baseline.get(workspace(), {})
+    snapshot = before.get("snapshot")
+    if not snapshot:
+        return None
+    changed = [f for f in _run(["git", "diff", "--name-only", snapshot], 30)[1].splitlines() if f]
+    return sorted(set(changed) | (set(_untracked()) - set(before.get("untracked", []))))
+
+
+def is_test_file(name: str) -> bool:
+    path = Path(name)
+    return ("tests" in path.parts or "test" in path.parts or path.name.startswith("test_")
+            or path.stem.endswith(("_test", ".test", ".spec")))
+
+
+def code_lines_since_baseline() -> int:
+    """Lines changed since the baseline outside test files and documentation: what the review threshold counts."""
+    before = _baseline.get(workspace(), {})
+    snapshot = before.get("snapshot")
+    if not snapshot:
+        return 0
+    lines = 0
+    for row in _run(["git", "diff", "--numstat", snapshot], 30)[1].splitlines():
+        added, removed, name = (row.split("\t") + ["0", "0", ""])[:3]
+        if not is_test_file(name) and not is_doc_file(name):
+            lines += (int(added) if added.isdigit() else 0) + (int(removed) if removed.isdigit() else 0)
+    for name in sorted(set(_untracked()) - set(before.get("untracked", []))):
+        if not is_test_file(name) and not is_doc_file(name):
+            try:
+                lines += len((workspace() / name).read_text(encoding="utf-8").splitlines())
+            except (OSError, UnicodeDecodeError):
+                pass
+    return lines
+
+
+def changes_since_baseline() -> Tuple[Optional[str], List[str], int]:
+    """How to see what changed since the baseline: the git diff command, new files, and how many lines changed."""
+    before = _baseline.get(workspace(), {})
+    snapshot = before.get("snapshot")
+    if not snapshot:
+        return None, [], 0
+    new_files = sorted(set(_untracked()) - set(before.get("untracked", [])))
+    lines = 0
+    for row in _run(["git", "diff", "--numstat", snapshot], 30)[1].splitlines():
+        added, removed = (row.split("\t") + ["0", "0"])[:2]
+        lines += int(added) if added.isdigit() else 0
+        lines += int(removed) if removed.isdigit() else 0
+    for name in new_files:
+        try:
+            lines += len((workspace() / name).read_text(encoding="utf-8").splitlines())
+        except (OSError, UnicodeDecodeError):
+            pass
+    return f"git diff {snapshot}", new_files, lines
+
+
+def undo(since: float) -> str:
+    """
+    /undo in the terminal chat: put the files back as they were before the last request, if it was one
+    that could change them (from the baseline's snapshot), and delete files it created.
+    """
+    root = workspace()
+    before = _baseline.get(root)
+    if not before or before.get("at", 0) < since:
+        return "The last request didn't change files (it was a question), so there's nothing to put back."
+    snapshot = before.get("snapshot")
+    if not snapshot:
+        raise ValueError("this workspace isn't a git repository, so the files from before can't be put back")
+    changed = [f for f in _run(["git", "diff", "--name-only", snapshot], 30)[1].splitlines() if f]
+    new_files = sorted(set(_untracked()) - set(before.get("untracked", [])))
+    if not changed and not new_files:
+        _baseline.pop(root, None)
+        return "No files changed since the last request started."
+    code, out = _run(["git", "restore", f"--source={snapshot}", "--worktree", "--", "."], 60)
+    if code != 0:
+        raise ValueError(f"git restore failed: {out.strip()[:300]}")
+    for name in new_files:
+        try:
+            (root / name).unlink()
+        except OSError:
+            pass
+    _baseline.pop(root, None)
+    lines = [f"Put back {len(changed)} file(s)" + (f": {', '.join(changed[:10])}" if changed else "")]
+    if new_files:
+        lines.append(f"Deleted {len(new_files)} new file(s): {', '.join(new_files[:10])}")
+    return "\n".join(lines)
+
+
+def _review_diff(diff_command: str, new_files: List[str]) -> str:
+    """This request's changes for the reviewer: the diff since the baseline, then the new files, cut to size."""
+    text = _run(diff_command.split(), 60)[1]
+    for name in new_files:
+        try:
+            body = (workspace() / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        text += f"\n--- new file: {name}\n" + "\n".join(f"+{line}" for line in body.splitlines())
+    if len(text) > REVIEW_DIFF_CHARS:
+        text = text[:REVIEW_DIFF_CHARS] + f"\n[... diff cut at {REVIEW_DIFF_CHARS} characters: run `{diff_command}` for the rest]"
+    return text
+
+
+def _quick_check(changed: List[str]) -> Optional[dict]:
+    """
+    The changed modules' own tests first, when the suite is pytest and hasn't run on these files yet: a
+    change that breaks them is sent back in seconds instead of after the whole suite. Returns their
+    result when they show new failures, else None (the whole suite runs as usual).
+    """
+    command = test_command()
+    state = _tree_state()
+    if not command or "pytest" not in command or not state or (workspace(), state) in _results:
+        return None
+    paths = [line[3:].split(" -> ")[-1].strip().strip('"') for line in changed if len(line) > 3]
+    files = related_tests(paths)
+    if not files:
+        return None
+    quick = _run_tests_in(workspace(), f"{command} {' '.join(shlex.quote(f) for f in files)}")
+    if quick["ok"]:
+        return None
+    if quick["failing"]:
+        before = _before()
+        if not set(quick["failing"]) - set(before.get("failing", [])):
+            return None       # they failed before the change too: the whole suite decides
+    quick["summary"] = f"{quick['summary']} (the changed modules' tests: {', '.join(files)})"
+    quick["command"] = command
+    return quick
+
+
+def check(text: str, ctx) -> str:
+    """
+    After a change: run the tests if any file changed, and compare with the baseline. JSON with "passed": true
+    when nothing fails that didn't fail before (or nothing changed), and what failed otherwise.
+    """
+    root = workspace()
+    if ctx is not None and hasattr(ctx, "stopped"):
+        _step_stopped["now"] = ctx.stopped
+    if ctx is not None and hasattr(ctx, "log"):
+        _step_log["now"] = ctx.log
+    before = _baseline.get(root, {})
+    state = _tree_state()
+    changed = _run(["git", "status", "--porcelain"], 30)[1].splitlines() if state else []
+    if state and before.get("state") == state:
+        return json.dumps({"passed": True, "summary": "no files changed", "changed": [], "verdict": "done"})
+    files = changed_files_since_baseline()
+    if state and before.get("state") and not files:
+        # HEAD or index changed (e.g. a git commit) without changing any working-tree file contents
+        return json.dumps({"passed": True, "summary": "no files changed since baseline", "changed": changed[:50], "verdict": "done"})
+    if files and all(is_doc_file(f) for f in files):
+        # Documentation only: no test can fail because of it, and a reviewer on the strong tier would cost
+        # more than the change did
+        return json.dumps({"passed": True, "summary": f"only documentation changed ({', '.join(files[:10])}): tests "
+                                                      f"and review skipped", "changed": changed[:50], "verdict": "done"})
+    result = _quick_check(changed)
+    if result is None:
+        result = _test_run()
+    if result["command"] is None:
+        return json.dumps({"passed": True, "summary": result["summary"], "changed": changed[:50], "verdict": "done"})
+    new: List[str] = []
+    if result["ok"]:
+        passed = True
+    elif (_var("TEST_BASELINE") or "true").lower() == "false":
+        # Nothing to compare with: every failure counts
+        passed, new = False, result["failing"]
+    else:
+        before = _before()
+        new = sorted(set(result["failing"]) - set(before.get("failing", [])))
+        # Without names for what failed (not pytest), only a run that failed before too is a pass
+        passed = not new and (bool(result["failing"]) or before.get("ok") is False)
+    report = {"passed": passed, "command": result["command"], "summary": result["summary"], "new_failures": new,
+              "changed": changed[:50], "output": "" if passed else result["output"]}
+    report["verdict"] = "done" if passed else "fix"
+    if passed and ctx is not None and ctx.step == "check":
+        diff, new_files, lines = changes_since_baseline()
+        threshold = int(_var("REVIEW_LINES") or REVIEW_LINES)
+        reviews = _baseline.get(root, {}).get("reviews", 0)
+        if diff:
+            report.update(changed_lines=lines, diff_command=diff, new_files=new_files)
+        if (threshold and diff and reviews < int(_var("REVIEW_ROUNDS") or REVIEW_ROUNDS)
+                and code_lines_since_baseline() >= threshold):
+            _baseline.setdefault(root, {})["reviews"] = reviews + 1
+            # A change this size is read by the reviewer before the coder reports it, with the diff in
+            # hand: reading it with tools would cost turns, each resending everything read so far
+            report["verdict"] = "review"
+            report["what_the_coder_said"] = (ctx.outputs.get("lead") or "")[:3000]
+            report["diff"] = _review_diff(diff, new_files)
+    if not passed and ctx is not None and ctx.step == "check_quick":
+        report["note"] = ("The quick agent's change (still in the working tree) makes these tests fail. Take over: "
+                          "check its change with git diff, then fix or redo it. What it said: "
+                          + (ctx.outputs.get("quick") or "")[:1500])
+    return json.dumps(report)
+
+def merge_to_origin() -> str:
+    """
+    Merge the current isolated flow branch into the user's origin branch and delete the flow branch.
+    Serializes merges across concurrent sessions and /parallel tasks, and safely stashes/restores
+    uncommitted changes in the origin checkout. Commit your tested changes on the flow branch first.
+    """
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+    from modulus.core.resources.flow import merge_flow_branch
+
+    orig_ws = ORIGIN_WORKSPACE.get()
+    orig_br = ORIGIN_BRANCH.get()
+    if not orig_ws or not orig_br:
+        return "Not running in an isolated flow worktree; nothing to merge."
+    if not _is_git():
+        return "Workspace is not a git repository."
+    branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
+    if not branch or branch == orig_br:
+        return f"Current branch ({branch or 'detached HEAD'}) is not a separate flow branch."
+    status = _run(["git", "status", "--porcelain"], 30)[1].strip()
+    if status:
+        return "Uncommitted changes remain in the flow worktree; commit them before calling merge_to_origin."
+    ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(workspace()))
+    return msg if ok else f"Merge failed: {msg}"

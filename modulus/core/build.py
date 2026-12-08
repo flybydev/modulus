@@ -8,8 +8,10 @@ Shared by `run`, `apply`, and `verify`.
 
 The provider / LLM / embedding / memory functions take one agent's blocks (Project.agent_resources).
 """
+import hashlib
 import importlib.util
 import os
+import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -292,9 +294,23 @@ def load_function(function_path: str):
     if cached is not None and cached[0] == stamp:
         module = cached[1]
     else:
-        spec = importlib.util.spec_from_file_location("_modulus_dynamic_module", module_file_path)
+        mod_name = f"_modulus_fn_{hashlib.sha256(key.encode()).hexdigest()[:12]}"
+        spec = importlib.util.spec_from_file_location(mod_name, module_file_path)
+        if spec is None or spec.loader is None:
+            raise ImportError(f"Could not load module spec for: {module_file_path}")
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        parent_dir = os.path.dirname(key)
+        added_path = parent_dir not in sys.path
+        if added_path:
+            sys.path.insert(0, parent_dir)
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            if added_path:
+                try:
+                    sys.path.remove(parent_dir)
+                except ValueError:
+                    pass
         _function_modules[key] = (stamp, module)
 
     fn = getattr(module, fn_name, None)

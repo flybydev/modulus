@@ -32,17 +32,13 @@ None.
 - **`embed_batch([])` sends empty requests (`modulus/core/resources/embedding/openai_embedding.py:24-29`, `gemini_embedding.py:20-25`, `ollama_embedding.py:20-25`).** Empty text lists are not short-circuited and are sent to providers, which reject them with 400 errors.
 - **Unbounded `threading.Timer` spawning in `TerminalReports.status()` (`modulus/core/resources/runtime/terminal_protocols.py:124-127`).** Repeated status updates within `MIN_INTERVAL` spawn a new timer thread on every call without cancelling the previous timer.
 - **Unhandled malformed JSON/input in runtime and editor routes (`modulus/core/resources/runtime/fastapi_runtime.py:373`; `modulus/editor/server.py:314-317, 371`; `modulus/editor/document.py:184-185`).** `add_to_memory` raises 500 on invalid or non-object JSON; `Project.rename()` does not check if the source exists; `Project.create(..., copy=...)` does not validate `copy` or check existence; `to_item()` does not catch `tomlkit` `ParseError` on invalid `$toml` values.
-- **Dynamic tool loading and shared memory scoping (`modulus/core/build.py:174, 192-193, 295-298`).** `load_function()` reuses the same module name `"_modulus_dynamic_module"` and does not check `spec is None`; `_shared_conversations` is a process-global dict not scoped by project root.
+- **Shared memory scoping (`modulus/core/build.py:174, 192-193`).** `_shared_conversations` is a process-global dict not scoped by project root.
 - **Document reading edge cases (`modulus/core/documents.py:53, 78-82`).** `read_pages()` reads files with `path.read_bytes()` without a size limit, and `_pdf_pages()` on macOS does not convert `TimeoutExpired` or `JSONDecodeError` into `DocumentError`.
 - **Tool validation and schema edge cases (`modulus/core/resources/tool.py:132-136, 263-268`).** `_validate()` does not retry `"3.14"` as `float` when `allowed` is `["integer", "number"]`, and `type_to_schema` for `tuple[T1, T2]` only inspects `args[0]`.
 - **`/btw <question>` response is hard to read and unclear how to clear.** The response shows up at the bottom of the screen with only two lines, making it impossible to see the full response, and it's not clear how to dismiss/clear it once asked.
 
 ## Missing features
 
-- **The coder's `functions/code.py` can't be split into a package yet.** `load_function` in
-  `modulus/core/build.py` loads each function file standalone by path (no sibling imports, reloads
-  tracked per file), and `tests/test_coder.py` patches the module's globals. Splitting it (ARCHITECTURE_REVAMP
-  Phase 6) needs loader support first. Waiting on a decision.
 - **`/sessions delete all` has no confirmation.** Deleting sessions also clears their conversation
   memory, so a mistyped command cannot be taken back.
 - **Finished runs can't be deleted from the chat.** `/runs delete` only reaches unfinished runs, the

@@ -88,9 +88,9 @@ Secondary structural debt:
 - [x] Split `tests/test_terminal_ergonomics.py` to mirror `terminal/` (`test_terminal_input.py`, `test_terminal_parallel.py`, `test_terminal_btw.py`, `test_terminal_commands.py`, `test_dashboard.py`) and add `tests/tui_helpers.py`.
 
 ### Phase 6: Home Coder Template (`functions/code_tools/`)
-- [ ] Split `modulus/templates/home/functions/code.py` into `modulus/templates/home/functions/code_tools/`:
-  - `files.py`, `shell.py`, `rex.py`, `git_flow.py`, `web.py`, `meta.py`
-- [ ] Keep `modulus/templates/home/functions/code.py` as a re-export facade so all existing TOML `module = "functions.code"` references continue to work unchanged.
+- [x] Split `modulus/templates/home/functions/code.py` into `modulus/templates/home/functions/code_tools/`:
+  - `state.py`, `files.py`, `shell.py`, `rex.py`, `git_flow.py`, `web.py`, `meta.py`
+- [x] Keep `modulus/templates/home/functions/code.py` as a re-export facade so all existing TOML `module = "functions.code"` references continue to work unchanged.
 - [x] Add modular test execution support to `run_tests` (`paths`, `keyword` for `-k`, and `changed=true` mapping changed files to mirrored test modules, including `tests/test_<package>_<module>.py`) and update the coder prompts so small changes run targeted tests while iterating and the full suite once before finishing. Covered by `test_run_tests_can_run_part_of_the_suite` in `tests/test_coder.py`.
 
 ### Phase 7: Editor JS Split & `ARCHITECTURE.md`
