@@ -1,0 +1,532 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Full-screen Textual application for Modulus terminal chat.
+
+Preserves the exact Rich visual style of TerminalChat (banner, transcript,
+Activity spinner/tools, input chrome, /btw, /parallel, and /dashboard) while
+running in Textual's alternate screen with smooth scrolling and resize handling.
+"""
+from __future__ import annotations
+
+import os
+import threading
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from rich.console import Console, Group
+from rich.panel import Panel
+from rich.rule import Rule
+from rich.text import Text
+from textual import events
+from textual.app import App, ComposeResult
+from textual.containers import Vertical
+from textual.widgets import RichLog, Static
+
+from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
+from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
+from modulus.core.resources.runtime.terminal.activity import Activity
+from modulus.core.resources.runtime.terminal.formatting import ACCENT, _match_slash_commands
+
+_KEY_TO_SEQ: Dict[str, str] = {
+    "escape": "\x1b",
+    "up": "\x1b[A",
+    "down": "\x1b[B",
+    "right": "\x1b[C",
+    "left": "\x1b[D",
+    "home": "\x1b[H",
+    "end": "\x1b[F",
+    "delete": "\x1b[3~",
+    "backspace": "\x7f",
+    "tab": "\t",
+    "enter": "\r",
+    "shift+enter": "\n",
+    "alt+enter": "\n",
+    "ctrl+j": "\n",
+    "ctrl+o": "\x0f",
+    "ctrl+u": "\x15",
+    "ctrl+a": "\x01",
+    "ctrl+e": "\x05",
+    "ctrl+k": "\x0b",
+    "ctrl+w": "\x17",
+    "ctrl+c": "\x03",
+    "ctrl+d": "\x04",
+}
+
+
+class _TextualConsoleProxy:
+    """Routes TerminalChat.console.print() into Textual's RichLog transcript."""
+
+    def __init__(self, app: "ModulusTerminalApp", base: Console) -> None:
+        self._app = app
+        self._base = base
+
+    @property
+    def width(self) -> int:
+        try:
+            w = self._app.size.width
+            if w > 0:
+                return w
+        except Exception:
+            pass
+        return self._base.width
+
+    @property
+    def height(self) -> int:
+        try:
+            h = self._app.size.height
+            if h > 0:
+                return h
+        except Exception:
+            pass
+        return self._base.height
+
+    @property
+    def is_terminal(self) -> bool:
+        return True
+
+    @property
+    def file(self):
+        return self._base.file
+
+    def print(self, *objects: Any, sep: str = " ", end: str = "\n", style: Optional[str] = None, **kwargs: Any) -> None:
+        if not objects:
+            renderable: Any = Text("")
+        elif len(objects) == 1:
+            obj = objects[0]
+            if isinstance(obj, str):
+                renderable = Text(obj, style=style or "")
+            else:
+                renderable = obj
+        else:
+            parts: List[Any] = []
+            for i, obj in enumerate(objects):
+                if i > 0 and sep:
+                    parts.append(sep)
+                parts.append(obj if isinstance(obj, (str, Text)) else str(obj))
+            renderable = Text.assemble(*parts)
+            if style:
+                renderable.stylize(style)
+        self._app.write_transcript(renderable)
+
+    def clear(self) -> None:
+        self._app.clear_transcript()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
+
+
+class ModulusTerminalApp(App[bool]):
+    """Full-screen Textual app hosting TerminalChat with identical Rich styling."""
+
+    CSS = """
+    Screen {
+        background: transparent;
+        color: ansi_default;
+        layout: vertical;
+        padding: 0;
+        margin: 0;
+    }
+    #transcript {
+        width: 1fr;
+        height: 1fr;
+        background: transparent;
+        color: ansi_default;
+        border: none;
+        padding: 0;
+        margin: 0;
+        scrollbar-size-vertical: 1;
+        scrollbar-background: transparent;
+        scrollbar-color: ansi_bright_black;
+        scrollbar-color-hover: ansi_white;
+        scrollbar-color-active: ansi_white;
+    }
+    #bottom-dock {
+        width: 1fr;
+        height: auto;
+        max-height: 85%;
+        background: transparent;
+        padding: 0;
+        margin: 0;
+    }
+    #live-area {
+        width: 1fr;
+        height: auto;
+        background: transparent;
+        padding: 0;
+        margin: 0;
+    }
+    """
+
+    def __init__(self, chat: Any) -> None:
+        super().__init__(ansi_color=True)
+        self.chat = chat
+        self._orig_console = chat.console
+        self._proxy_console = _TextualConsoleProxy(self, chat.console)
+        self._interrupted_at: float = 0.0
+        self._active_event: Any = None
+        self._pending_question: Optional[Dict[str, Any]] = None
+        self._question_buf: str = ""
+        self._busy_lock = threading.Lock()
+        self._worker_busy = False
+        self._user_quit = False
+        self._main_thread_id = threading.get_ident()
+        self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
+
+    def compose(self) -> ComposeResult:
+        yield RichLog(id="transcript", highlight=False, markup=False, auto_scroll=True, wrap=True)
+        with Vertical(id="bottom-dock"):
+            yield Static("", id="live-area")
+
+    def on_mount(self) -> None:
+        self._main_thread_id = threading.get_ident()
+        self.chat.console = self._proxy_console
+        self.chat._textual_app = self
+        self.chat.banner()
+        self.chat._restore_parallel_runs()
+        self._refresh_bottom()
+        self.set_interval(0.08, self._tick)
+
+    def on_unmount(self) -> None:
+        self.chat.console = self._orig_console
+        self.chat._textual_app = None
+
+    def on_resize(self, _event: events.Resize) -> None:
+        self._refresh_bottom()
+
+    def write_transcript(self, renderable: Any) -> None:
+        if threading.get_ident() == self._main_thread_id:
+            self._write_transcript_now(renderable)
+        else:
+            try:
+                self.call_from_thread(self._write_transcript_now, renderable)
+            except Exception:
+                pass
+
+    def _write_transcript_now(self, renderable: Any) -> None:
+        try:
+            log = self.query_one("#transcript", RichLog)
+            log.write(renderable)
+        except Exception:
+            pass
+
+    def clear_transcript(self) -> None:
+        if threading.get_ident() == self._main_thread_id:
+            self._clear_transcript_now()
+        else:
+            try:
+                self.call_from_thread(self._clear_transcript_now)
+            except Exception:
+                pass
+
+    def _clear_transcript_now(self) -> None:
+        try:
+            log = self.query_one("#transcript", RichLog)
+            log.clear()
+        except Exception:
+            pass
+
+    def open_dashboard(self) -> None:
+        def _push() -> None:
+            self.push_screen(DashboardScreen(self.chat), callback=self._on_dashboard_closed)
+
+        if threading.get_ident() == self._main_thread_id:
+            _push()
+        else:
+            self.call_from_thread(_push)
+
+    def _on_dashboard_closed(self, action: Optional[Dict[str, Any]]) -> None:
+        result = apply_dashboard_action(self.chat, action)
+        if result == "parallel_view":
+            self._refresh_bottom()
+        self._refresh_bottom()
+
+    def request_user_answer(self, asked: Dict[str, Any]) -> None:
+        """Display an ask_user prompt in the docked area until answered."""
+        self._pending_question = asked
+        self._question_buf = ""
+        if threading.get_ident() == self._main_thread_id:
+            self._refresh_bottom()
+        else:
+            try:
+                self.call_from_thread(self._refresh_bottom)
+            except Exception:
+                pass
+
+    def _snapshot_input(self) -> Tuple[str, List[str], Optional[int], Dict[str, Any]]:
+        chat = self.chat
+        with chat._input_lock:
+            return (
+                chat._draft,
+                list(chat._queued),
+                chat._selected_queued,
+                {
+                    "cursor": chat._cursor,
+                    "slash_idx": chat._slash_idx,
+                    "slash_dismissed": chat._slash_dismissed,
+                    "history_pos": (chat._history_idx + 1, len(chat._history)) if chat._history_idx is not None else None,
+                    "btw": chat._view.btw_snapshot(),
+                    "parallel": chat._parallel_snapshot(),
+                    "selected_parallel": chat._selected_parallel,
+                    "viewing_parallel": chat._viewing_parallel,
+                },
+            )
+
+    def _render_question_panel(self, asked: Dict[str, Any]) -> Any:
+        q = asked["question"]
+        choices = asked.get("choices") or []
+        lines: List[Any] = [Text(q, style="bold")]
+        for i, ch in enumerate(choices, 1):
+            lines.append(Text(f"  {i}. {ch}"))
+        hint = "type number or answer · enter submits" if choices else "type answer · enter submits"
+        lines.append(Text(""))
+        lines.append(Text.assemble(("> ", "bold"), self._question_buf, ("█", "dim")))
+        lines.append(Text(hint, style="dim"))
+        return Panel(Group(*lines), border_style=ACCENT, title="Question", padding=(0, 1))
+
+    def _render_idle_bottom(self) -> Any:
+        box = self._snapshot_input()
+        draft, queued, selected_queued, meta = box
+        viewing_id = meta.get("viewing_parallel")
+        viewed_task = None
+        if viewing_id is not None:
+            for item in meta.get("parallel") or []:
+                if item["id"] == viewing_id:
+                    viewed_task = item
+                    break
+
+        self._idle_activity.input_box = self._snapshot_input
+        if viewed_task is not None:
+            body_parts, bottom_parts = self._idle_activity._render_parallel_parts(viewed_task)
+            bottom_parts.extend(self._idle_activity._render_input_chrome(box, viewed_task))
+            return self._idle_activity._fit_to_height(body_parts, bottom_parts)
+
+        # Render the exact same input chrome as Activity, with the idle hint line
+        chrome = self._idle_activity._render_input_chrome(box, None)
+        # Replace the busy hint line ("enter queues message...") with the idle hint
+        for i, part in enumerate(chrome):
+            if isinstance(part, Text) and "queues message" in part.plain:
+                chrome[i] = Text(
+                    "enter sends · shift+enter newline · /help commands · ctrl+d quits",
+                    style="dim",
+                )
+                break
+        return Group(*chrome)
+
+    def _tick(self) -> None:
+        chat = self.chat
+        act = chat._active_activity
+        if act is not None:
+            chat._drain_immediate_commands(act)
+            if chat._viewing_parallel is None:
+                act.flush_buffered()
+        else:
+            # Drain any immediate commands queued while idle
+            with chat._input_lock:
+                imm = chat._immediate_commands.popleft() if chat._immediate_commands else None
+            if imm is not None:
+                self._dispatch_text(chat._pastes.expand(imm).strip())
+        self._refresh_bottom()
+
+    def _refresh_bottom(self) -> None:
+        try:
+            live_area = self.query_one("#live-area", Static)
+        except Exception:
+            return
+        if self._pending_question is not None:
+            live_area.update(self._render_question_panel(self._pending_question))
+            return
+        act = self.chat._active_activity
+        if act is not None:
+            live_area.update(act._render())
+        else:
+            live_area.update(self._render_idle_bottom())
+
+    def on_paste(self, event: events.Paste) -> None:
+        event.stop()
+        text = event.text or ""
+        if not text:
+            return
+        if self._pending_question is not None:
+            self._question_buf += text
+            self._refresh_bottom()
+            return
+        self.chat._feed_key("\x1b[200~" + text + "\x1b[201~")
+        self._refresh_bottom()
+
+    def on_key(self, event: events.Key) -> None:
+        # Scroll transcript with PageUp / PageDown
+        if event.key == "pageup":
+            event.stop()
+            self.query_one("#transcript", RichLog).scroll_page_up()
+            return
+        if event.key == "pagedown":
+            event.stop()
+            self.query_one("#transcript", RichLog).scroll_page_down()
+            return
+
+        # Handle pending ask_user question
+        if self._pending_question is not None:
+            event.stop()
+            self._handle_question_key(event)
+            return
+
+        # Handle Ctrl+C
+        if event.key == "ctrl+c":
+            event.stop()
+            if self._active_event is not None:
+                ev = self._active_event
+                if ev.cancel.is_set():
+                    if not ev.error:
+                        ev.error = {"stopped": True, "message": "Stopped by user"}
+                else:
+                    ev.cancel.set()
+                    if self.chat._active_activity is not None:
+                        self.chat._active_activity.stopping = True
+                self._refresh_bottom()
+                return
+            now = time.monotonic()
+            if now - self._interrupted_at < 2.0:
+                self._user_quit = True
+                self.exit(True)
+                return
+            self._interrupted_at = now
+            self.write_transcript(Text("  Press Ctrl+C again to quit", style="dim"))
+            return
+
+        # Handle Ctrl+D when idle and draft is empty
+        if event.key == "ctrl+d":
+            event.stop()
+            with self.chat._input_lock:
+                empty = not self.chat._draft
+            if not self._worker_busy and empty:
+                self._user_quit = True
+                self.exit(True)
+            return
+
+        # Translate key to sequence for InputMixin._feed_key
+        seq = _KEY_TO_SEQ.get(event.key)
+        if seq is None and event.character and event.is_printable:
+            seq = event.character
+        if seq is None:
+            return
+        event.stop()
+
+        # When idle and pressing Enter, submit directly instead of queuing
+        if not self._worker_busy and seq == "\r":
+            self._handle_idle_enter()
+            return
+
+        self.chat._feed_key(seq)
+        if self.chat._active_activity is not None:
+            self.chat._drain_immediate_commands(self.chat._active_activity)
+        self._refresh_bottom()
+
+    def _handle_question_key(self, event: events.Key) -> None:
+        asked = self._pending_question
+        if asked is None:
+            return
+        if event.key == "enter":
+            ans = self._question_buf.strip()
+            choices = asked.get("choices") or []
+            if choices and ans.isdigit():
+                idx = int(ans) - 1
+                if 0 <= idx < len(choices):
+                    ans = choices[idx]
+            asked["answer"] = ans
+            self._pending_question = None
+            self._question_buf = ""
+            asked["done"].set()
+        elif event.key == "backspace":
+            self._question_buf = self._question_buf[:-1]
+        elif event.key == "escape":
+            asked["answer"] = ""
+            self._pending_question = None
+            self._question_buf = ""
+            asked["done"].set()
+        elif event.character and event.is_printable:
+            self._question_buf += event.character
+        self._refresh_bottom()
+
+    def _handle_idle_enter(self) -> None:
+        chat = self.chat
+        with chat._input_lock:
+            if chat._selected_parallel is not None and not chat._draft.strip():
+                chat._viewing_parallel = chat._selected_parallel
+                self._refresh_bottom()
+                return
+            # If slash autocomplete popup is open, accept the highlighted command
+            if chat._draft.startswith("/") and not chat._slash_dismissed:
+                matches = _match_slash_commands(chat._draft)
+                if matches and chat._draft.strip() != matches[chat._slash_idx % len(matches)][0]:
+                    chosen = matches[chat._slash_idx % len(matches)][0]
+                    chat._draft = chosen + " "
+                    chat._cursor = len(chat._draft)
+                    chat._slash_dismissed = True
+                    self._refresh_bottom()
+                    return
+            raw = chat._draft
+            chat._draft = ""
+            chat._cursor = 0
+            chat._history_idx = None
+            chat._slash_idx = 0
+            chat._slash_dismissed = False
+
+        text = raw.strip()
+        if not text:
+            self._refresh_bottom()
+            return
+        expanded = chat._pastes.expand(text).strip()
+        chat._record_history(expanded)
+        lines = text.splitlines() or [text]
+        self.write_transcript(Text("> " + "\n  ".join(lines), style="bold"))
+        self._refresh_bottom()
+        self._dispatch_text(expanded)
+
+    def _dispatch_text(self, text: str) -> None:
+        if not text:
+            return
+        # Handle /dashboard directly on the Textual main thread
+        if text.lower() in ("/dashboard", "/dash"):
+            self.open_dashboard()
+            return
+        if text.lower() in ("/quit", "/exit"):
+            self._user_quit = True
+            self.exit(True)
+            return
+
+        def _run() -> None:
+            with self._busy_lock:
+                self._worker_busy = True
+            try:
+                keep_going = self.chat.handle(text)
+                if not keep_going:
+                    self._user_quit = True
+                    self.call_from_thread(self.exit, True)
+                    return
+                # Drain any messages queued while this turn was running
+                while True:
+                    with self.chat._input_lock:
+                        next_text = self.chat._queued.popleft() if self.chat._queued else None
+                        if next_text is not None:
+                            self.chat._viewing_parallel = None
+                    if next_text is None:
+                        break
+                    if next_text.strip():
+                        q_lines = next_text.splitlines() or [next_text]
+                        self.write_transcript(Text("> " + "\n  ".join(q_lines), style="bold"))
+                    expanded = self.chat._pastes.expand(next_text).strip()
+                    if not self.chat.handle(expanded):
+                        self._user_quit = True
+                        self.call_from_thread(self.exit, True)
+                        return
+            finally:
+                with self._busy_lock:
+                    self._worker_busy = False
+                try:
+                    self.call_from_thread(self._refresh_bottom)
+                except Exception:
+                    pass
+
+        threading.Thread(target=_run, daemon=True).start()

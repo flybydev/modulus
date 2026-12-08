@@ -84,6 +84,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._slash_idx: int = 0
         self._slash_dismissed: bool = False
         self._last_esc_at: float = 0.0
+        self._textual_app: Any = None
 
     @property
     def _in_watch(self) -> bool:
@@ -156,17 +157,27 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self.console.print()
 
     def run(self) -> None:
-        self.console.clear()
-        self.banner()
-        self._restore_parallel_runs()
         deployment = self.deployment
         node = deployment.config.nodes.get(self.node)
         self.reports.title = str(node.params.get("title") or self.node) if node else self.node
         # So a terminal that restarts can open this chat again, in the folder it was started in
         self.reports.resume(restart_command(str(deployment.root), deployment.name), os.environ.get("MODULUS_CWD"))
         self.reports.status("idle")
+        use_textual = (
+            self.interactive
+            and self.read == self._read
+            and os.environ.get("MODULUS_TUI_LEGACY") != "1"
+        )
         try:
-            if self._loop():
+            if use_textual:
+                from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+                left_on_purpose = bool(ModulusTerminalApp(self).run())
+            else:
+                self.console.clear()
+                self.banner()
+                self._restore_parallel_runs()
+                left_on_purpose = self._loop()
+            if left_on_purpose:
                 # Left on purpose (not the terminal closing): nothing to start again
                 self.reports.clear_resume()
                 default_hint = f"modulus run {deployment.name} --resume {{session}}"
@@ -269,8 +280,46 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         for agent, dollars in activity.cost_by_agent.items():
             s["agents"][agent] = s["agents"].get(agent, 0.0) + dollars
 
+    def _watch_textual(self, event, start):
+        """Run start(activity) while hosted inside ModulusTerminalApp."""
+        app = self._textual_app
+        activity = Activity(self.console, self.show_thinking, self.reports, input_box=app._snapshot_input)
+        self._active_activity = activity
+        app._active_event = event
+        with self._input_lock:
+            self._in_watch = True
+        self.reports.status("working", "Working", force=True)
+
+        def ask(question: str, choices: Optional[List[str]]) -> str:
+            asked = {"question": question, "choices": choices, "answer": None, "done": threading.Event()}
+            app.request_user_answer(asked)
+            asked["done"].wait()
+            return asked["answer"] or ""
+
+        self._steer_now.clear()
+        try:
+            with asking(ask), steering(self._drain_interjections, self._steer_now):
+                start(activity)
+        finally:
+            app._active_event = None
+            self._active_activity = None
+            with self._input_lock:
+                self._in_watch = False
+                self._viewing_parallel = None
+                if self._selected_queued is not None:
+                    self._commit_selected_queued(delete_if_empty=False)
+                    self._selected_queued = None
+                    self._draft, self._saved_draft = self._saved_draft, ""
+        activity.flush_buffered()
+        self.last = event
+        self._count(activity)
+        self.print_reply(event, activity)
+        return event
+
     def _watch(self, event, start):
         """Run start(activity) in the background, showing its progress, then the reply."""
+        if self._textual_app is not None:
+            return self._watch_textual(event, start)
         def _snapshot_input() -> Tuple[str, List[str], Optional[int], Dict[str, Any]]:
             with self._input_lock:
                 return (

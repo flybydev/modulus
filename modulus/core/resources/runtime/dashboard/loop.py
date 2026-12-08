@@ -69,6 +69,18 @@ def run_dashboard(chat: DashboardChatProtocol | Any) -> Optional[Dict[str, Any]]
         console.print(state.render(width=console.width, height=console.height))
         return None
 
+    if os.environ.get("MODULUS_TUI_LEGACY") != "1":
+        use_textual = getattr(chat, "_textual_app", None) is not None
+        if not use_textual:
+            try:
+                import termios as _termios
+                use_textual = len(_termios.tcgetattr(sys.stdin.fileno())) >= 4
+            except Exception:
+                use_textual = False
+        if use_textual:
+            from modulus.core.resources.runtime.dashboard.textual_screen import run_textual_dashboard
+            return run_textual_dashboard(chat)
+
     import signal
     import termios
     import threading
