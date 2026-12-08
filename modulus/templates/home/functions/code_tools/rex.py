@@ -8,13 +8,13 @@ import shlex
 import shutil
 import subprocess
 import time
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Callable, List, Literal, Optional, Tuple
 
 from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
 from modulus.core.resources.tool import function
 
 from code_tools.shell import (
-    _approve, _unapproved_keys, command_is_safe, dangerous_reason, denied_by,
+    _approve, _unapproved_keys, command_is_safe, dangerous_reason, denied_by, save_rule,
 )
 from code_tools.state import (
     SENSITIVE, _approved, _clip_middle, _progress, _rex_panes, _run,

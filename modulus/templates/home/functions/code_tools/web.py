@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import re
-from typing import Annotated, List
+from typing import Annotated, List, Optional
 
 from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
 from modulus.core.resources.tool import function

@@ -1016,3 +1016,25 @@ def test_coder_prompts_skip_tests_for_documentation_only_edits():
 
     assert "Skip running tests for documentation-only" in coder_prompt
     assert "Skip tests for documentation-only" in coder_quick_prompt
+
+
+def test_test_command_falls_back_to_origin_workspace_venv(repo, tmp_path, monkeypatch):
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    (repo / "pyproject.toml").write_text("[project]\nname = 'demo'\n")
+    origin = tmp_path / "origin"
+    venv_python = origin / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("#!/bin/sh\n")
+
+    monkeypatch.delenv("CODER_TEST_COMMAND", raising=False)
+    test_cmd = code("test_command")
+    token = ORIGIN_WORKSPACE.set(str(origin))
+    try:
+        cmd = test_cmd()
+    finally:
+        ORIGIN_WORKSPACE.reset(token)
+
+    assert cmd is not None
+    assert str(venv_python) in cmd
+    assert "-m pytest" in cmd

@@ -15,6 +15,9 @@ from rich.text import Text
 
 from modulus.core.resources.flow import ROUTE_LINE
 
+# Directories skipped when walking the workspace for @file autocomplete
+_COMPLETER_SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".modulus"}
+
 # Colors, chosen to read on dark and light terminals alike: agents in the accent, steps without a model in
 # blue, tools in green; added and removed lines with their own background (and foreground, so the text stays
 # readable whatever the terminal's own colors are)

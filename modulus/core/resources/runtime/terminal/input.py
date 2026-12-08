@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import codecs
+import math
 import os
 import re
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional
 
 from rich.panel import Panel
+from rich.rule import Rule
 from rich.text import Text
 
 from modulus.core.resources.runtime.terminal.formatting import (

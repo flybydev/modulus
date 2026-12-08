@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Annotated, Dict, List, Literal, Optional, Tuple
 
-from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
 from modulus.core.resources.tool import function
 
 from code_tools.state import (

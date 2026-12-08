@@ -10,7 +10,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
-from typing import Annotated, List, Optional, Tuple
+from typing import Annotated, Callable, Dict, List, Optional, Tuple
 
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.tool import function
@@ -32,8 +32,19 @@ def test_command() -> Optional[str]:
     root = workspace()
     if (root / "pyproject.toml").is_file() or (root / "pytest.ini").is_file() or (root / "tests").is_dir() \
             or (root / "setup.py").is_file():
-        # The repository's own virtualenv, else pytest on the PATH, else the Python that runs Modulus
-        venv = next((str(p) for p in (root / ".venv/bin/python", root / "venv/bin/python") if p.is_file()), None)
+        # The repository's own virtualenv (or its origin checkout's when running in a git worktree),
+        # else pytest on the PATH, else the Python that runs Modulus
+        from modulus.core.resources.agent import ORIGIN_WORKSPACE
+        roots = [root]
+        origin = ORIGIN_WORKSPACE.get()
+        if origin:
+            origin_path = Path(origin)
+            if origin_path != root:
+                roots.append(origin_path)
+        venv = next(
+            (str(p) for base in roots for p in (base / ".venv/bin/python", base / "venv/bin/python") if p.is_file()),
+            None,
+        )
         if venv is None and shutil.which("pytest"):
             return "pytest -q -p no:cacheprovider"
         return f"{shlex.quote(venv or sys.executable)} -m pytest -q -p no:cacheprovider"
