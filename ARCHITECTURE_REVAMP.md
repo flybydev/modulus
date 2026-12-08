@@ -94,5 +94,5 @@ Secondary structural debt:
 - [x] Add modular test execution support to `run_tests` (`paths`, `keyword` for `-k`, and `changed=true` mapping changed files to mirrored test modules, including `tests/test_<package>_<module>.py`) and update the coder prompts so small changes run targeted tests while iterating and the full suite once before finishing. Covered by `test_run_tests_can_run_part_of_the_suite` in `tests/test_coder.py`.
 
 ### Phase 7: Editor JS Split & `ARCHITECTURE.md`
-- [ ] Split `modulus/editor/static/app.js` into focused modules (`state.js`, `canvas.js`, `inspector.js`, `api.js`), verified with `node --check` and `tests/test_editor.py`.
+- [x] Split `modulus/editor/static/app.js` into classic scripts loaded in order by `index.html` (`state.js`, `graph.js`, `api.js`, `canvas.js`, `inspector.js`, `interaction.js`), verified with `node --check` and `tests/test_editor.py`.
 - [ ] Write a concise 1-page `ARCHITECTURE.md` and update the file-map table in `AGENTS.md`.

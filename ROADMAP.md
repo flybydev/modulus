@@ -250,4 +250,4 @@ reload on save (`modulus run --watch`).
 
 A pasted api or web node keeps its `path`, so pasting into the same deployment creates a duplicate
 path that verify flags. On paste, give it a free path (`/chat` → `/chat_2`): `insertBlocks()` in
-`app.js`.
+`graph.js`.

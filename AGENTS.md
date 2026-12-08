@@ -78,7 +78,7 @@ applications built from the features below, and the best worked example of them.
 | Live reload, pause and resume, run history (`modulus runs`, `replay`) | `modulus/core/live.py`, `modulus/core/runs.py`, `modulus/cli/commands/runs.py` |
 | Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf.py` |
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
-| Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `app.js` (canvas, inspector, dialogs), `library.js` (sidebar, file cache, wiring of buttons) |
+| Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `state.js` (state, `h()` helper, schema helpers), `graph.js` (graph model, history, copy and paste), `api.js` (load and save), `canvas.js` (layout, viewport, rendering), `inspector.js` (inspector, prompt and file editors), `interaction.js` (menus, pointer, keyboard, boot), `library.js` (sidebar, file cache, wiring of buttons) |
 | Home project template: the coder and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/flow.py`, `agents/coder*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
 | Evals (`modulus eval`) and the coder's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/coder.toml` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
@@ -130,7 +130,7 @@ cd examples/memory && modulus verify      # check a project without running it
   the file, the block and the fix ("LLM 'x' references non-existent provider 'y': add a
   [provider.y] block"). Runtime warnings print as `[modulus] warning: ...`.
 - **Few dependencies.** The editor and chat page are plain JavaScript with no build step and no
-  libraries (DOM built with the `h()` helper in `app.js`). PDF output is hand-written. Add a Python
+  libraries (DOM built with the `h()` helper in `state.js`). PDF output is hand-written. Add a Python
   dependency only when it's the provider's own SDK or clearly unavoidable.
 - **Editing TOML.** The editor never rewrites a file wholesale. `editor/document.py` patches only the
   blocks that changed, so comments, blank lines and key order survive. Code that writes project
@@ -240,11 +240,11 @@ test it in `tests/test_nodes.py`.
 ### Change the editor
 
 `kinds.js` declares each block's fields (`key`, `kind`, `options`, `show`, `hint`, `placeholder`,
-plus flags like `dropdown` and `function_path`). `app.js` renders them in `fieldEditor` (the `case`
-per kind), and holds the canvas, inspector and dialogs. The file dialog (`openFileEditor`) edits any
+plus flags like `dropdown` and `function_path`). `inspector.js` renders them in `fieldEditor` (the `case`
+per kind), and holds the inspector and dialogs. The file dialog (`openFileEditor`) edits any
 project text file through `/api/file` in `editor/server.py`, which refuses paths outside the project
 and the files the editor edits as graphs. Keyboard shortcuts are in the `keydown` handler near the
-end of `app.js`.
+end of `interaction.js`.
 
 ### Add a CLI command
 
