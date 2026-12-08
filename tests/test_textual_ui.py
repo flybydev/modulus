@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +34,25 @@ def _make_demo_chat(width: int = 120, height: int = 36) -> TerminalChat:
     )
     console = Console(width=width, height=height, force_terminal=True)
     return TerminalChat(SimpleNamespace(deployment=deployment), "chat", session_id="sess1", console=console)
+
+
+def _run_with_timeout(coro_fn, timeout: float = 15.0) -> None:
+    """Run an async Textual test with a hard wall-clock timeout that catches OS-lock deadlocks."""
+    exc: list[BaseException] = []
+
+    def _target() -> None:
+        try:
+            asyncio.run(asyncio.wait_for(coro_fn(), timeout=timeout))
+        except BaseException as e:
+            exc.append(e)
+
+    t = threading.Thread(target=_target, daemon=True)
+    t.start()
+    t.join(timeout=timeout + 2.0)
+    if t.is_alive():
+        pytest.fail(f"Textual test deadlocked / timed out after {timeout}s")
+    if exc:
+        raise exc[0]
 
 
 def _export_screen_text(app) -> str:
@@ -66,7 +87,7 @@ def test_textual_chat_banner_and_idle_chrome_match_baseline(size):
             screen_txt2 = _export_screen_text(app)
             assert "> hi" in screen_txt2
 
-    asyncio.run(_run())
+    _run_with_timeout(_run)
 
 
 def test_textual_btw_and_parallel_views():
@@ -111,7 +132,7 @@ def test_textual_btw_and_parallel_views():
             assert "Running pytest" in ptxt
             assert "parallel tasks:" in ptxt
 
-    asyncio.run(_run())
+    _run_with_timeout(_run)
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 36), (160, 45)])
@@ -147,7 +168,7 @@ def test_textual_dashboard_matches_rich_baseline(size):
             await pilot.press("q")
             await pilot.pause(0.05)
 
-    asyncio.run(_run())
+    _run_with_timeout(_run)
 
 
 def test_textual_chat_pushes_and_exits_dashboard_screen():
@@ -169,7 +190,7 @@ def test_textual_chat_pushes_and_exits_dashboard_screen():
             txt_back = _export_screen_text(app)
             assert "Modulus Code" in txt_back
 
-    asyncio.run(_run())
+    _run_with_timeout(_run)
 
 
 def test_textual_chat_resizes_banner_and_has_no_horizontal_scrollbar():
@@ -198,7 +219,7 @@ def test_textual_chat_resizes_banner_and_has_no_horizontal_scrollbar():
                 assert ">" in txt
             assert widths[60] < widths[80] <= widths[120]
 
-    asyncio.run(_run())
+    _run_with_timeout(_run)
 
 
 def test_textual_resize_across_all_screens():
@@ -264,4 +285,93 @@ def test_textual_resize_across_all_screens():
             await pilot.pause(0.1)
             assert "Modulus Code" in _export_screen_text(app)
 
-    asyncio.run(_run())
+    _run_with_timeout(_run)
+
+
+def test_textual_worker_progress_events_do_not_deadlock():
+    """Streaming many progress events from a worker thread while _tick refreshes must never deadlock."""
+    async def _run():
+        chat = _make_demo_chat(120, 36)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.05)
+            act = Activity(chat.console, show_thinking=True, reports=chat.reports, input_box=app._snapshot_input)
+            chat._active_activity = act
+            done = threading.Event()
+            worker_exc: list[BaseException] = []
+
+            def _worker():
+                try:
+                    act.on_event({"event": "step", "flow": "code", "step": "coder", "agent": "coder", "depth": 0})
+                    for i in range(40):
+                        act.on_event({"event": "delta", "flow": "code", "step": "coder", "kind": "thinking", "text": f"step {i} "})
+                        act.on_event({"event": "tool", "flow": "code", "step": "coder", "name": "read_file", "arguments": f"file_{i}.py"})
+                        act.on_event({"event": "tool_done", "flow": "code", "step": "coder", "result": f"ok {i}"})
+                        act.on_event({"event": "turn_done", "flow": "code", "step": "coder", "text": f"checked {i}", "input_tokens": 100, "output_tokens": 20})
+                    act.on_event({"event": "step_done", "flow": "code", "step": "coder", "depth": 0})
+                except BaseException as e:
+                    worker_exc.append(e)
+                finally:
+                    done.set()
+
+            t = threading.Thread(target=_worker, daemon=True)
+            t.start()
+            # Actively drive _tick / flush_buffered / _refresh_bottom on the main thread concurrently
+            deadline = time.monotonic() + 8.0
+            while not done.is_set() and time.monotonic() < deadline:
+                app._tick()
+                await pilot.pause(0.01)
+            t.join(timeout=2.0)
+            assert done.is_set(), "Worker thread deadlocked while streaming progress events"
+            assert not worker_exc, f"Worker raised: {worker_exc[0]}"
+            chat._active_activity = None
+            await pilot.pause(0.1)
+            txt = _export_screen_text(app)
+            assert "file_39.py" in txt or "checked 39" in txt
+
+    _run_with_timeout(_run, timeout=10.0)
+
+
+def test_textual_idle_enter_with_parallel_selected_and_slash_autocomplete_no_deadlock():
+    """Pressing Enter while idle with a parallel task selected or slash autocomplete open must not deadlock on _input_lock."""
+    async def _run():
+        chat = _make_demo_chat(120, 36)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.05)
+
+            # 1. Parallel task selected, empty draft -> Enter opens parallel view without deadlocking
+            chat._parallel_runs[1] = {
+                "id": 1,
+                "prompt": "audit locks",
+                "status": "running",
+                "started": 0.0,
+                "finished": None,
+                "tools": 1,
+                "history": ["  Read textual_app.py"],
+                "doing": "Checking locks",
+            }
+            chat._selected_parallel = 1
+            chat._viewing_parallel = None
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            assert chat._viewing_parallel == 1
+            txt = _export_screen_text(app)
+            assert "audit locks" in txt
+
+            # Close parallel view
+            chat._viewing_parallel = None
+            chat._selected_parallel = None
+
+            # 2. Slash autocomplete open -> Enter accepts command without deadlocking
+            await pilot.press("/", "h", "e")
+            await pilot.pause(0.05)
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            with chat._input_lock:
+                assert chat._draft.startswith("/help")
+
+    _run_with_timeout(_run, timeout=10.0)

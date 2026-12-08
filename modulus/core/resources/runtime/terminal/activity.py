@@ -83,6 +83,8 @@ class Activity:
         self._frame = Text("")
         # Main-agent prints buffered while a parallel task view is active
         self._buffered_prints: List[Any] = []
+        # Prints collected during on_event while holding self.lock, flushed after releasing it
+        self._pending_emits: Optional[List[Tuple[Any, ...]]] = None
 
     def _is_viewing_parallel(self) -> bool:
         if self.input_box is None:
@@ -103,8 +105,12 @@ class Activity:
             else:
                 self.printed.append(Group(*args))
             return
+        if self._pending_emits is not None:
+            self._pending_emits.append(args)
+            return
         if self._is_viewing_parallel():
-            self._buffered_prints.append(args)
+            with self.lock:
+                self._buffered_prints.append(args)
             return
         self.console.print(*args)
 
@@ -155,15 +161,30 @@ class Activity:
         state.thinking, state.think_started, state.think_secs = "", None, None
 
     def on_event(self, e: Dict[str, Any]) -> None:
+        pending: List[Tuple[Any, ...]] = []
+        status_doing: Optional[str] = None
         with self.lock:
-            handler = getattr(self, "_on_" + str(e.get("event")), None)
-            if handler is not None:
-                handler(e)
-            if self.reports is not None and e.get("event") in ("step", "tool", "tool_done", "step_done"):
-                state = self.running[-1] if self.running else None
-                if state is not None:
-                    doing = f"{state.name} is calling {state.tool}" if state.tool else f"{state.name} is working"
-                    self.reports.status("working", doing)
+            prev_pending = self._pending_emits
+            self._pending_emits = pending
+            try:
+                handler = getattr(self, "_on_" + str(e.get("event")), None)
+                if handler is not None:
+                    handler(e)
+                if self.reports is not None and e.get("event") in ("step", "tool", "tool_done", "step_done"):
+                    state = self.running[-1] if self.running else None
+                    if state is not None:
+                        status_doing = f"{state.name} is calling {state.tool}" if state.tool else f"{state.name} is working"
+            finally:
+                self._pending_emits = prev_pending
+        if pending:
+            if self._is_viewing_parallel():
+                with self.lock:
+                    self._buffered_prints.extend(pending)
+            else:
+                for args in pending:
+                    self.console.print(*args)
+        if status_doing is not None and self.reports is not None:
+            self.reports.status("working", status_doing)
 
     def _on_interject(self, e):
         text = str(e.get("text") or "").strip()

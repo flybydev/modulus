@@ -22,6 +22,7 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Vertical
+from textual.message import Message
 from textual.widgets import RichLog, Static
 
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
@@ -229,12 +230,32 @@ class ModulusTerminalApp(App[bool]):
         if at_bottom:
             log.scroll_end(animate=False)
 
+    class _TranscriptWrite(Message):
+        def __init__(self, renderable: Any) -> None:
+            super().__init__()
+            self.renderable = renderable
+
+    class _TranscriptClear(Message):
+        pass
+
+    class _RefreshBottom(Message):
+        pass
+
+    def on_modulus_terminal_app__transcript_write(self, message: _TranscriptWrite) -> None:
+        self._write_transcript_now(message.renderable)
+
+    def on_modulus_terminal_app__transcript_clear(self, _message: _TranscriptClear) -> None:
+        self._clear_transcript_now()
+
+    def on_modulus_terminal_app__refresh_bottom(self, _message: _RefreshBottom) -> None:
+        self._refresh_bottom()
+
     def write_transcript(self, renderable: Any) -> None:
         if threading.get_ident() == self._main_thread_id:
             self._write_transcript_now(renderable)
         else:
             try:
-                self.call_from_thread(self._write_transcript_now, renderable)
+                self.post_message(self._TranscriptWrite(renderable))
             except Exception:
                 pass
 
@@ -253,7 +274,7 @@ class ModulusTerminalApp(App[bool]):
             self._clear_transcript_now()
         else:
             try:
-                self.call_from_thread(self._clear_transcript_now)
+                self.post_message(self._TranscriptClear())
             except Exception:
                 pass
 
@@ -288,7 +309,7 @@ class ModulusTerminalApp(App[bool]):
             self._refresh_bottom()
         else:
             try:
-                self.call_from_thread(self._refresh_bottom)
+                self.post_message(self._RefreshBottom())
             except Exception:
                 pass
 
@@ -489,27 +510,32 @@ class ModulusTerminalApp(App[bool]):
 
     def _handle_idle_enter(self) -> None:
         chat = self.chat
+        handled = False
+        raw = ""
         with chat._input_lock:
             if chat._selected_parallel is not None and not chat._draft.strip():
                 chat._viewing_parallel = chat._selected_parallel
-                self._refresh_bottom()
-                return
+                handled = True
             # If slash autocomplete popup is open, accept the highlighted command
-            if chat._draft.startswith("/") and not chat._slash_dismissed:
+            elif chat._draft.startswith("/") and not chat._slash_dismissed:
                 matches = _match_slash_commands(chat._draft)
                 if matches and chat._draft.strip() != matches[chat._slash_idx % len(matches)][0]:
                     chosen = matches[chat._slash_idx % len(matches)][0]
                     chat._draft = chosen + " "
                     chat._cursor = len(chat._draft)
                     chat._slash_dismissed = True
-                    self._refresh_bottom()
-                    return
-            raw = chat._draft
-            chat._draft = ""
-            chat._cursor = 0
-            chat._history_idx = None
-            chat._slash_idx = 0
-            chat._slash_dismissed = False
+                    handled = True
+            if not handled:
+                raw = chat._draft
+                chat._draft = ""
+                chat._cursor = 0
+                chat._history_idx = None
+                chat._slash_idx = 0
+                chat._slash_dismissed = False
+
+        if handled:
+            self._refresh_bottom()
+            return
 
         text = raw.strip()
         if not text:
@@ -563,7 +589,7 @@ class ModulusTerminalApp(App[bool]):
                 with self._busy_lock:
                     self._worker_busy = False
                 try:
-                    self.call_from_thread(self._refresh_bottom)
+                    self.post_message(self._RefreshBottom())
                 except Exception:
                     pass
 
