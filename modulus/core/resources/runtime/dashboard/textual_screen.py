@@ -120,6 +120,10 @@ class DashboardApp(App[Optional[Dict[str, Any]]]):
     def on_mount(self) -> None:
         self.push_screen(DashboardScreen(self.chat), callback=self._on_done)
 
+    def action_help_quit(self) -> None:
+        """Exit standalone dashboard cleanly on Ctrl+C without Textual toast popups."""
+        self.exit(None)
+
     def _on_done(self, action: Optional[Dict[str, Any]]) -> None:
         self.action_result = action
         self.exit(action)

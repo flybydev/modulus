@@ -431,27 +431,9 @@ class ModulusTerminalApp(App[bool]):
             self._handle_question_key(event)
             return
 
-        # Handle Ctrl+C
+        # Handle Ctrl+C via action_help_quit (Textual's system binding) so it never
+        # triggers Textual's stacking toast notifications or runs twice.
         if event.key == "ctrl+c":
-            event.stop()
-            if self._active_event is not None:
-                ev = self._active_event
-                if ev.cancel.is_set():
-                    if not ev.error:
-                        ev.error = {"stopped": True, "message": "Stopped by user"}
-                else:
-                    ev.cancel.set()
-                    if self.chat._active_activity is not None:
-                        self.chat._active_activity.stopping = True
-                self._refresh_bottom()
-                return
-            now = time.monotonic()
-            if now - self._interrupted_at < 2.0:
-                self._user_quit = True
-                self.exit(True)
-                return
-            self._interrupted_at = now
-            self.write_transcript(Text("  Press Ctrl+C again to quit", style="dim"))
             return
 
         # Handle Ctrl+D when idle and draft is empty
@@ -481,6 +463,38 @@ class ModulusTerminalApp(App[bool]):
         if self.chat._active_activity is not None:
             self.chat._drain_immediate_commands(self.chat._active_activity)
         self._refresh_bottom()
+
+    def action_help_quit(self) -> None:
+        """Override Textual's built-in Ctrl+C toast popup with Modulus quit/stop handling."""
+        if isinstance(self.screen, DashboardScreen):
+            self.screen.dismiss(None)
+            return
+        if self._pending_question is not None:
+            asked = self._pending_question
+            asked["answer"] = ""
+            self._pending_question = None
+            self._question_buf = ""
+            asked["done"].set()
+            self._refresh_bottom()
+            return
+        if self._active_event is not None:
+            ev = self._active_event
+            if ev.cancel.is_set():
+                if not ev.error:
+                    ev.error = {"stopped": True, "message": "Stopped by user"}
+            else:
+                ev.cancel.set()
+                if self.chat._active_activity is not None:
+                    self.chat._active_activity.stopping = True
+            self._refresh_bottom()
+            return
+        now = time.monotonic()
+        if now - self._interrupted_at < 2.0:
+            self._user_quit = True
+            self.exit(True)
+            return
+        self._interrupted_at = now
+        self.write_transcript(Text("  Press Ctrl+C again to quit", style="dim"))
 
     def _handle_question_key(self, event: events.Key) -> None:
         asked = self._pending_question
@@ -555,7 +569,7 @@ class ModulusTerminalApp(App[bool]):
         if text.lower() in ("/dashboard", "/dash"):
             self.open_dashboard()
             return
-        if text.lower() in ("/quit", "/exit"):
+        if text.lower() in ("/quit", "/exit", "/q"):
             self._user_quit = True
             self.exit(True)
             return

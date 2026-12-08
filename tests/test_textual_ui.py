@@ -378,3 +378,55 @@ def test_textual_idle_enter_with_parallel_selected_and_slash_autocomplete_no_dea
                 assert chat._draft.startswith("/help")
 
     _run_with_timeout(_run, timeout=10.0)
+
+
+def test_textual_ctrl_c_quits_without_toast_popups():
+    """Pressing Ctrl+C twice must quit cleanly without Textual's stacking toast notifications."""
+    async def _run():
+        chat = _make_demo_chat(120, 36)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.05)
+
+            # First Ctrl+C: warn in transcript, no Textual toast popups
+            await pilot.press("ctrl+c")
+            await pilot.pause(0.05)
+            assert len(app._notifications) == 0
+            assert not app._user_quit
+            txt = _export_screen_text(app)
+            assert "Press Ctrl+C again to quit" in txt
+
+            # Second Ctrl+C within 2s: exit cleanly
+            await pilot.press("ctrl+c")
+            await pilot.pause(0.05)
+            assert len(app._notifications) == 0
+            assert app._user_quit is True
+            assert app.return_value is True
+
+    _run_with_timeout(_run, timeout=10.0)
+
+
+def test_textual_ctrl_d_and_slash_q_quit():
+    """Ctrl+D on empty idle prompt and /q must both exit cleanly."""
+    async def _run_ctrl_d():
+        chat = _make_demo_chat(120, 36)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.05)
+            await pilot.press("ctrl+d")
+            await pilot.pause(0.05)
+            assert app._user_quit is True
+            assert app.return_value is True
+
+    async def _run_slash_quit():
+        chat = _make_demo_chat(120, 36)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.05)
+            await pilot.press("/", "q", "u", "i", "t", "enter")
+            await pilot.pause(0.05)
+            assert app._user_quit is True
+            assert app.return_value is True
+
+    _run_with_timeout(_run_ctrl_d, timeout=10.0)
+    _run_with_timeout(_run_slash_quit, timeout=10.0)
