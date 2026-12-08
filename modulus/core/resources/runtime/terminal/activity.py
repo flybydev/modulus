@@ -609,36 +609,58 @@ class Activity:
             status = btw.get("status", "running")
             border = "cyan" if status == "running" else ("green" if status == "done" else "red")
             q_title = clip(btw.get("question", ""), max(self.console.width - 24, 10))
+            opts_full = self.console.options.update(width=self.console.width)
+            fixed_chrome_rows = len(self.console.render_lines(Group(*parts), opts_full, pad=False)) if parts else 0
+            min_body_rows = 3
+            max_lines = max(2, min(20, self.console.height - fixed_chrome_rows - min_body_rows - 2))
             if status == "running":
                 title = f"[btw] {q_title} (running)"
-                body_text = "Thinking…"
+                panel_body: Any = Text("Thinking…", style="dim")
             else:
                 elapsed_s = duration(float(btw.get("elapsed", 0.0)))
                 title = f"[btw] {q_title} ({elapsed_s})"
                 raw_ans = (btw.get("answer") or "").strip() or ("(no output)" if status == "done" else "failed")
                 w_body = max(self.console.width - 6, 20)
-                max_lines = max(6, min(20, self.console.height // 2))
-                wrapped: List[str] = []
-                for ln in raw_ans.splitlines():
-                    if not ln.strip():
-                        wrapped.append("")
-                    else:
-                        for i in range(0, len(ln), w_body):
-                            wrapped.append(ln[i:i + w_body])
-                if len(wrapped) > max_lines:
-                    omitted = len(wrapped) - (max_lines - 1)
-                    body_lines = wrapped[:max_lines - 1] + [f"… ({omitted} more lines)"]
+                wrapped_lines = self.console.render_lines(
+                    Text(raw_ans),
+                    self.console.options.update(width=w_body),
+                    pad=False,
+                )
+                if len(wrapped_lines) > max_lines:
+                    omitted = len(wrapped_lines) - (max_lines - 1)
+                    body_renderables: List[Any] = [_segments_to_text(ln) for ln in wrapped_lines[:max_lines - 1]]
+                    body_renderables.append(Text(f"… ({omitted} more lines)", style="dim"))
                 else:
-                    body_lines = wrapped
-                body_text = "\n".join(body_lines)
+                    body_renderables = [_segments_to_text(ln) for ln in wrapped_lines]
+                panel_body = Group(*body_renderables) if body_renderables else Text("")
             parts.append(Panel(
-                Text(body_text, style="dim" if status == "running" else ""),
+                panel_body,
                 title=title,
                 subtitle="esc to dismiss",
                 border_style=border,
                 padding=(0, 1),
             ))
         return parts
+
+    def _fit_to_height(self, body_parts: List[Any], bottom_parts: List[Any]) -> Group:
+        """Render body_parts above bottom_parts, hard-capped to console.height lines."""
+        opts = self.console.options.update(width=self.console.width)
+        max_h = max(self.console.height, 1)
+        bottom_lines = self.console.render_lines(Group(*bottom_parts), opts, pad=False) if bottom_parts else []
+        if len(bottom_lines) >= max_h:
+            # Hard-cap to console.height even if chrome alone reaches or exceeds terminal height
+            return Group(*(_segments_to_text(ln) for ln in bottom_lines[-max_h:]))
+        avail = max_h - len(bottom_lines)
+        body_lines = self.console.render_lines(Group(*body_parts), opts, pad=False) if body_parts else []
+        if len(body_lines) > avail:
+            if avail > 1:
+                omitted = len(body_lines) - (avail - 1)
+                clipped: List[Any] = [Text(f"  … {omitted} earlier lines", style="dim")]
+                clipped.extend(_segments_to_text(ln) for ln in body_lines[-(avail - 1):])
+            else:
+                clipped = [_segments_to_text(body_lines[-1])]
+            return Group(*(clipped + bottom_parts))
+        return Group(*(body_parts + bottom_parts))
 
     def _render(self):
         """Render the active view's content pane above the shared input chrome."""
@@ -653,34 +675,9 @@ class Activity:
         if viewed_task is not None:
             body_parts, pinned_parts = self._render_parallel_parts(viewed_task)
             chrome_parts = self._render_input_chrome(box, viewed_task) if box is not None else []
-            bottom_parts = pinned_parts + chrome_parts
-            opts = self.console.options.update(width=self.console.width)
-            bottom_lines = len(self.console.render_lines(Group(*bottom_parts), opts, pad=False)) if bottom_parts else 0
-            avail = max(self.console.height - bottom_lines, 1)
-            body_lines = self.console.render_lines(Group(*body_parts), opts, pad=False) if body_parts else []
-            if len(body_lines) > avail:
-                if avail > 1:
-                    omitted = len(body_lines) - (avail - 1)
-                    clipped: List[Any] = [Text(f"  … {omitted} earlier lines", style="dim")]
-                    clipped.extend(_segments_to_text(ln) for ln in body_lines[-(avail - 1):])
-                else:
-                    clipped = [_segments_to_text(body_lines[-1])]
-                return Group(*(clipped + bottom_parts))
-            return Group(*(body_parts + bottom_parts))
+            return self._fit_to_height(body_parts, pinned_parts + chrome_parts)
         body_parts = self._render_main_content()
         chrome_parts = self._render_input_chrome(box, viewed_task) if box is not None else []
         if not chrome_parts:
             return Group(*body_parts)
-        opts = self.console.options.update(width=self.console.width)
-        chrome_lines = len(self.console.render_lines(Group(*chrome_parts), opts, pad=False))
-        avail = max(self.console.height - chrome_lines, 1)
-        body_lines = self.console.render_lines(Group(*body_parts), opts, pad=False) if body_parts else []
-        if len(body_lines) > avail:
-            if avail > 1:
-                omitted = len(body_lines) - (avail - 1)
-                clipped: List[Any] = [Text(f"  … {omitted} earlier lines", style="dim")]
-                clipped.extend(_segments_to_text(ln) for ln in body_lines[-(avail - 1):])
-            else:
-                clipped = [_segments_to_text(body_lines[-1])]
-            return Group(*(clipped + chrome_parts))
-        return Group(*(body_parts + chrome_parts))
+        return self._fit_to_height(body_parts, chrome_parts)

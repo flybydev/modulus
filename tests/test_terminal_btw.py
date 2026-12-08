@@ -94,14 +94,29 @@ def test_btw_renders_wrapped_and_adaptive_height():
 def test_main_view_render_is_bounded_to_console_height():
     buf = io.StringIO()
     console = Console(file=buf, force_terminal=False, color_system=None, width=60, height=12)
+    btw = {"id": 1, "question": "q", "status": "done", "answer": "\n".join(f"ans {i}" for i in range(25)), "elapsed": 0.5}
     activity = Activity(
         console,
-        input_box=lambda: ("draft", [], None, {}),
+        input_box=lambda: ("draft", [], None, {"btw": btw}),
     )
     for i in range(30):
         activity.on_event({"type": "tool_call", "name": f"tool_{i}", "args": {}})
     rendered = activity._render()
     rendered_lines = console.render_lines(rendered, console.options.update(width=60), pad=False)
     assert len(rendered_lines) <= 12
+
+
+def test_esc_dismisses_btw_before_exiting_parallel_view():
+    from modulus.core.resources.runtime.terminal import TerminalChat
+    chat = TerminalChat(object(), "chat", console=Console(file=io.StringIO(), force_terminal=False, color_system=None))
+    chat._view.open_parallel(1)
+    chat._view.open_btw(1, "side question")
+    # First Esc dismisses the /btw overlay while staying in parallel view
+    chat._feed_key("\x1b")
+    assert chat._btw_panel is None
+    assert chat._viewing_parallel == 1
+    # Second Esc exits parallel view
+    chat._feed_key("\x1b")
+    assert chat._viewing_parallel is None
 
 

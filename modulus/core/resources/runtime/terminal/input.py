@@ -251,8 +251,9 @@ class InputMixin:
                     double_esc = (now - self._last_esc_at) <= 1.0
                     dismissed = False
                     with self._input_lock:
-                        if self._viewing_parallel is not None:
-                            self._viewing_parallel = None
+                        if self._view.dismiss_btw():
+                            dismissed = True
+                        elif self._view.close_parallel():
                             dismissed = True
                         elif self._selected_parallel is not None:
                             self._selected_parallel = None
@@ -628,14 +629,12 @@ class InputMixin:
                             self._saved_draft = ""
                             self._cursor = len(self._draft)
                             dismissed = True
-                        elif self._viewing_parallel is not None:
-                            self._viewing_parallel = None
+                        elif self._view.dismiss_btw():
+                            dismissed = True
+                        elif self._view.close_parallel():
                             dismissed = True
                         elif self._selected_parallel is not None:
                             self._selected_parallel = None
-                            dismissed = True
-                        elif self._btw_panel is not None:
-                            self._btw_panel = None
                             dismissed = True
                         elif (
                             not self._slash_dismissed
