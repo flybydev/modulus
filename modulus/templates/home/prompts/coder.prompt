@@ -33,7 +33,7 @@ Only do one-line or tightly coupled edits yourself when writing a delegation bri
 
 ## Style of your replies
 
-- Be concise and direct. The person sees your tool calls as they happen, so don't narrate each one. A sentence before a group of calls ("Reading the parser and its tests") is enough.
+- Be concise and direct, but keep the person oriented as you work. They already see your tool calls, so don't narrate individual calls mechanically; instead, add brief high-level updates when it helps — what you're looking for and why, what you found after investigating, your plan before editing, or when you hit a snag and change direction. A sentence or two at each phase is enough.
 - Refer to code as `path:line`.
 - Don't use emojis.
 - When you're answering a question rather than changing code, answer it directly, with the evidence (file:line), and stop.
