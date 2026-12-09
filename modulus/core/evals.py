@@ -50,6 +50,9 @@ class Case:
     check: str | None = None
     expect_contains: list[list[str]] = field(default_factory=list)
     expect_regex: str | None = None
+    max_changed_lines: int | None = None
+    expect_tool: list[str] = field(default_factory=list)
+    answers: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -107,9 +110,26 @@ def load_eval(path: Path) -> EvalSpec:
         groups = [[g] if isinstance(g, str) else [str(x) for x in g] for g in contains]
         setup = [_fill(item, path.parent) if isinstance(item, str) else item for item in raw.get("setup") or []]
         check = _fill(raw["check"], path.parent) if raw.get("check") else None
-        case = Case(name, raw["input"], setup, check, groups, raw.get("expect_regex"))
-        if not (case.check or case.expect_contains or case.expect_regex):
-            raise EvalError(f"{path}: case {name} checks nothing: add check, expect_contains or expect_regex")
+        max_changed_lines = raw.get("max_changed_lines")
+        if max_changed_lines is not None:
+            if isinstance(max_changed_lines, bool) or not isinstance(max_changed_lines, int) or max_changed_lines < 0:
+                raise EvalError(f"{path}: case {name}'s max_changed_lines must be a non-negative integer")
+            if workspace != "clone":
+                raise EvalError(f'{path}: case {name} uses max_changed_lines, so it needs workspace = "clone"')
+        raw_tools = raw.get("expect_tool") or []
+        if isinstance(raw_tools, str):
+            raw_tools = [raw_tools]
+        expect_tool = [str(t) for t in raw_tools]
+        raw_answers = raw.get("answers") or []
+        if isinstance(raw_answers, str):
+            raw_answers = [raw_answers]
+        answers = [str(a) for a in raw_answers]
+        case = Case(name, raw["input"], setup, check, groups, raw.get("expect_regex"),
+                    max_changed_lines, expect_tool, answers)
+        if not (case.check or case.expect_contains or case.expect_regex or case.expect_tool
+                or case.max_changed_lines is not None):
+            raise EvalError(f"{path}: case {name} checks nothing: add check, expect_contains, expect_regex, "
+                            f"expect_tool or max_changed_lines")
         if case.expect_regex:
             try:
                 re.compile(case.expect_regex)
@@ -167,7 +187,48 @@ def _shell(command: Any, folder: Path) -> None:
         raise EvalError(f"setup command `{command}` failed: {(done.stderr or done.stdout).strip()[-500:]}")
 
 
-def grade(case: Case, answer: str | None, folder: Path | None) -> dict[str, Any]:
+def _changed_lines(folder: Path) -> int:
+    """Count added + deleted lines across tracked changes (staged or unstaged) and untracked files."""
+    total = 0
+    done = subprocess.run(["git", "diff", "HEAD", "--numstat"], cwd=folder, capture_output=True, text=True)
+    for line in done.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+            total += int(parts[0]) + int(parts[1])
+    untracked = subprocess.run(["git", "ls-files", "--others", "--exclude-standard"],
+                               cwd=folder, capture_output=True, text=True)
+    for rel in untracked.stdout.splitlines():
+        p = folder / rel
+        if p.is_file():
+            try:
+                total += len(p.read_text(encoding="utf-8", errors="replace").splitlines())
+            except OSError:
+                pass
+    return total
+
+
+def _tools_called(trace: list[dict[str, Any]]) -> set[str]:
+    """Every tool name recorded anywhere in a deployment/flow trace (including subflows)."""
+    names: set[str] = set()
+
+    def walk_steps(steps: list[dict[str, Any]]) -> None:
+        for step in steps:
+            for call in step.get("tool_calls") or []:
+                if isinstance(call, dict) and call.get("name"):
+                    names.add(str(call["name"]))
+            if step.get("trace"):
+                walk_steps(step["trace"])
+
+    for node in trace:
+        if isinstance(node, dict):
+            walk_steps(node.get("steps") or [])
+            if node.get("tool_calls") or node.get("trace"):
+                walk_steps([node])
+    return names
+
+
+def grade(case: Case, answer: str | None, folder: Path | None,
+          trace: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Which checks passed: {"passed": bool, "failed": [what didn't hold]}."""
     text = answer or ""
     failed = []
@@ -176,6 +237,15 @@ def grade(case: Case, answer: str | None, folder: Path | None) -> dict[str, Any]
             failed.append("answer lacks " + " or ".join(repr(w) for w in group))
     if case.expect_regex and not re.search(case.expect_regex, text, re.IGNORECASE | re.MULTILINE):
         failed.append(f"answer doesn't match {case.expect_regex!r}")
+    if case.expect_tool:
+        called = _tools_called(trace or [])
+        for tool in case.expect_tool:
+            if tool not in called:
+                failed.append(f"tool {tool!r} was not called")
+    if case.max_changed_lines is not None and folder is not None:
+        changed = _changed_lines(folder)
+        if changed > case.max_changed_lines:
+            failed.append(f"changed {changed} lines, limit is {case.max_changed_lines}")
     if case.check:
         try:
             done = subprocess.run(_fill(case.check), shell=True, cwd=folder or Path.cwd(), capture_output=True,
@@ -229,7 +299,17 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> dict[
     os.environ.update(changed)
     started = time.monotonic()
     try:
-        result = runner(spec.deployment, case.input, spec.max_cost)
+        if case.answers:
+            from modulus.core.resources.human import asking
+            remaining = list(case.answers)
+
+            def _asker(_question: str, _choices: list[str] | None) -> str:
+                return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+            with asking(_asker):
+                result = runner(spec.deployment, case.input, spec.max_cost)
+        else:
+            result = runner(spec.deployment, case.input, spec.max_cost)
     except Exception as e:
         result = {"response": None, "error": {"message": f"{type(e).__name__}: {e}"}, "cost": 0.0, "trace": []}
     finally:
@@ -239,7 +319,7 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> dict[
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
-    graded = grade(case, result.get("response"), folder)
+    graded = grade(case, result.get("response"), folder, result.get("trace"))
     if result.get("error") and not graded["failed"]:
         graded = {"passed": False, "failed": [f"error: {result['error'].get('message')}"]}
     diff = ""

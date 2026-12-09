@@ -25,7 +25,7 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 - Add or update tests in the area's test file. Tests never call a real model or network service: use the fakes (`ScriptedLLM` and `tool_call` in `tests/test_memory.py`, the fake clients in `tests/test_gemini.py` and `tests/test_anthropic.py`, a temporary git repository for the coder in `tests/test_coder.py`).
 - Run the whole suite: `.venv/bin/python -m pytest -q` (about a minute, offline). It must pass.
 - After changing JavaScript in `modulus/editor/static/` or the chat page, run `node --check` on the file, and say plainly that the UI hasn't been seen in a browser.
-- A change to a provider adapter or the coder's prompts can't be judged by unit tests alone. Say so, and suggest the live check (`modulus eval evals/coder.toml`, which costs money) rather than running it unasked.
+- Any change to prompts, routing, or tool descriptions in `modulus/templates/home/` (or to a provider adapter) can't be judged by unit tests alone: it must be measured with `modulus eval evals/coder.toml --runs 3` before and after, and must not regress pass rate or cost. Because live evals cost money, do not run them unasked — state plainly in the summary that the owner needs to run `modulus eval evals/coder.toml --runs 3`.
 
 ## Docs
 

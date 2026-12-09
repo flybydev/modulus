@@ -176,6 +176,9 @@ expect_contains = ["command_is_safe", ["segment", "each part"]]
 
 - `expect_contains`: strings the answer must contain (ignoring case). A list inside the list is alternatives, any one of which will do.
 - `expect_regex`: a regular expression the answer must match.
+- `expect_tool`: a tool name (or list of tool names) that must appear in the run trace.
+- `max_changed_lines`: maximum added + deleted lines allowed in the cloned workspace (`workspace = "clone"`).
+- `answers`: fixed replies (a string or list of strings) supplied to `ask_user` when the agent asks a question.
 - `check`: a shell command, run in the case's workspace, that must exit 0.
 
 With `workspace = "clone"`, each case runs in a fresh clone of the git repository the eval file is in (or `repo = "<folder>"`), with `MODULUS_CWD` pointing at it, so agents that change files work on a copy and the checks see their changes. `setup` runs first: `{ file, old, new }` replaces text (planting a bug, say), and a string runs as a shell command. In commands and `[env]` values, `{python}` is the Python that runs Modulus and `{eval_dir}` the eval file's folder, for check scripts kept outside the copy the agents can read.

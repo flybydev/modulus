@@ -191,7 +191,73 @@ def test_the_eval_command_prints_json_and_saves_results(tmp_path, monkeypatch, c
     assert not eval_command("missing.toml")
 
 
+def test_max_changed_lines_expect_tool_and_answers(tmp_path):
+    from modulus.core.resources.human import ask_user
+
+    repo = repository(tmp_path)
+    # Validation
+    with pytest.raises(EvalError, match="non-negative integer"):
+        load_eval(write(tmp_path / "bad1.toml", f'deployment = "d"\nworkspace = "clone"\nrepo = "{repo}"\n'
+                                                '[[case]]\ninput = "x"\nmax_changed_lines = -1\n'))
+    with pytest.raises(EvalError, match='needs workspace = "clone"'):
+        load_eval(write(tmp_path / "bad2.toml", 'deployment = "d"\n[[case]]\ninput = "x"\nmax_changed_lines = 2\n'))
+
+    spec = load_eval(write(tmp_path / "e.toml", f'''
+deployment = "d"
+workspace = "clone"
+repo = "{repo}"
+
+[[case]]
+name = "small_diff"
+input = "one line"
+max_changed_lines = 2
+
+[[case]]
+name = "big_diff"
+input = "too many"
+max_changed_lines = 2
+
+[[case]]
+name = "asks"
+input = "ambiguous"
+expect_tool = ["ask_user"]
+answers = ["option A", "yes"]
+
+[[case]]
+name = "did_not_ask"
+input = "ambiguous"
+expect_tool = "ask_user"
+'''))
+    heard = []
+
+    def runner(deployment, text, max_cost):
+        folder = Path(os.environ["MODULUS_CWD"])
+        if text == "one line":
+            (folder / "calc.py").write_text("def add(a, b):\n    return a + b + 0\n")
+            return {"response": "ok", "error": None, "cost": 0.0, "trace": []}
+        if text == "too many":
+            (folder / "calc.py").write_text("def add(a, b):\n    x = a\n    y = b\n    return x + y\n")
+            return {"response": "ok", "error": None, "cost": 0.0, "trace": []}
+        if text == "ambiguous":
+            try:
+                heard.append(ask_user("Which one?"))
+                heard.append(ask_user("Sure?"))
+                heard.append(ask_user("Really?"))
+                trace = [{"steps": [{"tool_calls": [{"name": "ask_user", "arguments": {}}]}]}]
+            except Exception:
+                trace = []
+            return {"response": "done", "error": None, "cost": 0.0, "trace": trace}
+        return {"response": "ok", "error": None, "cost": 0.0, "trace": []}
+
+    small, big, asks, did_not_ask = run_eval(spec, runner)["results"]
+    assert small["passed"], small
+    assert not big["passed"] and "limit is 2" in big["failed"][0]
+    assert asks["passed"], asks
+    assert heard == ["option A", "yes", "yes"]
+    assert not did_not_ask["passed"] and "tool 'ask_user' was not called" in did_not_ask["failed"][0]
+
+
 def test_the_coder_eval_in_this_repository_loads():
     spec = load_eval(Path(__file__).resolve().parents[1] / "evals" / "coder.toml")
-    assert spec.deployment == "coder" and spec.workspace == "clone" and len(spec.cases) == 4
+    assert spec.deployment == "coder" and spec.workspace == "clone" and len(spec.cases) == 10
     assert "{python}" not in spec.env["CODER_TEST_COMMAND"]
