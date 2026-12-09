@@ -60,7 +60,6 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   `coder_review.toml`, with no `[vars]` entry or environment override. Budget limits need more
   robust handling and customization options exposed through `modulus code`.
 - **`AgentTool._run_in_worktree()` silently falls back to the main workspace (`modulus/core/resources/agent/subagent.py:118-119`).** If `git rev-parse --show-toplevel` fails, it runs the sub-agent in the main workspace instead of raising an error, bypassing `isolation = "worktree"`.
-- **Partial batch loss when a parallel flow step fails (`modulus/core/resources/flow/engine.py:424-427`).** When `finish(done)` raises `FlowError` for one step in a parallel batch, remaining completed steps in that batch are not appended to `trace` or `final`, and their memories are not saved.
 - **Unbounded caches and concurrent file writes in deployment and flow (`modulus/core/resources/deployment.py:71-76, 252-265`; `modulus/core/resources/flow/graph.py:14-23`).** `SessionLocks._locks` and `_functions` never evict old entries (`_functions` is also unsynchronized), and `Deployment._receive()` writes to `file` nodes without a lock so concurrent requests can interleave or overwrite each other.
 - **Fixed `.tmp` path in `RunRecord.save()` (`modulus/core/runs.py:63`).** Using `self.path.with_suffix(".tmp")` instead of a unique temp file can collide under concurrent saves to the same run record.
 - **Ollama client socket leaks (`modulus/core/resources/provider/ollama_provider.py:45`; `modulus/core/resources/llm/ollama_llm.py:91`).** `list_models()` allocates a new `ollama.Client` without closing it, and `OllamaLLM.chat()` leaks a newly allocated client when `timeout` is set without `cancel`.
@@ -207,30 +206,6 @@ How to work through them:
   doesn't, and a missing tool is skipped with a note in the summary.
   Done when: those tests pass, the template's `modulus.toml` documents `CHECK_COMMANDS` in a
   comment, the README's `modulus code` section explains it, and the version bump is minor.
-
-- **V7. Property-based tests of the flow engine.** Add `hypothesis` to the `dev` extra and write
-  `tests/test_flow_properties.py`. A Hypothesis strategy builds flows as TOML text and loads them with
-  `TomlParser`, so parsing is covered too. Each flow has 1 to 8 `function` steps with `next` edges
-  forming a DAG, optionally one loop back with `max_rounds` 1 to 3, joins, `if = { json = ... }`
-  conditions, `retries` 0 to 2 and `on_error` targets. Each step is a fake node, drawn from: return
-  a JSON value, raise, wait on an `Event` with a short timeout, or return after a short delay (under
-  20 ms, so the suite stays fast). Check these properties on every generated flow:
-  - The run ends within a hard bound (use the helper from V8), so there are no deadlocks.
-  - Each step that ran appears in the trace exactly once per round, and no step runs before all of
-    its join inputs have finished.
-  - A step that fails with `on_error` set goes there. One that fails without it raises `FlowError`
-    naming the step, and the other steps that finished in the same parallel batch are still in the
-    trace and have saved their memories (this covers the "Partial batch loss" entry above).
-  - Rounds never exceed `max_rounds`.
-  - Setting `cancel` at a drawn moment makes the run return within 250 ms plus the longest single
-    fake delay, for function, agent (scripted LLM) and subflow steps. This generalizes the
-    `_run_node()` cancel test in `tests/test_watchdog.py` to any moment and any step kind.
-  Add a Hypothesis profile in `tests/conftest.py`: `dev` uses `max_examples=200`, and `ci` (selected
-  with `HYPOTHESIS_PROFILE=ci` in `scripts/check.sh` when `CI` is set) uses `derandomize=True` so CI
-  failures reproduce. Add `.hypothesis/` to `.gitignore`. When a property finds a bug, add its minimal
-  example with `@example(...)` and fix the bug in the same commit.
-  Done when: the properties pass on `main` with the `dev` profile at 1000 examples, run once by hand
-  (say so in the commit body), and the file runs in under 10 seconds with the default profile.
 
 - **V8. A fault-injection harness, and a test for each concurrency entry above.** Add
   `tests/faults.py` with:

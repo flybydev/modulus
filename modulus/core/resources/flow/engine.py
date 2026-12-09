@@ -421,10 +421,19 @@ class Flow:
                     futures = [pool.submit(contextvars.copy_context().run, execute, name, inbox)
                                for name, inbox in inboxes]
                     outcomes = [f.result() for f in futures]
+            first_error: FlowError | None = None
             for done in outcomes:
-                result = finish(done)
-                if result is not None:
+                try:
+                    result = finish(done)
+                except FlowError as exc:
+                    if first_error is None:
+                        first_error = exc
+                    continue
+                if result is not None and first_error is None:
                     return result
+            if first_error is not None:
+                self._save(final, query, session_id)
+                raise first_error
         if pending:
             trace.append({"step": None, "error": f"stopped after {MAX_STEP_RUNS} steps"})
 

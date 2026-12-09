@@ -3,9 +3,16 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import ipaddress
+import os
 import socket
 
 import pytest
+from hypothesis import settings
+
+settings.register_profile("dev", max_examples=200, deadline=None)
+settings.register_profile("ci", derandomize=True, deadline=None)
+if _profile := os.environ.get("HYPOTHESIS_PROFILE"):
+    settings.load_profile(_profile)
 
 
 def _is_local_address(sock, address) -> bool:

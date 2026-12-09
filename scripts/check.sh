@@ -13,4 +13,8 @@ fi
 
 "$PYTHON" -m ruff check modulus tests scripts
 "$PYTHON" -m pyright
-"$PYTHON" -m pytest -q
+if [ -n "${CI:-}" ]; then
+    HYPOTHESIS_PROFILE=ci "$PYTHON" -m pytest -q
+else
+    "$PYTHON" -m pytest -q
+fi
