@@ -459,6 +459,8 @@ class Flow:
                             break
                     if cancelled:
                         break
+                if not cancelled and cancel is not None and cancel.is_set():
+                    cancelled = True
 
                 if cancelled:
                     # Give running siblings a bounded grace period to finish so their outcomes
