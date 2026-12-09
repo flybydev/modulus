@@ -64,6 +64,7 @@ testpaths = ["tests"]
 [tool.ruff]
 target-version = "py311"
 line-length = 120
+extend-exclude = [".modulus"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
