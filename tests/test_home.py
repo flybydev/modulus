@@ -683,3 +683,32 @@ def test_init_home_migrates_legacy_builder_files(tmp_path):
     assert 'agent = "builder"' not in build_toml
     # User's modulus.toml is preserved
     assert 'STRONG_MODEL = "custom-model"' in (tmp_path / "modulus.toml").read_text(encoding="utf-8")
+
+
+def test_coder_prompts_include_verification_rules_and_update(tmp_path):
+    """Coder prompts load with the V16 verification rules and survive init --update."""
+    init_home(tmp_path, quiet=True)
+    # Simulate an older home directory with stale prompt files, then update it
+    prompts_dir = tmp_path / "prompts"
+    for name in ("coder.prompt", "coder_review.prompt", "coder_quick.prompt",
+                 "coder_worker.prompt", "coder_triage.prompt"):
+        (prompts_dir / name).write_text("old prompt\n", encoding="utf-8")
+
+    init_home(tmp_path, update=True, quiet=True)
+
+    coder = (prompts_dir / "coder.prompt").read_text(encoding="utf-8")
+    review = (prompts_dir / "coder_review.prompt").read_text(encoding="utf-8")
+    quick = (prompts_dir / "coder_quick.prompt").read_text(encoding="utf-8")
+    worker = (prompts_dir / "coder_worker.prompt").read_text(encoding="utf-8")
+    triage = (prompts_dir / "coder_triage.prompt").read_text(encoding="utf-8")
+
+    assert "Tests are the specification." in coder
+    assert "## Prefer a check to a rule" in coder
+    assert "When you delegate tests," in coder
+    assert "test_changes" in review
+    assert "Weakened tests:" in review
+    assert "Missing checks:" in review
+    assert "Never change a test to make it pass." in quick
+    assert 'starting with "ESCALATE:"' in quick
+    assert "Never delete, skip or loosen an existing test." in worker
+    assert '"the tests are failing, make them pass"' in triage

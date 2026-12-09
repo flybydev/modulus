@@ -1213,7 +1213,7 @@ def test_coder_prompts_skip_tests_for_documentation_only_edits():
     coder_prompt = (prompts_dir / "coder.prompt").read_text()
     coder_quick_prompt = (prompts_dir / "coder_quick.prompt").read_text()
 
-    assert "Skip running tests for documentation-only" in coder_prompt
+    assert "Skip tests for changes that are only documentation" in coder_prompt
     assert "Skip tests for documentation-only" in coder_quick_prompt
 
 

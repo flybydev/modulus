@@ -16,3 +16,4 @@ Examples:
 - "the terminal chat hangs when Ollama is down, fix it" -> {"route": "task", "confidence": 0.9, "reason": "bug, cause unknown"}
 - "add a --json flag to modulus verify" -> {"route": "task", "confidence": 0.8, "reason": "feature, design needed"}
 - "open a terminal and run the dev server" -> {"route": "task", "confidence": 0.9, "reason": "needs terminal pane tools"}
+- "the tests are failing, make them pass" -> {"route": "task", "confidence": 0.85, "reason": "failure, cause unknown"}
