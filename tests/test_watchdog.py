@@ -262,12 +262,13 @@ def test_agent_parallel_tools_do_not_deadlock_on_hung_tool():
 
 
 def test_agent_ask_user_pauses_watchdog():
+    from modulus.core.resources.human import ask_user as human_ask_user, asking
+
     events = []
 
     def ask_user(question: str) -> str:
         """Simulates waiting for a human to answer."""
-        time.sleep(0.14)
-        return "yes"
+        return human_ask_user(question)
 
     llm = ScriptedLLM(
         LLMResponse(text="", tool_calls=[ToolCall(id="1", name="ask_user", arguments={"question": "ok?"})]),
@@ -275,7 +276,8 @@ def test_agent_ask_user_pauses_watchdog():
     )
     agent = Agent("a", llm, tools={"ask_user": Function("ask_user", ask_user)}, stall_timeout=0.05)
     agent.on_event = events.append
-    reply = agent.message("ask me")
+    with asking(lambda q, c: (time.sleep(0.14), "yes")[1]):
+        reply = agent.message("ask me")
     assert reply == "user said yes"
     assert not any(e.get("event") == "warning" for e in events)
 
@@ -376,3 +378,152 @@ def test_home_coder_agents_have_stall_timeout():
         assert isinstance(stall_timeout, (int, float)) and stall_timeout > 0, (
             f"agents/{name}.toml should set a positive stall_timeout"
         )
+
+
+# --- Review follow-up tests ---
+
+
+def test_any_tool_calling_ask_user_pauses_watchdog_and_tool_timeout():
+    from modulus.core.resources.human import ask_user, asking
+
+    def approve_cmd(cmd: str) -> str:
+        """Runs a command after asking the user for approval."""
+        ans = ask_user(f"Run {cmd}?", ["yes", "no"])
+        return f"approved:{ans}"
+
+    llm = ScriptedLLM(
+        LLMResponse(text="", tool_calls=[ToolCall(id="1", name="approve_cmd", arguments={"cmd": "rm -rf /tmp/x"})]),
+        LLMResponse(text="done"),
+    )
+    agent = Agent(
+        "a",
+        llm,
+        tools={"approve_cmd": Function("approve_cmd", approve_cmd)},
+        stall_timeout=0.05,
+        tool_timeout=0.05,
+    )
+
+    def slow_asker(question, choices):
+        time.sleep(0.15)
+        return "yes"
+
+    with asking(slow_asker):
+        reply = agent.message("go")
+    assert reply == "done"
+    assert agent.last_tool_calls[0].result == "approved:yes"
+
+
+def test_compact_llm_hang_aborts_with_stall_error():
+    release = threading.Event()
+
+    class _HungCompactLLM(LLM):
+        def __init__(self):
+            pass
+
+        def get_model(self) -> str:
+            return "hung-compact"
+
+        def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None, cancel=None):
+            release.wait(timeout=10.0)
+            return LLMResponse(text="summary")
+
+    def echo(text: str) -> str:
+        """Echoes text."""
+        return text
+
+    # Need enough rounds (> KEEP_ROUNDS=3) with compact_at exceeded so _summarize runs
+    responses = [
+        LLMResponse(
+            text="",
+            tool_calls=[ToolCall(id=str(i), name="echo", arguments={"text": "ok"})],
+            input_tokens=1000,
+            output_tokens=10,
+        )
+        for i in range(6)
+    ] + [LLMResponse(text="done")]
+    agent = Agent(
+        "a",
+        ScriptedLLM(*responses),
+        tools={"echo": Function("echo", echo)},
+        compact_at=500,
+        compact_llm=_HungCompactLLM(),
+        stall_timeout=0.05,
+        max_iter=10,
+    )
+    try:
+        started = time.monotonic()
+        with pytest.raises(StallError):
+            agent.message("trigger compact_llm")
+        assert time.monotonic() - started < 1.0
+    finally:
+        release.set()
+
+
+def test_agent_fork_resets_watchdog_and_effective_cancel():
+    agent = Agent("a", ScriptedLLM(), stall_timeout=1.0)
+    agent._watchdog = StallWatchdog(1.0)
+    agent._effective_cancel = threading.Event()
+    twin = agent.fork()
+    assert twin._watchdog is None
+    assert twin._effective_cancel is None
+
+
+def test_tool_timeout_non_positive_is_disabled():
+    def brief_tool() -> str:
+        """Sleeps briefly."""
+        time.sleep(0.03)
+        return "ok"
+
+    for val in (0, -1):
+        llm = ScriptedLLM(
+            LLMResponse(text="", tool_calls=[ToolCall(id="1", name="brief_tool", arguments={})]),
+            LLMResponse(text="done"),
+        )
+        agent = Agent("a", llm, tools={"brief_tool": Function("brief_tool", brief_tool)}, tool_timeout=val)
+        assert agent.message("go") == "done"
+        assert agent.last_tool_calls[0].result == "ok"
+
+
+def test_subagent_touches_parent_watchdog_and_inherits_effective_cancel():
+    from modulus.core.resources.agent.subagent import AgentTool
+
+    class _SteppingLLM(LLM):
+        def __init__(self, steps: int):
+            self.steps = steps
+            self.i = 0
+
+        def get_model(self) -> str:
+            return "stepping"
+
+        def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None, cancel=None):
+            self.i += 1
+            for _ in range(3):
+                time.sleep(0.025)
+                if on_delta:
+                    on_delta("text", ".")
+            return LLMResponse(text="sub-done")
+
+    sub = Agent("sub", _SteppingLLM(1))
+    parent_llm = ScriptedLLM(
+        LLMResponse(text="", tool_calls=[ToolCall(id="1", name="delegate", arguments={"task": "work"})]),
+        LLMResponse(text="all done"),
+    )
+    # Total sub-agent time ~0.075s > stall_timeout=0.05s, but deltas touch parent watchdog
+    parent = Agent("parent", parent_llm, tools={"delegate": AgentTool("delegate", "sub", sub)}, stall_timeout=0.05)
+    assert parent.message("go") == "all done"
+
+
+def test_verify_agent_rejects_invalid_stall_and_tool_timeout():
+    from modulus.core.models.agent import AgentConfig
+    from modulus.core.verify.agents import verify_agent
+
+    agent_cfg = AgentConfig(
+        name="a",
+        llm="m",
+        prompt="hi",
+        params={"stall_timeout": 0, "tool_timeout": -5},
+    )
+    cfg = {"llm": {"m": object()}, "agent": agent_cfg}
+    errors = list(verify_agent(agent_cfg, cfg))
+    assert any("stall_timeout" in e for e in errors)
+    assert any("tool_timeout" in e for e in errors)

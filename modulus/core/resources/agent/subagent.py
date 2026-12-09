@@ -69,12 +69,22 @@ class AgentTool(Tool):
         agent = agent.fork()
 
         emit = caller.on_event if caller is not None else None
+        caller_watchdog = getattr(caller, "_watchdog", None) if caller is not None else None
         where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1}
         if emit:
             emit({"event": "step", **where, "depth": 1, "from": [caller.name]})
-        # Its events show nested under the caller; ones from agents it hands work to keep their own names
-        agent.on_event = (lambda event: emit({**where, **event, "depth": event.get("depth", 0) + 1})) if emit else None
-        agent.cancel = caller.cancel if caller is not None else None
+        # Its events show nested under the caller; ones from agents it hands work to keep their own names.
+        # Touch the caller's watchdog on sub-agent progress so an active sub-agent doesn't trip the parent.
+        if emit or caller_watchdog is not None:
+            def _on_subagent_event(event):
+                if caller_watchdog is not None:
+                    caller_watchdog.touch()
+                if emit:
+                    emit({**where, **event, "depth": event.get("depth", 0) + 1})
+            agent.on_event = _on_subagent_event
+        else:
+            agent.on_event = None
+        agent.cancel = (getattr(caller, "_effective_cancel", None) or caller.cancel) if caller is not None else None
         agent.depth = depth
         agent.chain = (*caller.chain, caller.name) if caller is not None else ()
         # It spends from the caller's budget, and the caller's sees what it spent

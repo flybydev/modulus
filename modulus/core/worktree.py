@@ -33,19 +33,19 @@ def _snapshot_working_tree(repo_root: str) -> str:
         "GIT_COMMITTER_EMAIL": os.environ.get("GIT_COMMITTER_EMAIL", "modulus@local"),
     }
     try:
-        add = subprocess.run(["git", "-C", repo_root, "add", "-A"], capture_output=True, text=True, env=env)
+        add = subprocess.run(["git", "-C", repo_root, "add", "-A"], capture_output=True, text=True, env=env, timeout=60)
         if add.returncode != 0:
             raise RuntimeError(f"couldn't snapshot working tree: {add.stderr.strip() or add.stdout.strip()}")
-        tree = subprocess.run(["git", "-C", repo_root, "write-tree"], capture_output=True, text=True, env=env)
+        tree = subprocess.run(["git", "-C", repo_root, "write-tree"], capture_output=True, text=True, env=env, timeout=60)
         if tree.returncode != 0:
             raise RuntimeError(f"couldn't write snapshot tree: {tree.stderr.strip() or tree.stdout.strip()}")
         tree_oid = tree.stdout.strip()
         has_head = subprocess.run(["git", "-C", repo_root, "rev-parse", "--verify", "HEAD"],
-                                  capture_output=True, text=True).returncode == 0
+                                  capture_output=True, text=True, timeout=60).returncode == 0
         cmd = ["git", "-C", repo_root, "commit-tree", tree_oid, "-m", "modulus worktree snapshot"]
         if has_head:
             cmd[4:4] = ["-p", "HEAD"]
-        commit = subprocess.run(cmd, capture_output=True, text=True, env=env)
+        commit = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
         if commit.returncode != 0:
             raise RuntimeError(f"couldn't create snapshot commit: {commit.stderr.strip() or commit.stdout.strip()}")
         return commit.stdout.strip()

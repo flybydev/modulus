@@ -32,6 +32,8 @@ Steerer = Tuple[Callable[[], List[str]], Optional[threading.Event]]
 
 _asker: contextvars.ContextVar[Optional[Asker]] = contextvars.ContextVar("modulus_asker", default=None)
 _steerer: contextvars.ContextVar[Optional[Steerer]] = contextvars.ContextVar("modulus_steerer", default=None)
+# Objects with pause()/resume() (e.g. StallWatchdog, tool-timeout trackers) suspended while waiting on human input
+_pause_hooks: contextvars.ContextVar[Tuple[object, ...]] = contextvars.ContextVar("modulus_pause_hooks", default=())
 
 
 class NoOneToAsk(Exception):
@@ -54,7 +56,27 @@ def ask_user(question: str, choices: Optional[List[str]] = None) -> str:
     asker = _asker.get()
     if asker is None:
         raise NoOneToAsk()
-    return asker(question, list(choices) if choices else None)
+    hooks = _pause_hooks.get()
+    for hook in hooks:
+        hook.pause()
+    try:
+        return asker(question, list(choices) if choices else None)
+    finally:
+        for hook in reversed(hooks):
+            hook.resume()
+
+
+@contextmanager
+def pause_on_ask(hook: Optional[object]) -> Iterator[None]:
+    """Pause `hook` (via .pause()/.resume()) whenever `ask_user` waits for human input."""
+    if hook is None:
+        yield
+        return
+    token = _pause_hooks.set((*_pause_hooks.get(), hook))
+    try:
+        yield
+    finally:
+        _pause_hooks.reset(token)
 
 
 @contextmanager

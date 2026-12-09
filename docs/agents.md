@@ -48,6 +48,8 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 | `description` | One line, shown in the editor's library. |
 | `max_tool_iterations` | Rounds of tool calls before it must answer (default 5). |
 | `max_cost` | The most one request may cost, in dollars, with the agents it hands work to. When it's spent, its tools are switched off and it answers with what it has. |
+| `stall_timeout` | Seconds without progress (streamed tokens, tool calls, or sub-agent events) before the agent aborts with a `StallError`. Pauses automatically while waiting on `ask_user`. |
+| `tool_timeout` | Maximum seconds a single tool call may run before returning a timeout error to the model. Pauses automatically while waiting on `ask_user`. |
 | `compact_at` | Once a model call's prompt has this many tokens, older work in the request is shortened: old tool results are cleared first, then the work so far is summarized, keeping the last few rounds as they were. |
 | `compact_llm` | An `[llm.<name>]` block in the file that writes those summaries, so a cheaper model does it. |
 | `context` | A function (`"functions/<file>.<fn>"`) whose text joins the system prompt on every request: what rarely changes, like a repository's guide. |

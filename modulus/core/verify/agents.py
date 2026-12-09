@@ -52,6 +52,10 @@ def verify_agent(resource, config) -> Iterator[str]:
 
     if not positive_number(resource.params.get("max_cost")):
         yield "Agent has invalid 'max_cost': expected the most one request may cost, in dollars, like 0.50"
+    if not positive_number(resource.params.get("stall_timeout")):
+        yield "Agent has invalid 'stall_timeout': expected a positive number of seconds, like 180"
+    if not positive_number(resource.params.get("tool_timeout")):
+        yield "Agent has invalid 'tool_timeout': expected a positive number of seconds, like 120"
     compact_llm = resource.params.get("compact_llm")
     if compact_llm is not None and config.get("llm", {}).get(compact_llm) is None:
         yield f"Agent's compact_llm = {compact_llm!r} isn't an [llm.<name>] block in its file"
