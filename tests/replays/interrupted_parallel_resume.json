@@ -1,6 +1,6 @@
 {
   "deployment": "coder",
-  "id": "30ae2a280001",
+  "id": "synthetic_subagent_01",
   "status": "done",
   "text": "Fix the greeting and verify",
   "flow_toml": "[step.lead]\nagent = \"lead\"\nnext = [\"verify\"]\n\n[step.verify]\nagent = \"verifier\"\n",

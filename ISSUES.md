@@ -8,6 +8,8 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Warnings
 
+- **After the lead stops at `max_cost`, `flows/code.toml` still runs two more `lead` and `check` rounds that can do nothing.** When `lead` hits the flow's `max_cost` in round 1, `check` fails and routes back to `lead` until `max_rounds = 3` is exhausted, even though the budget is already spent and `lead` immediately stops on each extra round.
+
 - **Flow worktrees have no `.venv`, so `scripts/check.sh` fails with exit 127.** Worktrees created
   for flow runs don't copy the ignored `.venv` directory, so `scripts/check.sh` fails unless `PATH`
   and `VIRTUAL_ENV` point at the origin checkout's `.venv`. The coder should detect and use the

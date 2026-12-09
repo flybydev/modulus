@@ -7,6 +7,8 @@
 to look at what happened, carry on one that stopped, or run one again after a change.
 """
 import json
+import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -86,6 +88,62 @@ def delete_runs(project, deployment: str | None, run_id: str | None, all_: bool,
     return True
 
 
+_WORKTREE_PATH_RE = re.compile(
+    r"(?:/private)?(?:/var/folders/[^\s\"'`:,)}\]]+|/tmp)/modulus-flow-[A-Za-z0-9_.-]+"
+)
+_TILDE_PREFIX_RE = re.compile(r"(?:(?<=^)|(?<=[\s\"'`:=(,]))~(?=/|$)")
+
+
+def _scrub_paths(value: Any, replacements: list[tuple[str, str]]) -> Any:
+    """Replace local filesystem paths with portable placeholders so exported runs contain no user paths."""
+    if isinstance(value, str):
+        out = _WORKTREE_PATH_RE.sub("<worktree>", value)
+        for src, dst in replacements:
+            if src:
+                out = out.replace(src, dst)
+        out = _TILDE_PREFIX_RE.sub("<home>", out)
+        return out
+    if isinstance(value, list):
+        return [_scrub_paths(item, replacements) for item in value]
+    if isinstance(value, dict):
+        return {k: _scrub_paths(v, replacements) for k, v in value.items()}
+    return value
+
+
+def _path_replacements(data: dict[str, Any]) -> list[tuple[str, str]]:
+    """Build ordered (path, placeholder) pairs, most specific first."""
+    pairs: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(raw: str | Path | None, placeholder: str) -> None:
+        if not raw:
+            return
+        for candidate in (str(raw), str(Path(raw).resolve()) if os.path.isabs(str(raw)) else ""):
+            cleaned = candidate.rstrip("/")
+            if cleaned and cleaned not in seen:
+                seen.add(cleaned)
+                pairs.append((cleaned, placeholder))
+
+    # Explicit worktree/origin paths recorded in flow state.
+    flows = data.get("flows")
+    if isinstance(flows, dict):
+        for state in flows.values():
+            if isinstance(state, dict):
+                add(state.get("worktree_path"), "<worktree>")
+                add(state.get("origin_path"), "<repo>")
+
+    home_resolved = str(Path.home().resolve()).rstrip("/")
+    for env_repo in (os.environ.get("MODULUS_CWD"), str(Path.cwd())):
+        if env_repo:
+            resolved = str(Path(env_repo).resolve()).rstrip("/")
+            if resolved != home_resolved:
+                add(env_repo, "<repo>")
+
+    add(Path.home(), "<home>")
+    pairs.sort(key=lambda item: len(item[0]), reverse=True)
+    return pairs
+
+
 def export_run_test(deployment: str, record: RunRecord, target_dir: Path) -> bool:
     """Write a scrubbed run record JSON and an offline replay assertion stub into `target_dir`."""
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -93,7 +151,8 @@ def export_run_test(deployment: str, record: RunRecord, target_dir: Path) -> boo
     json_path = target_dir / f"{stem}.json"
     py_path = target_dir / f"{stem}.py"
 
-    scrubbed = scrub_value({"deployment": deployment, **record.data})
+    payload = {"deployment": deployment, **record.data}
+    scrubbed = _scrub_paths(scrub_value(payload), _path_replacements(record.data))
     json_path.write_text(json.dumps(scrubbed, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
 
     stub = f'''# This Source Code Form is subject to the terms of the Mozilla Public

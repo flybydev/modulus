@@ -73,17 +73,56 @@ def _collect_agent_responses(steps: list[dict[str, Any]], by_agent: dict[str, li
             _collect_agent_responses(step["trace"], by_agent)
 
 
+def hydrate_placeholders(
+    value: Any,
+    *,
+    workspace: Path | str | None = None,
+    repo: Path | str | None = None,
+    home: Path | str | None = None,
+) -> Any:
+    """Replace portable `<worktree>`, `<repo>`, and `<home>` placeholders with temporary test paths."""
+    ws_str = str(workspace) if workspace is not None else None
+    repo_str = str(repo) if repo is not None else ws_str
+    home_str = str(home) if home is not None else ws_str
+
+    def _walk(item: Any) -> Any:
+        if isinstance(item, str):
+            out = item
+            if ws_str is not None:
+                out = out.replace("<worktree>", ws_str)
+            if repo_str is not None:
+                out = out.replace("<repo>", repo_str)
+            if home_str is not None:
+                out = out.replace("<home>", home_str)
+            return out
+        if isinstance(item, list):
+            return [_walk(x) for x in item]
+        if isinstance(item, dict):
+            return {k: _walk(v) for k, v in item.items()}
+        return item
+
+    return _walk(value)
+
+
 def load_run_record(record_path: Path | str) -> dict[str, Any]:
     """Load a saved or exported run record JSON file."""
     return json.loads(Path(record_path).read_text(encoding="utf-8"))
 
 
-def scripted_from_run(record_path: Path | str) -> dict[str, ScriptedLLM]:
+def scripted_from_run(
+    record_path: Path | str,
+    *,
+    workspace: Path | str | None = None,
+    repo: Path | str | None = None,
+    home: Path | str | None = None,
+) -> dict[str, ScriptedLLM]:
     """
     Build one `ScriptedLLM` per agent name from a saved run record so a flow or deployment can
     replay the recorded conversation offline.
     """
     data = load_run_record(record_path)
+    if workspace is not None or repo is not None or home is not None:
+        data = hydrate_placeholders(data, workspace=workspace, repo=repo, home=home)
     by_agent: dict[str, list[LLMResponse]] = {}
 
     # Deployment run records store `trace: [{"node": ..., "steps": [...]}, ...]`.
