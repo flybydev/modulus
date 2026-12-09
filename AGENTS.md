@@ -91,7 +91,8 @@ applications built from the features below, and the best worked example of them.
 
 ```bash
 uv venv && uv pip install -e '.[dev]'     # or: python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-.venv/bin/python -m pytest -q             # the whole suite runs in a few seconds, offline
+scripts/check.sh                          # lint and full test suite: run this before reporting
+.venv/bin/python -m pytest -q             # run tests directly while iterating
 cd examples/memory && modulus verify      # check a project without running it
 ```
 
