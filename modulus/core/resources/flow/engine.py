@@ -181,7 +181,7 @@ class Flow:
         step, or the chat's session limit), which this run spends from too.
         """
         if self.config.isolation == "worktree" and depth == 0:
-            with _flow_worktree(self.name):
+            with _flow_worktree(self.name, checkpoint=checkpoint):
                 return self._run_impl(input_text, session_id=session_id, query=query,
                                       on_event=on_event, cancel=cancel, depth=depth,
                                       checkpoint=checkpoint, budget=budget, max_cost=max_cost)

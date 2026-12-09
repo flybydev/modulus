@@ -35,6 +35,7 @@ routes = [
 | `on_max_rounds` | A step that gets the work when a loop runs out of rounds, instead of ending the flow with whatever came last. |
 | `max_cost` | The most one run may cost, in dollars, across every agent in it. |
 | `parallel` | `false` runs steps one at a time even when several are ready (default `true`). |
+| `isolation` | `"worktree"` runs the flow in a temporary git worktree on its own branch (`modulus/<flow>-<id>`). On every exit, any uncommitted changes are committed to that branch (with a `[modulus] warning:` naming it) so work is never lost. Stopped, failed, or paused runs keep their worktree and branch so `modulus runs resume` reuses them; completed runs remove the worktree and delete the branch only when it has no unmerged commits. |
 | `description` | One line, for the editor's library. |
 
 ## Where answers go

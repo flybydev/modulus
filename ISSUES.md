@@ -4,14 +4,6 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Critical issues
 
-- **Stopping a run deletes its uncommitted work.** When a run in `isolation = "worktree"` ends,
-  including when it's paused or stopped, `_flow_worktree` (`modulus/core/worktree.py:251-265`)
-  runs `git worktree remove --force` and deletes the branch if it has no commits. Uncommitted
-  changes are lost, and resuming the run can't bring them back. The first Textual migration
-  (run `f56573ca2942`, about 27 minutes and $3.54 of work) was lost this way. Resuming a run also
-  starts a new worktree from the origin branch, so even a worktree that survives (after `kill -9`,
-  for example) is left behind instead of being picked up. Fix: on pause, stop or failure, commit
-  the worktree's changes to its branch (or keep the worktree) and reuse it on resume.
 - **Approval questions asked by parallel tool calls are lost, and the run waits forever.** The
   Textual app keeps one question at a time (`_pending_question` in
   `modulus/core/resources/runtime/terminal/textual_app.py:300`), and `request_user_answer`
@@ -44,6 +36,14 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   exits within the grace period.
 
 ## Warnings
+
+- **`/budget off` only falls back to the flow `max_cost`, so it cannot remove a flow budget.** In
+  `modulus/core/resources/runtime/terminal/commands.py:353` (`budget_command`), `/budget off` sets
+  `self.request_limit = None`, and `modulus/core/resources/runtime/terminal/chat.py:257-270`
+  (`_limit`) sets `event.max_cost = self.request_limit`. When `event.max_cost` is `None`, the flow
+  engine falls back to the flow's own `max_cost` setting instead of removing the limit. Fix:
+  `/budget off` should pass an explicit no-limit value (for example `float("inf")`) that overrides
+  the flow's `max_cost`.
 
 - **Publishing to PyPI relies on the `pypi` environment's required reviewer.** The environment has
   no deployment branch or tag policy, and `.github/workflows/publish.yml` also runs on

@@ -9,6 +9,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 from contextlib import contextmanager
@@ -216,49 +217,170 @@ def merge_flow_branch(
 
 
 @contextmanager
-def _flow_worktree(flow_name: str):
+def _flow_worktree(flow_name: str, checkpoint=None):
     """
     Run a flow in its own git worktree and branch so concurrent flow runs (or multiple terminal
     instances) don't collide on the working tree. Subagents with isolation = "worktree" inherit
     WORKSPACE_OVERRIDE and automatically branch from this flow's branch.
+
+    On exit, any uncommitted changes in the worktree are committed to the run branch so work is
+    never lost (even on a normal give-up exit). When a run exits via exception (stopped, paused,
+    or failed), the worktree and branch are kept so a subsequent resume reuses them. When a run
+    finishes normally, the worktree directory is removed and the branch is deleted only if it has
+    no unmerged commits relative to the origin branch.
     """
     from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
-    base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
-    top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"],
-                         capture_output=True, text=True)
-    if top.returncode != 0:
-        yield
-        return
-    repo_root = top.stdout.strip()
-    orig_br = subprocess.run(["git", "-C", repo_root, "rev-parse", "--abbrev-ref", "HEAD"],
+
+    repo_root = None
+    origin_branch = "HEAD"
+    branch = None
+    wt_dir = None
+
+    # Reuse an existing worktree/branch recorded on the checkpoint when resuming a run.
+    saved_wt = checkpoint.record.data.get("worktree") if checkpoint is not None else None
+    if isinstance(saved_wt, dict) and saved_wt.get("repo_root") and saved_wt.get("branch"):
+        cand_root = saved_wt["repo_root"]
+        cand_branch = saved_wt["branch"]
+        cand_dir = saved_wt.get("path")
+        cand_orig = saved_wt.get("origin_branch") or "HEAD"
+        if cand_dir and os.path.isdir(cand_dir):
+            cur_br = subprocess.run(
+                ["git", "-C", cand_dir, "rev-parse", "--abbrev-ref", "HEAD"],
+                capture_output=True, text=True,
+            )
+            if cur_br.returncode == 0 and cur_br.stdout.strip() == cand_branch:
+                repo_root, origin_branch, branch, wt_dir = cand_root, cand_orig, cand_branch, cand_dir
+        if wt_dir is None and os.path.isdir(cand_root):
+            has_br = subprocess.run(
+                ["git", "-C", cand_root, "rev-parse", "--verify", f"refs/heads/{cand_branch}"],
+                capture_output=True, text=True,
+            )
+            if has_br.returncode == 0:
+                subprocess.run(["git", "-C", cand_root, "worktree", "prune"], capture_output=True)
+                safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
+                new_dir = tempfile.mkdtemp(prefix=f"modulus-flow-{safe_name}-")
+                add = subprocess.run(
+                    ["git", "-C", cand_root, "worktree", "add", new_dir, cand_branch],
+                    capture_output=True, text=True,
+                )
+                if add.returncode == 0:
+                    repo_root, origin_branch, branch, wt_dir = cand_root, cand_orig, cand_branch, new_dir
+                else:
+                    shutil.rmtree(new_dir, ignore_errors=True)
+
+    if wt_dir is None:
+        base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
+        top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"],
                              capture_output=True, text=True)
-    origin_branch = orig_br.stdout.strip() if orig_br.returncode == 0 else "HEAD"
-    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
-    branch = f"modulus/{safe_name}-{secrets.token_hex(4)}"
-    wt_dir = tempfile.mkdtemp(prefix=f"modulus-flow-{safe_name}-")
-    add = subprocess.run(["git", "-C", repo_root, "worktree", "add", "-b", branch, wt_dir, "HEAD"],
-                         capture_output=True, text=True)
-    if add.returncode != 0:
-        shutil.rmtree(wt_dir, ignore_errors=True)
-        yield
-        return
+        if top.returncode != 0:
+            yield
+            return
+        repo_root = top.stdout.strip()
+        orig_br = subprocess.run(["git", "-C", repo_root, "rev-parse", "--abbrev-ref", "HEAD"],
+                                 capture_output=True, text=True)
+        origin_branch = orig_br.stdout.strip() if orig_br.returncode == 0 else "HEAD"
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
+        branch = f"modulus/{safe_name}-{secrets.token_hex(4)}"
+        wt_dir = tempfile.mkdtemp(prefix=f"modulus-flow-{safe_name}-")
+        add = subprocess.run(["git", "-C", repo_root, "worktree", "add", "-b", branch, wt_dir, "HEAD"],
+                             capture_output=True, text=True)
+        if add.returncode != 0:
+            shutil.rmtree(wt_dir, ignore_errors=True)
+            yield
+            return
+
+    if checkpoint is not None:
+        checkpoint.record.set(worktree={
+            "path": wt_dir,
+            "branch": branch,
+            "repo_root": repo_root,
+            "origin_branch": origin_branch,
+        })
+
+    assert repo_root is not None and branch is not None and wt_dir is not None
     tok_ws = WORKSPACE_OVERRIDE.set(wt_dir)
     tok_orig_ws = ORIGIN_WORKSPACE.set(repo_root)
     tok_orig_br = ORIGIN_BRANCH.set(origin_branch)
+    completed = False
     try:
         yield
+        completed = True
     finally:
         WORKSPACE_OVERRIDE.reset(tok_ws)
         ORIGIN_WORKSPACE.reset(tok_orig_ws)
         ORIGIN_BRANCH.reset(tok_orig_br)
-        subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
-                       capture_output=True)
-        shutil.rmtree(wt_dir, ignore_errors=True)
-        # Clean up the branch if it has no unmerged commits relative to the origin branch (or HEAD)
-        ref = origin_branch if origin_branch else "HEAD"
-        ahead = subprocess.run(
-            ["git", "-C", repo_root, "rev-list", "--count", f"{ref}..{branch}"],
+        preserved = False
+        status = subprocess.run(
+            ["git", "-C", wt_dir, "status", "--porcelain"],
             capture_output=True, text=True,
         )
-        if ahead.returncode == 0 and ahead.stdout.strip() == "0":
-            subprocess.run(["git", "-C", repo_root, "branch", "-D", branch], capture_output=True)
+        if status.returncode == 0 and status.stdout.strip():
+            # If merge_flow_branch(..., delete_branch=True) detached HEAD, reattach to `branch`
+            # before committing so dirty files are not orphaned on a detached HEAD.
+            head_ref = subprocess.run(
+                ["git", "-C", wt_dir, "symbolic-ref", "--short", "-q", "HEAD"],
+                capture_output=True, text=True,
+            )
+            if head_ref.returncode != 0 or head_ref.stdout.strip() != branch:
+                subprocess.run(["git", "-C", wt_dir, "checkout", "-B", branch], capture_output=True)
+            subprocess.run(["git", "-C", wt_dir, "add", "-A"], capture_output=True)
+            run_id = checkpoint.record.id if checkpoint is not None else "unknown"
+            msg = f"modulus: uncommitted work from run {run_id}"
+            commit = subprocess.run(
+                ["git", "-C", wt_dir, "commit", "--no-verify", "-m", msg],
+                capture_output=True, text=True,
+            )
+            if commit.returncode != 0:
+                commit = subprocess.run(
+                    ["git", "-C", wt_dir, "-c", "user.name=Modulus", "-c", "user.email=modulus@local",
+                     "commit", "--no-verify", "-m", msg],
+                    capture_output=True, text=True,
+                )
+            if commit.returncode == 0:
+                preserved = True
+                print(
+                    f"[modulus] warning: preserved uncommitted work on branch {branch}",
+                    file=sys.stderr,
+                )
+        if completed:
+            subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
+                           capture_output=True)
+            shutil.rmtree(wt_dir, ignore_errors=True)
+            # Clean up the branch only if it still exists and has no unmerged commits relative
+            # to the origin branch (or HEAD).
+            branch_exists = subprocess.run(
+                ["git", "-C", repo_root, "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"],
+                capture_output=True,
+            )
+            if branch_exists.returncode == 0:
+                ref = origin_branch if origin_branch else "HEAD"
+                ahead = subprocess.run(
+                    ["git", "-C", repo_root, "rev-list", "--count", f"{ref}..{branch}"],
+                    capture_output=True, text=True,
+                )
+                if ahead.returncode == 0 and ahead.stdout.strip() == "0":
+                    subprocess.run(["git", "-C", repo_root, "branch", "-D", branch], capture_output=True)
+                elif not preserved:
+                    print(
+                        f"[modulus] warning: kept branch {branch} with unmerged commits",
+                        file=sys.stderr,
+                    )
+            if checkpoint is not None:
+                with checkpoint.record._lock:
+                    checkpoint.record.data.pop("worktree", None)
+                checkpoint.record.save()
+
+
+def remove_worktree(wt_info: dict | None) -> None:
+    """Remove a kept flow worktree directory (e.g. when a run is deleted or pruned)."""
+    if not isinstance(wt_info, dict):
+        return
+    wt_dir = wt_info.get("path")
+    repo_root = wt_info.get("repo_root")
+    if wt_dir and os.path.isdir(wt_dir):
+        if repo_root and os.path.isdir(repo_root):
+            subprocess.run(
+                ["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
+                capture_output=True,
+            )
+        shutil.rmtree(wt_dir, ignore_errors=True)

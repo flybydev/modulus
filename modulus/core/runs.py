@@ -64,27 +64,27 @@ class RunRecord:
         with self._lock:
             self.data["updated"] = time.time()
             payload = json.dumps(self.data, ensure_ascii=False, default=str)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path: str | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self.path.parent,
-                prefix=f".{self.path.stem}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp:
-                tmp_path = tmp.name
-                tmp.write(payload)
-            os.replace(tmp_path, self.path)
-            tmp_path = None
-        finally:
-            if tmp_path is not None:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path: str | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=self.path.parent,
+                    prefix=f".{self.path.stem}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp:
+                    tmp_path = tmp.name
+                    tmp.write(payload)
+                os.replace(tmp_path, self.path)
+                tmp_path = None
+            finally:
+                if tmp_path is not None:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
 
     def set(self, **values) -> None:
         with self._lock:
@@ -92,6 +92,9 @@ class RunRecord:
         self.save()
 
     def remove(self) -> None:
+        if wt := self.data.get("worktree"):
+            from modulus.core.worktree import remove_worktree
+            remove_worktree(wt)
         self.path.unlink(missing_ok=True)
 
     def finish(self, output: str | None, cost: float, trace: list[dict[str, Any]], keep: bool = True) -> None:
