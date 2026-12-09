@@ -8,6 +8,15 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Warnings
 
+- **Flow worktrees have no `.venv`, so `scripts/check.sh` fails with exit 127.** Worktrees created
+  for flow runs don't copy the ignored `.venv` directory, so `scripts/check.sh` fails unless `PATH`
+  and `VIRTUAL_ENV` point at the origin checkout's `.venv`. The coder should detect and use the
+  origin repo's `.venv` automatically.
+
+- **The lead calls `merge_to_origin` inside its own step, making flow review advisory only.** In
+  the `code` flow, the lead merges its branch into `main` before the `check` and `review` steps
+  run, so those steps inspect a change that is already on `main` rather than gating the merge.
+
 - **`/budget off` only falls back to the flow `max_cost`, so it cannot remove a flow budget.** In
   `modulus/core/resources/runtime/terminal/commands.py:353` (`budget_command`), `/budget off` sets
   `self.request_limit = None`, and `modulus/core/resources/runtime/terminal/chat.py:257-270`
