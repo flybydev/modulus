@@ -15,7 +15,7 @@ import pytest
 
 from modulus.cli.commands.runs import runs as cli_runs
 from modulus.core.parser import TomlParser
-from modulus.core.resources.agent import Agent, WORKSPACE_OVERRIDE
+from modulus.core.resources.agent import WORKSPACE_OVERRIDE, Agent
 from modulus.core.resources.agent.subagent import AgentTool
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.llm import LLMResponse, ToolCall
