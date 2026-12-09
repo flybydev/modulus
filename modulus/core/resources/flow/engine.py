@@ -445,10 +445,10 @@ class Flow:
         # Only when someone is watching: it also makes the agent stream its reply
         # The event's own step and agent win: an agent it hands a task to reports under its own name
         agent.on_event = (lambda event: emit({**where, **event})) if emit else None
-        agent.cancel = cancel
+        agent.cancel = cancel  # type: ignore[assignment]  # Agent.cancel is initialized to None without annotation
         agent.parent_budget = budget
         try:
-            return agent.message(message, injected_prompt=route_prompt(step.routes), session_id=session_id,
+            return agent.message(message, injected_prompt=route_prompt(step.routes) or "", session_id=session_id,
                                  query=query, save=False, timeout=step.timeout, resume=resume)
         finally:
             agent.on_event = None

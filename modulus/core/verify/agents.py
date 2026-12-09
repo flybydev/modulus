@@ -168,8 +168,8 @@ def verify_skills(project: Project) -> list[str]:
     """Every skill folder Modulus would look in: each SKILL.md has a name, a description, instructions, and no high-risk security findings."""
     from modulus.core.skills import audit_skill, scan, search_path
     extra = [d for name in project.agents
-             for d in (project.agents[name].get("agent").params.get("skill_dirs") or []
-                       if project.agents[name].get("agent") is not None else [])
+             if (agent := project.agents[name].get("agent")) is not None
+             for d in (agent.params.get("skill_dirs") or [])
              if isinstance(d, str)]
     problems = []
     root = Path(project.root).resolve()

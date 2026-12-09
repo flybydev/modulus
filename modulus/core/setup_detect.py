@@ -72,7 +72,7 @@ def google_signed_in() -> bool:
 
 def anthropic_signed_in() -> bool:
     try:
-        from anthropic._client import default_credentials
+        from anthropic._client import default_credentials  # type: ignore[reportPrivateImportUsage]  # private SDK helper
         return default_credentials() is not None
     except Exception:
         return False
@@ -150,7 +150,7 @@ def write_vars(path: Path, values: dict[str, str]) -> None:
     if "vars" not in doc:
         doc["vars"] = tomlkit.table()
     for name, value in values.items():
-        doc["vars"][name] = value
+        doc["vars"][name] = value  # type: ignore[index]  # tomlkit table
     path.write_text(tomlkit.dumps(doc), encoding="utf-8")
 
 

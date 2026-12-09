@@ -82,7 +82,7 @@ def starts_of(flow: FlowConfig) -> list[str]:
 
 def edge_targets(step: StepConfig) -> list[str]:
     """Steps this one can pass its output (or its error) to (not @exit), in file order."""
-    names = [e.to for e in step.next] + [r.to for r in step.routes] + ([step.on_error] if step.on_error else [])
+    names = [e if isinstance(e, str) else e.to for e in step.next] + [r.to for r in step.routes] + ([step.on_error] if step.on_error else [])
     return [n for n in dict.fromkeys(names) if n != EXIT]
 
 
@@ -91,7 +91,7 @@ def take_edges(edges: list[EdgeConfig], output: str) -> tuple[list[str], list[st
     taken, skipped = [], []
     matched = False
     for edge in edges:
-        if edge.conditional:
+        if edge.conditional and edge.condition is not None:
             if condition_holds(edge.condition, output):
                 taken.append(edge.to)
                 matched = True

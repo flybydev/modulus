@@ -25,15 +25,21 @@ import contextvars
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from typing import Protocol
 
 # (question, choices or None) -> the answer: one of the choices, or what the person typed instead
 Asker = Callable[[str, list[str] | None], str]
 Steerer = tuple[Callable[[], list[str]], threading.Event | None]
 
+class _PauseHook(Protocol):
+    def pause(self) -> object: ...
+    def resume(self) -> object: ...
+
+
 _asker: contextvars.ContextVar[Asker | None] = contextvars.ContextVar("modulus_asker", default=None)
 _steerer: contextvars.ContextVar[Steerer | None] = contextvars.ContextVar("modulus_steerer", default=None)
 # Objects with pause()/resume() (e.g. StallWatchdog, tool-timeout trackers) suspended while waiting on human input
-_pause_hooks: contextvars.ContextVar[tuple[object, ...]] = contextvars.ContextVar("modulus_pause_hooks", default=())
+_pause_hooks: contextvars.ContextVar[tuple[_PauseHook, ...]] = contextvars.ContextVar("modulus_pause_hooks", default=())
 
 
 class NoOneToAsk(Exception):
@@ -67,7 +73,7 @@ def ask_user(question: str, choices: list[str] | None = None) -> str:
 
 
 @contextmanager
-def pause_on_ask(hook: object | None) -> Iterator[None]:
+def pause_on_ask(hook: _PauseHook | None) -> Iterator[None]:
     """Pause `hook` (via .pause()/.resume()) whenever `ask_user` waits for human input."""
     if hook is None:
         yield

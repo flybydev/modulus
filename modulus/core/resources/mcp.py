@@ -55,6 +55,7 @@ class _Stdio:
         threading.Thread(target=self._read_errors, daemon=True).start()
 
     def _read(self) -> None:
+        assert self.process.stdout is not None
         for line in self.process.stdout:
             try:
                 message = json.loads(line)
@@ -68,6 +69,7 @@ class _Stdio:
             self.arrived.notify_all()
 
     def _read_errors(self) -> None:
+        assert self.process.stderr is not None
         for line in self.process.stderr:
             self.errors = (self.errors + [line.rstrip()])[-20:]
 
@@ -75,6 +77,7 @@ class _Stdio:
         with self.lock:
             if self.process.poll() is not None:
                 raise MCPError(f"the server exited (code {self.process.returncode}): {' '.join(self.errors[-3:])}")
+            assert self.process.stdin is not None
             self.process.stdin.write(json.dumps(message) + "\n")
             self.process.stdin.flush()
         if "id" not in message:
@@ -155,6 +158,7 @@ class MCPServer:
         self.info: dict[str, Any] = {}
 
     def _request(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
+        assert self.transport is not None
         message = {"jsonrpc": "2.0", "id": next(self.ids), "method": method, "params": params or {}}
         reply = self.transport.send(message, timeout or self.timeout)
         if reply is None:
@@ -168,8 +172,11 @@ class MCPServer:
         with self.lock:
             if self.transport is not None:
                 return
-            self.transport = (_Http(self.url, self.headers) if self.url
-                              else _Stdio(self.command, self.args, self.env))
+            if self.url:
+                self.transport = _Http(self.url, self.headers)
+            else:
+                assert self.command is not None
+                self.transport = _Stdio(self.command, self.args, self.env)
             try:
                 self.info = self._request("initialize", {"protocolVersion": PROTOCOL_VERSION, "capabilities": {},
                                                          "clientInfo": CLIENT}, START_TIMEOUT)

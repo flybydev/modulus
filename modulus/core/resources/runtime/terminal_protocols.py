@@ -151,12 +151,12 @@ class TerminalReports:
 
     def resume(self, argv: list[str], cwd: str | None) -> None:
         """Tell the terminal how to start this chat again."""
-        if self.can_resume:
+        if self.can_resume and self._token is not None:
             self._write(resume_sequence(self._token, argv, cwd))
 
     def clear_resume(self) -> None:
         """The user left on purpose: nothing to start again."""
-        if self.can_resume:
+        if self.can_resume and self._token is not None:
             self._write(resume_sequence(self._token))
 
 

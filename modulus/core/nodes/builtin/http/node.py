@@ -2,6 +2,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+from typing import Any
+
 import httpx
 
 from modulus.core.nodes import NodeError
@@ -14,7 +16,7 @@ DEFAULT_TIMEOUT = 30
 
 def run(input, config, ctx):
     timeout = ctx.timeout or DEFAULT_TIMEOUT
-    request = {"headers": {k: str(v) for k, v in (config.get("headers") or {}).items()}}
+    request: dict[str, Any] = {"headers": {k: str(v) for k, v in (config.get("headers") or {}).items()}}
     if config.get("json") is not None:
         request["json"] = config["json"]
     elif config.get("body") is not None:

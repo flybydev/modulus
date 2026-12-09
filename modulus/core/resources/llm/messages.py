@@ -41,6 +41,8 @@ class ToolOutput(str):
     tool made, for the person watching: the terminal chat shows it with line numbers. The model gets only
     the text and the images. Anywhere else it's the text.
     """
+    images: list[Image]
+    diff: str | None
 
     def __new__(cls, text: str, images: list[Image] | None = None, diff: str | None = None):
         value = super().__new__(cls, text)

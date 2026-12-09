@@ -200,7 +200,7 @@ def install_crash_handlers() -> None:
     prev_thread_hook = threading.excepthook
 
     def _thread_hook(args: threading.ExceptHookArgs) -> None:
-        if args.exc_type is not SystemExit and args.exc_type is not KeyboardInterrupt:
+        if args.exc_type is not SystemExit and args.exc_type is not KeyboardInterrupt and args.exc_value is not None:
             thread_name = args.thread.name if args.thread else "unknown"
             path = record_crash(args.exc_type, args.exc_value, args.exc_traceback, thread_name=thread_name)
             if path is not None:

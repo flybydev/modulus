@@ -123,6 +123,7 @@ class NodeType:
         if self._module is None:
             filename = self.entry.split(":", 1)[0]
             spec = importlib.util.spec_from_file_location(f"modulus_node_{self.name}", self.folder / filename)
+            assert spec is not None and spec.loader is not None
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
             self._module = module
@@ -166,7 +167,8 @@ class NodeType:
                 yield f"'{key}' isn't a setting of {self.name} nodes ({', '.join(sorted(known)) or 'it has none'})"
         check = getattr(self.module(), "check", None) if (self.folder / "node.py").is_file() else None
         if callable(check):
-            yield from (check(config) or [])
+            problems: Any = check(config)
+            yield from (problems or [])
 
     def run(self, input_text: str, config: dict[str, Any], ctx: NodeContext) -> str:
         """Fill in template fields, call the node, and turn what it returns into text."""

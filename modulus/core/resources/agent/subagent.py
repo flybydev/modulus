@@ -71,7 +71,7 @@ class AgentTool(Tool):
         emit = caller.on_event if caller is not None else None
         caller_watchdog = getattr(caller, "_watchdog", None) if caller is not None else None
         where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1}
-        if emit:
+        if emit and caller is not None:
             emit({"event": "step", **where, "depth": 1, "from": [caller.name]})
         # Its events show nested under the caller; ones from agents it hands work to keep their own names.
         # Touch the caller's watchdog on sub-agent progress so an active sub-agent doesn't trip the parent.

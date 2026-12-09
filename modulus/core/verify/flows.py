@@ -91,11 +91,11 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
                        f"create it{one_of(project.agents)}")
         elif step.is_flow:
             yield from (f"{where} {p}" for p in verify_flow_step(flow, step, project))
-        elif step.type not in node_types:
+        elif (node_type := node_types.get(step.type)) is None:
             yield (f"{where} has type '{step.type}', which isn't a node type "
                    f"(available: agent, flow, {', '.join(sorted(node_types.types))})")
         else:
-            yield from (f"{where} ({step.type}) {p}" for p in node_types.get(step.type).check(step.params))
+            yield from (f"{where} ({step.type}) {p}" for p in node_type.check(step.params))
         if step.next and step.routes:
             yield f"{where} has both 'next' and 'routes': use routes alone to choose between paths"
         targets = set()

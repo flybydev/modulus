@@ -50,7 +50,7 @@ class VectorLookupTool(Tool):
         hits = self.memory.search(arguments["query"], k=k)
         if not hits:
             return {"results": [], "note": "Nothing relevant found."}
-        return {"results": [{"text": h.text[:RESULT_CHARS], "score": round(h.score, 2)} for h in hits]}
+        return {"results": [{"text": h.text[:RESULT_CHARS], "score": round(h.score, 2) if h.score is not None else None} for h in hits]}
 
 
 class MemoryWriteTool(Tool):

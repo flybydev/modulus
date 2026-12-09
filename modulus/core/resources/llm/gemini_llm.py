@@ -78,8 +78,8 @@ class GeminiLLM(LLM):
                         id=GeminiLLM._wire_id(r.tool_call_id), name=r.name,
                         response={"error": r.content} if r.is_error else {"output": r.content},
                         # Images go inside the function's response: a separate part would mix with the results
-                        **({"parts": [types.FunctionResponsePart(inline_data=types.FunctionResponseBlob(
-                            mime_type=i.media_type, data=i.data)) for i in r.images]} if r.images else {}),
+                        parts=[types.FunctionResponsePart(inline_data=types.FunctionResponseBlob(
+                            mime_type=i.media_type, data=i.data)) for i in r.images] if r.images else None,
                     ))
                     for r in msg.tool_results
                 ]
@@ -94,7 +94,7 @@ class GeminiLLM(LLM):
             def results(parts_):
                 return any(p.function_response for p in parts_)
             if out and out[-1].role == role and results(out[-1].parts) == results(parts):
-                out[-1] = types.Content(role=role, parts=list(out[-1].parts) + parts)
+                out[-1] = types.Content(role=role, parts=list(out[-1].parts or []) + parts)
             else:
                 out.append(types.Content(role=role, parts=parts))
         # Gemini refuses a request that ends with a model turn ("Requests ending with a model turn are not

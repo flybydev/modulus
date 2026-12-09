@@ -43,6 +43,8 @@ class OllamaProvider(Provider):
         names = set()
         # A server that's down or unreachable fails in seconds, not after the OS gives up on the connection
         for m in self.get_client(timeout=LIST_TIMEOUT).list().models:
+            if not m.model:
+                continue
             names.add(m.model)
             # "llama3" is stored as "llama3:latest"; accept both spellings
             if m.model.endswith(":latest"):

@@ -95,7 +95,7 @@ def build_providers(config_data: dict[str, Any]) -> dict[str, Provider]:
         api_key = provider_key(provider_config, config_data)
         # Other settings can come from the environment or [vars] too: base_url = "@var:OLLAMA_URL"
         params = {key: resolve_value(value, config_data) for key, value in provider_config.params.items()}
-        providers[name] = backend.provider(api_key, {k: v for k, v in params.items() if v is not None})
+        providers[name] = backend.provider(api_key, {k: v for k, v in params.items() if v is not None})  # type: ignore[call-arg]  # backend.provider factory
     return providers
 
 
@@ -209,7 +209,7 @@ def build_memories(config_data: dict[str, Any], embeddings: dict[str, EmbeddingM
         else:
             raise NotImplementedError(f"Memory '{name}' has unsupported type `{memory_config.type}` "
                                       f"(available: {', '.join(sorted(MEMORY_TYPES))})")
-        memories[name].signature = signature
+        memories[name].signature = signature  # type: ignore[attr-defined]  # dynamic memory signature
     return memories
 
 
@@ -252,7 +252,7 @@ def ollama_servers(project, agent_names: Iterable[str]) -> list[tuple[Any, set[s
         providers = build_providers({**resources, "provider": {n: resources["provider"][n] for n in wanted}})
         for provider_name, models in wanted.items():
             provider = providers[provider_name]
-            entry = servers.setdefault(provider.host, (provider, set(), []))
+            entry = servers.setdefault(getattr(provider, "host"), (provider, set(), []))
             entry[1].update(models)
             entry[2].append(f"{agent_name}/{provider_name}")
     return list(servers.values())
@@ -337,7 +337,7 @@ def build_tools(config_data: dict[str, Any], memories: dict[str, Memory]) -> dic
                                     isolation=tool_config.params.get("isolation") or None)
         elif tool_config.type in ("vector_lookup", "memory_write"):
             tool_class = VectorLookupTool if tool_config.type == "vector_lookup" else MemoryWriteTool
-            tools[name] = tool_class(name, memories[tool_config.params.get("memory")], description=description)
+            tools[name] = tool_class(name, memories[tool_config.params.get("memory")], description=description)  # type: ignore[arg-type]  # VectorMemory
         elif tool_config.type == "mcp":
             from modulus.core.resources.mcp import mcp_tools
             # Keys and tokens in env and headers come from @env:, @var: or @file:, never the file itself
@@ -345,7 +345,7 @@ def build_tools(config_data: dict[str, Any], memories: dict[str, Memory]) -> dic
             for key in ("env", "headers"):
                 settings[key] = {k: str(resolve_value(v, config_data) or "") for k, v in (settings.get(key) or {}).items()}
             # One block is a set of tools, used by naming the block
-            tools[name] = ToolSet(name, mcp_tools(name, settings))
+            tools[name] = ToolSet(name, mcp_tools(name, settings))  # type: ignore[assignment]  # ToolSet
         else:
             raise NotImplementedError(f"Tool {name} of type {tool_config.type} is not supported")
     return tools

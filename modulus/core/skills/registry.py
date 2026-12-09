@@ -388,7 +388,7 @@ def update_skill(name: str, dest_dir: Path, *, allow_risky: bool = False) -> tup
     url = meta["url"]
     subpath = meta.get("path")
     with fetch_skills(url, subpath=subpath) as res:
-        if not res.is_local and meta.get("commit") and res.commit == meta.get("commit"):
+        if not res.is_local and res.commit and res.commit == meta.get("commit"):
             return False, f"already up to date ({res.commit[:8]})"
         match = next((f for f in res.skills if f.skill.name == name), None)
         if match is None:

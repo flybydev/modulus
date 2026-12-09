@@ -4,6 +4,7 @@
 
 import threading
 from abc import ABC, abstractmethod
+from typing import Any
 
 # Creating a provider's shared client, one at a time: agents working in parallel (forks of one agent) all
 # ask for it on their first call, and a client made twice is closed when the spare is garbage-collected,
@@ -12,6 +13,8 @@ _connecting = threading.RLock()
 
 
 class Provider(ABC):
+    _client: Any = None
+
     def __init__(self):
         self.connected = False
 

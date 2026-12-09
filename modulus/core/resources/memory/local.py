@@ -54,6 +54,8 @@ class LocalMemory(VectorMemory):
     # ----------------------------
 
     def _load(self) -> None:
+        if self.path is None:
+            return
         meta_file = self.path / "meta.json"
         if not meta_file.exists():
             return

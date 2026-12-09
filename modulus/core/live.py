@@ -127,7 +127,7 @@ class LiveDeployment:
 
         flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
         self._next_fingerprints = _fingerprint(self.root, paths)
-        return Deployment(config, flows, memories, root=self.root, lock=self.lock, runs=self.runs)
+        return Deployment(config, flows, memories, root=self.root, lock=self.lock, runs=self.runs)  # type: ignore[arg-type]  # SessionLocks
 
     def start(self) -> Deployment:
         """Build the first version (`modulus run` pulls models before). Raises ReloadError (or ValueError) if it can't."""
@@ -159,6 +159,7 @@ class LiveDeployment:
                 return {"ok": False, "problems": [f"{type(e).__name__}: {e}"], "version": self.version}
 
             notes = []
+            assert self.deployment is not None
             old = self.deployment.config
             if (new.config.port, new.config.host) != (old.port, old.host):
                 notes.append(f"The port or host changed; it stays {old.host}:{old.port} until modulus run restarts")
@@ -200,6 +201,7 @@ class LiveDeployment:
                 self.profile = old_profile
                 return {"ok": False, "problems": [f"{type(e).__name__}: {e}"], "version": self.version}
 
+            assert self.deployment is not None
             old = self.deployment.config
             if (new.config.port, new.config.host) != (old.port, old.host):
                 new.config.port, new.config.host = old.port, old.host
@@ -215,6 +217,7 @@ class LiveDeployment:
 
     def summary(self) -> dict[str, Any]:
         """What the chat page lists for this deployment: its port, version and web (chat page) nodes."""
+        assert self.deployment is not None
         info = self.deployment.info()
         return {**self.status(), "port": info["port"], "serves_http": self.deployment.serves_http,
                 "chats": [{"name": n["name"], "title": n["title"], "path": n["path"], "flows": n["flows"]}
