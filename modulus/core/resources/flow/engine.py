@@ -52,6 +52,8 @@ from modulus.core.worktree import _flow_worktree
 MAX_STEP_RUNS = 200
 # Steps that may run at the same time in one flow
 MAX_PARALLEL_STEPS = 8
+# Bounded grace period to wait for running parallel steps to finish on cancel before abandoning them
+CANCEL_GRACE_SECONDS = 2.0
 # step_done events carry the start of the step's output, for watching a run
 PREVIEW_CHARS = 300
 # How deep flow steps may nest (a flow running a flow running a flow ...)
@@ -426,6 +428,8 @@ class Flow:
                 def _run_parallel_step(idx: int, step_name: str, step_inbox: list[Arrival], ctx: contextvars.Context) -> None:
                     with sem:
                         try:
+                            if cancel is not None and cancel.is_set():
+                                return
                             slot_outcomes[idx] = ctx.run(execute, step_name, step_inbox)
                         except BaseException as exc:  # pragma: no cover - execute catches normal errors
                             slot_errors[idx] = exc
@@ -442,16 +446,66 @@ class Flow:
                     )
                     t.start()
 
-                for idx, ev_done in enumerate(done_events):
+                cancelled = False
+                for ev_done in done_events:
                     while not ev_done.wait(timeout=0.05):
                         if cancel is not None and cancel.is_set():
-                            raise FlowError(
-                                f"Stopped during parallel steps of flow '{self.name}'",
-                                self.name,
-                                inboxes[idx][0],
-                                trace,
-                                stopped=True,
-                            )
+                            cancelled = True
+                            break
+                    if cancelled:
+                        break
+
+                if cancelled:
+                    # Give running siblings a bounded grace period to finish so their outcomes
+                    # can be checkpointed instead of dropped and re-run on resume.
+                    grace_deadline = time.monotonic() + CANCEL_GRACE_SECONDS
+                    for ev_done in done_events:
+                        remaining = grace_deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        if not ev_done.is_set():
+                            ev_done.wait(timeout=remaining)
+
+                    abandoned: list[str] = []
+                    for idx, (name, inbox) in enumerate(inboxes):
+                        if done_events[idx].is_set() and slot_errors[idx] is None and slot_outcomes[idx] is not None:
+                            try:
+                                finish(slot_outcomes[idx])
+                            except FlowError:
+                                pass
+                        else:
+                            pending[name] = inbox
+                            if not done_events[idx].is_set():
+                                abandoned.append(name)
+
+                    if checkpoint is not None:
+                        checkpoint.save(
+                            self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up)
+                        )
+                    if abandoned:
+                        names_str = ", ".join(abandoned)
+                        print(
+                            f"[modulus] warning: stopped flow '{self.name}' while parallel step(s) {names_str} "
+                            f"were still running after {CANCEL_GRACE_SECONDS:.1f}s grace period; "
+                            "they may run again on resume",
+                            file=sys.stderr,
+                        )
+                        raise FlowError(
+                            f"Stopped during parallel steps of flow '{self.name}' (abandoned: {names_str})",
+                            self.name,
+                            abandoned[0],
+                            trace,
+                            stopped=True,
+                        )
+                    raise FlowError(
+                        f"Stopped after parallel steps of flow '{self.name}'",
+                        self.name,
+                        None,
+                        trace,
+                        stopped=True,
+                    )
+
+                for idx in range(len(inboxes)):
                     if slot_errors[idx] is not None:
                         raise slot_errors[idx]  # type: ignore[misc]
                 outcomes = slot_outcomes

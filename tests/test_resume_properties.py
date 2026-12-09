@@ -112,6 +112,7 @@ type = "reader"
 _REC_NODE_PY = """
 import json
 import os
+import time
 from pathlib import Path
 
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
@@ -119,6 +120,9 @@ from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 
 def run(text, config, ctx):
     tag = config.get("tag", "step")
+    delay = float(config.get("sleep") or 0)
+    if delay > 0:
+        time.sleep(delay)
     log_path = os.environ.get("MODULUS_CALL_LOG")
     if log_path:
         with open(log_path, "a", encoding="utf-8") as f:
@@ -151,7 +155,8 @@ def _write_project(root: Path, flows: dict[str, str]) -> Path:
         '[[field]]\nkey = "tag"\nkind = "string"\n'
         '[[field]]\nkey = "mode"\nkind = "string"\n'
         '[[field]]\nkey = "filename"\nkind = "string"\n'
-        '[[field]]\nkey = "content"\nkind = "string"\n',
+        '[[field]]\nkey = "content"\nkind = "string"\n'
+        '[[field]]\nkey = "sleep"\nkind = "string"\n',
         encoding="utf-8",
     )
     (node_dir / "node.py").write_text(_REC_NODE_PY, encoding="utf-8")
@@ -707,3 +712,124 @@ type = "reader"
         assert resumed.output == "survived deletion"
     finally:
         _cleanup_worktrees(repo)
+
+
+def test_parallel_cancel_mid_batch_resumes_without_duplicate_side_effects(tmp_path, monkeypatch):
+    """Cancelling while a slow parallel sibling is running waits a grace period and checkpoints finished steps."""
+    import time
+
+    flow_toml = """
+[step.fast]
+type = "rec"
+tag = "fast"
+next = ["join"]
+
+[step.slow]
+type = "rec"
+tag = "slow"
+sleep = "0.5"
+next = ["join"]
+
+[step.join]
+type = "rec"
+tag = "join"
+"""
+    project_dir = _write_project(tmp_path / "proj", {"main": flow_toml})
+    monkeypatch.chdir(project_dir)
+
+    # 1. Baseline uninterrupted run.
+    base_log = tmp_path / "calls_base.jsonl"
+    monkeypatch.setenv("MODULUS_CALL_LOG", str(base_log))
+    dep = LiveDeployment("app", project_dir).start()
+    base_ev = dep.push("chat", "go", "s-base")
+    assert base_ev.error is None
+    expected_output = base_ev.response
+    expected_calls = sorted(_read_calls(base_log))
+    assert expected_calls == ["fast", "join", "slow"]
+
+    # 2. Cancel while `slow` is still sleeping (after `fast` has completed).
+    call_log = tmp_path / "calls_cancel.jsonl"
+    monkeypatch.setenv("MODULUS_CALL_LOG", str(call_log))
+    dep = LiveDeployment("app", project_dir).start()
+    ev = dep.new_event("chat")
+
+    def trigger_cancel():
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if "fast" in _read_calls(call_log):
+                break
+            time.sleep(0.01)
+        ev.cancel.set()
+
+    threading.Thread(target=trigger_cancel, daemon=True).start()
+    dep.push("chat", "go", "s-cancel", event=ev)
+    assert ev.error is not None
+
+    # 3. Resume through cli_resume and verify each step ran exactly once and output matches.
+    ok = cli_resume("app", ev.id)
+    assert ok is True
+    rec = RunStore(project_dir, "app").get(ev.id)
+    assert rec is not None and rec.status == "done"
+    assert rec.data["output"] == expected_output
+    assert sorted(_read_calls(call_log)) == expected_calls
+
+
+def test_parallel_cancel_abandons_step_past_grace_period_and_warns(tmp_path, monkeypatch, capsys):
+    """Steps still running after CANCEL_GRACE_SECONDS are abandoned, named in FlowError and warning, while finished siblings are saved."""
+    import modulus.core.resources.flow.engine as engine_mod
+
+    monkeypatch.setattr(engine_mod, "CANCEL_GRACE_SECONDS", 0.05)
+
+    fast_started = threading.Event()
+    stuck_started = threading.Event()
+    stuck_release = threading.Event()
+    calls: list[str] = []
+
+    def fast_node(text, cfg, ctx):
+        calls.append("fast")
+        fast_started.set()
+        return "fast-ok"
+
+    def stuck_node(text, cfg, ctx):
+        calls.append("stuck")
+        stuck_started.set()
+        stuck_release.wait(timeout=2.0)
+        return "stuck-ok"
+
+    flow_toml = """
+[step.fast]
+type = "fast"
+next = ["join"]
+
+[step.stuck]
+type = "stuck"
+next = ["join"]
+
+[step.join]
+type = "fast"
+"""
+    node_types = _make_node_types({"fast": fast_node, "stuck": stuck_node})
+    flow = Flow(TomlParser().parse_flow_text("par_grace", flow_toml), {}, node_types=node_types)
+    record = RunStore(tmp_path, "d").create("run-grace", "chat", "go", None)
+    cancel = threading.Event()
+
+    def trigger_cancel():
+        fast_started.wait(timeout=2.0)
+        stuck_started.wait(timeout=2.0)
+        cancel.set()
+
+    threading.Thread(target=trigger_cancel, daemon=True).start()
+    try:
+        with pytest.raises(FlowError) as exc:
+            flow.run("go", cancel=cancel, checkpoint=record.checkpoint("par_grace"))
+        assert exc.value.stopped
+        assert "stuck" in str(exc.value)
+        err = capsys.readouterr().err
+        assert "[modulus] warning:" in err
+        assert "stuck" in err
+        # Finished sibling `fast` was checkpointed; `stuck` was put back in pending.
+        saved = record.data["flows"]["par_grace"]
+        assert "stuck" in saved["pending"]
+        assert "fast" not in saved["pending"]
+    finally:
+        stuck_release.set()
