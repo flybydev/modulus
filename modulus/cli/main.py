@@ -156,9 +156,10 @@ def runs_command(deployment: str | None = typer.Argument(None, help="Only this d
                  all_: bool = typer.Option(False, "--all", help="Finished runs too"),
                  failed: bool = typer.Option(False, "--failed", help="Only runs that failed"),
                  output_format: str = typer.Option("text", "--output-format", help="With a run: text or json"),
-                 delete: bool = typer.Option(False, "--delete", help="Delete the run named, or the deployment's listed runs")) -> None:
+                 delete: bool = typer.Option(False, "--delete", help="Delete the run named, or the deployment's listed runs"),
+                 export_test: Path | None = typer.Option(None, "--export-test", help="Export a scrubbed run record and replay test stub to this folder")) -> None:
     """List the runs kept: unfinished ones to resume (paused, failed, cut off), or all with --all. With an id, show one."""
-    if not commands.runs(deployment, run, all_, failed, output_format, delete):
+    if not commands.runs(deployment, run, all_, failed, output_format, delete, export_test):
         raise typer.Exit(1)
 
 

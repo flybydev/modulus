@@ -59,6 +59,19 @@ def scrub_secrets(text: str) -> str:
     return out
 
 
+def scrub_value(value: Any) -> Any:
+    """Recursively scrub secrets from strings inside nested dicts, lists, and tuples."""
+    if isinstance(value, str):
+        return scrub_secrets(value)
+    if isinstance(value, dict):
+        return {k: scrub_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_value(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(scrub_value(v) for v in value)
+    return value
+
+
 def crashes_dir(project_root: Path | None = None) -> Path:
     """Where crash logs are stored for this project (or the home project as fallback)."""
     if project_root is not None:

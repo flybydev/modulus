@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modulus.core.crash import scrub_value
 from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
@@ -313,12 +314,16 @@ class Flow:
             if attempts > 1:
                 entry["attempts"] = attempts
             if ran is not None:
-                entry["tool_calls"] = [{"name": r.name, "arguments": r.arguments, "result": r.result,
-                                        "is_error": r.is_error} for r in ran.last_tool_calls]
+                entry["tool_calls"] = scrub_value([
+                    {"name": r.name, "arguments": r.arguments, "result": r.result, "is_error": r.is_error}
+                    for r in ran.last_tool_calls
+                ])
                 entry["memory"] = [vars(e) for e in ran.last_memory_events]
                 if ran.last_thinking:
                     entry["thinking"] = "\n\n".join(ran.last_thinking)
-                entry["turns"] = [dict(t) for t in ran.last_turns]
+                entry["turns"] = scrub_value([dict(t) for t in ran.last_turns])
+                if ran.last_subagents:
+                    entry["subagents"] = list(ran.last_subagents)
                 entry["warnings"] = list(ran.last_warnings)
                 entry["tokens"] = token_totals(ran.last_turns, ran.llm)
                 if ran.last_cost:

@@ -9,6 +9,7 @@ import tempfile
 import time
 from typing import Any
 
+from modulus.core.crash import scrub_secrets, scrub_value
 from modulus.core.resources.agent.loop import MAX_AGENT_DEPTH, WORKSPACE_OVERRIDE, Agent
 from modulus.core.resources.human import steering
 from modulus.core.resources.tool import Tool, ToolSpec
@@ -93,17 +94,41 @@ class AgentTool(Tool):
         remaining = None if deadline is None else max(0.001, deadline - time.monotonic())
         started = time.monotonic()
         error = None
+        reply: str | None = None
         try:
             with steering(None):
                 if self.isolation == "worktree":
-                    return self._run_in_worktree(agent, task, remaining)
-                return agent.message(task, save=False, timeout=remaining)
+                    reply = self._run_in_worktree(agent, task, remaining)
+                else:
+                    reply = agent.message(task, save=False, timeout=remaining)
+                return reply
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
             raise
         finally:
+            elapsed = round(time.monotonic() - started, 3)
+            if caller is not None:
+                sub_entry: dict[str, Any] = {
+                    "tool": self.name,
+                    "agent": agent.name,
+                    "task": scrub_secrets(task),
+                    "output": scrub_secrets(reply) if reply is not None else "",
+                    "turns": scrub_value([dict(t) for t in agent.last_turns]),
+                    "tool_calls": scrub_value([
+                        {"name": r.name, "arguments": r.arguments, "result": r.result, "is_error": r.is_error}
+                        for r in agent.last_tool_calls
+                    ]),
+                    "cost": round(agent.last_cost, 6) if agent.last_cost else 0.0,
+                    "elapsed": elapsed,
+                }
+                if agent.last_subagents:
+                    sub_entry["subagents"] = list(agent.last_subagents)
+                if error:
+                    sub_entry["error"] = scrub_secrets(error)
+                with caller._subagents_lock:
+                    caller.last_subagents.append(sub_entry)
             if emit:
-                emit({"event": "step_done", **where, "depth": 1, "elapsed": round(time.monotonic() - started, 3),
+                emit({"event": "step_done", **where, "depth": 1, "elapsed": elapsed,
                       "route": None, "next": [], "cost": agent.last_cost or None, **({"error": error} if error else {})})
 
     def _run_in_worktree(self, agent: "Agent", task: str, remaining: float | None) -> str:

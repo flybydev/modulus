@@ -224,6 +224,9 @@ class Agent:
         self.last_stop_reason: str | None = None
         # Each model call of the last request: {turn, text, calls (indexes into last_tool_calls), tokens, elapsed}
         self.last_turns: list[dict[str, Any]] = []
+        # Scrubbed traces of sub-agents invoked via AgentTool during the last request
+        self.last_subagents: list[dict[str, Any]] = []
+        self._subagents_lock = threading.Lock()
         # Signs the last request was stuck: the same tool call over and over, a context that's nearly full
         self.last_warnings: list[str] = []
         # Called with {"event": "tool", ...} as tools run, so a chat can show what's happening
@@ -253,6 +256,8 @@ class Agent:
         twin = copy.copy(self)
         twin.last_tool_calls, twin.last_memory_events, twin.last_thinking = [], [], []
         twin.last_turns, twin.last_warnings = [], []
+        twin.last_subagents = []
+        twin._subagents_lock = threading.Lock()
         twin.last_answered, twin.last_stop_reason, twin.last_conversation = False, None, None
         twin.on_event, twin.cancel, twin.parent_budget = None, None, None
         twin._watchdog, twin._effective_cancel = None, None
@@ -262,8 +267,8 @@ class Agent:
 
     def adopt(self, fork: "Agent") -> None:
         """Take on what a fork of this agent last did, so `last_*` here describe its latest request."""
-        for key in ("last_tool_calls", "last_memory_events", "last_thinking", "last_turns", "last_warnings",
-                    "last_answered", "last_stop_reason", "last_conversation", "budget"):
+        for key in ("last_tool_calls", "last_memory_events", "last_thinking", "last_turns", "last_subagents",
+                    "last_warnings", "last_answered", "last_stop_reason", "last_conversation", "budget"):
             setattr(self, key, getattr(fork, key))
 
     def _context(self, function: Callable[[], str] | None, key: str) -> str | None:
@@ -418,6 +423,7 @@ class Agent:
         self.last_memory_events = []
         self.last_thinking = []
         self.last_turns = []
+        self.last_subagents = []
         self.last_warnings = []
         self._deadline = time.monotonic() + timeout if timeout else None
         self._timeout = timeout

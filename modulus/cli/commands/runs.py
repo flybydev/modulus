@@ -14,6 +14,7 @@ from typing import Any
 from colorama import Fore, Style
 
 from modulus.cli.pick import choose_deployment
+from modulus.core.crash import scrub_value
 from modulus.core.project import load_project
 from modulus.core.resources.llm.prices import money
 from modulus.core.runs import RESUMABLE, RunRecord, RunStore
@@ -85,11 +86,45 @@ def delete_runs(project, deployment: str | None, run_id: str | None, all_: bool,
     return True
 
 
+def export_run_test(deployment: str, record: RunRecord, target_dir: Path) -> bool:
+    """Write a scrubbed run record JSON and an offline replay assertion stub into `target_dir`."""
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"{deployment}_{record.id[:12]}"
+    json_path = target_dir / f"{stem}.json"
+    py_path = target_dir / f"{stem}.py"
+
+    scrubbed = scrub_value({"deployment": deployment, **record.data})
+    json_path.write_text(json.dumps(scrubbed, indent=2, ensure_ascii=False, default=str) + "\n", encoding="utf-8")
+
+    stub = f'''# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Offline replay assertions for {deployment} run {record.id[:12]}."""
+
+from pathlib import Path
+from typing import Any
+
+
+def assert_replay(result: Any, record: dict[str, Any], workspace: Path) -> None:
+    """Assert harness behavior (routes, tools, checkpoints, completion) — not model wording."""
+    assert result is not None
+    assert record.get("deployment") == {deployment!r}
+    assert workspace.is_dir()
+'''
+    if not py_path.exists():
+        py_path.write_text(stub, encoding="utf-8")
+    print(f"Exported replay test to {json_path} and {py_path}")
+    return True
+
+
 def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = False,
-         failed: bool = False, output_format: str = "text", delete: bool = False) -> bool:
+         failed: bool = False, output_format: str = "text", delete: bool = False,
+         export_test: Path | None = None) -> bool:
     """
     List runs: the unfinished ones (to resume), or every kept one with --all, or the failed ones. With an id
     (`modulus runs <id>` or `modulus runs <deployment> <id|number>`), show one run. With --delete, remove them.
+    With --export-test <dir>, write a scrubbed record and assertion stub for offline replay testing.
     """
     project = load_project(".")
     if delete:
@@ -100,14 +135,23 @@ def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = 
         if found is None:
             print(f"{Fore.RED}No deployment or run {deployment!r}: `modulus runs --all` lists the runs{Style.RESET_ALL}")
             return False
+        if export_test is not None:
+            return export_run_test(*found, export_test)
         return show_run(*found, output_format=output_format)
     if run_id is not None:
         store = _store(project, deployment)
         record = store.lookup(run_id, _listed(store, all_, failed))
+        if record is None and not (run_id.isdigit() and len(run_id) < 4):
+            record = store.lookup(run_id)
         if record is None:
             print(f"{Fore.RED}No run {run_id!r} in {deployment}: `modulus runs {deployment} --all` lists them{Style.RESET_ALL}")
             return False
+        if export_test is not None:
+            return export_run_test(deployment or "", record, export_test)
         return show_run(deployment, record, output_format=output_format)
+    if export_test is not None:
+        print(f"{Fore.RED}Say which run to export: `modulus runs <deployment> <id> --export-test <dir>`{Style.RESET_ALL}")
+        return False
 
     names = [deployment] if deployment else sorted(project.deployments)
     found = False
