@@ -667,6 +667,7 @@ class Agent:
                             is_error=True,
                         )
                     raise TimeoutError(f"timed out after {timeout_limit:g}s")
+            check()
             if "error" in box:
                 raise box["error"]
             return box["value"]
@@ -866,6 +867,7 @@ class Agent:
                         if tool_timeout is not None and active_elapsed >= tool_timeout:
                             break
                         time.sleep(poll)
+                    check()
                     ran = []
                     for c, f in zip(response.tool_calls, futures):
                         if f.done():

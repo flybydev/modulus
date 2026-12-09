@@ -509,8 +509,11 @@ def test_subagent_touches_parent_watchdog_and_inherits_effective_cancel():
         LLMResponse(text="all done"),
     )
     # Total sub-agent time ~0.075s > stall_timeout=0.05s, but deltas touch parent watchdog
-    parent = Agent("parent", parent_llm, tools={"delegate": AgentTool("delegate", "sub", sub)}, stall_timeout=0.05)
+    tool = AgentTool("delegate", "sub")
+    tool.agent = sub
+    parent = Agent("parent", parent_llm, tools={"delegate": tool}, stall_timeout=0.05)
     assert parent.message("go") == "all done"
+    assert parent.last_tool_calls[0].result == "sub-done"
 
 
 def test_verify_agent_rejects_invalid_stall_and_tool_timeout():
@@ -527,3 +530,36 @@ def test_verify_agent_rejects_invalid_stall_and_tool_timeout():
     errors = list(verify_agent(agent_cfg, cfg))
     assert any("stall_timeout" in e for e in errors)
     assert any("tool_timeout" in e for e in errors)
+
+
+def test_parent_stall_during_subagent_raises_stall_error_not_stopped():
+    from modulus.core.resources.agent.loop import Stopped
+    from modulus.core.resources.agent.subagent import AgentTool
+
+    class _CancelPollingLLM(LLM):
+        def __init__(self):
+            pass
+
+        def get_model(self) -> str:
+            return "cancel-polling"
+
+        def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None, cancel=None):
+            # Poll cancel so effective_cancel from the parent's watchdog aborts the sub-agent
+            # with Stopped() before the parent's next poll tick.
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if cancel is not None and cancel.is_set():
+                    raise Stopped()
+                time.sleep(0.005)
+            return LLMResponse(text="too late")
+
+    sub = Agent("sub", _CancelPollingLLM())
+    parent_llm = ScriptedLLM(
+        LLMResponse(text="", tool_calls=[ToolCall(id="1", name="delegate", arguments={"task": "hang"})]),
+        LLMResponse(text="done"),
+    )
+    tool = AgentTool("delegate", "sub")
+    tool.agent = sub
+    parent = Agent("parent", parent_llm, tools={"delegate": tool}, stall_timeout=0.05)
+    with pytest.raises(StallError):
+        parent.message("go")
