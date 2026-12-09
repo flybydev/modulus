@@ -296,7 +296,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             app.request_user_answer(asked)
             asked["done"].wait()
             if asked.get("cancelled"):
-                raise NoOneToAsk("Session closed")
+                raise NoOneToAsk()
             return asked["answer"] or ""
 
         self._steer_now.clear()

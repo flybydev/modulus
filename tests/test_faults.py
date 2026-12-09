@@ -9,6 +9,7 @@ import json
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import pytest
 
@@ -158,9 +159,10 @@ def test_deployment_file_node_concurrent_writes_lose_no_lines(tmp_path):
 
 
 def test_parallel_approval_questions_are_queued_not_lost():
-    """Concurrent request_user_answer calls queue cleanly so neither caller hangs."""
+    """Four concurrent ask_user calls queue cleanly, resolve in order, and raise NoOneToAsk on quit."""
     from types import SimpleNamespace
 
+    from modulus.core.resources.human import NoOneToAsk, ask_user, asking
     from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 
     app = ModulusTerminalApp.__new__(ModulusTerminalApp)
@@ -172,93 +174,172 @@ def test_parallel_approval_questions_are_queued_not_lost():
     app._refresh_bottom = lambda: None
     app.post_message = lambda _msg: None
 
-    q1 = {"question": "Approve tool A?", "choices": ["yes", "no"], "answer": None, "done": threading.Event()}
-    q2 = {"question": "Approve tool B?", "choices": ["yes", "no"], "answer": None, "done": threading.Event()}
-    barrier = threading.Barrier(2)
+    # Mirror TerminalChat._watch_textual's ask() closure so NoOneToAsk propagation is exercised.
+    def ask(question: str, choices: list[str] | None) -> str:
+        asked: dict[str, Any] = {"question": question, "choices": choices, "answer": None, "done": threading.Event()}
+        app.request_user_answer(asked)
+        asked["done"].wait()
+        if asked.get("cancelled"):
+            raise NoOneToAsk()
+        return asked["answer"] or ""
 
-    def ask_in_thread(q):
-        barrier.wait()
-        app.request_user_answer(q)
-        assert q["done"].wait(timeout=3.0), f"Question lost: {q['question']}"
+    answers: list[str] = []
+    answers_lock = threading.Lock()
+    barrier = threading.Barrier(4)
 
-    def run_both():
-        t1 = threading.Thread(target=ask_in_thread, args=(q1,))
-        t2 = threading.Thread(target=ask_in_thread, args=(q2,))
+    def ask_in_thread(idx: int):
+        with asking(ask):
+            barrier.wait()
+            ans = ask_user(f"Approve tool {idx}?", ["yes", "no"])
+            with answers_lock:
+                answers.append(ans)
+
+    def run_four():
+        threads = [threading.Thread(target=ask_in_thread, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+
+        # Wait until all four questions are registered (one pending, three queued).
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with app._question_lock:
+                if app._pending_question is not None and len(app._question_queue) == 3:
+                    break
+            time.sleep(0.01)
+        assert app._pending_question is not None
+        assert len(app._question_queue) == 3
+
+        for reply in ("a1", "a2", "a3", "a4"):
+            assert app._pending_question is not None
+            app._resolve_pending_question(reply)
+        assert app._pending_question is None
+        for t in threads:
+            t.join(timeout=2.0)
+            assert not t.is_alive()
+
+    assert_returns_within(run_four, 5.0)
+    assert set(answers) == {"a1", "a2", "a3", "a4"}
+
+    # _begin_quit cancels all pending/queued questions and unblocks ask_user callers with NoOneToAsk.
+    app._active_event = SimpleNamespace(cancel=threading.Event())
+    app._user_quit = False
+    exited: list[Any] = []
+    app.exit = lambda val=None: exited.append(val)
+    errors: list[BaseException] = []
+    quit_barrier = threading.Barrier(2)
+
+    def ask_until_quit(label: str):
+        with asking(ask):
+            quit_barrier.wait()
+            try:
+                ask_user(label)
+            except BaseException as exc:
+                errors.append(exc)
+
+    def run_quit_cancel():
+        t1 = threading.Thread(target=ask_until_quit, args=("Pending?",))
+        t2 = threading.Thread(target=ask_until_quit, args=("Queued?",))
         t1.start()
         t2.start()
-
-        # Wait until both questions are registered (one pending, one queued).
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline:
             with app._question_lock:
                 if app._pending_question is not None and len(app._question_queue) == 1:
                     break
             time.sleep(0.01)
-        assert app._pending_question is not None
-        assert len(app._question_queue) == 1
-
-        app._resolve_pending_question("yes")
-        assert app._pending_question is not None
-        app._resolve_pending_question("no")
-        assert app._pending_question is None
+        app._begin_quit()
         t1.join(timeout=2.0)
         t2.join(timeout=2.0)
         assert not t1.is_alive() and not t2.is_alive()
 
-    assert_returns_within(run_both, 5.0)
-    assert {q1["answer"], q2["answer"]} == {"yes", "no"}
-
-    # _begin_quit also cancels pending and queued questions so blocked callers wake up immediately.
-    q3 = {"question": "Still waiting?", "choices": None, "answer": None, "done": threading.Event()}
-    q4 = {"question": "Queued too?", "choices": None, "answer": None, "done": threading.Event()}
-    app.request_user_answer(q3)
-    app.request_user_answer(q4)
-    app._active_event = SimpleNamespace(cancel=threading.Event())
-    app._user_quit = False
-    exited = []
-    app.exit = lambda val=None: exited.append(val)
-    app._begin_quit()
+    assert_returns_within(run_quit_cancel, 5.0)
     assert app._user_quit is True
     assert app._active_event.cancel.is_set()
-    assert q3["done"].is_set() and q3.get("cancelled") is True
-    assert q4["done"].is_set() and q4.get("cancelled") is True
     assert exited == [True]
+    assert len(errors) == 2 and all(isinstance(e, NoOneToAsk) for e in errors)
 
 
 def test_quit_does_not_hang_on_stuck_parallel_tool_thread():
-    """Parallel tool calls run on daemon threads, so a stuck tool never hangs interpreter exit."""
+    """Parallel read_only tools run on daemon threads, so cancelling/quitting never hangs exit."""
     import subprocess
     import sys
 
     script = """
 import threading
-from modulus.core.resources.agent import Agent
+from modulus.core.resources.agent import Agent, Stopped
 from modulus.core.resources.llm import LLMResponse, ToolCall
-from modulus.core.resources.tool import Function
 from tests.fakes import ScriptedLLM
+from tests.faults import FaultyTool
 
 stuck = threading.Event()
-def hang_forever() -> str:
-    \"\"\"Block forever.\"\"\"
-    stuck.wait()
-    return "never"
-
-def quick() -> str:
-    \"\"\"Return fast.\"\"\"
-    return "ok"
+hang_tool = FaultyTool("hang_forever", hang=stuck, read_only=True)
+fast_tool = FaultyTool("quick", result="ok", read_only=True)
+t_hang = hang_tool.as_tool()
+t_fast = fast_tool.as_tool()
 
 llm = ScriptedLLM(
     LLMResponse(text="", tool_calls=[ToolCall("1", "hang_forever", {}), ToolCall("2", "quick", {})]),
     LLMResponse(text="done"),
 )
-agent = Agent(
-    "a",
-    llm,
-    tools={"hang_forever": Function("hang_forever", hang_forever), "quick": Function("quick", quick)},
-    tool_timeout=0.05,
-)
-res = agent.message("go")
-assert res == "done", repr(res)
+cancel = threading.Event()
+agent = Agent("a", llm, tools={"hang_forever": t_hang, "quick": t_fast})
+agent.cancel = cancel
+
+def trigger_cancel():
+    assert hang_tool.started.wait(timeout=2.0), "hang_forever never started"
+    assert fast_tool.started.wait(timeout=2.0), "quick never started concurrently"
+    cancel.set()
+
+threading.Thread(target=trigger_cancel, daemon=True).start()
+try:
+    agent.message("go")
+except Stopped:
+    pass
+else:
+    raise AssertionError("Expected Stopped when cancel is set")
+"""
+    proc = subprocess.run([sys.executable, "-c", script], timeout=5, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_quit_does_not_hang_on_stuck_parallel_flow_step():
+    """Parallel flow steps run on daemon threads, so cancelling/quitting never hangs exit."""
+    import subprocess
+    import sys
+
+    script = """
+import threading
+from modulus.core.parser import TomlParser
+from modulus.core.resources.agent import Agent
+from modulus.core.resources.flow import Flow, FlowError
+from tests.faults import FaultyLLM
+
+stuck = threading.Event()
+hang_llm = FaultyLLM(hang=stuck)
+fast_llm = FaultyLLM("fast-done")
+agents = {"a": Agent("a", hang_llm), "b": Agent("b", fast_llm)}
+toml = '''
+[step.a]
+agent = "a"
+
+[step.b]
+agent = "b"
+'''
+flow = Flow(TomlParser().parse_flow_text("par", toml), agents)
+cancel = threading.Event()
+
+def trigger_cancel():
+    assert hang_llm.started.wait(timeout=2.0), "step a never started"
+    assert fast_llm.started.wait(timeout=2.0), "step b never started concurrently"
+    cancel.set()
+
+threading.Thread(target=trigger_cancel, daemon=True).start()
+try:
+    flow.run("go", cancel=cancel)
+except FlowError as exc:
+    assert exc.stopped, f"Expected stopped FlowError, got {exc}"
+else:
+    raise AssertionError("Expected FlowError when cancel is set")
 """
     proc = subprocess.run([sys.executable, "-c", script], timeout=5, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr

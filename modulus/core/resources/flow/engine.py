@@ -32,7 +32,6 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -417,10 +416,45 @@ class Flow:
             if len(inboxes) == 1:
                 outcomes = [execute(*inboxes[0])]
             else:
-                with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL_STEPS, len(inboxes))) as pool:
-                    futures = [pool.submit(contextvars.copy_context().run, execute, name, inbox)
-                               for name, inbox in inboxes]
-                    outcomes = [f.result() for f in futures]
+                # Run parallel steps on daemon threads bounded by a semaphore so a stuck step
+                # cannot block cancel or hang interpreter exit (concurrent.futures._python_exit).
+                sem = threading.Semaphore(min(MAX_PARALLEL_STEPS, len(inboxes)))
+                slot_outcomes: list[Any] = [None] * len(inboxes)
+                slot_errors: list[BaseException | None] = [None] * len(inboxes)
+                done_events = [threading.Event() for _ in inboxes]
+
+                def _run_parallel_step(idx: int, step_name: str, step_inbox: list[Arrival], ctx: contextvars.Context) -> None:
+                    with sem:
+                        try:
+                            slot_outcomes[idx] = ctx.run(execute, step_name, step_inbox)
+                        except BaseException as exc:  # pragma: no cover - execute catches normal errors
+                            slot_errors[idx] = exc
+                        finally:
+                            done_events[idx].set()
+
+                for idx, (name, inbox) in enumerate(inboxes):
+                    ctx = contextvars.copy_context()
+                    t = threading.Thread(
+                        target=_run_parallel_step,
+                        args=(idx, name, inbox, ctx),
+                        daemon=True,
+                        name=f"flow-{self.name}-{name}",
+                    )
+                    t.start()
+
+                for idx, ev_done in enumerate(done_events):
+                    while not ev_done.wait(timeout=0.05):
+                        if cancel is not None and cancel.is_set():
+                            raise FlowError(
+                                f"Stopped during parallel steps of flow '{self.name}'",
+                                self.name,
+                                inboxes[idx][0],
+                                trace,
+                                stopped=True,
+                            )
+                    if slot_errors[idx] is not None:
+                        raise slot_errors[idx]  # type: ignore[misc]
+                outcomes = slot_outcomes
             first_error: FlowError | None = None
             for done in outcomes:
                 try:

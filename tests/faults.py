@@ -90,6 +90,7 @@ class FaultyTool:
         error: BaseException | None = None,
         delay: float = 0.0,
         malformed: bool = False,
+        read_only: bool = False,
     ):
         self.name = name
         self.result = result
@@ -97,6 +98,7 @@ class FaultyTool:
         self.error = error
         self.delay = delay
         self.malformed = malformed
+        self.read_only = read_only
         self.started = threading.Event()
         self.calls = 0
 
@@ -111,6 +113,8 @@ class FaultyTool:
         def _run(text: str = "") -> Any:
             return self(text)
 
+        if self.read_only:
+            _run._tool_read_only = True  # type: ignore[attr-defined]
         return Function(name=self.name, fn=_run, description="Fault-injecting test tool.")
 
 
