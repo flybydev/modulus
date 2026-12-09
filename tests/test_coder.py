@@ -246,6 +246,74 @@ def test_test_files_dont_count_toward_the_review(coder, repo):
     assert agents["coder_review"].llm.messages == []
 
 
+def test_deleting_an_assert_sends_change_to_review(coder, repo):
+    script, agents = coder
+    flow = script(
+        coder=[
+            tool_call("read_file", path="tests/test_calc.py"),
+            tool_call("edit_file", path="tests/test_calc.py", old="    assert add(2, 3) == 5\n", new="    pass\n"),
+            "Removed assertion",
+        ],
+        coder_review=["Approved\n\nROUTE: approved"],
+    )
+    assert flow.run("@task fix calc", session_id="s").output == "Removed assertion"
+    assert len(agents["coder_review"].llm.messages) == 1
+    review_prompt = agents["coder_review"].llm.messages[0][-1].content
+    assert "test_changes" in review_prompt and "tests/test_calc.py:5" in review_prompt
+
+
+def test_adding_a_skip_marker_sends_change_to_review(coder, repo):
+    script, agents = coder
+    flow = script(
+        coder=[
+            tool_call("read_file", path="tests/test_calc.py"),
+            tool_call(
+                "edit_file",
+                path="tests/test_calc.py",
+                old="from pkg.calc import add\n\n\ndef test_add():\n",
+                new="import pytest\nfrom pkg.calc import add\n\n\n@pytest.mark.skip(reason='later')\ndef test_add():\n",
+            ),
+            "Skipped test",
+        ],
+        coder_review=["Approved\n\nROUTE: approved"],
+    )
+    assert flow.run("@task fix calc", session_id="s").output == "Skipped test"
+    assert len(agents["coder_review"].llm.messages) == 1
+    review_prompt = agents["coder_review"].llm.messages[0][-1].content
+    assert "test_changes" in review_prompt and "pytest.mark.skip" in review_prompt
+
+
+def test_adding_a_test_and_changing_code_goes_to_done(coder, repo):
+    script, agents = coder
+    flow = script(
+        coder=[
+            tool_call("read_file", path="pkg/calc.py"),
+            tool_call("edit_file", path="pkg/calc.py", old="return a - b", new="return a + b"),
+            tool_call("read_file", path="tests/test_calc.py"),
+            tool_call(
+                "edit_file",
+                path="tests/test_calc.py",
+                old="    assert add(2, 3) == 5\n",
+                new="    assert add(2, 3) == 5\n\n\ndef test_add_zero():\n    assert add(0, 0) == 0\n",
+            ),
+            "Fixed add and added a test",
+        ],
+        coder_review=[],
+    )
+    assert flow.run("@task fix add", session_id="s").output == "Fixed add and added a test"
+    assert agents["coder_review"].llm.messages == []
+
+
+def test_docs_only_change_is_unaffected_by_test_check(coder, repo):
+    script, agents = coder
+    flow = script(
+        coder=[tool_call("write_file", path="README.md", content="# Calc\n"), "Added README"],
+        coder_review=[],
+    )
+    assert flow.run("@task add readme", session_id="s").output == "Added README"
+    assert agents["coder_review"].llm.messages == []
+
+
 def test_files_that_hold_secrets_need_the_persons_ok(repo):
     (repo / ".env").write_text("TOKEN=abc\n")
     with pytest.raises(ValueError, match="may hold secrets"):

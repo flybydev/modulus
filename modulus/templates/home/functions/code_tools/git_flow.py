@@ -164,7 +164,7 @@ def _run_tests_in(folder: Path, command: str) -> dict:
     summaries = PYTEST_SUMMARY.findall(output)
     summary = summaries[-1] if summaries else ("passed" if code == 0 else f"failed (exit code {code})")
     return {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
-            "output": _clip_middle(output, 6000)}
+            "test_count": _pytest_test_count(summary), "output": _clip_middle(output, 6000)}
 
 
 def _before() -> dict:
@@ -352,11 +352,12 @@ def baseline(text: str, ctx) -> str:
     _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked(), "at": time.time()}
     known = _results.get((root, state)) if state else None
     if known is not None:
-        _baseline[root].update(command=known["command"], failing=known["failing"], ok=known["ok"], summary=known["summary"])
+        _baseline[root].update(command=known["command"], failing=known["failing"], ok=known["ok"],
+                               summary=known["summary"], test_count=known.get("test_count"))
     elif not state and not stopped() and (_var("TEST_BASELINE") or "true").lower() != "false":
         result = _test_run()
         _baseline[root].update(command=result["command"], failing=result["failing"], ok=result["ok"],
-                               summary=result["summary"])
+                               summary=result["summary"], test_count=result.get("test_count"))
     tests = _baseline[root].get("summary") or "run after the change (and before it only if something fails)"
     if _baseline[root].get("failing"):
         tests += f"; failing already: {', '.join(_baseline[root]['failing'][:20])}"
@@ -376,6 +377,82 @@ REVIEW_LINES = 60
 REVIEW_ROUNDS = 1
 # How much of the diff the reviewer gets in its input, so it doesn't spend turns reading it
 REVIEW_DIFF_CHARS = 40000
+
+# Patterns that weaken tests when removed from or added to a test file's diff since the baseline.
+# Any match sends the change to the reviewer regardless of size (still capped by REVIEW_ROUNDS).
+TEST_REMOVED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("removed assertion", re.compile(r"^\s*assert\b")),
+    ("removed assertion", re.compile(r"self\.assert\w+\(")),
+    ("removed assertion", re.compile(r"pytest\.raises")),
+    ("removed assertion", re.compile(r"expect\(")),
+    ("removed test", re.compile(r"^\s*(?:async\s+)?def\s+test_")),
+    ("removed test", re.compile(r"\b(?:it|test)\s*\(")),
+)
+TEST_ADDED_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("added skip/xfail", re.compile(r"pytest\.mark\.(?:skip|skipif|xfail)\b")),
+    ("added skip/xfail", re.compile(r"\b(?:skipif|xfail)\b")),
+    ("added skip/xfail", re.compile(r"pytest\.skip\(")),
+    ("added skip/xfail", re.compile(r"unittest\.skip")),
+    ("added skip/xfail", re.compile(r"\.(?:skip|only)\(")),
+)
+_PYTEST_COUNTS = re.compile(r"(\d+)\s+(?:passed|failed|error|errors|skipped|xfailed|xpassed)\b")
+_HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+
+def _pytest_test_count(summary: str) -> int | None:
+    """Total number of tests reported in a pytest summary line, or None if not a pytest summary."""
+    counts = _PYTEST_COUNTS.findall(summary)
+    return sum(int(n) for n in counts) if counts else None
+
+
+def _test_weakening(diff_command: str, before_count: int | None, after_count: int | None) -> list[str]:
+    """
+    Scan the diff since baseline for test-weakening edits (removed assertions/tests, added skips/xfails)
+    and check whether fewer tests were collected than at the baseline.
+    """
+    findings: list[str] = []
+    if diff_command:
+        diff_text = _run(diff_command.split(), 60)[1]
+        current_file: str | None = None
+        old_file: str | None = None
+        old_line = 0
+        new_line = 0
+        for line in diff_text.splitlines():
+            if line.startswith("diff --git "):
+                current_file = None
+                old_file = None
+            elif line.startswith("--- a/"):
+                old_file = line[6:]
+            elif line.startswith("+++ b/"):
+                current_file = line[6:]
+            elif line.startswith("+++ /dev/null"):
+                current_file = old_file
+            elif line.startswith("@@ "):
+                m = _HUNK_HEADER.match(line)
+                if m:
+                    old_line = int(m.group(1))
+                    new_line = int(m.group(2))
+            elif current_file and is_test_file(current_file):
+                if line.startswith("-") and not line.startswith("---"):
+                    body = line[1:]
+                    for label, pat in TEST_REMOVED_PATTERNS:
+                        if pat.search(body):
+                            findings.append(f"{current_file}:{old_line}: {label}: {body.strip()}")
+                            break
+                    old_line += 1
+                elif line.startswith("+") and not line.startswith("+++"):
+                    body = line[1:]
+                    for label, pat in TEST_ADDED_PATTERNS:
+                        if pat.search(body):
+                            findings.append(f"{current_file}:{new_line}: {label}: {body.strip()}")
+                            break
+                    new_line += 1
+                elif line.startswith(" "):
+                    old_line += 1
+                    new_line += 1
+    if before_count is not None and after_count is not None and after_count < before_count:
+        findings.append(f"fewer tests collected than at baseline ({after_count} vs {before_count})")
+    return findings
 
 
 def _snapshot() -> str | None:
@@ -581,11 +658,20 @@ def check(text: str, ctx) -> str:
         reviews = _baseline.get(root, {}).get("reviews", 0)
         if diff:
             report.update(changed_lines=lines, diff_command=diff, new_files=new_files)
-        if (threshold and diff and reviews < int(_var("REVIEW_ROUNDS") or REVIEW_ROUNDS)
-                and code_lines_since_baseline() >= threshold):
+        test_changes = _test_weakening(
+            diff,
+            _baseline.get(root, {}).get("test_count"),
+            result.get("test_count"),
+        )
+        if test_changes:
+            report["test_changes"] = test_changes
+        needs_review = bool(test_changes) or (
+            bool(threshold) and bool(diff) and code_lines_since_baseline() >= threshold
+        )
+        if needs_review and diff and reviews < int(_var("REVIEW_ROUNDS") or REVIEW_ROUNDS):
             _baseline.setdefault(root, {})["reviews"] = reviews + 1
-            # A change this size is read by the reviewer before the coder reports it, with the diff in
-            # hand: reading it with tools would cost turns, each resending everything read so far
+            # A change this size (or one that weakens tests) is read by the reviewer before the coder reports
+            # it, with the diff in hand: reading it with tools would cost turns, each resending everything
             report["verdict"] = "review"
             report["what_the_coder_said"] = (ctx.outputs.get("lead") or "")[:3000]
             report["diff"] = _review_diff(diff, new_files)
