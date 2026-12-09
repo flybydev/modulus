@@ -405,3 +405,27 @@ def test_no_network_blocks_external_sockets():
             s.connect_ex(("1.1.1.1", 80))
     finally:
         s.close()
+
+
+def test_replays_have_no_user_paths():
+    import getpass
+    import re
+
+    replays_dir = ROOT / "tests" / "replays"
+    if not replays_dir.is_dir():
+        return
+    usernames = {u for u in (getpass.getuser(), Path.home().name) if u and len(u) >= 3}
+    forbidden_literals = ("/Users/", "/home/", "/private/var/folders")
+    problems: list[str] = []
+    for path in sorted(replays_dir.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+            continue
+        rel = path.relative_to(ROOT).as_posix()
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for needle in forbidden_literals:
+            if needle in text:
+                problems.append(f"{rel}: contains local path prefix {needle!r}")
+        for user in sorted(usernames):
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(user)}(?![A-Za-z0-9_])", text):
+                problems.append(f"{rel}: contains current user name {user!r}")
+    assert not problems, "\n".join(problems)

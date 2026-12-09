@@ -61,7 +61,20 @@ def main() -> None:
             entry["type"] = step["type"]
         if step.get("round") is not None:
             entry["round"] = step["round"]
-        entry["output"] = step.get("output") or ""
+        out_str = step.get("output") or ""
+        if step["step"] == "check" and out_str:
+            try:
+                parsed = json.loads(out_str)
+                if isinstance(parsed, dict):
+                    trimmed_check = {
+                        k: parsed[k]
+                        for k in ("passed", "summary", "verdict", "new_failures", "changed")
+                        if k in parsed
+                    }
+                    out_str = json.dumps(trimmed_check, ensure_ascii=False)
+            except json.JSONDecodeError:
+                pass
+        entry["output"] = out_str
         trimmed_steps.append(entry)
 
     out_data = {

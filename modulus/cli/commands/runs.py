@@ -6,9 +6,11 @@
 `modulus runs`, `modulus resume` and `modulus replay`: the runs a deployment kept (see modulus.core.runs),
 to look at what happened, carry on one that stopped, or run one again after a change.
 """
+import getpass
 import json
 import os
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -89,9 +91,19 @@ def delete_runs(project, deployment: str | None, run_id: str | None, all_: bool,
 
 
 _WORKTREE_PATH_RE = re.compile(
-    r"(?:/private)?(?:/var/folders/[^\s\"'`:,)}\]]+|/tmp)/modulus-flow-[A-Za-z0-9_.-]+"
+    r"(?:/private)?(?:/var/folders/[^\s\"'`:,)}\]\\]+|/tmp)/modulus-flow-[A-Za-z0-9_.-]+"
 )
+_VAR_FOLDERS_RE = re.compile(r"(?:/private)?/var/folders/[^\s\"'`:,)}\]\\]+")
+_HOME_PATH_RE = re.compile(r"(?:/Users/|/home/)[^/\s\"'`:,)}\]\\]+")
 _TILDE_PREFIX_RE = re.compile(r"(?:(?<=^)|(?<=[\s\"'`:=(,]))~(?=/|$)")
+
+
+def _current_usernames() -> list[str]:
+    names: list[str] = []
+    for candidate in (getpass.getuser(), Path.home().name):
+        if candidate and candidate not in names:
+            names.append(candidate)
+    return names
 
 
 def _scrub_paths(value: Any, replacements: list[tuple[str, str]]) -> Any:
@@ -101,7 +113,12 @@ def _scrub_paths(value: Any, replacements: list[tuple[str, str]]) -> Any:
         for src, dst in replacements:
             if src:
                 out = out.replace(src, dst)
+        out = _VAR_FOLDERS_RE.sub("<tmp>", out)
+        out = _HOME_PATH_RE.sub("<home>", out)
         out = _TILDE_PREFIX_RE.sub("<home>", out)
+        for user in _current_usernames():
+            out = out.replace(f"pytest-of-{user}", "pytest-of-<user>")
+            out = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(user)}(?![A-Za-z0-9_])", "<user>", out)
         return out
     if isinstance(value, list):
         return [_scrub_paths(item, replacements) for item in value]
@@ -140,6 +157,9 @@ def _path_replacements(data: dict[str, Any]) -> list[tuple[str, str]]:
                 add(env_repo, "<repo>")
 
     add(Path.home(), "<home>")
+    tmp_dir = tempfile.gettempdir()
+    add(tmp_dir, "<tmp>")
+    add(os.path.realpath(tmp_dir), "<tmp>")
     pairs.sort(key=lambda item: len(item[0]), reverse=True)
     return pairs
 
