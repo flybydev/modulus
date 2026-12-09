@@ -7,6 +7,13 @@
 # Runs mutmut over the four target areas one at a time, pointing each at its
 # relevant test files, then prints the surviving mutants per module.
 #
+# Safety guard: run_area exports GIT_CEILING_DIRECTORIES="$PWD/mutants" when
+# invoking mutmut so mutated code (for example flow-engine mutants that flip
+# isolation == "worktree" or depth == 0 checks) cannot traverse out of
+# mutants/<area> into the real repository and create real git worktrees or
+# modulus/* branches. It also verifies git worktree list and modulus/* branches
+# are unchanged after each area run.
+#
 # Usage:
 #   scripts/mutation.sh                  # run all four areas
 #   scripts/mutation.sh budget           # run one area: budget | runs | flow | git_flow
@@ -186,10 +193,33 @@ pytest_add_cli_args_test_selection =
 $test_files
 EOF
 
+    local before_worktrees before_branches after_worktrees after_branches
+    before_worktrees="$(git worktree list)"
+    before_branches="$(git branch --list 'modulus/*')"
+
     if [ "${#filters[@]}" -gt 0 ]; then
-        "$MUTMUT" run "${filters[@]}"
+        GIT_CEILING_DIRECTORIES="$PWD/mutants" "$MUTMUT" run "${filters[@]}"
     else
-        "$MUTMUT" run
+        GIT_CEILING_DIRECTORIES="$PWD/mutants" "$MUTMUT" run
+    fi
+
+    after_worktrees="$(git worktree list)"
+    after_branches="$(git branch --list 'modulus/*')"
+    if [ "$before_worktrees" != "$after_worktrees" ] || [ "$before_branches" != "$after_branches" ]; then
+        echo "ERROR: mutation run '$name' modified git worktrees or modulus/* branches!" >&2
+        if [ "$before_worktrees" != "$after_worktrees" ]; then
+            echo "--- git worktree list before ---" >&2
+            echo "$before_worktrees" >&2
+            echo "--- git worktree list after ---" >&2
+            echo "$after_worktrees" >&2
+        fi
+        if [ "$before_branches" != "$after_branches" ]; then
+            echo "--- git branch --list 'modulus/*' before ---" >&2
+            echo "$before_branches" >&2
+            echo "--- git branch --list 'modulus/*' after ---" >&2
+            echo "$after_branches" >&2
+        fi
+        exit 1
     fi
 
     echo "--- Surviving mutants ($name) ---"

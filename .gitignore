@@ -21,6 +21,7 @@ coverage.*
 *.py,cover
 .hypothesis/
 mutants/
+setup.cfg
 
 # === Virtual Environments ===
 .venv/

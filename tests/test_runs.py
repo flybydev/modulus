@@ -318,6 +318,7 @@ def test_run_record_cost_rounding_and_error_clearing(tmp_path):
 def test_run_store_prune_by_age_and_count(tmp_path):
     import json
     import time
+
     from modulus.core.runs import KEEP_DAYS, KEEP_RUNS
 
     store = RunStore(tmp_path, "dep", keep_finished=1)
