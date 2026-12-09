@@ -71,8 +71,6 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 - **Document reading edge cases (`modulus/core/documents.py:52, 77-80`).** `read_pages()` reads files with `path.read_bytes()` without a size limit, and `_pdf_pages()` on macOS does not convert `TimeoutExpired` or `JSONDecodeError` into `DocumentError`.
 - **Tool validation and schema edge cases (`modulus/core/resources/tool.py:132-136, 263-268`).** `_validate()` does not retry `"3.14"` as `float` when `allowed` is `["integer", "number"]`, and `type_to_schema` for `tuple[T1, T2]` only inspects `args[0]`.
 - **`/btw <question>` response is hard to read and unclear how to clear.** The response shows up at the bottom of the screen with only two lines, making it impossible to see the full response, and it's not clear how to dismiss/clear it once asked.
-- **There is no type checker, although the code is fully annotated.** `scripts/check.sh` runs ruff
-  and the tests only. Fix: V5 under "Verification-first development" below.
 - **Concurrency and cancellation bugs are found by reading the code, not by tests.** Several of the
   Warnings above (partial batch loss, the shared `.tmp` path, unbounded timers) and the critical
   entries on lost questions and quitting are this kind of bug, and all were found by review or in
@@ -185,27 +183,6 @@ How to work through them:
   version bump for them is minor.
 - Nothing here runs a live model, except V15's eval comparison. Say that it's needed and leave
   running it to the owner.
-
-- **V4. The coder runs static checks as well as tests (`CHECK_COMMANDS`).** This is a general coder
-  feature for any repository, not specific to Modulus. Add a `CHECK_COMMANDS` variable (in the
-  template's `modulus.toml` `[vars]`, with a `CODER_CHECK_COMMANDS` environment override like
-  `TEST_COMMAND`), holding a list of commands. When it's unset, detect them from the workspace:
-  `ruff check` when `pyproject.toml` has `[tool.ruff]` or `ruff.toml` exists, `pyright` when
-  `pyrightconfig.json` exists or `pyproject.toml` has `[tool.pyright]`, `mypy` for `[tool.mypy]`,
-  `npx tsc --noEmit` when `tsconfig.json` exists, and `npx eslint` when an eslint config exists. Only
-  use a tool that's installed: look in the workspace's `.venv/bin`, then on `PATH`, the way
-  `test_command()` does.
-  `baseline` runs them and stores each finding normalized as `path | rule code | message`, without
-  line numbers, so moved code doesn't count as new. `check` runs them again on the changed files only
-  (pass file paths to tools that accept them) and treats findings that weren't there at the baseline
-  like new test failures: `verdict = "fix"`, with the findings in `new_failures` and the output
-  clipped like the test output. Run them before the tests, because they're faster. Make sure these
-  commands are in the safe set in `shell.py`, so they run without asking.
-  Tests in `tests/test_coder.py` use a fake checker script in the temporary repository that prints
-  findings in ruff's format: a new finding sends the lead back, a finding that was already there
-  doesn't, and a missing tool is skipped with a note in the summary.
-  Done when: those tests pass, the template's `modulus.toml` documents `CHECK_COMMANDS` in a
-  comment, the README's `modulus code` section explains it, and the version bump is minor.
 
 - **V8. A fault-injection harness, and a test for each concurrency entry above.** Add
   `tests/faults.py` with:
