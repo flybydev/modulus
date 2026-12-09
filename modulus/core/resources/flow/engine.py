@@ -473,9 +473,14 @@ class Flow:
 
                     abandoned: list[str] = []
                     for idx, (name, inbox) in enumerate(inboxes):
-                        if done_events[idx].is_set() and slot_errors[idx] is None and slot_outcomes[idx] is not None:
+                        outcome = slot_outcomes[idx]
+                        if done_events[idx].is_set() and slot_errors[idx] is None and outcome is not None:
+                            failure = outcome.get("failure")
+                            if isinstance(failure, Stopped) or (isinstance(failure, FlowError) and failure.stopped):
+                                pending[name] = inbox
+                                continue
                             try:
-                                finish(slot_outcomes[idx])
+                                finish(outcome)
                             except FlowError:
                                 pass
                         else:

@@ -833,3 +833,71 @@ type = "fast"
         assert "fast" not in saved["pending"]
     finally:
         stuck_release.set()
+
+
+def test_parallel_cancel_cooperatively_stopped_sibling_resumes(tmp_path):
+    """A parallel sibling that cooperatively stops on cancel is put back in pending and runs on resume."""
+    import time
+
+    from modulus.core.resources.agent import Stopped
+
+    fast_done = threading.Event()
+    coop_started = threading.Event()
+    calls: list[str] = []
+    cancel = threading.Event()
+
+    def fast_node(text, cfg, ctx):
+        calls.append("fast")
+        fast_done.set()
+        return "fast-ok"
+
+    def coop_node(text, cfg, ctx):
+        calls.append("coop")
+        coop_started.set()
+        if cancel.wait(timeout=0.5):
+            raise Stopped()
+        return "coop-ok"
+
+    def join_node(text, cfg, ctx):
+        calls.append("join")
+        return f"joined:{text}"
+
+    flow_toml = """
+[step.fast]
+type = "fast"
+next = ["join"]
+
+[step.coop]
+type = "coop"
+next = ["join"]
+
+[step.join]
+type = "join"
+"""
+    node_types = _make_node_types({"fast": fast_node, "coop": coop_node, "join": join_node})
+    flow = Flow(TomlParser().parse_flow_text("par_coop", flow_toml), {}, node_types=node_types)
+    record = RunStore(tmp_path, "d").create("run-coop", "chat", "go", None)
+
+    def trigger_cancel():
+        fast_done.wait(timeout=2.0)
+        coop_started.wait(timeout=2.0)
+        # Let `fast` return and record its outcome before cancelling `coop`.
+        time.sleep(0.05)
+        cancel.set()
+
+    threading.Thread(target=trigger_cancel, daemon=True).start()
+    with pytest.raises(FlowError) as exc:
+        flow.run("go", cancel=cancel, checkpoint=record.checkpoint("par_coop"))
+    assert exc.value.stopped
+
+    saved = record.data["flows"]["par_coop"]
+    assert "coop" in saved["pending"]
+    assert "fast" not in saved["pending"]
+
+    # Resume with a fresh (unset) cancel event: fast must NOT re-run; coop and join must run.
+    cancel.clear()
+    resumed = flow.run("go", cancel=cancel, checkpoint=record.checkpoint("par_coop"))
+    assert calls.count("fast") == 1
+    assert calls.count("join") == 1
+    assert "fast-ok" in resumed.output
+    assert "coop-ok" in resumed.output
