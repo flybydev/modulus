@@ -1,0 +1,28 @@
+# Agent configuration for golden TOML patching tests.
+# Top-of-file banner comment must survive unchanged.
+
+[agent]
+# Unusual key order: llm before prompt
+llm = "fast"
+prompt = "prompts/helper.md"  # inline comment on untouched key
+
+# --- Providers section ---
+
+[provider.openai]
+type = "openai"
+api_key = "@env:OPENAI_API_KEY"
+
+# --- LLMs section ---
+
+[llm.fast]
+# Keep this comment above model
+model = "gpt-5.4-mini"
+provider = "openai"
+max_tokens = 1024  # will be updated
+
+[llm.unused]
+# This entire block will be deleted
+provider = "openai"
+model = "gpt-4o-mini"
+
+# Trailing comment at end of file

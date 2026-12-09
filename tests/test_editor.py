@@ -6,6 +6,8 @@
 Editor backend tests: reading and writing project files block by block, and the file operations
 behind the library sidebar.
 """
+from pathlib import Path
+
 from modulus.cli.commands.init import init
 from modulus.editor.document import read_blocks, write_blocks
 from modulus.editor.server import Project
@@ -114,3 +116,159 @@ def test_a_duplicated_agent_gets_its_own_prompt_file(tmp_path, monkeypatch):
     assert project.create("agent", "writer") is None
     assert "prompt" not in (tmp_path / "agents/writer.toml").read_text()
     assert not (tmp_path / "prompts/writer.prompt").exists()
+
+
+GOLDEN_DOC_DIR = Path(__file__).parent / "golden" / "document"
+
+
+def test_document_patching_golden_agent():
+    import os
+
+    before = (GOLDEN_DOC_DIR / "agent_before.toml").read_text(encoding="utf-8")
+    blocks = read_blocks(before, "agent")
+    # Update max_tokens on fast, delete unused, and add a new llm block.
+    updated = []
+    for b in blocks:
+        if b["section"] == "llm" and b["name"] == "unused":
+            continue
+        if b["section"] == "llm" and b["name"] == "fast":
+            b["values"]["max_tokens"] = 2048
+        updated.append(b)
+    updated.append(
+        {
+            "section": "llm",
+            "name": "deep",
+            "values": {"provider": "openai", "model": "gpt-5.4"},
+        }
+    )
+    actual = write_blocks(before, updated, [], "agent")
+    after_path = GOLDEN_DOC_DIR / "agent_after.toml"
+    if os.environ.get("UPDATE_GOLDEN") == "1":
+        after_path.write_text(actual, encoding="utf-8")
+        return
+    assert actual == after_path.read_text(encoding="utf-8")
+
+
+def test_document_patching_golden_flow():
+    import os
+
+    before = (GOLDEN_DOC_DIR / "flow_before.toml").read_text(encoding="utf-8")
+    blocks = read_blocks(before, "flow")
+    renames = []
+    for b in blocks:
+        if b["section"] == "step" and b["name"] == "work":
+            b["name"] = "execute"
+            b["values"]["agent"] = "lead_coder"
+            renames.append({"section": "step", "from": "work", "to": "execute"})
+    actual = write_blocks(before, blocks, renames, "flow")
+    after_path = GOLDEN_DOC_DIR / "flow_after.toml"
+    if os.environ.get("UPDATE_GOLDEN") == "1":
+        after_path.write_text(actual, encoding="utf-8")
+        return
+    assert actual == after_path.read_text(encoding="utf-8")
+
+
+def test_document_patching_property_preserves_comments_and_matches_dict():
+    import tomlkit
+    from hypothesis import given, settings
+    from hypothesis import strategies as st
+
+    base_text = (
+        "# File header comment\n"
+        "\n"
+        "[flow]\n"
+        "# Untouched flow comment\n"
+        'entry = "a"\n'
+        "\n"
+        "# Banner before steps\n"
+        "\n"
+        "[step.a]\n"
+        "# Comment inside a\n"
+        'agent = "alpha"\n'
+        "\n"
+        "[step.b]\n"
+        "# Comment inside b\n"
+        'agent = "beta"\n'
+        "\n"
+        "[step.c]\n"
+        "# Comment inside c\n"
+        'agent = "gamma"\n'
+        "\n"
+        "# Footer comment\n"
+    )
+
+    op_strategy = st.one_of(
+        st.tuples(
+            st.just("set"),
+            st.sampled_from(["a", "b", "c"]),
+            st.sampled_from(["alpha2", "beta2", "gamma2", "delta"]),
+        ),
+        st.tuples(
+            st.just("rename"),
+            st.sampled_from(["a", "b", "c"]),
+            st.sampled_from(["x", "y", "z"]),
+        ),
+        st.tuples(
+            st.just("delete"),
+            st.sampled_from(["a", "b", "c"]),
+        ),
+    )
+
+    @settings(max_examples=40, deadline=None)
+    @given(ops=st.lists(op_strategy, min_size=1, max_size=5))
+    def check(ops):
+        text = base_text
+        model = tomlkit.parse(base_text).unwrap()
+        touched: set[str] = set()
+
+        for op in ops:
+            blocks = read_blocks(text, "flow")
+            renames = []
+            if op[0] == "set":
+                _, target, new_agent = op
+                for b in blocks:
+                    if b["section"] == "step" and b["name"] == target:
+                        b["values"]["agent"] = new_agent
+                        model["step"][target]["agent"] = new_agent
+                        touched.add(target)
+                        break
+            elif op[0] == "rename":
+                _, target, new_name = op
+                existing_names = {b["name"] for b in blocks if b["section"] == "step"}
+                if target in existing_names and new_name not in existing_names:
+                    for b in blocks:
+                        if b["section"] == "step" and b["name"] == target:
+                            b["name"] = new_name
+                            renames.append({"section": "step", "from": target, "to": new_name})
+                            model["step"][new_name] = model["step"].pop(target)
+                            touched.add(target)
+                            touched.add(new_name)
+                            break
+            elif op[0] == "delete":
+                _, target = op
+                new_blocks = [b for b in blocks if not (b["section"] == "step" and b["name"] == target)]
+                if len(new_blocks) != len(blocks):
+                    blocks = new_blocks
+                    model["step"].pop(target, None)
+                    if not model["step"]:
+                        model.pop("step", None)
+                    touched.add(target)
+
+            text = write_blocks(text, blocks, renames, "flow")
+
+        # Parsed TOML matches the plain dict model.
+        parsed = tomlkit.parse(text).unwrap()
+        if "step" in parsed and not parsed["step"]:
+            parsed.pop("step")
+        assert parsed == model
+
+        # Comments outside touched blocks survive unchanged.
+        assert "# File header comment" in text
+        assert "# Untouched flow comment" in text
+        assert "# Banner before steps" in text
+        assert "# Footer comment" in text
+        for name in ("a", "b", "c"):
+            if name not in touched:
+                assert f"# Comment inside {name}" in text
+
+    check()

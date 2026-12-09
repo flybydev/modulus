@@ -1,0 +1,21 @@
+# Flow configuration for golden TOML patching tests.
+
+[flow]
+# Entry point comment
+entry = "plan"
+
+# --- Steps ---
+
+[step.plan]
+# Unusual order: next before agent
+next = "work"
+agent = "planner"  # inline comment
+
+[step.work]
+# Will be renamed to "execute" and updated
+agent = "coder"
+next = "done"
+
+[step.done]
+# Untouched final step
+agent = "summarizer"
