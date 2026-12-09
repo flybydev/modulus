@@ -1,0 +1,308 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [8 0 R 10 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+7 0 obj
+<< /Length 13843 >>
+stream
+q 0.60 w 0.120 0.230 0.370 rg 0.00 736.00 612.00 56.00 re f Q
+BT /F2 14.00 Tf 1.000 1.000 1.000 rg 54.00 768.00 Td (modulus code \227 Codebase Architecture) Tj ET
+BT /F1 8.50 Tf 0.800 0.860 0.940 rg 54.00 751.00 Td (How the coding agent is wired in Python & TOML \(not Modulus Flow\)) Tj ET
+BT /F1 8.00 Tf 0.800 0.860 0.940 rg 517.08 751.00 Td (Page 1 of 2) Tj ET
+q 0.50 w 0.750 0.780 0.820 RG 54.00 34.00 m 558.00 34.00 l S Q
+BT /F1 7.50 Tf 0.450 0.470 0.500 rg 54.00 22.00 Td (Modulus  |  Developer Architecture Reference) Tj ET
+BT /F4 7.00 Tf 0.450 0.470 0.500 rg 318.60 22.00 Td (Source: modulus/cli, modulus/core, modulus/templates/home) Tj ET
+q 0.50 w 0.950 0.960 0.980 rg 0.750 0.780 0.820 RG 54.00 648.00 504.00 74.00 re B Q
+q 0.60 w 0.120 0.230 0.370 rg 54.00 648.00 4.00 74.00 re f Q
+BT /F2 7.50 Tf 0.120 0.230 0.370 rg 64.00 710.00 Td (1. CLI ENTRY & HOME PROJECT BOOTSTRAP) Tj ET
+q 0.90 w 1.000 1.000 1.000 rg 0.120 0.230 0.370 RG 64.00 656.00 152.00 48.00 re B Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 72.00 691.00 Td (cli/main.py & commands/code.py) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 679.00 Td (modulus code [args]) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 668.50 Td (ensure_coder\(\) -> init_home\(\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 658.00 Td (merges templates/home/) Tj ET
+q 0.90 w 0.120 0.230 0.370 RG 216.00 680.00 m 234.00 680.00 l S Q
+q 0.120 0.230 0.370 rg 234.00 680.00 m 228.93 677.86 l 228.93 682.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.120 0.230 0.370 RG 234.00 656.00 168.00 48.00 re B Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 242.00 691.00 Td (cli/commands/run.py) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 242.00 679.00 Td (setup_if_needed\(\) -> load_project\(\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 242.00 668.50 Td (Interactive: Runner.start\('coder'\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 242.00 658.00 Td (Headless \(-p\): LiveDeployment) Tj ET
+q 0.90 w 0.120 0.230 0.370 RG 402.00 680.00 m 420.00 680.00 l S Q
+q 0.120 0.230 0.370 rg 420.00 680.00 m 414.93 677.86 l 414.93 682.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.120 0.230 0.370 RG 420.00 656.00 134.00 48.00 re B Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 428.00 691.00 Td (core/project.py & build.py) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 428.00 679.00 Td (TomlParser -> models/) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 428.00 668.50 Td (core/verify/ config checks) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 428.00 658.00 Td (registry.py -> runtime objs) Tj ET
+q 1.10 w 0.200 0.420 0.660 RG 318.00 648.00 m 318.00 634.00 l S Q
+q 0.200 0.420 0.660 rg 318.00 634.00 m 315.86 639.07 l 320.14 639.07 l f Q
+q 0.50 w 0.930 0.980 0.980 rg 0.750 0.780 0.820 RG 54.00 556.00 504.00 78.00 re B Q
+q 0.60 w 0.100 0.450 0.480 rg 54.00 556.00 4.00 78.00 re f Q
+BT /F2 7.50 Tf 0.100 0.450 0.480 rg 64.00 622.00 Td (2. TERMINAL RUNTIME  \(modulus/core/resources/runtime/terminal/\)) Tj ET
+q 0.90 w 1.000 1.000 1.000 rg 0.100 0.450 0.480 RG 64.00 564.00 232.00 52.00 re B Q
+BT /F2 8.50 Tf 0.100 0.450 0.480 rg 72.00 603.00 Td (TerminalChat  \(chat.py\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 591.00 Td (Mixins: Input, Parallel, Btw, Commands, Ask) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 580.50 Td (Slash cmds: /undo, /budget, /dashboard, /parallel) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 570.00 Td (Calls deployment.push\('coder', text, session_id\)) Tj ET
+q 0.90 w 0.100 0.450 0.480 RG 296.00 590.00 m 314.00 590.00 l S Q
+q 0.100 0.450 0.480 rg 314.00 590.00 m 308.93 587.86 l 308.93 592.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.100 0.450 0.480 RG 314.00 564.00 240.00 52.00 re B Q
+BT /F2 8.50 Tf 0.100 0.450 0.480 rg 322.00 603.00 Td (TUI, Activity & Terminal Protocols) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 322.00 591.00 Td (textual_app.py & activity.py: live tool/delta stream) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 322.00 580.50 Td (ask.py: interactive ask_user\(\) prompts) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 322.00 570.00 Td (terminal_protocols.py: OSC 7501/7577 \(Rex\)) Tj ET
+q 1.10 w 0.200 0.420 0.660 RG 318.00 556.00 m 318.00 542.00 l S Q
+q 0.200 0.420 0.660 rg 318.00 542.00 m 315.86 547.07 l 320.14 547.07 l f Q
+q 0.50 w 0.920 0.950 0.980 rg 0.750 0.780 0.820 RG 54.00 462.00 504.00 80.00 re B Q
+q 0.60 w 0.200 0.420 0.660 rg 54.00 462.00 4.00 80.00 re f Q
+BT /F2 7.50 Tf 0.200 0.420 0.660 rg 64.00 530.00 Td (3. DEPLOYMENT, FLOW ENGINE & WORKTREE ISOLATION) Tj ET
+q 0.90 w 1.000 1.000 1.000 rg 0.200 0.420 0.660 RG 64.00 470.00 152.00 54.00 re B Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 72.00 511.00 Td (deployments/coder.toml) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 499.00 Td ([terminal.coder] <-> [flow.code]) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 488.50 Td (core/resources/deployment.py) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 478.00 Td (routes events & undo hook) Tj ET
+q 0.90 w 0.200 0.420 0.660 RG 216.00 497.00 m 234.00 497.00 l S Q
+q 0.200 0.420 0.660 rg 234.00 497.00 m 228.93 494.86 l 228.93 499.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.200 0.420 0.660 RG 234.00 470.00 168.00 54.00 re B Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 242.00 511.00 Td (Flow.run\(\)  \(flow/engine.py\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 242.00 499.00 Td (Schedules steps, routes, retries) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 242.00 488.50 Td (Enforces max_rounds & max_cost) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 242.00 478.00 Td (Checkpoints via core/runs.py) Tj ET
+q 0.90 w 0.200 0.420 0.660 RG 402.00 497.00 m 420.00 497.00 l S Q
+q 0.200 0.420 0.660 rg 420.00 497.00 m 414.93 494.86 l 414.93 499.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.200 0.420 0.660 RG 420.00 470.00 134.00 54.00 re B Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 428.00 511.00 Td (core/worktree.py) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 428.00 499.00 Td (isolation = 'worktree') Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 428.00 488.50 Td (temp git worktree + branch) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 428.00 478.00 Td (merge_flow_branch\(\) lock) Tj ET
+q 1.10 w 0.680 0.420 0.080 RG 318.00 462.00 m 318.00 448.00 l S Q
+q 0.680 0.420 0.080 rg 318.00 448.00 m 315.86 453.07 l 320.14 453.07 l f Q
+q 0.50 w 0.990 0.960 0.910 rg 0.750 0.780 0.820 RG 54.00 320.00 504.00 128.00 re B Q
+q 0.60 w 0.680 0.420 0.080 rg 54.00 320.00 4.00 128.00 re f Q
+BT /F2 7.50 Tf 0.680 0.420 0.080 rg 64.00 436.00 Td (4. CODER PIPELINE  \(templates/home/flows/code.toml  &  agents/coder*.toml\)) Tj ET
+q 0.90 w 1.000 1.000 1.000 rg 0.680 0.420 0.080 RG 64.00 390.00 96.00 40.00 re B Q
+BT /F2 8.50 Tf 0.680 0.420 0.080 rg 72.00 417.00 Td (route_rules) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 405.00 Td (functions/code) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 394.50 Td (fast regex/rule) Tj ET
+q 0.90 w 0.680 0.420 0.080 RG 160.00 410.00 m 174.00 410.00 l S Q
+q 0.680 0.420 0.080 rg 174.00 410.00 m 168.93 407.86 l 168.93 412.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.680 0.420 0.080 RG 174.00 390.00 96.00 40.00 re B Q
+BT /F2 8.50 Tf 0.680 0.420 0.080 rg 182.00 417.00 Td (coder_triage) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 182.00 405.00 Td (optional LLM) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 182.00 394.50 Td (classifies intent) Tj ET
+q 0.90 w 0.680 0.420 0.080 RG 270.00 410.00 m 284.00 410.00 l S Q
+q 0.680 0.420 0.080 rg 284.00 410.00 m 278.93 407.86 l 278.93 412.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.680 0.420 0.080 RG 284.00 390.00 86.00 40.00 re B Q
+BT /F2 8.50 Tf 0.680 0.420 0.080 rg 292.00 417.00 Td (route) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 292.00 405.00 Td (picks ask,) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 292.00 394.50 Td (quick, or lead) Tj ET
+q 0.90 w 0.680 0.420 0.080 RG 370.00 410.00 m 394.00 410.00 l S Q
+q 0.680 0.420 0.080 rg 394.00 410.00 m 388.93 407.86 l 388.93 412.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.680 0.420 0.080 RG 394.00 390.00 160.00 40.00 re B Q
+BT /F2 8.50 Tf 0.680 0.420 0.080 rg 402.00 417.00 Td (coder_ask  \(Q&A path\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 402.00 405.00 Td (read-only tools, shared memory) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 402.00 394.50 Td (answers directly -> done) Tj ET
+q 0.90 w 0.680 0.420 0.080 RG 327.00 390.00 m 327.00 376.00 l S Q
+q 0.680 0.420 0.080 rg 327.00 376.00 m 324.86 381.07 l 329.14 381.07 l f Q
+q 0.90 w 0.680 0.420 0.080 RG 112.00 376.00 m 327.00 376.00 l S Q
+q 0.90 w 0.680 0.420 0.080 RG 112.00 376.00 m 112.00 369.00 l S Q
+q 0.680 0.420 0.080 rg 112.00 369.00 m 109.86 374.07 l 114.14 374.07 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.680 0.420 0.080 RG 64.00 329.00 96.00 40.00 re B Q
+BT /F2 8.50 Tf 0.680 0.420 0.080 rg 72.00 356.00 Td (baseline) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 344.00 Td (captures git &) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 333.50 Td (pre-test state) Tj ET
+q 0.90 w 0.680 0.420 0.080 RG 160.00 349.00 m 174.00 349.00 l S Q
+q 0.680 0.420 0.080 rg 174.00 349.00 m 168.93 346.86 l 168.93 351.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.680 0.420 0.080 RG 174.00 329.00 134.00 40.00 re B Q
+BT /F2 8.50 Tf 0.680 0.420 0.080 rg 182.00 356.00 Td (coder_quick  /  coder) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 182.00 344.00 Td (quick can ESCALATE: -> lead) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 182.00 333.50 Td (lead: keep_context = true) Tj ET
+q 0.90 w 0.680 0.420 0.080 RG 308.00 349.00 m 322.00 349.00 l S Q
+q 0.680 0.420 0.080 rg 322.00 349.00 m 316.93 346.86 l 316.93 351.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.680 0.420 0.080 RG 322.00 329.00 100.00 40.00 re B Q
+BT /F2 8.50 Tf 0.680 0.420 0.080 rg 330.00 356.00 Td (check) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 330.00 344.00 Td (runs tests &) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 330.00 333.50 Td (static checks) Tj ET
+q 0.90 w 0.680 0.420 0.080 RG 422.00 349.00 m 436.00 349.00 l S Q
+q 0.680 0.420 0.080 rg 436.00 349.00 m 430.93 346.86 l 430.93 351.14 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.680 0.420 0.080 RG 436.00 329.00 118.00 40.00 re B Q
+BT /F2 8.50 Tf 0.680 0.420 0.080 rg 444.00 356.00 Td (coder_review) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 444.00 344.00 Td (large diffs -> review) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 444.00 333.50 Td (approve or revise) Tj ET
+q 1.10 w 0.360 0.240 0.560 RG 318.00 320.00 m 318.00 306.00 l S Q
+q 0.360 0.240 0.560 rg 318.00 306.00 m 315.86 311.07 l 320.14 311.07 l f Q
+q 0.50 w 0.950 0.940 0.990 rg 0.750 0.780 0.820 RG 54.00 146.00 504.00 160.00 re B Q
+q 0.60 w 0.360 0.240 0.560 rg 54.00 146.00 4.00 160.00 re f Q
+BT /F2 7.50 Tf 0.360 0.240 0.560 rg 64.00 294.00 Td (5. CORE AGENT LOOP, SUBAGENTS, TOOLS & LLM ADAPTERS) Tj ET
+q 0.90 w 1.000 1.000 1.000 rg 0.360 0.240 0.560 RG 64.00 226.00 240.00 62.00 re B Q
+BT /F2 8.50 Tf 0.360 0.240 0.560 rg 72.00 275.00 Td (Agent Loop  \(core/resources/agent/\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 263.00 Td (loop.py: run_guarded\(\), tool loop, compact_at) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 252.50 Td (budget.py: hierarchical Budget cost chain) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 242.00 Td (watchdog.py: stall_timeout guard on SDK calls) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 231.50 Td (subagent.py: AgentTool \(explore/delegate/review\)) Tj ET
+q 0.90 w 1.000 1.000 1.000 rg 0.360 0.240 0.560 RG 314.00 226.00 240.00 62.00 re B Q
+BT /F2 8.50 Tf 0.360 0.240 0.560 rg 322.00 275.00 Td (Coder Tools  \(functions/code_tools/\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 322.00 263.00 Td (files.py: read, outline, search, edit, write) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 322.00 252.50 Td (shell.py: run_command, run_tests \(guarded\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 322.00 242.00 Td (git_flow.py & state.py: baseline, check, merge) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 322.00 231.50 Td (rex.py, web.py, meta.py: panes, web, todos) Tj ET
+q 0.90 w 0.360 0.240 0.560 RG 184.00 226.00 m 184.00 212.00 l S Q
+q 0.360 0.240 0.560 rg 184.00 212.00 m 181.86 217.07 l 186.14 217.07 l f Q
+q 0.90 w 0.360 0.240 0.560 RG 434.00 226.00 m 434.00 212.00 l S Q
+q 0.360 0.240 0.560 rg 434.00 212.00 m 431.86 217.07 l 436.14 217.07 l f Q
+q 0.90 w 1.000 1.000 1.000 rg 0.360 0.240 0.560 RG 64.00 156.00 240.00 56.00 re B Q
+BT /F2 8.50 Tf 0.360 0.240 0.560 rg 72.00 199.00 Td (LLM & Provider Layer  \(core/resources/llm/\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 187.00 Td (Neutral types: Message, ToolCall, LLMResponse) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 176.50 Td (Streaming via on_delta\(kind, text\) callback) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 72.00 166.00 Td (prices.py: input / cached / cache_write cost) Tj ET
+q 0.90 w 1.000 1.000 1.000 rg 0.360 0.240 0.560 RG 314.00 156.00 240.00 56.00 re B Q
+BT /F2 8.50 Tf 0.360 0.240 0.560 rg 322.00 199.00 Td (Shared State & Memory  \(core/resources/memory/\)) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 322.00 187.00 Td ([memory.session]: shared='coder', persist=true) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 322.00 176.50 Td (Shared across coder, coder_quick, coder_ask) Tj ET
+BT /F1 7.50 Tf 0.100 0.100 0.120 rg 322.00 166.00 Td (core/sessions.py: --continue / --resume history) Tj ET
+q 0.50 w 0.940 0.960 0.990 rg 0.750 0.780 0.820 RG 54.00 56.00 504.00 74.00 re B Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 64.00 116.00 Td (Key architectural boundary:) Tj ET
+BT /F1 8.00 Tf 0.100 0.100 0.120 rg 64.00 102.00 Td (modulus code is not hard-coded into the core engine. It is an ordinary Modulus application living in modulus/templates/home/ \(copied to) Tj ET
+BT /F1 8.00 Tf 0.100 0.100 0.120 rg 64.00 91.00 Td (~/.modulus\). Nothing outside templates/ knows about the coder except cli/commands/code.py, which is a thin alias for 'modulus run) Tj ET
+BT /F1 8.00 Tf 0.100 0.100 0.120 rg 64.00 80.00 Td (coder'. All low-level mechanics \(worktrees, budgets, compaction, streaming, terminal UI\) live in modulus/core/.) Tj ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612.0 792.0] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents 7 0 R >>
+endobj
+9 0 obj
+<< /Length 9345 >>
+stream
+q 0.60 w 0.120 0.230 0.370 rg 0.00 736.00 612.00 56.00 re f Q
+BT /F2 14.00 Tf 1.000 1.000 1.000 rg 54.00 768.00 Td (modulus code \227 Codebase Architecture) Tj ET
+BT /F1 8.50 Tf 0.800 0.860 0.940 rg 54.00 751.00 Td (How the coding agent is wired in Python & TOML \(not Modulus Flow\)) Tj ET
+BT /F1 8.00 Tf 0.800 0.860 0.940 rg 517.08 751.00 Td (Page 2 of 2) Tj ET
+q 0.50 w 0.750 0.780 0.820 RG 54.00 34.00 m 558.00 34.00 l S Q
+BT /F1 7.50 Tf 0.450 0.470 0.500 rg 54.00 22.00 Td (Modulus  |  Developer Architecture Reference) Tj ET
+BT /F4 7.00 Tf 0.450 0.470 0.500 rg 318.60 22.00 Td (Source: modulus/cli, modulus/core, modulus/templates/home) Tj ET
+BT /F2 11.50 Tf 0.120 0.230 0.370 rg 54.00 716.00 Td (Low-Level Mechanics Under the Hood) Tj ET
+q 0.80 w 0.200 0.420 0.660 RG 54.00 711.00 m 558.00 711.00 l S Q
+q 0.60 w 0.950 0.960 0.980 rg 0.750 0.780 0.820 RG 54.00 588.00 245.00 112.00 re B Q
+q 0.60 w 0.200 0.420 0.660 rg 54.00 697.00 245.00 3.00 re f Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 62.00 684.00 Td (1. Worktree Isolation & Safe Merging) Tj ET
+BT /F4 6.80 Tf 0.200 0.420 0.660 rg 62.00 673.00 Td (modulus/core/worktree.py) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 660.00 Td (When Flow.run\(\) starts a top-level flow with isolation='worktree', it) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 649.80 Td (enters _flow_worktree\(\): creates a temporary git worktree on branch) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 639.60 Td (modulus/code-<id>. Concurrent sessions and /parallel tasks never) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 629.40 Td (collide. merge_flow_branch\(\) serializes merges with) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 619.20 Td (_git_merge_lock\(\), stashes/restores dirty origin files, and deletes) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 609.00 Td (the temporary branch.) Tj ET
+q 0.60 w 0.950 0.960 0.980 rg 0.750 0.780 0.820 RG 313.00 588.00 245.00 112.00 re B Q
+q 0.60 w 0.200 0.420 0.660 rg 313.00 697.00 245.00 3.00 re f Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 321.00 684.00 Td (2. Agent Loop, Compaction & Watchdog) Tj ET
+BT /F4 6.80 Tf 0.200 0.420 0.660 rg 321.00 673.00 Td (modulus/core/resources/agent/loop.py, watchdog.py) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 660.00 Td (run_guarded\(\) drives the LLM <-> tool loop up to) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 649.80 Td (max_tool_iterations. Streaming deltas flow through on_delta\(kind,) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 639.60 Td (text\); raising from on_delta cancels an in-flight request. When) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 629.40 Td (prompt size hits compact_at, older turns are summarized.) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 619.20 Td (watchdog.py enforces stall_timeout so hung SDK calls abort) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 609.00 Td (cleanly.) Tj ET
+q 0.60 w 0.950 0.960 0.980 rg 0.750 0.780 0.820 RG 54.00 466.00 245.00 112.00 re B Q
+q 0.60 w 0.200 0.420 0.660 rg 54.00 575.00 245.00 3.00 re f Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 62.00 562.00 Td (3. Hierarchical Cost Budgets) Tj ET
+BT /F4 6.80 Tf 0.200 0.420 0.660 rg 62.00 551.00 Td (modulus/core/resources/agent/budget.py, llm/prices.py) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 538.00 Td (Budgets form a parent-child chain: session -> flow -> agent ->) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 527.80 Td (subagent. Every LLM call computes exact USD cost from input,) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 517.60 Td (cached_input, cache_write, and output tokens, then charges up the) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 507.40 Td (chain. Crossing max_cost stops the run before the next model call.) Tj ET
+q 0.60 w 0.950 0.960 0.980 rg 0.750 0.780 0.820 RG 313.00 466.00 245.00 112.00 re B Q
+q 0.60 w 0.200 0.420 0.660 rg 313.00 575.00 245.00 3.00 re f Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 321.00 562.00 Td (4. Routing, Baseline & Verification) Tj ET
+BT /F4 6.80 Tf 0.200 0.420 0.660 rg 321.00 551.00 Td (templates/home/flows/code.toml, code_tools/state.py) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 538.00 Td (route_rules handles obvious cases without an LLM call; ambiguous) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 527.80 Td (requests hit coder_triage. Before edits, baseline captures git and) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 517.60 Td (test status. After edits, check runs tests/linters against that baseline) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 507.40 Td (and routes diffs larger than REVIEW_LINES through coder_review) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 497.20 Td (\(which can send work back to lead\).) Tj ET
+q 0.60 w 0.950 0.960 0.980 rg 0.750 0.780 0.820 RG 54.00 344.00 245.00 112.00 re B Q
+q 0.60 w 0.200 0.420 0.660 rg 54.00 453.00 245.00 3.00 re f Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 62.00 440.00 Td (5. Subagents & Shared Memory) Tj ET
+BT /F4 6.80 Tf 0.200 0.420 0.660 rg 62.00 429.00 Td (core/resources/agent/subagent.py, agents/coder*.toml) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 416.00 Td (AgentTool exposes coder_explore, coder_worker \(delegate\), and) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 405.80 Td (coder_review as tools. Subagent progress events nest under the) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 395.60 Td (caller's TUI activity tree, and delegate edits in its own worktree) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 385.40 Td (before applying patches back. coder, coder_quick, and coder_ask) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 62.00 375.20 Td (share [memory.session] \(persist=true\).) Tj ET
+q 0.60 w 0.950 0.960 0.980 rg 0.750 0.780 0.820 RG 313.00 344.00 245.00 112.00 re B Q
+q 0.60 w 0.200 0.420 0.660 rg 313.00 453.00 245.00 3.00 re f Q
+BT /F2 8.50 Tf 0.120 0.230 0.370 rg 321.00 440.00 Td (6. Terminal Runtime & Rex Protocols) Tj ET
+BT /F4 6.80 Tf 0.200 0.420 0.660 rg 321.00 429.00 Td (core/resources/runtime/terminal/, terminal_protocols.py) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 416.00 Td (TerminalChat composes mixins for raw/TUI input, slash commands,) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 405.80 Td (/btw side questions, /parallel background tasks, and interactive) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 395.60 Td (ask_user\(\) prompts. terminal_protocols.py emits OSC 7501/7577) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 385.40 Td (status & restart sequences for terminals like Rex, while) Tj ET
+BT /F1 7.60 Tf 0.100 0.100 0.120 rg 321.00 375.20 Td (code_tools/rex.py manages split panes.) Tj ET
+BT /F2 10.50 Tf 0.120 0.230 0.370 rg 54.00 326.00 Td (Quick File Reference) Tj ET
+q 0.80 w 0.200 0.420 0.660 RG 54.00 321.00 m 558.00 321.00 l S Q
+q 0.60 w 0.120 0.230 0.370 rg 54.00 296.00 504.00 16.00 re f Q
+BT /F2 7.50 Tf 1.000 1.000 1.000 rg 60.00 301.00 Td (Area) Tj ET
+BT /F2 7.50 Tf 1.000 1.000 1.000 rg 168.00 301.00 Td (Key Files) Tj ET
+BT /F2 7.50 Tf 1.000 1.000 1.000 rg 374.00 301.00 Td (Responsibility) Tj ET
+q 0.30 w 1.000 1.000 1.000 rg 0.750 0.780 0.820 RG 54.00 278.00 504.00 18.00 re B Q
+BT /F2 7.30 Tf 0.120 0.230 0.370 rg 60.00 284.00 Td (CLI alias & runner) Tj ET
+BT /F4 6.50 Tf 0.100 0.100 0.120 rg 168.00 284.00 Td (modulus/cli/commands/code.py, run.py) Tj ET
+BT /F1 7.20 Tf 0.100 0.100 0.120 rg 374.00 284.00 Td (Bootstraps home project; starts interactive or -p run) Tj ET
+q 0.30 w 0.970 0.970 0.980 rg 0.750 0.780 0.820 RG 54.00 260.00 504.00 18.00 re B Q
+BT /F2 7.30 Tf 0.120 0.230 0.370 rg 60.00 266.00 Td (Terminal chat TUI) Tj ET
+BT /F4 6.50 Tf 0.100 0.100 0.120 rg 168.00 266.00 Td (modulus/core/resources/runtime/terminal/chat.py) Tj ET
+BT /F1 7.20 Tf 0.100 0.100 0.120 rg 374.00 266.00 Td (Main REPL, mixins, streaming activity, ask_user) Tj ET
+q 0.30 w 1.000 1.000 1.000 rg 0.750 0.780 0.820 RG 54.00 242.00 504.00 18.00 re B Q
+BT /F2 7.30 Tf 0.120 0.230 0.370 rg 60.00 248.00 Td (Flow & worktrees) Tj ET
+BT /F4 6.50 Tf 0.100 0.100 0.120 rg 168.00 248.00 Td (modulus/core/resources/flow/engine.py, core/worktree.py) Tj ET
+BT /F1 7.20 Tf 0.100 0.100 0.120 rg 374.00 248.00 Td (Step scheduling, retries, git worktree isolation) Tj ET
+q 0.30 w 0.970 0.970 0.980 rg 0.750 0.780 0.820 RG 54.00 224.00 504.00 18.00 re B Q
+BT /F2 7.30 Tf 0.120 0.230 0.370 rg 60.00 230.00 Td (Agent loop & budget) Tj ET
+BT /F4 6.50 Tf 0.100 0.100 0.120 rg 168.00 230.00 Td (modulus/core/resources/agent/loop.py, budget.py, subagent.py) Tj ET
+BT /F1 7.20 Tf 0.100 0.100 0.120 rg 374.00 230.00 Td (Tool loop, compaction, cost chain, AgentTool) Tj ET
+q 0.30 w 1.000 1.000 1.000 rg 0.750 0.780 0.820 RG 54.00 206.00 504.00 18.00 re B Q
+BT /F2 7.30 Tf 0.120 0.230 0.370 rg 60.00 212.00 Td (Coder app config) Tj ET
+BT /F4 6.50 Tf 0.100 0.100 0.120 rg 168.00 212.00 Td (modulus/templates/home/deployments/coder.toml, flows/code.toml) Tj ET
+BT /F1 7.20 Tf 0.100 0.100 0.120 rg 374.00 212.00 Td (Wires terminal <-> flow; defines triage/lead/check/review) Tj ET
+q 0.30 w 0.970 0.970 0.980 rg 0.750 0.780 0.820 RG 54.00 188.00 504.00 18.00 re B Q
+BT /F2 7.30 Tf 0.120 0.230 0.370 rg 60.00 194.00 Td (Coder tools) Tj ET
+BT /F4 6.50 Tf 0.100 0.100 0.120 rg 168.00 194.00 Td (modulus/templates/home/functions/code_tools/*.py) Tj ET
+BT /F1 7.20 Tf 0.100 0.100 0.120 rg 374.00 194.00 Td (File ops, guarded shell/tests, git merge, Rex, web) Tj ET
+endstream
+endobj
+10 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612.0 792.0] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents 9 0 R >>
+endobj
+xref
+0 11
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000128 00000 n 
+0000000225 00000 n 
+0000000327 00000 n 
+0000000432 00000 n 
+0000000527 00000 n 
+0000014423 00000 n 
+0000014583 00000 n 
+0000023980 00000 n 
+trailer
+<< /Size 11 /Root 1 0 R >>
+startxref
+24141
+%%EOF
