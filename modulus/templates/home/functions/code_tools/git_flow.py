@@ -477,7 +477,7 @@ def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
     for name in files:
         _resolve(name)
     args = " ".join(shlex.quote(f) for f in files) + (f" -k {shlex.quote(keyword)}" if keyword else "")
-    result = _run_tests_in(workspace(), f"{command} {args}".strip())
+    result = _run_tests_in(workspace(), f"{command} -m 'not slow' {args}".strip())
     before = _baseline.get(workspace(), {})
     lines = [f"$ {result['command']}", f"Result: {result['summary']}"]
     if result["failing"] and "failing" in before:

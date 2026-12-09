@@ -527,12 +527,12 @@ def test_branches_that_are_ready_together_run_at_the_same_time():
         "right": StepConfig("right", "right", next=["join"]),
         "join": StepConfig("join", "join"),
     })
-    team = {"split": Agent("split", ScriptedLLM("S")), "left": Agent("left", Slow("L")),
-            "right": Agent("right", Slow("R")), "join": Agent("join", ScriptedLLM("J"))}
+    team = {"split": Agent("split", ScriptedLLM("S")), "left": Agent("left", Slow("L", seconds=0.08)),
+            "right": Agent("right", Slow("R", seconds=0.08)), "join": Agent("join", ScriptedLLM("J"))}
     events = []
     started = time.monotonic()
     result = Flow(fan, team).run("go", on_event=events.append)
-    assert result.output == "J" and time.monotonic() - started < 0.55
+    assert result.output == "J" and time.monotonic() - started < 0.15
     # The trace and the join's input keep the file's order, whichever branch finished first
     assert [e["step"] for e in result.trace] == ["split", "left", "right", "join"]
     assert last_input(team["join"]) == "## Request\n\ngo\n\n## From left\n\nL\n\n## From right\n\nR"
@@ -544,7 +544,7 @@ def test_branches_that_are_ready_together_run_at_the_same_time():
     team["split"].llm.responses, team["join"].llm.responses = ["S"], ["J"]
     started = time.monotonic()
     Flow(fan, team).run("go")
-    assert time.monotonic() - started >= 0.6
+    assert time.monotonic() - started >= 0.15
 
 
 def test_one_agent_can_run_in_two_steps_at_the_same_time():
@@ -552,7 +552,7 @@ def test_one_agent_can_run_in_two_steps_at_the_same_time():
 
     both = FlowConfig("both", start=["a", "b"], steps={
         "a": StepConfig("a", "worker"), "b": StepConfig("b", "worker")})
-    worker = Agent("worker", Slow("one", "two"))
+    worker = Agent("worker", Slow("one", "two", seconds=0.05))
     result = Flow(both, {"worker": worker}).run("go")
     assert sorted(e["output"] for e in result.trace) == ["one", "two"]
     assert [e["step"] for e in result.trace] == ["a", "b"]
@@ -565,7 +565,7 @@ def test_requests_in_different_conversations_run_at_the_same_time(tmp_path):
     from tests.test_agent_tools import Slow
 
     parser = TomlParser()
-    team = {"a": Agent("a", Slow(*["ok"] * 6))}
+    team = {"a": Agent("a", Slow(*["ok"] * 6, seconds=0.08))}
     flows = {"f": Flow(parser.parse_flow_text("f", '[step.a]\nagent = "a"'), team)}
     config = parser.parse_deployment_text("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
     deployment = Deployment(config, flows, root=tmp_path)
@@ -579,10 +579,10 @@ def test_requests_in_different_conversations_run_at_the_same_time(tmp_path):
             t.join()
         return time.monotonic() - started
 
-    assert two("alice", "bob") < 0.55          # side by side
-    assert two("alice", "alice") >= 0.6        # one conversation takes turns
+    assert two("alice", "bob") < 0.15          # side by side
+    assert two("alice", "alice") >= 0.15       # one conversation takes turns
     config.params["one_at_a_time"] = True
-    assert two("alice", "bob") >= 0.6
+    assert two("alice", "bob") >= 0.15
 
 
 def test_flow_isolation_worktree_parsing():

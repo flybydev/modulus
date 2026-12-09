@@ -19,6 +19,8 @@ from modulus.core.resources.runtime.dashboard.textual_screen import DashboardApp
 from modulus.core.resources.runtime.terminal import Activity, TerminalChat
 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 
+pytestmark = pytest.mark.slow
+
 
 def _make_demo_chat(width: int = 120, height: int = 36) -> TerminalChat:
     agent = SimpleNamespace(llm=SimpleNamespace(get_model=lambda: "claude-sonnet-4-6"))

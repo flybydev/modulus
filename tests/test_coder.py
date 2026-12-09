@@ -8,6 +8,7 @@ scripted models in place of real ones.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -25,10 +26,10 @@ def code(name):
     return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
 
 
-@pytest.fixture
-def repo(tmp_path, monkeypatch):
-    """A git repository with a bug its test catches, as the coder's workspace."""
-    root = tmp_path / "repo"
+@pytest.fixture(scope="session")
+def _template_repo(tmp_path_factory):
+    """Build the sample git repository once per session and copy it per test."""
+    root = tmp_path_factory.mktemp("coder_repo_template") / "repo"
     (root / "pkg").mkdir(parents=True)
     (root / "tests").mkdir()
     (root / "pkg/__init__.py").write_text("")
@@ -37,6 +38,22 @@ def repo(tmp_path, monkeypatch):
     (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath = ["."]\n')
     for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]):
         subprocess.run(["git", *args], cwd=root, check=True)
+    return root
+
+
+@pytest.fixture(scope="session")
+def _template_home(tmp_path_factory):
+    """Initialize the home project once per session and copy it per test."""
+    home = tmp_path_factory.mktemp("coder_home_template") / "home"
+    init_home(home)
+    return home
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch, _template_repo):
+    """A git repository with a bug its test catches, as the coder's workspace."""
+    root = tmp_path / "repo"
+    shutil.copytree(_template_repo, root)
     monkeypatch.setenv("CODER_WORKSPACE", str(root))
     # What the coder remembers for a session (approvals, reads, baselines) starts empty for each test
     code("stop_all")()
@@ -173,10 +190,10 @@ def test_anything_unclear_goes_to_the_lead(triage, route):
 # ----------------------------
 
 @pytest.fixture
-def coder(tmp_path, repo, monkeypatch):
+def coder(tmp_path, repo, monkeypatch, _template_home):
     """The home project's code flow, with each agent's model replaced by a script."""
     home = tmp_path / "home"
-    init_home(home)
+    shutil.copytree(_template_home, home)
     monkeypatch.chdir(home)
     flows, agents, _ = build_flows(load_project(home), ["code"])
 

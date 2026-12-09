@@ -98,8 +98,8 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 
 ```bash
 uv venv && uv pip install -e '.[dev]'     # or: python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-scripts/check.sh                          # lint and full test suite: run this before reporting
-.venv/bin/python -m pytest -q             # run tests directly while iterating
+scripts/check.sh                          # lint and full test suite (~87s, offline): run this before reporting
+.venv/bin/python -m pytest -q -m "not slow"  # skip slow subprocess/UI tests while iterating
 cd examples/memory && modulus verify      # check a project without running it
 ```
 

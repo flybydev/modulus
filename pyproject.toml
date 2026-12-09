@@ -60,6 +60,9 @@ modulus = "modulus.main:main"
 [tool.pytest.ini_options]
 # Only the package's own tests: projects under examples/ may hold tests of their own
 testpaths = ["tests"]
+markers = [
+    "slow: tests that spawn subprocesses or boot full UI harnesses",
+]
 
 [tool.ruff]
 target-version = "py311"

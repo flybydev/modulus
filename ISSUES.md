@@ -192,17 +192,6 @@ How to work through them:
   Done when: the invariants are in place, the suite passes with strict mode on, and the docs
   describe it.
 
-- **V14. A fast test loop.** AGENTS.md says the suite runs "in a few seconds", but CODER.md measures
-  about 80 seconds. Run `pytest --durations=30` and fix the slowest tests: replace real sleeps with
-  events or an injected clock, build the coder's temporary git repository once per session and copy
-  it per test instead of running `git init` and commits each time, and check whether the Textual
-  tests can share an app. Aim for under 30 seconds. Mark tests that must stay slow with
-  `@pytest.mark.slow` (register the marker in `pyproject.toml`). The coder's targeted `run_tests` and
-  quick iteration skip them, while `scripts/check.sh` and CI run everything. Don't add
-  `pytest-xdist` without first checking that tests don't share module state (the coder's tools do).
-  Done when: the full suite's time is recorded in AGENTS.md and is under 30 seconds, or the commit
-  body explains what's still slow and why.
-
 - **V16. Coder prompt changes: make verification the definition of done (waiting on owner's eval run).**
   Prompt edits and tests are merged (`v0.12.1`). Remaining: owner runs `modulus eval evals/coder.toml --runs 3`
   before and after to record pass rate, cost, and turns.

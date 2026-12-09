@@ -302,6 +302,7 @@ else:
     assert proc.returncode == 0, proc.stderr
 
 
+@pytest.mark.slow
 def test_quit_does_not_hang_on_stuck_parallel_flow_step():
     """Parallel flow steps run on daemon threads, so cancelling/quitting never hangs exit."""
     import subprocess
@@ -312,7 +313,10 @@ import threading
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.flow import Flow, FlowError
+from modulus.core.resources.flow import engine as engine_mod
 from tests.faults import FaultyLLM
+
+engine_mod.CANCEL_GRACE_SECONDS = 0.05
 
 stuck = threading.Event()
 hang_llm = FaultyLLM(hang=stuck)

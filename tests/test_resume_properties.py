@@ -727,7 +727,7 @@ next = ["join"]
 [step.slow]
 type = "rec"
 tag = "slow"
-sleep = "0.5"
+sleep = "0.15"
 next = ["join"]
 
 [step.join]
