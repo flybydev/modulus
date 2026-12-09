@@ -169,7 +169,8 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         try:
             if use_textual:
                 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
-                left_on_purpose = bool(ModulusTerminalApp(self).run())
+                # Disable Textual mouse capture so native terminal text selection works.
+                left_on_purpose = bool(ModulusTerminalApp(self).run(mouse=False))
             else:
                 self.console.clear()
                 self.banner()

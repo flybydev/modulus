@@ -445,3 +445,81 @@ def test_textual_ctrl_d_and_slash_q_quit():
     _run_with_timeout(_run_ctrl_d, timeout=10.0)
     _run_with_timeout(_run_ctrl_q, timeout=10.0)
     _run_with_timeout(_run_slash_q, timeout=10.0)
+
+
+def test_textual_question_single_key_number_selection():
+    """Pressing a choice number submits immediately without Enter; custom text still uses Enter."""
+    import threading
+
+    async def _run():
+        chat = _make_demo_chat(120, 36)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.05)
+
+            asked = {
+                "question": "Run shell command?",
+                "choices": ["Yes", "Always", "No"],
+                "done": threading.Event(),
+                "answer": "",
+            }
+            app._pending_question = asked
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+
+            # Pressing '2' alone should immediately pick "Always" without Enter
+            await pilot.press("2")
+            await pilot.pause(0.05)
+            assert asked["done"].is_set()
+            assert asked["answer"] == "Always"
+            assert app._pending_question is None
+
+            # Typing custom text containing a digit should NOT auto-submit on the digit
+            asked2 = {
+                "question": "Run shell command?",
+                "choices": ["Yes", "No"],
+                "done": threading.Event(),
+                "answer": "",
+            }
+            app._pending_question = asked2
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+
+            await pilot.press("r", "u", "n", " ", "2")
+            await pilot.pause(0.05)
+            assert not asked2["done"].is_set()
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            assert asked2["done"].is_set()
+            assert asked2["answer"] == "run 2"
+
+    _run_with_timeout(_run, timeout=10.0)
+
+
+def test_textual_hides_internal_scrollbar_and_disables_mouse(monkeypatch):
+    """#transcript hides Textual's scrollbar (avoiding double scrollbars) and run() passes mouse=False."""
+    async def _run():
+        chat = _make_demo_chat(120, 24)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 24)) as pilot:
+            await pilot.pause(0.05)
+            for i in range(60):
+                app.write_transcript(f"line {i}")
+            await pilot.pause(0.05)
+            log = app.query_one("#transcript")
+            assert log.styles.scrollbar_size_vertical == 0
+            assert log.styles.scrollbar_size_horizontal == 0
+
+    _run_with_timeout(_run, timeout=10.0)
+
+    seen: dict[str, object] = {}
+
+    def fake_run(self, *args, **kwargs):
+        seen["kwargs"] = kwargs
+        return True
+
+    monkeypatch.setattr(ModulusTerminalApp, "run", fake_run)
+    chat = _make_demo_chat(120, 24)
+    chat.interactive = True
+    chat.run()
+    assert seen["kwargs"].get("mouse") is False

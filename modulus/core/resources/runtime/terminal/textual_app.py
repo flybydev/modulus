@@ -126,6 +126,7 @@ class ModulusTerminalApp(App[bool]):
         layout: vertical;
         padding: 0;
         margin: 0;
+        overflow: hidden;
     }
     #transcript {
         width: 1fr;
@@ -136,12 +137,7 @@ class ModulusTerminalApp(App[bool]):
         padding: 0;
         margin: 0;
         overflow-x: hidden;
-        scrollbar-size-horizontal: 0;
-        scrollbar-size-vertical: 1;
-        scrollbar-background: transparent;
-        scrollbar-color: ansi_bright_black;
-        scrollbar-color-hover: ansi_white;
-        scrollbar-color-active: ansi_white;
+        scrollbar-size: 0 0;
     }
     #bottom-dock {
         width: 1fr;
@@ -336,7 +332,13 @@ class ModulusTerminalApp(App[bool]):
         lines: list[Any] = [Text(q, style="bold")]
         for i, ch in enumerate(choices, 1):
             lines.append(Text(f"  {i}. {ch}"))
-        hint = "type number or answer · enter submits" if choices else "type answer · enter submits"
+        if choices and len(choices) <= 9:
+            num_hint = "1" if len(choices) == 1 else f"1-{len(choices)}"
+            hint = f"press {num_hint} to choose, or type answer · enter submits"
+        elif choices:
+            hint = "type number or answer · enter submits"
+        else:
+            hint = "type answer · enter submits"
         lines.append(Text(""))
         lines.append(Text.assemble(("> ", "bold"), self._question_buf, ("█", "dim")))
         lines.append(Text(hint, style="dim"))
@@ -514,9 +516,24 @@ class ModulusTerminalApp(App[bool]):
         asked = self._pending_question
         if asked is None:
             return
+        choices = asked.get("choices") or []
+        if (
+            choices
+            and len(choices) <= 9
+            and not self._question_buf
+            and event.character
+            and event.character.isdigit()
+        ):
+            idx = int(event.character) - 1
+            if 0 <= idx < len(choices):
+                asked["answer"] = choices[idx]
+                self._pending_question = None
+                self._question_buf = ""
+                asked["done"].set()
+                self._refresh_bottom()
+                return
         if event.key == "enter":
             ans = self._question_buf.strip()
-            choices = asked.get("choices") or []
             if choices and ans.isdigit():
                 idx = int(ans) - 1
                 if 0 <= idx < len(choices):
