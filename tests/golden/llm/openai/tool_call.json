@@ -1,0 +1,64 @@
+{
+  "input": [
+    {
+      "content": "Read README.md.",
+      "role": "user"
+    },
+    {
+      "content": "I will read README.md.",
+      "role": "assistant"
+    },
+    {
+      "arguments": "{\"path\": \"README.md\"}",
+      "call_id": "call_1",
+      "name": "read_file",
+      "type": "function_call"
+    },
+    {
+      "call_id": "call_1",
+      "output": "# Modulus\n",
+      "type": "function_call_output"
+    }
+  ],
+  "instructions": "Use tools when needed.",
+  "max_output_tokens": 256,
+  "model": "gpt-5.4",
+  "timeout": "NOT_GIVEN",
+  "tools": [
+    {
+      "description": "Read a file from the workspace.",
+      "name": "read_file",
+      "parameters": {
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    },
+    {
+      "description": "Search for a regex pattern.",
+      "name": "search",
+      "parameters": {
+        "properties": {
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    }
+  ],
+  "top_p": "NOT_GIVEN"
+}

@@ -1,0 +1,37 @@
+{
+  "config": {
+    "automatic_continuation": false,
+    "max_output_tokens": 256,
+    "system_instruction": "Think carefully.",
+    "thinking_config": {
+      "include_thoughts": true
+    }
+  },
+  "contents": [
+    {
+      "parts": [
+        {
+          "text": "What is 2 + 2?"
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "text": "4"
+        }
+      ],
+      "role": "model"
+    },
+    {
+      "parts": [
+        {
+          "text": "And 3 + 3?"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "gemini-2.5-pro"
+}

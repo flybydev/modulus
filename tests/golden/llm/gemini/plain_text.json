@@ -1,0 +1,37 @@
+{
+  "config": {
+    "automatic_continuation": false,
+    "max_output_tokens": 256,
+    "system_instruction": "You are helpful.",
+    "thinking_config": {
+      "include_thoughts": true
+    }
+  },
+  "contents": [
+    {
+      "parts": [
+        {
+          "text": "Hello there."
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "text": "Hi! How can I help?"
+        }
+      ],
+      "role": "model"
+    },
+    {
+      "parts": [
+        {
+          "text": "Summarize the plan."
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "gemini-2.5-pro"
+}

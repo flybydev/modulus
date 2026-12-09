@@ -1,0 +1,57 @@
+{
+  "config": {
+    "automatic_continuation": false,
+    "max_output_tokens": 256,
+    "system_instruction": "You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant.",
+    "thinking_config": {
+      "include_thoughts": true
+    },
+    "tools": [
+      {
+        "function_declarations": [
+          {
+            "description": "Read a file from the workspace.",
+            "name": "read_file",
+            "parameters_json_schema": {
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "description": "Search for a regex pattern.",
+            "name": "search",
+            "parameters_json_schema": {
+              "properties": {
+                "pattern": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pattern"
+              ],
+              "type": "object"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "contents": [
+    {
+      "parts": [
+        {
+          "text": "Give a one-line status."
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "gemini-2.5-pro"
+}

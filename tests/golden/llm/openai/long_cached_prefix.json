@@ -1,0 +1,49 @@
+{
+  "input": [
+    {
+      "content": "Give a one-line status.",
+      "role": "user"
+    }
+  ],
+  "instructions": "You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant. You are a careful coding assistant.",
+  "max_output_tokens": 256,
+  "model": "gpt-5.4",
+  "timeout": "NOT_GIVEN",
+  "tools": [
+    {
+      "description": "Read a file from the workspace.",
+      "name": "read_file",
+      "parameters": {
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    },
+    {
+      "description": "Search for a regex pattern.",
+      "name": "search",
+      "parameters": {
+        "properties": {
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "strict": false,
+      "type": "function"
+    }
+  ],
+  "top_p": "NOT_GIVEN"
+}

@@ -1,0 +1,87 @@
+{
+  "cache_control": {
+    "type": "ephemeral"
+  },
+  "max_tokens": 256,
+  "messages": [
+    {
+      "content": "Read two files.",
+      "role": "user"
+    },
+    {
+      "content": [
+        {
+          "id": "call_a",
+          "input": {
+            "path": "a.py"
+          },
+          "name": "read_file",
+          "type": "tool_use"
+        },
+        {
+          "id": "call_b",
+          "input": {
+            "pattern": "def main"
+          },
+          "name": "search",
+          "type": "tool_use"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": [
+        {
+          "content": "print('a')\n",
+          "is_error": false,
+          "tool_use_id": "call_a",
+          "type": "tool_result"
+        },
+        {
+          "content": "a.py:1: def main():\n",
+          "is_error": false,
+          "tool_use_id": "call_b",
+          "type": "tool_result"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "claude-sonnet-4-6",
+  "system": "Batch independent reads.",
+  "thinking": {
+    "type": "adaptive"
+  },
+  "tools": [
+    {
+      "description": "Read a file from the workspace.",
+      "input_schema": {
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "read_file"
+    },
+    {
+      "description": "Search for a regex pattern.",
+      "input_schema": {
+        "properties": {
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "name": "search"
+    }
+  ]
+}

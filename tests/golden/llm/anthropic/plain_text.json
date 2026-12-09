@@ -1,0 +1,30 @@
+{
+  "cache_control": {
+    "type": "ephemeral"
+  },
+  "max_tokens": 256,
+  "messages": [
+    {
+      "content": "Hello there.",
+      "role": "user"
+    },
+    {
+      "content": [
+        {
+          "text": "Hi! How can I help?",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": "Summarize the plan.",
+      "role": "user"
+    }
+  ],
+  "model": "claude-sonnet-4-6",
+  "system": "You are helpful.",
+  "thinking": {
+    "type": "adaptive"
+  }
+}

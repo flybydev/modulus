@@ -1,0 +1,22 @@
+{
+  "input": [
+    {
+      "content": "Hello there.",
+      "role": "user"
+    },
+    {
+      "content": "Hi! How can I help?",
+      "role": "assistant"
+    },
+    {
+      "content": "Summarize the plan.",
+      "role": "user"
+    }
+  ],
+  "instructions": "You are helpful.",
+  "max_output_tokens": 256,
+  "model": "gpt-5.4",
+  "timeout": "NOT_GIVEN",
+  "tools": "NOT_GIVEN",
+  "top_p": "NOT_GIVEN"
+}

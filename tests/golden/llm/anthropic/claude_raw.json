@@ -1,0 +1,35 @@
+{
+  "cache_control": {
+    "type": "ephemeral"
+  },
+  "max_tokens": 256,
+  "messages": [
+    {
+      "content": "What is 2 + 2?",
+      "role": "user"
+    },
+    {
+      "content": [
+        {
+          "signature": "sig_abc",
+          "thinking": "2 + 2 equals 4.",
+          "type": "thinking"
+        },
+        {
+          "text": "4",
+          "type": "text"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": "And 3 + 3?",
+      "role": "user"
+    }
+  ],
+  "model": "claude-sonnet-4-6",
+  "system": "Think carefully.",
+  "thinking": {
+    "type": "adaptive"
+  }
+}

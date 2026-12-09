@@ -1,0 +1,73 @@
+{
+  "cache_control": {
+    "type": "ephemeral"
+  },
+  "max_tokens": 256,
+  "messages": [
+    {
+      "content": "Check config.",
+      "role": "user"
+    },
+    {
+      "content": [
+        {
+          "id": "call_sig",
+          "input": {
+            "path": "modulus.toml"
+          },
+          "name": "read_file",
+          "type": "tool_use"
+        }
+      ],
+      "role": "assistant"
+    },
+    {
+      "content": [
+        {
+          "content": "[vars]\n",
+          "is_error": false,
+          "tool_use_id": "call_sig",
+          "type": "tool_result"
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "claude-sonnet-4-6",
+  "system": "Use tools with thought signatures.",
+  "thinking": {
+    "type": "adaptive"
+  },
+  "tools": [
+    {
+      "description": "Read a file from the workspace.",
+      "input_schema": {
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "read_file"
+    },
+    {
+      "description": "Search for a regex pattern.",
+      "input_schema": {
+        "properties": {
+          "pattern": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern"
+        ],
+        "type": "object"
+      },
+      "name": "search"
+    }
+  ]
+}

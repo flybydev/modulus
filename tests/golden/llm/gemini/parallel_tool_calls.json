@@ -1,0 +1,104 @@
+{
+  "config": {
+    "automatic_continuation": false,
+    "max_output_tokens": 256,
+    "system_instruction": "Batch independent reads.",
+    "thinking_config": {
+      "include_thoughts": true
+    },
+    "tools": [
+      {
+        "function_declarations": [
+          {
+            "description": "Read a file from the workspace.",
+            "name": "read_file",
+            "parameters_json_schema": {
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "description": "Search for a regex pattern.",
+            "name": "search",
+            "parameters_json_schema": {
+              "properties": {
+                "pattern": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pattern"
+              ],
+              "type": "object"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "contents": [
+    {
+      "parts": [
+        {
+          "text": "Read two files."
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "function_call": {
+            "args": {
+              "path": "a.py"
+            },
+            "id": "call_a",
+            "name": "read_file"
+          },
+          "thought_signature": "c2tpcF90aG91Z2h0X3NpZ25hdHVyZV92YWxpZGF0b3I="
+        },
+        {
+          "function_call": {
+            "args": {
+              "pattern": "def main"
+            },
+            "id": "call_b",
+            "name": "search"
+          }
+        }
+      ],
+      "role": "model"
+    },
+    {
+      "parts": [
+        {
+          "function_response": {
+            "id": "call_a",
+            "name": "read_file",
+            "response": {
+              "output": "print('a')\n"
+            }
+          }
+        },
+        {
+          "function_response": {
+            "id": "call_b",
+            "name": "search",
+            "response": {
+              "output": "a.py:1: def main():\n"
+            }
+          }
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "gemini-2.5-pro"
+}

@@ -1,0 +1,27 @@
+{
+  "keep_alive": null,
+  "messages": [
+    {
+      "content": "Think carefully.",
+      "role": "system"
+    },
+    {
+      "content": "What is 2 + 2?",
+      "role": "user"
+    },
+    {
+      "content": "4",
+      "role": "assistant"
+    },
+    {
+      "content": "And 3 + 3?",
+      "role": "user"
+    }
+  ],
+  "model": "qwen3:8b",
+  "options": {
+    "num_predict": 256
+  },
+  "think": null,
+  "tools": null
+}

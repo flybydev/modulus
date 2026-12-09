@@ -1,0 +1,86 @@
+{
+  "config": {
+    "automatic_continuation": false,
+    "max_output_tokens": 256,
+    "system_instruction": "Use tools with thought signatures.",
+    "thinking_config": {
+      "include_thoughts": true
+    },
+    "tools": [
+      {
+        "function_declarations": [
+          {
+            "description": "Read a file from the workspace.",
+            "name": "read_file",
+            "parameters_json_schema": {
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "type": "object"
+            }
+          },
+          {
+            "description": "Search for a regex pattern.",
+            "name": "search",
+            "parameters_json_schema": {
+              "properties": {
+                "pattern": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "pattern"
+              ],
+              "type": "object"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "contents": [
+    {
+      "parts": [
+        {
+          "text": "Check config."
+        }
+      ],
+      "role": "user"
+    },
+    {
+      "parts": [
+        {
+          "function_call": {
+            "args": {
+              "path": "modulus.toml"
+            },
+            "id": "call_sig",
+            "name": "read_file"
+          },
+          "thought_signature": "dGhvdWdodC1zaWctYnl0ZXM="
+        }
+      ],
+      "role": "model"
+    },
+    {
+      "parts": [
+        {
+          "function_response": {
+            "id": "call_sig",
+            "name": "read_file",
+            "response": {
+              "output": "[vars]\n"
+            }
+          }
+        }
+      ],
+      "role": "user"
+    }
+  ],
+  "model": "gemini-2.5-pro"
+}

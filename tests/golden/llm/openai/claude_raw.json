@@ -1,0 +1,22 @@
+{
+  "input": [
+    {
+      "content": "What is 2 + 2?",
+      "role": "user"
+    },
+    {
+      "content": "4",
+      "role": "assistant"
+    },
+    {
+      "content": "And 3 + 3?",
+      "role": "user"
+    }
+  ],
+  "instructions": "Think carefully.",
+  "max_output_tokens": 256,
+  "model": "gpt-5.4",
+  "timeout": "NOT_GIVEN",
+  "tools": "NOT_GIVEN",
+  "top_p": "NOT_GIVEN"
+}
