@@ -11,7 +11,7 @@ from google.genai import types
 
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
-from modulus.core.resources.provider import GeminiProvider
+from modulus.core.resources.provider.gemini_provider import GeminiProvider
 from modulus.core.resources.tool import ToolSpec
 
 # Seconds to wait for the first part of a reply before sending the request again (`stall_timeout`; 0

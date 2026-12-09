@@ -9,7 +9,7 @@ from openai import NOT_GIVEN
 
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
-from modulus.core.resources.provider import OpenAIProvider
+from modulus.core.resources.provider.openai_provider import OpenAIProvider
 from modulus.core.resources.tool import ToolSpec
 
 

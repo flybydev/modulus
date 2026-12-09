@@ -9,7 +9,7 @@ from typing import Any
 
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
-from modulus.core.resources.provider import OllamaProvider
+from modulus.core.resources.provider.ollama_provider import OllamaProvider
 from modulus.core.resources.tool import ToolSpec
 
 # Keys from the [llm.<name>] block that Ollama accepts as model options

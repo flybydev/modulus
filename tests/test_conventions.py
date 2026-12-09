@@ -12,6 +12,7 @@ the style of `modulus verify`.
 import ast
 import socket
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -263,6 +264,135 @@ def test_no_secrets_logged():
         if not path.is_file():
             continue
         problems.extend(_check_secrets_logged(rel, path.read_text(encoding="utf-8")))
+    assert not problems, "\n".join(problems)
+
+
+# Reviewed (importer_rel_path, imported_module) pairs allowed to cross a layer boundary.
+IMPORT_BOUNDARY_ALLOWLIST: dict[tuple[str, str], str] = {
+    ("modulus/core/resources/llm/anthropic_llm.py", "modulus.core.resources.tool"): "ToolSpec type for chat() tool declarations",
+    ("modulus/core/resources/llm/gemini_llm.py", "modulus.core.resources.tool"): "ToolSpec type for chat() tool declarations",
+    ("modulus/core/resources/llm/ollama_llm.py", "modulus.core.resources.tool"): "ToolSpec type for chat() tool declarations",
+    ("modulus/core/resources/llm/openai_llm.py", "modulus.core.resources.tool"): "ToolSpec type for chat() tool declarations",
+}
+
+# Third-party SDK top-level packages allowed per LLM adapter in modulus/core/resources/llm/.
+_LLM_ADAPTER_SDKS: dict[str, frozenset[str]] = {
+    "anthropic_llm.py": frozenset({"anthropic"}),
+    "gemini_llm.py": frozenset({"google"}),
+    "ollama_llm.py": frozenset({"ollama", "httpx"}),
+    "openai_llm.py": frozenset({"openai"}),
+}
+
+
+def _module_package(rel: str) -> list[str]:
+    parts = rel[:-3].split("/")
+    if parts[-1] == "__init__":
+        return parts[:-1]
+    return parts[:-1]
+
+
+def _extract_imports(rel: str, src: str) -> list[tuple[int, str]]:
+    """Return (lineno, resolved_module) for every import in a file, including inside functions."""
+    tree = ast.parse(src, filename=rel)
+    pkg = _module_package(rel)
+    found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                found.append((node.lineno, alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            if node.level > 0:
+                base = pkg[: len(pkg) - (node.level - 1)] if node.level - 1 <= len(pkg) else []
+                if node.module:
+                    target = ".".join(base + node.module.split("."))
+                    found.append((node.lineno, target))
+                else:
+                    for alias in node.names:
+                        if alias.name != "*":
+                            found.append((node.lineno, ".".join(base + [alias.name])))
+            elif node.module:
+                found.append((node.lineno, node.module))
+                # Also check `from modulus import cli` / `from modulus.core import build`.
+                if node.module in ("modulus", "modulus.core", "modulus.core.resources"):
+                    for alias in node.names:
+                        if alias.name != "*":
+                            found.append((node.lineno, f"{node.module}.{alias.name}"))
+    return found
+
+
+def _matches_prefix(mod: str, prefix: str) -> bool:
+    return mod == prefix or mod.startswith(prefix + ".")
+
+
+def _check_import_boundaries(rel: str, src: str) -> list[str]:
+    problems: list[str] = []
+    for lineno, mod in _extract_imports(rel, src):
+        if (rel, mod) in IMPORT_BOUNDARY_ALLOWLIST:
+            continue
+
+        # 1. modulus/core/models/ cannot import resources, build, cli, or editor.
+        if rel.startswith("modulus/core/models/"):
+            for forbidden in (
+                "modulus.core.resources",
+                "modulus.core.build",
+                "modulus.cli",
+                "modulus.editor",
+            ):
+                if _matches_prefix(mod, forbidden):
+                    problems.append(
+                        f"{rel}:{lineno} imports '{mod}': "
+                        "modulus/core/models/ must not import from resources, build, cli, or editor."
+                    )
+
+        # 2. Nothing under modulus/core/ imports modulus.cli or modulus.editor.
+        if rel.startswith("modulus/core/"):
+            for forbidden in ("modulus.cli", "modulus.editor"):
+                if _matches_prefix(mod, forbidden):
+                    problems.append(
+                        f"{rel}:{lineno} imports '{mod}': "
+                        "modulus/core/ must not import from modulus.cli or modulus.editor."
+                    )
+
+        # 3. Nothing outside modulus/templates/ imports from modulus.templates.
+        if not rel.startswith("modulus/templates/") and _matches_prefix(mod, "modulus.templates"):
+            problems.append(
+                f"{rel}:{lineno} imports '{mod}': "
+                "nothing outside modulus/templates/ may import from modulus.templates."
+            )
+
+        # 4. LLM adapters in modulus/core/resources/llm/ import only messages, prices,
+        #    the base llm module, their own provider, stdlib, and their SDK.
+        if rel.startswith("modulus/core/resources/llm/"):
+            filename = rel.rsplit("/", 1)[-1]
+            if filename in _LLM_ADAPTER_SDKS:
+                stem = filename.removesuffix("_llm.py")
+                top = mod.split(".", 1)[0]
+                allowed_modulus = (
+                    "modulus.core.resources.llm.llm",
+                    "modulus.core.resources.llm.messages",
+                    "modulus.core.resources.llm.prices",
+                    f"modulus.core.resources.provider.{stem}_provider",
+                )
+                is_stdlib = top in sys.stdlib_module_names
+                is_sdk = top in _LLM_ADAPTER_SDKS[filename]
+                is_allowed_mod = any(_matches_prefix(mod, p) for p in allowed_modulus)
+                if not (is_stdlib or is_sdk or is_allowed_mod):
+                    problems.append(
+                        f"{rel}:{lineno} imports '{mod}': "
+                        "LLM adapters may only import messages, prices, llm, their own provider, stdlib, and their SDK."
+                    )
+    return problems
+
+
+def test_import_boundaries():
+    problems: list[str] = []
+    for rel in _tracked_files():
+        if not rel.startswith("modulus/") or not rel.endswith(".py"):
+            continue
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        problems.extend(_check_import_boundaries(rel, path.read_text(encoding="utf-8")))
     assert not problems, "\n".join(problems)
 
 

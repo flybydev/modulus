@@ -208,18 +208,6 @@ How to work through them:
   Done when: those tests pass, the template's `modulus.toml` documents `CHECK_COMMANDS` in a
   comment, the README's `modulus code` section explains it, and the version bump is minor.
 
-- **V6. Import boundaries.** Add a test in `tests/test_conventions.py` that parses every module's
-  imports with `ast` (imports inside functions count too) and enforces these layers:
-  `modulus/core/models/` imports nothing from `modulus.core.resources`, `modulus.core.build`,
-  `modulus.cli` or `modulus.editor`; nothing under `modulus/core/` imports `modulus.cli` or
-  `modulus.editor`; nothing outside `modulus/templates/` imports from it; LLM adapters in
-  `modulus/core/resources/llm/` import only `messages`, `prices`, their own provider, the standard
-  library and their SDK. Write the test, run it, and look at what it finds before deciding: fix
-  cheap violations, and record the rest in an explicit allowlist of `(importer, imported)` pairs,
-  each with a comment. New violations fail.
-  Done when: the test passes, and AGENTS.md's "How a request runs" states the layers in two or three
-  sentences and points to the test.
-
 - **V7. Property-based tests of the flow engine.** Add `hypothesis` to the `dev` extra and write
   `tests/test_flow_properties.py`. A Hypothesis strategy builds flows as TOML text and loads them with
   `TomlParser`, so parsing is covered too. Each flow has 1 to 8 `function` steps with `next` edges

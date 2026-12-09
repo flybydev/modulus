@@ -53,6 +53,13 @@ applications built from the features below, and the best worked example of them.
    nested under the caller's). LLM adapters only translate the neutral types in
    `core/resources/llm/messages.py` to and from their provider's format.
 
+Import boundaries between layers are enforced by `tests/test_conventions.py::test_import_boundaries`:
+`core/models/` does not import `core/resources/`, `core/build.py`, `cli/`, or `editor/`; `core/`
+does not import `cli/` or `editor/`; nothing outside `templates/` imports from `modulus.templates`;
+and LLM adapters in `core/resources/llm/` import only `messages`, `prices`, `llm`, their own
+provider, the standard library, and their SDK (plus reviewed exceptions in
+`IMPORT_BOUNDARY_ALLOWLIST`).
+
 ## Where things live
 
 | Area | Files |

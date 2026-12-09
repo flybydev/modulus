@@ -6,7 +6,7 @@ from typing import Any
 
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
-from modulus.core.resources.provider import AnthropicProvider
+from modulus.core.resources.provider.anthropic_provider import AnthropicProvider
 from modulus.core.resources.tool import ToolSpec
 
 SAMPLING_PARAMS = ("temperature", "top_p", "top_k")
