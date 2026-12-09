@@ -255,17 +255,22 @@ def _tree_state() -> str:
 
 _rex_panes: set = set()
 
+def _var_raw(name: str):
+    """The raw value from [vars] in modulus.toml (preserving lists, etc.), or None if unset."""
+    import tomlkit
+    try:
+        with open("modulus.toml", encoding="utf-8") as f:
+            return tomlkit.parse(f.read()).unwrap().get("vars", {}).get(name)
+    except (OSError, ValueError, tomlkit.exceptions.ParseError):
+        return None
+
+
 def _var(name: str, keep_empty: bool = False) -> str | None:
     """
     A value from the coder's project [vars] (modulus.toml in the folder modulus runs in): None when it isn't
     set, and when it's empty too unless `keep_empty` (for settings where "" means "off").
     """
-    import tomlkit
-    try:
-        with open("modulus.toml", encoding="utf-8") as f:
-            value = tomlkit.parse(f.read()).unwrap().get("vars", {}).get(name)
-    except (OSError, ValueError, tomlkit.exceptions.ParseError):
-        return None
+    value = _var_raw(name)
     if value is None or (value == "" and not keep_empty):
         return None
     return str(value)

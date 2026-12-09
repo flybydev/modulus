@@ -294,6 +294,7 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` | Where each key is: `@env:NAME`, `@file:path` or `@file:path#NAME`. Empty: the provider's usual environment variable. |
 | `GCP_PROJECT`, `GCP_LOCATION` | For Vertex AI. |
 | `TEST_COMMAND` | How to run the repository's tests (empty: found from its files). |
+| `CHECK_COMMANDS` | Static-check commands run before tests on changed files (empty: detected from project configs such as `ruff`, `pyright`, `mypy`, `tsc`, `eslint`; `CODER_CHECK_COMMANDS` overrides it). |
 | `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests and docs not counted; `0` never), and how many times per request (1). |
 | `WEB_FETCH` | `ask` (once per site), `allow` or `off`. |
 | `SANDBOX` | `on` to run commands in the operating system's sandbox. |

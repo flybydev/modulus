@@ -53,7 +53,7 @@ def _git_safe(args: list[str]) -> bool:
 def _python_safe(args: list[str]) -> bool:
     # Tests and compile checks; running a script or `-c` code is anything at all, so it asks
     return args[:2] in (["-m", "pytest"], ["-m", "unittest"], ["-m", "py_compile"], ["-m", "compileall"],
-                        ["-m", "mypy"], ["-m", "ruff"]) or args[:1] == ["--version"]
+                        ["-m", "mypy"], ["-m", "ruff"], ["-m", "pyright"]) or args[:1] == ["--version"]
 
 
 SAFE_COMMANDS = {
@@ -66,6 +66,7 @@ SAFE_COMMANDS = {
     "python": _python_safe,
     "python3": _python_safe,
     "npm": lambda a: a[:1] == ["test"] or (a[:1] == ["run"] and a[1:2] and a[1] in TEST_WORDS),
+    "npx": lambda a: a[:1] and a[0] in ("tsc", "eslint"),
     "go": lambda a: a[:1] and a[0] in ("test", "build", "vet", "fmt"),
     "cargo": lambda a: a[:1] and a[0] in ("test", "build", "check", "clippy", "fmt"),
     "uv": lambda a: a[:1] == ["run"] and _segment_safe(a[1:]),

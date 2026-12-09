@@ -343,6 +343,75 @@ def test_quick_weakening_a_test_escalates_to_lead(coder, repo):
     assert "weakened tests" in handed_over and "tests/test_calc.py:5" in handed_over
 
 
+def test_static_check_new_finding_sends_lead_back_and_ignores_moved_baseline_finding(coder, repo, monkeypatch):
+    # A small fake linter that flags any line containing "UNUSED" as F401
+    linter = repo / "fake_lint.py"
+    linter.write_text(
+        "#!/usr/bin/env python3\n"
+        "import pathlib, sys\n"
+        "targets = sys.argv[1:] or [str(p) for p in pathlib.Path('pkg').glob('*.py')]\n"
+        "found = False\n"
+        "for t in targets:\n"
+        "    for i, line in enumerate(pathlib.Path(t).read_text().splitlines(), 1):\n"
+        "        if 'UNUSED_OLD' in line:\n"
+        "            print(f'{t}:{i}:1: F401 `old` imported but unused')\n"
+        "            found = True\n"
+        "        if 'UNUSED_NEW' in line:\n"
+        "            print(f'{t}:{i}:1: F401 `new` imported but unused')\n"
+        "            found = True\n"
+        "sys.exit(1 if found else 0)\n"
+    )
+    linter.chmod(0o755)
+    (repo / "pkg" / "calc.py").write_text("# UNUSED_OLD\ndef add(a, b):\n    return a - b\n")
+    subprocess.run(["git", "add", "fake_lint.py", "pkg/calc.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add fake linter and pre-existing finding"], cwd=repo, check=True)
+    monkeypatch.setenv("CODER_CHECK_COMMANDS", f"{sys.executable} {linter}")
+
+    script, agents = coder
+    flow = script(
+        coder=[
+            # Move UNUSED_OLD down a line (should NOT count as new) and introduce UNUSED_NEW (SHOULD fail)
+            tool_call("read_file", path="pkg/calc.py"),
+            tool_call("edit_file", path="pkg/calc.py",
+                      old="# UNUSED_OLD\ndef add(a, b):\n    return a - b\n",
+                      new="\n# UNUSED_OLD\n# UNUSED_NEW\ndef add(a, b):\n    return a + b\n"),
+            "Fixed add",
+            # Second round: remove UNUSED_NEW, keep moved UNUSED_OLD -> should pass
+            tool_call("edit_file", path="pkg/calc.py",
+                      old="\n# UNUSED_OLD\n# UNUSED_NEW\ndef add(a, b):\n    return a + b\n",
+                      new="\n# UNUSED_OLD\ndef add(a, b):\n    return a + b\n"),
+            "Removed unused import",
+        ],
+    )
+    assert flow.run("@task fix add", session_id="s").output == "Removed unused import"
+    feedback = agents["coder"].llm.messages[3][-1].content
+    assert "pkg/calc.py | F401 | `new` imported but unused" in feedback
+    assert "pkg/calc.py | F401 | `old` imported but unused" not in feedback
+
+
+def test_static_check_missing_tool_is_skipped_with_note(coder, repo, monkeypatch):
+    monkeypatch.setenv("CODER_CHECK_COMMANDS", "nonexistent_linter_xyz check")
+    script, _ = coder
+    flow = script(
+        coder=[
+            tool_call("read_file", path="pkg/calc.py"),
+            tool_call("edit_file", path="pkg/calc.py", old="return a - b", new="return a + b"),
+            "Fixed add",
+        ],
+    )
+    result = flow.run("@task fix add", session_id="s")
+    assert result.output == "Fixed add"
+    check_step = next(s for s in result.trace if s["step"] == "check")
+    assert "nonexistent_linter_xyz not installed (skipped)" in check_step["output"]
+
+
+def test_npx_static_check_commands_are_safe():
+    from code_tools.shell import command_is_safe
+    assert command_is_safe("npx tsc --noEmit")
+    assert command_is_safe("npx eslint src/app.js")
+    assert not command_is_safe("npx create-react-app foo")
+
+
 def test_adding_a_test_and_changing_code_goes_to_done(coder, repo):
     script, agents = coder
     flow = script(
