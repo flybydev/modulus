@@ -769,6 +769,34 @@ def test_run_tests_can_run_part_of_the_suite(repo):
     assert "snapshot" in code("run_tests")(changed=True)
 
 
+def test_run_tests_handles_slow_marker(repo):
+    from types import SimpleNamespace
+
+    (repo / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\npythonpath = ["."]\nmarkers = ["slow: slow tests"]\n'
+    )
+    (repo / "pkg/slow_mod.py").write_text("def val():\n    return 1\n")
+    (repo / "tests/test_slow_mod.py").write_text(
+        "import pytest\nfrom pkg.slow_mod import val\n\n"
+        "@pytest.mark.slow\ndef test_slow_only():\n    assert val() == 1\n"
+    )
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "slow"], cwd=repo, check=True)
+
+    # Explicit paths run @pytest.mark.slow tests
+    explicit = code("run_tests")(paths=["tests/test_slow_mod.py"])
+    assert "1 passed" in explicit
+    assert "slow tests skipped" not in explicit
+
+    # changed=True skips @pytest.mark.slow tests cleanly even when all tests in the file are slow
+    ctx = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
+    code("baseline")("change slow_mod", ctx)
+    (repo / "pkg/slow_mod.py").write_text("def val():\n    return 2\n")
+    changed_out = code("run_tests")(changed=True)
+    assert "1 slow tests skipped; run_tests with no arguments runs them" in changed_out
+    assert "failed (exit code 5)" not in changed_out
+
+
 def test_the_changed_modules_tests_run_first_and_a_failure_there_is_reported_at_once(repo):
     from types import SimpleNamespace
 

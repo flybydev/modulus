@@ -517,9 +517,28 @@ def test_one_chat_page_reaches_every_running_deployment():
 
 def test_branches_that_are_ready_together_run_at_the_same_time():
     import threading
-    import time
 
-    from tests.test_agent_tools import Slow
+    class SyncLLM(ScriptedLLM):
+        def __init__(self, *responses, barrier=None):
+            super().__init__(*responses)
+            self.barrier = barrier
+            self.threads = set()
+            self.lock = threading.Lock()
+            self.active = 0
+            self.max_active = 0
+
+        def chat(self, *args, **kwargs):
+            with self.lock:
+                self.threads.add(threading.current_thread().name)
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            try:
+                if self.barrier is not None:
+                    self.barrier.wait()
+                return super().chat(*args, **kwargs)
+            finally:
+                with self.lock:
+                    self.active -= 1
 
     fan = FlowConfig("fan", start=["split"], steps={
         "split": StepConfig("split", "split", next=["left", "right"]),
@@ -527,12 +546,12 @@ def test_branches_that_are_ready_together_run_at_the_same_time():
         "right": StepConfig("right", "right", next=["join"]),
         "join": StepConfig("join", "join"),
     })
-    team = {"split": Agent("split", ScriptedLLM("S")), "left": Agent("left", Slow("L", seconds=0.08)),
-            "right": Agent("right", Slow("R", seconds=0.08)), "join": Agent("join", ScriptedLLM("J"))}
+    barrier = threading.Barrier(2, timeout=2.0)
+    team = {"split": Agent("split", ScriptedLLM("S")), "left": Agent("left", SyncLLM("L", barrier=barrier)),
+            "right": Agent("right", SyncLLM("R", barrier=barrier)), "join": Agent("join", ScriptedLLM("J"))}
     events = []
-    started = time.monotonic()
     result = Flow(fan, team).run("go", on_event=events.append)
-    assert result.output == "J" and time.monotonic() - started < 0.15
+    assert result.output == "J"
     # The trace and the join's input keep the file's order, whichever branch finished first
     assert [e["step"] for e in result.trace] == ["split", "left", "right", "join"]
     assert last_input(team["join"]) == "## Request\n\ngo\n\n## From left\n\nL\n\n## From right\n\nR"
@@ -540,19 +559,49 @@ def test_branches_that_are_ready_together_run_at_the_same_time():
 
     # parallel = false: one at a time, as before
     fan.params["parallel"] = False
-    team["left"].llm.responses, team["right"].llm.responses = ["L"], ["R"]
+    order_lock = threading.Lock()
+    active = [0]
+    max_active = [0]
+    seq_events = []
+
+    class TrackingLLM(ScriptedLLM):
+        def __init__(self, label, *responses):
+            super().__init__(*responses)
+            self.label = label
+
+        def chat(self, *args, **kwargs):
+            with order_lock:
+                active[0] += 1
+                max_active[0] = max(max_active[0], active[0])
+                seq_events.append(("start", self.label))
+            try:
+                return super().chat(*args, **kwargs)
+            finally:
+                with order_lock:
+                    seq_events.append(("end", self.label))
+                    active[0] -= 1
+
+    team["left"] = Agent("left", TrackingLLM("left", "L"))
+    team["right"] = Agent("right", TrackingLLM("right", "R"))
     team["split"].llm.responses, team["join"].llm.responses = ["S"], ["J"]
-    started = time.monotonic()
     Flow(fan, team).run("go")
-    assert time.monotonic() - started >= 0.15
+    assert max_active[0] == 1
+    assert seq_events == [("start", "left"), ("end", "left"), ("start", "right"), ("end", "right")]
 
 
 def test_one_agent_can_run_in_two_steps_at_the_same_time():
-    from tests.test_agent_tools import Slow
+    import threading
+
+    barrier = threading.Barrier(2, timeout=2.0)
+
+    class BarrierLLM(ScriptedLLM):
+        def chat(self, *args, **kwargs):
+            barrier.wait()
+            return super().chat(*args, **kwargs)
 
     both = FlowConfig("both", start=["a", "b"], steps={
         "a": StepConfig("a", "worker"), "b": StepConfig("b", "worker")})
-    worker = Agent("worker", Slow("one", "two", seconds=0.05))
+    worker = Agent("worker", BarrierLLM("one", "two"))
     result = Flow(both, {"worker": worker}).run("go")
     assert sorted(e["output"] for e in result.trace) == ["one", "two"]
     assert [e["step"] for e in result.trace] == ["a", "b"]
@@ -560,29 +609,51 @@ def test_one_agent_can_run_in_two_steps_at_the_same_time():
 
 def test_requests_in_different_conversations_run_at_the_same_time(tmp_path):
     import threading
-    import time
 
-    from tests.test_agent_tools import Slow
+    class ConcurrencyLLM(ScriptedLLM):
+        def __init__(self, *responses):
+            super().__init__(*responses)
+            self.barrier = None
+            self.lock = threading.Lock()
+            self.active = 0
+            self.max_active = 0
+
+        def chat(self, *args, **kwargs):
+            with self.lock:
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+            try:
+                if self.barrier is not None:
+                    self.barrier.wait()
+                return super().chat(*args, **kwargs)
+            finally:
+                with self.lock:
+                    self.active -= 1
 
     parser = TomlParser()
-    team = {"a": Agent("a", Slow(*["ok"] * 6, seconds=0.08))}
+    llm = ConcurrencyLLM(*["ok"] * 6)
+    team = {"a": Agent("a", llm)}
     flows = {"f": Flow(parser.parse_flow_text("f", '[step.a]\nagent = "a"'), team)}
     config = parser.parse_deployment_text("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
     deployment = Deployment(config, flows, root=tmp_path)
 
-    def two(first, second):
+    def two(first, second, barrier=None):
+        llm.barrier = barrier
+        llm.max_active = 0
         threads = [threading.Thread(target=deployment.push, args=("chat", "hi", s)) for s in (first, second)]
-        started = time.monotonic()
         for t in threads:
             t.start()
         for t in threads:
             t.join()
-        return time.monotonic() - started
+        return llm.max_active
 
-    assert two("alice", "bob") < 0.15          # side by side
-    assert two("alice", "alice") >= 0.15       # one conversation takes turns
+    # Different conversations run side by side (both reach the barrier together)
+    assert two("alice", "bob", barrier=threading.Barrier(2, timeout=2.0)) == 2
+    # Same conversation takes turns
+    assert two("alice", "alice") == 1
+    # opt-out: one request at a time for the whole deployment
     config.params["one_at_a_time"] = True
-    assert two("alice", "bob") >= 0.15
+    assert two("alice", "bob") == 1
 
 
 def test_flow_isolation_worktree_parsing():

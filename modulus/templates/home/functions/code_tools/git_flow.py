@@ -344,7 +344,7 @@ OTHER_FAILED = [
     re.compile(r"^\s*●\s+(.+?)\s*$", re.MULTILINE),                         # jest: ● Parser › handles empty input
     re.compile(r"^\s*(?:FAIL|×|✗)\s+(\S+\.(?:test|spec)\.[jt]sx?\b.*?)\s*$", re.MULTILINE),   # vitest, jest files
 ]
-PYTEST_SUMMARY = re.compile(r"^=*\s*(.*\d+ (?:passed|failed|error|errors|skipped).*?)\s*=*$", re.MULTILINE)
+PYTEST_SUMMARY = re.compile(r"^=*\s*(.*\d+ (?:passed|failed|error|errors|skipped|deselected).*?)\s*=*$", re.MULTILINE)
 
 
 def _test_run() -> dict:
@@ -476,10 +476,18 @@ def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
             return "no tests found for the changed files: pass paths or keyword, or run run_tests without arguments"
     for name in files:
         _resolve(name)
+    skip_slow = changed and not paths
     args = " ".join(shlex.quote(f) for f in files) + (f" -k {shlex.quote(keyword)}" if keyword else "")
-    result = _run_tests_in(workspace(), f"{command} -m 'not slow' {args}".strip())
+    marker_arg = " -m 'not slow'" if skip_slow else ""
+    result = _run_tests_in(workspace(), f"{command}{marker_arg} {args}".strip())
+    deselected_match = re.search(r"\b(\d+) deselected\b", result["output"]) if skip_slow else None
+    deselected = int(deselected_match.group(1)) if deselected_match else 0
+    if skip_slow and result["code"] == 5 and deselected > 0:
+        result["ok"] = True
     before = _baseline.get(workspace(), {})
     lines = [f"$ {result['command']}", f"Result: {result['summary']}"]
+    if deselected > 0:
+        lines.append(f"{deselected} slow tests skipped; run_tests with no arguments runs them")
     if result["failing"] and "failing" in before:
         known_failing = set(before["failing"])
         new = sorted(set(result["failing"]) - known_failing)
