@@ -36,6 +36,7 @@ from modulus.core.resources.agent.loop import (
     worth_retrying,
 )
 from modulus.core.resources.agent.subagent import AgentTool
+from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 
 __all__ = [
     "Agent",

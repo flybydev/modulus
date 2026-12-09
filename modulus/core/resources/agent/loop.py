@@ -24,6 +24,7 @@ from modulus.core.resources.llm.prices import cost, money
 from modulus.core.resources.memory import ConversationMemory, Memory, Turn, VectorMemory
 from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
 from modulus.core.resources.agent.budget import Budget
+from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 
 # Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
 WORKSPACE_OVERRIDE: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("modulus_workspace", default=None)
@@ -146,13 +147,24 @@ class MemoryEvent:
     is_error: bool = False
 
 
+class _CombinedEvent:
+    """Read-only Event-like view that is set when any constituent event is set."""
+
+    def __init__(self, *events: Optional[threading.Event]):
+        self._events = [e for e in events if e is not None]
+
+    def is_set(self) -> bool:
+        return any(e.is_set() for e in self._events)
+
+
 class Agent:
     def __init__(self, name: str, llm: LLM, prompt: str = None, tools: Dict[str, Tool] = None,
                  max_iter: int = DEFAULT_MAX_ITER, memories: List[Memory] = None, remember: str = "exchanges",
                  today: bool = True, max_cost: Optional[float] = None,
                  context: Optional[Callable[[], str]] = None, compact_at: Optional[int] = None,
                  compact_llm: Optional[LLM] = None, turn_context: Optional[Callable[[], str]] = None,
-                 skills=None):
+                 skills=None, stall_timeout: Optional[float] = None,
+                 tool_timeout: Optional[float] = None):
         self.name = name
         self.llm = llm
         self.prompt = prompt
@@ -181,6 +193,11 @@ class Agent:
         # summarized by compact_llm when it has one (a cheaper model), else by its own
         self.compact_at = compact_at
         self.compact_llm = compact_llm
+        # Watchdog: warn after stall_timeout seconds with no progress, abort after 2 * stall_timeout
+        self.stall_timeout = stall_timeout
+        # Optional per-tool execution limit in seconds; None relies on the tool's own timeout / watchdog
+        self.tool_timeout = tool_timeout
+        self._watchdog: Optional[StallWatchdog] = None
         self.last_tool_calls: List[ToolCallRecord] = []
         self.last_memory_events: List[MemoryEvent] = []
         self.last_answered = False
@@ -338,6 +355,11 @@ class Agent:
         from modulus.core.resources.agent.subagent import AgentTool
 
         token = _running.set(self)
+        watchdog = self._watchdog
+        paused = False
+        if watchdog is not None and call.name == "ask_user":
+            watchdog.pause()
+            paused = True
         try:
             result = tool.call(call.arguments, caller=self) if isinstance(tool, AgentTool) else tool.call(call.arguments)
             return ToolResult(call.id, call.name, str(result), images=list(getattr(result, "images", None) or []),
@@ -352,6 +374,8 @@ class Agent:
             # Report tool failures to the model so it can recover, rather than crashing the task
             return ToolResult(call.id, call.name, f"Error: {type(e).__name__}: {e}", is_error=True)
         finally:
+            if paused and watchdog is not None:
+                watchdog.resume()
             _running.reset(token)
 
     def message(self, input_text: str, injected_prompt: str = None, session_id: Optional[str] = None,
@@ -504,12 +528,91 @@ class Agent:
                 self.last_warnings.append(text)
                 emit({"event": "warning", "text": text})
 
+        stall_cancel = threading.Event()
+        effective_cancel = (
+            _CombinedEvent(self.cancel, stall_cancel)
+            if self.cancel is not None
+            else (stall_cancel if self.stall_timeout else None)
+        )
+        watchdog: Optional[StallWatchdog] = None
+        if self.stall_timeout and self.stall_timeout > 0:
+            watchdog = StallWatchdog(
+                self.stall_timeout,
+                on_warn=lambda phase, elapsed: warn(
+                    f"no progress for {elapsed:.0f}s (stuck in {phase})"
+                ),
+                on_abort=lambda phase, elapsed: stall_cancel.set(),
+            )
+            self._watchdog = watchdog
+            watchdog.start()
+
+        try:
+            return self._loop_body(
+                messages, system, start, tool_specs, emit, context, max_turns,
+                repeats, warn, watchdog, effective_cancel,
+            )
+        finally:
+            if watchdog is not None:
+                watchdog.stop()
+            self._watchdog = None
+
+    def _loop_body(self, messages: List[Message], system: Optional[str], start: int,
+                   tool_specs: List[ToolSpec], emit: Callable[[Dict[str, Any]], None],
+                   context: Optional[int], max_turns: int, repeats: Dict[str, int],
+                   warn: Callable[[str], None], watchdog: Optional[StallWatchdog],
+                   effective_cancel: Any) -> Tuple[str, bool]:
         class _SteerNow(Exception):
             pass
+
+        def touch(phase: Optional[str] = None) -> None:
+            if watchdog is not None:
+                watchdog.touch(phase)
 
         def check():
             if self.cancel is not None and self.cancel.is_set():
                 raise Stopped()
+            if watchdog is not None and watchdog.stalled:
+                raise StallError(watchdog.stall_reason or f"stalled for {self.stall_timeout:g}s")
+
+        def run_guarded(fn: Callable, *args, timeout_limit: Optional[float] = None,
+                        tool_call: Optional[ToolCall] = None):
+            """Run fn(*args) in a daemon thread when a watchdog or timeout_limit is active,
+            polling check() so a hung LLM SDK or deadlocked tool cannot hang the agent."""
+            if watchdog is None and timeout_limit is None:
+                return fn(*args)
+            box: Dict[str, Any] = {}
+            done = threading.Event()
+            ctx = contextvars.copy_context()
+
+            def _worker():
+                try:
+                    box["value"] = ctx.run(fn, *args)
+                except BaseException as exc:
+                    box["error"] = exc
+                finally:
+                    done.set()
+
+            thread = threading.Thread(target=_worker, daemon=True)
+            thread.start()
+            deadline = time.monotonic() + timeout_limit if timeout_limit is not None else None
+            poll = 0.05
+            if watchdog is not None:
+                poll = min(poll, watchdog._poll)
+            if timeout_limit is not None:
+                poll = min(poll, max(0.01, timeout_limit / 4.0))
+            while not done.wait(poll):
+                check()
+                if deadline is not None and time.monotonic() >= deadline:
+                    if tool_call is not None:
+                        return ToolResult(
+                            tool_call.id, tool_call.name,
+                            f"Error: tool '{tool_call.name}' timed out after {timeout_limit:g}s",
+                            is_error=True,
+                        )
+                    raise TimeoutError(f"timed out after {timeout_limit:g}s")
+            if "error" in box:
+                raise box["error"]
+            return box["value"]
 
         def interject() -> bool:
             queued = drain_interjections()
@@ -524,6 +627,7 @@ class Agent:
             check()
             turn = {"turn": len(self.last_turns) + 1, "text": "", "calls": []}
             self.last_turns.append(turn)
+            touch(f"llm turn {turn['turn']}")
             emit({"event": "turn", "turn": turn["turn"], "max": max_turns})
             started = time.monotonic()
             extra = {}
@@ -533,10 +637,11 @@ class Agent:
                 if remaining <= 0:
                     raise TimeoutError(f"timed out after {self._timeout:g}s")
                 extra["timeout"] = remaining
-            # Stream when someone is watching (a chat with live progress), or could stop the request:
-            # a streamed reply can be cut off between tokens
-            if self.on_event or self.cancel is not None:
+            # Stream when someone is watching (a chat with live progress), could stop the request,
+            # or a stall watchdog is tracking token progress: a streamed reply can be cut off between tokens
+            if self.on_event or self.cancel is not None or watchdog is not None:
                 def on_delta(kind, text):
+                    touch()
                     check()
                     if steer_requested():
                         raise _SteerNow()
@@ -548,17 +653,19 @@ class Agent:
             llm = self.llm
             while True:
                 call = dict(extra)
-                if self.cancel is not None and _accepts(llm.chat, "cancel"):
-                    call["cancel"] = self.cancel
+                if effective_cancel is not None and _accepts(llm.chat, "cancel"):
+                    call["cancel"] = effective_cancel
                 try:
-                    response = llm.chat(messages, system=system, tools=tool_specs or None, **call)
+                    response = run_guarded(lambda: llm.chat(messages, system=system, tools=tool_specs or None, **call))
                     break
-                except (Stopped, _SteerNow):
+                except (Stopped, StallError, _SteerNow):
                     raise
                 except Exception as e:
                     # Stopping closes the connection under the request, which surfaces as a network error
                     if self.cancel is not None and self.cancel.is_set():
                         raise Stopped() from e
+                    if watchdog is not None and watchdog.stalled:
+                        raise StallError(watchdog.stall_reason or f"stalled for {self.stall_timeout:g}s") from e
                     # Each provider's own timeout error, as one kind of error
                     if deadline is not None and time.monotonic() >= deadline and not isinstance(e, TimeoutError):
                         raise TimeoutError(f"timed out after {self._timeout:g}s") from e
@@ -578,7 +685,13 @@ class Agent:
                         model_name = llm.get_model() if hasattr(llm, "get_model") else self.name
                         question = (f"Model call failed ({model_name}: {type(e).__name__}: {detail}). "
                                     f"How would you like to proceed?")
-                        choice = ask_user(question, ["Retry", "Stop"])
+                        if watchdog is not None:
+                            watchdog.pause()
+                        try:
+                            choice = ask_user(question, ["Retry", "Stop"])
+                        finally:
+                            if watchdog is not None:
+                                watchdog.resume()
                         if self.cancel is not None and self.cancel.is_set():
                             raise Stopped() from e
                         if choice.strip().lower() == "retry":
@@ -586,6 +699,7 @@ class Agent:
                         if choice.strip().lower() == "stop":
                             raise Stopped() from e
                     raise
+            touch("processing")
             if llm is not self.llm:
                 turn["model"] = llm.get_model()
             if response.thinking:
@@ -614,7 +728,19 @@ class Agent:
 
         def chat_raw(history: List[Message]):
             check()
-            response = self.llm.chat(history, system=system, tools=tool_specs or None)
+            touch("compaction")
+            call: Dict[str, Any] = {}
+            deadline = getattr(self, "_deadline", None)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"timed out after {self._timeout:g}s")
+                if _accepts(self.llm.chat, "timeout"):
+                    call["timeout"] = remaining
+            if effective_cancel is not None and _accepts(self.llm.chat, "cancel"):
+                call["cancel"] = effective_cancel
+            response = run_guarded(lambda: self.llm.chat(history, system=system, tools=tool_specs or None, **call))
+            touch("processing")
             dollars = cost(getattr(self.llm, "price", None), response.input_tokens, response.output_tokens,
                            response.cached_input_tokens, response.cache_write_tokens)
             if dollars:
@@ -656,14 +782,40 @@ class Agent:
                 for c in response.tool_calls)
             if together:
                 check()
+                touch(f"tools:{','.join(c.name for c in response.tool_calls)}")
                 for call in response.tool_calls:
                     emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, json.dumps(call.arguments))})
                 started = time.monotonic()
-                with ThreadPoolExecutor(max_workers=min(8, len(response.tool_calls))) as pool:
+                pool = ThreadPoolExecutor(max_workers=min(8, len(response.tool_calls)))
+                try:
                     # Copy context on the calling thread so worker threads inherit WORKSPACE_OVERRIDE,
                     # ORIGIN_WORKSPACE, ORIGIN_BRANCH, Budget, and asking() contextvars.
                     futures = [pool.submit(contextvars.copy_context().run, self._run_tool, c) for c in response.tool_calls]
-                    ran = [f.result() for f in futures]
+                    tool_deadline = time.monotonic() + self.tool_timeout if self.tool_timeout is not None else None
+                    poll = 0.05
+                    if watchdog is not None:
+                        poll = min(poll, watchdog._poll)
+                    if self.tool_timeout is not None:
+                        poll = min(poll, max(0.01, self.tool_timeout / 4.0))
+                    while not all(f.done() for f in futures):
+                        check()
+                        if tool_deadline is not None and time.monotonic() >= tool_deadline:
+                            break
+                        time.sleep(poll)
+                    ran = []
+                    for c, f in zip(response.tool_calls, futures):
+                        if f.done():
+                            ran.append(f.result())
+                        else:
+                            f.cancel()
+                            ran.append(ToolResult(
+                                c.id, c.name,
+                                f"Error: tool '{c.name}' timed out after {self.tool_timeout:g}s",
+                                is_error=True,
+                            ))
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
+                touch("processing")
             for i, call in enumerate(response.tool_calls):
                 check()
                 arguments = json.dumps(call.arguments, ensure_ascii=False) if call.arguments is not None else call.raw_arguments
@@ -672,9 +824,11 @@ class Agent:
                 elif steer_requested():
                     result = ToolResult(tool_call_id=call.id, content="Skipped: user interjected with a new message.", is_error=True)
                 else:
+                    touch(f"tool:{call.name}")
                     emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, arguments)})
                     started = time.monotonic()
-                    result = self._run_tool(call)
+                    result = run_guarded(self._run_tool, call, timeout_limit=self.tool_timeout, tool_call=call)
+                    touch("processing")
                 results.append(result)
                 emit({"event": "tool_done", "name": call.name, "is_error": result.is_error,
                       "result": _clip(result.content, EVENT_CHARS), "elapsed": round(time.monotonic() - started, 3),

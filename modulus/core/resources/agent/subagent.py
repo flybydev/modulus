@@ -102,8 +102,9 @@ class AgentTool(Tool):
         tree (including uncommitted edits and untracked files), then apply its diff back automatically.
         """
         base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
+        git_timeout = 60
         top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, timeout=git_timeout)
         if top.returncode != 0 or not top.stdout.strip():
             return agent.message(task, save=False, timeout=remaining)
         repo_root = top.stdout.strip()
@@ -111,7 +112,7 @@ class AgentTool(Tool):
             snap_oid = _snapshot_working_tree(repo_root)
         wt_dir = tempfile.mkdtemp(prefix="modulus-worktree-")
         added = subprocess.run(["git", "-C", repo_root, "worktree", "add", "--detach", wt_dir, snap_oid],
-                               capture_output=True, text=True)
+                               capture_output=True, text=True, timeout=git_timeout)
         if added.returncode != 0:
             shutil.rmtree(wt_dir, ignore_errors=True)
             raise RuntimeError(f"couldn't create git worktree: {added.stderr.strip() or added.stdout.strip()}")
@@ -120,23 +121,27 @@ class AgentTool(Tool):
         changed_files: List[str] = []
         try:
             reply = agent.message(task, save=False, timeout=remaining)
-            subprocess.run(["git", "-C", wt_dir, "add", "-N", "."], capture_output=True, text=True)
+            subprocess.run(["git", "-C", wt_dir, "add", "-N", "."],
+                           capture_output=True, text=True, timeout=git_timeout)
             diff_bytes = subprocess.run(["git", "-C", wt_dir, "diff", "--binary", snap_oid],
-                                        capture_output=True).stdout
+                                        capture_output=True, timeout=git_timeout).stdout
             names = subprocess.run(["git", "-C", wt_dir, "diff", "--name-only", snap_oid],
-                                   capture_output=True, text=True).stdout.strip()
+                                   capture_output=True, text=True, timeout=git_timeout).stdout.strip()
             if names:
                 changed_files = [line for line in names.splitlines() if line.strip()]
         finally:
             WORKSPACE_OVERRIDE.reset(token)
-            subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
-                           capture_output=True, text=True)
+            try:
+                subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
+                               capture_output=True, text=True, timeout=git_timeout)
+            except subprocess.TimeoutExpired:
+                pass
             shutil.rmtree(wt_dir, ignore_errors=True)
         if not diff_bytes.strip():
             return reply
         with _WORKTREE_APPLY_LOCK:
             applied = subprocess.run(["git", "-C", repo_root, "apply", "--binary"],
-                                     input=diff_bytes, capture_output=True)
+                                     input=diff_bytes, capture_output=True, timeout=git_timeout)
         if applied.returncode == 0:
             files_note = ", ".join(changed_files) if changed_files else "workspace"
             return f"{reply}\n\n[worktree changes applied: {files_note}]"

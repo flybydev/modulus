@@ -6,6 +6,7 @@ prompt = "@file:prompts/coder_triage.prompt"
 llm = "cheap"
 memory = ["triage"]
 max_tool_iterations = 1
+stall_timeout = 60
 
 # The provider and model come from modulus.toml's [vars] (PROVIDER_CHEAP, MODEL_CHEAP), set by
 # `modulus code` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;

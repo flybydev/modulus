@@ -585,9 +585,14 @@ class Flow:
         # With a copy of the context, so tools in it can still ask the person running the request (human.py)
         worker = threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True)
         worker.start()
-        worker.join(step.timeout)
-        if worker.is_alive():
-            raise TimeoutError(f"timed out after {step.timeout:g}s")
+        deadline = time.monotonic() + step.timeout
+        while worker.is_alive():
+            if cancel is not None and cancel.is_set():
+                raise Stopped()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"timed out after {step.timeout:g}s")
+            worker.join(min(0.1, remaining))
         if "error" in result:
             raise result["error"]
         return result["output"]

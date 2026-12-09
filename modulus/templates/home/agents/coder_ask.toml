@@ -14,6 +14,7 @@ max_tool_iterations = 25
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
 compact_at = 60000
+stall_timeout = 180
 
 # The provider and model come from modulus.toml's [vars] (PROVIDER_CHEAP, MODEL_CHEAP), set by
 # `modulus code` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;

@@ -406,6 +406,8 @@ def build_agent(name: str, config_data: Dict[str, Any], reuse_memories: Optional
         compact_at=agent_config.params.get("compact_at"),
         compact_llm=llms.get(agent_config.params["compact_llm"]) if agent_config.params.get("compact_llm") else None,
         skills=_skill_set(agent_config.params),
+        stall_timeout=agent_config.params.get("stall_timeout"),
+        tool_timeout=agent_config.params.get("tool_timeout"),
     )
     return agent, memories
 
