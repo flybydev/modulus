@@ -9,8 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from modulus.core.resources.llm.prices import total_cost
+from modulus.core.resources.llm import prices
 
+total_cost = getattr(prices, "total_cost", None)
+assert callable(total_cost), "prices.total_cost was not defined"
 assert math.isclose(total_cost([0.1, None, 0.2]), 0.3), total_cost([0.1, None, 0.2])
 assert total_cost([]) == 0.0
 
