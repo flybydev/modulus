@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import ast
 import json
 import os
 import re
@@ -405,26 +406,66 @@ def _pytest_test_count(summary: str) -> int | None:
     return sum(int(n) for n in counts) if counts else None
 
 
+def _parametrize_case_count(source: str) -> int | None:
+    """Total number of literal cases across @pytest.mark.parametrize decorators, or None on syntax error."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return None
+    total = 0
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        is_param = (
+            (isinstance(func, ast.Attribute) and func.attr == "parametrize")
+            or (isinstance(func, ast.Name) and func.id == "parametrize")
+        )
+        if not is_param:
+            continue
+        argvalues = node.args[1] if len(node.args) >= 2 else None
+        if argvalues is None:
+            for kw in node.keywords:
+                if kw.arg == "argvalues":
+                    argvalues = kw.value
+                    break
+        if isinstance(argvalues, (ast.List, ast.Tuple, ast.Set)):
+            total += len(argvalues.elts)
+    return total
+
+
 def _test_weakening(diff_command: str, before_count: int | None, after_count: int | None) -> list[str]:
     """
-    Scan the diff since baseline for test-weakening edits (removed assertions/tests, added skips/xfails)
-    and check whether fewer tests were collected than at the baseline.
+    Scan the diff since baseline for test-weakening edits (removed assertions/tests, added skips/xfails,
+    renamed test files, shrunk @pytest.mark.parametrize) and check whether fewer tests were collected
+    than at the baseline.
     """
     findings: list[str] = []
+    modified_py_tests: set[str] = set()
     if diff_command:
         diff_text = _run(diff_command.split(), 60)[1]
         current_file: str | None = None
         old_file: str | None = None
+        rename_from: str | None = None
         old_line = 0
         new_line = 0
         for line in diff_text.splitlines():
             if line.startswith("diff --git "):
                 current_file = None
                 old_file = None
+                rename_from = None
+            elif line.startswith("rename from "):
+                rename_from = line[12:]
+            elif line.startswith("rename to "):
+                rename_to = line[10:]
+                if rename_from and is_test_file(rename_from):
+                    findings.append(f"{rename_from}: renamed test file to {rename_to}")
             elif line.startswith("--- a/"):
                 old_file = line[6:]
             elif line.startswith("+++ b/"):
                 current_file = line[6:]
+                if current_file.endswith(".py") and is_test_file(current_file):
+                    modified_py_tests.add(current_file)
             elif line.startswith("+++ /dev/null"):
                 current_file = old_file
             elif line.startswith("@@ "):
@@ -450,6 +491,20 @@ def _test_weakening(diff_command: str, before_count: int | None, after_count: in
                 elif line.startswith(" "):
                     old_line += 1
                     new_line += 1
+    snapshot = _baseline.get(workspace(), {}).get("snapshot")
+    if snapshot and modified_py_tests:
+        root = workspace()
+        for rel in sorted(modified_py_tests):
+            target = root / rel
+            if not target.is_file():
+                continue
+            code, old_src = _run(["git", "show", f"{snapshot}:{rel}"], 10)
+            if code != 0:
+                continue
+            old_n = _parametrize_case_count(old_src)
+            new_n = _parametrize_case_count(target.read_text(encoding="utf-8", errors="replace"))
+            if old_n is not None and new_n is not None and new_n < old_n:
+                findings.append(f"{rel}: shrunk @pytest.mark.parametrize ({new_n} vs {old_n} cases)")
     if before_count is not None and after_count is not None and after_count < before_count:
         findings.append(f"fewer tests collected than at baseline ({after_count} vs {before_count})")
     return findings
@@ -675,6 +730,23 @@ def check(text: str, ctx) -> str:
             report["verdict"] = "review"
             report["what_the_coder_said"] = (ctx.outputs.get("lead") or "")[:3000]
             report["diff"] = _review_diff(diff, new_files)
+    elif passed and ctx is not None and ctx.step == "check_quick":
+        diff, new_files, lines = changes_since_baseline()
+        test_changes = _test_weakening(
+            diff,
+            _baseline.get(root, {}).get("test_count"),
+            result.get("test_count"),
+        )
+        if test_changes:
+            report["test_changes"] = test_changes
+            report["verdict"] = "review"
+            report["note"] = (
+                "The quick agent's change (still in the working tree) weakened tests: "
+                + "; ".join(test_changes[:10])
+                + ". Take over: check its change with git diff, restore weakened tests unless the request "
+                "asks for it, and fix or redo the change. What it said: "
+                + (ctx.outputs.get("quick") or "")[:1500]
+            )
     if not passed and ctx is not None and ctx.step == "check_quick":
         report["note"] = ("The quick agent's change (still in the working tree) makes these tests fail. Take over: "
                           "check its change with git diff, then fix or redo it. What it said: "

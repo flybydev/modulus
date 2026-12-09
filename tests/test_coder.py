@@ -283,6 +283,66 @@ def test_adding_a_skip_marker_sends_change_to_review(coder, repo):
     assert "test_changes" in review_prompt and "pytest.mark.skip" in review_prompt
 
 
+def test_renaming_test_file_sends_change_to_review(coder, repo):
+    (repo / "tests" / "test_extra.py").write_text("def test_extra():\n    assert True\n")
+    subprocess.run(["git", "add", "tests/test_extra.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add extra test"], cwd=repo, check=True)
+    script, agents = coder
+    flow = script(
+        coder=[
+            tool_call("run_command", command="git mv tests/test_extra.py tests/helpers_extra.py"),
+            "Renamed test file",
+        ],
+        coder_review=["Approved\n\nROUTE: approved"],
+    )
+    with asking(lambda q, c: "yes"):
+        assert flow.run("@task clean up tests", session_id="s").output == "Renamed test file"
+    assert len(agents["coder_review"].llm.messages) == 1
+    review_prompt = agents["coder_review"].llm.messages[0][-1].content
+    assert "test_changes" in review_prompt and "renamed test file" in review_prompt
+
+
+def test_shrinking_parametrize_sends_change_to_review(coder, repo):
+    (repo / "tests" / "test_param.py").write_text(
+        "import pytest\n\n\n@pytest.mark.parametrize('x', [1, 2, 3])\ndef test_positive(x):\n    assert x > 0\n"
+    )
+    subprocess.run(["git", "add", "tests/test_param.py"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "add parametrized test"], cwd=repo, check=True)
+    script, agents = coder
+    flow = script(
+        coder=[
+            tool_call("read_file", path="tests/test_param.py"),
+            tool_call("edit_file", path="tests/test_param.py", old="[1, 2, 3]", new="[1]"),
+            "Shrunk parametrize",
+        ],
+        coder_review=["Approved\n\nROUTE: approved"],
+    )
+    assert flow.run("@task adjust param test", session_id="s").output == "Shrunk parametrize"
+    assert len(agents["coder_review"].llm.messages) == 1
+    review_prompt = agents["coder_review"].llm.messages[0][-1].content
+    assert "test_changes" in review_prompt and "shrunk @pytest.mark.parametrize" in review_prompt
+
+
+def test_quick_weakening_a_test_escalates_to_lead(coder, repo):
+    script, agents = coder
+    flow = script(
+        coder_quick=[
+            tool_call("read_file", path="tests/test_calc.py"),
+            tool_call("edit_file", path="tests/test_calc.py", old="    assert add(2, 3) == 5\n", new="    pass\n"),
+            "Removed assertion",
+        ],
+        coder=[
+            tool_call("edit_file", path="tests/test_calc.py", old="    pass\n", new="    assert add(2, 3) == 5\n"),
+            tool_call("edit_file", path="pkg/calc.py", old="return a - b", new="return a + b"),
+            "Restored test and fixed add",
+        ],
+        coder_review=[],
+    )
+    assert flow.run("@quick fix add", session_id="s").output == "Restored test and fixed add"
+    handed_over = agents["coder"].llm.messages[0][-1].content
+    assert "weakened tests" in handed_over and "tests/test_calc.py:5" in handed_over
+
+
 def test_adding_a_test_and_changing_code_goes_to_done(coder, repo):
     script, agents = coder
     flow = script(
