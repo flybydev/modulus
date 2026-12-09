@@ -15,21 +15,24 @@ from __future__ import annotations
 import os
 import sys
 import threading
+from collections.abc import Callable
 
 _lock = threading.Lock()
 _warned: set[str] = set()
 
 
-def invariant(condition: bool, message: str) -> None:
-    """Assert an internal invariant; raise in strict mode, warn once and log otherwise."""
+def invariant(condition: bool, key: str, detail: str | Callable[[], str] | None = None) -> None:
+    """Assert an internal invariant; raise in strict mode, warn once per key and log otherwise."""
     if condition:
         return
+    resolved = detail() if callable(detail) else detail
+    message = f"{key}: {resolved}" if resolved else key
     if os.environ.get("MODULUS_STRICT") == "1":
         raise AssertionError(f"invariant failed: {message}")
     with _lock:
-        if message in _warned:
+        if key in _warned:
             return
-        _warned.add(message)
+        _warned.add(key)
     print(f"[modulus] warning: invariant failed: {message}", file=sys.stderr)
     from modulus.core.crash import record_crash
 

@@ -247,7 +247,8 @@ class Flow:
                     loop_counts[(name, target)] = count + 1
                     invariant(
                         loop_counts[(name, target)] < self.config.max_rounds,
-                        f"loop edge ({name} -> {target}) of flow '{self.name}' exceeded max_rounds ({self.config.max_rounds})",
+                        "flow loop edge exceeded max_rounds",
+                        lambda name=name, target=target: f"({name} -> {target}) of flow '{self.name}' (max_rounds={self.config.max_rounds})",
                     )
                 pending.setdefault(target, []).append(Arrival(name, text, error))
                 delivered.append(target)
@@ -349,7 +350,8 @@ class Flow:
             step_round = (name, entry["round"])
             invariant(
                 step_round not in finished_rounds,
-                f"step '{name}' of flow '{self.name}' finished twice in round {entry['round']}",
+                "flow step finished twice in the same round",
+                lambda name=name, r=entry["round"]: f"step '{name}' of flow '{self.name}' round {r}",
             )
             finished_rounds.add(step_round)
             if done.get("shared_agent") is not None and ran is not None:
@@ -435,12 +437,18 @@ class Flow:
                                 self.name, None, trace, stopped=True)
             batch = self._ready(pending) if parallel else [self._next_ready(pending)]
             batch = batch[:MAX_STEP_RUNS - steps_run]
+            active = set(pending) | set(batch)
             inboxes = [(name, pending.pop(name)) for name in batch]
             for name, inbox in inboxes:
-                invariant(bool(inbox), f"step '{name}' of flow '{self.name}' ran with no inputs")
                 invariant(
-                    not any(name in self.reach.get(other, ()) for other in pending),
-                    f"join step '{name}' of flow '{self.name}' ran with upstream step still pending",
+                    bool(inbox),
+                    "flow step ran with no inputs",
+                    lambda name=name: f"step '{name}' of flow '{self.name}'",
+                )
+                invariant(
+                    not any(name in self.reach.get(other, ()) for other in active if other != name),
+                    "join step ran with upstream step still pending",
+                    lambda name=name: f"step '{name}' of flow '{self.name}'",
                 )
             steps_run += len(inboxes)
             if len(inboxes) == 1:

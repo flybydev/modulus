@@ -22,18 +22,25 @@ class Budget:
         self._lock = threading.Lock()
 
     def charge(self, dollars: float) -> None:
-        invariant(dollars >= 0, f"budget charge must not be negative ({dollars})")
-        budget = self
+        invariant(dollars >= 0, "budget charge must not be negative", lambda: f"dollars={dollars}")
+        chain: list[Budget] = []
+        budget: Budget | None = self
         while budget is not None:
-            with budget._lock:
-                before = budget.spent
-                budget.spent += dollars
-                invariant(budget.spent >= before, f"budget spending decreased ({before} -> {budget.spent})")
+            chain.append(budget)
             budget = budget.parent
-        if self.parent is not None:
+        # Charge from root down to self so every ancestor's spent is updated before its child's,
+        # guaranteeing parent.spent >= child.spent under concurrent charges.
+        for b in reversed(chain):
+            with b._lock:
+                before = b.spent
+                b.spent += dollars
+                invariant(b.spent >= before, "budget spending decreased", lambda b=b, before=before: f"{before} -> {b.spent}")
+        parent = self.parent
+        if parent is not None:
             invariant(
-                self.parent.spent + 1e-12 >= self.spent,
-                f"parent budget spending ({self.parent.spent}) is less than child spending ({self.spent})",
+                parent.spent + 1e-12 >= self.spent,
+                "parent budget spending is less than child spending",
+                lambda parent=parent: f"parent={parent.spent}, child={self.spent}",
             )
 
     def exceeded(self) -> Optional["Budget"]:

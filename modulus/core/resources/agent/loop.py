@@ -179,15 +179,21 @@ class _TimerPause:
 def _check_tool_call_results(messages: list[Message]) -> None:
     """Verify every assistant tool call has exactly one matching tool result before the next model call."""
     for idx, msg in enumerate(messages):
-        if msg.role == "assistant" and msg.tool_calls:
-            expected_ids = [c.id for c in msg.tool_calls]
-            next_msg = messages[idx + 1] if idx + 1 < len(messages) else None
-            has_tool_msg = next_msg is not None and next_msg.role == "tool"
-            actual_ids = [r.tool_call_id for r in (next_msg.tool_results or [])] if has_tool_msg else []
-            invariant(
-                has_tool_msg and len(actual_ids) == len(expected_ids) and set(actual_ids) == set(expected_ids),
-                f"assistant tool calls {expected_ids} do not have exactly one result each before next model call (got {actual_ids})",
-            )
+        if msg.role != "assistant" or not msg.tool_calls:
+            continue
+        next_msg = messages[idx + 1] if idx + 1 < len(messages) else None
+        has_tool_msg = next_msg is not None and next_msg.role == "tool"
+        results = (next_msg.tool_results or []) if has_tool_msg else []
+        ok = (
+            has_tool_msg
+            and len(results) == len(msg.tool_calls)
+            and {r.tool_call_id for r in results} == {c.id for c in msg.tool_calls}
+        )
+        invariant(
+            ok,
+            "assistant tool calls do not have exactly one result each before next model call",
+            lambda msg=msg, results=results: f"expected={[c.id for c in msg.tool_calls]}, got={[r.tool_call_id for r in results]}",
+        )
 
 
 class Agent:

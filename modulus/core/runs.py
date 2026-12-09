@@ -103,7 +103,8 @@ class RunRecord:
                     allowed = ALLOWED_STATUS_TRANSITIONS.get(current, set())
                     invariant(
                         new_status in allowed,
-                        f"RunRecord '{self.id}' invalid status transition: {current!r} -> {new_status!r}",
+                        "RunRecord invalid status transition",
+                        lambda current=current, new_status=new_status: f"run={self.id!r} {current!r} -> {new_status!r}",
                     )
             self.data.update(values)
         self.save()
