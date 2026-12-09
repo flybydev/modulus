@@ -19,6 +19,8 @@ the cost and the whole trace (each step's turns, tool calls, timings), without t
 newest `keep_runs` (under [deployment]) are kept, so `modulus runs` can show what happened and
 `modulus replay` can run the same request again after a change.
 """
+from __future__ import annotations
+
 import builtins
 import json
 import os
