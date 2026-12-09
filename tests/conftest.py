@@ -78,6 +78,15 @@ def clean_modulus_cwd(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def strict_invariants(monkeypatch):
+    """Every test runs with runtime invariants in strict mode."""
+    from modulus.core.invariants import reset_warnings
+
+    monkeypatch.setenv("MODULUS_STRICT", "1")
+    reset_warnings()
+
+
+@pytest.fixture(autouse=True)
 def dump_tracebacks_on_hang():
     """Backstop for any test that hangs: dump all thread stacks after 120s."""
     faulthandler.dump_traceback_later(120)

@@ -128,7 +128,7 @@ cd examples/memory && modulus verify      # check a project without running it
 
 - **Static:** `ruff`, `pyright`, and `tests/test_conventions.py` (import boundaries, license headers, no secrets logged, TOML writes through `editor/document.py`, no emojis, and the replay-leak guard).
 - **Tests:** example tests, Hypothesis property tests (`tests/test_flow_properties.py`), fault injection (`tests/faults.py`, `tests/test_faults.py`), crash consistency (`tests/test_resume_properties.py`), recorded replays (`tests/replays/`, `tests/test_replays.py`), and golden files (`tests/golden/`, `tests/test_llm_golden.py`).
-- **Runtime:** the stall watchdog (`tests/test_watchdog.py`).
+- **Runtime:** the stall watchdog (`tests/test_watchdog.py`) and runtime invariants (`modulus/core/invariants.py`, `MODULUS_STRICT=1` in tests, `tests/test_invariants.py`).
 - **Evals:** `evals/coder.toml` (`modulus eval evals/coder.toml --runs 3`).
 
 Reach for checks in this order: a type or lint rule first, then a test, then an invariant, and a prompt rule last.

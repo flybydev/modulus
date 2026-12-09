@@ -5,6 +5,8 @@
 import threading
 from typing import Optional
 
+from modulus.core.invariants import invariant
+
 
 class Budget:
     """
@@ -20,11 +22,19 @@ class Budget:
         self._lock = threading.Lock()
 
     def charge(self, dollars: float) -> None:
+        invariant(dollars >= 0, f"budget charge must not be negative ({dollars})")
         budget = self
         while budget is not None:
             with budget._lock:
+                before = budget.spent
                 budget.spent += dollars
+                invariant(budget.spent >= before, f"budget spending decreased ({before} -> {budget.spent})")
             budget = budget.parent
+        if self.parent is not None:
+            invariant(
+                self.parent.spent + 1e-12 >= self.spent,
+                f"parent budget spending ({self.parent.spent}) is less than child spending ({self.spent})",
+            )
 
     def exceeded(self) -> Optional["Budget"]:
         """The innermost budget that's used up, or None."""

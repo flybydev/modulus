@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.crash import scrub_value
+from modulus.core.invariants import invariant
 from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
@@ -244,6 +245,10 @@ class Flow:
                             entry["gave_up"] = fallback
                         continue
                     loop_counts[(name, target)] = count + 1
+                    invariant(
+                        loop_counts[(name, target)] < self.config.max_rounds,
+                        f"loop edge ({name} -> {target}) of flow '{self.name}' exceeded max_rounds ({self.config.max_rounds})",
+                    )
                 pending.setdefault(target, []).append(Arrival(name, text, error))
                 delivered.append(target)
             return delivered
@@ -332,9 +337,21 @@ class Flow:
             return {"name": name, "step": step, "agent": ran, "shared_agent": agent if ran is not None else None,
                     "where": where, "entry": entry, "reply": reply, "failure": failure}
 
+        finished_rounds: set[tuple[str, int]] = {
+            (e["step"], e["round"])
+            for e in trace
+            if e.get("step") is not None and e.get("round") is not None
+        }
+
         def finish(done: dict[str, Any]) -> FlowResult | None:
             """Send a step's answer (or error) on, in the order steps would have run one at a time. A result ends the flow."""
             name, step, ran, where, entry = done["name"], done["step"], done["agent"], done["where"], done["entry"]
+            step_round = (name, entry["round"])
+            invariant(
+                step_round not in finished_rounds,
+                f"step '{name}' of flow '{self.name}' finished twice in round {entry['round']}",
+            )
+            finished_rounds.add(step_round)
             if done.get("shared_agent") is not None and ran is not None:
                 done["shared_agent"].adopt(ran)
             reply, failure = done["reply"], done["failure"]
@@ -419,6 +436,12 @@ class Flow:
             batch = self._ready(pending) if parallel else [self._next_ready(pending)]
             batch = batch[:MAX_STEP_RUNS - steps_run]
             inboxes = [(name, pending.pop(name)) for name in batch]
+            for name, inbox in inboxes:
+                invariant(bool(inbox), f"step '{name}' of flow '{self.name}' ran with no inputs")
+                invariant(
+                    not any(name in self.reach.get(other, ()) for other in pending),
+                    f"join step '{name}' of flow '{self.name}' ran with upstream step still pending",
+                )
             steps_run += len(inboxes)
             if len(inboxes) == 1:
                 outcomes = [execute(*inboxes[0])]

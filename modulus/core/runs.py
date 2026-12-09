@@ -28,11 +28,19 @@ import time
 from pathlib import Path
 from typing import Any
 
+from modulus.core.invariants import invariant
 from modulus.core.process import is_pid_alive as _alive
 
 RUNS_DIR = Path(".modulus") / "runs"
 # Statuses: "running" (in this or another process), "paused" (stopped), "failed" (a step failed), "done"
 RESUMABLE = ("paused", "failed", "interrupted")
+ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
+    "running": {"paused", "failed", "done", "interrupted"},
+    "paused": {"running"},
+    "interrupted": {"running"},
+    "failed": {"running"},
+    "done": set(),
+}
 # Unfinished runs kept per deployment, and for how long
 KEEP_RUNS = 50
 KEEP_DAYS = 14
@@ -88,6 +96,15 @@ class RunRecord:
 
     def set(self, **values) -> None:
         with self._lock:
+            if "status" in values:
+                current = self.status
+                new_status = values["status"]
+                if new_status != current:
+                    allowed = ALLOWED_STATUS_TRANSITIONS.get(current, set())
+                    invariant(
+                        new_status in allowed,
+                        f"RunRecord '{self.id}' invalid status transition: {current!r} -> {new_status!r}",
+                    )
             self.data.update(values)
         self.save()
 

@@ -51,4 +51,5 @@ Every command works on the project in the current folder when it has a `modulus.
 | `CODER_WORKSPACE` | The folder the coder works on, instead of the one it was started in. |
 | `CODER_TEST_COMMAND` | The coder's test command, over `TEST_COMMAND` in `modulus.toml`. |
 | `MODULUS_TERMINAL_STATUS` | `0` stops the terminal chat from reporting its status to terminals like Rex. |
+| `MODULUS_STRICT` | `1` turns runtime invariant checks (`modulus/core/invariants.py`) into `AssertionError` instead of warning once and recording a crash log. Enabled automatically during tests. |
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` | Provider credentials and settings, when the project doesn't say where they are. |
