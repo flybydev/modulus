@@ -5,13 +5,36 @@
 import datetime
 import re
 import zlib
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 from modulus.core.pdf.charts import Figure
 from modulus.core.pdf.writer import (
-    BLACK, BLUE, BODY_W, BOLD, FONTS, GREY, ITALIC, LIGHT, LINE,
-    MARGIN_BOTTOM, MARGIN_TOP, MARGIN_X, MONO, NAVY, NOTE, PAGE_H, PAGE_W,
-    REGULAR, WHITE, ZEBRA, Page, _literal, clean, text_width, wrap, wrap_rich,
+    BLACK,
+    BLUE,
+    BODY_W,
+    BOLD,
+    FONTS,
+    GREY,
+    ITALIC,
+    LINE,
+    MARGIN_BOTTOM,
+    MARGIN_TOP,
+    MARGIN_X,
+    MONO,
+    NAVY,
+    NOTE,
+    PAGE_H,
+    PAGE_W,
+    REGULAR,
+    WHITE,
+    ZEBRA,
+    Page,
+    _literal,
+    clean,
+    text_width,
+    wrap,
+    wrap_rich,
 )
 
 # ----------------------------
@@ -19,7 +42,7 @@ from modulus.core.pdf.writer import (
 # ----------------------------
 
 class Report:
-    def __init__(self, title: str, subtitle: str = "", meta: Optional[Dict[str, str]] = None,
+    def __init__(self, title: str, subtitle: str = "", meta: dict[str, str] | None = None,
                  approvals: Sequence[str] = ("Prepared by", "Reviewed by", "Approved by"),
                  notice: str = "", footer: str = ""):
         self.title, self.subtitle = title, subtitle
@@ -27,7 +50,7 @@ class Report:
         self.approvals = approvals
         self.notice = notice
         self.footer = footer
-        self.items: List[Tuple] = []
+        self.items: list[tuple] = []
 
     # -- content --
 
@@ -40,7 +63,7 @@ class Report:
     def bullets(self, items: Sequence[str], numbered: bool = False):
         self.items.append(("bullets", list(items), numbered))
 
-    def table(self, header: Sequence[str], rows: Sequence[Sequence[Any]], widths: Optional[Sequence[float]] = None,
+    def table(self, header: Sequence[str], rows: Sequence[Sequence[Any]], widths: Sequence[float] | None = None,
               size: float = 7.5):
         self.items.append(("table", list(header), [list(r) for r in rows], widths, size))
 
@@ -60,7 +83,7 @@ class Report:
         """Add Markdown: #-headings (from base_level), paragraphs, - and 1. lists, | tables |, > notes, ``` code."""
         lines = str(text or "").replace("\r", "").split("\n")
         i = 0
-        para: List[str] = []
+        para: list[str] = []
 
         def flush():
             if para:
@@ -71,14 +94,16 @@ class Report:
             line = lines[i].rstrip()
             stripped = line.strip()
             if not stripped:
-                flush(); i += 1
+                flush()
+                i += 1
                 continue
             if stripped.startswith("```"):
                 flush()
                 block = []
                 i += 1
                 while i < len(lines) and not lines[i].strip().startswith("```"):
-                    block.append(lines[i]); i += 1
+                    block.append(lines[i])
+                    i += 1
                 if not block or not re.match(r"^\s*[\[{]", block[0]):   # JSON for figures isn't shown
                     self.code("\n".join(block))
                 i += 1
@@ -120,7 +145,8 @@ class Report:
                 flush()
                 quote = []
                 while i < len(lines) and lines[i].strip().startswith(">"):
-                    quote.append(lines[i].strip().lstrip("> ").strip()); i += 1
+                    quote.append(lines[i].strip().lstrip("> ").strip())
+                    i += 1
                 self.note("Note", " ".join(quote))
                 continue
             para.append(stripped)
@@ -141,15 +167,15 @@ class Report:
 
 
 class _Layout:
-    def __init__(self, report: Report, toc_pages: Optional[Dict[int, int]]):
+    def __init__(self, report: Report, toc_pages: dict[int, int] | None):
         self.report = report
-        self.pages: List[Page] = []
-        self.heading_pages: Dict[int, int] = {}
+        self.pages: list[Page] = []
+        self.heading_pages: dict[int, int] = {}
         self.toc_pages = toc_pages
         self.y = 0.0
         self.figure_number = 0
         self.table_number = 0
-        self.headings: List[Tuple[int, str, str]] = []
+        self.headings: list[tuple[int, str, str]] = []
         self._number = [0, 0, 0]
         for item in report.items:
             if item[0] == "heading":
@@ -365,7 +391,7 @@ class _Layout:
         else:
             # Share the width by how much text each column holds, within limits
             lengths = [max([len(clean(header[c]))] + [len(clean(r[c])) if c < len(r) else 0 for r in rows]) for c in range(columns)]
-            weights = [min(max(l, 4), 60) for l in lengths]
+            weights = [min(max(length, 4), 60) for length in lengths]
             col_w = [BODY_W * w / sum(weights) for w in weights]
         pad = 4.0
         line_h = size + 2.6
@@ -420,7 +446,7 @@ class _Layout:
             page.text_right(PAGE_W - MARGIN_X, PAGE_H - 28, f"Page {n} of {total}", BOLD, 7.5, NAVY)
 
     def pdf(self) -> bytes:
-        objects: List[bytes] = []
+        objects: list[bytes] = []
 
         def add(body: bytes) -> int:
             objects.append(body)

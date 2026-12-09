@@ -6,13 +6,12 @@ import contextvars
 import queue
 import threading
 import uuid
-from typing import Any, Dict, List, Optional
 
 from google.genai import types
 
+from modulus.core.resources.llm.llm import LLM
+from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
 from modulus.core.resources.provider import GeminiProvider
-from modulus.core.resources.llm import LLM
-from modulus.core.resources.llm.messages import Message, LLMResponse, ToolCall
 from modulus.core.resources.tool import ToolSpec
 
 # Seconds to wait for the first part of a reply before sending the request again (`stall_timeout`; 0
@@ -55,9 +54,9 @@ class GeminiLLM(LLM):
         return self.model
 
     @staticmethod
-    def _to_contents(messages: List[Message]) -> List[types.Content]:
+    def _to_contents(messages: list[Message]) -> list[types.Content]:
         """Translate neutral messages into Gemini contents."""
-        out: List[types.Content] = []
+        out: list[types.Content] = []
         for msg in messages:
             if msg.role == "user":
                 parts = [types.Part(text=msg.content)]
@@ -92,7 +91,8 @@ class GeminiLLM(LLM):
             # Back-to-back turns with the same role become one, except that function results stay in a turn
             # of their own: Gemini refuses a turn mixing them with text (with "Requests ending with a model
             # turn are not supported"), as when the agent adds a note right after a round of results
-            results = lambda parts_: any(p.function_response for p in parts_)
+            def results(parts_):
+                return any(p.function_response for p in parts_)
             if out and out[-1].role == role and results(out[-1].parts) == results(parts):
                 out[-1] = types.Content(role=role, parts=list(out[-1].parts) + parts)
             else:
@@ -104,18 +104,18 @@ class GeminiLLM(LLM):
         return out
 
     @staticmethod
-    def _wire_id(call_id: str) -> Optional[str]:
+    def _wire_id(call_id: str) -> str | None:
         return None if call_id.startswith(LOCAL_ID_PREFIX) else call_id
 
     @staticmethod
-    def _to_tools(tools: List[ToolSpec]) -> List[types.Tool]:
+    def _to_tools(tools: list[ToolSpec]) -> list[types.Tool]:
         return [types.Tool(function_declarations=[
             types.FunctionDeclaration(name=t.name, description=t.description, parameters_json_schema=t.parameters)
             for t in tools
         ])]
 
-    def build_config(self, system: Optional[str], tools: Optional[List[ToolSpec]], stream: bool,
-                     timeout: Optional[float]) -> types.GenerateContentConfig:
+    def build_config(self, system: str | None, tools: list[ToolSpec] | None, stream: bool,
+                     timeout: float | None) -> types.GenerateContentConfig:
         thinking = {k: self.params[k] for k in ("thinking_level", "thinking_budget") if self.params.get(k) is not None}
         # `effort` (the name every adapter takes) is Gemini's thinking level, unless that's set itself
         if "thinking_level" not in thinking and self.params.get("effort") in GEMINI_LEVELS:
@@ -141,8 +141,8 @@ class GeminiLLM(LLM):
             http_options=types.HttpOptions(timeout=int(timeout * 1000)) if timeout is not None else None,
         )
 
-    def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None, on_delta=None, timeout=None) -> LLMResponse:
+    def chat(self, messages: list[Message], system: str | None = None,
+             tools: list[ToolSpec] | None = None, on_delta=None, timeout=None) -> LLMResponse:
         request = dict(model=self.model, contents=self._to_contents(messages),
                        config=self.build_config(system, tools, on_delta is not None, timeout))
         response = self._attempts(request, on_delta)
@@ -178,7 +178,7 @@ class GeminiLLM(LLM):
         finish_reason, usage = None, None
         # Always streamed, read in a thread so a reply that doesn't start within `stall` seconds can be
         # given up on (the thread is left to finish, or fail, on its own)
-        chunks: "queue.Queue" = queue.Queue()
+        chunks: queue.Queue = queue.Queue()
         abandon = threading.Event()
 
         def read():

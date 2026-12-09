@@ -5,7 +5,6 @@
 import os
 import shutil
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 PROJECT = """# ============================
 # Modulus project
@@ -168,10 +167,10 @@ def init(directory: str):
 HOME_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "home"
 
 
-def _section(text: str, name: str) -> Optional[Tuple[int, int]]:
+def _section(text: str, name: str) -> tuple[int, int] | None:
     """The [name] table's lines in text, as (first line after its header, line after its end), or None."""
     lines = text.splitlines()
-    start = next((i for i, l in enumerate(lines) if l.strip() == f"[{name}]"), None)
+    start = next((i for i, line in enumerate(lines) if line.strip() == f"[{name}]"), None)
     if start is None:
         return None
     end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
@@ -181,7 +180,7 @@ def _section(text: str, name: str) -> Optional[Tuple[int, int]]:
     return start + 1, end
 
 
-def merge_settings(current: str, template: str) -> Optional[Tuple[str, List[str]]]:
+def merge_settings(current: str, template: str) -> tuple[str, list[str]] | None:
     """
     Add what a newer home template's modulus.toml has and this one lacks: each [vars] entry (with
     the comment above it), and the [prices] and [setup] tables. Values already set are kept as they are.
@@ -193,13 +192,13 @@ def merge_settings(current: str, template: str) -> Optional[Tuple[str, List[str]
     want = tomlkit.parse(template)
     lines = current.rstrip("\n").splitlines()
     template_lines = template.splitlines()
-    added: List[str] = []
+    added: list[str] = []
 
     missing = [k for k in want.get("vars", {}) if k not in have.get("vars", {})]
     if missing:
         block = []
         for key in missing:
-            at = next(i for i, l in enumerate(template_lines) if l.split("=")[0].strip().strip('"') == key)
+            at = next(i for i, line in enumerate(template_lines) if line.split("=")[0].strip().strip('"') == key)
             first = at
             while first > 0 and template_lines[first - 1].lstrip().startswith("#"):
                 first -= 1
@@ -225,7 +224,7 @@ def merge_settings(current: str, template: str) -> Optional[Tuple[str, List[str]
             added.append(f"[{table}]")
 
     if "profile" in want and "profile" not in have:
-        starts = [i for i, l in enumerate(template_lines) if l.strip().startswith("[profile.")]
+        starts = [i for i, line in enumerate(template_lines) if line.strip().startswith("[profile.")]
         if starts:
             first = starts[0]
             while first > 0 and template_lines[first - 1].lstrip().startswith("#"):
@@ -242,7 +241,7 @@ def merge_settings(current: str, template: str) -> Optional[Tuple[str, List[str]
     return ("\n".join(lines).rstrip("\n") + "\n", added) if added else None
 
 
-def gcp_project() -> Optional[str]:
+def gcp_project() -> str | None:
     """The Google Cloud project this machine's credentials point at: GOOGLE_CLOUD_PROJECT, the ADC file, or gcloud's."""
     import configparser
     import json
@@ -261,7 +260,7 @@ def gcp_project() -> Optional[str]:
     return config.get("core", "project", fallback=None) or None
 
 
-def _fill_gcp_project(path: Path) -> Optional[str]:
+def _fill_gcp_project(path: Path) -> str | None:
     """Set an empty GCP_PROJECT in modulus.toml to the project the machine's credentials name, if there is one."""
     text = path.read_text(encoding="utf-8")
     project = gcp_project() if 'GCP_PROJECT = ""' in text else None

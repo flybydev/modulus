@@ -29,8 +29,9 @@ import re
 import types
 import typing
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Union
 
 TOOL_NAME_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
@@ -53,11 +54,11 @@ class ToolArgumentError(ValueError):
 class ToolSpec:
     name: str
     description: str
-    parameters: Dict[str, Any] = field(
+    parameters: dict[str, Any] = field(
         default_factory=lambda: {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
     )
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "parameters": self.parameters}
 
 
@@ -65,8 +66,8 @@ class ToolSpec:
 # @function decorator
 # ---------------------------------------------------------------------------
 
-def function(description: Union[str, Callable, None] = None, *, name: Optional[str] = None,
-             params: Optional[Dict[str, str]] = None, read_only: bool = False):
+def function(description: str | Callable | None = None, *, name: str | None = None,
+             params: dict[str, str] | None = None, read_only: bool = False):
     """
     Mark a Python function as a tool. All of these work:
 
@@ -96,7 +97,7 @@ def function(description: Union[str, Callable, None] = None, *, name: Optional[s
 # JSON Schema generation from Python type hints
 # ---------------------------------------------------------------------------
 
-def type_to_schema(tp: Any) -> Dict[str, Any]:
+def type_to_schema(tp: Any) -> dict[str, Any]:
     """Convert a Python type hint into a JSON Schema fragment."""
     if tp is inspect.Parameter.empty or tp is Any:
         return {}
@@ -123,19 +124,19 @@ def type_to_schema(tp: Any) -> Dict[str, Any]:
         return {"anyOf": [type_to_schema(a) for a in args]}
 
     if origin is typing.Literal:
-        schema: Dict[str, Any] = {"enum": list(args)}
+        schema: dict[str, Any] = {"enum": list(args)}
         arg_types = {type(a) for a in args}
         if len(arg_types) == 1 and next(iter(arg_types)) in _PRIMITIVES:
             schema["type"] = _PRIMITIVES[next(iter(arg_types))]
         return schema
 
-    if origin in (list, List, tuple, set, frozenset) or tp in (list, tuple, set, frozenset):
+    if origin in (list, list, tuple, set, frozenset) or tp in (list, tuple, set, frozenset):
         schema = {"type": "array"}
         if args:  # list[T], set[T], tuple[T, ...] -> items: T
             schema["items"] = type_to_schema(args[0])
         return schema
 
-    if origin in (dict, Dict) or tp is dict:
+    if origin in (dict, dict) or tp is dict:
         schema = {"type": "object"}
         if len(args) == 2:
             schema["additionalProperties"] = type_to_schema(args[1])
@@ -156,7 +157,7 @@ def type_to_schema(tp: Any) -> Dict[str, Any]:
     return {}
 
 
-def _parse_docstring(doc: Optional[str]):
+def _parse_docstring(doc: str | None):
     """Split a Google-style docstring into (summary, {param: description})."""
     if not doc:
         return "", {}
@@ -165,7 +166,7 @@ def _parse_docstring(doc: Optional[str]):
     sections = re.split(r"^\s*(Args|Arguments|Parameters|Returns|Raises|Yields|Examples?):\s*$", doc, flags=re.M)
     summary = sections[0].strip()
 
-    param_docs: Dict[str, str] = {}
+    param_docs: dict[str, str] = {}
     for i in range(1, len(sections) - 1, 2):
         if sections[i] not in ("Args", "Arguments", "Parameters"):
             continue
@@ -181,7 +182,7 @@ def _parse_docstring(doc: Optional[str]):
     return summary, param_docs
 
 
-def function_spec(fn: Callable, name: Optional[str] = None, description: Optional[str] = None) -> ToolSpec:
+def function_spec(fn: Callable, name: str | None = None, description: str | None = None) -> ToolSpec:
     """Build a ToolSpec from a Python function's signature, type hints, and docstring."""
     doc_summary, doc_params = _parse_docstring(fn.__doc__)
     decorator_params = getattr(fn, "_tool_param_descriptions", {}) or {}
@@ -191,8 +192,8 @@ def function_spec(fn: Callable, name: Optional[str] = None, description: Optiona
     except Exception:
         hints = getattr(fn, "__annotations__", {})
 
-    properties: Dict[str, Any] = {}
-    required: List[str] = []
+    properties: dict[str, Any] = {}
+    required: list[str] = []
 
     for param in inspect.signature(fn).parameters.values():
         if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
@@ -245,7 +246,7 @@ _JSON_TYPE_CHECKS = {
 }
 
 
-def _validate(value: Any, schema: Dict[str, Any], path: str) -> Any:
+def _validate(value: Any, schema: dict[str, Any], path: str) -> Any:
     """Validate (and lightly coerce) `value` against a schema fragment. Returns the value to use."""
     if "anyOf" in schema:
         for option in schema["anyOf"]:
@@ -280,7 +281,7 @@ def _validate(value: Any, schema: Dict[str, Any], path: str) -> Any:
     return value
 
 
-def validate_arguments(arguments: Any, schema: Dict[str, Any], path: str = "arguments") -> Dict[str, Any]:
+def validate_arguments(arguments: Any, schema: dict[str, Any], path: str = "arguments") -> dict[str, Any]:
     if not isinstance(arguments, dict):
         raise ToolArgumentError(f"{path}: expected an object, got {type(arguments).__name__}")
 
@@ -326,16 +327,16 @@ class Tool(ABC):
         """Describe this tool to the model."""
 
     @abstractmethod
-    def run(self, arguments: Dict[str, Any]) -> Any:
+    def run(self, arguments: dict[str, Any]) -> Any:
         """Execute the tool with already-validated arguments."""
 
-    def call(self, arguments: Dict[str, Any]) -> str:
+    def call(self, arguments: dict[str, Any]) -> str:
         """Validate model-supplied arguments, run the tool, and serialize the result."""
         validated = validate_arguments(arguments, self.spec().parameters)
         return serialize_result(self.run(validated))
 
 
-def _enum_class(tp: Any) -> Optional[type]:
+def _enum_class(tp: Any) -> type | None:
     """Return the Enum class inside a hint like `Unit`, `Optional[Unit]`, or `Annotated[Unit, ...]`."""
     origin = typing.get_origin(tp)
     if origin is typing.Annotated:
@@ -347,7 +348,7 @@ def _enum_class(tp: Any) -> Optional[type]:
 
 
 class Function(Tool):
-    def __init__(self, name: str, fn: Callable, description: Optional[str] = None):
+    def __init__(self, name: str, fn: Callable, description: str | None = None):
         super().__init__(name)
         self.fn = fn
         self._spec = function_spec(fn, name=name, description=description)
@@ -365,7 +366,7 @@ class Function(Tool):
     def read_only(self) -> bool:
         return bool(getattr(self.fn, "_tool_read_only", False))
 
-    def run(self, arguments: Dict[str, Any]) -> Any:
+    def run(self, arguments: dict[str, Any]) -> Any:
         # The model sends enum *values*; hand the function real Enum members
         kwargs = {
             k: self._enum_params[k](v) if k in self._enum_params and v is not None else v

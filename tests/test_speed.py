@@ -16,9 +16,8 @@ from modulus.core.resources.flow import Flow
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.resources.tool import Function, function
-
-from tests.test_cost import PricedLLM
 from tests.fakes import ScriptedLLM
+from tests.test_cost import PricedLLM
 
 
 @function("Read slowly", read_only=True)

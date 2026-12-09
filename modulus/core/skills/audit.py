@@ -7,7 +7,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from modulus.core.skills.loader import Skill
@@ -24,7 +24,7 @@ _INVISIBLE_CHARS = frozenset({
 })
 
 # (severity, category, message, compiled_regex)
-_TEXT_RULES: List[Tuple[str, str, str, re.Pattern]] = [
+_TEXT_RULES: list[tuple[str, str, str, re.Pattern]] = [
     # Prompt injection & instruction override
     (
         "high", "prompt_injection",
@@ -126,20 +126,20 @@ class SecurityFinding:
     category: str
     file: str
     message: str
-    line: Optional[int] = None
+    line: int | None = None
     snippet: str = ""
 
 
 @dataclass
 class SkillAudit:
-    findings: List[SecurityFinding] = field(default_factory=list)
+    findings: list[SecurityFinding] = field(default_factory=list)
 
     @property
-    def high(self) -> List[SecurityFinding]:
+    def high(self) -> list[SecurityFinding]:
         return [f for f in self.findings if f.severity == "high"]
 
     @property
-    def medium(self) -> List[SecurityFinding]:
+    def medium(self) -> list[SecurityFinding]:
         return [f for f in self.findings if f.severity == "medium"]
 
     @property
@@ -172,7 +172,7 @@ class SkillAudit:
         return "\n".join(lines)
 
 
-def _has_invisible_unicode(text: str) -> Optional[Tuple[int, str]]:
+def _has_invisible_unicode(text: str) -> tuple[int, str] | None:
     """Return (1-based line, description) if text contains invisible/bidi/tag smuggling characters."""
     for lineno, line in enumerate(text.splitlines(), 1):
         for idx, ch in enumerate(line):
@@ -182,7 +182,7 @@ def _has_invisible_unicode(text: str) -> Optional[Tuple[int, str]]:
     return None
 
 
-def _scan_text(rel_file: str, text: str, findings: List[SecurityFinding]) -> None:
+def _scan_text(rel_file: str, text: str, findings: list[SecurityFinding]) -> None:
     inv = _has_invisible_unicode(text)
     if inv is not None:
         lineno, codepoint = inv
@@ -223,7 +223,7 @@ def _scan_text(rel_file: str, text: str, findings: List[SecurityFinding]) -> Non
                 ))
 
 
-def _symlink_escapes(path: Path, root: Path) -> Optional[Path]:
+def _symlink_escapes(path: Path, root: Path) -> Path | None:
     """Return the resolved target if `path` is a symlink pointing outside `root`, else None."""
     if not path.is_symlink():
         return None
@@ -238,7 +238,7 @@ def _symlink_escapes(path: Path, root: Path) -> Optional[Path]:
 
 def audit_skill(skill: "Skill") -> SkillAudit:
     """Scan a skill's SKILL.md and bundled files for prompt injection and malicious patterns."""
-    findings: List[SecurityFinding] = []
+    findings: list[SecurityFinding] = []
     root = skill.folder.resolve()
 
     # Check SKILL.md itself (including if it's an escaping symlink)
@@ -260,7 +260,7 @@ def audit_skill(skill: "Skill") -> SkillAudit:
 
     # Check every file and directory inside the skill folder (matching install_skill: skip only .git and .source)
     for dirpath, dirnames, filenames in os.walk(skill.folder):
-        keep_dirs: List[str] = []
+        keep_dirs: list[str] = []
         for d in sorted(dirnames):
             if d == ".git":
                 continue

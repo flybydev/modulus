@@ -4,13 +4,27 @@
 
 import difflib
 import re
-from typing import Callable, Type, TypeVar, Any, Dict, List, cast
+from collections.abc import Callable
+from typing import Any, TypeVar, cast
 
 from tomlkit import parse
 
-from modulus.core.models import (AgentConfig, ConditionConfig, DeploymentConfig, EdgeConfig, EmbeddingConfig,
-                                 FlowConfig, LLMConfig, MemoryConfig, NodeConfig, ProviderConfig, RouteConfig,
-                                 StepConfig, ToolConfig, VarsConfig)
+from modulus.core.models import (
+    AgentConfig,
+    ConditionConfig,
+    DeploymentConfig,
+    EdgeConfig,
+    EmbeddingConfig,
+    FlowConfig,
+    LLMConfig,
+    MemoryConfig,
+    NodeConfig,
+    ProviderConfig,
+    RouteConfig,
+    StepConfig,
+    ToolConfig,
+    VarsConfig,
+)
 from modulus.core.models.deployment import NODE_ALIASES, NODE_TYPES
 from modulus.core.models.flow import AGENT_STEP, DEFAULT_MAX_ROUNDS, FLOW_STEP
 
@@ -32,8 +46,8 @@ def _get_required_opt_typed(
         block_type: str,
         block_name: str,
         opt_tag: str,
-        block: Dict[str, Any],
-        expected_type: Type[T]
+        block: dict[str, Any],
+        expected_type: type[T]
 ) -> T:
     value = block.get(opt_tag)
     if value is None:
@@ -47,7 +61,7 @@ def _get_required_opt_typed(
     return cast(T, value)
 
 
-def _names(value: Any, owner: str, key: str) -> List[str]:
+def _names(value: Any, owner: str, key: str) -> list[str]:
     """A name or a list of names (agent.memory, flow.start, step.next)."""
     if value is None:
         return []
@@ -64,9 +78,9 @@ def _warn_unknown(section: str, known, path: str) -> None:
     print(f"[modulus] warning: ignoring unknown section [{section}] in {path}{hint}")
 
 
-class TomlParser():
+class TomlParser:
     def __init__(self) -> None:
-        self.resource_parsers: Dict[str, Callable[[str, Dict[str, Any]], Any]] = {
+        self.resource_parsers: dict[str, Callable[[str, dict[str, Any]], Any]] = {
             "embedding": self.parse_embedding_block,
             "llm": self.parse_llm_block,
             "memory": self.parse_memory_block,
@@ -74,7 +88,7 @@ class TomlParser():
             "tool": self.parse_tool_block,
         }
 
-    def parse_provider_block(self, name: str, block: Dict[str, Any]) -> ProviderConfig:
+    def parse_provider_block(self, name: str, block: dict[str, Any]) -> ProviderConfig:
         """
         Parse a single [provider.<name>] block into an ProviderConfig instance.
         """
@@ -91,7 +105,7 @@ class TomlParser():
             params=params
         )
 
-    def parse_llm_block(self, name: str, block: Dict[str, Any]) -> LLMConfig:
+    def parse_llm_block(self, name: str, block: dict[str, Any]) -> LLMConfig:
         """
         Parse a single [llm.<name>] block into an LLMConfig instance.
         """
@@ -112,7 +126,7 @@ class TomlParser():
             params=params
         )
 
-    def parse_embedding_block(self, name: str, block: Dict[str, Any]) -> EmbeddingConfig:
+    def parse_embedding_block(self, name: str, block: dict[str, Any]) -> EmbeddingConfig:
         """
         Parse a single [embedding.<name>] block into an EmbeddingConfig instance.
         """
@@ -128,7 +142,7 @@ class TomlParser():
             params=params
         )
 
-    def parse_memory_block(self, name: str, block: Dict[str, Any]) -> MemoryConfig:
+    def parse_memory_block(self, name: str, block: dict[str, Any]) -> MemoryConfig:
         """
         Parse a single [memory.<name>] block into an MemoryConfig instance.
         """
@@ -148,7 +162,7 @@ class TomlParser():
             params=params
         )
 
-    def parse_tool_block(self, name: str, block: Dict[str, Any]) -> ToolConfig:
+    def parse_tool_block(self, name: str, block: dict[str, Any]) -> ToolConfig:
         """
         Parse a single [tool.name] block into an ToolConfig instance.
         """
@@ -162,14 +176,14 @@ class TomlParser():
             params=params
         )
 
-    def parse_vars_block(self, block: Dict[str, Any]) -> VarsConfig:
+    def parse_vars_block(self, block: dict[str, Any]) -> VarsConfig:
         """
         Parse the [vars] block (treated as a single-entry config).
         """
         return VarsConfig(values=dict(block))
 
 
-    def parse_agent_block(self, name: str, block: Dict[str, Any]) -> AgentConfig:
+    def parse_agent_block(self, name: str, block: dict[str, Any]) -> AgentConfig:
         """
         Parse the [agent] table of agents/<name>.toml into an AgentConfig instance.
         """
@@ -261,7 +275,7 @@ class TomlParser():
             condition=condition,
         )
 
-    def parse_step_block(self, name: str, block: Dict[str, Any]) -> StepConfig:
+    def parse_step_block(self, name: str, block: dict[str, Any]) -> StepConfig:
         """
         Parse a [step.<name>] block of a flow file into a StepConfig instance. A step runs an agent
         (`agent = "..."`), another flow (`flow = "..."`) or a node type (`type = "http"`, with that
@@ -357,7 +371,7 @@ class TomlParser():
             params={k: v for k, v in settings.items() if k not in known_keys},
         )
 
-    def parse_node_block(self, node_type: str, name: str, block: Dict[str, Any]) -> NodeConfig:
+    def parse_node_block(self, node_type: str, name: str, block: dict[str, Any]) -> NodeConfig:
         return NodeConfig(
             name=name,
             type=node_type,
@@ -373,7 +387,7 @@ class TomlParser():
         settings = doc.get("deployment", {})
         if not isinstance(settings, dict):
             raise ValueError(f"[deployment] in {path} must be a table")
-        nodes: Dict[str, NodeConfig] = {}
+        nodes: dict[str, NodeConfig] = {}
         for section, blocks in doc.items():
             if section in NODE_TYPES or section in NODE_ALIASES:
                 for node_name, block in blocks.items():
@@ -396,7 +410,7 @@ class TomlParser():
             params={k: v for k, v in settings.items() if k not in known_keys},
         )
 
-    def parse_agent_text(self, name: str, text: str, path: str = "agent") -> Dict[str, Any]:
+    def parse_agent_text(self, name: str, text: str, path: str = "agent") -> dict[str, Any]:
         """
         Parse agents/<name>.toml. Returns {"agent": AgentConfig, "provider": {...}, "llm": {...}, ...}
         (the same shape the build functions take, one dict of blocks per section).
@@ -404,7 +418,7 @@ class TomlParser():
         doc = parse(text).unwrap()
         if "agent" not in doc or not isinstance(doc["agent"], dict):
             raise ValueError(f"{path} has no [agent] table")
-        results: Dict[str, Any] = {"agent": self.parse_agent_block(name, doc["agent"])}
+        results: dict[str, Any] = {"agent": self.parse_agent_block(name, doc["agent"])}
         for section, blocks in doc.items():
             if section == "agent":
                 continue

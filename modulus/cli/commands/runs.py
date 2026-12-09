@@ -9,7 +9,7 @@ to look at what happened, carry on one that stopped, or run one again after a ch
 import json
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from colorama import Fore, Style
 
@@ -27,12 +27,12 @@ def _store(project, name: str) -> RunStore:
     return RunStore(Path("."), name, config.params.get("keep_runs") if config is not None else None)
 
 
-def _elapsed(record: RunRecord) -> Optional[float]:
+def _elapsed(record: RunRecord) -> float | None:
     end = record.data.get("finished") or record.data.get("updated")
     return end - record.data["started"] if end and record.data.get("started") else None
 
 
-def _listed(store: RunStore, all_: bool, failed: bool) -> List[RunRecord]:
+def _listed(store: RunStore, all_: bool, failed: bool) -> list[RunRecord]:
     """The runs `modulus runs` lists: unfinished ones, failed ones, or all of them (numbered in this order)."""
     records = store.list()
     if failed:
@@ -40,7 +40,7 @@ def _listed(store: RunStore, all_: bool, failed: bool) -> List[RunRecord]:
     return records if all_ else [r for r in records if r.status in RESUMABLE]
 
 
-def _find(project, wanted: str, deployment: Optional[str] = None) -> Optional[Tuple[str, RunRecord]]:
+def _find(project, wanted: str, deployment: str | None = None) -> tuple[str, RunRecord] | None:
     """A run by id or the start of one: in the deployment named (where a number counts down its runs), or in any."""
     if deployment:
         record = _store(project, deployment).lookup(wanted)
@@ -52,7 +52,7 @@ def _find(project, wanted: str, deployment: Optional[str] = None) -> Optional[Tu
     return None
 
 
-def delete_runs(project, deployment: Optional[str], run_id: Optional[str], all_: bool, failed: bool) -> bool:
+def delete_runs(project, deployment: str | None, run_id: str | None, all_: bool, failed: bool) -> bool:
     """
     `modulus runs --delete`: remove one run (`<id>` or `<deployment> <id|number>`), or with a deployment and no
     run, every run its list would show (unfinished; --all every kept one; --failed the failed ones).
@@ -85,7 +85,7 @@ def delete_runs(project, deployment: Optional[str], run_id: Optional[str], all_:
     return True
 
 
-def runs(deployment: Optional[str] = None, run_id: Optional[str] = None, all_: bool = False,
+def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = False,
          failed: bool = False, output_format: str = "text", delete: bool = False) -> bool:
     """
     List runs: the unfinished ones (to resume), or every kept one with --all, or the failed ones. With an id
@@ -135,7 +135,7 @@ def runs(deployment: Optional[str] = None, run_id: Optional[str] = None, all_: b
     return True
 
 
-def _steps(steps: List[Dict[str, Any]], depth: int = 0):
+def _steps(steps: list[dict[str, Any]], depth: int = 0):
     """Every step, with how deeply it's nested (a flow step's flow has steps of its own)."""
     for step in steps:
         yield depth, step
@@ -188,7 +188,7 @@ def show_run(deployment: str, record: RunRecord, output_format: str = "text") ->
     return True
 
 
-def replay(run_id: str, deployment: Optional[str] = None) -> bool:
+def replay(run_id: str, deployment: str | None = None) -> bool:
     """Run a kept run's request again against the files as they are now, and show both answers."""
     from modulus.core.live import LiveDeployment, ReloadError
     from modulus.core.resources.runtime.terminal import duration
@@ -225,7 +225,7 @@ def replay(run_id: str, deployment: Optional[str] = None) -> bool:
     return event.error is None
 
 
-def resume(deployment: Optional[str] = None, run_id: Optional[str] = None) -> bool:
+def resume(deployment: str | None = None, run_id: str | None = None) -> bool:
     """Carry on with a run from the step it was on, showing its progress like the terminal chat."""
     from modulus.core.live import LiveDeployment, ReloadError
     from modulus.core.resources.runtime.terminal import TerminalChat

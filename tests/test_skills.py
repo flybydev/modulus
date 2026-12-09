@@ -12,10 +12,8 @@ import pytest
 
 from modulus.core.project import HOME_ENV
 from modulus.core.resources.agent import Agent
-from modulus.core.skills import SkillError, SkillSet, available, read_skill
-
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
-
+from modulus.core.skills import SkillError, SkillSet, available, read_skill
 from tests.fakes import ScriptedLLM
 
 
@@ -245,6 +243,7 @@ def test_fetch_install_update_remove_from_git_repo(tmp_path, home):
 
 def test_fetch_marketplace_json_notes_skipped_plugin_features(tmp_path):
     import json
+
     from modulus.core.skills import fetch_skills
 
     repo = tmp_path / "marketplace-repo"
@@ -266,6 +265,7 @@ def test_fetch_marketplace_json_notes_skipped_plugin_features(tmp_path):
 
 def test_cli_skill_add_list_update_remove(tmp_path, home, monkeypatch):
     from typer.testing import CliRunner
+
     from modulus.cli.main import app
 
     src_repo = tmp_path / "src"
@@ -297,6 +297,7 @@ def test_cli_skill_add_list_update_remove(tmp_path, home, monkeypatch):
 
 def test_coder_add_skill_asks_approval_and_becomes_immediately_loadable(tmp_path, home, monkeypatch):
     import importlib.util
+
     from modulus.core.resources.human import asking
     from modulus.core.skills import load_skill_tool
 
@@ -391,6 +392,7 @@ def test_load_skill_warns_on_risky_skill(tmp_path, home):
 
 def test_cli_skill_add_blocks_risky_and_verify_flags_it(tmp_path, home, monkeypatch):
     from typer.testing import CliRunner
+
     from modulus.cli.main import app
 
     monkeypatch.chdir(tmp_path)
@@ -454,6 +456,7 @@ def test_skill_update_blocks_newly_introduced_risk(tmp_path, home):
 
 def test_coder_add_skill_shows_security_warning_in_approval_prompt(tmp_path, home, monkeypatch):
     import importlib.util
+
     from modulus.core.resources.human import asking
 
     code_py = Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions" / "code.py"
@@ -519,6 +522,7 @@ def test_skillset_prompt_redacts_injection_in_description(tmp_path, home):
 
 def test_cli_skill_add_allow_risky_still_confirms_without_yes_and_verify_finds_repo_skills(tmp_path, home, monkeypatch):
     from typer.testing import CliRunner
+
     from modulus.cli.main import app
 
     monkeypatch.chdir(tmp_path)

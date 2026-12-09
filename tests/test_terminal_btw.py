@@ -4,16 +4,13 @@
 
 import importlib
 import io
-import json
 import threading
 import time
-from types import SimpleNamespace
 
 from rich.console import Console
 
-from modulus.core.resources.memory.conversation import LocalConversationMemory
-from modulus.core.resources.runtime.terminal import DONE, Activity, TerminalChat, append_log
-from tests.tui_helpers import _chat, _get_kb_handlers, _render_activity_to_text
+from modulus.core.resources.runtime.terminal import Activity, TerminalChat
+from tests.tui_helpers import _chat
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
 
@@ -107,7 +104,6 @@ def test_main_view_render_is_bounded_to_console_height():
 
 
 def test_esc_dismisses_btw_before_exiting_parallel_view():
-    from modulus.core.resources.runtime.terminal import TerminalChat
     chat = TerminalChat(object(), "chat", console=Console(file=io.StringIO(), force_terminal=False, color_system=None))
     chat._view.open_parallel(1)
     chat._view.open_btw(1, "side question")

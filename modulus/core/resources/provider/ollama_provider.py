@@ -2,11 +2,10 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from typing import Optional
 
 import ollama
 
-from modulus.core.resources.provider import Provider
+from modulus.core.resources.provider.provider import Provider
 
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
 # Seconds to wait for the list of models
@@ -14,7 +13,7 @@ LIST_TIMEOUT = 10
 
 
 class OllamaProvider(Provider):
-    def __init__(self, api_key: Optional[str] = None, params: dict = {}):
+    def __init__(self, api_key: str | None = None, params: dict = {}):
         super().__init__()
 
         self.api_key = api_key
@@ -29,7 +28,7 @@ class OllamaProvider(Provider):
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else None
         self._client = ollama.Client(host=self.host, headers=headers)
 
-    def get_client(self, timeout: Optional[float] = None, own: bool = False):
+    def get_client(self, timeout: float | None = None, own: bool = False):
         """
         The shared client, or a client of its own: with a `timeout` (seconds), one that gives up
         after it; with own=True, one the caller may close to abort its request.

@@ -2,23 +2,24 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import os
 import re
-import shutil
-import sys
-import time
-from pathlib import Path
-from typing import Annotated, List
+from datetime import UTC
+from typing import Annotated
 
-from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
-from modulus.core.resources.tool import function
-
-from code_tools.files import _files
 from code_tools.git_flow import APPROVALS, test_command
 from code_tools.rex import _rex_available
 from code_tools.state import (
-    GUIDES, GUIDE_CHARS, _is_git, _plans, _run, _todos, workspace,
+    GUIDE_CHARS,
+    GUIDES,
+    _is_git,
+    _plans,
+    _run,
+    _todos,
+    workspace,
 )
+from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.tool import function
 
 TODO_LINE = re.compile(r"^\s*\[( |>|x|X)\]\s*(.+)$")
 
@@ -26,7 +27,7 @@ TODO_LINE = re.compile(r"^\s*\[( |>|x|X)\]\s*(.+)$")
 @function("Write your todo list for this task: the whole list each time. Mark each item \"[ ] \" to do, "
           "\"[>] \" in progress (one at a time), or \"[x] \" done. Use it for work with 3 or more steps, and "
           "keep it current as you go.")
-def todo_write(items: Annotated[List[str], "Every item, like \"[x] Read the parser\", \"[>] Add the check\", \"[ ] Run the tests\""]) -> str:
+def todo_write(items: Annotated[list[str], "Every item, like \"[x] Read the parser\", \"[>] Add the check\", \"[ ] Run the tests\""]) -> str:
     parsed = []
     for item in items:
         match = TODO_LINE.match(item)
@@ -45,7 +46,7 @@ def todo_write(items: Annotated[List[str], "Every item, like \"[x] Read the pars
 @function("Ask the person a question and wait for the answer: for a decision only they can make, or when the "
           "request is unclear in a way that changes what you'd do. Not for things you can find out yourself.")
 def ask_user(question: Annotated[str, "The question, with the context needed to answer it"],
-             choices: Annotated[List[str], "Answers to pick from, if it's a choice (they can still type something else)"]
+             choices: Annotated[list[str], "Answers to pick from, if it's a choice (they can still type something else)"]
              = None) -> str:
     root = workspace()
     try:
@@ -180,8 +181,8 @@ def now() -> str:
         ts = crash.get("timestamp") or ""
         recent = False
         try:
-            from datetime import datetime, timezone
-            age = (datetime.now(timezone.utc) - datetime.fromisoformat(ts)).total_seconds()
+            from datetime import datetime
+            age = (datetime.now(UTC) - datetime.fromisoformat(ts)).total_seconds()
             recent = age <= 24 * 3600
         except (ValueError, TypeError):
             recent = False

@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import hashlib
-import json
 import os
 import re
 import shlex
@@ -11,10 +10,11 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
 
-from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
+from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import ask_user as ask_person
 
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
              "dist", "build", ".next", "target", ".tox", ".idea", ".DS_Store"}
@@ -38,19 +38,19 @@ _approved: set = set()
 # Sites the person let web_fetch read, for as long as modulus runs
 _sites: set = set()
 # Commands running in the background: id -> {"process", "output", "read", "command", "started"}
-_processes: Dict[str, dict] = {}
+_processes: dict[str, dict] = {}
 # Files read in this session, with the modification time they had: editing needs a fresh read
-_read: Dict[Path, int] = {}
+_read: dict[Path, int] = {}
 # Whether edits outside a git repository were allowed (asked once)
-_edits_allowed: Dict[Path, bool] = {}
+_edits_allowed: dict[Path, bool] = {}
 # The todo list, one per workspace
-_todos: Dict[Path, List[str]] = {}
+_todos: dict[Path, list[str]] = {}
 # A @plan request's plan: "pending" until the person approves it (files can't change before), then "approved"
-_plans: Dict[Path, str] = {}
+_plans: dict[Path, str] = {}
 # Test results before the current change: workspace -> {"state", "failing", "summary", ...}
-_baseline: Dict[Path, dict] = {}
+_baseline: dict[Path, dict] = {}
 # The last test results, by the state of the files they ran on: a baseline that's already known
-_results: Dict[Tuple[Path, str], dict] = {}
+_results: dict[tuple[Path, str], dict] = {}
 
 
 def workspace() -> Path:
@@ -94,7 +94,7 @@ def _rel(path: Path) -> str:
     return path.relative_to(workspace()).as_posix() or "."
 
 
-def _run(args: List[str], timeout: float = 30) -> Tuple[int, str]:
+def _run(args: list[str], timeout: float = 30) -> tuple[int, str]:
     try:
         done = subprocess.run(args, cwd=workspace(), capture_output=True, text=True, timeout=timeout,
                               env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat"})
@@ -103,7 +103,7 @@ def _run(args: List[str], timeout: float = 30) -> Tuple[int, str]:
         return 1, str(e)
 
 
-def _stop_flag() -> Optional[Callable[[], bool]]:
+def _stop_flag() -> Callable[[], bool] | None:
     """Whether the request running this tool was stopped (Ctrl+C), when a tool call is running."""
     from modulus.core.resources.agent import running_agent
     agent = running_agent()
@@ -125,7 +125,7 @@ def with_coauthor(command: str) -> str:
     return GIT_COMMIT.sub(lambda m: f"{m.group(1)} --trailer {shlex.quote('Co-authored-by: ' + coauthor)}", command)
 
 
-_trailers: Dict[str, bool] = {}
+_trailers: dict[str, bool] = {}
 
 
 def _git_has_trailers() -> bool:
@@ -136,7 +136,7 @@ def _git_has_trailers() -> bool:
     return _trailers["ok"]
 
 
-def sandboxed(command: str, folder: Path, sandbox: Optional[bool] = None) -> List[str]:
+def sandboxed(command: str, folder: Path, sandbox: bool | None = None) -> list[str]:
     """
     How to run a shell command: plain bash, or with SANDBOX = "on", inside the system's sandbox, where it can
     read everything but write only in `folder` (the workspace, or a baseline's worktree) and temporary folders.
@@ -160,7 +160,7 @@ def sandboxed(command: str, folder: Path, sandbox: Optional[bool] = None) -> Lis
             "bash", "-c", command]
 
 
-def _progress() -> Optional[Callable[[str], None]]:
+def _progress() -> Callable[[str], None] | None:
     """Where a long command's latest output line goes, for the person watching: the running agent's events, or the flow step's log."""
     from modulus.core.resources.agent import running_agent
     agent = running_agent()
@@ -170,12 +170,12 @@ def _progress() -> Optional[Callable[[str], None]]:
 
 
 # A flow step's log (ctx.log), set by the steps that run commands (check), for their progress
-_step_log: Dict[str, Callable[[str], None]] = {}
+_step_log: dict[str, Callable[[str], None]] = {}
 
 
-def run_process(command: str, folder: Path, timeout: float, stopped: Optional[Callable[[], bool]] = None,
-                env: Optional[Dict[str, str]] = None, progress: Optional[Callable[[str], None]] = None,
-                sandbox: Optional[bool] = None) -> Tuple[int, str]:
+def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[], bool] | None = None,
+                env: dict[str, str] | None = None, progress: Callable[[str], None] | None = None,
+                sandbox: bool | None = None) -> tuple[int, str]:
     """
     Run a shell command in its own process group, so it and everything it starts can be stopped at once:
     when `stopped()` turns true (the request was stopped) or it runs past `timeout` seconds. Returns the
@@ -184,12 +184,13 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Optional[Ca
     """
     import signal
     import threading
+
     from modulus.core.resources.agent import Stopped
 
     process = subprocess.Popen(sandboxed(command, folder, sandbox=sandbox), cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
                                env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1", **(env or {})})
-    output: List[str] = []
+    output: list[str] = []
     progress = progress if progress is not None else _progress()
 
     def read() -> None:
@@ -254,7 +255,7 @@ def _tree_state() -> str:
 
 _rex_panes: set = set()
 
-def _var(name: str, keep_empty: bool = False) -> Optional[str]:
+def _var(name: str, keep_empty: bool = False) -> str | None:
     """
     A value from the coder's project [vars] (modulus.toml in the folder modulus runs in): None when it isn't
     set, and when it's empty too unless `keep_empty` (for settings where "" means "off").
@@ -269,7 +270,7 @@ def _var(name: str, keep_empty: bool = False) -> Optional[str]:
         return None
     return str(value)
 
-def _json(text: Optional[str]) -> dict:
+def _json(text: str | None) -> dict:
     from modulus.core.nodes.text import loads_loose
 
     try:

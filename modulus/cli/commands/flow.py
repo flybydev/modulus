@@ -8,7 +8,6 @@ home project (or adding Flow's files to an older one) first. Everything else, th
 -p, --continue, is `modulus run`'s, so any deployment can work like Flow and the coder do.
 """
 from pathlib import Path
-from typing import Optional
 
 from modulus.cli.commands.init import HOME_TEMPLATE, init_home, merge_settings
 from modulus.cli.commands.run import run
@@ -26,8 +25,8 @@ def ensure_flow(root: Path) -> None:
         (root / "modulus.toml").write_text(merged[0], encoding="utf-8")
 
 
-def flow(setup: bool = False, open_browser: bool = False, carry_on: bool = False, prompt: Optional[str] = None,
-         output_format: str = "text", max_cost: Optional[float] = None, resume_session: bool | str | None = False) -> bool:
+def flow(setup: bool = False, open_browser: bool = False, carry_on: bool = False, prompt: str | None = None,
+         output_format: str = "text", max_cost: float | None = None, resume_session: bool | str | None = False) -> bool:
     """Set Flow up when it hasn't been (or with `setup`), then start it: a chat, or one request with `prompt`."""
     import contextlib
     import sys

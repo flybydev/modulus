@@ -4,14 +4,14 @@
 
 import os
 import re
-from typing import Any, Callable, Dict, List, Set, Tuple
+from collections.abc import Callable
+from typing import Any
 
 from modulus.core.models.flow import EXIT, ConditionConfig, EdgeConfig, FlowConfig, StepConfig
 from modulus.core.nodes.text import as_text, json_path, loads_loose
 
-
 # Condition functions by (path, file modification time), so an edited file is loaded again
-_functions: Dict[Tuple[str, float], Callable] = {}
+_functions: dict[tuple[str, float], Callable] = {}
 
 
 def _condition_function(path: str) -> Callable:
@@ -72,7 +72,7 @@ def condition_holds(condition: ConditionConfig, output: str) -> bool:
     return not held if condition.negate else held
 
 
-def starts_of(flow: FlowConfig) -> List[str]:
+def starts_of(flow: FlowConfig) -> list[str]:
     """The steps the flow's input goes to: `start`, or every step nothing points to."""
     if flow.start:
         return list(flow.start)
@@ -80,13 +80,13 @@ def starts_of(flow: FlowConfig) -> List[str]:
     return [name for name in flow.steps if name not in targets]
 
 
-def edge_targets(step: StepConfig) -> List[str]:
+def edge_targets(step: StepConfig) -> list[str]:
     """Steps this one can pass its output (or its error) to (not @exit), in file order."""
     names = [e.to for e in step.next] + [r.to for r in step.routes] + ([step.on_error] if step.on_error else [])
     return [n for n in dict.fromkeys(names) if n != EXIT]
 
 
-def take_edges(edges: List[EdgeConfig], output: str) -> Tuple[List[str], List[str]]:
+def take_edges(edges: list[EdgeConfig], output: str) -> tuple[list[str], list[str]]:
     """The steps `next` sends this output to, and the ones whose condition didn't hold."""
     taken, skipped = [], []
     matched = False
@@ -106,7 +106,7 @@ def take_edges(edges: List[EdgeConfig], output: str) -> Tuple[List[str], List[st
     return sorted(dict.fromkeys(taken), key=order.index), [s for s in dict.fromkeys(skipped) if s not in taken]
 
 
-def back_edges(flow: FlowConfig, starts: List[str]) -> Set[Tuple[str, str]]:
+def back_edges(flow: FlowConfig, starts: list[str]) -> set[tuple[str, str]]:
     """
     Edges (from, to) that close a loop. First the edges that lead back nearer the start, to a step that
     leads here: in plan → [a, b] → gate, with gate sending a or b back, gate → a and gate → b close the
@@ -114,7 +114,7 @@ def back_edges(flow: FlowConfig, starts: List[str]) -> Set[Tuple[str, str]]:
     decide by which branch it saw first). Any loop that's left closes where a depth-first walk meets it.
     """
     targets = {name: [t for t in edge_targets(step) if t in flow.steps] for name, step in flow.steps.items()}
-    depth: Dict[str, int] = {}
+    depth: dict[str, int] = {}
     layer = [name for name in starts if name in flow.steps]
     for name in layer:
         depth[name] = 0
@@ -138,11 +138,11 @@ def back_edges(flow: FlowConfig, starts: List[str]) -> Set[Tuple[str, str]]:
                     stack.append(target)
         return False
 
-    found: Set[Tuple[str, str]] = {(name, target) for name in targets for target in targets[name]
+    found: set[tuple[str, str]] = {(name, target) for name in targets for target in targets[name]
                                    if name in depth and target in depth and depth[target] < depth[name]
                                    and reaches(target, name)}
-    done: Set[str] = set()
-    on_path: Set[str] = set()
+    done: set[str] = set()
+    on_path: set[str] = set()
 
     def visit(name: str) -> None:
         on_path.add(name)
@@ -162,15 +162,15 @@ def back_edges(flow: FlowConfig, starts: List[str]) -> Set[Tuple[str, str]]:
     return found
 
 
-def forward_reach(flow: FlowConfig, loops: Set[Tuple[str, str]]) -> Dict[str, Set[str]]:
+def forward_reach(flow: FlowConfig, loops: set[tuple[str, str]]) -> dict[str, set[str]]:
     """For each step, the steps it can reach without following a loop edge."""
-    reach: Dict[str, Set[str]] = {}
+    reach: dict[str, set[str]] = {}
 
-    def visit(name: str) -> Set[str]:
+    def visit(name: str) -> set[str]:
         if name in reach:
             return reach[name]
         reach[name] = set()
-        result: Set[str] = set()
+        result: set[str] = set()
         for target in edge_targets(flow.steps[name]):
             if target in flow.steps and (name, target) not in loops:
                 result |= {target} | visit(target)

@@ -27,36 +27,28 @@ With an agent step whose routes lead to flow steps, an agent can choose which fl
 """
 import contextvars
 import json
-import os
-import re
-import secrets
-import shutil
-import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any
 
-from modulus.core.models.flow import EXIT, ConditionConfig, EdgeConfig, FlowConfig, RouteConfig, StepConfig
+from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
-from modulus.core.nodes.text import as_text, json_path, loads_loose
 from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
-from modulus.core.worktree import _flow_worktree, _git_merge_lock, merge_flow_branch
 from modulus.core.resources.flow.graph import (
     back_edges,
-    condition_holds,
     edge_targets,
     forward_reach,
     starts_of,
     take_edges,
 )
 from modulus.core.resources.flow.routing import pick_route, route_prompt
+from modulus.core.worktree import _flow_worktree
 
 MAX_STEP_RUNS = 200
 # Steps that may run at the same time in one flow
@@ -71,13 +63,13 @@ INPUT = "@input"
 @dataclass
 class FlowResult:
     output: str
-    trace: List[Dict[str, Any]] = field(default_factory=list)
+    trace: list[dict[str, Any]] = field(default_factory=list)
 
 
 class FlowError(Exception):
     """A step failed and nothing handles its error (it has no `on_error`)."""
 
-    def __init__(self, message: str, flow: str, step: Optional[str], trace: List[Dict[str, Any]],
+    def __init__(self, message: str, flow: str, step: str | None, trace: list[dict[str, Any]],
                  stopped: bool = False):
         super().__init__(message)
         self.flow = flow
@@ -97,7 +89,7 @@ def error_text(error: BaseException) -> str:
 
 
 
-def token_totals(turns: List[Dict[str, Any]], llm) -> Optional[Dict[str, Any]]:
+def token_totals(turns: list[dict[str, Any]], llm) -> dict[str, Any] | None:
     """A step's token use: all requests' input and output, and how full its context got."""
     counted = [t for t in turns if t.get("input_tokens") is not None]
     if not counted:
@@ -118,9 +110,9 @@ class Arrival:
 
 
 class Flow:
-    def __init__(self, config: FlowConfig, agents: Dict[str, Agent], node_types: Optional[NodeTypes] = None,
-                 root: Path = Path("."), vars: Optional[Dict[str, Any]] = None,
-                 flows: Optional[Dict[str, "Flow"]] = None):
+    def __init__(self, config: FlowConfig, agents: dict[str, Agent], node_types: NodeTypes | None = None,
+                 root: Path = Path("."), vars: dict[str, Any] | None = None,
+                 flows: dict[str, "Flow"] | None = None):
         """
         `agents` maps the agent names the steps use to built agents; `node_types` has the node steps'
         types, and `flows` the flows that flow steps run (it may be filled in after this one is built).
@@ -138,10 +130,10 @@ class Flow:
         order = self._topological_order()
         self.rank = {name: i for i, name in enumerate(order)}
 
-    def _topological_order(self) -> List[str]:
+    def _topological_order(self) -> list[str]:
         """Steps ordered so each comes after the steps that lead to it (loop edges aside)."""
-        order: List[str] = []
-        seen: Set[str] = set()
+        order: list[str] = []
+        seen: set[str] = set()
 
         def visit(name: str) -> None:
             if name in seen:
@@ -157,7 +149,7 @@ class Flow:
             visit(name)
         return list(reversed(order))
 
-    def agent_names(self, seen: Optional[Set[str]] = None) -> List[str]:
+    def agent_names(self, seen: set[str] | None = None) -> list[str]:
         """The agents the steps run, including the ones in flows that flow steps run."""
         seen = (seen or set()) | {self.name}
         names = []
@@ -168,10 +160,10 @@ class Flow:
                 names.extend(self.flows[step.flow].agent_names(seen))
         return list(dict.fromkeys(names))
 
-    def run(self, input_text: str, session_id: Optional[str] = None, query: Optional[str] = None,
-            on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
-            cancel: Optional[threading.Event] = None, depth: int = 0, checkpoint=None,
-            budget: Optional[Budget] = None, max_cost: Optional[float] = None) -> FlowResult:
+    def run(self, input_text: str, session_id: str | None = None, query: str | None = None,
+            on_event: Callable[[dict[str, Any]], None] | None = None,
+            cancel: threading.Event | None = None, depth: int = 0, checkpoint=None,
+            budget: Budget | None = None, max_cost: float | None = None) -> FlowResult:
         """
         Run the flow on `input_text`. `on_event` is called as it goes: {"event": "step"} when a
         step starts, "tool" when its agent calls a tool, "retry" when it failed and runs again,
@@ -197,10 +189,10 @@ class Flow:
                               on_event=on_event, cancel=cancel, depth=depth,
                               checkpoint=checkpoint, budget=budget, max_cost=max_cost)
 
-    def _run_impl(self, input_text: str, session_id: Optional[str] = None, query: Optional[str] = None,
-                  on_event: Optional[Callable[[Dict[str, Any]], None]] = None,
-                  cancel: Optional[threading.Event] = None, depth: int = 0, checkpoint=None,
-                  budget: Optional[Budget] = None, max_cost: Optional[float] = None) -> FlowResult:
+    def _run_impl(self, input_text: str, session_id: str | None = None, query: str | None = None,
+                  on_event: Callable[[dict[str, Any]], None] | None = None,
+                  cancel: threading.Event | None = None, depth: int = 0, checkpoint=None,
+                  budget: Budget | None = None, max_cost: float | None = None) -> FlowResult:
         query = query if query is not None else input_text
         budget = Budget(max_cost if max_cost is not None else self.config.params.get("max_cost"), budget)
         self.last_budget = budget
@@ -211,16 +203,16 @@ class Flow:
         if depth > MAX_FLOW_DEPTH:
             raise FlowError(f"Flow '{self.name}' is nested more than {MAX_FLOW_DEPTH} flows deep: "
                             f"do its flow steps run each other in a circle?", self.name, None, [])
-        pending: Dict[str, List[Arrival]] = {name: [Arrival(INPUT, input_text)] for name in self.starts}
-        last_output: Dict[str, str] = {}
+        pending: dict[str, list[Arrival]] = {name: [Arrival(INPUT, input_text)] for name in self.starts}
+        last_output: dict[str, str] = {}
         # Agent steps with keep_context: their conversation from the last round, to carry on from (in this run only)
-        conversations: Dict[str, Conversation] = {}
-        runs: Dict[str, int] = {}
-        loop_counts: Dict[Tuple[str, str], int] = {}
-        results: List[Tuple[str, str]] = []
-        trace: List[Dict[str, Any]] = []
+        conversations: dict[str, Conversation] = {}
+        runs: dict[str, int] = {}
+        loop_counts: dict[tuple[str, str], int] = {}
+        results: list[tuple[str, str]] = []
+        trace: list[dict[str, Any]] = []
         # Each agent step's latest run, saved to its agent's memory when the flow ends
-        final: Dict[str, Tuple[Agent, str, bool, list, Dict[str, Any]]] = {}
+        final: dict[str, tuple[Agent, str, bool, list, dict[str, Any]]] = {}
 
         gave_up = []
         if checkpoint is not None:
@@ -232,7 +224,7 @@ class Flow:
                 pending, last_output, runs, loop_counts, results, trace, final, gave_up = self._restore(saved)
                 emit({"event": "resumed", "flow": self.name, "done": len(trace), "pending": list(pending)})
 
-        def deliver(name: str, targets: List[str], text: str, entry: Dict[str, Any], error: bool = False) -> List[str]:
+        def deliver(name: str, targets: list[str], text: str, entry: dict[str, Any], error: bool = False) -> list[str]:
             delivered = []
             for target in targets:
                 if target not in self.config.steps:
@@ -257,12 +249,12 @@ class Flow:
         # Progress events can come from steps running at the same time: one at a time to whoever watches
         emit_lock = threading.Lock()
 
-        def emit_one(event: Dict[str, Any]) -> None:
+        def emit_one(event: dict[str, Any]) -> None:
             with emit_lock:
                 emit(event)
         watched = emit_one if on_event else None
 
-        def execute(name: str, inbox: List[Arrival]) -> Dict[str, Any]:
+        def execute(name: str, inbox: list[Arrival]) -> dict[str, Any]:
             """Run one step (with its retries): what it answered or how it failed, and its trace entry."""
             step = self.config.steps[name]
             agent = self.agents.get(step.agent) if step.is_agent else None
@@ -273,7 +265,7 @@ class Flow:
                      "round": runs.get(name, 0) + 1}
             emit_one({"event": "step", **where, "from": [a.source for a in inbox if a.source != INPUT],
                       **({"subflow": step.flow} if step.is_flow else {})})
-            entry: Dict[str, Any] = {
+            entry: dict[str, Any] = {
                 "step": name, "type": step.type, "agent": agent.name if agent else None,
                 "model": agent.llm.get_model() if agent else None, "round": runs.get(name, 0) + 1,
                 "tool_calls": [], "memory": [], "route": None, "next": [], "skipped": [], "dropped": [], "exit": False,
@@ -334,7 +326,7 @@ class Flow:
             return {"name": name, "step": step, "agent": ran, "shared_agent": agent if ran is not None else None,
                     "where": where, "entry": entry, "reply": reply, "failure": failure}
 
-        def finish(done: Dict[str, Any]) -> Optional[FlowResult]:
+        def finish(done: dict[str, Any]) -> FlowResult | None:
             """Send a step's answer (or error) on, in the order steps would have run one at a time. A result ends the flow."""
             name, step, ran, where, entry = done["name"], done["step"], done["agent"], done["where"], done["entry"]
             if done.get("shared_agent") is not None and ran is not None:
@@ -444,10 +436,10 @@ class Flow:
         return self._finished(FlowResult("\n\n".join(f"## {name}\n\n{text}" for name, text in results), trace),
                               checkpoint)
 
-    def _run_agent(self, agent: Agent, step: StepConfig, input_text: str, inbox: List[Arrival],
-                   previous: Optional[str], session_id: Optional[str], query: str, emit, where,
-                   cancel: Optional[threading.Event] = None, budget: Optional[Budget] = None,
-                   resume: Optional[Conversation] = None) -> str:
+    def _run_agent(self, agent: Agent, step: StepConfig, input_text: str, inbox: list[Arrival],
+                   previous: str | None, session_id: str | None, query: str, emit, where,
+                   cancel: threading.Event | None = None, budget: Budget | None = None,
+                   resume: Conversation | None = None) -> str:
         # Carrying on: it has the request and its own work already, so it gets only what's new
         message = self._feedback(inbox) if resume is not None else self._compose(input_text, inbox, previous)
         # Only when someone is watching: it also makes the agent stream its reply
@@ -470,7 +462,7 @@ class Flow:
         return result
 
     @staticmethod
-    def _state(pending, last_output, runs, loop_counts, results, trace, final, gave_up) -> Dict[str, Any]:
+    def _state(pending, last_output, runs, loop_counts, results, trace, final, gave_up) -> dict[str, Any]:
         """Everything run() needs to carry on, as JSON."""
         return {
             "done": False,
@@ -484,7 +476,7 @@ class Flow:
                       for name, (agent, output, answered, calls, entry) in final.items()},
         }
 
-    def _restore(self, saved: Dict[str, Any]):
+    def _restore(self, saved: dict[str, Any]):
         """run()'s state from _state(). Steps that are no longer in the flow are left out."""
         from modulus.core.resources.agent import ToolCallRecord
         steps = self.config.steps
@@ -501,9 +493,9 @@ class Flow:
                 {(a, b): n for a, b, n in saved.get("loop_counts", [])}, [tuple(r) for r in saved.get("results", [])],
                 trace, final, list(saved.get("gave_up", [])))
 
-    def _run_subflow(self, step: StepConfig, input_text: str, inbox: List[Arrival], outputs: Dict[str, str],
-                     session_id: Optional[str], query: str, emit, cancel: Optional[threading.Event],
-                     depth: int, entry: Dict[str, Any], checkpoint=None, budget: Optional[Budget] = None) -> str:
+    def _run_subflow(self, step: StepConfig, input_text: str, inbox: list[Arrival], outputs: dict[str, str],
+                     session_id: str | None, query: str, emit, cancel: threading.Event | None,
+                     depth: int, entry: dict[str, Any], checkpoint=None, budget: Budget | None = None) -> str:
         """
         Run the flow a flow step names. It gets what an agent step would (the request, and what led
         here), or its `input` template filled in; `query` (what memories save) stays the user's.
@@ -521,7 +513,7 @@ class Flow:
             text = self._compose(input_text, inbox, outputs.get(step.name))
         nested = (lambda event: emit({**event, "depth": event.get("depth", 0) + 1})) if emit else None
 
-        def run(stop: Optional[threading.Event]) -> str:
+        def run(stop: threading.Event | None) -> str:
             try:
                 result = flow.run(text, session_id=session_id, query=query, on_event=nested, cancel=stop,
                                   depth=depth + 1, checkpoint=checkpoint, budget=budget)
@@ -537,7 +529,7 @@ class Flow:
             return run(cancel)
         # The flow stops at its next step (or token) once its time is up, or the request is stopped
         stop = threading.Event()
-        result: Dict[str, Any] = {}
+        result: dict[str, Any] = {}
 
         def work():
             try:
@@ -560,8 +552,8 @@ class Flow:
             raise result["error"]
         return result["output"]
 
-    def _run_node(self, step: StepConfig, input_text: str, inbox: List[Arrival], outputs: Dict[str, str],
-                  session_id: Optional[str], emit, where, cancel: Optional[threading.Event] = None) -> str:
+    def _run_node(self, step: StepConfig, input_text: str, inbox: list[Arrival], outputs: dict[str, str],
+                  session_id: str | None, emit, where, cancel: threading.Event | None = None) -> str:
         node_type = self.node_types.get(step.type)
         if node_type is None:
             raise NodeError(f"there's no node type '{step.type}'")
@@ -574,7 +566,7 @@ class Flow:
         if step.timeout is None:
             return node_type.run(ctx.input, step.params, ctx)
         # A node can't be stopped from outside, so one that runs out of time is left to finish on its own
-        result: Dict[str, Any] = {}
+        result: dict[str, Any] = {}
 
         def work():
             try:
@@ -598,7 +590,7 @@ class Flow:
         return result["output"]
 
     @staticmethod
-    def _node_input(inbox: List[Arrival]) -> str:
+    def _node_input(inbox: list[Arrival]) -> str:
         """A node's input: what arrived, or each arrival under its sender's name when several did."""
         if len(inbox) == 1:
             return inbox[0].text
@@ -606,20 +598,20 @@ class Flow:
                            if a.source != INPUT else f"## Request\n\n{a.text}" for a in inbox)
 
     @staticmethod
-    def _save(final, query: str, session_id: Optional[str]) -> None:
+    def _save(final, query: str, session_id: str | None) -> None:
         """Save each step's final answer, so rounds of a loop don't each become a memory."""
         for agent, output, answered, tool_calls, entry in final.values():
             if agent.memories:
                 entry["memory"] += [vars(e) for e in agent.save(query, output, session_id, answered, tool_calls)]
 
-    def _ready(self, pending: Dict[str, List[Arrival]]) -> List[str]:
+    def _ready(self, pending: dict[str, list[Arrival]]) -> list[str]:
         """Every pending step that no other pending step can still reach, in topological order (at least one)."""
         candidates = sorted(pending, key=lambda n: self.rank.get(n, 0))
         ready = [name for name in candidates
                  if not any(name in self.reach.get(other, ()) for other in pending if other != name)]
         return ready or candidates[:1]
 
-    def _next_ready(self, pending: Dict[str, List[Arrival]]) -> str:
+    def _next_ready(self, pending: dict[str, list[Arrival]]) -> str:
         """The first pending step (in topological order) that no other pending step can still reach."""
         candidates = sorted(pending, key=lambda n: self.rank.get(n, 0))
         for name in candidates:
@@ -628,14 +620,14 @@ class Flow:
         return candidates[0]
 
     @staticmethod
-    def _feedback(inbox: List[Arrival]) -> str:
+    def _feedback(inbox: list[Arrival]) -> str:
         """What an agent carrying on its conversation is sent: what came back since its last answer."""
         parts = [f"## {'Error from' if a.error else 'From'} {a.source}\n\n{a.text}" for a in inbox
                  if a.source != INPUT and (a.error or a.text.strip())]
         return "\n\n".join(parts) or "Carry on."
 
     @staticmethod
-    def _compose(input_text: str, inbox: List[Arrival], previous: Optional[str]) -> str:
+    def _compose(input_text: str, inbox: list[Arrival], previous: str | None) -> str:
         """What a step's agent is sent: the request alone, or the request with what led here."""
         # A step that answered with nothing (a router that only picked a route) adds nothing
         inbox = [a for a in inbox if a.source == INPUT or a.error or a.text.strip()]

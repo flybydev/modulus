@@ -11,18 +11,18 @@ and evaluate what went wrong.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import importlib.metadata
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import sys
 import threading
 import traceback
-from typing import Any
 import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 from modulus.core.project import PROJECT_FILE, home
 
@@ -102,7 +102,7 @@ def record_crash(
             os.chmod(directory, 0o700)
         except OSError:
             pass
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         crash_id = f"{now.strftime('%Y-%m-%dT%H-%M-%SZ')}-{uuid.uuid4().hex[:8]}"
         tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
         cmd = list(sys.argv) if command is None else list(command)

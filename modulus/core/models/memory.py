@@ -3,14 +3,14 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from dataclasses import dataclass, field
-from typing import Optional, Dict, Any
+from typing import Any
 
 
 @dataclass
 class MemoryConfig:
     name: str
     type: str
-    persist: Optional[bool]          # None: the type's default (vector memories persist)
-    namespace: Optional[str] = None
-    embedding: Optional[str] = None
-    params: Dict[str, Any] = field(default_factory=dict)
+    persist: bool | None          # None: the type's default (vector memories persist)
+    namespace: str | None = None
+    embedding: str | None = None
+    params: dict[str, Any] = field(default_factory=dict)

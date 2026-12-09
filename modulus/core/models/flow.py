@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Union
+from typing import Any
 
 EXIT = "@exit"
 DEFAULT_MAX_ROUNDS = 3
@@ -24,12 +24,12 @@ class ConditionConfig:
         function = "functions/checks.urgent"    a Python function returns something truthy
         not = true                              flips the result
     """
-    contains: Optional[str] = None
-    regex: Optional[str] = None
-    json: Optional[str] = None
-    op: Optional[str] = None
+    contains: str | None = None
+    regex: str | None = None
+    json: str | None = None
+    op: str | None = None
     value: Any = None
-    function: Optional[str] = None
+    function: str | None = None
     negate: bool = False
 
     def describe(self) -> str:
@@ -51,7 +51,7 @@ class ConditionConfig:
 class EdgeConfig:
     """One entry of a step's `next`: a step it passes its output to, always, if a condition holds, or otherwise."""
     to: str
-    condition: Optional[ConditionConfig] = None
+    condition: ConditionConfig | None = None
     otherwise: bool = False   # `else = true`: taken when none of the step's conditional edges are
 
     @property
@@ -64,9 +64,9 @@ class RouteConfig:
     label: str
     to: str                          # a step name, or EXIT to end the flow
     when: str = ""                   # shown to the agent so it can pick this route
-    contains: Optional[str] = None   # taken without asking the agent when the output contains this
-    regex: Optional[str] = None      # ... or matches this
-    condition: Optional[ConditionConfig] = None   # ... or passes this (`if = {...}`)
+    contains: str | None = None   # taken without asking the agent when the output contains this
+    regex: str | None = None      # ... or matches this
+    condition: ConditionConfig | None = None   # ... or passes this (`if = {...}`)
 
     def __post_init__(self):
         if self.condition is None and (self.contains or self.regex):
@@ -82,16 +82,16 @@ class StepConfig:
     name: str
     agent: str = ""                                          # the agent a step of type "agent" runs
     flow: str = ""                                           # the flow a step of type "flow" runs
-    next: List[Union[str, EdgeConfig]] = field(default_factory=list)   # all whose condition holds run
-    routes: List[RouteConfig] = field(default_factory=list)  # exactly one is taken
-    params: Dict[str, Any] = field(default_factory=dict)     # a node type's settings
+    next: list[str | EdgeConfig] = field(default_factory=list)   # all whose condition holds run
+    routes: list[RouteConfig] = field(default_factory=list)  # exactly one is taken
+    params: dict[str, Any] = field(default_factory=dict)     # a node type's settings
     type: str = AGENT_STEP
     # When the step fails: try again `retries` times (waiting retry_delay seconds, doubling each
     # time), then pass the error to `on_error` (a step, or EXIT to end the flow with it as the answer)
     retries: int = 0
     retry_delay: float = 1.0
-    timeout: Optional[float] = None
-    on_error: Optional[str] = None
+    timeout: float | None = None
+    on_error: str | None = None
 
     def __post_init__(self):
         self.next = [EdgeConfig(e) if isinstance(e, str) else e for e in self.next]
@@ -109,10 +109,10 @@ class StepConfig:
 class FlowConfig:
     name: str
     description: str = ""
-    start: List[str] = field(default_factory=list)  # empty: every step nothing points to
+    start: list[str] = field(default_factory=list)  # empty: every step nothing points to
     max_rounds: int = DEFAULT_MAX_ROUNDS
     # Where a loop cut off by max_rounds goes, instead of ending the flow with whatever came last
-    on_max_rounds: Optional[str] = None
-    isolation: Optional[str] = None                  # "worktree": run the flow in its own git branch/worktree
-    steps: Dict[str, StepConfig] = field(default_factory=dict)
-    params: Dict[str, Any] = field(default_factory=dict)
+    on_max_rounds: str | None = None
+    isolation: str | None = None                  # "worktree": run the flow in its own git branch/worktree
+    steps: dict[str, StepConfig] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=dict)

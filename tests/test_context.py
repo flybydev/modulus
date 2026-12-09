@@ -7,7 +7,6 @@ from modulus.core.resources.agent import CLEARED, Agent
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.memory import LocalConversationMemory
 from modulus.core.resources.tool import Function
-
 from tests.fakes import ScriptedLLM
 
 
@@ -104,7 +103,7 @@ def test_a_shared_conversation_is_one_history_for_every_agent():
 
 def test_a_step_sent_back_round_a_loop_carries_on_its_conversation():
     from modulus.core.models import FlowConfig, StepConfig
-    from modulus.core.models.flow import EdgeConfig, ConditionConfig
+    from modulus.core.models.flow import ConditionConfig, EdgeConfig
     from modulus.core.resources.flow import Flow
 
     llm = ScriptedLLM(look(1), "first try", "fixed it")
@@ -119,7 +118,7 @@ def test_a_step_sent_back_round_a_loop_carries_on_its_conversation():
     })
     flow = Flow(config, {"lead": lead})
     flow._run_node = lambda step, *a, **k: next(checks)   # the check, without a function file
-    result = flow.run("fix the bug")
+    flow.run("fix the bug")
     second = llm.messages[-1]
     # Round 2: round 1 as it was (the request, the tool call and its result, the answer), then only the feedback
     assert second[0].content == "fix the bug" and second[2].tool_results[0].content == "contents of 1"
@@ -140,8 +139,9 @@ def test_a_cheaper_model_writes_the_summary_from_a_plain_transcript():
 
 
 def test_a_persisted_conversation_survives_a_restart(tmp_path):
-    from modulus.core.resources.memory import Turn
     import time as clock
+
+    from modulus.core.resources.memory import Turn
 
     first = LocalConversationMemory("s", shared=True, path=str(tmp_path / "conv"))
     first.append("chat-1", "lead", Turn("fix the typo", "fixed it", [], clock.time()))

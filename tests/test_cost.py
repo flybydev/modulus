@@ -12,7 +12,6 @@ from modulus.core.resources.flow import Flow
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.llm.prices import cost, money, price_for
 from modulus.core.resources.tool import Function
-
 from tests.fakes import ScriptedLLM
 
 PRICE = {"input": 1.0, "output": 10.0, "cached_input": 0.1}
@@ -120,7 +119,6 @@ class BadRequest(Exception):
 
 def test_a_model_that_is_overloaded_hands_the_turn_to_its_fallback():
     from modulus.core.resources.agent import Agent
-    from modulus.core.resources.llm.messages import Message
     from tests.fakes import ScriptedLLM
 
     primary, backup = Failing(Overloaded("overloaded")), ScriptedLLM("answered by the backup")

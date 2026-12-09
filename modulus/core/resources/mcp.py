@@ -22,7 +22,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from modulus.core.resources.tool import Tool, ToolSpec
 
@@ -40,17 +40,17 @@ class MCPError(Exception):
 class _Stdio:
     """A server started as a process: one JSON-RPC message per line on its standard input and output."""
 
-    def __init__(self, command: str, args: List[str], env: Dict[str, str]):
+    def __init__(self, command: str, args: list[str], env: dict[str, str]):
         try:
             self.process = subprocess.Popen([command, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                             stderr=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1,
                                             env={**os.environ, **env})
         except OSError as e:
             raise MCPError(f"can't start {command}: {e}") from None
-        self.waiting: Dict[int, Dict[str, Any]] = {}
+        self.waiting: dict[int, dict[str, Any]] = {}
         self.lock = threading.Lock()
         self.arrived = threading.Condition(self.lock)
-        self.errors: List[str] = []
+        self.errors: list[str] = []
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._read_errors, daemon=True).start()
 
@@ -71,7 +71,7 @@ class _Stdio:
         for line in self.process.stderr:
             self.errors = (self.errors + [line.rstrip()])[-20:]
 
-    def send(self, message: Dict[str, Any], timeout: float) -> Optional[Dict[str, Any]]:
+    def send(self, message: dict[str, Any], timeout: float) -> dict[str, Any] | None:
         with self.lock:
             if self.process.poll() is not None:
                 raise MCPError(f"the server exited (code {self.process.returncode}): {' '.join(self.errors[-3:])}")
@@ -99,12 +99,12 @@ class _Stdio:
 class _Http:
     """A server over streamable HTTP: each message is a POST, answered with JSON or a stream of events."""
 
-    def __init__(self, url: str, headers: Dict[str, str]):
+    def __init__(self, url: str, headers: dict[str, str]):
         self.url = url
         self.headers = headers
-        self.session: Optional[str] = None
+        self.session: str | None = None
 
-    def send(self, message: Dict[str, Any], timeout: float) -> Optional[Dict[str, Any]]:
+    def send(self, message: dict[str, Any], timeout: float) -> dict[str, Any] | None:
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "MCP-Protocol-Version": PROTOCOL_VERSION, **self.headers}
         if self.session:
@@ -142,9 +142,9 @@ class _Http:
 class MCPServer:
     """One server, started on first use: the tools it lists, and calling them."""
 
-    def __init__(self, label: str, command: Optional[str] = None, args: Optional[List[str]] = None,
-                 env: Optional[Dict[str, str]] = None, url: Optional[str] = None,
-                 headers: Optional[Dict[str, str]] = None, timeout: float = CALL_TIMEOUT):
+    def __init__(self, label: str, command: str | None = None, args: list[str] | None = None,
+                 env: dict[str, str] | None = None, url: str | None = None,
+                 headers: dict[str, str] | None = None, timeout: float = CALL_TIMEOUT):
         self.label = label
         self.command, self.args, self.env = command, list(args or []), dict(env or {})
         self.url, self.headers = url, dict(headers or {})
@@ -152,9 +152,9 @@ class MCPServer:
         self.transport = None
         self.lock = threading.Lock()
         self.ids = itertools.count(1)
-        self.info: Dict[str, Any] = {}
+        self.info: dict[str, Any] = {}
 
-    def _request(self, method: str, params: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None) -> Any:
+    def _request(self, method: str, params: dict[str, Any] | None = None, timeout: float | None = None) -> Any:
         message = {"jsonrpc": "2.0", "id": next(self.ids), "method": method, "params": params or {}}
         reply = self.transport.send(message, timeout or self.timeout)
         if reply is None:
@@ -179,7 +179,7 @@ class MCPServer:
                 self.transport = None
                 raise
 
-    def list_tools(self) -> List[Dict[str, Any]]:
+    def list_tools(self) -> list[dict[str, Any]]:
         self.start()
         tools, cursor = [], None
         while True:
@@ -189,7 +189,7 @@ class MCPServer:
             if not cursor:
                 return tools
 
-    def call(self, name: str, arguments: Dict[str, Any]) -> str:
+    def call(self, name: str, arguments: dict[str, Any]) -> str:
         self.start()
         result = self._request("tools/call", {"name": name, "arguments": arguments})
         text = content_text(result.get("content") or [])
@@ -206,7 +206,7 @@ class MCPServer:
                 self.transport = None
 
 
-def content_text(content: List[Dict[str, Any]]) -> str:
+def content_text(content: list[dict[str, Any]]) -> str:
     """A tool result's content as text: text as it is, other kinds named."""
     parts = []
     for item in content:
@@ -226,7 +226,7 @@ def content_text(content: List[Dict[str, Any]]) -> str:
 class MCPTool(Tool):
     """One tool of an MCP server, as the agent sees it."""
 
-    def __init__(self, name: str, server: MCPServer, remote: Dict[str, Any], read_only: bool = False):
+    def __init__(self, name: str, server: MCPServer, remote: dict[str, Any], read_only: bool = False):
         super().__init__(name)
         self.server = server
         self.remote_name = remote["name"]
@@ -240,20 +240,20 @@ class MCPTool(Tool):
     def spec(self) -> ToolSpec:
         return ToolSpec(self.name, self.description, self.parameters)
 
-    def run(self, arguments: Dict[str, Any]) -> Any:
+    def run(self, arguments: dict[str, Any]) -> Any:
         return self.server.call(self.remote_name, arguments)
 
-    def call(self, arguments: Dict[str, Any]) -> str:
+    def call(self, arguments: dict[str, Any]) -> str:
         # The server checks its own arguments against its schema, which can use more than ours validates
         return self.server.call(self.remote_name, arguments or {})
 
 
 # Servers by their settings, shared by agents and reloads
-_servers: Dict[str, MCPServer] = {}
+_servers: dict[str, MCPServer] = {}
 _servers_lock = threading.Lock()
 
 
-def server_for(label: str, settings: Dict[str, Any]) -> MCPServer:
+def server_for(label: str, settings: dict[str, Any]) -> MCPServer:
     key = json.dumps({k: settings.get(k) for k in ("command", "args", "env", "url", "headers")}, sort_keys=True,
                      default=str)
     with _servers_lock:
@@ -278,7 +278,7 @@ def tool_name(prefix: str, name: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]", "_", f"{prefix}_{name}")[:64]
 
 
-def mcp_tools(block: str, settings: Dict[str, Any]) -> Dict[str, Tool]:
+def mcp_tools(block: str, settings: dict[str, Any]) -> dict[str, Tool]:
     """
     The tools of the server a `[tool.<block>] type = "mcp"` block describes. A server that can't be reached
     adds no tools and prints a warning, rather than stopping the deployment.
@@ -291,7 +291,7 @@ def mcp_tools(block: str, settings: Dict[str, Any]) -> Dict[str, Tool]:
         return {}
     wanted = settings.get("tools")
     read_only = settings.get("read_only", False)
-    tools: Dict[str, Tool] = {}
+    tools: dict[str, Tool] = {}
     for remote in listed:
         if wanted and remote.get("name") not in wanted:
             continue
@@ -301,7 +301,7 @@ def mcp_tools(block: str, settings: Dict[str, Any]) -> Dict[str, Tool]:
     return tools
 
 
-def check_settings(settings: Dict[str, Any]) -> Optional[str]:
+def check_settings(settings: dict[str, Any]) -> str | None:
     """What's wrong with an mcp block's settings, for modulus verify (None when nothing is)."""
     command, url = settings.get("command"), settings.get("url")
     if bool(command) == bool(url):

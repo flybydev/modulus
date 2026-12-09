@@ -6,7 +6,7 @@
 Choosing the deployment (the application) that `modulus run` and `modulus config` work on.
 """
 import sys
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from colorama import Fore, Style
 
@@ -29,8 +29,8 @@ def describe(config: DeploymentConfig) -> str:
     return " ".join(p for p in parts if p) + (f"  {description}" if description else "")
 
 
-def choose_deployment(project, name: Optional[str], command: str,
-                      ask: Callable[[str], str] = input, interactive: Optional[bool] = None) -> Optional[str]:
+def choose_deployment(project, name: str | None, command: str,
+                      ask: Callable[[str], str] = input, interactive: bool | None = None) -> str | None:
     """
     The deployment `name`, or one the user picks from a numbered list (the only one, if there's just
     one). Prints why and returns None when there's none to pick, or the user gives up.

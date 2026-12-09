@@ -8,7 +8,6 @@ home project (or adding the coder's files to an older one) first. Everything els
 -p, --continue, is `modulus run`'s, so any deployment can work like the coder does.
 """
 from pathlib import Path
-from typing import Optional
 
 from modulus.cli.commands.init import HOME_TEMPLATE, init_home, merge_settings
 from modulus.cli.commands.run import run
@@ -26,9 +25,9 @@ def ensure_coder(root: Path) -> None:
         (root / "modulus.toml").write_text(merged[0], encoding="utf-8")
 
 
-def code(setup: bool = False, open_browser: bool = False, carry_on: bool = False, prompt: Optional[str] = None,
-         output_format: str = "text", max_cost: Optional[float] = None, resume_session: bool | str | None = False,
-         profile: Optional[str] = None) -> bool:
+def code(setup: bool = False, open_browser: bool = False, carry_on: bool = False, prompt: str | None = None,
+         output_format: str = "text", max_cost: float | None = None, resume_session: bool | str | None = False,
+         profile: str | None = None) -> bool:
     """Set the coder up when it hasn't been (or with `setup`), then start it: a chat, or one request with `prompt`."""
     import contextlib
     import sys

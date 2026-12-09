@@ -5,7 +5,7 @@
 """Textual fullscreen Screen and standalone App for /dashboard."""
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any
 
 from textual import events
 from textual.app import App, ComposeResult
@@ -19,7 +19,7 @@ from modulus.core.resources.runtime.dashboard.inspector import (
 )
 from modulus.core.resources.runtime.dashboard.view import DashboardState
 
-_TEXTUAL_KEY_TO_SEQ: Dict[str, str] = {
+_TEXTUAL_KEY_TO_SEQ: dict[str, str] = {
     "escape": "\x1b",
     "up": "\x1b[A",
     "down": "\x1b[B",
@@ -31,7 +31,7 @@ _TEXTUAL_KEY_TO_SEQ: Dict[str, str] = {
 }
 
 
-def _translate_dashboard_key(event: events.Key) -> Optional[str]:
+def _translate_dashboard_key(event: events.Key) -> str | None:
     seq = _TEXTUAL_KEY_TO_SEQ.get(event.key)
     if seq is not None:
         return seq
@@ -40,7 +40,7 @@ def _translate_dashboard_key(event: events.Key) -> Optional[str]:
     return None
 
 
-class DashboardScreen(Screen[Optional[Dict[str, Any]]]):
+class DashboardScreen(Screen[dict[str, Any] | None]):
     """Fullscreen Textual screen rendering DashboardState identically to the Rich view."""
 
     CSS = """
@@ -102,7 +102,7 @@ class DashboardScreen(Screen[Optional[Dict[str, Any]]]):
             self._refresh_view()
 
 
-class DashboardApp(App[Optional[Dict[str, Any]]]):
+class DashboardApp(App[dict[str, Any] | None]):
     """Standalone Textual app used when /dashboard is invoked outside ModulusTerminalApp."""
 
     CSS = """
@@ -115,7 +115,7 @@ class DashboardApp(App[Optional[Dict[str, Any]]]):
     def __init__(self, chat: DashboardChatProtocol | Any) -> None:
         super().__init__(ansi_color=True)
         self.chat = chat
-        self.action_result: Optional[Dict[str, Any]] = None
+        self.action_result: dict[str, Any] | None = None
 
     def on_mount(self) -> None:
         self.push_screen(DashboardScreen(self.chat), callback=self._on_done)
@@ -124,12 +124,12 @@ class DashboardApp(App[Optional[Dict[str, Any]]]):
         """Exit standalone dashboard cleanly on Ctrl+C without Textual toast popups."""
         self.exit(None)
 
-    def _on_done(self, action: Optional[Dict[str, Any]]) -> None:
+    def _on_done(self, action: dict[str, Any] | None) -> None:
         self.action_result = action
         self.exit(action)
 
 
-def run_textual_dashboard(chat: DashboardChatProtocol | Any) -> Optional[Dict[str, Any]]:
+def run_textual_dashboard(chat: DashboardChatProtocol | Any) -> dict[str, Any] | None:
     """Run /dashboard as a Textual screen (if inside ModulusTerminalApp) or standalone Textual App."""
     textual_app = getattr(chat, "_textual_app", None)
     if textual_app is not None and textual_app.is_running:

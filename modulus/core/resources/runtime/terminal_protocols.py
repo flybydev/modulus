@@ -23,7 +23,7 @@ import os
 import sys
 import threading
 import time
-from typing import List, Optional, TextIO
+from typing import TextIO
 
 APP = "modulus"
 MSG_BYTES = 2048
@@ -42,8 +42,8 @@ def _b64(text: str, limit: int) -> str:
     return base64.b64encode(data.decode("utf-8", "ignore").encode("utf-8")).decode("ascii")
 
 
-def status_sequence(state: str, msg: str = "", title: str = "", kind: Optional[str] = None,
-                    progress: Optional[int] = None) -> str:
+def status_sequence(state: str, msg: str = "", title: str = "", kind: str | None = None,
+                    progress: int | None = None) -> str:
     """An OSC 7501 report: state, then kind, progress, app, title and msg, the order the spec gives."""
     pairs = [f"state={state}"]
     if kind and state == "blocked":
@@ -58,8 +58,8 @@ def status_sequence(state: str, msg: str = "", title: str = "", kind: Optional[s
     return f"\x1b]7501;{':'.join(pairs)}\x1b\\"
 
 
-def resume_sequence(token: str, argv: Optional[List[str]] = None, cwd: Optional[str] = None,
-                    pid: Optional[int] = None, now: Optional[int] = None) -> str:
+def resume_sequence(token: str, argv: list[str] | None = None, cwd: str | None = None,
+                    pid: int | None = None, now: int | None = None) -> str:
     """An OSC 7577 report: the command (and folder) that starts this program again, or clear without argv."""
     pairs = [f"pid={pid or os.getpid()}", f"time={int(now if now is not None else time.time())}"]
     if argv:
@@ -69,7 +69,7 @@ def resume_sequence(token: str, argv: Optional[List[str]] = None, cwd: Optional[
     else:
         pairs.append("clear=1")
     body = ":".join(pairs)
-    mac = hashlib.sha256(f"{body}:{token}".encode("utf-8")).hexdigest()
+    mac = hashlib.sha256(f"{body}:{token}".encode()).hexdigest()
     return f"\x1b]7577;{body}:mac={mac}\x1b\\"
 
 
@@ -88,7 +88,7 @@ class TerminalReports:
     another one); repeats are dropped and frequent changes of message are spaced out.
     """
 
-    def __init__(self, stream: Optional[TextIO] = None, title: str = ""):
+    def __init__(self, stream: TextIO | None = None, title: str = ""):
         self.stream = stream or sys.stdout
         self.on = enabled(self.stream)
         self.title = title
@@ -108,7 +108,7 @@ class TerminalReports:
         except (OSError, ValueError):
             self.on = False
 
-    def status(self, state: str, msg: str = "", kind: Optional[str] = None, force: bool = False) -> None:
+    def status(self, state: str, msg: str = "", kind: str | None = None, force: bool = False) -> None:
         if not self.on:
             return
         with self.lock:
@@ -149,7 +149,7 @@ class TerminalReports:
     def can_resume(self) -> bool:
         return self.on and bool(self._token)
 
-    def resume(self, argv: List[str], cwd: Optional[str]) -> None:
+    def resume(self, argv: list[str], cwd: str | None) -> None:
         """Tell the terminal how to start this chat again."""
         if self.can_resume:
             self._write(resume_sequence(self._token, argv, cwd))
@@ -160,7 +160,7 @@ class TerminalReports:
             self._write(resume_sequence(self._token))
 
 
-def restart_command(project: str, deployment: str) -> List[str]:
+def restart_command(project: str, deployment: str) -> list[str]:
     """The command that starts this deployment's chat again: the modulus that's running, on this project."""
     program = sys.argv[0] if sys.argv else ""
     if os.path.basename(program) == "modulus" and os.path.isfile(program):

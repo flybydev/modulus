@@ -6,29 +6,22 @@ import os
 import secrets
 import threading
 import time
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from rich.padding import Padding
-from rich.panel import Panel
 from rich.rule import Rule
-from rich.table import Table
 from rich.text import Text
 
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
-    DONE,
     HELP,
-    NODE,
     _safe_profile_value,
     clip,
     duration,
     short_args,
-    shorten_home,
     tokens,
 )
-from modulus.core.resources.runtime.terminal_protocols import restart_command
 
 
 class CommandsMixin:
@@ -100,7 +93,7 @@ class CommandsMixin:
         from modulus.core.resources.runtime.dashboard import run_dashboard
         run_dashboard(self)
 
-    def profile_command(self, args: List[str]) -> None:
+    def profile_command(self, args: list[str]) -> None:
         """List [profile.<name>] tables from modulus.toml, or switch to one mid-session."""
         set_profile = getattr(self.source, "set_profile", None)
         if set_profile is None:
@@ -125,7 +118,7 @@ class CommandsMixin:
                     self.console.print(Text.assemble(("  " + marker + name, "bold" if name == active else ""),
                                                      ("  " + summary, "dim")))
                 return
-            options: List[Tuple[Optional[str], str]] = [
+            options: list[tuple[str | None, str]] = [
                 (None, "default ([vars] in modulus.toml)" + (" (active)" if active is None else "")),
             ]
             for name in sorted(profiles):
@@ -357,8 +350,8 @@ class CommandsMixin:
             record.remove()
         self.console.print(Text(f"  Deleted {len(doomed)} run{'s' if len(doomed) != 1 else ''}", style="dim"))
 
-    def budget_command(self, args: List[str]) -> None:
-        def amount(word: str) -> Optional[float]:
+    def budget_command(self, args: list[str]) -> None:
+        def amount(word: str) -> float | None:
             if word.lower() in ("off", "none", "0"):
                 return None
             value = float(word.lstrip("$"))
@@ -411,7 +404,7 @@ class CommandsMixin:
             self.console.print(Text("     " + clip(info["text"], max(self.console.width - 8, 10)), style="dim"))
         self.console.print(Text("  /resume to carry on with the first, /resume <number or id> for another", style="dim"))
 
-    def resume(self, which: Optional[str] = None):
+    def resume(self, which: str | None = None):
         """Carry on with a paused, failed or cut-off run, from the step it was on."""
         record = self.deployment.run_store.find(which)
         if record is None:
@@ -440,8 +433,9 @@ class CommandsMixin:
             for entry in flow.get("steps") or []:
                 self._trace_step(entry, 0)
 
-    def _trace_step(self, st: Dict[str, Any], depth: int) -> None:
-        pad = lambda r, extra=0: Padding(r, (0, 0, 0, depth * 2 + extra))
+    def _trace_step(self, st: dict[str, Any], depth: int) -> None:
+        def pad(r, extra=0):
+            return Padding(r, (0, 0, 0, depth * 2 + extra))
         if st.get("step") is None:
             self.console.print(pad(Text(str(st.get("error")), style="red")))
             return

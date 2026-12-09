@@ -9,22 +9,33 @@ import shlex
 import shutil
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Callable, Dict, List, Optional, Tuple
+from typing import Annotated
 
-from modulus.core.resources.human import ask_user as ask_person
+from code_tools.state import (
+    TEST_TIMEOUT,
+    _baseline,
+    _clip_middle,
+    _is_git,
+    _json,
+    _plans,
+    _progress,
+    _resolve,
+    _results,
+    _run,
+    _step_log,
+    _stop_flag,
+    _todos,
+    _tree_state,
+    _var,
+    run_process,
+    workspace,
+)
 from modulus.core.resources.tool import function
 
-from code_tools.files import _files
-from code_tools.shell import dangerous_reason
-from code_tools.state import (
-    GUIDES, GUIDE_CHARS, MAX_OUTPUT, SKIP_DIRS, TEST_TIMEOUT,
-    _baseline, _clip_middle, _is_git, _json, _plans, _progress, _rel,
-    _resolve, _results, _run, _step_log, _stop_flag, _todos, _tree_state,
-    _var, run_process, workspace,
-)
 
-def test_command() -> Optional[str]:
+def test_command() -> str | None:
     """The command that runs the workspace's tests: TEST_COMMAND if set, else one found from its files."""
     configured = os.environ.get("CODER_TEST_COMMAND") or _var("TEST_COMMAND")
     if configured:
@@ -95,10 +106,10 @@ def _test_run() -> dict:
 
 
 # What tells the tests a flow step's request was stopped (check and baseline set it from their ctx)
-_step_stopped: Dict[str, Callable[[], bool]] = {}
+_step_stopped: dict[str, Callable[[], bool]] = {}
 
 
-def failures(output: str) -> List[str]:
+def failures(output: str) -> list[str]:
     """The names of the tests that failed, from pytest's output or another runner's."""
     found = PYTEST_FAILED.findall(output)
     if found:
@@ -108,13 +119,13 @@ def failures(output: str) -> List[str]:
     return found
 
 
-def related_tests(changed: List[str]) -> List[str]:
+def related_tests(changed: list[str]) -> list[str]:
     """
     Test files for the changed files, for a quick first run: changed test files themselves, and
     tests/test_<module>.py (or test_<module>.py next to it) for each changed module. Python only.
     """
     root = workspace()
-    found: List[str] = []
+    found: list[str] = []
     for name in changed:
         path = Path(name)
         if path.suffix != ".py":
@@ -190,7 +201,7 @@ def _before() -> dict:
     return before
 
 
-def _targeted_tests(paths: List[str], keyword: str, changed: bool) -> str:
+def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
     """Run only some tests (pytest): the given files, the changed files' own tests, and/or a -k filter."""
     command = test_command()
     if command is None:
@@ -227,7 +238,7 @@ def _targeted_tests(paths: List[str], keyword: str, changed: bool) -> str:
           "To iterate on a small change run only part of the suite (pytest): `changed=true` runs the tests of "
           "the files changed so far, `paths` runs the given test files or folders, `keyword` is a -k filter. "
           "Without arguments it runs everything: do that once before finishing a code change.")
-def run_tests(paths: Annotated[Optional[List[str]], "Test files or folders to run (pytest only)"] = None,
+def run_tests(paths: Annotated[list[str] | None, "Test files or folders to run (pytest only)"] = None,
               keyword: Annotated[str, "pytest -k expression selecting tests by name"] = "",
               changed: Annotated[bool, "Run the tests belonging to the files changed so far"] = False) -> str:
     if paths or keyword or changed:
@@ -367,7 +378,7 @@ REVIEW_ROUNDS = 1
 REVIEW_DIFF_CHARS = 40000
 
 
-def _snapshot() -> Optional[str]:
+def _snapshot() -> str | None:
     """A commit of the working tree as it is, made without changing anything (git stash create), or HEAD."""
     if not _is_git():
         return None
@@ -378,7 +389,7 @@ def _snapshot() -> Optional[str]:
     return out.strip() if code == 0 else None
 
 
-def _untracked() -> List[str]:
+def _untracked() -> list[str]:
     return _run(["git", "ls-files", "--others", "--exclude-standard"], 30)[1].splitlines() if _is_git() else []
 
 
@@ -393,7 +404,7 @@ def is_doc_file(name: str) -> bool:
     return path.suffix.lower() in DOC_SUFFIXES or path.name.upper() in DOC_NAMES
 
 
-def changed_files_since_baseline() -> Optional[List[str]]:
+def changed_files_since_baseline() -> list[str] | None:
     """The files changed or created since the baseline (None without a git snapshot to compare with)."""
     before = _baseline.get(workspace(), {})
     snapshot = before.get("snapshot")
@@ -429,7 +440,7 @@ def code_lines_since_baseline() -> int:
     return lines
 
 
-def changes_since_baseline() -> Tuple[Optional[str], List[str], int]:
+def changes_since_baseline() -> tuple[str | None, list[str], int]:
     """How to see what changed since the baseline: the git diff command, new files, and how many lines changed."""
     before = _baseline.get(workspace(), {})
     snapshot = before.get("snapshot")
@@ -481,7 +492,7 @@ def undo(since: float) -> str:
     return "\n".join(lines)
 
 
-def _review_diff(diff_command: str, new_files: List[str]) -> str:
+def _review_diff(diff_command: str, new_files: list[str]) -> str:
     """This request's changes for the reviewer: the diff since the baseline, then the new files, cut to size."""
     text = _run(diff_command.split(), 60)[1]
     for name in new_files:
@@ -495,7 +506,7 @@ def _review_diff(diff_command: str, new_files: List[str]) -> str:
     return text
 
 
-def _quick_check(changed: List[str]) -> Optional[dict]:
+def _quick_check(changed: list[str]) -> dict | None:
     """
     The changed modules' own tests first, when the suite is pytest and hasn't run on these files yet: a
     change that breaks them is sent back in seconds instead of after the whole suite. Returns their
@@ -550,7 +561,7 @@ def check(text: str, ctx) -> str:
         result = _test_run()
     if result["command"] is None:
         return json.dumps({"passed": True, "summary": result["summary"], "changed": changed[:50], "verdict": "done"})
-    new: List[str] = []
+    new: list[str] = []
     if result["ok"]:
         passed = True
     elif (_var("TEST_BASELINE") or "true").lower() == "false":

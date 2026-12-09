@@ -2,8 +2,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any
 
 from modulus.core.build import CONVERSATION_MEMORY_TYPES
 from modulus.core.project import Project, relative_path
@@ -88,7 +89,7 @@ AGENT_CHECKS = {
 }
 
 
-def verify_agent_file(config: Dict[str, Any], agent: str = "", memory_paths=None) -> Iterator[str]:
+def verify_agent_file(config: dict[str, Any], agent: str = "", memory_paths=None) -> Iterator[str]:
     """Check one agent file's blocks (as returned by TomlParser.parse_agent_text)."""
     for section, check in AGENT_CHECKS.items():
         yield from check(config.get(section, {}), config)
@@ -96,10 +97,10 @@ def verify_agent_file(config: Dict[str, Any], agent: str = "", memory_paths=None
     yield from verify_agent(config["agent"], config)
 
 
-def verify_agent_tools(project: Project) -> List[str]:
+def verify_agent_tools(project: Project) -> list[str]:
     """Agent tools (`type = "agent"`) name an agent that exists, and never lead back to the agent using them."""
     problems = []
-    targets: Dict[str, List[str]] = {}
+    targets: dict[str, list[str]] = {}
     for name, blocks in project.agents.items():
         for tool_name, tool in blocks.get("tool", {}).items():
             if tool.type != "agent":
@@ -117,7 +118,7 @@ def verify_agent_tools(project: Project) -> List[str]:
             if isolation not in (None, "", "worktree"):
                 problems.append(f"{where} has unknown isolation '{isolation}': use 'worktree' or omit it")
 
-    def chain(start: str) -> Optional[List[str]]:
+    def chain(start: str) -> list[str] | None:
         """A path of agent tools from start back to start, if there is one."""
         stack = [(start, [start])]
         seen = set()
@@ -163,7 +164,7 @@ def verify_agent_skills(resource) -> Iterator[str]:
                    f"~/.modulus/skills/{name}/{SKILL_FILE}){one_of(found)}")
 
 
-def verify_skills(project: Project) -> List[str]:
+def verify_skills(project: Project) -> list[str]:
     """Every skill folder Modulus would look in: each SKILL.md has a name, a description, instructions, and no high-risk security findings."""
     from modulus.core.skills import audit_skill, scan, search_path
     extra = [d for name in project.agents

@@ -18,9 +18,8 @@ from modulus.core.resources.agent import Agent
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow, FlowError, condition_holds
 from modulus.core.resources.llm.messages import LLMResponse
-
-from tests.test_flow import AGENT, agents, last_input, project_problems
 from tests.fakes import ScriptedLLM, tool_call
+from tests.test_flow import AGENT, agents, last_input, project_problems
 
 
 def step(name, agent=None, **kw):
@@ -231,6 +230,7 @@ def test_an_agent_that_runs_out_of_time_fails():
 
 def test_a_failed_request_answers_with_the_error_and_the_step():
     from fastapi.testclient import TestClient
+
     from modulus.core.resources.runtime import build_app
 
     team = {"a": Agent("a", FailingLLM(9))}
@@ -456,7 +456,9 @@ def test_a_stopped_flow_stops_inside_the_agent():
 def test_requests_can_be_stopped_by_id_and_free_the_deployment():
     import json
     import threading
+
     from fastapi.testclient import TestClient
+
     from modulus.core.resources.runtime import build_app
 
     team = {"a": Agent("a", SlowStreamLLM())}

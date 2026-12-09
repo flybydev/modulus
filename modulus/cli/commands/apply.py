@@ -2,10 +2,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable, Optional
 
-from colorama import Fore, Style, init as colorama_init
+from colorama import Fore, Style
+from colorama import init as colorama_init
 
 from modulus.core.build import ollama_servers
 from modulus.core.live import apply_running, running_deployments
@@ -59,7 +60,7 @@ def _progress_printer():
     return progress
 
 
-def apply(deployment_name: Optional[str] = None) -> bool:
+def apply(deployment_name: str | None = None) -> bool:
     """
     Update running deployments (`modulus run`) from the files on disk, without restarting them;
     they pull any new models themselves. With no deployment running, pull the models every agent

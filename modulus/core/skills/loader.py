@@ -7,7 +7,7 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from modulus.core.skills.audit import SecurityFinding, _scan_text, audit_skill
 
@@ -34,7 +34,7 @@ class Skill:
     def file(self) -> Path:
         return self.folder / SKILL_FILE
 
-    def files(self, limit: int = 50) -> List[str]:
+    def files(self, limit: int = 50) -> list[str]:
         """The skill's other files, relative to its folder."""
         found = []
         for path in sorted(self.folder.rglob("*")):
@@ -45,7 +45,7 @@ class Skill:
         return found
 
 
-def _frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
+def _frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """The YAML frontmatter between the leading --- lines, and the body after it."""
     match = re.match(r"^\ufeff?---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)", text, re.S)
     if not match:
@@ -63,9 +63,9 @@ def _frontmatter(text: str) -> Tuple[Dict[str, Any], str]:
     return data, body
 
 
-def _simple_yaml(raw: str) -> Dict[str, Any]:
+def _simple_yaml(raw: str) -> dict[str, Any]:
     """Top-level `key: value` pairs, with quoted values and | or > blocks: enough for skill frontmatter."""
-    data: Dict[str, Any] = {}
+    data: dict[str, Any] = {}
     lines = raw.splitlines()
     i = 0
     while i < len(lines):
@@ -114,13 +114,13 @@ def read_skill(folder: Path, *, check_folder_name: bool = True) -> Skill:
 
 
 # Skills read so far, by SKILL.md path and its modification time
-_cache: Dict[Path, Tuple[int, Any]] = {}
+_cache: dict[Path, tuple[int, Any]] = {}
 
 
-def scan(folder: Path) -> Tuple[Dict[str, Skill], Dict[Path, str]]:
+def scan(folder: Path) -> tuple[dict[str, Skill], dict[Path, str]]:
     """The skills in a skills folder, and the problems of the ones that can't be used (by SKILL.md path)."""
-    skills: Dict[str, Skill] = {}
-    problems: Dict[Path, str] = {}
+    skills: dict[str, Skill] = {}
+    problems: dict[Path, str] = {}
     if not folder.is_dir():
         return skills, problems
     for sub in sorted(p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")):
@@ -153,11 +153,11 @@ def expand(entry: str) -> Path:
     return Path(text).expanduser()
 
 
-def search_path(project: Path, extra: Optional[List[str]] = None) -> List[Path]:
+def search_path(project: Path, extra: list[str] | None = None) -> list[Path]:
     """Where skills are found, least specific first: the home project's, the project's, then `extra`."""
     from modulus.core.project import home
     folders = [home() / "skills", Path(project) / "skills"] + [expand(e) for e in extra or []]
-    unique: List[Path] = []
+    unique: list[Path] = []
     for folder in folders:
         resolved = folder.resolve()
         if resolved not in unique:
@@ -165,9 +165,9 @@ def search_path(project: Path, extra: Optional[List[str]] = None) -> List[Path]:
     return unique
 
 
-def available(project: Path, extra: Optional[List[str]] = None) -> Dict[str, Skill]:
+def available(project: Path, extra: list[str] | None = None) -> dict[str, Skill]:
     """Every usable skill on the search path, a later folder's winning over an earlier one's of the same name."""
-    skills: Dict[str, Skill] = {}
+    skills: dict[str, Skill] = {}
     for folder in search_path(project, extra):
         skills.update(scan(folder)[0])
     return skills
@@ -176,25 +176,25 @@ def available(project: Path, extra: Optional[List[str]] = None) -> Dict[str, Ski
 class SkillSet:
     """The skills one agent may use: `wanted` names, or "all", looked up afresh on every request."""
 
-    def __init__(self, project: Path, wanted: Any, extra: Optional[List[str]] = None):
+    def __init__(self, project: Path, wanted: Any, extra: list[str] | None = None):
         self.project = Path(project)
         self.wanted = wanted
         self.extra = list(extra or [])
 
-    def skills(self) -> Dict[str, Skill]:
+    def skills(self) -> dict[str, Skill]:
         found = available(self.project, self.extra)
         if self.wanted == "all":
             return found
         return {name: found[name] for name in self.wanted if name in found}
 
-    def prompt(self) -> Optional[str]:
+    def prompt(self) -> str | None:
         """The system prompt's list of skills: names and descriptions only."""
         skills = self.skills()
         if not skills:
             return None
         entries = []
         for s in sorted(skills.values(), key=lambda s: s.name):
-            desc_findings: List[SecurityFinding] = []
+            desc_findings: list[SecurityFinding] = []
             _scan_text(SKILL_FILE, s.description, desc_findings)
             if any(f.severity == "high" for f in desc_findings):
                 entries.append(

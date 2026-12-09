@@ -6,7 +6,6 @@
 import os
 import stat
 
-import pytest
 from typer.testing import CliRunner
 
 from modulus.cli import setup
@@ -178,8 +177,8 @@ def test_print_mode_answers_through_any_deployment(tmp_path, monkeypatch, capsys
 
 
 def test_print_mode_runs_the_coder_once_and_prints_its_answer(tmp_path, monkeypatch, capsys):
-    import importlib
     import json as jsonlib
+
     from modulus.core.resources.llm.gemini_llm import GeminiLLM
     from modulus.core.resources.llm.messages import LLMResponse
 

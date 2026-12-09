@@ -8,7 +8,6 @@ Modulus Flow that `modulus init` installs.
 """
 import io
 import json
-import os
 from pathlib import Path
 
 import pytest
@@ -26,10 +25,8 @@ from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow
 from modulus.core.resources.runtime.terminal import TerminalChat, short_args
 from modulus.core.resources.tool import Function, function
-
-from tests.test_flow import AGENT, agents, project_problems
 from tests.fakes import ScriptedLLM, tool_call
-
+from tests.test_flow import AGENT, project_problems
 
 # ----------------------------
 # Where the project is
@@ -571,7 +568,9 @@ def test_events_from_many_threads_never_deadlock_the_status_line():
     """A thread printing an event holds the activity's lock while the status line redraws: the redraw mustn't wait for it."""
     import threading
     import time
+
     from rich.live import Live
+
     from modulus.core.resources.runtime.terminal import Activity
 
     console = Console(file=io.StringIO(), force_terminal=True, width=100)
@@ -596,6 +595,7 @@ def test_events_from_many_threads_never_deadlock_the_status_line():
 
 def test_modulus_flow_command_ensures_home_and_runs_flow(tmp_path, monkeypatch):
     from typer.testing import CliRunner
+
     from modulus.cli.main import app
 
     home_dir = tmp_path / "home"
@@ -629,6 +629,7 @@ def test_modulus_flow_command_ensures_home_and_runs_flow(tmp_path, monkeypatch):
 def test_flow_undo_restores_modified_and_deletes_new_files(tmp_path):
     import importlib.util
     import time
+
     from modulus.cli.commands.init import init_home
 
     init_home(tmp_path, quiet=True)

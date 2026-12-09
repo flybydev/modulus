@@ -4,32 +4,29 @@
 
 import contextvars
 import copy
-import inspect
-import os
-import shutil
-import subprocess
-import tempfile
-import threading
-from concurrent.futures import ThreadPoolExecutor
 import datetime
+import inspect
 import json
+import threading
 import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Optional
 
-from modulus.core.resources.human import ask_user, can_ask, drain_interjections, pause_on_ask, steer_requested, steering
+from modulus.core.resources.agent.budget import Budget
+from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
+from modulus.core.resources.human import ask_user, can_ask, drain_interjections, pause_on_ask, steer_requested
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.llm.prices import cost, money
 from modulus.core.resources.memory import ConversationMemory, Memory, Turn, VectorMemory
 from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
-from modulus.core.resources.agent.budget import Budget
-from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 
 # Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
-WORKSPACE_OVERRIDE: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("modulus_workspace", default=None)
-ORIGIN_WORKSPACE: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("modulus_origin_workspace", default=None)
-ORIGIN_BRANCH: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("modulus_origin_branch", default=None)
+WORKSPACE_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_workspace", default=None)
+ORIGIN_WORKSPACE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_origin_workspace", default=None)
+ORIGIN_BRANCH: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_origin_branch", default=None)
 
 DEFAULT_MAX_ITER = 5
 REMEMBER_MODES = ("exchanges", "none")
@@ -93,7 +90,7 @@ SUMMARY_REQUEST = (
 
 # The agent whose tool is running, so a tool that runs models itself (Flow's try_flow) can spend
 # from that agent's budget and report under it
-_running: "contextvars.ContextVar[Optional[Agent]]" = contextvars.ContextVar("modulus_running_agent", default=None)
+_running: "contextvars.ContextVar[Agent | None]" = contextvars.ContextVar("modulus_running_agent", default=None)
 
 
 def running_agent() -> Optional["Agent"]:
@@ -108,9 +105,9 @@ class Conversation:
     turns before it), and the system prompt it was sent with. A flow step that goes round a loop with
     keep_context = true carries on from it, rather than starting over from a summary of its last answer.
     """
-    messages: List[Message]
+    messages: list[Message]
     start: int
-    system: Optional[str]
+    system: str | None
 
 
 class Stopped(Exception):
@@ -124,7 +121,7 @@ class Stopped(Exception):
 class ToolCallRecord:
     """What happened when the agent called a tool (for intermediate output / debugging)."""
     name: str
-    arguments: Optional[Dict[str, Any]]
+    arguments: dict[str, Any] | None
     result: str
     is_error: bool
 
@@ -132,7 +129,7 @@ class ToolCallRecord:
         args = json.dumps(self.arguments) if self.arguments is not None else "?"
         return f"{self.name}({args}) -> {'ERROR ' if self.is_error else ''}{_clip(self.result, TOOL_RESULT_CHARS)}"
 
-    def to_dict(self, result_chars: int = TOOL_RESULT_CHARS) -> Dict[str, Any]:
+    def to_dict(self, result_chars: int = TOOL_RESULT_CHARS) -> dict[str, Any]:
         """For conversation memory: enough to replay the call later, with the result shortened."""
         return {"name": self.name, "arguments": self.arguments or {},
                 "result": _clip(self.result, result_chars), "is_error": self.is_error}
@@ -150,7 +147,7 @@ class MemoryEvent:
 class _CombinedEvent:
     """Read-only Event-like view that is set when any constituent event is set."""
 
-    def __init__(self, *events: Optional[threading.Event]):
+    def __init__(self, *events: threading.Event | None):
         self._events = [e for e in events if e is not None]
 
     def is_set(self) -> bool:
@@ -180,13 +177,13 @@ class _TimerPause:
 
 
 class Agent:
-    def __init__(self, name: str, llm: LLM, prompt: str = None, tools: Dict[str, Tool] = None,
-                 max_iter: int = DEFAULT_MAX_ITER, memories: List[Memory] = None, remember: str = "exchanges",
-                 today: bool = True, max_cost: Optional[float] = None,
-                 context: Optional[Callable[[], str]] = None, compact_at: Optional[int] = None,
-                 compact_llm: Optional[LLM] = None, turn_context: Optional[Callable[[], str]] = None,
-                 skills=None, stall_timeout: Optional[float] = None,
-                 tool_timeout: Optional[float] = None):
+    def __init__(self, name: str, llm: LLM, prompt: str = None, tools: dict[str, Tool] = None,
+                 max_iter: int = DEFAULT_MAX_ITER, memories: list[Memory] = None, remember: str = "exchanges",
+                 today: bool = True, max_cost: float | None = None,
+                 context: Callable[[], str] | None = None, compact_at: int | None = None,
+                 compact_llm: LLM | None = None, turn_context: Callable[[], str] | None = None,
+                 skills=None, stall_timeout: float | None = None,
+                 tool_timeout: float | None = None):
         self.name = name
         self.llm = llm
         self.prompt = prompt
@@ -219,33 +216,33 @@ class Agent:
         self.stall_timeout = stall_timeout
         # Optional per-tool execution limit in seconds; None relies on the tool's own timeout / watchdog
         self.tool_timeout = tool_timeout
-        self._watchdog: Optional[StallWatchdog] = None
+        self._watchdog: StallWatchdog | None = None
         self._effective_cancel: Any = None
-        self.last_tool_calls: List[ToolCallRecord] = []
-        self.last_memory_events: List[MemoryEvent] = []
+        self.last_tool_calls: list[ToolCallRecord] = []
+        self.last_memory_events: list[MemoryEvent] = []
         self.last_answered = False
-        self.last_thinking: List[str] = []       # a reasoning model's thinking, one entry per model turn
-        self.last_stop_reason: Optional[str] = None
+        self.last_thinking: list[str] = []       # a reasoning model's thinking, one entry per model turn
+        self.last_stop_reason: str | None = None
         # Each model call of the last request: {turn, text, calls (indexes into last_tool_calls), tokens, elapsed}
-        self.last_turns: List[Dict[str, Any]] = []
+        self.last_turns: list[dict[str, Any]] = []
         # Signs the last request was stuck: the same tool call over and over, a context that's nearly full
-        self.last_warnings: List[str] = []
+        self.last_warnings: list[str] = []
         # Called with {"event": "tool", ...} as tools run, so a chat can show what's happening
-        self.on_event: Optional[Callable[[Dict[str, Any]], None]] = None
+        self.on_event: Callable[[dict[str, Any]], None] | None = None
         # Set while a request runs; once it's set, the agent stops at the next model call, tool or token
         self.cancel = None
         # How many agents up the chain handed this one its task (0: a flow step runs it), and their names,
         # so an agent tool can't hand a task to an agent that's waiting on it (a loop)
         self.depth = 0
-        self.chain: Tuple[str, ...] = ()
+        self.chain: tuple[str, ...] = ()
         # True while a request runs
         self.busy = False
         # Dollars one request may spend, including what agents it hands tasks to spend; None: no limit
         self.max_cost = max_cost
         # The budget of whatever runs this agent (its flow, or the agent that handed it the task)
-        self.parent_budget: Optional[Budget] = None
+        self.parent_budget: Budget | None = None
         # The last request's whole conversation, to carry on from (see Conversation)
-        self.last_conversation: Optional[Conversation] = None
+        self.last_conversation: Conversation | None = None
         self.budget = Budget()
 
     def fork(self) -> "Agent":
@@ -270,7 +267,7 @@ class Agent:
                     "last_answered", "last_stop_reason", "last_conversation", "budget"):
             setattr(self, key, getattr(fork, key))
 
-    def _context(self, function: Optional[Callable[[], str]], key: str) -> Optional[str]:
+    def _context(self, function: Callable[[], str] | None, key: str) -> str | None:
         if function is None:
             return None
         try:
@@ -282,7 +279,7 @@ class Agent:
                 self.on_event({"event": "warning", "text": self.last_warnings[-1]})
             return None
 
-    def _system_prompt(self, injected_prompt: Optional[str], memory_context: Optional[str] = None) -> Optional[str]:
+    def _system_prompt(self, injected_prompt: str | None, memory_context: str | None = None) -> str | None:
         # The date only, not the time, so the prompt (and a provider's prompt cache) changes once a day
         date = f"Today is {datetime.date.today():%A, %-d %B %Y (%Y-%m-%d)}." if self.today else None
         context = self._context(self.context, "context")
@@ -299,7 +296,7 @@ class Agent:
     # Memory
     # ----------------------------
 
-    def _recall(self, query: str, session_id: Optional[str]) -> Tuple[Optional[str], List[Message]]:
+    def _recall(self, query: str, session_id: str | None) -> tuple[str | None, list[Message]]:
         """
         Returns notes for the system prompt (from vector memories) and this session's earlier
         turns as chat messages (from conversation memory). The turns are replayed as real
@@ -307,7 +304,7 @@ class Agent:
         as background, and answer "I don't have access to previous messages".
         """
         sections = []
-        history: List[Message] = []
+        history: list[Message] = []
         for memory in self.memories:
             try:
                 if isinstance(memory, ConversationMemory):
@@ -341,7 +338,7 @@ class Agent:
                  + "\n\n".join(sections)) if sections else None
         return notes, history
 
-    def _save(self, query: str, reply: str, session_id: Optional[str], answered: bool) -> None:
+    def _save(self, query: str, reply: str, session_id: str | None, answered: bool) -> None:
         failed = any(record.is_error for record in self.last_tool_calls)
         for memory in self.memories:
             try:
@@ -395,9 +392,9 @@ class Agent:
         finally:
             _running.reset(token)
 
-    def message(self, input_text: str, injected_prompt: str = None, session_id: Optional[str] = None,
-                query: Optional[str] = None, save: bool = True, timeout: Optional[float] = None,
-                resume: Optional[Conversation] = None) -> str:
+    def message(self, input_text: str, injected_prompt: str = None, session_id: str | None = None,
+                query: str | None = None, save: bool = True, timeout: float | None = None,
+                resume: Conversation | None = None) -> str:
         """
         Answer `input_text`, calling tools as needed. `query` is the user's request in plain words,
         used to search memory and to save the exchange (defaults to `input_text`); `session_id`
@@ -413,9 +410,9 @@ class Agent:
         finally:
             self.busy = False
 
-    def _message(self, input_text: str, injected_prompt: Optional[str], session_id: Optional[str],
-                 query: Optional[str], save: bool, timeout: Optional[float],
-                 resume: Optional[Conversation] = None) -> str:
+    def _message(self, input_text: str, injected_prompt: str | None, session_id: str | None,
+                 query: str | None, save: bool, timeout: float | None,
+                 resume: Conversation | None = None) -> str:
         query = query if query is not None else input_text
         self.budget = Budget(self.max_cost, self.parent_budget)
         self.last_tool_calls = []
@@ -445,8 +442,8 @@ class Agent:
             self._save(query, reply, session_id, self.last_answered)
         return reply
 
-    def _compact(self, messages: List[Message], start: int, cleared: bool, chat_raw, warn, tokens: int,
-                 run_guarded: Optional[Callable] = None, touch: Optional[Callable[[Optional[str]], None]] = None,
+    def _compact(self, messages: list[Message], start: int, cleared: bool, chat_raw, warn, tokens: int,
+                 run_guarded: Callable | None = None, touch: Callable[[str | None], None] | None = None,
                  effective_cancel: Any = None) -> bool:
         """
         Shorten this request's work in `messages` (everything after index `start`, the request) in place.
@@ -487,8 +484,8 @@ class Agent:
         warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): summarized the work so far")
         return False
 
-    def _summarize(self, messages: List[Message],
-                   run_guarded: Optional[Callable] = None, touch: Optional[Callable[[Optional[str]], None]] = None,
+    def _summarize(self, messages: list[Message],
+                   run_guarded: Callable | None = None, touch: Callable[[str | None], None] | None = None,
                    effective_cancel: Any = None) -> str:
         """The work so far, summarized by compact_llm from a plain-text transcript (any model can read it)."""
         lines = []
@@ -502,7 +499,7 @@ class Agent:
                 lines += [f"### Result of {r.name}\n{_clip(r.content, SUMMARY_RESULT_CHARS)}" for r in message.tool_results]
         if touch is not None:
             touch("compaction")
-        call: Dict[str, Any] = {}
+        call: dict[str, Any] = {}
         deadline = getattr(self, "_deadline", None)
         if deadline is not None:
             remaining = deadline - time.monotonic()
@@ -512,9 +509,10 @@ class Agent:
                 call["timeout"] = remaining
         if effective_cancel is not None and _accepts(self.compact_llm.chat, "cancel"):
             call["cancel"] = effective_cancel
-        invoke = lambda: self.compact_llm.chat(
-            [Message(role="user", content=SUMMARY_REQUEST + "\n\n" + "\n\n".join(lines))], **call
-        )
+        def invoke():
+            return self.compact_llm.chat(
+                [Message(role="user", content=SUMMARY_REQUEST + "\n\n" + "\n\n".join(lines))], **call
+            )
         try:
             response = run_guarded(invoke) if run_guarded is not None else invoke()
         finally:
@@ -535,8 +533,8 @@ class Agent:
         """Dollars the last request spent, with the agents it handed tasks to (0 when prices are unknown)."""
         return self.budget.spent
 
-    def save(self, query: str, reply: str, session_id: Optional[str], answered: bool,
-             tool_calls: List[ToolCallRecord]) -> List[MemoryEvent]:
+    def save(self, query: str, reply: str, session_id: str | None, answered: bool,
+             tool_calls: list[ToolCallRecord]) -> list[MemoryEvent]:
         """
         Save an exchange that was answered earlier with save=False. A flow that loops runs an agent
         several times per request, and saves only its final answer, once the flow is done.
@@ -546,25 +544,25 @@ class Agent:
         self._save(query, reply, session_id, answered)
         return self.last_memory_events
 
-    def _answer(self, input_text: str, system: Optional[str], history: Optional[List[Message]] = None,
-                start: Optional[int] = None) -> Tuple[str, bool]:
+    def _answer(self, input_text: str, system: str | None, history: list[Message] | None = None,
+                start: int | None = None) -> tuple[str, bool]:
         """
         Run the tool loop after any earlier turns. Returns the reply and whether the model actually answered.
         `start` is where the request's own work begins when it carries on from an earlier conversation.
         """
-        messages: List[Message] = [*(history or []), Message(role="user", content=input_text)]
+        messages: list[Message] = [*(history or []), Message(role="user", content=input_text)]
         start = len(messages) - 1 if start is None else start
         try:
             return self._loop(messages, system, start)
         finally:
             self.last_conversation = Conversation(messages, start, system)
 
-    def _loop(self, messages: List[Message], system: Optional[str], start: int) -> Tuple[str, bool]:
+    def _loop(self, messages: list[Message], system: str | None, start: int) -> tuple[str, bool]:
         tool_specs = [tool.spec() for tool in self.tools.values()]
         emit = self.on_event or (lambda event: None)
         context = self.llm.context_window() if hasattr(self.llm, "context_window") else None
         max_turns = self.max_iter + 1
-        repeats: Dict[str, int] = {}
+        repeats: dict[str, int] = {}
 
         def warn(text: str) -> None:
             if text not in self.last_warnings:
@@ -577,7 +575,7 @@ class Agent:
             if self.cancel is not None
             else (stall_cancel if self.stall_timeout else None)
         )
-        watchdog: Optional[StallWatchdog] = None
+        watchdog: StallWatchdog | None = None
         if self.stall_timeout and self.stall_timeout > 0:
             watchdog = StallWatchdog(
                 self.stall_timeout,
@@ -602,15 +600,15 @@ class Agent:
             self._watchdog = None
             self._effective_cancel = None
 
-    def _loop_body(self, messages: List[Message], system: Optional[str], start: int,
-                   tool_specs: List[ToolSpec], emit: Callable[[Dict[str, Any]], None],
-                   context: Optional[int], max_turns: int, repeats: Dict[str, int],
-                   warn: Callable[[str], None], watchdog: Optional[StallWatchdog],
-                   effective_cancel: Any) -> Tuple[str, bool]:
+    def _loop_body(self, messages: list[Message], system: str | None, start: int,
+                   tool_specs: list[ToolSpec], emit: Callable[[dict[str, Any]], None],
+                   context: int | None, max_turns: int, repeats: dict[str, int],
+                   warn: Callable[[str], None], watchdog: StallWatchdog | None,
+                   effective_cancel: Any) -> tuple[str, bool]:
         class _SteerNow(Exception):
             pass
 
-        def touch(phase: Optional[str] = None) -> None:
+        def touch(phase: str | None = None) -> None:
             if watchdog is not None:
                 watchdog.touch(phase)
 
@@ -622,15 +620,15 @@ class Agent:
 
         tool_timeout = self.tool_timeout if (self.tool_timeout and self.tool_timeout > 0) else None
 
-        def run_guarded(fn: Callable, *args, timeout_limit: Optional[float] = None,
-                        tool_call: Optional[ToolCall] = None):
+        def run_guarded(fn: Callable, *args, timeout_limit: float | None = None,
+                        tool_call: ToolCall | None = None):
             """Run fn(*args) in a daemon thread when a watchdog or timeout_limit is active,
             polling check() so a hung LLM SDK or deadlocked tool cannot hang the agent."""
             if timeout_limit is not None and timeout_limit <= 0:
                 timeout_limit = None
             if watchdog is None and timeout_limit is None:
                 return fn(*args)
-            box: Dict[str, Any] = {}
+            box: dict[str, Any] = {}
             done = threading.Event()
             timer_pause = _TimerPause() if timeout_limit is not None else None
             with pause_on_ask(timer_pause):
@@ -784,10 +782,10 @@ class Agent:
                      f"({response.input_tokens} of num_ctx = {context} tokens): it may lose track of the start")
             return response
 
-        def chat_raw(history: List[Message]):
+        def chat_raw(history: list[Message]):
             check()
             touch("compaction")
-            call: Dict[str, Any] = {}
+            call: dict[str, Any] = {}
             deadline = getattr(self, "_deadline", None)
             if deadline is not None:
                 remaining = deadline - time.monotonic()
@@ -955,7 +953,7 @@ class Agent:
         return text, bool(response.text)
 
 
-def _rebuild(messages: List[Message]) -> None:
+def _rebuild(messages: list[Message]) -> None:
     """
     After earlier messages were edited: send every turn rebuilt from its text and tool calls, not as the
     provider returned it. Claude's thinking blocks are only valid after the exact conversation that
@@ -965,9 +963,9 @@ def _rebuild(messages: List[Message]) -> None:
         message.raw = None
 
 
-def _replay(turns: List[Turn]) -> List[Message]:
+def _replay(turns: list[Turn]) -> list[Message]:
     """Earlier turns as the messages they were: user, tool calls and their results, reply."""
-    messages: List[Message] = []
+    messages: list[Message] = []
     for i, turn in enumerate(turns):
         messages.append(Message(role="user", content=turn.user))
         if turn.tools:
@@ -990,7 +988,7 @@ def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
 
 
-def _event_arguments(parsed, text: Optional[str]) -> str:
+def _event_arguments(parsed, text: str | None) -> str:
     """
     A tool call's arguments for progress events: each long value is shortened rather than the whole
     JSON, so every argument (a file's path next to its long contents) still shows, as valid JSON.

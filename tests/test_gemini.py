@@ -101,6 +101,7 @@ def test_streams_thinking_and_text():
 
 def test_vertex_uses_application_default_credentials(monkeypatch):
     from google import genai
+
     from modulus.core.resources.provider import VertexProvider
 
     seen = {}
@@ -113,7 +114,7 @@ def test_vertex_uses_application_default_credentials(monkeypatch):
 
 def test_a_request_that_stalls_before_answering_is_sent_again(monkeypatch):
     import time
-    from modulus.core.resources.llm import gemini_llm
+
 
     class Stalls(FakeModels):
         def generate_content_stream(self, **request):
@@ -159,6 +160,7 @@ def test_parallel_first_calls_make_one_client(monkeypatch):
     """Agents working in parallel all ask for the client on their first call: only one may be made."""
     import threading
     import time
+
     from modulus.core.resources.provider import gemini_provider
 
     made = []

@@ -11,8 +11,7 @@ import zlib
 
 import pytest
 
-from modulus.core.pdf import (BarChart, BlockDiagram, Gantt, Report, Stackup, Tree, clean, schedule, text_width,
-                              wrap)
+from modulus.core.pdf import BarChart, BlockDiagram, Gantt, Report, Stackup, Tree, clean, schedule, text_width, wrap
 from tests.test_documents import needs_pdf
 
 
@@ -70,8 +69,8 @@ def test_text_is_cleaned_wrapped_and_measured():
     assert clean("50 Ω, ≤ 3 V → x") == "50  Ohm, <= 3 V -> x"
     assert text_width("iii") < text_width("WWW")
     lines = wrap("word " * 40, 100)
-    assert len(lines) > 5 and all(text_width(l) <= 100 for l in lines)
-    assert wrap("x" * 500, 50)[0] and all(text_width(l) <= 50 for l in wrap("x" * 500, 50))
+    assert len(lines) > 5 and all(text_width(line) <= 100 for line in lines)
+    assert wrap("x" * 500, 50)[0] and all(text_width(line) <= 50 for line in wrap("x" * 500, 50))
 
 
 def test_tasks_start_after_what_they_depend_on():

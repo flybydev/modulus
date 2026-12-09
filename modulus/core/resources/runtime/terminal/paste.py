@@ -3,8 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import re
-from typing import Dict
-
 
 _PASTE_PLACEHOLDER_RE = re.compile(r"\[Pasted text #(\d+)[^\]]*\]")
 PASTE_MIN_CHARS = 150
@@ -17,7 +15,7 @@ class _PasteStore:
     """
 
     def __init__(self) -> None:
-        self._items: Dict[int, str] = {}
+        self._items: dict[int, str] = {}
         self._next_id: int = 1
 
     def store(self, text: str) -> str:

@@ -10,7 +10,7 @@ task records, session history) so view switching never mutates task data.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any
 
 
 @dataclass
@@ -18,12 +18,12 @@ class TerminalViewState:
     """Transient UI view state owned by TerminalChat (guarded by _input_lock)."""
 
     in_watch: bool = False
-    viewing_parallel: Optional[int] = None
-    selected_parallel: Optional[int] = None
-    selected_queued: Optional[int] = None
-    btw_panel: Optional[Dict[str, Any]] = None
+    viewing_parallel: int | None = None
+    selected_parallel: int | None = None
+    selected_queued: int | None = None
+    btw_panel: dict[str, Any] | None = None
 
-    def open_btw(self, bid: int, question: str) -> Dict[str, Any]:
+    def open_btw(self, bid: int, question: str) -> dict[str, Any]:
         self.btw_panel = {
             "id": bid,
             "question": question,
@@ -45,7 +45,7 @@ class TerminalViewState:
             return True
         return False
 
-    def open_parallel(self, pid: Optional[int]) -> None:
+    def open_parallel(self, pid: int | None) -> None:
         self.viewing_parallel = pid
 
     def close_parallel(self) -> bool:
@@ -59,5 +59,5 @@ class TerminalViewState:
         self.in_watch = False
         self.viewing_parallel = None
 
-    def btw_snapshot(self) -> Optional[Dict[str, Any]]:
+    def btw_snapshot(self) -> dict[str, Any] | None:
         return dict(self.btw_panel) if self.btw_panel is not None else None

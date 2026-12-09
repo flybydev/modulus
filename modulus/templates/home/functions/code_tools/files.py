@@ -5,18 +5,27 @@
 import os
 import re
 import shutil
-import subprocess
 from pathlib import Path
-from typing import Annotated, Dict, List, Literal, Optional, Tuple
-
-from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
-from modulus.core.resources.tool import function
+from typing import Annotated, Literal
 
 from code_tools.state import (
-    MAX_LINE_CHARS, MAX_OUTPUT, MAX_READ_LINES, SENSITIVE, SKIP_DIRS,
-    _clip_middle, _edits_allowed, _is_git, _plans, _read, _rel, _resolve,
-    _run, _secrets_allowed, workspace,
+    MAX_LINE_CHARS,
+    MAX_READ_LINES,
+    SENSITIVE,
+    SKIP_DIRS,
+    _edits_allowed,
+    _is_git,
+    _plans,
+    _read,
+    _rel,
+    _resolve,
+    _run,
+    _secrets_allowed,
+    workspace,
 )
+from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.tool import function
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
                ".webp": "image/webp"}
@@ -77,7 +86,7 @@ def _did_you_mean(path: str) -> str:
     return f". Files with that name: {', '.join(matches)}" if matches else ""
 
 
-def _files() -> List[str]:
+def _files() -> list[str]:
     """Every file in the workspace, git's ignored files left out, relative paths."""
     if _is_git():
         code, out = _run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], 60)
@@ -152,7 +161,7 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
     else:
         code, out = _python_search(pattern, target, glob, ignore_case)
         if mode and code == 0:
-            counts: Dict[str, int] = {}
+            counts: dict[str, int] = {}
             for line in out.splitlines():
                 counts[line.split(":", 1)[0]] = counts.get(line.split(":", 1)[0], 0) + 1
             out = "\n".join(f if output_mode == "files" else f"{f}:{n}" for f, n in counts.items())
@@ -166,7 +175,7 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
     return "\n".join(lines)
 
 
-def _python_search(pattern: str, target: Path, glob: str, ignore_case: bool) -> Tuple[int, str]:
+def _python_search(pattern: str, target: Path, glob: str, ignore_case: bool) -> tuple[int, str]:
     regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
     files = [target] if target.is_file() else [workspace() / f for f in _files()
                                                if (workspace() / f).is_relative_to(target)]
@@ -208,7 +217,7 @@ def outline(path: Annotated[str, "File, relative to the workspace"]) -> str:
         raise ValueError(f"{path} isn't a file" + _did_you_mean(path))
     text = file.read_text(encoding="utf-8", errors="replace")
     lines = text.splitlines()
-    found: List[str] = []
+    found: list[str] = []
     if file.suffix == ".py":
         try:
             tree = python_ast.parse(text)
@@ -310,7 +319,7 @@ def _write_exact(file: Path, text: str) -> None:
         f.write(text)
 
 
-def _replace(text: str, path: str, old: str, new: str, replace_all: bool = False) -> Tuple[str, int, int, str]:
+def _replace(text: str, path: str, old: str, new: str, replace_all: bool = False) -> tuple[str, int, int, str]:
     """One edit applied to text: the new text, where it landed, how many times, and the text put in."""
     if old == new:
         raise ValueError("old and new are the same: nothing would change")
@@ -338,7 +347,7 @@ def _replace(text: str, path: str, old: str, new: str, replace_all: bool = False
           "appear exactly once) with `new`, in order. All or nothing: if one doesn't apply, the file isn't changed. "
           "Read the file first.")
 def multi_edit(path: Annotated[str, "File, relative to the workspace"],
-               edits: Annotated[List[Dict[str, str]], "The changes in order, each {\"old\": \"...\", \"new\": \"...\"}"]) -> str:
+               edits: Annotated[list[dict[str, str]], "The changes in order, each {\"old\": \"...\", \"new\": \"...\"}"]) -> str:
     file = _resolve(path)
     if not file.is_file():
         raise ValueError(f"{path} doesn't exist: create it with write_file" + _did_you_mean(path))

@@ -6,8 +6,8 @@
 
 import os
 import stat
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
 
 import tomlkit
 
@@ -18,7 +18,7 @@ TIERS = (
     ("CHEAP", "cheap", "routing and searching"),
 )
 
-PROVIDERS: Dict[str, Dict] = {
+PROVIDERS: dict[str, dict] = {
     "anthropic": {"label": "Anthropic (Claude)", "short": "Anthropic", "key_env": "ANTHROPIC_API_KEY",
                   "models": {"STRONG": "claude-opus-5-5", "MID": "claude-sonnet-5-5", "CHEAP": "claude-haiku-5-5"}},
     "vertex": {"label": "Google Gemini on Vertex AI (signs in with gcloud, no key)", "short": "Vertex AI", "key_env": None,
@@ -35,14 +35,14 @@ SECRETS_DIR = ".secrets"
 # Checks: does a key or sign-in work? (Listing models costs nothing.)
 # ---------------------------------------------------------------------------
 
-def _safe_error(error: Exception, key: Optional[str]) -> str:
+def _safe_error(error: Exception, key: str | None) -> str:
     """An error's message in one line, with the key taken out if a library put it in."""
     text = " ".join(f"{type(error).__name__}: {error}".split())
     return (text.replace(key, "[key]") if key else text)[:240]
 
 
-def check_provider(provider: str, key: Optional[str], project: Optional[str] = None,
-                   location: Optional[str] = None) -> Optional[str]:
+def check_provider(provider: str, key: str | None, project: str | None = None,
+                   location: str | None = None) -> str | None:
     """None when the provider answers with this key or sign-in, else what went wrong (without the key)."""
     try:
         if provider == "anthropic":
@@ -103,7 +103,7 @@ def save_secret(root: Path, provider: str, key: str) -> Path:
 # Config and detection
 # ---------------------------------------------------------------------------
 
-def _current_vars(path: Path) -> Dict[str, str]:
+def _current_vars(path: Path) -> dict[str, str]:
     try:
         return {k: str(v) for k, v in tomlkit.parse(path.read_text(encoding="utf-8")).get("vars", {}).items()}
     except (OSError, ValueError):
@@ -111,9 +111,9 @@ def _current_vars(path: Path) -> Dict[str, str]:
 
 
 def detected_providers(
-    anthropic_signed_in_fn: Optional[Callable[[], bool]] = None,
-    google_signed_in_fn: Optional[Callable[[], bool]] = None,
-) -> List[str]:
+    anthropic_signed_in_fn: Callable[[], bool] | None = None,
+    google_signed_in_fn: Callable[[], bool] | None = None,
+) -> list[str]:
     check_anthropic = anthropic_signed_in_fn or anthropic_signed_in
     check_google = google_signed_in_fn or google_signed_in
     found = [p for p, info in PROVIDERS.items() if info["key_env"] and os.environ.get(info["key_env"])]
@@ -124,7 +124,7 @@ def detected_providers(
     return found
 
 
-def setup_config(root: Path) -> Optional[Dict]:
+def setup_config(root: Path) -> dict | None:
     """The project's [setup] table (None without one), with its tiers as (name, word, job)."""
     path = root / "modulus.toml"
     try:
@@ -144,7 +144,7 @@ def setup_config(root: Path) -> Optional[Dict]:
             "command": str(setup.get("command") or "modulus run --setup")}
 
 
-def write_vars(path: Path, values: Dict[str, str]) -> None:
+def write_vars(path: Path, values: dict[str, str]) -> None:
     """Set [vars] entries in modulus.toml, keeping its comments and everything else."""
     doc = tomlkit.parse(path.read_text(encoding="utf-8")) if path.is_file() else tomlkit.document()
     if "vars" not in doc:

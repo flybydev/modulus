@@ -20,7 +20,6 @@ from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.runs import RunStore
-
 from tests.test_flow import agents, last_input
 
 CHAIN = '[step.a]\nagent = "a"\nnext = ["b"]\n[step.b]\nagent = "b"\nnext = ["c"]\n[step.c]\nagent = "c"'
@@ -182,6 +181,7 @@ def test_the_terminal_chat_lists_and_resumes_runs(tmp_path):
 
 def test_modulus_runs_and_resume(tmp_path, monkeypatch):
     from typer.testing import CliRunner
+
     from modulus.cli.main import app
 
     files = {
@@ -251,7 +251,8 @@ def test_runs_lists_shows_and_replays_kept_runs(tmp_path, monkeypatch, capsys):
     from modulus.core.live import LiveDeployment
     event = LiveDeployment("echo", tmp_path).start().push("chat", "hello")
     capsys.readouterr()
-    plain = lambda: re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
+    def plain():
+        return re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
 
     assert runs()
     assert "No unfinished runs" in capsys.readouterr().out

@@ -10,7 +10,6 @@ from modulus.cli.commands.init import init
 from modulus.editor.document import read_blocks, write_blocks
 from modulus.editor.server import Project
 
-
 AGENT = """# The researcher
 [agent]
 prompt = "hi"   # keep me

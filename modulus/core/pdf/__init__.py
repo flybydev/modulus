@@ -17,14 +17,43 @@ Text uses the PDF's built-in Helvetica and Courier, so characters outside Window
 (Ω becomes "Ohm", ≤ becomes "<=").
 """
 from modulus.core.pdf.charts import (
-    BarChart, BlockDiagram, Figure, Gantt, Stackup, Tree, schedule,
+    BarChart,
+    BlockDiagram,
+    Figure,
+    Gantt,
+    Stackup,
+    Tree,
+    schedule,
 )
 from modulus.core.pdf.layout import Report
 from modulus.core.pdf.writer import (
-    BLACK, BLUE, BODY_W, BOLD, FONTS, GREY, ITALIC, LIGHT, LINE,
-    MARGIN_BOTTOM, MARGIN_TOP, MARGIN_X, MONO, NAVY, NOTE, PAGE_H, PAGE_W,
-    PALETTE, REGULAR, REPLACEMENTS, WHITE, ZEBRA,
-    Page, clean, text_width, wrap, wrap_rich,
+    BLACK,
+    BLUE,
+    BODY_W,
+    BOLD,
+    FONTS,
+    GREY,
+    ITALIC,
+    LIGHT,
+    LINE,
+    MARGIN_BOTTOM,
+    MARGIN_TOP,
+    MARGIN_X,
+    MONO,
+    NAVY,
+    NOTE,
+    PAGE_H,
+    PAGE_W,
+    PALETTE,
+    REGULAR,
+    REPLACEMENTS,
+    WHITE,
+    ZEBRA,
+    Page,
+    clean,
+    text_width,
+    wrap,
+    wrap_rich,
 )
 
 __all__ = [

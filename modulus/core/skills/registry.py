@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from modulus.core.skills.audit import SkillAudit, audit_skill
 from modulus.core.skills.loader import (
@@ -37,7 +37,7 @@ _IGNORE_DIRS = {".git", "node_modules", "__pycache__", ".venv", ".mypy_cache", "
 class FetchedSkill:
     skill: Skill
     rel_path: str
-    scripts: List[str] = field(default_factory=list)
+    scripts: list[str] = field(default_factory=list)
     audit: SkillAudit = field(default_factory=SkillAudit)
 
 
@@ -45,12 +45,12 @@ class FetchedSkill:
 class FetchResult:
     source: str
     url: str
-    commit: Optional[str]
+    commit: str | None
     is_local: bool
-    skills: List[FetchedSkill] = field(default_factory=list)
-    skipped_plugins: List[str] = field(default_factory=list)
-    problems: Dict[Path, str] = field(default_factory=dict)
-    _tmpdir: Optional[tempfile.TemporaryDirectory] = field(default=None, repr=False)
+    skills: list[FetchedSkill] = field(default_factory=list)
+    skipped_plugins: list[str] = field(default_factory=list)
+    problems: dict[Path, str] = field(default_factory=dict)
+    _tmpdir: tempfile.TemporaryDirectory | None = field(default=None, repr=False)
 
     def close(self) -> None:
         if self._tmpdir is not None:
@@ -73,11 +73,11 @@ def _is_script(path: Path) -> bool:
         return False
 
 
-def _find_scripts(skill: Skill) -> List[str]:
+def _find_scripts(skill: Skill) -> list[str]:
     return [rel for rel in skill.files() if _is_script(skill.folder / rel)]
 
 
-def parse_source(source: str) -> Tuple[str, Optional[str], bool]:
+def parse_source(source: str) -> tuple[str, str | None, bool]:
     """Parse a skill source into (url_or_path, subpath, is_local).
 
     Accepts a local path, a git URL (https://, ssh://, git@, file://), or GitHub
@@ -120,7 +120,7 @@ def parse_source(source: str) -> Tuple[str, Optional[str], bool]:
     )
 
 
-def _git_head(folder: Path) -> Optional[str]:
+def _git_head(folder: Path) -> str | None:
     try:
         res = subprocess.run(
             ["git", "-C", str(folder), "rev-parse", "HEAD"],
@@ -133,7 +133,7 @@ def _git_head(folder: Path) -> Optional[str]:
     return None
 
 
-def _inspect_marketplace(root: Path) -> Tuple[List[Path], List[str]]:
+def _inspect_marketplace(root: Path) -> tuple[list[Path], list[str]]:
     """Read Claude Code's .claude-plugin/marketplace.json if present.
 
     Returns (extra_skill_roots, skipped_notes). Only skills are imported; other
@@ -147,8 +147,8 @@ def _inspect_marketplace(root: Path) -> Tuple[List[Path], List[str]]:
     except (OSError, json.JSONDecodeError):
         return [], []
 
-    extra_roots: List[Path] = []
-    skipped: List[str] = []
+    extra_roots: list[Path] = []
+    skipped: list[str] = []
     plugins = data.get("plugins") if isinstance(data, dict) else None
     if not isinstance(plugins, list):
         return [], []
@@ -185,12 +185,12 @@ def _inspect_marketplace(root: Path) -> Tuple[List[Path], List[str]]:
     return extra_roots, skipped
 
 
-def _discover_skills(root: Path, search_root: Path) -> Tuple[List[FetchedSkill], Dict[Path, str], List[str]]:
+def _discover_skills(root: Path, search_root: Path) -> tuple[list[FetchedSkill], dict[Path, str], list[str]]:
     """Find and validate all SKILL.md folders under search_root (and any marketplace.json plugins)."""
-    found: List[FetchedSkill] = []
+    found: list[FetchedSkill] = []
     seen: set = set()
-    problems: Dict[Path, str] = {}
-    skipped: List[str] = []
+    problems: dict[Path, str] = {}
+    skipped: list[str] = []
 
     roots_to_scan = [search_root]
     if search_root.resolve() == root.resolve():
@@ -230,14 +230,14 @@ def _discover_skills(root: Path, search_root: Path) -> Tuple[List[FetchedSkill],
     return found, problems, skipped
 
 
-def fetch_skills(source: str, subpath: Optional[str] = None) -> FetchResult:
+def fetch_skills(source: str, subpath: str | None = None) -> FetchResult:
     """Fetch skills from a GitHub shorthand, git URL, or local path into a temporary workspace.
 
     Use as a context manager (`with fetch_skills(...) as res:`) so temporary clones are cleaned up.
     """
     url, parsed_subpath, is_local = parse_source(source)
     effective_sub = subpath or parsed_subpath
-    tmpdir: Optional[tempfile.TemporaryDirectory] = None
+    tmpdir: tempfile.TemporaryDirectory | None = None
 
     if is_local:
         root = Path(url)
@@ -285,7 +285,7 @@ def fetch_skills(source: str, subpath: Optional[str] = None) -> FetchResult:
     )
 
 
-def read_source(folder: Path) -> Optional[Dict[str, Any]]:
+def read_source(folder: Path) -> dict[str, Any] | None:
     """Read the .source metadata file from an installed skill folder, if present."""
     src_file = folder / SOURCE_FILE
     if not src_file.is_file():
@@ -300,7 +300,7 @@ def read_source(folder: Path) -> Optional[Dict[str, Any]]:
 def install_skill(
     fetched: FetchedSkill,
     dest_dir: Path,
-    source_info: Dict[str, Any],
+    source_info: dict[str, Any],
     *,
     overwrite: bool = False,
 ) -> Path:
@@ -313,7 +313,7 @@ def install_skill(
             raise FileExistsError(f"skill '{fetched.skill.name}' already exists at {target}")
         shutil.rmtree(target)
 
-    def _ignore(_dir: str, names: List[str]) -> List[str]:
+    def _ignore(_dir: str, names: list[str]) -> list[str]:
         return [n for n in names if n in (".git", SOURCE_FILE)]
 
     shutil.copytree(fetched.skill.folder, target, ignore=_ignore, symlinks=True)
@@ -343,11 +343,11 @@ def remove_skill(name: str, dest_dir: Path) -> Path:
     return target
 
 
-def list_installed_skills(project: Optional[Path] = None, extra: Optional[List[str]] = None) -> List[Dict[str, Any]]:
+def list_installed_skills(project: Path | None = None, extra: list[str] | None = None) -> list[dict[str, Any]]:
     """List installed skills across home, project, and any extra dirs, with their .source metadata."""
     from modulus.core.project import home
     home_skills = (home() / "skills").resolve()
-    entries: List[Tuple[str, Path]] = [("home", home_skills)]
+    entries: list[tuple[str, Path]] = [("home", home_skills)]
     if project is not None:
         proj_skills = (Path(project) / "skills").resolve()
         if proj_skills != home_skills:
@@ -357,7 +357,7 @@ def list_installed_skills(project: Optional[Path] = None, extra: Optional[List[s
         if all(p != existing for _, existing in entries):
             entries.append((item, p))
 
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for scope, folder in entries:
         skills, _ = scan(folder)
         for name in sorted(skills):
@@ -372,7 +372,7 @@ def list_installed_skills(project: Optional[Path] = None, extra: Optional[List[s
     return results
 
 
-def update_skill(name: str, dest_dir: Path, *, allow_risky: bool = False) -> Tuple[bool, str]:
+def update_skill(name: str, dest_dir: Path, *, allow_risky: bool = False) -> tuple[bool, str]:
     """Re-fetch and update an installed skill using its .source metadata.
 
     Returns (updated, message). Refuses to overwrite if the updated skill has high-severity

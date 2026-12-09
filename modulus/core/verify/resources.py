@@ -4,8 +4,8 @@
 
 import ast
 import os
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator, Optional
 
 from modulus.core.build import CONVERSATION_MEMORY_TYPES, MEMORY_TYPES, VECTOR_MEMORY_TYPES, memory_path
 from modulus.core.resources.registry import BACKENDS
@@ -21,7 +21,7 @@ def one_of(names, limit: int = 8) -> str:
     return f", or use one of: {shown}"
 
 
-def function_problem(function: str) -> Optional[str]:
+def function_problem(function: str) -> str | None:
     """
     What's wrong with a "functions/<file>.<function>" reference, if anything: its form, a file that
     doesn't exist yet, or a file without that function (found without running the file).
@@ -60,7 +60,7 @@ def provider_key(resource, config):
     return resource.api_key or (defined is not None and defined.values.get(f"{resource.type.upper()}_API_KEY"))
 
 
-def unresolved(value) -> Optional[str]:
+def unresolved(value) -> str | None:
     """Why a `@var:` / `@env:` reference left as written (project.resolve couldn't) has no value, or None."""
     if isinstance(value, str) and value.startswith("@var:"):
         return f"modulus.toml's [vars] has no {value[len('@var:'):]}"
@@ -96,6 +96,7 @@ def verify_provider(resources, config) -> Iterator[str]:
                    f"or GOOGLE_CLOUD_PROJECT in the environment")
         elif resource.type == "anthropic":
             import sys
+
             from modulus.core import setup_detect
             setup_mod = sys.modules.get("modulus.cli.setup")
             fn = getattr(setup_mod, "anthropic_signed_in", None) if setup_mod is not None else None

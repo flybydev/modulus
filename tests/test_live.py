@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from modulus.core.live import LiveDeployment, running_deployments, write_run_file, remove_run_file
+from modulus.core.live import LiveDeployment, remove_run_file, running_deployments, write_run_file
 from modulus.core.resources.runtime import build_app
 
 AGENT = """[agent]
@@ -62,7 +62,8 @@ def test_reload_swaps_in_changes_and_keeps_conversations(tmp_path, monkeypatch):
     session = first.memories["helper"]["session"]
 
     assert client.post("/_modulus/reload").status_code == 403
-    reload = lambda: client.post("/_modulus/reload", headers={"X-Modulus-Token": "secret"})
+    def reload():
+        return client.post("/_modulus/reload", headers={"X-Modulus-Token": "secret"})
     assert reload().json() == {"ok": True, "changed": [], "version": 1, "notes": []}
 
     # A prompt edit and a new chat page: both live after the reload, no restart

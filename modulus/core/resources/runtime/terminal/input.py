@@ -2,37 +2,31 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import codecs
 import math
 import os
-import re
 import sys
 import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional
+from typing import TYPE_CHECKING, Optional
 
-from rich.panel import Panel
 from rich.rule import Rule
 from rich.text import Text
 
 from modulus.core.resources.runtime.terminal.formatting import (
-    ACCENT,
     _match_slash_commands,
     _workspace_files,
     clip,
     duration,
 )
-from modulus.core.resources.runtime.terminal.paste import PASTE_MIN_CHARS
-from modulus.core.resources.runtime.terminal_protocols import restart_command
 
 if TYPE_CHECKING:
     from modulus.core.resources.runtime.terminal.activity import Activity
 
 
 class InputMixin:
-    def _read(self) -> Optional[str]:
+    def _read(self) -> str | None:
         """
         One message. In a terminal it's typed under a rule, then shown as `> message`. With
         prompt_toolkit installed, a second rule and the hint sit below the input and move down as it
@@ -127,11 +121,11 @@ class InputMixin:
 
                 class _Completer(Completer):
                     def __init__(self):
-                        self._cache_root: Optional[str] = None
+                        self._cache_root: str | None = None
                         self._cache_at: float = 0.0
-                        self._cache_files: List[str] = []
+                        self._cache_files: list[str] = []
 
-                    def _files(self, root: str) -> List[str]:
+                    def _files(self, root: str) -> list[str]:
                         now = time.monotonic()
                         if self._cache_root != root or (now - self._cache_at) > 5.0:
                             self._cache_files = _workspace_files(root)
@@ -722,14 +716,14 @@ class InputMixin:
                 else:
                     i += 1
 
-    def _drain_interjections(self) -> List[str]:
+    def _drain_interjections(self) -> list[str]:
         """Pop non-command queued messages to interject into the running agent."""
         with self._input_lock:
             self._steer_now.clear()
             if not self._queued or self._selected_queued is not None:
                 return []
             keep: deque[str] = deque()
-            out: List[str] = []
+            out: list[str] = []
             while self._queued:
                 msg = self._queued.popleft()
                 if msg.startswith(("/", "!")):

@@ -12,7 +12,7 @@ import pytest
 
 from modulus.core.models.flow import FlowConfig, StepConfig
 from modulus.core.project import load_project
-from modulus.core.resources.agent import Agent, StallError, StallWatchdog, Stopped
+from modulus.core.resources.agent import Agent, StallError, StallWatchdog
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.resources.llm import LLM, LLMResponse, ToolCall
 from modulus.core.resources.tool import Function
@@ -262,7 +262,8 @@ def test_agent_parallel_tools_do_not_deadlock_on_hung_tool():
 
 
 def test_agent_ask_user_pauses_watchdog():
-    from modulus.core.resources.human import ask_user as human_ask_user, asking
+    from modulus.core.resources.human import ask_user as human_ask_user
+    from modulus.core.resources.human import asking
 
     events = []
 

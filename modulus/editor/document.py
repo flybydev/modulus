@@ -17,7 +17,7 @@ Values cross the wire as JSON. Numbers and dates are sent as {"$toml": "<literal
 import datetime
 import re
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import tomlkit
 from tomlkit.exceptions import ParseError
@@ -50,11 +50,11 @@ def format_key(key: str) -> str:
     return key if BARE_KEY.match(key) else tomlkit.dumps({key: 0}).split("=")[0].strip()
 
 
-def header_text(path: List[str]) -> str:
+def header_text(path: list[str]) -> str:
     return "[" + ".".join(format_key(k) for k in path) + "]"
 
 
-def _header_path(line: str) -> Optional[List[str]]:
+def _header_path(line: str) -> list[str] | None:
     """Return the dotted key path of a [table] header line, or None if it isn't one."""
     stripped = line.strip()
     if not stripped.startswith("[") or stripped.startswith("[["):
@@ -71,14 +71,14 @@ def _header_path(line: str) -> Optional[List[str]]:
     return path or None
 
 
-def _scan(lines: List[str]) -> Tuple[List[str], Dict[int, List[str]]]:
+def _scan(lines: list[str]) -> tuple[list[str], dict[int, list[str]]]:
     """
     Classify every line as 'blank', 'comment', 'header' or 'value' (multi-line values such as
     arrays and triple-quoted strings mark all of their lines as 'value'), and return the key
     paths of the header lines.
     """
     kinds = [""] * len(lines)
-    headers: Dict[int, List[str]] = {}
+    headers: dict[int, list[str]] = {}
     i = 0
     while i < len(lines):
         stripped = lines[i].strip()
@@ -106,7 +106,7 @@ def _scan(lines: List[str]) -> Tuple[List[str], Dict[int, List[str]]]:
     return kinds, headers
 
 
-def _block_key(path: List[str], kind: str) -> Optional[Tuple[str, str]]:
+def _block_key(path: list[str], kind: str) -> tuple[str, str] | None:
     if len(path) == 1 and path[0] in SINGLETONS[kind]:
         return (path[0], path[0])
     if len(path) == 2 and path[0] in KIND_SECTIONS[kind] and path[0] not in SINGLETONS[kind]:
@@ -114,14 +114,14 @@ def _block_key(path: List[str], kind: str) -> Optional[Tuple[str, str]]:
     return None
 
 
-def _block_path(section: str, name: str, kind: str) -> List[str]:
+def _block_path(section: str, name: str, kind: str) -> list[str]:
     return [section] if section in SINGLETONS[kind] else [section, name]
 
 
-def find_blocks(lines: List[str], kind: str) -> List[Block]:
+def find_blocks(lines: list[str], kind: str) -> list[Block]:
     kinds, headers = _scan(lines)
     header_lines = sorted(headers)
-    blocks: List[Block] = []
+    blocks: list[Block] = []
 
     for idx, h in enumerate(header_lines):
         key = _block_key(headers[h], kind)
@@ -214,7 +214,7 @@ def _block_table(block_text: str, section: str, name: str, kind: str):
     return doc, (doc[section] if section in SINGLETONS[kind] else doc[section][name])
 
 
-def read_blocks(text: str, kind: str) -> List[Dict[str, Any]]:
+def read_blocks(text: str, kind: str) -> list[dict[str, Any]]:
     """Parse the file into editor blocks. Raises ParseError if the file isn't valid TOML."""
     tomlkit.parse(text)
     lines = text.splitlines()
@@ -230,7 +230,7 @@ def read_blocks(text: str, kind: str) -> List[Dict[str, Any]]:
 # Writing
 # ----------------------------
 
-def _collapse_blanks(lines: List[str], at: int) -> None:
+def _collapse_blanks(lines: list[str], at: int) -> None:
     """Leave at most one blank line around index `at` after lines were removed there."""
     while 0 < at < len(lines) and not lines[at].strip() and not lines[at - 1].strip():
         del lines[at]
@@ -238,11 +238,11 @@ def _collapse_blanks(lines: List[str], at: int) -> None:
         del lines[0]
 
 
-def _find(lines: List[str], section: str, name: str, kind: str) -> Optional[Block]:
+def _find(lines: list[str], section: str, name: str, kind: str) -> Block | None:
     return next((b for b in find_blocks(lines, kind) if b.section == section and b.name == name), None)
 
 
-def _rename(lines: List[str], section: str, old: str, new: str, kind: str) -> None:
+def _rename(lines: list[str], section: str, old: str, new: str, kind: str) -> None:
     block = _find(lines, section, old, kind)
     if block is None:
         return
@@ -256,7 +256,7 @@ def _rename(lines: List[str], section: str, old: str, new: str, kind: str) -> No
         lines[i] = indent + header_text([section, new] + path[2:]) + lines[i][close + 1:]
 
 
-def _delete(lines: List[str], block: Block, blocks: List[Block]) -> None:
+def _delete(lines: list[str], block: Block, blocks: list[Block]) -> None:
     # Comments directly above the header describe this block, unless it's the first block of
     # its section, where they're usually the section banner
     previous = [b for b in blocks if b.end <= block.lead]
@@ -265,7 +265,7 @@ def _delete(lines: List[str], block: Block, blocks: List[Block]) -> None:
     _collapse_blanks(lines, start)
 
 
-def _update(lines: List[str], block: Block, values: Dict[str, Any], kind: str) -> None:
+def _update(lines: list[str], block: Block, values: dict[str, Any], kind: str) -> None:
     doc, table = _block_table("\n".join(lines[block.header:block.end]), block.section, block.name, kind)
     current = table.unwrap()
     changed = False
@@ -284,7 +284,7 @@ def _update(lines: List[str], block: Block, values: Dict[str, Any], kind: str) -
         lines[block.header:block.end] = tomlkit.dumps(doc).rstrip("\n").split("\n")
 
 
-def _insert(lines: List[str], section: str, name: str, values: Dict[str, Any], kind: str) -> None:
+def _insert(lines: list[str], section: str, name: str, values: dict[str, Any], kind: str) -> None:
     body = tomlkit.document()
     for key, value in values.items():
         body[key] = to_item(value)
@@ -311,7 +311,7 @@ def _insert(lines: List[str], section: str, name: str, values: Dict[str, Any], k
     lines[at:at] = new_lines
 
 
-def write_blocks(text: str, blocks: List[Dict[str, Any]], renames: List[Dict[str, str]], kind: str) -> str:
+def write_blocks(text: str, blocks: list[dict[str, Any]], renames: list[dict[str, str]], kind: str) -> str:
     """
     Patch `text` so its blocks match `blocks` (a list of {section, name, values}).
     `renames` ({section, from, to}) are applied first so renamed blocks keep their place and comments.

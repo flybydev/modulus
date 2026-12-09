@@ -11,7 +11,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
+from typing import Annotated, Any, Literal
 
 from modulus.core.resources.tool import function
 
@@ -35,7 +35,7 @@ MAX_READ = 20000
 TRIED = ROOT / ".modulus" / "flow" / "tried.json"
 
 
-def _problems(overrides=None) -> List[str]:
+def _problems(overrides=None) -> list[str]:
     """Every problem in the project, as `modulus verify` reports them ("path: what's wrong")."""
     from modulus.cli.commands.verify import verify_project
     from modulus.core.project import load_project
@@ -53,7 +53,7 @@ def _relative(path: str) -> str:
     return relative
 
 
-def _functions_in(path: Path) -> List[str]:
+def _functions_in(path: Path) -> list[str]:
     """The top-level functions in a Python file, with the first line of their docs (without running it)."""
     try:
         tree = ast.parse(path.read_text(encoding="utf-8"))
@@ -145,9 +145,9 @@ def _checked_path(path: str) -> str:
 
 
 # What each file's last write was told was wrong with it, to notice when writing it again didn't help
-_last_problems: Dict[str, List[str]] = {}
+_last_problems: dict[str, list[str]] = {}
 # Previous contents of files written during this session, so /undo can put them back
-_undo_log: List[Tuple[float, str, Optional[str]]] = []
+_undo_log: list[tuple[float, str, str | None]] = []
 
 
 def _write(relative: str, content: str) -> str:
@@ -241,7 +241,7 @@ def _load(relative: str):
     return module
 
 
-def _tools_in(module) -> Dict[str, object]:
+def _tools_in(module) -> dict[str, object]:
     """The functions a module marks as tools (@function), and the ones agents' tools refer to."""
     tools = {name: fn for name, fn in vars(module).items()
              if callable(fn) and hasattr(fn, "_tool_description") and getattr(fn, "__module__", None) == module.__name__}
@@ -251,10 +251,10 @@ def _tools_in(module) -> Dict[str, object]:
     return tools
 
 
-def _referenced_functions() -> Dict[str, List[str]]:
+def _referenced_functions() -> dict[str, list[str]]:
     """'functions/<file>' -> the function names agents' function tools call in it."""
     from modulus.core.project import load_project
-    found: Dict[str, List[str]] = {}
+    found: dict[str, list[str]] = {}
     for blocks in load_project(ROOT).agents.values():
         for tool in blocks.get("tool", {}).values():
             ref = tool.params.get("function")
@@ -273,7 +273,7 @@ def _error_text(error: BaseException, relative: str) -> str:
     return f"{type(error).__name__}: {error}{where}"
 
 
-def _tool_problems(relative: str) -> List[str]:
+def _tool_problems(relative: str) -> list[str]:
     """What stops a functions/ file's tools from working when an agent starts: loading it, or describing them."""
     from modulus.core.resources.tool import Function
     try:
@@ -361,12 +361,12 @@ def create_agent(name: Annotated[str, "Lowercase, e.g. weather"],
                  description: Annotated[str, "One line: what it does"],
                  instructions: Annotated[str, "Its prompt: who it is, what it does, how it answers, and which "
                                               "tools to use when (with any URLs they should call)"],
-                 tools: Annotated[Optional[List[str]], "Python functions it can call, as \"functions/<file>.<function>\", "
+                 tools: Annotated[list[str] | None, "Python functions it can call, as \"functions/<file>.<function>\", "
                                              "e.g. [\"functions/web.http_get\"]"] = None,
                  model: Annotated[Literal["cheap", "mid", "strong", "local"],
                                   "cheap: routing, classifying, searching, simple lookups. mid: most work. strong: hard "
                                   "reasoning, planning, coding, reviewing. local: the Ollama model (free, weaker)"] = "mid",
-                 hands_work_to: Annotated[Optional[List[str]], "Other agents it can hand tasks to as tools (each starts "
+                 hands_work_to: Annotated[list[str] | None, "Other agents it can hand tasks to as tools (each starts "
                                                                "from the task alone and answers back)"] = None,
                  remember_conversation: Annotated[bool, "Remember earlier messages of the chat"] = True,
                  max_tool_iterations: Annotated[int, "Most rounds of tool calls per request"] = 12,
@@ -423,7 +423,7 @@ def create_agent(name: Annotated[str, "Lowercase, e.g. weather"],
           "it; the last one's answer is the reply. For loops, routes or branches, use write_file instead")
 def create_flow(name: Annotated[str, "Lowercase, e.g. weather"],
                 description: Annotated[str, "One line: what it does"],
-                agents: Annotated[List[str], "The agents, in order. Often just one"],
+                agents: Annotated[list[str], "The agents, in order. Often just one"],
                 max_cost: Annotated[float, "Most one request may cost, in dollars (0: no limit)"] = 0) -> str:
     _checked_path(f"flows/{name}.toml")
     if not agents:
@@ -431,7 +431,7 @@ def create_flow(name: Annotated[str, "Lowercase, e.g. weather"],
     lines = ["[flow]", f"description = {_toml_string(description)}"]
     if max_cost:
         lines.append(f"max_cost = {float(max_cost)}")
-    seen: Dict[str, int] = {}
+    seen: dict[str, int] = {}
     steps = []
     for agent in agents:
         seen[agent] = seen.get(agent, 0) + 1
@@ -530,7 +530,8 @@ def try_flow(flow: Annotated[str, "The flow, e.g. weather"],
     budget = Budget(TRY_FLOW_COST, caller.budget if caller is not None else None)
     nested = None
     if caller is not None and caller.on_event:
-        nested = lambda event: caller.on_event({**event, "depth": event.get("depth", 0) + 1})
+        def nested(event):
+            return caller.on_event({**event, "depth": event.get("depth", 0) + 1})
     try:
         result = flows[flow].run(message, session_id="flow-try", budget=budget, on_event=nested)
         trace, output, error = result.trace, result.output, None
@@ -569,14 +570,14 @@ def baseline(text: str) -> str:
                       indent=1)
 
 
-def _tried() -> Dict[str, float]:
+def _tried() -> dict[str, float]:
     try:
         return json.loads(TRIED.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
-def _untried(since: float) -> List[str]:
+def _untried(since: float) -> list[str]:
     """Tools agents use whose file changed since `since`, and that try_tool hasn't run since the change."""
     tried = _tried()
     problems = []
@@ -592,7 +593,7 @@ def _untried(since: float) -> List[str]:
     return problems
 
 
-def _all_problems() -> List[str]:
+def _all_problems() -> list[str]:
     """`modulus verify`'s problems, and tools that won't load when an agent starts."""
     problems = _problems()
     for module in _referenced_functions():
@@ -621,7 +622,7 @@ def undo(since: float) -> str:
     """
     /undo in the terminal chat: put back files changed since `since` and delete files created since `since`.
     """
-    earliest: Dict[str, Optional[str]] = {}
+    earliest: dict[str, str | None] = {}
     for ts, relative, previous in _undo_log:
         if ts >= since and relative not in earliest:
             earliest[relative] = previous

@@ -5,7 +5,6 @@
 import contextlib
 import json
 import os
-import secrets
 import signal
 import socket
 import sys
@@ -13,9 +12,10 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
-from colorama import Fore, Style, init as colorama_init
+from colorama import Fore, Style
+from colorama import init as colorama_init
 
 from modulus.cli.pick import choose_deployment
 from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, write_run_file
@@ -23,17 +23,29 @@ from modulus.core.models.deployment import SERVER_NODES
 from modulus.core.project import PROJECT_FILE, load_project, relative_path
 from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
 from modulus.core.sessions import (
-    SESSIONS,
-    _load_sessions,
-    _normalize_entries,
-    _save_sessions,
-    delete_session,
+    SESSIONS as SESSIONS,
+)
+from modulus.core.sessions import (
+    _load_sessions as _load_sessions,
+)
+from modulus.core.sessions import (
+    _normalize_entries as _normalize_entries,
+)
+from modulus.core.sessions import (
+    _save_sessions as _save_sessions,
+)
+from modulus.core.sessions import (
+    delete_session as delete_session,
+)
+from modulus.core.sessions import (
     find_session,
     list_sessions,
     record_session,
-    rename_session,
     session_for,
     session_label,
+)
+from modulus.core.sessions import (
+    rename_session as rename_session,
 )
 
 colorama_init()
@@ -46,18 +58,18 @@ class Runner:
     couldn't start before, since `modulus run` began.
     """
 
-    def __init__(self, pull: bool = True, profile: Optional[str] = None):
+    def __init__(self, pull: bool = True, profile: str | None = None):
         self.pull = pull
         self.profile = profile
-        self.lives: Dict[str, LiveDeployment] = {}   # every running deployment: the chat page's hub
-        self.servers: List[Tuple[str, FastAPIServer]] = []
+        self.lives: dict[str, LiveDeployment] = {}   # every running deployment: the chat page's hub
+        self.servers: list[tuple[str, FastAPIServer]] = []
         self.lock = threading.Lock()
 
-    def ports(self) -> Dict[int, str]:
+    def ports(self) -> dict[int, str]:
         return {int(live.deployment.config.port): name for name, live in self.lives.items()
                 if live.deployment.serves_http}
 
-    def start(self, name: str, run_text: bool = False) -> Dict[str, Any]:
+    def start(self, name: str, run_text: bool = False) -> dict[str, Any]:
         """
         Check, pull models for, and start one deployment (and with run_text, run its text nodes in
         the background). Returns {"ok", "deployment", "port", "problems"}; problems are printed too.
@@ -77,7 +89,7 @@ class Runner:
             threading.Thread(target=live.deployment.run_text_nodes, daemon=True).start()
         return result
 
-    def _start(self, name: str) -> Dict[str, Any]:
+    def _start(self, name: str) -> dict[str, Any]:
         result = {"ok": False, "deployment": name, "port": None, "problems": []}
         if name in self.lives:
             result["problems"] = ["it's already running"]
@@ -149,7 +161,7 @@ class Runner:
             remove_run_file(Path("."), name)
 
 
-def pick_session(deployment: str, workspace: str) -> Optional[str]:
+def pick_session(deployment: str, workspace: str) -> str | None:
     """Let the user choose a recent session for this folder, or None when there aren't any."""
     entries = list_sessions(deployment, workspace)
     if not entries:
@@ -203,8 +215,8 @@ def piped_input(wait: float = 0.5) -> str:
     return sys.stdin.read() if ready else ""
 
 
-def headless(name: str, prompt: str, session: str, output_format: str, max_cost: Optional[float],
-             profile: Optional[str] = None) -> bool:
+def headless(name: str, prompt: str, session: str, output_format: str, max_cost: float | None,
+             profile: str | None = None) -> bool:
     """One request through a deployment without a chat: print the answer (or JSON), True when it worked."""
     # Only the answer goes to stdout, for scripts to read; anything printed on the way goes to stderr
     with contextlib.redirect_stdout(sys.stderr):
@@ -251,10 +263,10 @@ def setup_if_needed(setup: bool, interactive: bool) -> bool:
     return True
 
 
-def run(deployment_name: Optional[str] = None, open_browser: bool = True, pull: bool = True,
-        everything: bool = False, session_id: Optional[str] = None, prompt: Optional[str] = None,
-        output_format: str = "text", max_cost: Optional[float] = None, carry_on: bool = False,
-        setup: bool = False, resume_session: bool | str | None = False, profile: Optional[str] = None) -> bool:
+def run(deployment_name: str | None = None, open_browser: bool = True, pull: bool = True,
+        everything: bool = False, session_id: str | None = None, prompt: str | None = None,
+        output_format: str = "text", max_cost: float | None = None, carry_on: bool = False,
+        setup: bool = False, resume_session: bool | str | None = False, profile: str | None = None) -> bool:
     """
     Start a deployment (the named one, or one the user picks; with `everything`, all of them):
     pull the Ollama models its agents need, serve its api and web nodes, open the chat page, run
@@ -376,7 +388,7 @@ def _port_open(port: int) -> bool:
         return False
 
 
-def _problems(project, config, flow_names) -> List[str]:
+def _problems(project, config, flow_names) -> list[str]:
     """`modulus verify`, limited to the files this deployment uses."""
     # Imported here: verify imports the CLI's other commands' modules
     from modulus.cli.commands.verify import verify_project

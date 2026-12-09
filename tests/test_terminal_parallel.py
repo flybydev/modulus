@@ -4,16 +4,14 @@
 
 import importlib
 import io
-import json
 import threading
 import time
 from types import SimpleNamespace
 
 from rich.console import Console
 
-from modulus.core.resources.memory.conversation import LocalConversationMemory
-from modulus.core.resources.runtime.terminal import DONE, Activity, TerminalChat, append_log
-from tests.tui_helpers import _chat, _get_kb_handlers, _render_activity_to_text
+from modulus.core.resources.runtime.terminal import Activity
+from tests.tui_helpers import _chat, _get_kb_handlers
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
 

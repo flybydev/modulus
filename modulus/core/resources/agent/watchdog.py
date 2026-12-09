@@ -14,7 +14,7 @@ recover instead of hanging indefinitely.
 
 import threading
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 
 class StallError(TimeoutError):
@@ -28,10 +28,10 @@ class StallWatchdog:
         self,
         stall_timeout: float,
         *,
-        stall_abort: Optional[float] = None,
-        on_warn: Optional[Callable[[str, float], None]] = None,
-        on_abort: Optional[Callable[[str, float], None]] = None,
-        poll_interval: Optional[float] = None,
+        stall_abort: float | None = None,
+        on_warn: Callable[[str, float], None] | None = None,
+        on_abort: Callable[[str, float], None] | None = None,
+        poll_interval: float | None = None,
     ):
         if stall_timeout <= 0:
             raise ValueError("stall_timeout must be positive")
@@ -53,9 +53,9 @@ class StallWatchdog:
         self._phase = "starting"
         self._warned = False
         self._stalled = False
-        self._stall_reason: Optional[str] = None
+        self._stall_reason: str | None = None
         self._pause_count = 0
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     @property
     def stalled(self) -> bool:
@@ -63,7 +63,7 @@ class StallWatchdog:
             return self._stalled
 
     @property
-    def stall_reason(self) -> Optional[str]:
+    def stall_reason(self) -> str | None:
         with self._lock:
             return self._stall_reason
 
@@ -77,7 +77,7 @@ class StallWatchdog:
         with self._lock:
             return time.monotonic() - self._last_progress
 
-    def touch(self, phase: Optional[str] = None) -> None:
+    def touch(self, phase: str | None = None) -> None:
         """Record forward progress and optionally update the current phase."""
         with self._lock:
             self._last_progress = time.monotonic()

@@ -9,9 +9,8 @@ import pytest
 
 from modulus.core.resources.agent import Agent, AgentTool, Stopped
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
-
-from tests.test_flow import AGENT, project_problems
 from tests.fakes import ScriptedLLM, tool_call
+from tests.test_flow import AGENT, project_problems
 
 
 def delegating(lead_replies, worker_replies):
@@ -100,7 +99,8 @@ def test_flows_build_the_agents_that_tools_hand_tasks_to(tmp_path):
 
 def test_verify_checks_the_agent_exists_and_chains_dont_loop(tmp_path):
     tool = '\n[tool.t]\ntype = "agent"\nagent = "{}"\n'
-    with_tool = lambda target: AGENT.replace("[agent]", '[agent]\ntools = ["t"]') + tool.format(target)
+    def with_tool(target):
+        return AGENT.replace("[agent]", '[agent]\ntools = ["t"]') + tool.format(target)
     (tmp_path / "missing").mkdir()
     problems = project_problems(tmp_path / "missing", {"agents/a.toml": with_tool("nobody")})
     assert any("hands tasks to agent 'nobody', but there's no agents/nobody.toml" in p for p in problems)
@@ -157,6 +157,7 @@ def test_an_agent_can_hand_a_task_to_an_agent_that_is_busy_elsewhere_but_not_up_
 def test_worktree_isolation_runs_in_parallel_and_returns_patches(tmp_path, monkeypatch):
     import subprocess
     from pathlib import Path
+
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
     from modulus.core.resources.tool import Function
 
@@ -203,6 +204,7 @@ def test_worktree_isolation_runs_in_parallel_and_returns_patches(tmp_path, monke
 def test_worktree_sees_uncommitted_and_untracked_and_reports_conflicts(tmp_path, monkeypatch):
     import subprocess
     from pathlib import Path
+
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
     from modulus.core.resources.tool import Function
 
@@ -268,8 +270,8 @@ def test_worktree_sees_uncommitted_and_untracked_and_reports_conflicts(tmp_path,
 
 
 def test_verify_rejects_unknown_isolation(tmp_path):
-    from modulus.core.project import load_project
     from modulus.cli.commands.verify import verify_agent_tools
+    from modulus.core.project import load_project
 
     (tmp_path / "modulus.toml").write_text("")
     (tmp_path / "agents").mkdir()

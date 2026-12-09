@@ -4,10 +4,9 @@
 
 """A small PDF with real text on each page, for tests that read PDFs (no PDF library needed to make it)."""
 from pathlib import Path
-from typing import List
 
 
-def write_pdf(path: Path, pages: List[List[str]]) -> Path:
+def write_pdf(path: Path, pages: list[list[str]]) -> Path:
     """Write a PDF with one page per list of lines, in Helvetica."""
     objects = ["<< /Type /Catalog /Pages 2 0 R >>", None,
                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]

@@ -25,9 +25,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 import tomlkit
 
@@ -45,10 +46,10 @@ class EvalError(Exception):
 class Case:
     name: str
     input: str
-    setup: List[Any] = field(default_factory=list)
-    check: Optional[str] = None
-    expect_contains: List[List[str]] = field(default_factory=list)
-    expect_regex: Optional[str] = None
+    setup: list[Any] = field(default_factory=list)
+    check: str | None = None
+    expect_contains: list[list[str]] = field(default_factory=list)
+    expect_regex: str | None = None
 
 
 @dataclass
@@ -56,19 +57,19 @@ class EvalSpec:
     name: str
     path: Path
     deployment: str
-    cases: List[Case]
+    cases: list[Case]
     workspace: str = "none"          # "none" or "clone"
-    repo: Optional[Path] = None       # the repository a clone is made from
-    env: Dict[str, str] = field(default_factory=dict)
-    max_cost: Optional[float] = DEFAULT_MAX_COST
+    repo: Path | None = None       # the repository a clone is made from
+    env: dict[str, str] = field(default_factory=dict)
+    max_cost: float | None = DEFAULT_MAX_COST
 
 
-def _fill(text: str, eval_dir: Optional[Path] = None) -> str:
+def _fill(text: str, eval_dir: Path | None = None) -> str:
     text = text.replace("{python}", shlex.quote(sys.executable))
     return text.replace("{eval_dir}", shlex.quote(str(eval_dir))) if eval_dir is not None else text
 
 
-def _repository_of(path: Path) -> Optional[Path]:
+def _repository_of(path: Path) -> Path | None:
     for folder in [path, *path.parents]:
         if (folder / ".git").exists():
             return folder
@@ -131,7 +132,7 @@ def load_eval(path: Path) -> EvalSpec:
                     float(max_cost) if max_cost else None)
 
 
-def prepare(spec: EvalSpec, case: Case, folder: Path) -> Optional[Path]:
+def prepare(spec: EvalSpec, case: Case, folder: Path) -> Path | None:
     """The case's workspace, set up: a fresh clone with the setup made and committed (or None without one)."""
     if spec.workspace != "clone":
         for item in case.setup:
@@ -166,7 +167,7 @@ def _shell(command: Any, folder: Path) -> None:
         raise EvalError(f"setup command `{command}` failed: {(done.stderr or done.stdout).strip()[-500:]}")
 
 
-def grade(case: Case, answer: Optional[str], folder: Optional[Path]) -> Dict[str, Any]:
+def grade(case: Case, answer: str | None, folder: Path | None) -> dict[str, Any]:
     """Which checks passed: {"passed": bool, "failed": [what didn't hold]}."""
     text = answer or ""
     failed = []
@@ -187,16 +188,16 @@ def grade(case: Case, answer: Optional[str], folder: Optional[Path]) -> Dict[str
 
 
 # Runs one request: (deployment, input, max_cost) -> {"response", "error", "cost", "trace", "run_id"}
-Runner = Callable[[str, str, Optional[float]], Dict[str, Any]]
+Runner = Callable[[str, str, float | None], dict[str, Any]]
 
 
 def deployment_runner(root: Path = Path(".")) -> Runner:
     """Runs requests through the project's deployments in this process, each built once."""
     from modulus.core.live import LiveDeployment
 
-    built: Dict[str, Any] = {}
+    built: dict[str, Any] = {}
 
-    def run(deployment: str, text: str, max_cost: Optional[float]) -> Dict[str, Any]:
+    def run(deployment: str, text: str, max_cost: float | None) -> dict[str, Any]:
         if deployment not in built:
             built[deployment] = LiveDeployment(deployment, root).start()
         live = built[deployment]
@@ -213,11 +214,11 @@ def deployment_runner(root: Path = Path(".")) -> Runner:
     return run
 
 
-def _turns(trace: List[Dict[str, Any]]) -> int:
+def _turns(trace: list[dict[str, Any]]) -> int:
     return sum(len(step.get("turns") or []) for node in trace for step in node.get("steps") or [])
 
 
-def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> Dict[str, Any]:
+def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> dict[str, Any]:
     """Set up, run and grade one case. Its environment (the workspace, `env`) is put back afterwards."""
     folder = prepare(spec, case, scratch / case.name)
     changed = dict(spec.env)
@@ -252,8 +253,8 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> Dict[
             "error": (result.get("error") or {}).get("message"), "run_id": result.get("run_id"), "diff": diff}
 
 
-def run_eval(spec: EvalSpec, runner: Runner, cases: Optional[List[str]] = None, runs: int = 1,
-             on_result: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
+def run_eval(spec: EvalSpec, runner: Runner, cases: list[str] | None = None, runs: int = 1,
+             on_result: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
     """Run the eval's cases (or the named ones) `runs` times each. Returns the whole result, ready to save."""
     chosen = [c for c in spec.cases if not cases or c.name in cases]
     missing = set(cases or []) - {c.name for c in spec.cases}
@@ -274,13 +275,13 @@ def run_eval(spec: EvalSpec, runner: Runner, cases: Optional[List[str]] = None, 
             "results": results, "summary": summarize(results)}
 
 
-def summarize(results: List[Dict[str, Any]]) -> Dict[str, Any]:
+def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     return {"cases": len(results), "passed": sum(r["passed"] for r in results),
             "seconds": round(sum(r["seconds"] for r in results), 1),
             "cost": round(sum(r["cost"] for r in results), 6)}
 
 
-def save_results(result: Dict[str, Any], root: Path = Path(".")) -> Path:
+def save_results(result: dict[str, Any], root: Path = Path(".")) -> Path:
     folder = root / RESULTS_DIR / result["eval"]
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / time.strftime("%Y%m%d-%H%M%S.json", time.localtime(result["started"]))
@@ -288,7 +289,7 @@ def save_results(result: Dict[str, Any], root: Path = Path(".")) -> Path:
     return path
 
 
-def last_results(name: str, root: Path = Path("."), before: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+def last_results(name: str, root: Path = Path("."), before: Path | None = None) -> dict[str, Any] | None:
     """
     Each case's newest saved results (from runs older than `before`, when given), gathered as one result: a run
     of only some cases (--case) leaves the others' last results as they were. Its "started" is the newest run's.
@@ -298,7 +299,7 @@ def last_results(name: str, root: Path = Path("."), before: Optional[Path] = Non
     if not files:
         return None
     newest = json.loads(files[-1].read_text(encoding="utf-8"))
-    cases: Dict[str, List[Dict[str, Any]]] = {}
+    cases: dict[str, list[dict[str, Any]]] = {}
     for file in reversed(files):
         try:
             data = json.loads(file.read_text(encoding="utf-8"))
@@ -310,10 +311,10 @@ def last_results(name: str, root: Path = Path("."), before: Optional[Path] = Non
     return {**newest, "results": results, "summary": summarize(results)}
 
 
-def compare(new: Dict[str, Any], old: Dict[str, Any]) -> List[Dict[str, Any]]:
+def compare(new: dict[str, Any], old: dict[str, Any]) -> list[dict[str, Any]]:
     """Each case's pass rate, time and cost now and before (averaged over runs)."""
     def by_case(result):
-        cases: Dict[str, List[Dict[str, Any]]] = {}
+        cases: dict[str, list[dict[str, Any]]] = {}
         for r in result["results"]:
             cases.setdefault(r["case"], []).append(r)
         return {name: {"passed": sum(r["passed"] for r in rs) / len(rs),

@@ -3,13 +3,14 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from dataclasses import dataclass, field
-from typing import Optional, Dict, Any
+from typing import Any
+
 
 @dataclass
 class LLMConfig:
     name: str
     provider: str
     model: str
-    temperature: Optional[float] = None
-    max_tokens: Optional[int] = None
-    params: Dict[str, Any] = field(default_factory=dict)
+    temperature: float | None = None
+    max_tokens: int | None = None
+    params: dict[str, Any] = field(default_factory=dict)

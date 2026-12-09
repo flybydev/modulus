@@ -5,7 +5,6 @@
 import importlib
 import io
 import json
-import threading
 import time
 from types import SimpleNamespace
 
@@ -13,7 +12,7 @@ from rich.console import Console
 
 from modulus.core.resources.memory.conversation import LocalConversationMemory
 from modulus.core.resources.runtime.terminal import DONE, Activity, TerminalChat, append_log
-from tests.tui_helpers import _chat, _get_kb_handlers, _render_activity_to_text
+from tests.tui_helpers import _chat
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
 
@@ -151,7 +150,7 @@ def test_pick_session_reprompts_on_invalid_input(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(run_cmd, "SESSIONS", tmp_path / "sessions")
     ws = str(tmp_path / "repo")
     s1 = run_cmd.session_for("demo", ws, carry_on=False)
-    s2 = run_cmd.session_for("demo", ws, carry_on=False)
+    run_cmd.session_for("demo", ws, carry_on=False)
 
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
     answers = iter(["99", "bogus", "2"])
@@ -239,8 +238,9 @@ def test_delete_runs_in_terminal(tmp_path, monkeypatch):
 
 
 def test_profile_command_lists_without_picker_while_busy():
-    from types import SimpleNamespace
     from io import StringIO
+    from types import SimpleNamespace
+
     from rich.console import Console
 
     switched = []

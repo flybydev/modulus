@@ -11,13 +11,13 @@ import sys
 import threading
 import time
 from collections import deque
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
+from typing import Any
 
 from rich.console import Console
 from rich.live import Live
 from rich.markdown import Markdown
 from rich.panel import Panel
-from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
@@ -29,23 +29,21 @@ from modulus.core.resources.runtime.terminal.btw import BtwMixin
 from modulus.core.resources.runtime.terminal.commands import CommandsMixin
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
-    DONE,
     _handle_live_resize,
     duration,
     shorten_home,
     tokens,
-    without_route,
 )
 from modulus.core.resources.runtime.terminal.input import InputMixin
 from modulus.core.resources.runtime.terminal.parallel import ParallelMixin
-from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
+from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
 
 
 class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin):
-    def __init__(self, source, node: str, console: Optional[Console] = None,
-                 read: Optional[Callable[[], Optional[str]]] = None, session_id: Optional[str] = None):
+    def __init__(self, source, node: str, console: Console | None = None,
+                 read: Callable[[], str | None] | None = None, session_id: str | None = None):
         self.source = source
         self.node = node
         self.console = console or Console(highlight=False)
@@ -59,8 +57,8 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self.reports = TerminalReports(self.console.file)
         # Spending limits set with /budget (None: the flows' own max_cost; no limit for the session),
         # and what this chat has spent, for /cost
-        self.request_limit: Optional[float] = None
-        self.session_limit: Optional[float] = None
+        self.request_limit: float | None = None
+        self.session_limit: float | None = None
         self.spent = {"cost": 0.0, "requests": 0, "input": 0, "output": 0, "agents": {}}
         # Messages typed while a reply is running, and any unsubmitted draft carried into the next prompt
         self._input_lock = threading.Lock()
@@ -72,14 +70,14 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._pastes = _PasteStore()
         self._in_paste = False
         self._paste_buf = ""
-        self._parallel_runs: Dict[int, Dict[str, Any]] = {}
+        self._parallel_runs: dict[int, dict[str, Any]] = {}
         self._parallel_seq: int = 0
         self._immediate_commands: deque[str] = deque()
         self._btw_seq: int = 0
-        self._active_activity: Optional[Activity] = None
+        self._active_activity: Activity | None = None
         self._cursor: int = 0
-        self._history: List[str] = []
-        self._history_idx: Optional[int] = None
+        self._history: list[str] = []
+        self._history_idx: int | None = None
         self._history_saved: str = ""
         self._slash_idx: int = 0
         self._slash_dismissed: bool = False
@@ -95,35 +93,35 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._view.in_watch = value
 
     @property
-    def _viewing_parallel(self) -> Optional[int]:
+    def _viewing_parallel(self) -> int | None:
         return self._view.viewing_parallel
 
     @_viewing_parallel.setter
-    def _viewing_parallel(self, value: Optional[int]) -> None:
+    def _viewing_parallel(self, value: int | None) -> None:
         self._view.viewing_parallel = value
 
     @property
-    def _selected_parallel(self) -> Optional[int]:
+    def _selected_parallel(self) -> int | None:
         return self._view.selected_parallel
 
     @_selected_parallel.setter
-    def _selected_parallel(self, value: Optional[int]) -> None:
+    def _selected_parallel(self, value: int | None) -> None:
         self._view.selected_parallel = value
 
     @property
-    def _selected_queued(self) -> Optional[int]:
+    def _selected_queued(self) -> int | None:
         return self._view.selected_queued
 
     @_selected_queued.setter
-    def _selected_queued(self, value: Optional[int]) -> None:
+    def _selected_queued(self, value: int | None) -> None:
         self._view.selected_queued = value
 
     @property
-    def _btw_panel(self) -> Optional[Dict[str, Any]]:
+    def _btw_panel(self) -> dict[str, Any] | None:
         return self._view.btw_panel
 
     @_btw_panel.setter
-    def _btw_panel(self, value: Optional[Dict[str, Any]]) -> None:
+    def _btw_panel(self, value: dict[str, Any] | None) -> None:
         self._view.btw_panel = value
 
     @property
@@ -290,7 +288,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             self._in_watch = True
         self.reports.status("working", "Working", force=True)
 
-        def ask(question: str, choices: Optional[List[str]]) -> str:
+        def ask(question: str, choices: list[str] | None) -> str:
             asked = {"question": question, "choices": choices, "answer": None, "done": threading.Event()}
             app.request_user_answer(asked)
             asked["done"].wait()
@@ -320,7 +318,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         """Run start(activity) in the background, showing its progress, then the reply."""
         if self._textual_app is not None:
             return self._watch_textual(event, start)
-        def _snapshot_input() -> Tuple[str, List[str], Optional[int], Dict[str, Any]]:
+        def _snapshot_input() -> tuple[str, list[str], int | None, dict[str, Any]]:
             with self._input_lock:
                 return (
                     self._draft,
@@ -344,9 +342,9 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         with self._input_lock:
             self._in_watch = True
         self.reports.status("working", "Working", force=True)
-        questions: "queue.Queue[Dict[str, Any]]" = queue.Queue()
+        questions: queue.Queue[dict[str, Any]] = queue.Queue()
 
-        def ask(question: str, choices: Optional[List[str]]) -> str:
+        def ask(question: str, choices: list[str] | None) -> str:
             # From the request's thread: the main thread asks (it owns the screen and the keyboard)
             asked = {"question": question, "choices": choices, "answer": None, "done": threading.Event()}
             questions.put(asked)
@@ -483,7 +481,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         elif event.error:
             self.reports.status("error", str(event.error.get("message", "Failed")), force=True)
         else:
-            reply = next((l.strip(" #*") for l in str(event.response or "").splitlines() if l.strip()), "Done")
+            reply = next((line.strip(" #*") for line in str(event.response or "").splitlines() if line.strip()), "Done")
             self.reports.status("done", reply, force=True)
         if event.error and event.error.get("stopped"):
             self.console.print(Text.assemble(("⏺ ", "yellow"), ("Paused", "bold yellow"),

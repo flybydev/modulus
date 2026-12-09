@@ -21,14 +21,14 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
-
-from modulus.core.process import is_pid_alive as _alive
+from typing import Any
 
 from modulus.core.build import build_flows
 from modulus.core.models.deployment import SERVER_NODES
 from modulus.core.nodes import PROJECT_NODES_DIR
+from modulus.core.process import is_pid_alive as _alive
 from modulus.core.project import load_project, relative_path
 from modulus.core.resources.deployment import Deployment, SessionLocks
 
@@ -43,12 +43,12 @@ TOKEN_HEADER = "X-Modulus-Token"
 class ReloadError(Exception):
     """The files have problems, so the deployment wasn't changed."""
 
-    def __init__(self, problems: List[str]):
+    def __init__(self, problems: list[str]):
         super().__init__("; ".join(problems))
         self.problems = problems
 
 
-def used_files(project, config) -> List[str]:
+def used_files(project, config) -> list[str]:
     """The files a deployment depends on: itself, its flows, their agents, and the agents' prompt files."""
     flows = project.deployment_flows(config)
     agents = project.flow_agents(flows)
@@ -77,7 +77,7 @@ def used_files(project, config) -> List[str]:
     return list(dict.fromkeys(paths))
 
 
-def _fingerprint(root: Path, paths: List[str]) -> Dict[str, str]:
+def _fingerprint(root: Path, paths: list[str]) -> dict[str, str]:
     prints = {}
     for path in paths:
         try:
@@ -88,9 +88,9 @@ def _fingerprint(root: Path, paths: List[str]) -> Dict[str, str]:
 
 
 class LiveDeployment:
-    def __init__(self, name: Optional[str] = None, root: Path = Path("."),
-                 pull: Optional[Callable[[Any, List[str]], bool]] = None,
-                 profile: Optional[str] = None):
+    def __init__(self, name: str | None = None, root: Path = Path("."),
+                 pull: Callable[[Any, list[str]], bool] | None = None,
+                 profile: str | None = None):
         self.root = root
         self.requested = name
         # Pulls missing Ollama models for a list of agents; returns False if one couldn't be pulled
@@ -98,13 +98,13 @@ class LiveDeployment:
         self.profile = profile
         self.lock = SessionLocks()            # shared by every version of the deployment
         self.reload_lock = threading.Lock()   # one reload at a time
-        self.runs: Dict[str, Any] = {}        # requests in progress, across versions (Deployment.runs)
-        self.deployment: Optional[Deployment] = None
+        self.runs: dict[str, Any] = {}        # requests in progress, across versions (Deployment.runs)
+        self.deployment: Deployment | None = None
         self.version = 0
         self.updated = 0.0
-        self.changed: List[str] = []          # files that changed in the last reload
-        self.notes: List[str] = []            # what the last reload couldn't do, e.g. change the port
-        self.fingerprints: Dict[str, str] = {}
+        self.changed: list[str] = []          # files that changed in the last reload
+        self.notes: list[str] = []            # what the last reload couldn't do, e.g. change the port
+        self.fingerprints: dict[str, str] = {}
 
     @property
     def name(self) -> str:
@@ -136,7 +136,7 @@ class LiveDeployment:
         self.version, self.updated = 1, time.time()
         return self.deployment
 
-    def reload(self) -> Dict[str, Any]:
+    def reload(self) -> dict[str, Any]:
         """Rebuild from the files on disk and swap the new version in."""
         with self.reload_lock:
             # Check what changed before building, so an unchanged project isn't rebuilt
@@ -176,14 +176,14 @@ class LiveDeployment:
                 print(f"[modulus] {note}", flush=True)
             return {"ok": True, "changed": changed, "version": self.version, "notes": notes}
 
-    def profiles(self) -> Dict[str, Dict[str, str]]:
+    def profiles(self) -> dict[str, dict[str, str]]:
         """Named [profile.<name>] tables currently defined in modulus.toml."""
         project = load_project(self.root)
         if "modulus.toml" in project.errors:
             raise ValueError(f"modulus.toml: {project.errors['modulus.toml']}")
         return dict(project.vars.profiles)
 
-    def set_profile(self, profile: Optional[str]) -> Dict[str, Any]:
+    def set_profile(self, profile: str | None) -> dict[str, Any]:
         """Switch to a named [profile.<name>] (or None for default [vars]) and rebuild in place."""
         with self.reload_lock:
             old_profile = self.profile
@@ -209,11 +209,11 @@ class LiveDeployment:
             self.updated = time.time()
             return {"ok": True, "profile": self.profile, "version": self.version}
 
-    def status(self) -> Dict[str, Any]:
+    def status(self) -> dict[str, Any]:
         return {"deployment": self.name, "version": self.version, "updated": self.updated,
                 "changed": self.changed, "notes": self.notes}
 
-    def summary(self) -> Dict[str, Any]:
+    def summary(self) -> dict[str, Any]:
         """What the chat page lists for this deployment: its port, version and web (chat page) nodes."""
         info = self.deployment.info()
         return {**self.status(), "port": info["port"], "serves_http": self.deployment.serves_http,
@@ -226,7 +226,7 @@ class LiveDeployment:
 # Finding running deployments
 # ----------------------------
 
-def write_run_file(root: Path, name: str, port: int) -> Dict[str, Any]:
+def write_run_file(root: Path, name: str, port: int) -> dict[str, Any]:
     """Record a running deployment so `modulus apply` and the editor can reach it."""
     info = {"deployment": name, "port": port, "pid": os.getpid(), "token": secrets.token_urlsafe(24),
             "started": time.time()}
@@ -249,7 +249,7 @@ def remove_run_file(root: Path, name: str) -> None:
         pass
 
 
-def running_deployments(root: Path = Path(".")) -> List[Dict[str, Any]]:
+def running_deployments(root: Path = Path(".")) -> list[dict[str, Any]]:
     """Deployments of this project that `modulus run` is serving right now."""
     found = []
     for path in sorted((root / RUN_DIR).glob("*.json")):
@@ -264,17 +264,17 @@ def running_deployments(root: Path = Path(".")) -> List[Dict[str, Any]]:
     return found
 
 
-def request_reload(info: Dict[str, Any], timeout: float = 900) -> Dict[str, Any]:
+def request_reload(info: dict[str, Any], timeout: float = 900) -> dict[str, Any]:
     """Ask a running deployment to reload. Pulling a new model can take minutes, hence the long timeout."""
     return _post(info, RELOAD_ROUTE, {}, timeout)
 
 
-def request_start(info: Dict[str, Any], name: str, timeout: float = 900) -> Dict[str, Any]:
+def request_start(info: dict[str, Any], name: str, timeout: float = 900) -> dict[str, Any]:
     """Ask the `modulus run` serving a running deployment (`info`) to start deployment `name` too."""
     return _post(info, START_ROUTE, {"deployment": name}, timeout)
 
 
-def apply_running(root: Path = Path("."), wanted: Optional[str] = None) -> List[Dict[str, Any]]:
+def apply_running(root: Path = Path("."), wanted: str | None = None) -> list[dict[str, Any]]:
     """
     What Apply does while `modulus run` is going: reload each running deployment (or just `wanted`)
     from the files, and start the project's other deployments, which were added, or couldn't
@@ -300,7 +300,7 @@ def apply_running(root: Path = Path("."), wanted: Optional[str] = None) -> List[
     return results
 
 
-def _post(info: Dict[str, Any], route: str, body: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+def _post(info: dict[str, Any], route: str, body: dict[str, Any], timeout: float) -> dict[str, Any]:
     request = urllib.request.Request(
         f"http://127.0.0.1:{info['port']}{route}", data=json.dumps(body).encode(), method="POST",
         headers={"Content-Type": "application/json", TOKEN_HEADER: info["token"]})

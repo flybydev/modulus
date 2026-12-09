@@ -16,7 +16,6 @@ import pytest
 from modulus.core.resources import mcp
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.mcp import MCPError, MCPServer, check_settings, mcp_tools
-
 from tests.fakes import ScriptedLLM, tool_call
 
 TOOLS = [

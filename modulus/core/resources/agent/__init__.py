@@ -43,6 +43,8 @@ __all__ = [
     "AgentTool",
     "Budget",
     "Conversation",
+    "StallError",
+    "StallWatchdog",
     "Stopped",
     "ToolCallRecord",
     "MemoryEvent",

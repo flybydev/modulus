@@ -3,24 +3,510 @@ The coding agents' tools, and the steps of their flow that run without a model.
 
 Thin re-export facade over `code_tools`.
 """
-from code_tools.state import (
-    SKIP_DIRS, MAX_READ_LINES, MAX_LINE_CHARS, MAX_OUTPUT, COMMAND_TIMEOUT, TEST_TIMEOUT, GUIDES, GUIDE_CHARS, GIT_READ, TEST_WORDS, _approved, _sites, _processes, _read, _edits_allowed, _todos, _plans, _baseline, _results, workspace, _resolve, SENSITIVE, _secrets_allowed, _rel, _run, _stop_flag, COMMIT_COAUTHOR, GIT_COMMIT, with_coauthor, _trailers, _git_has_trailers, sandboxed, _progress, _step_log, run_process, _is_git, _clip_middle, _tree_state, _rex_panes, _var, _json,
+from code_tools.files import (
+    IMAGE_TYPES as IMAGE_TYPES,
 )
 from code_tools.files import (
-    IMAGE_TYPES, MAX_IMAGE_BYTES, read_file, _did_you_mean, _files, _glob_regex, list_files, search, _python_search, OUTLINE_PATTERNS, outline, _may_edit, _diff, _snippet, edit_file, _read_exact, _write_exact, _replace, multi_edit, write_file,
+    MAX_IMAGE_BYTES as MAX_IMAGE_BYTES,
 )
-from code_tools.shell import (
-    _git_safe, _python_safe, SAFE_COMMANDS, RISKY_TOKENS, SEPARATORS, ASSIGNMENT, SAFE_ENV, _program, SHELLS, _has_short_flag, _approval_key, PERMISSIONS, _permission_workspace, _rules, _matches, save_rule, _segments, denied_by, _segment_safe, SYSTEM_DIRS, _FORK_BOMB, _RAW_DEVICE_WRITE, _PIPE_TO_SHELL, _SUDO_ARG_FLAGS, _ENV_ARG_FLAGS, _REDIRECT_OPS, _SUBSHELL_CMD, _dangerous_delete_target, _split_for_danger, _segment_dangerous_reason, dangerous_reason, command_is_safe, _unapproved_keys, _approve, run_command, READING, _note_reads, BACKGROUND_OUTPUT, _start_background, _new_output, _process, read_process, stop_process, _stop, stop_all,
+from code_tools.files import (
+    OUTLINE_PATTERNS as OUTLINE_PATTERNS,
 )
-from code_tools.rex import (
-    REX_DIRECTIONS, _rex_available, _approve_rex_open, open_terminal, read_terminal, close_terminal, _run_cancellable, send_terminal, wait_terminal,
+from code_tools.files import (
+    _did_you_mean as _did_you_mean,
 )
-from code_tools.web import (
-    WEB_CHARS, WEB_BYTES, _public_host, page_text, web_fetch, _parse_search_results, web_search,
+from code_tools.files import (
+    _diff as _diff,
+)
+from code_tools.files import (
+    _files as _files,
+)
+from code_tools.files import (
+    _glob_regex as _glob_regex,
+)
+from code_tools.files import (
+    _may_edit as _may_edit,
+)
+from code_tools.files import (
+    _python_search as _python_search,
+)
+from code_tools.files import (
+    _read_exact as _read_exact,
+)
+from code_tools.files import (
+    _replace as _replace,
+)
+from code_tools.files import (
+    _snippet as _snippet,
+)
+from code_tools.files import (
+    _write_exact as _write_exact,
+)
+from code_tools.files import (
+    edit_file as edit_file,
+)
+from code_tools.files import (
+    list_files as list_files,
+)
+from code_tools.files import (
+    multi_edit as multi_edit,
+)
+from code_tools.files import (
+    outline as outline,
+)
+from code_tools.files import (
+    read_file as read_file,
+)
+from code_tools.files import (
+    search as search,
+)
+from code_tools.files import (
+    write_file as write_file,
 )
 from code_tools.git_flow import (
-    test_command, PYTEST_FAILED, OTHER_FAILED, PYTEST_SUMMARY, _test_run, _step_stopped, failures, related_tests, _run_tests_in, _before, _targeted_tests, run_tests, PREFIXES, APPROVALS, _ASK_RE, _QUICK_RE, route_rules, ROUTES, MIN_CONFIDENCE, route, _route_from, baseline, REVIEW_LINES, REVIEW_ROUNDS, REVIEW_DIFF_CHARS, _snapshot, _untracked, DOC_SUFFIXES, DOC_NAMES, is_doc_file, changed_files_since_baseline, is_test_file, code_lines_since_baseline, changes_since_baseline, undo, _review_diff, _quick_check, check, merge_to_origin,
+    _ASK_RE as _ASK_RE,
+)
+from code_tools.git_flow import (
+    _QUICK_RE as _QUICK_RE,
+)
+from code_tools.git_flow import (
+    APPROVALS as APPROVALS,
+)
+from code_tools.git_flow import (
+    DOC_NAMES as DOC_NAMES,
+)
+from code_tools.git_flow import (
+    DOC_SUFFIXES as DOC_SUFFIXES,
+)
+from code_tools.git_flow import (
+    MIN_CONFIDENCE as MIN_CONFIDENCE,
+)
+from code_tools.git_flow import (
+    OTHER_FAILED as OTHER_FAILED,
+)
+from code_tools.git_flow import (
+    PREFIXES as PREFIXES,
+)
+from code_tools.git_flow import (
+    PYTEST_FAILED as PYTEST_FAILED,
+)
+from code_tools.git_flow import (
+    PYTEST_SUMMARY as PYTEST_SUMMARY,
+)
+from code_tools.git_flow import (
+    REVIEW_DIFF_CHARS as REVIEW_DIFF_CHARS,
+)
+from code_tools.git_flow import (
+    REVIEW_LINES as REVIEW_LINES,
+)
+from code_tools.git_flow import (
+    REVIEW_ROUNDS as REVIEW_ROUNDS,
+)
+from code_tools.git_flow import (
+    ROUTES as ROUTES,
+)
+from code_tools.git_flow import (
+    _before as _before,
+)
+from code_tools.git_flow import (
+    _quick_check as _quick_check,
+)
+from code_tools.git_flow import (
+    _review_diff as _review_diff,
+)
+from code_tools.git_flow import (
+    _route_from as _route_from,
+)
+from code_tools.git_flow import (
+    _run_tests_in as _run_tests_in,
+)
+from code_tools.git_flow import (
+    _snapshot as _snapshot,
+)
+from code_tools.git_flow import (
+    _step_stopped as _step_stopped,
+)
+from code_tools.git_flow import (
+    _targeted_tests as _targeted_tests,
+)
+from code_tools.git_flow import (
+    _test_run as _test_run,
+)
+from code_tools.git_flow import (
+    _untracked as _untracked,
+)
+from code_tools.git_flow import (
+    baseline as baseline,
+)
+from code_tools.git_flow import (
+    changed_files_since_baseline as changed_files_since_baseline,
+)
+from code_tools.git_flow import (
+    changes_since_baseline as changes_since_baseline,
+)
+from code_tools.git_flow import (
+    check as check,
+)
+from code_tools.git_flow import (
+    code_lines_since_baseline as code_lines_since_baseline,
+)
+from code_tools.git_flow import (
+    failures as failures,
+)
+from code_tools.git_flow import (
+    is_doc_file as is_doc_file,
+)
+from code_tools.git_flow import (
+    is_test_file as is_test_file,
+)
+from code_tools.git_flow import (
+    merge_to_origin as merge_to_origin,
+)
+from code_tools.git_flow import (
+    related_tests as related_tests,
+)
+from code_tools.git_flow import (
+    route as route,
+)
+from code_tools.git_flow import (
+    route_rules as route_rules,
+)
+from code_tools.git_flow import (
+    run_tests as run_tests,
+)
+from code_tools.git_flow import (
+    test_command as test_command,
+)
+from code_tools.git_flow import (
+    undo as undo,
 )
 from code_tools.meta import (
-    TODO_LINE, todo_write, ask_user, environment, environment_brief, read_crash_log, now, add_skill,
+    TODO_LINE as TODO_LINE,
+)
+from code_tools.meta import (
+    add_skill as add_skill,
+)
+from code_tools.meta import (
+    ask_user as ask_user,
+)
+from code_tools.meta import (
+    environment as environment,
+)
+from code_tools.meta import (
+    environment_brief as environment_brief,
+)
+from code_tools.meta import (
+    now as now,
+)
+from code_tools.meta import (
+    read_crash_log as read_crash_log,
+)
+from code_tools.meta import (
+    todo_write as todo_write,
+)
+from code_tools.rex import (
+    REX_DIRECTIONS as REX_DIRECTIONS,
+)
+from code_tools.rex import (
+    _approve_rex_open as _approve_rex_open,
+)
+from code_tools.rex import (
+    _rex_available as _rex_available,
+)
+from code_tools.rex import (
+    _run_cancellable as _run_cancellable,
+)
+from code_tools.rex import (
+    close_terminal as close_terminal,
+)
+from code_tools.rex import (
+    open_terminal as open_terminal,
+)
+from code_tools.rex import (
+    read_terminal as read_terminal,
+)
+from code_tools.rex import (
+    send_terminal as send_terminal,
+)
+from code_tools.rex import (
+    wait_terminal as wait_terminal,
+)
+from code_tools.shell import (
+    _ENV_ARG_FLAGS as _ENV_ARG_FLAGS,
+)
+from code_tools.shell import (
+    _FORK_BOMB as _FORK_BOMB,
+)
+from code_tools.shell import (
+    _PIPE_TO_SHELL as _PIPE_TO_SHELL,
+)
+from code_tools.shell import (
+    _RAW_DEVICE_WRITE as _RAW_DEVICE_WRITE,
+)
+from code_tools.shell import (
+    _REDIRECT_OPS as _REDIRECT_OPS,
+)
+from code_tools.shell import (
+    _SUBSHELL_CMD as _SUBSHELL_CMD,
+)
+from code_tools.shell import (
+    _SUDO_ARG_FLAGS as _SUDO_ARG_FLAGS,
+)
+from code_tools.shell import (
+    ASSIGNMENT as ASSIGNMENT,
+)
+from code_tools.shell import (
+    BACKGROUND_OUTPUT as BACKGROUND_OUTPUT,
+)
+from code_tools.shell import (
+    PERMISSIONS as PERMISSIONS,
+)
+from code_tools.shell import (
+    READING as READING,
+)
+from code_tools.shell import (
+    RISKY_TOKENS as RISKY_TOKENS,
+)
+from code_tools.shell import (
+    SAFE_COMMANDS as SAFE_COMMANDS,
+)
+from code_tools.shell import (
+    SAFE_ENV as SAFE_ENV,
+)
+from code_tools.shell import (
+    SEPARATORS as SEPARATORS,
+)
+from code_tools.shell import (
+    SHELLS as SHELLS,
+)
+from code_tools.shell import (
+    SYSTEM_DIRS as SYSTEM_DIRS,
+)
+from code_tools.shell import (
+    _approval_key as _approval_key,
+)
+from code_tools.shell import (
+    _approve as _approve,
+)
+from code_tools.shell import (
+    _dangerous_delete_target as _dangerous_delete_target,
+)
+from code_tools.shell import (
+    _git_safe as _git_safe,
+)
+from code_tools.shell import (
+    _has_short_flag as _has_short_flag,
+)
+from code_tools.shell import (
+    _matches as _matches,
+)
+from code_tools.shell import (
+    _new_output as _new_output,
+)
+from code_tools.shell import (
+    _note_reads as _note_reads,
+)
+from code_tools.shell import (
+    _permission_workspace as _permission_workspace,
+)
+from code_tools.shell import (
+    _process as _process,
+)
+from code_tools.shell import (
+    _program as _program,
+)
+from code_tools.shell import (
+    _python_safe as _python_safe,
+)
+from code_tools.shell import (
+    _rules as _rules,
+)
+from code_tools.shell import (
+    _segment_dangerous_reason as _segment_dangerous_reason,
+)
+from code_tools.shell import (
+    _segment_safe as _segment_safe,
+)
+from code_tools.shell import (
+    _segments as _segments,
+)
+from code_tools.shell import (
+    _split_for_danger as _split_for_danger,
+)
+from code_tools.shell import (
+    _start_background as _start_background,
+)
+from code_tools.shell import (
+    _stop as _stop,
+)
+from code_tools.shell import (
+    _unapproved_keys as _unapproved_keys,
+)
+from code_tools.shell import (
+    command_is_safe as command_is_safe,
+)
+from code_tools.shell import (
+    dangerous_reason as dangerous_reason,
+)
+from code_tools.shell import (
+    denied_by as denied_by,
+)
+from code_tools.shell import (
+    read_process as read_process,
+)
+from code_tools.shell import (
+    run_command as run_command,
+)
+from code_tools.shell import (
+    save_rule as save_rule,
+)
+from code_tools.shell import (
+    stop_all as stop_all,
+)
+from code_tools.shell import (
+    stop_process as stop_process,
+)
+from code_tools.state import (
+    COMMAND_TIMEOUT as COMMAND_TIMEOUT,
+)
+from code_tools.state import (
+    COMMIT_COAUTHOR as COMMIT_COAUTHOR,
+)
+from code_tools.state import (
+    GIT_COMMIT as GIT_COMMIT,
+)
+from code_tools.state import (
+    GIT_READ as GIT_READ,
+)
+from code_tools.state import (
+    GUIDE_CHARS as GUIDE_CHARS,
+)
+from code_tools.state import (
+    GUIDES as GUIDES,
+)
+from code_tools.state import (
+    MAX_LINE_CHARS as MAX_LINE_CHARS,
+)
+from code_tools.state import (
+    MAX_OUTPUT as MAX_OUTPUT,
+)
+from code_tools.state import (
+    MAX_READ_LINES as MAX_READ_LINES,
+)
+from code_tools.state import (
+    SENSITIVE as SENSITIVE,
+)
+from code_tools.state import (
+    SKIP_DIRS as SKIP_DIRS,
+)
+from code_tools.state import (
+    TEST_TIMEOUT as TEST_TIMEOUT,
+)
+from code_tools.state import (
+    TEST_WORDS as TEST_WORDS,
+)
+from code_tools.state import (
+    _approved as _approved,
+)
+from code_tools.state import (
+    _baseline as _baseline,
+)
+from code_tools.state import (
+    _clip_middle as _clip_middle,
+)
+from code_tools.state import (
+    _edits_allowed as _edits_allowed,
+)
+from code_tools.state import (
+    _git_has_trailers as _git_has_trailers,
+)
+from code_tools.state import (
+    _is_git as _is_git,
+)
+from code_tools.state import (
+    _json as _json,
+)
+from code_tools.state import (
+    _plans as _plans,
+)
+from code_tools.state import (
+    _processes as _processes,
+)
+from code_tools.state import (
+    _progress as _progress,
+)
+from code_tools.state import (
+    _read as _read,
+)
+from code_tools.state import (
+    _rel as _rel,
+)
+from code_tools.state import (
+    _resolve as _resolve,
+)
+from code_tools.state import (
+    _results as _results,
+)
+from code_tools.state import (
+    _rex_panes as _rex_panes,
+)
+from code_tools.state import (
+    _run as _run,
+)
+from code_tools.state import (
+    _secrets_allowed as _secrets_allowed,
+)
+from code_tools.state import (
+    _sites as _sites,
+)
+from code_tools.state import (
+    _step_log as _step_log,
+)
+from code_tools.state import (
+    _stop_flag as _stop_flag,
+)
+from code_tools.state import (
+    _todos as _todos,
+)
+from code_tools.state import (
+    _trailers as _trailers,
+)
+from code_tools.state import (
+    _tree_state as _tree_state,
+)
+from code_tools.state import (
+    _var as _var,
+)
+from code_tools.state import (
+    run_process as run_process,
+)
+from code_tools.state import (
+    sandboxed as sandboxed,
+)
+from code_tools.state import (
+    with_coauthor as with_coauthor,
+)
+from code_tools.state import (
+    workspace as workspace,
+)
+from code_tools.web import (
+    WEB_BYTES as WEB_BYTES,
+)
+from code_tools.web import (
+    WEB_CHARS as WEB_CHARS,
+)
+from code_tools.web import (
+    _parse_search_results as _parse_search_results,
+)
+from code_tools.web import (
+    _public_host as _public_host,
+)
+from code_tools.web import (
+    page_text as page_text,
+)
+from code_tools.web import (
+    web_fetch as web_fetch,
+)
+from code_tools.web import (
+    web_search as web_search,
 )

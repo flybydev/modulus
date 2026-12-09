@@ -37,7 +37,7 @@ import urllib.request
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 from urllib.parse import parse_qs
 
 from tomlkit.exceptions import ParseError
@@ -92,7 +92,7 @@ def _is_loopback(listen_host: str) -> bool:
         return False
 
 
-def check(root: Path, kind: str, name: str, text: Optional[str] = None) -> List[str]:
+def check(root: Path, kind: str, name: str, text: str | None = None) -> list[str]:
     """
     Run `modulus verify` on the project (with `text` in place of this file, if given) and return
     the problems in this file.
@@ -105,7 +105,7 @@ def check(root: Path, kind: str, name: str, text: Optional[str] = None) -> List[
     return [p[len(prefix):] for p in verify_project(load_project(root, overrides)) if p.startswith(prefix)]
 
 
-def _first_provider_and_llm(root: Path) -> Optional[tuple]:
+def _first_provider_and_llm(root: Path) -> tuple | None:
     """
     The [provider] and [llm] blocks of an existing agent as TOML text, and the LLM's name, so a new
     agent starts on the same model.
@@ -151,7 +151,7 @@ NEW_FILES = {
 class Project:
     """The project's files, as the editor reads and writes them."""
 
-    def __init__(self, root: Path, focus: Optional[str] = None):
+    def __init__(self, root: Path, focus: str | None = None):
         self.root = root
         # The deployment the editor works on (`modulus config <deployment>`), if it's limited to one
         self.focus = focus
@@ -169,14 +169,14 @@ class Project:
         path = self.path(kind, name)
         return path.read_text(encoding="utf-8") if path.exists() else ""
 
-    def mtimes(self) -> Dict[str, float]:
+    def mtimes(self) -> dict[str, float]:
         times = {PROJECT_FILE: self.mtime("project")}
         for kind in KINDS:
             for name in list_names(self.root, kind):
                 times[relative_path(kind, name)] = self.mtime(kind, name)
         return times
 
-    def layouts(self) -> Dict[str, Any]:
+    def layouts(self) -> dict[str, Any]:
         try:
             data = json.loads(self.layout_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -184,13 +184,13 @@ class Project:
         # One entry per file; older editors saved a single flat layout
         return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
 
-    def save_layout(self, kind: str, name: str, layout: Dict[str, Any]) -> None:
+    def save_layout(self, kind: str, name: str, layout: dict[str, Any]) -> None:
         with self.lock:
             layouts = self.layouts()
             layouts[relative_path(kind, name)] = layout
             self.layout_path.write_text(json.dumps(layouts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    def doc(self, kind: str, name: str = "") -> Dict[str, Any]:
+    def doc(self, kind: str, name: str = "") -> dict[str, Any]:
         with self.lock:
             text, mtime = self.text(kind, name), self.mtime(kind, name)
         state = {
@@ -209,19 +209,19 @@ class Project:
             state["error"] = str(e)
         return state
 
-    def library(self) -> Dict[str, Any]:
+    def library(self) -> dict[str, Any]:
         """Every agent, flow and deployment, with what the editor shows about each in its sidebar and menus."""
         # Imported here so the editor doesn't pull in the CLI package at import time
         from modulus.core.verify import verify_project
 
         project = load_project(self.root)
         node_types = load_node_types(self.root)
-        counts: Dict[str, int] = {}
+        counts: dict[str, int] = {}
         for problem in verify_project(project):
             path = problem.split(": ", 1)[0]
             counts[path] = counts.get(path, 0) + 1
 
-        def entry(kind: str, name: str, **summary) -> Dict[str, Any]:
+        def entry(kind: str, name: str, **summary) -> dict[str, Any]:
             path = relative_path(kind, name)
             return {"name": name, "file": path, "issues": counts.get(path, 0),
                     "error": project.errors.get(path), **summary}
@@ -275,7 +275,7 @@ class Project:
     # Other files (prompts)
     # ----------------------------
 
-    def text_file(self, path: str) -> Optional[Path]:
+    def text_file(self, path: str) -> Path | None:
         """
         A file the editor may read and write directly: inside the project, and not one of the files
         it edits as graphs (those go through /api/save, which keeps their comments).
@@ -290,7 +290,7 @@ class Project:
             return None
         return resolved
 
-    def read_text_file(self, path: str) -> Optional[Dict[str, Any]]:
+    def read_text_file(self, path: str) -> dict[str, Any] | None:
         resolved = self.text_file(path)
         if resolved is None:
             return None
@@ -302,7 +302,7 @@ class Project:
     # Files
     # ----------------------------
 
-    def create(self, kind: str, name: str, copy: Optional[str] = None) -> Optional[str]:
+    def create(self, kind: str, name: str, copy: str | None = None) -> str | None:
         """Returns an error message, or None once the file exists."""
         if kind not in KINDS:
             return f"Unknown kind '{kind}'"
@@ -361,7 +361,7 @@ class Project:
             if layouts.pop(relative_path(kind, name), None) is not None:
                 self.layout_path.write_text(json.dumps(layouts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-    def rename(self, kind: str, old: str, new: str) -> Optional[str]:
+    def rename(self, kind: str, old: str, new: str) -> str | None:
         """Rename a file and update what refers to it: flow steps and agent tools that use an agent, deployments that run a flow."""
         if not NAME_PATTERN.match(new or ""):
             return "Use letters, digits, - and _ only."
@@ -405,7 +405,7 @@ class Project:
 
 
 def make_handler(project: Project, host_check: HostCheck):
-    def doc_key(data: Dict[str, Any]):
+    def doc_key(data: dict[str, Any]):
         kind = data.get("kind", "")
         name = data.get("name", "") if kind != "project" else ""
         if kind != "project" and (kind not in KINDS or not NAME_PATTERN.match(name or "")):
@@ -458,7 +458,7 @@ def make_handler(project: Project, host_check: HostCheck):
                        b"or allow this name with --allow-host", "text/plain")
             return False
 
-        def _test(self, body: Dict[str, Any]) -> None:
+        def _test(self, body: dict[str, Any]) -> None:
             """Pass a test on to the running deployment and its progress lines back, as they come."""
             running = running_deployments(project.root)
             if not running:
@@ -604,7 +604,7 @@ def make_handler(project: Project, host_check: HostCheck):
     return Handler
 
 
-def serve(root: Path, port: int, host: str = "127.0.0.1", allowed_hosts=(), focus: Optional[str] = None) -> ThreadingHTTPServer:
+def serve(root: Path, port: int, host: str = "127.0.0.1", allowed_hosts=(), focus: str | None = None) -> ThreadingHTTPServer:
     """
     Serve the editor on host:port. The default, 127.0.0.1, is reachable only from this machine;
     0.0.0.0 makes it reachable from the network, where anyone who can reach it can edit the project.

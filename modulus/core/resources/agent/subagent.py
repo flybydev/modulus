@@ -7,9 +7,9 @@ import shutil
 import subprocess
 import tempfile
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from modulus.core.resources.agent.loop import Agent, MAX_AGENT_DEPTH, WORKSPACE_OVERRIDE
+from modulus.core.resources.agent.loop import MAX_AGENT_DEPTH, WORKSPACE_OVERRIDE, Agent
 from modulus.core.resources.human import steering
 from modulus.core.resources.tool import Tool, ToolSpec
 from modulus.core.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tree
@@ -25,12 +25,12 @@ class AgentTool(Tool):
     The agent is set by build_flows once every agent is built (`agent_name` names its file).
     """
 
-    def __init__(self, name: str, agent_name: str, description: Optional[str] = None,
-                 read_only: bool = False, isolation: Optional[str] = None):
+    def __init__(self, name: str, agent_name: str, description: str | None = None,
+                 read_only: bool = False, isolation: str | None = None):
         super().__init__(name)
         self.agent_name = agent_name
         self.description = description
-        self.agent: Optional[Agent] = None
+        self.agent: Agent | None = None
         # The agent only looks (searches, reads): several tasks for it asked for in one turn run at the same time
         self.read_only = read_only
         # "worktree": each call runs in its own temporary git worktree (in parallel) and appends its diff
@@ -50,10 +50,10 @@ class AgentTool(Tool):
             "additionalProperties": False,
         })
 
-    def run(self, arguments: Dict[str, Any]) -> Any:
+    def run(self, arguments: dict[str, Any]) -> Any:
         raise RuntimeError(f"agent tool '{self.name}' runs through call(), from an agent")
 
-    def call(self, arguments: Dict[str, Any], caller: Optional[Agent] = None) -> str:
+    def call(self, arguments: dict[str, Any], caller: Agent | None = None) -> str:
         from modulus.core.resources.tool import validate_arguments
 
         task = validate_arguments(arguments, self.spec().parameters)["task"]
@@ -106,7 +106,7 @@ class AgentTool(Tool):
                 emit({"event": "step_done", **where, "depth": 1, "elapsed": round(time.monotonic() - started, 3),
                       "route": None, "next": [], "cost": agent.last_cost or None, **({"error": error} if error else {})})
 
-    def _run_in_worktree(self, agent: "Agent", task: str, remaining: Optional[float]) -> str:
+    def _run_in_worktree(self, agent: "Agent", task: str, remaining: float | None) -> str:
         """
         Run the sub-agent in a detached temporary git worktree snapshotted from the current working
         tree (including uncommitted edits and untracked files), then apply its diff back automatically.
@@ -128,7 +128,7 @@ class AgentTool(Tool):
             raise RuntimeError(f"couldn't create git worktree: {added.stderr.strip() or added.stdout.strip()}")
         token = WORKSPACE_OVERRIDE.set(wt_dir)
         diff_bytes = b""
-        changed_files: List[str] = []
+        changed_files: list[str] = []
         try:
             reply = agent.message(task, save=False, timeout=remaining)
             subprocess.run(["git", "-C", wt_dir, "add", "-N", "."],

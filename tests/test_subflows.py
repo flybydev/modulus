@@ -12,9 +12,8 @@ import pytest
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.flow import Flow, FlowError
-
-from tests.test_flow import AGENT, agents, last_input, project_problems
 from tests.fakes import ScriptedLLM
+from tests.test_flow import AGENT, agents, last_input, project_problems
 
 ROUTER = '''
 [step.router]

@@ -2,9 +2,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from typing import List
 
-from modulus.core.resources.embedding import EmbeddingModel
+from modulus.core.resources.embedding.embedding_model import EmbeddingModel
 from modulus.core.resources.provider import OpenAIProvider
 
 
@@ -14,14 +13,14 @@ class OpenAIEmbeddingModel(EmbeddingModel):
         self.provider = provider
         self.model_name = model_name
 
-    def embed(self, text: str) -> List[float]:
+    def embed(self, text: str) -> list[float]:
         response = self.provider.get_client().embeddings.create(
             model=self.model_name,
             input=text
         )
         return response.data[0].embedding
 
-    def embed_batch(self, texts: List[str]) -> List[List[float]]:
+    def embed_batch(self, texts: list[str]) -> list[list[float]]:
         response = self.provider.get_client().embeddings.create(
             model=self.model_name,
             input=texts

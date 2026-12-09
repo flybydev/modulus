@@ -2,17 +2,14 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import queue
 import threading
 import time
-from typing import Any, Dict
 
 from rich.markdown import Markdown
-from rich.rule import Rule
 from rich.text import Text
 
 from modulus.core.resources.human import asking
-from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, duration
+from modulus.core.resources.runtime.terminal.formatting import clip, duration
 
 
 class BtwMixin:

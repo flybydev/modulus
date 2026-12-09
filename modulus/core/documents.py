@@ -15,7 +15,6 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
-from typing import List, Union
 
 # PDFKit through JavaScript for Automation: each page's text, as a JSON list
 PDFKIT_SCRIPT = """
@@ -37,7 +36,7 @@ class DocumentError(ValueError):
     """The file can't be read as text: it's missing, binary, a scanned PDF, ..."""
 
 
-def read_pages(path: Union[str, Path]) -> List[str]:
+def read_pages(path: str | Path) -> list[str]:
     """A document's text, one entry per page for a PDF, or a single entry for anything else."""
     path = Path(path).expanduser()
     if not path.is_file():
@@ -56,7 +55,7 @@ def read_pages(path: Union[str, Path]) -> List[str]:
     return [data.decode("utf-8", errors="replace")]
 
 
-def read_document(path: Union[str, Path]) -> str:
+def read_document(path: str | Path) -> str:
     """A document's text. A PDF's pages are marked ("[Page 3]"), so answers can say where things are."""
     pages = read_pages(path)
     if len(pages) == 1 and Path(path).suffix.lower() != ".pdf":
@@ -64,7 +63,7 @@ def read_document(path: Union[str, Path]) -> str:
     return "\n\n".join(f"[Page {i}]\n{text.strip()}" for i, text in enumerate(pages, 1))
 
 
-def _pdf_pages(path: Path) -> List[str]:
+def _pdf_pages(path: Path) -> list[str]:
     try:
         from pypdf import PdfReader
     except ImportError:

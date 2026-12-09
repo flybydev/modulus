@@ -13,7 +13,6 @@ from pathlib import Path
 
 import pytest
 
-from modulus.core import evals
 from modulus.core.evals import EvalError, compare, deployment_runner, last_results, load_eval, run_eval, save_results
 
 

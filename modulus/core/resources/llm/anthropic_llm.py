@@ -2,13 +2,11 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from anthropic import NOT_GIVEN
-
+from modulus.core.resources.llm.llm import LLM
+from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
 from modulus.core.resources.provider import AnthropicProvider
-from modulus.core.resources.llm import LLM
-from modulus.core.resources.llm.messages import Message, LLMResponse, ToolCall
 from modulus.core.resources.tool import ToolSpec
 
 SAMPLING_PARAMS = ("temperature", "top_p", "top_k")
@@ -52,9 +50,9 @@ class AnthropicLLM(LLM):
         return self.model
 
     @staticmethod
-    def _to_messages(messages: List[Message]) -> List[Dict[str, Any]]:
+    def _to_messages(messages: list[Message]) -> list[dict[str, Any]]:
         """Translate neutral messages into Anthropic Messages API messages."""
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for msg in messages:
             if msg.role == "user":
                 out.append({"role": "user", "content": msg.content})
@@ -62,7 +60,7 @@ class AnthropicLLM(LLM):
                 if msg.raw and msg.raw.get("provider") == "anthropic":
                     out.append({"role": "assistant", "content": msg.raw["content"]})
                     continue
-                blocks: List[Dict[str, Any]] = []
+                blocks: list[dict[str, Any]] = []
                 if msg.content:
                     blocks.append({"type": "text", "text": msg.content})
                 for call in msg.tool_calls:
@@ -88,12 +86,12 @@ class AnthropicLLM(LLM):
         return out
 
     @staticmethod
-    def _merge_consecutive(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _merge_consecutive(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Combine back-to-back messages with the same role into one turn of content blocks."""
         def as_blocks(content):
             return [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
 
-        merged: List[Dict[str, Any]] = []
+        merged: list[dict[str, Any]] = []
         for m in messages:
             if merged and merged[-1]["role"] == m["role"]:
                 merged[-1] = {"role": m["role"], "content": as_blocks(merged[-1]["content"]) + as_blocks(m["content"])}
@@ -102,7 +100,7 @@ class AnthropicLLM(LLM):
         return merged
 
     @staticmethod
-    def _to_tools(tools: List[ToolSpec]) -> List[Dict[str, Any]]:
+    def _to_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
         return [{"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools]
 
     def _fallbacks(self) -> bool:
@@ -110,9 +108,9 @@ class AnthropicLLM(LLM):
         return setting not in ("off", False) and self.model in FALLBACK_MODELS and \
             getattr(self.provider, "first_party", True)
 
-    def build_request(self, messages: List[Message], system: Optional[str], tools: Optional[List[ToolSpec]],
-                      stream: bool, timeout: Optional[float]) -> Dict[str, Any]:
-        request: Dict[str, Any] = dict(
+    def build_request(self, messages: list[Message], system: str | None, tools: list[ToolSpec] | None,
+                      stream: bool, timeout: float | None) -> dict[str, Any]:
+        request: dict[str, Any] = dict(
             model=self.model,
             max_tokens=self.params.get("max_tokens") or DEFAULT_MAX_TOKENS,
             messages=self._to_messages(messages),
@@ -135,8 +133,8 @@ class AnthropicLLM(LLM):
             request["fallbacks"] = "default"
         return request
 
-    def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None, on_delta=None, timeout=None) -> LLMResponse:
+    def chat(self, messages: list[Message], system: str | None = None,
+             tools: list[ToolSpec] | None = None, on_delta=None, timeout=None) -> LLMResponse:
         request = self.build_request(messages, system, tools, on_delta is not None, timeout)
         client = self.provider.get_client()
         api = client.beta.messages if "betas" in request else client.messages

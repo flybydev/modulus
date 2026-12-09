@@ -18,7 +18,6 @@ from modulus.cli.commands.init import HOME_TEMPLATE, init_home
 from modulus.core.build import build_flows, load_function
 from modulus.core.project import load_project
 from modulus.core.resources.human import asking
-
 from tests.fakes import ScriptedLLM, tool_call
 
 
@@ -299,6 +298,7 @@ def test_dont_ask_again_covers_the_subcommand_not_the_whole_program(repo):
 def test_stopping_the_request_kills_a_running_command(repo):
     import threading
     import time
+
     from modulus.core.resources.agent import Agent, Stopped, _running
 
     agent = Agent("a", None)
@@ -436,18 +436,19 @@ def test_web_fetch_reads_a_page_as_text_and_asks_once_per_site(repo, monkeypatch
 
 
 def test_web_search_parses_results_and_asks_once_per_host(repo, monkeypatch):
-    from http.server import BaseHTTPRequestHandler, HTTPServer
     import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
     from modulus.core.resources.human import asking
 
     html = (
-        '<html><body>'
-        '<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.example.com%2Fguide">Modulus Guide</a>'
-        '<a class="result__snippet">Declarative LLM apps in TOML.</a></div>'
-        '<div class="result"><a class="result__a" href="https://example.org/changelog">Changelog</a>'
-        '<div class="result__snippet">Release notes for 1.0.</div></div>'
-        '</body></html>'
-    ).encode()
+        b'<html><body>'
+        b'<div class="result"><a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.example.com%2Fguide">Modulus Guide</a>'
+        b'<a class="result__snippet">Declarative LLM apps in TOML.</a></div>'
+        b'<div class="result"><a class="result__a" href="https://example.org/changelog">Changelog</a>'
+        b'<div class="result__snippet">Release notes for 1.0.</div></div>'
+        b'</body></html>'
+    )
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -482,8 +483,8 @@ def test_web_search_parses_results_and_asks_once_per_host(repo, monkeypatch):
 
 
 def test_web_search_reports_blocked_captcha_page(repo, monkeypatch):
-    from http.server import BaseHTTPRequestHandler, HTTPServer
     import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
 
     body = b'<html><body><div class="anomaly-modal">Please complete the CAPTCHA</div></body></html>'
 
@@ -863,6 +864,7 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
 
 def test_run_cancellable_completes_times_out_and_stops(repo):
     import sys
+
     from modulus.core.resources.agent import Stopped
 
     run_cancellable = code("wait_terminal").__globals__["_run_cancellable"]

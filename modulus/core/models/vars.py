@@ -4,12 +4,12 @@
 
 # modulus/core/models/vars.py
 from dataclasses import dataclass, field
-from typing import Dict
+
 
 @dataclass
 class VarsConfig:
-    values: Dict[str, str]
+    values: dict[str, str]
     # [prices]: model name -> dollars per million tokens ({"input", "output", "cached_input", "cache_write"})
-    prices: Dict[str, Dict[str, float]] = field(default_factory=dict)
+    prices: dict[str, dict[str, float]] = field(default_factory=dict)
     # [profile.<name>]: named overrides for [vars], e.g. to switch providers and models together
-    profiles: Dict[str, Dict[str, str]] = field(default_factory=dict)
+    profiles: dict[str, dict[str, str]] = field(default_factory=dict)

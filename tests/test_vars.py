@@ -80,6 +80,7 @@ def test_vertex_without_a_project_is_caught_before_anything_runs(tmp_path, monke
 
 def test_init_takes_the_google_cloud_project_from_the_credentials(tmp_path, monkeypatch):
     import json
+
     from modulus.cli.commands.init import init_home
 
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
@@ -137,7 +138,9 @@ def test_unknown_profile_raises_with_available_names(tmp_path):
 
 def test_live_deployment_and_terminal_profile_switching(tmp_path):
     from io import StringIO
+
     from rich.console import Console
+
     from modulus.core.live import LiveDeployment
     from modulus.core.resources.runtime.terminal import TerminalChat
 
@@ -224,8 +227,7 @@ def test_home_profiles_override_explicit_tier_providers(tmp_path):
 
 
 def test_merge_settings_adds_profile_tables_to_existing_home(tmp_path):
-    from modulus.cli.commands.init import merge_settings
-    from modulus.cli.commands.init import HOME_TEMPLATE
+    from modulus.cli.commands.init import HOME_TEMPLATE, merge_settings
 
     template = (HOME_TEMPLATE / "modulus.toml").read_text()
     old = '[vars]\nPROVIDER = "anthropic"\n\n[prices]\n"m" = { input = 1.0, output = 2.0 }\n\n[setup]\ntitle = "t"\n'
@@ -237,7 +239,9 @@ def test_merge_settings_adds_profile_tables_to_existing_home(tmp_path):
 
 def test_terminal_profile_masks_raw_secrets(tmp_path):
     from io import StringIO
+
     from rich.console import Console
+
     from modulus.core.live import LiveDeployment
     from modulus.core.resources.runtime.terminal import TerminalChat
 

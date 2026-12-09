@@ -3,8 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Dict, Iterator, List
 
 from modulus.core.build import ollama_servers
 from modulus.core.models.deployment import INPUT_NODES, OUTPUT_NODES, REPLY_NODES, SERVER_NODES
@@ -36,7 +36,7 @@ def verify_condition(condition, where: str) -> Iterator[str]:
             yield f"{where}: 'function' {problem}"
 
 
-def flow_path(start: str, target: str, project: Project, seen=None) -> List[str]:
+def flow_path(start: str, target: str, project: Project, seen=None) -> list[str]:
     """The flows from `start` to `target` through flow steps, or [] if its flow steps never get there."""
     if start == target:
         return [start]
@@ -176,8 +176,8 @@ def verify_deployment(deployment, project: Project) -> Iterator[str]:
     if len(terminals) > 1:
         yield f"It has {len(terminals)} terminal nodes ({', '.join(terminals)}); a deployment can only chat in one terminal"
 
-    paths: Dict[str, str] = {}
-    consumers: Dict[str, List[str]] = {}
+    paths: dict[str, str] = {}
+    consumers: dict[str, list[str]] = {}
     for node in nodes.values():
         where = f"{node.type}.{node.name}"
         if node.type in INPUT_NODES:
@@ -243,10 +243,10 @@ def verify_deployment(deployment, project: Project) -> Iterator[str]:
             yield f"flow.{node.name} feeds back into itself; to repeat agents, use a loop inside the flow"
 
 
-def verify_project(project: Project) -> List[str]:
+def verify_project(project: Project) -> list[str]:
     """Every problem in the project, each starting with the file it's in."""
     problems = [f"{path}: {error}" for path, error in project.errors.items()]
-    memory_paths: Dict[str, str] = {}
+    memory_paths: dict[str, str] = {}
     for name in project.agents:
         problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(project.agent_resources(name), name, memory_paths)]
     problems += verify_agent_tools(project)
@@ -255,7 +255,7 @@ def verify_project(project: Project) -> List[str]:
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
     for name, flow in project.flows.items():
         problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project, node_types)]
-    ports: Dict[int, str] = {}
+    ports: dict[int, str] = {}
     for name, deployment in project.deployments.items():
         problems += [f"{relative_path('deployment', name)}: {p}" for p in verify_deployment(deployment, project)]
         # `modulus run` starts every deployment, so two can't share a port
@@ -267,7 +267,7 @@ def verify_project(project: Project) -> List[str]:
     return problems
 
 
-def verify_ollama_online(project: Project) -> List[str]:
+def verify_ollama_online(project: Project) -> list[str]:
     """Check that every Ollama server is reachable and has the models the agents use."""
     problems = []
     for provider, models, users in ollama_servers(project, project.agents):

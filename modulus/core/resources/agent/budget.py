@@ -13,7 +13,7 @@ class Budget:
     the way up, so a limit anywhere in the chain stops the work under it.
     """
 
-    def __init__(self, limit: Optional[float] = None, parent: Optional["Budget"] = None):
+    def __init__(self, limit: float | None = None, parent: Optional["Budget"] = None):
         self.limit = limit
         self.parent = parent
         self.spent = 0.0

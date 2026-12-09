@@ -17,11 +17,12 @@ import sys
 import threading
 import time
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
-from modulus.core.models.deployment import DeploymentConfig, NodeConfig, REPLY_NODES, SERVER_NODES
+from modulus.core.models.deployment import REPLY_NODES, SERVER_NODES, DeploymentConfig, NodeConfig
 from modulus.core.resources.flow import Flow, FlowError, plain_text
 from modulus.core.resources.memory import Memory
 
@@ -30,30 +31,30 @@ from modulus.core.resources.memory import Memory
 class Event:
     """One value travelling through the deployment, from the node it started at."""
     origin: str
-    session_id: Optional[str] = None
-    query: Optional[str] = None
-    response: Optional[str] = None
+    session_id: str | None = None
+    query: str | None = None
+    response: str | None = None
     responded: bool = False
-    trace: List[Dict[str, Any]] = field(default_factory=list)
+    trace: list[dict[str, Any]] = field(default_factory=list)
     # Called with progress events as flows run (see Flow.run), for chats that show it live
-    on_event: Optional[Callable[[Dict[str, Any]], None]] = None
+    on_event: Callable[[dict[str, Any]], None] | None = None
     # Why there's no response, when something failed: {"message", "flow", "step", "stopped"}
-    error: Optional[Dict[str, Any]] = None
+    error: dict[str, Any] | None = None
     # Set to stop it (see Deployment.stop); the flows stop at their next step, or an agent's next token
     cancel: threading.Event = field(default_factory=threading.Event)
     id: str = field(default_factory=lambda: secrets.token_hex(6))
     started: float = field(default_factory=time.time)
-    step: Optional[str] = None      # what's running now, for the list of runs
+    step: str | None = None      # what's running now, for the list of runs
     # A limit on what this request may cost, in dollars, in place of its flows' own max_cost, and the
     # budget it spends from too (a chat's limit for the whole session)
-    max_cost: Optional[float] = None
+    max_cost: float | None = None
     budget: Any = None
     # What its model calls cost, in dollars, once it's done
     cost: float = 0.0
     waiting: bool = True            # queued behind another request
     record: Any = None              # its run file, to pause and resume it (modulus.core.runs)
 
-    def describe(self) -> Dict[str, Any]:
+    def describe(self) -> dict[str, Any]:
         return {"id": self.id, "node": self.origin, "query": (self.query or "")[:200], "started": self.started,
                 "step": self.step, "waiting": self.waiting, "stopping": self.cancel.is_set()}
 
@@ -67,10 +68,10 @@ class SessionLocks:
     """
 
     def __init__(self):
-        self._locks: Dict[str, threading.Lock] = {}
+        self._locks: dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
 
-    def get(self, session_id: Optional[str]) -> threading.Lock:
+    def get(self, session_id: str | None) -> threading.Lock:
         with self._guard:
             return self._locks.setdefault(session_id or "", threading.Lock())
 
@@ -90,16 +91,16 @@ def request_text(body: Any):
 
 
 class Deployment:
-    def __init__(self, config: DeploymentConfig, flows: Dict[str, Flow],
-                 memories: Optional[Dict[str, Dict[str, Memory]]] = None, root: Path = Path("."),
-                 lock: Optional[threading.Lock] = None, runs: Optional[Dict[str, "Event"]] = None):
+    def __init__(self, config: DeploymentConfig, flows: dict[str, Flow],
+                 memories: dict[str, dict[str, Memory]] | None = None, root: Path = Path("."),
+                 lock: "threading.Lock | None" = None, runs: dict[str, "Event"] | None = None):
         self.name = config.name
         self.config = config
         self.flows = flows
         # agent name -> its memories, so they can be inspected through the deployment
         self.memories = memories or {}
         self.root = root
-        self.consumers: Dict[str, List[NodeConfig]] = {}
+        self.consumers: dict[str, list[NodeConfig]] = {}
         for node in config.nodes.values():
             for source in node.inputs:
                 self.consumers.setdefault(source, []).append(node)
@@ -108,17 +109,17 @@ class Deployment:
         self.locks = lock if isinstance(lock, SessionLocks) else SessionLocks()
         # Requests that are running or waiting for the lock, by id (see stop). Shared with the
         # deployment's earlier versions too, which may still be finishing a request.
-        self.runs: Dict[str, Event] = runs if runs is not None else {}
+        self.runs: dict[str, Event] = runs if runs is not None else {}
         self._runs_lock = threading.Lock()
 
-    def nodes_of(self, *types: str) -> List[NodeConfig]:
+    def nodes_of(self, *types: str) -> list[NodeConfig]:
         return [n for n in self.config.nodes.values() if n.type in types]
 
     @property
     def serves_http(self) -> bool:
         return bool(self.nodes_of(*SERVER_NODES))
 
-    def handle(self, origin: str, body: Any, on_event=None, event: Optional[Event] = None) -> Event:
+    def handle(self, origin: str, body: Any, on_event=None, event: Event | None = None) -> Event:
         """A request arrived at api/web node `origin`: push it through and return the event with its response."""
         text, session_id = request_text(body)
         return self.push(origin, text, session_id, on_event, event)
@@ -132,7 +133,7 @@ class Deployment:
         from modulus.core.runs import RunStore
         return RunStore(self.root, self.name, self.config.params.get("keep_runs"))
 
-    def resume(self, run_id: str, on_event=None, event: Optional[Event] = None) -> Event:
+    def resume(self, run_id: str, on_event=None, event: Event | None = None) -> Event:
         """
         Carry on with a run that was stopped, failed, or whose process ended: from the step it was on.
         Raises ValueError if there's no such run to resume.
@@ -145,8 +146,8 @@ class Deployment:
         record.set(status="running", pid=os.getpid(), error=None)
         return self.push(record.data["node"], record.data["text"], record.data.get("session_id"), on_event, event)
 
-    def push(self, origin: str, text: str, session_id: Optional[str] = None, on_event=None,
-             event: Optional[Event] = None) -> Event:
+    def push(self, origin: str, text: str, session_id: str | None = None, on_event=None,
+             event: Event | None = None) -> Event:
         """
         Send a value from node `origin` through the deployment. Failures don't raise: they end the
         event with `error` set, and the trace of what ran before. So does stopping it (see stop).
@@ -161,7 +162,7 @@ class Deployment:
                 print(f"[modulus] deployment {self.name}: runs can't be saved, so they can't be resumed: {e}", file=sys.stderr)
         watcher = on_event
 
-        def track(progress: Dict[str, Any]) -> None:
+        def track(progress: dict[str, Any]) -> None:
             if progress.get("event") == "step":
                 event.step = progress.get("step")
                 if event.record is not None and not progress.get("depth"):
@@ -206,12 +207,12 @@ class Deployment:
                 self.runs.pop(event.id, None)
         return event
 
-    def active_runs(self) -> List[Event]:
+    def active_runs(self) -> list[Event]:
         """Snapshot of currently active or waiting runs."""
         with self._runs_lock:
             return list(self.runs.values())
 
-    def stop(self, run_id: Optional[str] = None) -> List[str]:
+    def stop(self, run_id: str | None = None) -> list[str]:
         """Stop one request (or all of them). Returns the ids that were asked to stop."""
         targets = [e for e in self.active_runs() if run_id in (None, e.id)]
         for event in targets:
@@ -287,9 +288,9 @@ class Deployment:
                                 "steps": result.trace, "elapsed": round(time.monotonic() - started, 3)})
             self._deliver_from(node.name, result.output, event, depth + 1)
 
-    def info(self) -> Dict[str, Any]:
+    def info(self) -> dict[str, Any]:
         """What the chat page needs to know about this deployment."""
-        def flows_into(node: NodeConfig) -> List[str]:
+        def flows_into(node: NodeConfig) -> list[str]:
             """The chain of flows that leads back into a node (following each one's first flow input)."""
             names, current, seen = [], node.inputs[0] if node.inputs else None, set()
             while current and current not in seen:
@@ -302,7 +303,7 @@ class Deployment:
                                 and self.config.nodes[i].type == "flow"), None)
             return names
 
-        def describe(node: NodeConfig) -> Dict[str, Any]:
+        def describe(node: NodeConfig) -> dict[str, Any]:
             entry = {"name": node.name, "type": node.type, "inputs": node.inputs}
             if node.type == "terminal":
                 entry.update(flows=flows_into(node), title=str(node.params.get("title") or node.name))

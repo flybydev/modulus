@@ -6,8 +6,12 @@
 import base64
 import io
 
-from modulus.core.resources.runtime.terminal_protocols import (TerminalReports, restart_command, resume_sequence,
-                                                               status_sequence)
+from modulus.core.resources.runtime.terminal_protocols import (
+    TerminalReports,
+    restart_command,
+    resume_sequence,
+    status_sequence,
+)
 
 
 class Tty(io.StringIO):

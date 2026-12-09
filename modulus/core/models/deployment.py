@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 # Node sections of a deployment file, and which of them take an input / produce an output
 NODE_TYPES = ("text", "api", "web", "terminal", "flow", "console", "file")
@@ -26,8 +26,8 @@ REPLY_NODES = SERVER_NODES | {"terminal"}
 class NodeConfig:
     name: str
     type: str
-    inputs: List[str] = field(default_factory=list)   # each value that arrives at any of them is handled on its own
-    params: Dict[str, Any] = field(default_factory=dict)
+    inputs: list[str] = field(default_factory=list)   # each value that arrives at any of them is handled on its own
+    params: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
         self.type = NODE_ALIASES.get(self.type, self.type)
@@ -47,7 +47,7 @@ class NodeConfig:
 @dataclass
 class DeploymentConfig:
     name: str
-    port: Optional[int] = None
+    port: int | None = None
     host: str = "0.0.0.0"
-    nodes: Dict[str, NodeConfig] = field(default_factory=dict)
-    params: Dict[str, Any] = field(default_factory=dict)
+    nodes: dict[str, NodeConfig] = field(default_factory=dict)
+    params: dict[str, Any] = field(default_factory=dict)

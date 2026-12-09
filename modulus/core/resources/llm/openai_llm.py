@@ -3,13 +3,13 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from openai import NOT_GIVEN
 
+from modulus.core.resources.llm.llm import LLM
+from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
 from modulus.core.resources.provider import OpenAIProvider
-from modulus.core.resources.llm import LLM
-from modulus.core.resources.llm.messages import Message, LLMResponse, ToolCall
 from modulus.core.resources.tool import ToolSpec
 
 
@@ -24,9 +24,9 @@ class OpenAILLM(LLM):
         return self.model
 
     @staticmethod
-    def _to_input(messages: List[Message]) -> List[Dict[str, Any]]:
+    def _to_input(messages: list[Message]) -> list[dict[str, Any]]:
         """Translate neutral messages into Responses API input items."""
-        items: List[Dict[str, Any]] = []
+        items: list[dict[str, Any]] = []
         for msg in messages:
             if msg.role == "user":
                 items.append({"role": "user", "content": msg.content})
@@ -52,7 +52,7 @@ class OpenAILLM(LLM):
         return items
 
     @staticmethod
-    def _to_tools(tools: List[ToolSpec]) -> List[Dict[str, Any]]:
+    def _to_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
         return [
             {
                 "type": "function",
@@ -65,8 +65,8 @@ class OpenAILLM(LLM):
             for t in tools
         ]
 
-    def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None, on_delta=None, timeout=None) -> LLMResponse:
+    def chat(self, messages: list[Message], system: str | None = None,
+             tools: list[ToolSpec] | None = None, on_delta=None, timeout=None) -> LLMResponse:
         # Not streamed yet: on_delta is never called (see LLM.chat)
         response = self.provider.get_client().responses.create(
             timeout=timeout if timeout is not None else NOT_GIVEN,

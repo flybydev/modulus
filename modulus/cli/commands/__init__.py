@@ -16,3 +16,27 @@ from .runs import replay, resume, runs
 from .show import show
 from .skill import skill_add, skill_list, skill_remove, skill_update, skill_verify
 from .verify import verify
+
+__all__ = [
+    "apply",
+    "code",
+    "config",
+    "destroy",
+    "eval_command",
+    "flow",
+    "init",
+    "init_home",
+    "new_deployment",
+    "plan",
+    "replay",
+    "resume",
+    "run",
+    "runs",
+    "show",
+    "skill_add",
+    "skill_list",
+    "skill_remove",
+    "skill_update",
+    "skill_verify",
+    "verify",
+]

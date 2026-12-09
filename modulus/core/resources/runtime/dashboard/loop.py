@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import select
 import sys
-from typing import Any, Dict, Optional
+from typing import Any
 
 from rich.live import Live
 
@@ -19,7 +19,7 @@ from modulus.core.resources.runtime.dashboard.inspector import (
 from modulus.core.resources.runtime.dashboard.view import DashboardState
 
 
-def _read_key(fd: int, timeout: float = 0.15) -> Optional[str]:
+def _read_key(fd: int, timeout: float = 0.15) -> str | None:
     ready, _, _ = select.select([fd], [], [], timeout)
     if not ready:
         return None
@@ -60,7 +60,7 @@ def _read_key(fd: int, timeout: float = 0.15) -> Optional[str]:
     return ch
 
 
-def run_dashboard(chat: DashboardChatProtocol | Any) -> Optional[Dict[str, Any]]:
+def run_dashboard(chat: DashboardChatProtocol | Any) -> dict[str, Any] | None:
     """Take over the TUI with the fullscreen dashboard until the user exits or opens an item."""
     state = DashboardState(chat)
     console = chat.console
@@ -111,7 +111,7 @@ def run_dashboard(chat: DashboardChatProtocol | Any) -> Optional[Dict[str, Any]]
         except ValueError:
             prev_winch = None
 
-    action: Optional[Dict[str, Any]] = None
+    action: dict[str, Any] | None = None
     try:
         tty.setcbreak(fd)
         with Live(

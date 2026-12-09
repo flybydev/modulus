@@ -3,11 +3,24 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 from modulus.core.pdf.writer import (
-    BLACK, BLUE, BOLD, GREY, LIGHT, LINE, NAVY, PALETTE, REGULAR, WHITE, ZEBRA,
-    Page, clean, text_width, wrap,
+    BLACK,
+    BLUE,
+    BOLD,
+    GREY,
+    LINE,
+    NAVY,
+    PALETTE,
+    REGULAR,
+    WHITE,
+    ZEBRA,
+    Page,
+    clean,
+    text_width,
+    wrap,
 )
 
 # ----------------------------
@@ -42,7 +55,7 @@ def _edge_point(cx, cy, w, h, tx, ty):
 class BlockDiagram(Figure):
     """Blocks around a central one (the part being integrated), with labelled links between them."""
 
-    def __init__(self, blocks: Sequence[Dict[str, str]], links: Sequence[Dict[str, str]], center: Optional[str] = None):
+    def __init__(self, blocks: Sequence[dict[str, str]], links: Sequence[dict[str, str]], center: str | None = None):
         self.blocks = [b for b in blocks if b.get("id")][:12]
         self.links = links
         self.center = center or (self.blocks[0]["id"] if self.blocks else None)
@@ -83,10 +96,10 @@ class BlockDiagram(Figure):
 class Tree(Figure):
     """A tree drawn left to right, like a power tree: each node names its parent."""
 
-    def __init__(self, nodes: Sequence[Dict[str, str]]):
+    def __init__(self, nodes: Sequence[dict[str, str]]):
         self.nodes = [n for n in nodes if n.get("id")][:16]
         ids = {n["id"] for n in self.nodes}
-        self.children: Dict[Optional[str], List[Dict[str, str]]] = {}
+        self.children: dict[str | None, list[dict[str, str]]] = {}
         for node in self.nodes:
             parent = node.get("parent") if node.get("parent") in ids else None
             self.children.setdefault(parent, []).append(node)
@@ -115,7 +128,7 @@ class Tree(Figure):
         bh = 40.0
         step = (w - 20 - bw) / max(1, columns - 1) if columns > 1 else 0
         slot = [y + 11]
-        placed: Dict[str, Tuple[float, float]] = {}
+        placed: dict[str, tuple[float, float]] = {}
 
         def place(parent, level, seen):
             kids = [k for k in self.children.get(parent, []) if k["id"] not in seen]
@@ -150,7 +163,7 @@ class Tree(Figure):
 class BarChart(Figure):
     """Horizontal bars with their values, and an optional limit line (a regulator's rating, a maximum)."""
 
-    def __init__(self, items: Sequence[Tuple[str, float]], unit: str = "", limit: Optional[float] = None,
+    def __init__(self, items: Sequence[tuple[str, float]], unit: str = "", limit: float | None = None,
                  limit_label: str = ""):
         self.items = [(clean(label)[:34], float(value)) for label, value in items][:14]
         self.unit, self.limit, self.limit_label = unit, limit, limit_label
@@ -181,9 +194,9 @@ class Stackup(Figure):
               "ground": (0.65, 0.40, 0.15), "power": (0.75, 0.45, 0.18), "prepreg": (0.55, 0.70, 0.45),
               "core": (0.45, 0.62, 0.38), "dielectric": (0.55, 0.70, 0.45), "mask": (0.20, 0.50, 0.30)}
 
-    def __init__(self, layers: Sequence[Dict[str, Any]]):
+    def __init__(self, layers: Sequence[dict[str, Any]]):
         self.layers = list(layers)[:14]
-        self.height = 24.0 + sum(18 if self._is_copper(l) else 24 for l in self.layers)
+        self.height = 24.0 + sum(18 if self._is_copper(layer) else 24 for layer in self.layers)
 
     def _is_copper(self, layer):
         return str(layer.get("kind", "")).lower() in ("copper", "signal", "plane", "ground", "power")
@@ -203,7 +216,7 @@ class Stackup(Figure):
 class Gantt(Figure):
     """Tasks on a week scale. Each starts when the tasks it depends on are done."""
 
-    def __init__(self, tasks: Sequence[Dict[str, Any]]):
+    def __init__(self, tasks: Sequence[dict[str, Any]]):
         self.tasks = schedule(tasks)[:24]
         self.weeks = max([t["start"] + t["weeks"] for t in self.tasks] + [1])
         self.height = 34.0 + 15 * max(1, len(self.tasks))
@@ -227,10 +240,10 @@ class Gantt(Figure):
             page.rect(chart_x + task["start"] * unit, ty + 3, max(task["weeks"] * unit, 2), 9, fill=color)
 
 
-def schedule(tasks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def schedule(tasks: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Tasks with a `start` week: after every task they depend on (unknown dependencies are ignored)."""
     by_id = {str(t.get("id")): dict(t) for t in tasks if t.get("id") is not None}
-    done: Dict[str, float] = {}
+    done: dict[str, float] = {}
 
     def start_of(task_id, seen=()):
         task = by_id[task_id]

@@ -33,9 +33,10 @@ import inspect
 import os
 import re
 import threading
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any
 
 from tomlkit import parse
 from tomlkit.exceptions import ParseError
@@ -68,18 +69,18 @@ class NodeContext:
     flow: str
     step: str
     request: str                                  # the flow's input
-    inputs: List[Tuple[str, str]]                 # (step, text) for what arrived; "@input" is the flow's input
-    outputs: Dict[str, str]                       # each step's latest output in this run
-    session_id: Optional[str] = None
+    inputs: list[tuple[str, str]]                 # (step, text) for what arrived; "@input" is the flow's input
+    outputs: dict[str, str]                       # each step's latest output in this run
+    session_id: str | None = None
     root: Path = Path(".")
-    vars: Dict[str, Any] = field(default_factory=dict)
-    timeout: Optional[float] = None               # seconds the step has, if it has a limit
-    emit: Callable[[Dict[str, Any]], None] = lambda event: None
+    vars: dict[str, Any] = field(default_factory=dict)
+    timeout: float | None = None               # seconds the step has, if it has a limit
+    emit: Callable[[dict[str, Any]], None] = lambda event: None
     input: str = ""
-    cancel: Optional[threading.Event] = None      # set when the request is stopped
+    cancel: threading.Event | None = None      # set when the request is stopped
     # The step's settings as written in the flow (with @var: and @env: filled in, but not {placeholders}):
     # a node can tell a value the project chose from one built from the request
-    written: Dict[str, Any] = field(default_factory=dict)
+    written: dict[str, Any] = field(default_factory=dict)
 
     def stopped(self) -> bool:
         """Whether the request was stopped. A node that loops or waits should check it and return early."""
@@ -112,8 +113,8 @@ class NodeType:
     label: str = ""
     description: str = ""
     entry: str = "node.py:run"
-    requires: List[str] = field(default_factory=list)
-    fields: List[Dict[str, Any]] = field(default_factory=list)
+    requires: list[str] = field(default_factory=list)
+    fields: list[dict[str, Any]] = field(default_factory=list)
     builtin: bool = False
     _module: Any = None
 
@@ -134,10 +135,10 @@ class NodeType:
             raise NodeError(f"{self.folder / self.entry.split(':', 1)[0]} has no {name}() function")
         return run
 
-    def defaults(self) -> Dict[str, Any]:
+    def defaults(self) -> dict[str, Any]:
         return {f["key"]: f["default"] for f in self.fields if "default" in f}
 
-    def check(self, config: Dict[str, Any]) -> Iterable[str]:
+    def check(self, config: dict[str, Any]) -> Iterable[str]:
         """Problems with a step's settings for this type: the manifest's rules, then the node's own check()."""
         for f in self.fields:
             value = config.get(f["key"])
@@ -167,7 +168,7 @@ class NodeType:
         if callable(check):
             yield from (check(config) or [])
 
-    def run(self, input_text: str, config: Dict[str, Any], ctx: NodeContext) -> str:
+    def run(self, input_text: str, config: dict[str, Any], ctx: NodeContext) -> str:
         """Fill in template fields, call the node, and turn what it returns into text."""
         from modulus.core.nodes.text import as_text
         settings = {k: _resolve(v, ctx.vars) for k, v in {**self.defaults(), **config}.items()}
@@ -179,7 +180,7 @@ class NodeType:
         result = run(input_text, settings, ctx) if len(inspect.signature(run).parameters) >= 3 else run(input_text, settings)
         return as_text(result)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """For the editor, which builds the step's form from it."""
         return {"name": self.name, "label": self.label or self.name, "version": self.version,
                 "description": self.description, "fields": self.fields, "builtin": self.builtin,
@@ -197,7 +198,7 @@ def _strings(value: Any) -> Iterable[str]:
             yield from _strings(v)
 
 
-def _resolve(value: Any, vars: Dict[str, Any]) -> Any:
+def _resolve(value: Any, vars: dict[str, Any]) -> Any:
     """@env:NAME and @var:NAME values, as everywhere else in a project (missing ones become None)."""
     if isinstance(value, str) and value.startswith("@env:"):
         return os.environ.get(value[len("@env:"):])
@@ -265,21 +266,21 @@ def read_manifest(folder: Path, builtin: bool = False) -> NodeType:
 
 @dataclass
 class NodeTypes:
-    types: Dict[str, NodeType] = field(default_factory=dict)
-    errors: Dict[str, str] = field(default_factory=dict)    # folder (relative to the project) -> problem
+    types: dict[str, NodeType] = field(default_factory=dict)
+    errors: dict[str, str] = field(default_factory=dict)    # folder (relative to the project) -> problem
 
-    def get(self, name: str) -> Optional[NodeType]:
+    def get(self, name: str) -> NodeType | None:
         return self.types.get(name)
 
     def __contains__(self, name: str) -> bool:
         return name in self.types
 
 
-_builtin: Optional[Dict[str, NodeType]] = None
+_builtin: dict[str, NodeType] | None = None
 _builtin_lock = threading.Lock()
 
 
-def builtin_types() -> Dict[str, NodeType]:
+def builtin_types() -> dict[str, NodeType]:
     global _builtin
     with _builtin_lock:
         if _builtin is None:

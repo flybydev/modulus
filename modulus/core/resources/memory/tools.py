@@ -13,7 +13,7 @@ Tools that give the model direct access to a vector memory:
     type = "memory_write"      # save(text)
     memory = "field_notes"
 """
-from typing import Any, Dict, Optional
+from typing import Any
 
 from modulus.core.resources.memory.memory import VectorMemory
 from modulus.core.resources.tool import Tool, ToolSpec
@@ -22,7 +22,7 @@ RESULT_CHARS = 1500
 
 
 class VectorLookupTool(Tool):
-    def __init__(self, name: str, memory: VectorMemory, description: Optional[str] = None):
+    def __init__(self, name: str, memory: VectorMemory, description: str | None = None):
         super().__init__(name)
         self.memory = memory
         self._spec = ToolSpec(
@@ -45,7 +45,7 @@ class VectorLookupTool(Tool):
     def spec(self) -> ToolSpec:
         return self._spec
 
-    def run(self, arguments: Dict[str, Any]) -> Any:
+    def run(self, arguments: dict[str, Any]) -> Any:
         k = max(1, min(20, arguments.get("k") or self.memory.top_k))
         hits = self.memory.search(arguments["query"], k=k)
         if not hits:
@@ -54,7 +54,7 @@ class VectorLookupTool(Tool):
 
 
 class MemoryWriteTool(Tool):
-    def __init__(self, name: str, memory: VectorMemory, description: Optional[str] = None):
+    def __init__(self, name: str, memory: VectorMemory, description: str | None = None):
         super().__init__(name)
         self.memory = memory
         self._spec = ToolSpec(
@@ -74,7 +74,7 @@ class MemoryWriteTool(Tool):
     def spec(self) -> ToolSpec:
         return self._spec
 
-    def run(self, arguments: Dict[str, Any]) -> Any:
+    def run(self, arguments: dict[str, Any]) -> Any:
         text = arguments["text"].strip()
         if not text:
             raise ValueError("text is empty; nothing to save")

@@ -4,26 +4,24 @@
 
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-from rich.live import Live
 from rich.text import Text
 
-from modulus.core.resources.human import asking, pick
+from modulus.core.resources.human import pick
 from modulus.core.resources.runtime.terminal.activity import Activity
-from modulus.core.resources.runtime.terminal.formatting import _handle_live_resize
 
 
 class AskMixin:
-    def _answer(self, asked: Dict[str, Any], live, activity: Activity, event) -> None:
+    def _answer(self, asked: dict[str, Any], live, activity: Activity, event) -> None:
         """Ask the person a question a tool asked (human.ask_user), with the status line paused."""
         if live is not None:
             live.stop()
         choices = asked["choices"]
         # Waiting for the person: an approval when it's yes or no, else a question
         approval = bool(choices) and any(c.lower().startswith("yes") for c in choices)
-        first = next((l.strip() for l in str(asked["question"]).splitlines() if l.strip()), "A question")
-        command = next((l.strip() for l in str(asked["question"]).splitlines() if l.strip().startswith("$ ")), "")
+        first = next((line.strip() for line in str(asked["question"]).splitlines() if line.strip()), "A question")
+        command = next((line.strip() for line in str(asked["question"]).splitlines() if line.strip().startswith("$ ")), "")
         self.reports.status("blocked", f"{first} {command}".strip(), kind="permission" if approval else "question",
                             force=True)
         self.console.print(Text.assemble(("⏺ ", "yellow"), ("Question", "bold yellow")))
@@ -62,7 +60,7 @@ class AskMixin:
         if live is not None:
             live.start()
 
-    def _choose(self, choices: List[str], read_key=None, write=None, allow_other: bool = True) -> Optional[str]:
+    def _choose(self, choices: list[str], read_key=None, write=None, allow_other: bool = True) -> str | None:
         """
         Interactive arrow-key menu for `choices`, optionally with a final numbered option to type a custom answer.
         Returns the chosen string, or None when the user picks "Other (type what to do instead)".
@@ -126,7 +124,7 @@ class AskMixin:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
     @staticmethod
-    def _choose_loop(choices: List[str], items: List[str], read_key, write) -> Optional[str]:
+    def _choose_loop(choices: list[str], items: list[str], read_key, write) -> str | None:
         index = 0
         total_lines = len(items) + 1
         max_num = min(len(items), 9)

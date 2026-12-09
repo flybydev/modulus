@@ -4,7 +4,7 @@
 
 import math
 import re
-from typing import Any, List, Tuple
+from typing import Any
 
 PAGE_W, PAGE_H = 612.0, 792.0          # US Letter, in points
 MARGIN_X, MARGIN_TOP, MARGIN_BOTTOM = 54.0, 72.0, 60.0
@@ -70,21 +70,23 @@ def _literal(text: str) -> str:
         if ch in "\\()":
             out.append("\\" + ch)
         elif byte < 32 or byte > 126:
-            out.append("\\%03o" % byte)
+            out.append(f"\\{byte:03o}")
         else:
             out.append(ch)
     return "(" + "".join(out) + ")"
 
 
 def _rgb(color, stroke=False) -> str:
-    return "%.3f %.3f %.3f %s" % (*color, "RG" if stroke else "rg")
+    r, g, b = color
+    op = "RG" if stroke else "rg"
+    return f"{r:.3f} {g:.3f} {b:.3f} {op}"
 
 
 class Page:
     """One page's drawing operators. y is measured from the top of the page, like the layout."""
 
     def __init__(self):
-        self.ops: List[str] = []
+        self.ops: list[str] = []
 
     def text(self, x, y, text, font=REGULAR, size=10, color=BLACK):
         """Text whose baseline is at y."""
@@ -119,9 +121,9 @@ class Page:
                         f"{right[0]:.2f} {PAGE_H - right[1]:.2f} l f Q")
 
 
-def wrap(text: str, width: float, font=REGULAR, size=10) -> List[str]:
+def wrap(text: str, width: float, font=REGULAR, size=10) -> list[str]:
     """Lines of `text` that fit in `width` (long words are broken)."""
-    lines: List[str] = []
+    lines: list[str] = []
     for paragraph in clean(text).split("\n"):
         words, line = paragraph.split(" "), ""
         for word in words:
@@ -142,7 +144,7 @@ def wrap(text: str, width: float, font=REGULAR, size=10) -> List[str]:
     return lines
 
 
-def _rich_words(text: str) -> List[Tuple[str, str]]:
+def _rich_words(text: str) -> list[tuple[str, str]]:
     """Words with their font: **bold**, *italic* and `code` in a line of text."""
     words = []
     for part in re.split(r"(\*\*[^*]+\*\*|`[^`]+`|(?<![*\w])\*[^*\s][^*]*\*(?![*\w]))", clean(text)):
@@ -162,11 +164,11 @@ def _rich_words(text: str) -> List[Tuple[str, str]]:
     return words
 
 
-def wrap_rich(text: str, width: float, size=10) -> List[List[Tuple[str, str]]]:
+def wrap_rich(text: str, width: float, size=10) -> list[list[tuple[str, str]]]:
     """Lines of (text, font) runs, wrapped to `width`."""
-    lines: List[List[Tuple[str, str]]] = []
+    lines: list[list[tuple[str, str]]] = []
     for paragraph in str(text).split("\n"):
-        line: List[Tuple[str, str]] = []
+        line: list[tuple[str, str]] = []
         used = 0.0
         for word, font, space_after in _rich_words(paragraph):
             if not word:

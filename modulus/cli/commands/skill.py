@@ -6,7 +6,6 @@
 `modulus skill` commands: add, list, remove and update skills.
 """
 from pathlib import Path
-from typing import List, Optional
 
 import typer
 
@@ -23,7 +22,7 @@ from modulus.core.skills import (
 )
 
 
-def _target_dir(use_project: bool, project_opt: Optional[str] = None) -> Path:
+def _target_dir(use_project: bool, project_opt: str | None = None) -> Path:
     """Where to install/remove/update skills: ~/.modulus/skills/ by default, or the project's skills/."""
     if not use_project:
         return home() / "skills"
@@ -37,7 +36,7 @@ def _target_dir(use_project: bool, project_opt: Optional[str] = None) -> Path:
     return cwd / ".modulus" / "skills"
 
 
-def _print_preview(fetched: FetchedSkill, source: str, commit: Optional[str]) -> None:
+def _print_preview(fetched: FetchedSkill, source: str, commit: str | None) -> None:
     sk = fetched.skill
     typer.echo(f"\nSkill: {sk.name}")
     typer.echo(f"Description: {sk.description}")
@@ -67,12 +66,12 @@ def _print_preview(fetched: FetchedSkill, source: str, commit: Optional[str]) ->
 
 def skill_add(
     source: str,
-    skill_name: Optional[str] = None,
+    skill_name: str | None = None,
     use_project: bool = False,
     yes: bool = False,
     force: bool = False,
     allow_risky: bool = False,
-    project_opt: Optional[str] = None,
+    project_opt: str | None = None,
 ) -> bool:
     """Fetch a skill from GitHub, a git URL, or a local path, preview it, and install it."""
     try:
@@ -86,7 +85,7 @@ def skill_add(
                 typer.echo(f"No valid skills found in {source}.", err=True)
                 return False
 
-            chosen: List[FetchedSkill]
+            chosen: list[FetchedSkill]
             if skill_name:
                 chosen = [f for f in res.skills if f.skill.name == skill_name]
                 if not chosen:
@@ -153,7 +152,7 @@ def skill_add(
         return False
 
 
-def skill_list(project_opt: Optional[str] = None) -> bool:
+def skill_list(project_opt: str | None = None) -> bool:
     """List installed skills and where they came from."""
     cwd = Path.cwd().resolve()
     root = Path(project_opt).resolve() if project_opt else find_root(None)
@@ -178,7 +177,7 @@ def skill_list(project_opt: Optional[str] = None) -> bool:
     return True
 
 
-def skill_remove(name: str, use_project: bool = False, project_opt: Optional[str] = None) -> bool:
+def skill_remove(name: str, use_project: bool = False, project_opt: str | None = None) -> bool:
     """Remove an installed skill."""
     dest = _target_dir(use_project, project_opt)
     try:
@@ -191,10 +190,10 @@ def skill_remove(name: str, use_project: bool = False, project_opt: Optional[str
 
 
 def skill_update(
-    name: Optional[str] = None,
+    name: str | None = None,
     use_project: bool = False,
     allow_risky: bool = False,
-    project_opt: Optional[str] = None,
+    project_opt: str | None = None,
 ) -> bool:
     """Update one or all tracked skills in the target skills folder."""
     dest = _target_dir(use_project, project_opt)
@@ -221,9 +220,9 @@ def skill_update(
 
 
 def skill_verify(
-    name: Optional[str] = None,
+    name: str | None = None,
     use_project: bool = False,
-    project_opt: Optional[str] = None,
+    project_opt: str | None = None,
 ) -> bool:
     """Audit one or all installed skills for prompt injection and malicious patterns."""
     cwd = Path.cwd().resolve()

@@ -3,12 +3,12 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import re
-from typing import Annotated, List, Optional
-
-from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
-from modulus.core.resources.tool import function
+from typing import Annotated
 
 from code_tools.state import _sites, _var
+from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.tool import function
 
 WEB_CHARS = 20000
 WEB_BYTES = 3_000_000
@@ -40,11 +40,11 @@ def page_text(html: str) -> str:
 
         def __init__(self):
             super().__init__(convert_charrefs=True)
-            self.parts: List[str] = []
+            self.parts: list[str] = []
             self.skipping = 0
             self.pre = 0
-            self.href: Optional[str] = None
-            self.title: List[str] = []
+            self.href: str | None = None
+            self.title: list[str] = []
             self.in_title = False
 
         def handle_starttag(self, tag, attrs):
@@ -150,21 +150,21 @@ def web_fetch(url: Annotated[str, "The address, starting with https:// or http:/
     return f"{final} ({len(text)} characters)\n\n{part}{more}"
 
 
-def _parse_search_results(html: str, limit: int) -> List[tuple]:
+def _parse_search_results(html: str, limit: int) -> list[tuple]:
     """Extract (title, url, snippet) tuples from DuckDuckGo HTML search output."""
-    from html.parser import HTMLParser
     import urllib.parse
+    from html.parser import HTMLParser
 
-    results: List[tuple] = []
+    results: list[tuple] = []
 
     class Parser(HTMLParser):
         def __init__(self):
             super().__init__()
             self._in_title = False
             self._in_snippet = False
-            self._title: List[str] = []
+            self._title: list[str] = []
             self._url: str = ""
-            self._snippet: List[str] = []
+            self._snippet: list[str] = []
 
         def _flush(self):
             if self._url and self._title:

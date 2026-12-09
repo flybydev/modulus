@@ -9,17 +9,18 @@ import queue
 import secrets
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any
 
+import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
-import uvicorn
 
-from modulus.core.models.deployment import NodeConfig
 from modulus.core.live import DEPLOYMENTS_ROUTE, RELOAD_ROUTE, START_ROUTE, TEST_ROUTE, TOKEN_HEADER
+from modulus.core.models.deployment import NodeConfig
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.memory import ConversationMemory, Memory, VectorMemory
 
@@ -56,8 +57,8 @@ class _Fixed:
         return LiveDeployment.summary(self)
 
 
-def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]] = None,
-              starter: Optional[Callable[[str], Dict[str, Any]]] = None) -> FastAPI:
+def build_app(source, token: str | None = None, hub: dict[str, Any] | None = None,
+              starter: Callable[[str], dict[str, Any]] | None = None) -> FastAPI:
     """
     Serve a Deployment, or a LiveDeployment (modulus.core.live) whose deployment can be swapped
     while it runs. The api and web routes look their node up on every request, so nodes added
@@ -80,7 +81,7 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
     hub = hub if hub is not None else {live.deployment.name: live}
     app = FastAPI(title=f"modulus: {live.deployment.name}")
 
-    def find(path: str, *types: str) -> Optional[NodeConfig]:
+    def find(path: str, *types: str) -> NodeConfig | None:
         path = "/" + path.strip("/")
         for node in live.deployment.nodes_of(*types):
             if ("/" + node.path.strip("/")) == path:
@@ -143,7 +144,7 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
         {"event": "done", output, trace, elapsed}, {"event": "stopped", trace, elapsed} or
         {"event": "error", error, trace, elapsed}. If the client goes away, the request stops.
         """
-        events: "queue.Queue" = queue.Queue()
+        events: queue.Queue = queue.Queue()
         event = deployment.new_event(node.name)
 
         def work():
@@ -191,7 +192,7 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
 
         return lines(), cleanup
 
-    def stop_runs(name: str, run_id: Optional[str]):
+    def stop_runs(name: str, run_id: str | None):
         other = hub.get(name)
         if other is None:
             raise HTTPException(404, f"No running deployment named '{name}'")
@@ -299,11 +300,11 @@ def build_app(source, token: Optional[str] = None, hub: Optional[Dict[str, Any]]
     return app
 
 
-async def _test_lines(root: Path, body: Dict[str, Any], request: Request):
+async def _test_lines(root: Path, body: dict[str, Any], request: Request):
     """A test run's progress, one JSON object per line, ending with done (output, trace, cost) or error."""
     from modulus.core.testing import ProblemsError, run_test
 
-    events: "queue.Queue" = queue.Queue()
+    events: queue.Queue = queue.Queue()
     cancel = threading.Event()
 
     def work():
@@ -336,7 +337,7 @@ async def _test_lines(root: Path, body: Dict[str, Any], request: Request):
         cancel.set()
 
 
-def add_memory_routes(app: FastAPI, memories, token: Optional[str] = None) -> None:
+def add_memory_routes(app: FastAPI, memories, token: str | None = None) -> None:
     """
         GET    /_modulus/memory                             every memory's summary
         GET    /_modulus/memory/<agent>/<name>?q=&offset=   vector: newest items, or search results for q
@@ -414,8 +415,8 @@ logging.getLogger("uvicorn.access").addFilter(_QuietPolling())
 class FastAPIServer:
     """Serves a deployment's api and web nodes in a background thread (see build_app)."""
 
-    def __init__(self, source, port: int, host: str = "0.0.0.0", token: Optional[str] = None,
-                 hub: Optional[Dict[str, Any]] = None, starter: Optional[Callable[[str], Dict[str, Any]]] = None):
+    def __init__(self, source, port: int, host: str = "0.0.0.0", token: str | None = None,
+                 hub: dict[str, Any] | None = None, starter: Callable[[str], dict[str, Any]] | None = None):
         app = build_app(source, token, hub, starter)
         self.server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)

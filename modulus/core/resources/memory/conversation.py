@@ -19,9 +19,9 @@ import json
 import re
 import threading
 import time
-from pathlib import Path
 from collections import deque
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from pathlib import Path
+from typing import Any
 
 from modulus.core.resources.memory.memory import ConversationMemory, Turn
 
@@ -33,7 +33,7 @@ class LocalConversationMemory(ConversationMemory):
     type = "conversation"
 
     def __init__(self, name: str, max_turns: int = 20, ttl_minutes: float = 60, shared: bool = False,
-                 tool_result_chars: int = 300, path: Optional[str] = None, max_history_chars: Optional[int] = None):
+                 tool_result_chars: int = 300, path: str | None = None, max_history_chars: int | None = None):
         super().__init__(name)
         # Where sessions are kept on disk, when the memory persists
         self.path = Path(path) if path else None
@@ -46,8 +46,8 @@ class LocalConversationMemory(ConversationMemory):
         self.max_turns = max_turns
         self.ttl = ttl_minutes * 60
         self.lock = threading.Lock()
-        self._turns: Dict[Tuple[str, str], Deque[Turn]] = {}
-        self._last_used: Dict[str, float] = {}
+        self._turns: dict[tuple[str, str], deque[Turn]] = {}
+        self._last_used: dict[str, float] = {}
 
     def _expire(self) -> None:
         cutoff = time.time() - self.ttl
@@ -63,10 +63,10 @@ class LocalConversationMemory(ConversationMemory):
                 file.unlink()
         return self._last_used.pop(session_id, None) is not None or bool(keys)
 
-    def _key(self, session_id: str, agent: str) -> Tuple[str, str]:
+    def _key(self, session_id: str, agent: str) -> tuple[str, str]:
         return (session_id, SHARED if self.shared else agent)
 
-    def _file(self, key: Tuple[str, str]) -> Optional[Path]:
+    def _file(self, key: tuple[str, str]) -> Path | None:
         if self.path is None:
             return None
         # Session ids come from callers: a name that's safe as a file name, unique by its hash
@@ -75,7 +75,7 @@ class LocalConversationMemory(ConversationMemory):
         digest = hashlib.sha256(f"{session}\0{who}".encode()).hexdigest()[:12]
         return self.path / f"{safe}-{digest}.json"
 
-    def _load(self, key: Tuple[str, str]) -> None:
+    def _load(self, key: tuple[str, str]) -> None:
         """A persisted session's turns, read back the first time it's used (unless it's been idle past ttl)."""
         file = self._file(key)
         if key in self._turns or file is None or not file.is_file():
@@ -90,7 +90,7 @@ class LocalConversationMemory(ConversationMemory):
             self._turns[key] = deque(turns, maxlen=self.max_turns)
             self._last_used[key[0]] = turns[-1].at
 
-    def history(self, session_id: str, agent: str) -> List[Turn]:
+    def history(self, session_id: str, agent: str) -> list[Turn]:
         with self.lock:
             self._expire()
             key = self._key(session_id, agent)
@@ -121,7 +121,7 @@ class LocalConversationMemory(ConversationMemory):
                                      encoding="utf-8")
                 temporary.replace(file)
 
-    def sessions(self) -> List[Dict[str, Any]]:
+    def sessions(self) -> list[dict[str, Any]]:
         with self.lock:
             self._expire()
             out = []
@@ -177,7 +177,7 @@ class LocalConversationMemory(ConversationMemory):
                                     encoding="utf-8")
             return compacted
 
-    def describe(self) -> Dict[str, Any]:
+    def describe(self) -> dict[str, Any]:
         with self.lock:
             self._expire()
             return {"name": self.name, "type": self.type, "sessions": len(self._last_used),

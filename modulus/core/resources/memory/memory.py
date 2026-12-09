@@ -12,19 +12,19 @@ Memory an agent can use.
 """
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 
 @dataclass
 class MemoryItem:
     id: str
     text: str
-    metadata: Dict[str, Any] = field(default_factory=dict)
+    metadata: dict[str, Any] = field(default_factory=dict)
     created: float = 0.0
     # Similarity to the query (cosine, -1..1), only set on search results
-    score: Optional[float] = None
+    score: float | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         out = {"id": self.id, "text": self.text, "metadata": self.metadata, "created": self.created}
         if self.score is not None:
             out["score"] = round(self.score, 4)
@@ -37,10 +37,10 @@ class Turn:
     user: str
     reply: str
     # {"name", "arguments", "result", "is_error"} per tool call, so the turn can be replayed
-    tools: List[Dict[str, Any]] = field(default_factory=list)
+    tools: list[dict[str, Any]] = field(default_factory=list)
     at: float = 0.0
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return {"user": self.user, "reply": self.reply, "tools": self.tools, "at": self.at}
 
 
@@ -51,7 +51,7 @@ class Memory(ABC):
         self.name = name
 
     @abstractmethod
-    def describe(self) -> Dict[str, Any]:
+    def describe(self) -> dict[str, Any]:
         """Summary for the editor's memory inspector."""
 
 
@@ -65,15 +65,15 @@ class VectorMemory(Memory):
         self.read_only = read_only
 
     @abstractmethod
-    def add(self, text: str, metadata: Optional[Dict[str, Any]] = None) -> str:
+    def add(self, text: str, metadata: dict[str, Any] | None = None) -> str:
         """Store `text` and return its id."""
 
     @abstractmethod
-    def search(self, query: str, k: Optional[int] = None, min_score: Optional[float] = None) -> List[MemoryItem]:
+    def search(self, query: str, k: int | None = None, min_score: float | None = None) -> list[MemoryItem]:
         """The items most similar to `query`, best first."""
 
     @abstractmethod
-    def items(self, offset: int = 0, limit: int = 50) -> Tuple[List[MemoryItem], int]:
+    def items(self, offset: int = 0, limit: int = 50) -> tuple[list[MemoryItem], int]:
         """Stored items, newest first, and the total count."""
 
     @abstractmethod
@@ -87,7 +87,7 @@ class VectorMemory(Memory):
 
 class ConversationMemory(Memory):
     @abstractmethod
-    def history(self, session_id: str, agent: str) -> List[Turn]:
+    def history(self, session_id: str, agent: str) -> list[Turn]:
         """Earlier turns of this session with this agent, oldest first."""
 
     @abstractmethod
@@ -95,7 +95,7 @@ class ConversationMemory(Memory):
         pass
 
     @abstractmethod
-    def sessions(self) -> List[Dict[str, Any]]:
+    def sessions(self) -> list[dict[str, Any]]:
         """Live sessions, most recently active first."""
 
     @abstractmethod

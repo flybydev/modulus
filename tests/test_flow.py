@@ -15,7 +15,6 @@ from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow, pick_route
-
 from tests.fakes import ScriptedLLM
 
 
@@ -209,6 +208,7 @@ def approving_team():
 
 def test_api_and_chat_nodes_serve_the_flow():
     from fastapi.testclient import TestClient
+
     from modulus.core.resources.runtime import build_app
 
     client = TestClient(build_app(research_deployment(approving_team())))
@@ -227,6 +227,7 @@ def test_api_and_chat_nodes_serve_the_flow():
 
 def test_plain_text_requests_and_bare_responses():
     from fastapi.testclient import TestClient
+
     from modulus.core.resources.runtime import build_app
 
     team = agents(echo=["pong"])
@@ -369,7 +370,9 @@ def test_an_agent_needs_no_prompt(tmp_path):
 
 def test_chat_can_stream_which_agent_is_working():
     import json
+
     from fastapi.testclient import TestClient
+
     from modulus.core.resources.runtime import build_app
 
     team = agents(researcher=[], analyst=[], verifier=["no\nROUTE: revise", "yes\nROUTE: approved"])
@@ -395,6 +398,7 @@ def test_chat_can_stream_which_agent_is_working():
 
 def test_a_flow_without_steps_is_an_error_not_an_empty_answer():
     from fastapi.testclient import TestClient
+
     from modulus.core.resources.runtime import build_app
 
     config = DeploymentConfig("default", 8080, nodes={
@@ -403,7 +407,7 @@ def test_a_flow_without_steps_is_an_error_not_an_empty_answer():
     })
     client = TestClient(build_app(Deployment(config, {"empty": Flow(FlowConfig("empty"), {})})), raise_server_exceptions=False)
     assert client.post("/chat", json={"message": "hi"}).status_code == 500
-    lines = [l for l in client.post("/chat", json={"message": "hi", "stream": True}).text.splitlines() if l]
+    lines = [line for line in client.post("/chat", json={"message": "hi", "stream": True}).text.splitlines() if line]
     assert "has no steps" in lines[-1] and '"error"' in lines[-1]
 
 
@@ -442,7 +446,9 @@ class ThinkingLLM:
 
 def test_thinking_streams_live_and_is_kept_in_the_trace():
     import json
+
     from fastapi.testclient import TestClient
+
     from modulus.core.resources.runtime import build_app
 
     verifier = Agent("verifier", ThinkingLLM("check the claim against the evidence", "Looks right.\nROUTE: approved"))
@@ -481,6 +487,7 @@ def test_verify_flags_deployments_sharing_a_port(tmp_path):
 
 def test_one_chat_page_reaches_every_running_deployment():
     from fastapi.testclient import TestClient
+
     from modulus.core.resources.runtime import build_app
     from modulus.core.resources.runtime.fastapi_runtime import _Fixed
 
@@ -649,7 +656,7 @@ def test_flow_isolation_worktree_deletes_merged_branch_and_detached_head(tmp_pat
     import subprocess
     from pathlib import Path
 
-    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
     subprocess.run(["git", "init", str(tmp_path)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(tmp_path), "config", "user.email", "test@example.com"], check=True, capture_output=True)
@@ -665,7 +672,6 @@ def test_flow_isolation_worktree_deletes_merged_branch_and_detached_head(tmp_pat
         def chat(self, messages, system=None, tools=None, on_delta=None):
             ws = WORKSPACE_OVERRIDE.get()
             orig_ws = ORIGIN_WORKSPACE.get()
-            orig_br = ORIGIN_BRANCH.get()
             branch = subprocess.run(
                 ["git", "-C", ws, "rev-parse", "--abbrev-ref", "HEAD"],
                 check=True, capture_output=True, text=True,
@@ -727,6 +733,7 @@ def _init_git_repo(repo: Path):
 
 def test_merge_flow_branch_with_dirty_origin_preserves_edits(tmp_path):
     import subprocess
+
     from modulus.core.resources.flow import merge_flow_branch
 
     repo = tmp_path / "repo"
@@ -760,6 +767,7 @@ def test_merge_flow_branch_with_dirty_origin_preserves_edits(tmp_path):
 
 def test_merge_flow_branch_dirty_origin_conflict_rolls_back(tmp_path):
     import subprocess
+
     from modulus.core.resources.flow import merge_flow_branch
 
     repo = tmp_path / "repo"
@@ -792,6 +800,7 @@ def test_merge_flow_branch_dirty_origin_conflict_rolls_back(tmp_path):
 def test_merge_flow_branch_concurrent_merges_serialize(tmp_path):
     import subprocess
     from concurrent.futures import ThreadPoolExecutor
+
     from modulus.core.resources.flow import merge_flow_branch
 
     repo = tmp_path / "repo"

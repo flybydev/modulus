@@ -8,7 +8,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import Any
 
 from rich.console import Console
 from rich.text import Text
@@ -111,12 +111,12 @@ def _format_live_line(line: str, base_style: str) -> Text:
     return out
 
 
-def _match_slash_commands(prefix: str) -> List[Tuple[str, str, int, int]]:
+def _match_slash_commands(prefix: str) -> list[tuple[str, str, int, int]]:
     """Return (cmd, desc, match_start, match_end) for HELP commands starting with '/'."""
     if not prefix.startswith("/") or " " in prefix:
         return []
-    pref_matches: List[Tuple[str, str, int, int]] = []
-    sub_matches: List[Tuple[str, str, int, int]] = []
+    pref_matches: list[tuple[str, str, int, int]] = []
+    sub_matches: list[tuple[str, str, int, int]] = []
     q = prefix.lower()
     for cmd, desc in HELP:
         if not cmd.startswith("/"):
@@ -180,7 +180,7 @@ def short_args(arguments: Any, width: int = 90) -> str:
     return clip(json.dumps(value), width)
 
 
-def tokens(n: Optional[int]) -> str:
+def tokens(n: int | None) -> str:
     n = n or 0
     return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
 
@@ -197,19 +197,19 @@ def without_route(text: str) -> str:
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
-def diff_lines(diff: str, width: int, limit: int = DIFF_LINES) -> Tuple[List[Text], int, int]:
+def diff_lines(diff: str, width: int, limit: int = DIFF_LINES) -> tuple[list[Text], int, int]:
     """
     A unified diff as lines to print: each with its line number (the old file's for a removed line, the
     new file's otherwise), a + or -, and a background for changes. Returns the lines (cut at `limit`, with a
     note of the rest), and how many lines were added and removed.
     """
-    rows: List[Text] = []
+    rows: list[Text] = []
     added = removed = 0
     old = new = 0
-    body = [l for l in diff.splitlines() if not l.startswith(("--- ", "+++ "))]
-    changes = [l for l in body if not HUNK.match(l)]
+    body = [line for line in diff.splitlines() if not line.startswith(("--- ", "+++ "))]
+    changes = [line for line in body if not HUNK.match(line)]
     # A new file is all additions: its first lines are enough to see what it is
-    created = bool(changes) and all(l.startswith("+") for l in changes)
+    created = bool(changes) and all(line.startswith("+") for line in changes)
     cap = NEW_FILE_LINES if created else limit
     shown = 0
     for line in body:
@@ -254,7 +254,7 @@ def _segments_to_text(line) -> Text:
     return t
 
 
-def _workspace_files(root: str) -> List[str]:
+def _workspace_files(root: str) -> list[str]:
     """List workspace files for @file completion, preferring git ls-files (respects .gitignore)."""
     import subprocess
     try:
@@ -266,7 +266,7 @@ def _workspace_files(root: str) -> List[str]:
             return [line.replace(os.sep, "/") for line in res.stdout.splitlines() if line]
     except Exception:
         pass
-    files: List[str] = []
+    files: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in _COMPLETER_SKIP and not d.startswith("."))
         for name in sorted(filenames):

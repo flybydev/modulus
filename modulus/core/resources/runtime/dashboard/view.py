@@ -5,9 +5,9 @@
 """Interactive state and Rich panel renderer for /dashboard."""
 from __future__ import annotations
 
-from collections import deque
 import time
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from collections import deque
+from typing import Any
 
 from rich.columns import Columns
 from rich.console import Group
@@ -40,14 +40,14 @@ class DashboardState:
         self.chat = chat
         self.machine_ttl = machine_ttl
         self.history_len = max(10, history_len)
-        self._machine: Optional[Dict[str, Any]] = None
+        self._machine: dict[str, Any] | None = None
         self._machine_at: float = 0.0
-        self._prev_net: Optional[Tuple[float, int, int]] = getattr(chat, "_dashboard_prev_net", None)
+        self._prev_net: tuple[float, int, int] | None = getattr(chat, "_dashboard_prev_net", None)
         existing_hist = getattr(chat, "_dashboard_history", None)
         if isinstance(existing_hist, dict) and all(
             k in existing_hist for k in ("cpu", "gpu", "battery", "net_rx", "net_tx")
         ):
-            self._history: Dict[str, Deque[float]] = existing_hist
+            self._history: dict[str, deque[float]] = existing_hist
         else:
             self._history = {
                 "cpu": deque(maxlen=self.history_len),
@@ -62,7 +62,7 @@ class DashboardState:
                 pass
         self.selected: int = 0
         self.started: float = _dash.time.monotonic()
-        self.items: List[Dict[str, Any]] = []
+        self.items: list[dict[str, Any]] = []
         self.refresh(force_machine=True)
 
     def refresh(self, force_machine: bool = False) -> None:
@@ -73,8 +73,8 @@ class DashboardState:
             info = _dash.collect_machine_info()
             rx = info.get("rx_bytes")
             tx = info.get("tx_bytes")
-            rx_bps: Optional[float] = None
-            tx_bps: Optional[float] = None
+            rx_bps: float | None = None
+            tx_bps: float | None = None
             if rx is not None and tx is not None:
                 if self._prev_net is not None:
                     prev_t, prev_rx, prev_tx = self._prev_net
@@ -108,12 +108,12 @@ class DashboardState:
         else:
             self.selected = 0
 
-    def selected_item(self) -> Optional[Dict[str, Any]]:
+    def selected_item(self) -> dict[str, Any] | None:
         if 0 <= self.selected < len(self.items):
             return self.items[self.selected]
         return None
 
-    def handle_key(self, key: str) -> Optional[Dict[str, Any]]:
+    def handle_key(self, key: str) -> dict[str, Any] | None:
         """Process a keypress; returns an action dict when exiting or opening an item."""
         if key in ("\x1b", "q", "Q", "\x03", "\x04"):
             return {"action": "exit"}
@@ -219,7 +219,7 @@ class DashboardState:
     def _render_graphs_panel(self, width: int) -> Panel:
         m = self._machine or {}
         # Build row metadata first so we can size the sparkline to fit without right-edge cropping
-        rows_spec: List[Tuple[str, str, Deque[float], float, float, str, str, str]] = []
+        rows_spec: list[tuple[str, str, deque[float], float, float, str, str, str]] = []
 
         # CPU usage over time (0-100%)
         cpu_hist = self._history["cpu"]
@@ -323,7 +323,7 @@ class DashboardState:
         return Panel(Group(tbl, Text(""), summary), title="Providers & Models", border_style="magenta")
 
     def _render_tasks_panel(self, width: int) -> Panel:
-        lines: List[Text] = []
+        lines: list[Text] = []
         snippet_width = max(30, width - 14)
         for idx, item in enumerate(self.items):
             is_sel = idx == self.selected

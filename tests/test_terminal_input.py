@@ -4,15 +4,12 @@
 
 import importlib
 import io
-import json
 import threading
-import time
 from types import SimpleNamespace
 
 from rich.console import Console
 
-from modulus.core.resources.memory.conversation import LocalConversationMemory
-from modulus.core.resources.runtime.terminal import DONE, Activity, TerminalChat, append_log
+from modulus.core.resources.runtime.terminal import Activity
 from tests.tui_helpers import _chat, _get_kb_handlers, _render_activity_to_text
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
@@ -74,6 +71,7 @@ def test_prompt_session_survives_missing_private_vt100_cache(monkeypatch):
 
 def test_workspace_files_respects_gitignore(tmp_path):
     import subprocess
+
     from modulus.core.resources.runtime.terminal import _workspace_files
 
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
@@ -279,6 +277,7 @@ def test_ctrl_o_flushes_draft_and_sets_steer_now():
 
 def test_agent_interjects_queued_messages_naturally_and_on_ctrl_o():
     import threading
+
     from modulus.core.resources.agent import Agent
     from modulus.core.resources.human import steering
     from modulus.core.resources.llm.llm import LLM
@@ -711,6 +710,7 @@ def test_double_ctrl_c_detaches_from_stuck_worker(monkeypatch):
 
 def test_handle_live_resize_clears_alternate_screen_and_resets_shape(monkeypatch):
     import sys
+
     from modulus.core.resources.runtime.terminal import _handle_live_resize
 
     buf = io.StringIO()
@@ -735,6 +735,7 @@ def test_handle_live_resize_clears_alternate_screen_and_resets_shape(monkeypatch
 
 def test_handle_live_resize_inline_shrink_erases_wrapped_rows(monkeypatch):
     import sys
+
     from modulus.core.resources.runtime.terminal import _handle_live_resize
 
     buf = io.StringIO()
@@ -762,6 +763,7 @@ def test_handle_live_resize_inline_shrink_erases_wrapped_rows(monkeypatch):
 
 def test_narrow_terminal_clips_hints_without_wrapping():
     import re
+
     import pytest
     chat, _ = _chat()
     chat.console = Console(file=io.StringIO(), width=30, height=20, force_terminal=False)

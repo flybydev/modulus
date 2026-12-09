@@ -2,29 +2,19 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import json
 import os
-import queue
-import secrets
 import signal
 import sys
 import threading
 import time
-from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 from rich.live import Live
-from rich.markdown import Markdown
-from rich.rule import Rule
-from rich.table import Table
 from rich.text import Text
 
 from modulus.core.resources.human import asking
-from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import (
-    ACCENT,
-    DONE,
     _handle_live_resize,
     clip,
     duration,
@@ -71,7 +61,6 @@ class ParallelMixin:
         fd = sys.stdin.fileno()
         old_term = termios.tcgetattr(fd)
         import codecs
-        import signal
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
         resized = [False]
         prev_winch = None
@@ -133,10 +122,10 @@ class ParallelMixin:
 
     # ---------- messages and commands ----------
 
-    def _parallel_snapshot(self) -> List[Dict[str, Any]]:
+    def _parallel_snapshot(self) -> list[dict[str, Any]]:
         """Return a thread-safe snapshot of parallel tasks for rendering (caller holds _input_lock)."""
         now = time.monotonic()
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         for pid, info in self._parallel_runs.items():
             elapsed = info.get("elapsed")
             if elapsed is None:
@@ -347,7 +336,7 @@ class ParallelMixin:
         with self._input_lock:
             self._parallel_seq += 1
             pid = self._parallel_seq
-            info: Dict[str, Any] = {
+            info: dict[str, Any] = {
                 "prompt": expanded,
                 "status": "running",
                 "started": time.monotonic(),
@@ -370,7 +359,7 @@ class ParallelMixin:
 
         run_session = f"{self.session_id}-p{pid}"
 
-        def _on_parallel_event(e: Dict[str, Any]) -> None:
+        def _on_parallel_event(e: dict[str, Any]) -> None:
             self._handle_parallel_event(info, e)
 
         def _worker():
@@ -420,7 +409,7 @@ class ParallelMixin:
         thread.start()
         self.console.print(Text(f"  ⏺ [parallel #{pid}] started: {clip(prompt, 100)}", style="cyan"))
 
-    def _handle_parallel_event(self, info: Dict[str, Any], e: Dict[str, Any]) -> None:
+    def _handle_parallel_event(self, info: dict[str, Any], e: dict[str, Any]) -> None:
         """Forward a parallel task's event to its Activity and update summary fields."""
         with self._input_lock:
             if info["status"] != "running":
@@ -473,7 +462,7 @@ class ParallelMixin:
         if run_store is None:
             return
         prefix = f"{self.session_id}-p"
-        by_pid: Dict[int, Any] = {}
+        by_pid: dict[int, Any] = {}
         for record in run_store.list():
             sid = str(record.data.get("session_id") or "")
             if not sid.startswith(prefix):
@@ -525,7 +514,7 @@ class ParallelMixin:
             if not self._limit(event):
                 continue
             p_activity = Activity(self.console, show_thinking=self.show_thinking, capture=True)
-            info: Dict[str, Any] = {
+            info: dict[str, Any] = {
                 "id": pid,
                 "prompt": prompt_text,
                 "status": "running",
@@ -548,8 +537,8 @@ class ParallelMixin:
             with self._input_lock:
                 self._parallel_runs[pid] = info
 
-            def _make_worker(rec_id: str, p_id: int, p_info: Dict[str, Any], p_event: Any):
-                def _on_ev(e: Dict[str, Any]) -> None:
+            def _make_worker(rec_id: str, p_id: int, p_info: dict[str, Any], p_event: Any):
+                def _on_ev(e: dict[str, Any]) -> None:
                     self._handle_parallel_event(p_info, e)
 
                 def _run() -> None:

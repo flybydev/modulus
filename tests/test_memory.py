@@ -13,20 +13,16 @@ import time
 
 import pytest
 
+from modulus.core.models import DeploymentConfig, FlowConfig, NodeConfig, StepConfig
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent
-from modulus.core.resources.llm.messages import LLMResponse, ToolCall
+from modulus.core.resources.deployment import Deployment
+from modulus.core.resources.flow import Flow
 from modulus.core.resources.memory import LocalConversationMemory, LocalMemory, Turn
 from modulus.core.resources.memory.local import chunk_text
 from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool
-from modulus.core.models import DeploymentConfig, FlowConfig, NodeConfig, StepConfig
-from modulus.core.resources.deployment import Deployment
-from modulus.core.resources.flow import Flow
 from modulus.core.resources.tool import Function
-
-
 from tests.fakes import BrokenEmbedder, FakeEmbedder, ScriptedLLM, tool_call
-
 
 # ----------------------------
 # Vector memory
@@ -343,6 +339,7 @@ def test_verify_rejects_bad_memory_config(text, message, agent):
 def test_memory_routes():
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
     from modulus.core.resources.runtime.fastapi_runtime import add_memory_routes
 
     notes = LocalMemory("notes", FakeEmbedder())

@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import re
-from typing import List, Optional, Tuple
 
 from modulus.core.models.flow import RouteConfig
 from modulus.core.resources.flow.graph import condition_holds
@@ -12,7 +11,7 @@ from modulus.core.resources.flow.graph import condition_holds
 ROUTE_LINE = re.compile(r"^[\s>*_`#-]*ROUTE\s*:\s*[*_`\"']*([A-Za-z0-9_-]+)[*_`\"'.]*\s*$", re.IGNORECASE | re.MULTILINE)
 
 
-def route_prompt(routes: List[RouteConfig]) -> Optional[str]:
+def route_prompt(routes: list[RouteConfig]) -> str | None:
     """Instructions for picking a route, if any route is up to the agent."""
     choices = [r for r in routes if r.when]
     if not choices:
@@ -23,7 +22,7 @@ def route_prompt(routes: List[RouteConfig]) -> Optional[str]:
             "exactly this form:\n\nROUTE: <label>\n\nwhere <label> is one of:\n" + lines)
 
 
-def pick_route(routes: List[RouteConfig], reply: str) -> Tuple[RouteConfig, str, str]:
+def pick_route(routes: list[RouteConfig], reply: str) -> tuple[RouteConfig, str, str]:
     """
     Returns the route taken, the reply without its ROUTE line, and how the route was chosen
     ("matched", "agent" or "fallback").

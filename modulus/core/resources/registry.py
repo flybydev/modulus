@@ -9,21 +9,32 @@ To add a backend: implement a Provider, and optionally an LLM and/or EmbeddingMo
 then register them here. `None` means the backend does not support that resource.
 """
 from dataclasses import dataclass
-from typing import Optional, Tuple, Type
 
-from modulus.core.resources.provider import Provider, OpenAIProvider, AnthropicProvider, OllamaProvider, GeminiProvider, VertexProvider
-from modulus.core.resources.llm import LLM, OpenAILLM, AnthropicLLM, OllamaLLM, GeminiLLM
-from modulus.core.resources.embedding import EmbeddingModel, OpenAIEmbeddingModel, OllamaEmbeddingModel, GeminiEmbeddingModel
+from modulus.core.resources.embedding import (
+    EmbeddingModel,
+    GeminiEmbeddingModel,
+    OllamaEmbeddingModel,
+    OpenAIEmbeddingModel,
+)
+from modulus.core.resources.llm import LLM, AnthropicLLM, GeminiLLM, OllamaLLM, OpenAILLM
+from modulus.core.resources.provider import (
+    AnthropicProvider,
+    GeminiProvider,
+    OllamaProvider,
+    OpenAIProvider,
+    Provider,
+    VertexProvider,
+)
 
 
 @dataclass(frozen=True)
 class Backend:
-    provider: Type[Provider]
-    llm: Optional[Type[LLM]] = None
-    embedding: Optional[Type[EmbeddingModel]] = None
+    provider: type[Provider]
+    llm: type[LLM] | None = None
+    embedding: type[EmbeddingModel] | None = None
     requires_api_key: bool = True
     # Environment variables the provider's SDK reads its key from when the block sets no api_key
-    key_env: Tuple[str, ...] = ()
+    key_env: tuple[str, ...] = ()
 
 
 BACKENDS = {

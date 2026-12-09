@@ -18,7 +18,7 @@ otherwise the home project: $MODULUS_HOME, or ~/.modulus (see find_root).
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 from tomlkit.exceptions import ParseError
 
@@ -38,7 +38,7 @@ def home() -> Path:
     return Path(os.environ.get(HOME_ENV) or Path.home() / ".modulus").expanduser()
 
 
-def find_root(explicit: Optional[Union[str, Path]] = None) -> Path:
+def find_root(explicit: str | Path | None = None) -> Path:
     """The project to work on: the one named, else the current directory if it's a project, else home()."""
     if explicit:
         return Path(explicit).expanduser().resolve()
@@ -54,7 +54,7 @@ def relative_path(kind: str, name: str = "") -> str:
     return f"{KIND_DIRS[kind]}/{name}.toml"
 
 
-def list_names(root: Union[str, Path], kind: str) -> List[str]:
+def list_names(root: str | Path, kind: str) -> list[str]:
     folder = Path(root) / KIND_DIRS[kind]
     if not folder.is_dir():
         return []
@@ -65,12 +65,12 @@ def list_names(root: Union[str, Path], kind: str) -> List[str]:
 class Project:
     root: Path
     vars: VarsConfig = field(default_factory=lambda: VarsConfig({}))
-    agents: Dict[str, Dict[str, Any]] = field(default_factory=dict)   # name -> {"agent": AgentConfig, "llm": {...}, ...}
-    flows: Dict[str, FlowConfig] = field(default_factory=dict)
-    deployments: Dict[str, DeploymentConfig] = field(default_factory=dict)
+    agents: dict[str, dict[str, Any]] = field(default_factory=dict)   # name -> {"agent": AgentConfig, "llm": {...}, ...}
+    flows: dict[str, FlowConfig] = field(default_factory=dict)
+    deployments: dict[str, DeploymentConfig] = field(default_factory=dict)
     # Files that couldn't be read: relative path -> what's wrong
-    errors: Dict[str, str] = field(default_factory=dict)
-    active_profile: Optional[str] = None
+    errors: dict[str, str] = field(default_factory=dict)
+    active_profile: str | None = None
 
     def resolve(self, value: Any, depth: int = 0) -> Any:
         """`@env:NAME` and `@var:NAME` resolved, following a var that holds another reference (None when unset)."""
@@ -80,11 +80,11 @@ class Project:
             return self.resolve(self.vars.values.get(value[len("@var:"):]), depth + 1)
         return value
 
-    def agent_resources(self, name: str) -> Dict[str, Any]:
+    def agent_resources(self, name: str) -> dict[str, Any]:
         """An agent's blocks plus the project's [vars], in the shape the build functions take."""
         return {**self.agents[name], "vars": {"vars": self.vars}}
 
-    def deployment(self, name: Optional[str] = None) -> DeploymentConfig:
+    def deployment(self, name: str | None = None) -> DeploymentConfig:
         """The named deployment, or the default one: "default" if there is one, else the only one."""
         if name is not None:
             if name not in self.deployments:
@@ -98,11 +98,11 @@ class Project:
             raise ValueError(f"This project has no deployments. Add one to {KIND_DIRS['deployment']}/")
         raise ValueError(f"Say which deployment to run: {', '.join(self.deployments)}")
 
-    def deployment_flows(self, deployment: DeploymentConfig) -> List[str]:
+    def deployment_flows(self, deployment: DeploymentConfig) -> list[str]:
         """The flows a deployment runs, and the flows their steps run."""
         return self.with_subflows(n.flow for n in deployment.nodes.values() if n.type == "flow")
 
-    def with_subflows(self, flow_names) -> List[str]:
+    def with_subflows(self, flow_names) -> list[str]:
         """The flows named, followed by every flow their `flow` steps run, however deep."""
         names = list(dict.fromkeys(flow_names))
         for flow_name in names:   # grows as it goes
@@ -111,7 +111,7 @@ class Project:
                 names.extend(s.flow for s in flow.steps.values() if s.is_flow and s.flow not in names)
         return names
 
-    def flow_agents(self, flow_names: List[str]) -> List[str]:
+    def flow_agents(self, flow_names: list[str]) -> list[str]:
         names = []
         for flow_name in self.with_subflows(flow_names):
             flow = self.flows.get(flow_name)
@@ -127,8 +127,8 @@ class Project:
         return names
 
 
-def load_project(root: Union[str, Path] = ".", overrides: Optional[Dict[Tuple[str, str], Optional[str]]] = None,
-                 strict: bool = False, profile: Optional[str] = None) -> Project:
+def load_project(root: str | Path = ".", overrides: dict[tuple[str, str], str | None] | None = None,
+                 strict: bool = False, profile: str | None = None) -> Project:
     """
     Read every file of the project. `overrides` maps (kind, name) to text to use instead of what's on
     disk (None: as if the file didn't exist); the editor checks unsaved changes this way. Files that
@@ -140,7 +140,7 @@ def load_project(root: Union[str, Path] = ".", overrides: Optional[Dict[Tuple[st
     parser = TomlParser()
     project = Project(root=root)
 
-    def read(kind: str, name: str) -> Optional[str]:
+    def read(kind: str, name: str) -> str | None:
         if (kind, name) in overrides:
             return overrides[(kind, name)]
         path = root / relative_path(kind, name)

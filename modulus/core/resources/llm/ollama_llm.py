@@ -5,11 +5,11 @@
 import json
 import threading
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any
 
+from modulus.core.resources.llm.llm import LLM
+from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
 from modulus.core.resources.provider import OllamaProvider
-from modulus.core.resources.llm import LLM
-from modulus.core.resources.llm.messages import Message, LLMResponse, ToolCall
 from modulus.core.resources.tool import ToolSpec
 
 # Keys from the [llm.<name>] block that Ollama accepts as model options
@@ -29,7 +29,7 @@ class OllamaLLM(LLM):
     def get_model(self):
         return self.model
 
-    def context_window(self) -> Optional[int]:
+    def context_window(self) -> int | None:
         num_ctx = self.params.get("num_ctx")
         return int(num_ctx) if isinstance(num_ctx, int) and not isinstance(num_ctx, bool) else None
 
@@ -43,8 +43,8 @@ class OllamaLLM(LLM):
         return options
 
     @staticmethod
-    def _to_messages(messages: List[Message], system: Optional[str]) -> List[Dict[str, Any]]:
-        out: List[Dict[str, Any]] = []
+    def _to_messages(messages: list[Message], system: str | None) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
         if system:
             out.append({"role": "system", "content": system})
 
@@ -52,7 +52,7 @@ class OllamaLLM(LLM):
             if msg.role == "user":
                 out.append({"role": "user", "content": msg.content})
             elif msg.role == "assistant":
-                entry: Dict[str, Any] = {"role": "assistant", "content": msg.content}
+                entry: dict[str, Any] = {"role": "assistant", "content": msg.content}
                 if msg.tool_calls:
                     entry["tool_calls"] = [
                         {"function": {"name": c.name, "arguments": c.arguments or {}}} for c in msg.tool_calls
@@ -68,15 +68,15 @@ class OllamaLLM(LLM):
         return out
 
     @staticmethod
-    def _to_tools(tools: List[ToolSpec]) -> List[Dict[str, Any]]:
+    def _to_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
         return [
             {"type": "function",
              "function": {"name": t.name, "description": t.description, "parameters": t.parameters}}
             for t in tools
         ]
 
-    def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None, on_delta=None, timeout=None, cancel=None) -> LLMResponse:
+    def chat(self, messages: list[Message], system: str | None = None,
+             tools: list[ToolSpec] | None = None, on_delta=None, timeout=None, cancel=None) -> LLMResponse:
         request = dict(
             model=self.model,
             messages=self._to_messages(messages, system),

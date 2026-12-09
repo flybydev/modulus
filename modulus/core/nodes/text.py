@@ -22,7 +22,8 @@ A filter after "|" encodes the value: {input|url} for URLs, {input|json} inside 
 import json
 import re
 import urllib.parse
-from typing import Any, Callable, Dict, Optional
+from collections.abc import Callable
+from typing import Any
 
 PLACEHOLDER = re.compile(r"\{\{|\}\}|\{([A-Za-z_][\w.\-]*)(?:\|([a-z0-9]+))?\}")
 ROOTS = ("input", "request", "from", "vars", "env", "session_id")
@@ -83,7 +84,7 @@ def as_text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
-def check_template(template: str) -> Optional[str]:
+def check_template(template: str) -> str | None:
     """A problem with a template's placeholders, or None."""
     for match in PLACEHOLDER.finditer(template):
         name, flt = match.group(1), match.group(2)
@@ -122,7 +123,7 @@ def render(template: str, lookup: Callable[[str], Any]) -> str:
     return PLACEHOLDER.sub(replace, template)
 
 
-def lookup_in(values: Dict[str, Any], env: Dict[str, str], vars: Dict[str, Any]) -> Callable[[str], Any]:
+def lookup_in(values: dict[str, Any], env: dict[str, str], vars: dict[str, Any]) -> Callable[[str], Any]:
     """
     A lookup for render(). `values` has "input", "request", "session_id" and "from" (step -> text).
     Text read with a JSON path is parsed as JSON first.

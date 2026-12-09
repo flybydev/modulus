@@ -9,8 +9,9 @@ providers' keys and the Ollama servers are already set up, so a saved prompt can
 restarting or applying anything.
 """
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any
 
 from modulus.core.models import FlowConfig, StepConfig
 from modulus.core.project import load_project, relative_path
@@ -30,12 +31,12 @@ class ProblemsError(Exception):
 
 
 def run_test(root: Path, kind: str, name: str, message: str,
-             on_event: Optional[Callable[[Dict[str, Any]], None]] = None, cancel=None,
-             session_id: Optional[str] = None, max_cost: float = TEST_MAX_COST) -> Dict[str, Any]:
+             on_event: Callable[[dict[str, Any]], None] | None = None, cancel=None,
+             session_id: str | None = None, max_cost: float = TEST_MAX_COST) -> dict[str, Any]:
     """Build the agent or flow from the files and run it on `message`: {output, trace, cost, elapsed}."""
-    from modulus.core.verify import verify_project
     from modulus.core.build import build_flows
     from modulus.core.resources.agent import Budget
+    from modulus.core.verify import verify_project
 
     if kind not in ("agent", "flow"):
         raise ProblemsError([f"kind is agent or flow, not {kind!r}"])

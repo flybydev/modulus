@@ -4,33 +4,45 @@
 
 import json
 import os
-import shlex
 import shutil
 import subprocess
 import time
-from typing import Annotated, Callable, List, Literal, Optional, Tuple
-
-from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
-from modulus.core.resources.tool import function
+from collections.abc import Callable
+from typing import Annotated
 
 from code_tools.shell import (
-    _approve, _unapproved_keys, command_is_safe, dangerous_reason, denied_by, save_rule,
+    _approve,
+    _unapproved_keys,
+    command_is_safe,
+    dangerous_reason,
+    denied_by,
+    save_rule,
 )
 from code_tools.state import (
-    SENSITIVE, _approved, _clip_middle, _progress, _rex_panes, _run,
-    _secrets_allowed, _stop_flag, with_coauthor, workspace,
+    SENSITIVE,
+    _approved,
+    _clip_middle,
+    _rex_panes,
+    _run,
+    _secrets_allowed,
+    _stop_flag,
+    with_coauthor,
+    workspace,
 )
+from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.tool import function
 
 REX_DIRECTIONS = ("right", "left", "above", "below")
 
-def _rex_available() -> Optional[str]:
+def _rex_available() -> str | None:
     """Path to the `rex` CLI when running inside a Rex terminal session, else None."""
     if not (os.environ.get("REX_BLOCK") or os.environ.get("REX_SERVER") or os.environ.get("TERM_PROGRAM") == "rex"):
         return None
     return shutil.which("rex")
 
 
-def _approve_rex_open(command: str, direction: str) -> Optional[str]:
+def _approve_rex_open(command: str, direction: str) -> str | None:
     """Ask the person to approve opening a Rex terminal pane (and running `command` in it, if given)."""
     danger = dangerous_reason(command) if command else None
     safe = not command or command_is_safe(command)
@@ -187,11 +199,12 @@ def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane 
     return f"closed Rex pane {target}"
 
 
-def _run_cancellable(args: List[str], timeout: float = 60,
-                     stopped: Optional[Callable[[], bool]] = None) -> Tuple[int, str, bool]:
+def _run_cancellable(args: list[str], timeout: float = 60,
+                     stopped: Callable[[], bool] | None = None) -> tuple[int, str, bool]:
     """Run a subprocess while polling `_stop_flag()`, returning (returncode, output, timed_out). Raises Stopped on cancel."""
     import signal
     import threading
+
     from modulus.core.resources.agent import Stopped
 
     stopped = stopped if stopped is not None else _stop_flag()
@@ -202,7 +215,7 @@ def _run_cancellable(args: List[str], timeout: float = 60,
     except OSError as e:
         return 1, str(e), False
 
-    output: List[str] = []
+    output: list[str] = []
 
     def read() -> None:
         if proc.stdout is not None:

@@ -10,14 +10,12 @@ running in Textual's alternate screen with smooth scrolling and resize handling.
 """
 from __future__ import annotations
 
-import os
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from rich.console import Console, Group
 from rich.panel import Panel
-from rich.rule import Rule
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
@@ -30,7 +28,7 @@ from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScr
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import ACCENT, _match_slash_commands
 
-_KEY_TO_SEQ: Dict[str, str] = {
+_KEY_TO_SEQ: dict[str, str] = {
     "escape": "\x1b",
     "up": "\x1b[A",
     "down": "\x1b[B",
@@ -59,7 +57,7 @@ _KEY_TO_SEQ: Dict[str, str] = {
 class _TextualConsoleProxy:
     """Routes TerminalChat.console.print() into Textual's RichLog transcript."""
 
-    def __init__(self, app: "ModulusTerminalApp", base: Console) -> None:
+    def __init__(self, app: ModulusTerminalApp, base: Console) -> None:
         self._app = app
         self._base = base
 
@@ -91,7 +89,7 @@ class _TextualConsoleProxy:
     def file(self):
         return self._base.file
 
-    def print(self, *objects: Any, sep: str = " ", end: str = "\n", style: Optional[str] = None, **kwargs: Any) -> None:
+    def print(self, *objects: Any, sep: str = " ", end: str = "\n", style: str | None = None, **kwargs: Any) -> None:
         if not objects:
             renderable: Any = Text("")
         elif len(objects) == 1:
@@ -101,7 +99,7 @@ class _TextualConsoleProxy:
             else:
                 renderable = obj
         else:
-            parts: List[Any] = []
+            parts: list[Any] = []
             for i, obj in enumerate(objects):
                 if i > 0 and sep:
                     parts.append(sep)
@@ -169,14 +167,14 @@ class ModulusTerminalApp(App[bool]):
         self._proxy_console = _TextualConsoleProxy(self, chat.console)
         self._interrupted_at: float = 0.0
         self._active_event: Any = None
-        self._pending_question: Optional[Dict[str, Any]] = None
+        self._pending_question: dict[str, Any] | None = None
         self._question_buf: str = ""
         self._busy_lock = threading.Lock()
         self._worker_busy = False
         self._user_quit = False
         self._main_thread_id = threading.get_ident()
         self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
-        self._transcript_items: List[Any] = []
+        self._transcript_items: list[Any] = []
         self._last_reflow_width: int = 0
 
     def compose(self) -> ComposeResult:
@@ -211,13 +209,13 @@ class ModulusTerminalApp(App[bool]):
             self._reflow_transcript(event.size.width)
         self._refresh_bottom()
 
-    def _transcript_width(self, width: Optional[int] = None) -> int:
+    def _transcript_width(self, width: int | None = None) -> int:
         w = width if width is not None else self.size.width
         if w <= 0:
             w = self._orig_console.width
         return max(20, w - 1)
 
-    def _reflow_transcript(self, width: Optional[int] = None) -> None:
+    def _reflow_transcript(self, width: int | None = None) -> None:
         try:
             log = self.query_one("#transcript", RichLog)
         except Exception:
@@ -295,13 +293,13 @@ class ModulusTerminalApp(App[bool]):
         else:
             self.call_from_thread(_push)
 
-    def _on_dashboard_closed(self, action: Optional[Dict[str, Any]]) -> None:
+    def _on_dashboard_closed(self, action: dict[str, Any] | None) -> None:
         result = apply_dashboard_action(self.chat, action)
         if result == "parallel_view":
             self._refresh_bottom()
         self._refresh_bottom()
 
-    def request_user_answer(self, asked: Dict[str, Any]) -> None:
+    def request_user_answer(self, asked: dict[str, Any]) -> None:
         """Display an ask_user prompt in the docked area until answered."""
         self._pending_question = asked
         self._question_buf = ""
@@ -313,7 +311,7 @@ class ModulusTerminalApp(App[bool]):
             except Exception:
                 pass
 
-    def _snapshot_input(self) -> Tuple[str, List[str], Optional[int], Dict[str, Any]]:
+    def _snapshot_input(self) -> tuple[str, list[str], int | None, dict[str, Any]]:
         chat = self.chat
         with chat._input_lock:
             return (
@@ -332,10 +330,10 @@ class ModulusTerminalApp(App[bool]):
                 },
             )
 
-    def _render_question_panel(self, asked: Dict[str, Any]) -> Any:
+    def _render_question_panel(self, asked: dict[str, Any]) -> Any:
         q = asked["question"]
         choices = asked.get("choices") or []
-        lines: List[Any] = [Text(q, style="bold")]
+        lines: list[Any] = [Text(q, style="bold")]
         for i, ch in enumerate(choices, 1):
             lines.append(Text(f"  {i}. {ch}"))
         hint = "type number or answer · enter submits" if choices else "type answer · enter submits"

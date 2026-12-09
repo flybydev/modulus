@@ -2,20 +2,16 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 from rich.markdown import Markdown
-from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
-    _format_live_line,
-    _segments_to_text,
     duration,
     tokens,
 )
@@ -32,13 +28,13 @@ class Running:
     is_agent: bool
     depth: int
     started: float
-    tool: Optional[str] = None
+    tool: str | None = None
     tool_args: str = ""
-    tool_started: Optional[float] = None
-    log: Optional[str] = None
+    tool_started: float | None = None
+    log: str | None = None
     thinking: str = ""
-    think_started: Optional[float] = None
-    think_secs: Optional[float] = None
+    think_started: float | None = None
+    think_secs: float | None = None
     text: str = ""
     turn: int = 0
     max_turns: int = 0
@@ -48,21 +44,21 @@ class Running:
     cost: float = 0.0
 
 
-def _flush_partial(info: Dict[str, Any]) -> None:
+def _flush_partial(info: dict[str, Any]) -> None:
     """Move a parallel task's streamed text into its history as lines."""
     text = info.get("partial", "")
     info["partial"] = ""
     info["history"].extend(ln for ln in text.splitlines() if ln.strip())
 
 
-def _full_history(info: Dict[str, Any]) -> List[str]:
+def _full_history(info: dict[str, Any]) -> list[str]:
     """Every line a parallel task has produced so far, including text still streaming."""
     return list(info.get("history") or []) + [ln for ln in (info.get("partial") or "").splitlines() if ln.strip()]
 
 
-def _parallel_outcome_parts(viewed_task: Dict[str, Any], p_activity: Optional["Activity"]) -> List[Any]:
+def _parallel_outcome_parts(viewed_task: dict[str, Any], p_activity: Optional["Activity"]) -> list[Any]:
     """Render a finished/stopped/errored parallel task's reply and footer identically to print_reply."""
-    parts: List[Any] = []
+    parts: list[Any] = []
     p_status = viewed_task.get("status", "running")
     p_elapsed = duration(float(viewed_task.get("elapsed", 0.0)))
     if p_status == "done":

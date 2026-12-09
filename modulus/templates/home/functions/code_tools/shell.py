@@ -5,24 +5,37 @@
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated, List, Optional, Tuple
-
-from modulus.core.resources.human import NoOneToAsk, ask_user as ask_person
-from modulus.core.resources.tool import function
+from typing import Annotated
 
 from code_tools.state import (
-    COMMAND_TIMEOUT, GIT_COMMIT, GIT_READ, MAX_OUTPUT, SENSITIVE,
-    TEST_TIMEOUT, TEST_WORDS, _approved, _clip_middle, _is_git, _plans,
-    _processes, _progress, _read, _rel, _resolve, _run, _secrets_allowed,
-    _stop_flag, _var, run_process, sandboxed, with_coauthor, workspace,
+    COMMAND_TIMEOUT,
+    GIT_READ,
+    SENSITIVE,
+    TEST_TIMEOUT,
+    TEST_WORDS,
+    _approved,
+    _clip_middle,
+    _processes,
+    _read,
+    _resolve,
+    _secrets_allowed,
+    _stop_flag,
+    _var,
+    run_process,
+    sandboxed,
+    with_coauthor,
+    workspace,
 )
+from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.tool import function
 
-def _git_safe(args: List[str]) -> bool:
+
+def _git_safe(args: list[str]) -> bool:
     if not args:
         return False
     if args[0] in GIT_READ:
@@ -37,7 +50,7 @@ def _git_safe(args: List[str]) -> bool:
     return False
 
 
-def _python_safe(args: List[str]) -> bool:
+def _python_safe(args: list[str]) -> bool:
     # Tests and compile checks; running a script or `-c` code is anything at all, so it asks
     return args[:2] in (["-m", "pytest"], ["-m", "unittest"], ["-m", "py_compile"], ["-m", "compileall"],
                         ["-m", "mypy"], ["-m", "ruff"]) or args[:1] == ["--version"]
@@ -71,7 +84,7 @@ SAFE_ENV = {"PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "CI", "
             "TZ", "LANG", "LC_ALL", "NODE_ENV", "RUST_BACKTRACE", "GOFLAGS", "PYTEST_ADDOPTS"}
 
 
-def _program(tokens: List[str]) -> Tuple[Optional[str], List[str]]:
+def _program(tokens: list[str]) -> tuple[str | None, list[str]]:
     """The program a command segment runs and its arguments, after any VAR=value settings (None: risky ones)."""
     while tokens and ASSIGNMENT.match(tokens[0]):
         if ASSIGNMENT.match(tokens[0]).group(1) not in SAFE_ENV:
@@ -87,7 +100,7 @@ def _has_short_flag(arg: str, flag: str) -> bool:
     return arg.startswith("-") and not arg.startswith("--") and flag in arg[1:]
 
 
-def _approval_key(program: str, args: List[str]) -> str:
+def _approval_key(program: str, args: list[str]) -> str:
     """What "don't ask again" covers: the program and its subcommand (`npm install`, not every `npm` command)."""
     if program in SHELLS and any(_has_short_flag(a, "c") for a in args):
         return f"{program} -c"
@@ -118,11 +131,11 @@ def _permission_workspace() -> Path:
     return workspace()
 
 
-def _rules() -> Tuple[List[str], List[str]]:
+def _rules() -> tuple[list[str], list[str]]:
     """The allow and deny patterns that apply to this workspace."""
     import tomlkit
-    allow: List[str] = []
-    deny: List[str] = []
+    allow: list[str] = []
+    deny: list[str] = []
     perm_root = _permission_workspace()
     root = str(perm_root)
     files = [(Path.cwd() / PERMISSIONS, True), (perm_root / ".modulus" / PERMISSIONS, False)]
@@ -167,7 +180,7 @@ def save_rule(pattern: str) -> Path:
     return file
 
 
-def _segments(command: str) -> Optional[List[List[str]]]:
+def _segments(command: str) -> list[list[str]] | None:
     """
     The command's parts between &&, ||, ;, | and line breaks, as tokens (None when it can't be split, or has
     redirects). A line break outside quotes ends a command for the shell, so it ends a part here too; inside
@@ -180,7 +193,7 @@ def _segments(command: str) -> Optional[List[List[str]]]:
         tokens = list(lexer)
     except ValueError:
         return None
-    segments: List[List[str]] = [[]]
+    segments: list[list[str]] = [[]]
     for token in tokens:
         # Punctuation runs together into one token: ";\n", "&&\n\n"
         if "\n" in token and (token.replace("\n", "") in SEPARATORS or not token.replace("\n", "")):
@@ -195,7 +208,7 @@ def _segments(command: str) -> Optional[List[List[str]]]:
     return [s for s in segments if s]
 
 
-def denied_by(command: str) -> Optional[str]:
+def denied_by(command: str) -> str | None:
     """The deny rule the command (or any part of it) matches, if any."""
     _, deny = _rules()
     if not deny:
@@ -204,7 +217,7 @@ def denied_by(command: str) -> Optional[str]:
     return next((rule for rule in deny for part in parts if _matches(part, rule)), None)
 
 
-def _segment_safe(tokens: List[str], allow: Optional[List[str]] = None) -> bool:
+def _segment_safe(tokens: list[str], allow: list[str] | None = None) -> bool:
     program, args = _program(tokens)
     if program is None:
         return False
@@ -233,7 +246,7 @@ _REDIRECT_OPS = {">", ">>", ">|", "&>", ">&", "<", "<<", "<<<", "<>"}
 _SUBSHELL_CMD = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
 
 
-def _dangerous_delete_target(target: str) -> Optional[str]:
+def _dangerous_delete_target(target: str) -> str | None:
     """Why deleting `target` is dangerous, or None when it looks like an ordinary path."""
     raw = target.strip()
     if not raw:
@@ -265,7 +278,7 @@ def _dangerous_delete_target(target: str) -> Optional[str]:
     return None
 
 
-def _split_for_danger(command: str) -> List[List[str]]:
+def _split_for_danger(command: str) -> list[list[str]]:
     """Split a command into segments for danger inspection, handling subshells, &, and redirects."""
     cleaned = command.replace("2>&1", " ").replace("2>/dev/null", " ")
     try:
@@ -274,14 +287,14 @@ def _split_for_danger(command: str) -> List[List[str]]:
         lexer.whitespace_split = True
         tokens = list(lexer)
     except ValueError:
-        out: List[List[str]] = []
+        out: list[list[str]] = []
         for chunk in re.split(r"&&|\|\||[;|&()\n]", cleaned):
             toks = chunk.split()
             if toks:
                 out.append(toks)
         return out
 
-    segments: List[List[str]] = [[]]
+    segments: list[list[str]] = [[]]
     i = 0
     while i < len(tokens):
         tok = tokens[i]
@@ -304,7 +317,7 @@ def _split_for_danger(command: str) -> List[List[str]]:
     return [s for s in segments if s]
 
 
-def _segment_dangerous_reason(tokens: List[str], _depth: int = 0) -> Optional[str]:
+def _segment_dangerous_reason(tokens: list[str], _depth: int = 0) -> str | None:
     """Why a single command segment is dangerous, or None."""
     if _depth > 4:
         return None
@@ -338,7 +351,7 @@ def _segment_dangerous_reason(tokens: List[str], _depth: int = 0) -> Optional[st
                 break
 
     if program in ("rm", "shred", "unlink", "rmdir"):
-        targets: List[str] = []
+        targets: list[str] = []
         after_dd = False
         for a in args:
             if after_dd:
@@ -411,7 +424,7 @@ def _segment_dangerous_reason(tokens: List[str], _depth: int = 0) -> Optional[st
     return None
 
 
-def dangerous_reason(command: str, _depth: int = 0) -> Optional[str]:
+def dangerous_reason(command: str, _depth: int = 0) -> str | None:
     """
     Why `command` is considered dangerous, or None. Dangerous commands always require explicit one-time
     approval even when their program is allowed in permissions.toml or for the session.
@@ -451,7 +464,7 @@ def command_is_safe(command: str) -> bool:
     return all(_segment_safe(segment, allow) for segment in segments)
 
 
-def _unapproved_keys(command: str) -> Optional[List[str]]:
+def _unapproved_keys(command: str) -> list[str] | None:
     """
     What "don't ask again" would cover for a command: the program and subcommand of each part of it (between
     &&, ||, ; and |) that isn't allowed already. None when the command can't be split into such parts
@@ -464,7 +477,7 @@ def _unapproved_keys(command: str) -> Optional[List[str]]:
     if not segments:
         return None
     allow = _rules()[0]
-    keys: List[str] = []
+    keys: list[str] = []
     for segment in segments:
         if _segment_safe(segment, allow):
             continue
@@ -477,7 +490,7 @@ def _unapproved_keys(command: str) -> Optional[List[str]]:
     return keys
 
 
-def _approve(command: str) -> Optional[str]:
+def _approve(command: str) -> str | None:
     """
     Ask the person to approve a command. Returns None when approved, else what to tell the agent. The options
     to stop asking name every part of the command that needs approval (in `git add x && git commit`, after
@@ -659,7 +672,7 @@ def stop_process(id: Annotated[str, "The id run_command gave, like p1"]) -> str:
     return f"Stopped {id} (exit code {code}): {entry['command']}\n{_clip_middle(output, 4000) if output else ''}".rstrip()
 
 
-def _stop(entry: dict) -> Optional[int]:
+def _stop(entry: dict) -> int | None:
     import signal
     process = entry["process"]
     if process.poll() is None:

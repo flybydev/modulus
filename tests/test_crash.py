@@ -9,8 +9,8 @@ from pathlib import Path
 import click
 import pytest
 
-from modulus.core import crash
 import modulus.main as main_mod
+from modulus.core import crash
 
 
 def _load_coder_module():

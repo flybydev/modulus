@@ -4,10 +4,10 @@
 
 import threading
 from abc import ABC, abstractmethod
-from typing import Callable, List, Optional
+from collections.abc import Callable
 
+from modulus.core.resources.llm.messages import LLMResponse, Message
 from modulus.core.resources.provider import Provider
-from modulus.core.resources.llm.messages import Message, LLMResponse
 from modulus.core.resources.tool import ToolSpec
 
 
@@ -23,10 +23,10 @@ class LLM(ABC):
         pass
 
     @abstractmethod
-    def chat(self, messages: List[Message], system: Optional[str] = None,
-             tools: Optional[List[ToolSpec]] = None,
-             on_delta: Optional[Callable[[str, str], None]] = None, timeout: Optional[float] = None,
-             cancel: Optional[threading.Event] = None) -> LLMResponse:
+    def chat(self, messages: list[Message], system: str | None = None,
+             tools: list[ToolSpec] | None = None,
+             on_delta: Callable[[str, str], None] | None = None, timeout: float | None = None,
+             cancel: threading.Event | None = None) -> LLMResponse:
         """
         Send a conversation (and optionally tool definitions) to the model.
         Returns the model's text and any tool calls it wants to make.
@@ -37,7 +37,7 @@ class LLM(ABC):
         in flight do so once `cancel` is set (the caller then raises Stopped); others ignore it.
         """
 
-    def context_window(self) -> Optional[int]:
+    def context_window(self) -> int | None:
         """How many tokens the model can see at once, when the configuration says (Ollama's num_ctx)."""
         return None
 

@@ -5,7 +5,7 @@
 from google import genai
 from google.genai import types
 
-from modulus.core.resources.provider import Provider
+from modulus.core.resources.provider.provider import Provider
 
 # The most one request may take, in seconds. Google applies it as a deadline for the whole reply, so it's
 # generous: stalls are caught much sooner by the LLM (STALL_TIMEOUT in gemini_llm.py)

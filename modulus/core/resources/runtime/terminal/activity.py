@@ -4,15 +4,14 @@
 
 import threading
 import time
-from collections import deque
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
+from typing import Any
 
 from rich.console import Console, Group
 from rich.padding import Padding
 from rich.panel import Panel
 from rich.rule import Rule
 from rich.spinner import Spinner
-from rich.table import Table
 from rich.text import Text
 
 from modulus.core.resources.llm.prices import money
@@ -20,7 +19,6 @@ from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
     DONE,
     LIVE_LINES,
-    NEW_FILE_LINES,
     NODE,
     TOOL,
     _format_live_line,
@@ -31,16 +29,15 @@ from modulus.core.resources.runtime.terminal.formatting import (
     diff_lines,
     duration,
     short_args,
-    shorten_home,
     tokens,
     without_route,
 )
 from modulus.core.resources.runtime.terminal.state import (
     Running,
-    _flush_partial,
     _parallel_outcome_parts,
 )
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports
+
 
 class Activity:
     """
@@ -48,8 +45,8 @@ class Activity:
     below them (it's the renderable of a rich Live). Events come from the thread running the request.
     """
 
-    def __init__(self, console: Console, show_thinking: bool = True, reports: Optional[TerminalReports] = None,
-                 input_box: Optional[Callable[[], Tuple[str, List[str]]]] = None, capture: bool = False):
+    def __init__(self, console: Console, show_thinking: bool = True, reports: TerminalReports | None = None,
+                 input_box: Callable[[], tuple[str, list[str]]] | None = None, capture: bool = False):
         self.console = console
         self.show_thinking = show_thinking
         # The terminal's tab status (OSC 7501), kept up to date with what's running
@@ -58,33 +55,33 @@ class Activity:
         self.input_box = input_box
         # When True, _emit captures Rich renderables in self.printed instead of printing to console
         self.capture = capture
-        self.printed: List[Any] = []
+        self.printed: list[Any] = []
         # Not on screen (a log file): each step gets the time it started, to follow a long run
         self.timestamps = not console.is_terminal
-        self.running: List[Running] = []
+        self.running: list[Running] = []
         # The request's top-level steps so far, for the line of steps above the status: [name, "running" |
         # "done" | "error"]
-        self.trail: List[List[str]] = []
+        self.trail: list[list[str]] = []
         self.started = time.monotonic()
         self.steps = 0
         self.output_tokens = 0
         # Prompt tokens of every model call: each call sends the conversation so far, so this is most of the cost
         self.input_tokens = 0
         # Dollars by agent, for /cost
-        self.cost_by_agent: Dict[str, float] = {}
+        self.cost_by_agent: dict[str, float] = {}
         # Dollars the request's model calls cost so far, for models with known prices
         self.cost = 0.0
         self.stopping = False
-        self.view_index: Optional[int] = None
+        self.view_index: int | None = None
         self.lock = threading.RLock()
         # One spinner for the whole request: it animates by how long ago it was first drawn
         self.spinner = Spinner("dots", style=ACCENT)
         # The status as last drawn, shown when it can't be drawn afresh (see __rich__)
         self._frame = Text("")
         # Main-agent prints buffered while a parallel task view is active
-        self._buffered_prints: List[Any] = []
+        self._buffered_prints: list[Any] = []
         # Prints collected during on_event while holding self.lock, flushed after releasing it
-        self._pending_emits: Optional[List[Tuple[Any, ...]]] = None
+        self._pending_emits: list[tuple[Any, ...]] | None = None
 
     def _is_viewing_parallel(self) -> bool:
         if self.input_box is None:
@@ -136,11 +133,11 @@ class Activity:
 
     # ---------- printing ----------
 
-    def _print(self, depth: int, *parts, style: Optional[str] = None) -> None:
+    def _print(self, depth: int, *parts, style: str | None = None) -> None:
         text = Text.assemble(*parts, style=style or "")
         self._emit(Padding(text, (0, 0, 0, depth * 2)))
 
-    def _find(self, e: Dict[str, Any]) -> Optional[Running]:
+    def _find(self, e: dict[str, Any]) -> Running | None:
         for state in reversed(self.running):
             if state.step == e.get("step") and state.flow == e.get("flow"):
                 return state
@@ -160,9 +157,9 @@ class Activity:
             self._print(state.depth + 1, (label, "dim italic"), (" (/thinking to see it)", "dim"))
         state.thinking, state.think_started, state.think_secs = "", None, None
 
-    def on_event(self, e: Dict[str, Any]) -> None:
-        pending: List[Tuple[Any, ...]] = []
-        status_doing: Optional[str] = None
+    def on_event(self, e: dict[str, Any]) -> None:
+        pending: list[tuple[Any, ...]] = []
+        status_doing: str | None = None
         with self.lock:
             prev_pending = self._pending_emits
             self._pending_emits = pending
@@ -350,7 +347,7 @@ class Activity:
         self._print(depth + 1, ("⎿  ", "dim"), *summary, ("  " + " · ".join(extra), "dim"))
         # What a node step produced, in a line: "kept 15 facts", "GATE: PASS"
         if state is not None and not state.is_agent and not e.get("error") and e.get("preview"):
-            first = next((l.strip() for l in str(e["preview"]).splitlines() if l.strip()), "")
+            first = next((line.strip() for line in str(e["preview"]).splitlines() if line.strip()), "")
             if first:
                 self._print(depth + 2, (clip(first, 110), "dim"))
         # A step whose answer goes on to another step: the start of that answer, for following along
@@ -361,7 +358,7 @@ class Activity:
 
     # ---------- the status line ----------
 
-    def _trail(self) -> Optional[Text]:
+    def _trail(self) -> Text | None:
         """The request's steps so far, done and running: `rules ✓ › triage ✓ › lead ●`."""
         if len(self.trail) < 2:
             return None
@@ -375,7 +372,7 @@ class Activity:
             line.append(mark, style=style)
         return line
 
-    def _doing(self, state: Optional[Running]) -> Text:
+    def _doing(self, state: Running | None) -> Text:
         """What's happening now, in words, with how long it's been going on."""
         now = time.monotonic()
         if self.stopping:
@@ -419,7 +416,7 @@ class Activity:
         finally:
             self.lock.release()
 
-    def _render_main_content(self) -> List[Any]:
+    def _render_main_content(self) -> list[Any]:
         """Render the main agent (or selected subagent) content pane."""
         if self.running:
             active_idx = self.view_index if (self.view_index is not None and 0 <= self.view_index < len(self.running)) else len(self.running) - 1
@@ -427,7 +424,7 @@ class Activity:
         else:
             active_idx = 0
             state = None
-        parts: List[Any] = []
+        parts: list[Any] = []
         if len(self.running) > 1:
             bar = Text("  agents (↓ switch): ", style="dim")
             for idx, r in enumerate(self.running):
@@ -475,10 +472,10 @@ class Activity:
         parts.append(self.spinner)
         return parts
 
-    def _render_parallel_parts(self, viewed_task: Dict[str, Any]) -> Tuple[List[Any], List[Any]]:
+    def _render_parallel_parts(self, viewed_task: dict[str, Any]) -> tuple[list[Any], list[Any]]:
         """Split a parallel task's view into scrollable body parts and pinned bottom parts."""
-        body: List[Any] = []
-        pinned: List[Any] = []
+        body: list[Any] = []
+        pinned: list[Any] = []
         p_prompt = (viewed_task.get("prompt") or "").strip()
         if p_prompt:
             body.append(Text.assemble(("> ", "bold"), (p_prompt, "")))
@@ -524,14 +521,14 @@ class Activity:
             body.extend(_parallel_outcome_parts(viewed_task, None))
         return body, pinned
 
-    def _render_parallel_content(self, viewed_task: Dict[str, Any]) -> List[Any]:
+    def _render_parallel_content(self, viewed_task: dict[str, Any]) -> list[Any]:
         """Render a parallel task's content pane (same UI chrome sits below it)."""
         body, pinned = self._render_parallel_parts(viewed_task)
         return body + pinned
 
-    def _render_input_chrome(self, box, viewed_task: Optional[Dict[str, Any]]) -> List[Any]:
+    def _render_input_chrome(self, box, viewed_task: dict[str, Any] | None) -> list[Any]:
         """Render the shared input box, queued messages, hints, parallel tasks list, and btw panel."""
-        parts: List[Any] = []
+        parts: list[Any] = []
         draft, queued = box[0], box[1]
         selected = box[2] if len(box) > 2 else None
         meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
@@ -652,7 +649,7 @@ class Activity:
                 )
                 if len(wrapped_lines) > max_lines:
                     omitted = len(wrapped_lines) - (max_lines - 1)
-                    body_renderables: List[Any] = [_segments_to_text(ln) for ln in wrapped_lines[:max_lines - 1]]
+                    body_renderables: list[Any] = [_segments_to_text(ln) for ln in wrapped_lines[:max_lines - 1]]
                     body_renderables.append(Text(f"… ({omitted} more lines)", style="dim"))
                 else:
                     body_renderables = [_segments_to_text(ln) for ln in wrapped_lines]
@@ -666,7 +663,7 @@ class Activity:
             ))
         return parts
 
-    def _fit_to_height(self, body_parts: List[Any], bottom_parts: List[Any]) -> Group:
+    def _fit_to_height(self, body_parts: list[Any], bottom_parts: list[Any]) -> Group:
         """Render body_parts above bottom_parts, hard-capped to console.height lines."""
         opts = self.console.options.update(width=self.console.width)
         max_h = max(self.console.height, 1)
@@ -679,7 +676,7 @@ class Activity:
         if len(body_lines) > avail:
             if avail > 1:
                 omitted = len(body_lines) - (avail - 1)
-                clipped: List[Any] = [Text(f"  … {omitted} earlier lines", style="dim")]
+                clipped: list[Any] = [Text(f"  … {omitted} earlier lines", style="dim")]
                 clipped.extend(_segments_to_text(ln) for ln in body_lines[-(avail - 1):])
             else:
                 clipped = [_segments_to_text(body_lines[-1])]

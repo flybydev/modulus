@@ -9,7 +9,6 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import List, Optional
 
 from colorama import Fore, Style
 
@@ -28,8 +27,8 @@ def _mark(passed: bool) -> str:
     return f"{Fore.GREEN}pass{Style.RESET_ALL}" if passed else f"{Fore.RED}FAIL{Style.RESET_ALL}"
 
 
-def eval_command(file: str, cases: Optional[List[str]] = None, runs: int = 1, max_cost: Optional[float] = None,
-                 compare_last: bool = True, baseline: Optional[str] = None, output_format: str = "text") -> bool:
+def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_cost: float | None = None,
+                 compare_last: bool = True, baseline: str | None = None, output_format: str = "text") -> bool:
     try:
         spec = load_eval(_eval_path(file))
     except EvalError as e:

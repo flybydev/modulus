@@ -23,17 +23,17 @@ timeouts (they run with a copy of the context), and not into other requests.
 """
 import contextvars
 import threading
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Callable, Iterator, List, Optional, Tuple
 
 # (question, choices or None) -> the answer: one of the choices, or what the person typed instead
-Asker = Callable[[str, Optional[List[str]]], str]
-Steerer = Tuple[Callable[[], List[str]], Optional[threading.Event]]
+Asker = Callable[[str, list[str] | None], str]
+Steerer = tuple[Callable[[], list[str]], threading.Event | None]
 
-_asker: contextvars.ContextVar[Optional[Asker]] = contextvars.ContextVar("modulus_asker", default=None)
-_steerer: contextvars.ContextVar[Optional[Steerer]] = contextvars.ContextVar("modulus_steerer", default=None)
+_asker: contextvars.ContextVar[Asker | None] = contextvars.ContextVar("modulus_asker", default=None)
+_steerer: contextvars.ContextVar[Steerer | None] = contextvars.ContextVar("modulus_steerer", default=None)
 # Objects with pause()/resume() (e.g. StallWatchdog, tool-timeout trackers) suspended while waiting on human input
-_pause_hooks: contextvars.ContextVar[Tuple[object, ...]] = contextvars.ContextVar("modulus_pause_hooks", default=())
+_pause_hooks: contextvars.ContextVar[tuple[object, ...]] = contextvars.ContextVar("modulus_pause_hooks", default=())
 
 
 class NoOneToAsk(Exception):
@@ -47,7 +47,7 @@ def can_ask() -> bool:
     return _asker.get() is not None
 
 
-def ask_user(question: str, choices: Optional[List[str]] = None) -> str:
+def ask_user(question: str, choices: list[str] | None = None) -> str:
     """
     Ask the person running this request, and wait for the answer. With `choices`, the answer is
     one of them, unless they typed something else (an explanation, "no, do X instead"), which
@@ -67,7 +67,7 @@ def ask_user(question: str, choices: Optional[List[str]] = None) -> str:
 
 
 @contextmanager
-def pause_on_ask(hook: Optional[object]) -> Iterator[None]:
+def pause_on_ask(hook: object | None) -> Iterator[None]:
     """Pause `hook` (via .pause()/.resume()) whenever `ask_user` waits for human input."""
     if hook is None:
         yield
@@ -80,7 +80,7 @@ def pause_on_ask(hook: Optional[object]) -> Iterator[None]:
 
 
 @contextmanager
-def asking(asker: Optional[Asker]) -> Iterator[None]:
+def asking(asker: Asker | None) -> Iterator[None]:
     """Let the code run inside ask the person through `asker` (None: no one to ask)."""
     token = _asker.set(asker)
     try:
@@ -89,7 +89,7 @@ def asking(asker: Optional[Asker]) -> Iterator[None]:
         _asker.reset(token)
 
 
-def drain_interjections() -> List[str]:
+def drain_interjections() -> list[str]:
     """Pop any messages the user queued to interject into the running agent."""
     steerer = _steerer.get()
     if steerer is None:
@@ -106,8 +106,8 @@ def steer_requested() -> bool:
 
 
 @contextmanager
-def steering(drain: Optional[Callable[[], List[str]]],
-             interrupt: Optional[threading.Event] = None) -> Iterator[None]:
+def steering(drain: Callable[[], list[str]] | None,
+             interrupt: threading.Event | None = None) -> Iterator[None]:
     """Let the running agent drain queued user messages mid-run (None: disable steering, e.g. in sub-agents)."""
     token = _steerer.set((drain, interrupt) if drain is not None else None)
     try:
@@ -116,7 +116,7 @@ def steering(drain: Optional[Callable[[], List[str]]],
         _steerer.reset(token)
 
 
-def pick(answer: str, choices: Optional[List[str]]) -> str:
+def pick(answer: str, choices: list[str] | None) -> str:
     """
     Read a typed answer against the choices: a number ("2"), a choice ("yes"), or the start of one
     ("y"). Anything else is returned as typed, so the person can explain instead of choosing.

@@ -8,11 +8,9 @@ import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace as NS
 
-import pytest
-
 from modulus.core.resources.agent import Agent, _rebuild
 from modulus.core.resources.llm import AnthropicLLM
-from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
+from modulus.core.resources.llm.messages import Message
 from modulus.core.resources.provider import AnthropicProvider
 from modulus.core.resources.tool import Function, ToolSpec
 

@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional, Protocol, Tuple
+from typing import Any, Protocol
 
 from modulus.core.resources.llm.prices import price_for
 from modulus.core.resources.runtime.dashboard.telemetry import _clip
@@ -16,18 +16,18 @@ class DashboardChatProtocol(Protocol):
     """Narrow interface that dashboard reads/updates on TerminalChat."""
 
     deployment: Any
-    spent: Dict[str, Any]
-    session_limit: Optional[float]
-    request_limit: Optional[float]
+    spent: dict[str, Any]
+    session_limit: float | None
+    request_limit: float | None
     session_id: str
     console: Any
     _active_activity: Any
     _input_lock: Any
-    _parallel_runs: Dict[Any, Dict[str, Any]]
+    _parallel_runs: dict[Any, dict[str, Any]]
     _selected_parallel: Any
     _viewing_parallel: Any
 
-    def _parallel_snapshot(self) -> List[Dict[str, Any]]: ...
+    def _parallel_snapshot(self) -> list[dict[str, Any]]: ...
     def _watch_parallel_view(self) -> None: ...
 
 
@@ -62,9 +62,9 @@ def _agent_model(agent: Any) -> str:
     return str(getattr(llm, "model", "unknown"))
 
 
-def _iter_deployment_agents(deployment: Any) -> List[Tuple[str, Any]]:
+def _iter_deployment_agents(deployment: Any) -> list[tuple[str, Any]]:
     """Collect all agents across flows, nested subflows, and AgentTool subagents."""
-    found: List[Tuple[str, Any]] = []
+    found: list[tuple[str, Any]] = []
     seen_agents = set()
     seen_flows = set()
 
@@ -93,13 +93,13 @@ def _iter_deployment_agents(deployment: Any) -> List[Tuple[str, Any]]:
     return found
 
 
-def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> Dict[str, Any]:
+def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> dict[str, Any]:
     """Collect configured providers, models, pricing, and session/live token & cost usage."""
     deployment = getattr(chat, "deployment", None)
     prices_table = getattr(deployment, "prices", None) if deployment is not None else None
 
     spent = getattr(chat, "spent", None) or {}
-    agent_costs: Dict[str, float] = dict(spent.get("agents") or {})
+    agent_costs: dict[str, float] = dict(spent.get("agents") or {})
     total_cost = float(spent.get("cost") or 0.0)
     total_input = int(spent.get("input") or 0)
     total_output = int(spent.get("output") or 0)
@@ -125,7 +125,7 @@ def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> Dict[str, 
         for name, c in a_by_agent.items():
             agent_costs[name] = agent_costs.get(name, 0.0) + float(c or 0.0)
 
-    parallel_tasks: List[Dict[str, Any]] = []
+    parallel_tasks: list[dict[str, Any]] = []
     lock = getattr(chat, "_input_lock", None)
     if lock is not None and hasattr(chat, "_parallel_snapshot"):
         with lock:
@@ -135,7 +135,7 @@ def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> Dict[str, 
         total_input += int(t.get("input_tokens") or 0)
         total_output += int(t.get("output_tokens") or 0)
 
-    rows: List[Dict[str, Any]] = []
+    rows: list[dict[str, Any]] = []
     seen_agents = set()
     for agent_name, agent in _iter_deployment_agents(deployment):
         seen_agents.add(agent_name)
@@ -174,11 +174,11 @@ def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> Dict[str, 
     }
 
 
-def collect_dashboard_items(chat: DashboardChatProtocol | Any) -> List[Dict[str, Any]]:
+def collect_dashboard_items(chat: DashboardChatProtocol | Any) -> list[dict[str, Any]]:
     """Build the navigable list of active agents/subagents and parallel tasks."""
-    items: List[Dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
     active = getattr(chat, "_active_activity", None)
-    running_agents: List[Any] = []
+    running_agents: list[Any] = []
     if active is not None:
         alock = getattr(active, "lock", None)
         if alock is not None:
@@ -208,7 +208,7 @@ def collect_dashboard_items(chat: DashboardChatProtocol | Any) -> List[Dict[str,
         })
 
     # 2. Parallel tasks
-    parallel_tasks: List[Dict[str, Any]] = []
+    parallel_tasks: list[dict[str, Any]] = []
     lock = getattr(chat, "_input_lock", None)
     if lock is not None and hasattr(chat, "_parallel_snapshot"):
         with lock:
@@ -248,7 +248,7 @@ def collect_dashboard_items(chat: DashboardChatProtocol | Any) -> List[Dict[str,
     return items
 
 
-def apply_dashboard_action(chat: DashboardChatProtocol | Any, action: Optional[Dict[str, Any]]) -> Optional[str]:
+def apply_dashboard_action(chat: DashboardChatProtocol | Any, action: dict[str, Any] | None) -> str | None:
     """Apply the selected dashboard action to TerminalChat. Returns 'parallel_view' if idle chat should open it."""
     if not action or action.get("action") != "open":
         return None

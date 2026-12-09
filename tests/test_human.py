@@ -16,7 +16,6 @@ from modulus.core.resources.flow import Flow
 from modulus.core.resources.human import NoOneToAsk, ask_user, asking, can_ask, pick
 from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.resources.tool import Function, function
-
 from tests.fakes import ScriptedLLM, tool_call
 
 
@@ -105,6 +104,7 @@ def test_choose_arrow_keys_and_ignores_random_text():
 
 def test_other_choice_does_not_prefix_match_yes(monkeypatch):
     import threading
+
     from modulus.core.resources.runtime.terminal import Activity
 
     parser = TomlParser()

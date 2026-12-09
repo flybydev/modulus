@@ -4,22 +4,20 @@
 
 import importlib
 import io
-import json
 import threading
 import time
 from types import SimpleNamespace
 
 from rich.console import Console
 
-from modulus.core.resources.memory.conversation import LocalConversationMemory
-from modulus.core.resources.runtime.terminal import DONE, Activity, TerminalChat, append_log
-from tests.tui_helpers import _chat, _get_kb_handlers, _render_activity_to_text
+from modulus.core.resources.runtime.terminal import Activity
+from tests.tui_helpers import _chat
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
 
 
 def test_dashboard_renders_machine_models_and_navigates_tasks():
-    from types import SimpleNamespace
+
     from modulus.core.resources.runtime.dashboard import (
         DashboardState,
         apply_dashboard_action,
@@ -143,7 +141,7 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
 def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatch):
     import os
     import sys
-    from types import SimpleNamespace
+
     from modulus.core.resources.runtime import dashboard as dash_mod
 
     chat, _ = _chat()

@@ -12,27 +12,28 @@ import hashlib
 import importlib.util
 import os
 import sys
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any
 
-from modulus.core.resources.registry import get_backend
-from modulus.core.resources.provider import Provider
+from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.llm import LLM
 from modulus.core.resources.llm.prices import price_for
-from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.memory import LocalConversationMemory, LocalMemory, Memory
 from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool
+from modulus.core.resources.provider import Provider
+from modulus.core.resources.registry import get_backend
 from modulus.core.resources.tool import Function, Tool
 
 # Conversation memories that agents share (`shared = "<name>"`), by that name, across every agent built
-_shared_conversations: Dict[str, Any] = {}
+_shared_conversations: dict[str, Any] = {}
 
 VECTOR_MEMORY_TYPES = {"local"}
 CONVERSATION_MEMORY_TYPES = {"conversation"}
 MEMORY_TYPES = VECTOR_MEMORY_TYPES | CONVERSATION_MEMORY_TYPES
 
 
-def read_secret_file(reference: str) -> Optional[str]:
+def read_secret_file(reference: str) -> str | None:
     """
     A value kept in a file: "path" (the file's first line) or "path#NAME" (NAME from a .env file:
     NAME=value lines). None when the file or the name isn't there. ~ is the home folder.
@@ -51,7 +52,7 @@ def read_secret_file(reference: str) -> Optional[str]:
     return None
 
 
-def resolve_value(value: Optional[str], config_data: Dict[str, Any], depth: int = 0) -> Optional[str]:
+def resolve_value(value: str | None, config_data: dict[str, Any], depth: int = 0) -> str | None:
     """
     Resolve `@env:NAME`, `@var:NAME` and `@file:path[#NAME]` references (a var can hold another
     reference, so `PROVIDER_STRONG = "@var:PROVIDER"` works); return other values unchanged.
@@ -74,7 +75,7 @@ def resolve_value(value: Optional[str], config_data: Dict[str, Any], depth: int 
     return value
 
 
-def provider_key(provider_config, config_data: Dict[str, Any]) -> Optional[str]:
+def provider_key(provider_config, config_data: dict[str, Any]) -> str | None:
     """
     A provider's API key: its own api_key, else <TYPE>_API_KEY from [vars] (like ANTHROPIC_API_KEY =
     "@file:~/.modulus/.secrets/anthropic.key"), else None, and the provider's SDK looks in its usual
@@ -87,7 +88,7 @@ def provider_key(provider_config, config_data: Dict[str, Any]) -> Optional[str]:
     return resolve_value(shared, config_data)
 
 
-def build_providers(config_data: Dict[str, Any]) -> Dict[str, Provider]:
+def build_providers(config_data: dict[str, Any]) -> dict[str, Provider]:
     providers = {}
     for name, provider_config in config_data.get("provider", {}).items():
         backend = get_backend(provider_config.type)
@@ -98,14 +99,14 @@ def build_providers(config_data: Dict[str, Any]) -> Dict[str, Provider]:
     return providers
 
 
-def _provider_type(config_data: Dict[str, Any], provider_name: str, owner: str) -> str:
+def _provider_type(config_data: dict[str, Any], provider_name: str, owner: str) -> str:
     provider_config = config_data.get("provider", {}).get(provider_name)
     if provider_config is None:
         raise ValueError(f"{owner} references non-existent provider '{provider_name}'")
     return provider_config.type
 
 
-def build_llms(config_data: Dict[str, Any], providers: Dict[str, Provider]) -> Dict[str, LLM]:
+def build_llms(config_data: dict[str, Any], providers: dict[str, Provider]) -> dict[str, LLM]:
     llms = {}
     for name, llm_config in config_data.get("llm", {}).items():
         provider_type = _provider_type(config_data, llm_config.provider, f"LLM '{name}'")
@@ -128,7 +129,7 @@ def build_llms(config_data: Dict[str, Any], providers: Dict[str, Provider]) -> D
     return llms
 
 
-def build_embeddings(config_data: Dict[str, Any], providers: Dict[str, Provider]) -> Dict[str, EmbeddingModel]:
+def build_embeddings(config_data: dict[str, Any], providers: dict[str, Provider]) -> dict[str, EmbeddingModel]:
     embeddings = {}
     for name, embedding_config in config_data.get("embedding", {}).items():
         provider_type = _provider_type(config_data, embedding_config.provider, f"Embedding '{name}'")
@@ -142,7 +143,7 @@ def build_embeddings(config_data: Dict[str, Any], providers: Dict[str, Provider]
     return embeddings
 
 
-def memory_path(memory_config, agent: str) -> Optional[str]:
+def memory_path(memory_config, agent: str) -> str | None:
     """Folder a vector memory persists to (relative to the project), or None if it lives in RAM only."""
     if memory_config.persist is False:
         return None
@@ -150,20 +151,20 @@ def memory_path(memory_config, agent: str) -> Optional[str]:
     return os.path.join(base, memory_config.namespace) if memory_config.namespace else base
 
 
-def memory_signature(config_data: Dict[str, Any], memory_config) -> str:
+def memory_signature(config_data: dict[str, Any], memory_config) -> str:
     """Everything a memory is built from: two memories with the same signature are interchangeable."""
     embedding = config_data.get("embedding", {}).get(memory_config.embedding or "")
     provider = embedding and config_data.get("provider", {}).get(embedding.provider)
     return repr((memory_config, embedding, provider))
 
 
-def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingModel], agent: str,
-                   reuse: Optional[Dict[str, Memory]] = None) -> Dict[str, Memory]:
+def build_memories(config_data: dict[str, Any], embeddings: dict[str, EmbeddingModel], agent: str,
+                   reuse: dict[str, Memory] | None = None) -> dict[str, Memory]:
     """
     `reuse` holds memories built earlier for this agent (by `modulus run` before a reload). One whose
     settings haven't changed is kept as it is, so conversations and loaded notes carry over.
     """
-    memories: Dict[str, Memory] = {}
+    memories: dict[str, Memory] = {}
     for name, memory_config in config_data.get("memory", {}).items():
         params = memory_config.params
         signature = memory_signature(config_data, memory_config)
@@ -212,7 +213,7 @@ def build_memories(config_data: Dict[str, Any], embeddings: Dict[str, EmbeddingM
     return memories
 
 
-def sync_memory_sources(config_data: Dict[str, Any], memories: Dict[str, Memory], agent: str = "") -> None:
+def sync_memory_sources(config_data: dict[str, Any], memories: dict[str, Memory], agent: str = "") -> None:
     """Load each vector memory's `sources` files, skipping ones that haven't changed."""
     for name, memory_config in config_data.get("memory", {}).items():
         sources = memory_config.params.get("sources")
@@ -224,9 +225,9 @@ def sync_memory_sources(config_data: Dict[str, Any], memories: Dict[str, Memory]
               f"({stats['chunks']} chunks), {stats['unchanged']} unchanged, {stats['removed']} removed")
 
 
-def ollama_models(config_data: Dict[str, Any]) -> Dict[str, set]:
+def ollama_models(config_data: dict[str, Any]) -> dict[str, set]:
     """Map each ollama provider name -> set of model names that the agent uses on it."""
-    wanted: Dict[str, set] = {}
+    wanted: dict[str, set] = {}
     for section in ("llm", "embedding"):
         for resource in config_data.get(section, {}).values():
             provider_config = config_data.get("provider", {}).get(resource.provider)
@@ -235,12 +236,12 @@ def ollama_models(config_data: Dict[str, Any]) -> Dict[str, set]:
     return wanted
 
 
-def ollama_servers(project, agent_names: Iterable[str]) -> List[Tuple[Any, Set[str], List[str]]]:
+def ollama_servers(project, agent_names: Iterable[str]) -> list[tuple[Any, set[str], list[str]]]:
     """
     The Ollama servers the agents use, one entry per server address even when several agents
     define a provider for it: (provider, model names, ["agent/provider", ...]).
     """
-    servers: Dict[str, Tuple[Any, Set[str], List[str]]] = {}
+    servers: dict[str, tuple[Any, set[str], list[str]]] = {}
     for agent_name in agent_names:
         if agent_name not in project.agents:
             continue
@@ -264,13 +265,13 @@ def ollama_servers(project, agent_names: Iterable[str]) -> List[Tuple[Any, Set[s
 def load_prompt(value: str) -> str:
     """Inline prompt text, or the contents of the file after @file:."""
     if value.startswith("@file:"):
-        with open(value[len("@file:"):], "r", encoding="utf-8") as f:
+        with open(value[len("@file:"):], encoding="utf-8") as f:
             return f.read()
     return value
 
 
 # Loaded function files: real path -> (modification time, module)
-_function_modules: Dict[str, Tuple[int, Any]] = {}
+_function_modules: dict[str, tuple[int, Any]] = {}
 
 
 def load_function(function_path: str):
@@ -319,8 +320,8 @@ def load_function(function_path: str):
     return fn
 
 
-def build_tools(config_data: Dict[str, Any], memories: Dict[str, Memory]) -> Dict[str, Tool]:
-    tools: Dict[str, Tool] = {}
+def build_tools(config_data: dict[str, Any], memories: dict[str, Memory]) -> dict[str, Tool]:
+    tools: dict[str, Tool] = {}
     for name, tool_config in config_data.get("tool", {}).items():
         description = tool_config.params.get("description")
         if tool_config.type == "function":
@@ -350,7 +351,7 @@ def build_tools(config_data: Dict[str, Any], memories: Dict[str, Memory]) -> Dic
     return tools
 
 
-def _skill_set(params: Dict[str, Any]):
+def _skill_set(params: dict[str, Any]):
     """The skills an agent's `skills` setting names ("all", or a list), searched for on each request."""
     wanted = params.get("skills")
     if not wanted:
@@ -363,23 +364,23 @@ def _skill_set(params: Dict[str, Any]):
 class ToolSet:
     """Several tools under one block's name (an MCP server's): an agent listing the block gets all of them."""
 
-    def __init__(self, name: str, tools: Dict[str, Tool]):
+    def __init__(self, name: str, tools: dict[str, Tool]):
         self.name = name
         self.tools = tools
 
 
-def _agent_tools(names: List[str], tools: Dict[str, Any]) -> Dict[str, Tool]:
-    chosen: Dict[str, Tool] = {}
+def _agent_tools(names: list[str], tools: dict[str, Any]) -> dict[str, Tool]:
+    chosen: dict[str, Tool] = {}
     for name in names:
         tool = tools[name]
         chosen.update(tool.tools if isinstance(tool, ToolSet) else {name: tool})
     return chosen
 
 
-def build_agent(name: str, config_data: Dict[str, Any], reuse_memories: Optional[Dict[str, Memory]] = None):
+def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str, Memory] | None = None):
     """Build one agent from its file's blocks. Returns the agent and its memories."""
     # Imported here: the agent module imports the LLM and memory modules this one does
-    from modulus.core.resources.agent import Agent, DEFAULT_MAX_ITER
+    from modulus.core.resources.agent import DEFAULT_MAX_ITER, Agent
 
     providers = build_providers(config_data)
     llms = build_llms(config_data, providers)
@@ -412,7 +413,7 @@ def build_agent(name: str, config_data: Dict[str, Any], reuse_memories: Optional
     return agent, memories
 
 
-def build_flows(project, flow_names: Iterable[str], reuse_memories: Optional[Dict[str, Dict[str, Memory]]] = None):
+def build_flows(project, flow_names: Iterable[str], reuse_memories: dict[str, dict[str, Memory]] | None = None):
     """
     Build the named flows and the agents they use (each agent once, shared between flows).
     Returns (flows, agents, memories) where memories maps agent name -> its memories.

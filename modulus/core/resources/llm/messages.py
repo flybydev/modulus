@@ -7,7 +7,7 @@ Provider-neutral conversation types. Each LLM adapter translates these to and fr
 provider's wire format (OpenAI Responses items, Anthropic content blocks, Ollama messages, Gemini contents).
 """
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Literal
 
 
 @dataclass
@@ -16,11 +16,11 @@ class ToolCall:
     id: str
     name: str
     # Parsed JSON arguments, or None if the model sent arguments that aren't valid JSON
-    arguments: Optional[Dict[str, Any]]
+    arguments: dict[str, Any] | None
     # The raw argument string as the model produced it (for error reporting)
-    raw_arguments: Optional[str] = None
+    raw_arguments: str | None = None
     # Opaque state the provider wants back with the call on the next turn (Gemini's thought signature)
-    signature: Optional[bytes] = None
+    signature: bytes | None = None
 
 
 @dataclass
@@ -42,7 +42,7 @@ class ToolOutput(str):
     the text and the images. Anywhere else it's the text.
     """
 
-    def __new__(cls, text: str, images: Optional[List[Image]] = None, diff: Optional[str] = None):
+    def __new__(cls, text: str, images: list[Image] | None = None, diff: str | None = None):
         value = super().__new__(cls, text)
         value.images = list(images or [])
         value.diff = diff
@@ -57,8 +57,8 @@ class ToolResult:
     content: str
     is_error: bool = False
     # Images to show the model with the text, and a diff of the change it made for the person (see ToolOutput)
-    images: List[Image] = field(default_factory=list)
-    diff: Optional[str] = None
+    images: list[Image] = field(default_factory=list)
+    diff: str | None = None
 
 
 @dataclass
@@ -72,30 +72,30 @@ class Message:
     """
     role: Literal["user", "assistant", "tool"]
     content: str = ""
-    tool_calls: List[ToolCall] = field(default_factory=list)
-    tool_results: List[ToolResult] = field(default_factory=list)
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    tool_results: list[ToolResult] = field(default_factory=list)
     # An assistant turn exactly as its provider returned it, {"provider": ..., "content": ...}, for the
     # adapter that made it to send back unchanged (Claude needs its thinking blocks back as they were).
     # Dropped when earlier messages are edited (compaction), so the turn is rebuilt from the fields above.
-    raw: Optional[Dict[str, Any]] = None
+    raw: dict[str, Any] | None = None
 
 
 @dataclass
 class LLMResponse:
     text: str
-    tool_calls: List[ToolCall] = field(default_factory=list)
+    tool_calls: list[ToolCall] = field(default_factory=list)
     # Normalized: "end_turn", "tool_use", "max_tokens", or the provider's raw value
-    stop_reason: Optional[str] = None
+    stop_reason: str | None = None
     # A reasoning model's thinking, when the provider returns it (Ollama with think = true)
     thinking: str = ""
     # Tokens in the request (the whole conversation so far) and in the reply, when the provider says
-    input_tokens: Optional[int] = None
-    output_tokens: Optional[int] = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
     # The parts of input_tokens read from and written to the provider's prompt cache (they cost less / more)
-    cached_input_tokens: Optional[int] = None
-    cache_write_tokens: Optional[int] = None
+    cached_input_tokens: int | None = None
+    cache_write_tokens: int | None = None
     # The reply as the provider returned it, for Message.raw
-    raw: Optional[Dict[str, Any]] = None
+    raw: dict[str, Any] | None = None
 
     def to_message(self) -> Message:
         return Message(role="assistant", content=self.text, tool_calls=list(self.tool_calls), raw=self.raw)

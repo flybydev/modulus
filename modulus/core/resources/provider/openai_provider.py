@@ -4,7 +4,7 @@
 
 from openai import OpenAI
 
-from modulus.core.resources.provider import Provider
+from modulus.core.resources.provider.provider import Provider
 
 
 class OpenAIProvider(Provider):

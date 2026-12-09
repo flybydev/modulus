@@ -13,7 +13,6 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Optional
 
 _WORKTREE_APPLY_LOCK = threading.Lock()
 _MERGE_THREAD_LOCK = threading.Lock()
@@ -86,7 +85,7 @@ def merge_flow_branch(
     origin_workspace: str,
     origin_branch: str,
     branch: str,
-    worktree: Optional[str] = None,
+    worktree: str | None = None,
     delete_branch: bool = True,
 ) -> tuple[bool, str]:
     """

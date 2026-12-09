@@ -4,7 +4,6 @@
 
 import os
 from pathlib import Path
-from typing import Optional
 
 import typer
 
@@ -16,7 +15,7 @@ app = typer.Typer()
 
 @app.callback()
 def main(ctx: typer.Context,
-         project: Optional[str] = typer.Option(None, "--project", "-p", help="The project folder to use (default: the "
+         project: str | None = typer.Option(None, "--project", "-p", help="The project folder to use (default: the "
                                                "current folder if it has a modulus.toml, else $MODULUS_HOME or ~/.modulus)")) -> None:
     """Agents, flows and deployments, defined in TOML files."""
     if ctx.invoked_subcommand == "init":
@@ -48,8 +47,8 @@ def main(ctx: typer.Context,
 
 @app.command()
 def init(ctx: typer.Context,
-         directory: Optional[str] = typer.Argument(None, help="Where to create it (default: ~/.modulus, with Modulus Code and Modulus Flow)"),
-         ollama: Optional[str] = typer.Option(None, help="The Ollama server Modulus Flow uses, e.g. http://192.168.1.10:11434"),
+         directory: str | None = typer.Argument(None, help="Where to create it (default: ~/.modulus, with Modulus Code and Modulus Flow)"),
+         ollama: str | None = typer.Option(None, help="The Ollama server Modulus Flow uses, e.g. http://192.168.1.10:11434"),
          update: bool = typer.Option(False, "--update", help="Bring Modulus Code and Modulus Flow files in ~/.modulus up to date")) -> None:
     """Create a project: ~/.modulus with Modulus Code and Modulus Flow, or a research example in another folder."""
     directory = directory or ctx.obj
@@ -79,13 +78,13 @@ def plan() -> None:
 def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
          open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser"),
          carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation in this folder"),
-         resume: Optional[str] = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
-         prompt: Optional[str] = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
+         resume: str | None = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
+         prompt: str | None = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
                                               "the answer (text piped in is added to it)"),
          output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
-         max_cost: Optional[float] = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, "
+         max_cost: float | None = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, "
                                                   "in dollars"),
-         profile: Optional[str] = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml")) -> None:
+         profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml")) -> None:
     """Open the coding agent on the folder you're in. The first time, it asks which providers and models to use."""
     if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile):
         raise typer.Exit(1)
@@ -95,11 +94,11 @@ def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questi
 def flow(setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
          open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser"),
          carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation in this folder"),
-         resume: Optional[str] = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
-         prompt: Optional[str] = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
+         resume: str | None = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
+         prompt: str | None = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
                                               "the answer (text piped in is added to it)"),
          output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
-         max_cost: Optional[float] = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, "
+         max_cost: float | None = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, "
                                                   "in dollars")) -> None:
     """Open Modulus Flow to design, build and optimize Modulus applications. The first time, it asks which providers and models to use."""
     if not commands.flow(setup, open_browser, carry_on, prompt, output_format, max_cost, resume):
@@ -110,10 +109,10 @@ def flow(setup: bool = typer.Option(False, "--setup", help="Ask the setup questi
 def eval_(file: str = typer.Argument(..., help="The eval file (TOML), relative to the folder you're in"),
           case: list[str] = typer.Option([], "--case", help="Only this case (repeatable)"),
           runs: int = typer.Option(1, "--runs", help="Run each case this many times"),
-          max_cost: Optional[float] = typer.Option(None, "--max-cost", help="The most each case may cost, in dollars "
+          max_cost: float | None = typer.Option(None, "--max-cost", help="The most each case may cost, in dollars "
                                                    "(default: the eval's max_cost, else $2)"),
           compare_last: bool = typer.Option(True, "--compare/--no-compare", help="Compare with the last saved run"),
-          baseline: Optional[str] = typer.Option(None, "--baseline", help="Compare with this saved results file instead"),
+          baseline: str | None = typer.Option(None, "--baseline", help="Compare with this saved results file instead"),
           output_format: str = typer.Option("text", "--output-format", help="text or json")) -> None:
     """Run an eval's cases through its deployment, check the answers, and compare with the last run."""
     if not commands.eval_command(file, case, runs, max_cost, compare_last, baseline, output_format):
@@ -121,7 +120,7 @@ def eval_(file: str = typer.Argument(..., help="The eval file (TOML), relative t
 
 
 @app.command()
-def apply(deployment: Optional[str] = typer.Argument(None, help="Only this deployment")) -> None:
+def apply(deployment: str | None = typer.Argument(None, help="Only this deployment")) -> None:
     """Update running deployments from the files on disk, without restarting them (pulling any new models).
     With none running, pull the Ollama models the agents use."""
     if not commands.apply(deployment):
@@ -130,19 +129,19 @@ def apply(deployment: Optional[str] = typer.Argument(None, help="Only this deplo
 
 @app.command()
 def run(
-    deployment: Optional[str] = typer.Argument(None, help="The deployment to run (default: choose from a list)"),
+    deployment: str | None = typer.Argument(None, help="The deployment to run (default: choose from a list)"),
     all_: bool = typer.Option(False, "--all", help="Run every deployment"),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the deployment's chat pages in a browser"),
     pull: bool = typer.Option(True, "--pull/--no-pull", help="Pull missing Ollama models first"),
-    prompt: Optional[str] = typer.Option(None, "--print", "-p", help="Send one request, print the answer and exit "
+    prompt: str | None = typer.Option(None, "--print", "-p", help="Send one request, print the answer and exit "
                                          "(text piped in is added to it)"),
     output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
-    max_cost: Optional[float] = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, in dollars"),
+    max_cost: float | None = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, in dollars"),
     carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation with this "
                                   "deployment in this folder"),
-    resume: Optional[str] = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
+    resume: str | None = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
     setup: bool = typer.Option(False, "--setup", help="Ask the project's setup questions ([setup] in modulus.toml) again"),
-    profile: Optional[str] = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
+    profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
 ) -> None:
     """Run a deployment: serve its API endpoints and chat page, chat in the terminal, and run its text inputs.
     With -p, send it one request and print the answer."""
@@ -152,8 +151,8 @@ def run(
 
 
 @app.command(name="runs")
-def runs_command(deployment: Optional[str] = typer.Argument(None, help="Only this deployment's runs (or a run's id, to show it)"),
-                 run: Optional[str] = typer.Argument(None, help="Show this run: its id, or its number in the list"),
+def runs_command(deployment: str | None = typer.Argument(None, help="Only this deployment's runs (or a run's id, to show it)"),
+                 run: str | None = typer.Argument(None, help="Show this run: its id, or its number in the list"),
                  all_: bool = typer.Option(False, "--all", help="Finished runs too"),
                  failed: bool = typer.Option(False, "--failed", help="Only runs that failed"),
                  output_format: str = typer.Option("text", "--output-format", help="With a run: text or json"),
@@ -165,15 +164,15 @@ def runs_command(deployment: Optional[str] = typer.Argument(None, help="Only thi
 
 @app.command()
 def replay(run: str = typer.Argument(..., help="The run's id (or the start of it), from `modulus runs --all`"),
-           deployment: Optional[str] = typer.Option(None, "--deployment", help="The deployment the run is in")) -> None:
+           deployment: str | None = typer.Option(None, "--deployment", help="The deployment the run is in")) -> None:
     """Run a kept run's request again with the files as they are now, and show the old and new answers."""
     if not commands.replay(run, deployment):
         raise typer.Exit(1)
 
 
 @app.command()
-def resume(deployment: Optional[str] = typer.Argument(None, help="The deployment (default: choose from a list)"),
-           run: Optional[str] = typer.Argument(None, help="Which run: its number in `modulus runs`, or its id (default: the latest)")) -> None:
+def resume(deployment: str | None = typer.Argument(None, help="The deployment (default: choose from a list)"),
+           run: str | None = typer.Argument(None, help="Which run: its number in `modulus runs`, or its id (default: the latest)")) -> None:
     """Carry on with a paused, failed or cut-off run from the step it was on."""
     if not commands.resume(deployment, run):
         raise typer.Exit(1)
@@ -186,7 +185,7 @@ def show() -> None:
 
 @app.command()
 def config(
-    deployment: Optional[str] = typer.Argument(None, help="The deployment to work on (default: choose from a list)"),
+    deployment: str | None = typer.Argument(None, help="The deployment to work on (default: choose from a list)"),
     all_: bool = typer.Option(False, "--all", help="Show every agent, flow and deployment in the sidebar"),
     port: int = typer.Option(4815, help="Port to serve the editor on (the next free one is used if it's taken)"),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the editor in a browser"),
@@ -211,7 +210,7 @@ app.add_typer(skill_app, name="skill")
 def skill_add_cmd(
     ctx: typer.Context,
     source: str = typer.Argument(..., help="GitHub shorthand (owner/repo[/path]), git URL, or local folder"),
-    skill: Optional[str] = typer.Option(None, "--skill", "-s", help="Which skill to install when the source has several"),
+    skill: str | None = typer.Option(None, "--skill", "-s", help="Which skill to install when the source has several"),
     project: bool = typer.Option(False, "--project", help="Install into this project's skills/ (or .modulus/skills/) instead of ~/.modulus/skills/"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Install without asking for confirmation"),
     force: bool = typer.Option(False, "--force", "-f", help="Overwrite an existing skill of the same name"),
@@ -248,7 +247,7 @@ def skill_remove_cmd(
 @skill_app.command("update")
 def skill_update_cmd(
     ctx: typer.Context,
-    name: Optional[str] = typer.Argument(None, help="Only this skill (default: every tracked skill)"),
+    name: str | None = typer.Argument(None, help="Only this skill (default: every tracked skill)"),
     project: bool = typer.Option(False, "--project", help="Update skills in this project's skills/ (or .modulus/skills/) instead of ~/.modulus/skills/"),
     allow_risky: bool = typer.Option(False, "--allow-risky", help="Allow updating a skill even when high-severity security findings are detected"),
 ) -> None:
@@ -261,7 +260,7 @@ def skill_update_cmd(
 @skill_app.command("verify")
 def skill_verify_cmd(
     ctx: typer.Context,
-    name: Optional[str] = typer.Argument(None, help="Only this skill (default: every installed skill)"),
+    name: str | None = typer.Argument(None, help="Only this skill (default: every installed skill)"),
     project: bool = typer.Option(False, "--project", help="Check a skill in this project's skills/ (or .modulus/skills/) instead of ~/.modulus/skills/"),
 ) -> None:
     """Audit installed skills for prompt injection, hidden text, and malicious patterns."""

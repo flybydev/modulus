@@ -26,17 +26,33 @@ folders an agent's `skill_dirs` names, in that order: a skill of the same name f
 works on). Folders are read again when a SKILL.md changes, so edits take effect on the next request.
 """
 from modulus.core.skills.audit import (
-    _HTML_COMMENT_RE,
-    _INVISIBLE_CHARS,
-    _MAX_AUDIT_BYTES,
-    _SUSPICIOUS_COMMENT_RE,
-    _TEXT_RULES,
+    _HTML_COMMENT_RE as _HTML_COMMENT_RE,
+)
+from modulus.core.skills.audit import (
+    _INVISIBLE_CHARS as _INVISIBLE_CHARS,
+)
+from modulus.core.skills.audit import (
+    _MAX_AUDIT_BYTES as _MAX_AUDIT_BYTES,
+)
+from modulus.core.skills.audit import (
+    _SUSPICIOUS_COMMENT_RE as _SUSPICIOUS_COMMENT_RE,
+)
+from modulus.core.skills.audit import (
+    _TEXT_RULES as _TEXT_RULES,
+)
+from modulus.core.skills.audit import (
     SecurityFinding,
     SkillAudit,
-    _has_invisible_unicode,
-    _scan_text,
-    _symlink_escapes,
     audit_skill,
+)
+from modulus.core.skills.audit import (
+    _has_invisible_unicode as _has_invisible_unicode,
+)
+from modulus.core.skills.audit import (
+    _scan_text as _scan_text,
+)
+from modulus.core.skills.audit import (
+    _symlink_escapes as _symlink_escapes,
 )
 from modulus.core.skills.loader import (
     MAX_DESCRIPTION,
@@ -47,9 +63,6 @@ from modulus.core.skills.loader import (
     Skill,
     SkillError,
     SkillSet,
-    _cache,
-    _frontmatter,
-    _simple_yaml,
     available,
     expand,
     load_skill_tool,
@@ -57,17 +70,23 @@ from modulus.core.skills.loader import (
     scan,
     search_path,
 )
+from modulus.core.skills.loader import (
+    _cache as _cache,
+)
+from modulus.core.skills.loader import (
+    _frontmatter as _frontmatter,
+)
+from modulus.core.skills.loader import (
+    _simple_yaml as _simple_yaml,
+)
+from modulus.core.skills.registry import (
+    _IGNORE_DIRS as _IGNORE_DIRS,
+)
 from modulus.core.skills.registry import (
     SCRIPT_EXTENSIONS,
     SOURCE_FILE,
     FetchedSkill,
     FetchResult,
-    _IGNORE_DIRS,
-    _discover_skills,
-    _find_scripts,
-    _git_head,
-    _inspect_marketplace,
-    _is_script,
     fetch_skills,
     install_skill,
     list_installed_skills,
@@ -75,6 +94,21 @@ from modulus.core.skills.registry import (
     read_source,
     remove_skill,
     update_skill,
+)
+from modulus.core.skills.registry import (
+    _discover_skills as _discover_skills,
+)
+from modulus.core.skills.registry import (
+    _find_scripts as _find_scripts,
+)
+from modulus.core.skills.registry import (
+    _git_head as _git_head,
+)
+from modulus.core.skills.registry import (
+    _inspect_marketplace as _inspect_marketplace,
+)
+from modulus.core.skills.registry import (
+    _is_script as _is_script,
 )
 
 __all__ = [

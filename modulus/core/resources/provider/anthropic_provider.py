@@ -4,7 +4,7 @@
 
 import anthropic
 
-from modulus.core.resources.provider import Provider
+from modulus.core.resources.provider.provider import Provider
 
 
 class AnthropicProvider(Provider):

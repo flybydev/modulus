@@ -7,8 +7,8 @@
 import json
 import secrets
 import sys
+from datetime import UTC
 from pathlib import Path
-from typing import Optional
 
 # The last conversation of each deployment in each folder, for --continue
 SESSIONS = Path(".modulus") / "sessions"
@@ -45,16 +45,16 @@ def list_sessions(deployment: str, workspace: str) -> list:
     return _normalize_entries(_load_sessions(deployment).get(workspace))
 
 
-def record_session(deployment: str, workspace: str, session_id: str, snippet: Optional[str] = None) -> None:
+def record_session(deployment: str, workspace: str, session_id: str, snippet: str | None = None) -> None:
     """Remember `session_id` as the most recent session for `deployment` in `workspace`."""
-    from datetime import datetime, timezone
+    from datetime import datetime
     path = _sessions_dir() / f"{deployment}.json"
     sessions = _load_sessions(deployment)
     entries = _normalize_entries(sessions.get(workspace))
     existing = next((e for e in entries if e.get("id") == session_id), None)
     clean_snippet = " ".join(snippet.split())[:60] if snippet else ""
     saved_snippet = (existing.get("snippet") if existing else "") or clean_snippet
-    entry = {"id": session_id, "updated": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")}
+    entry = {"id": session_id, "updated": datetime.now(UTC).strftime("%Y-%m-%d %H:%M")}
     if saved_snippet:
         entry["snippet"] = saved_snippet
     if existing and existing.get("name"):
@@ -70,7 +70,7 @@ def session_label(entry: dict) -> str:
     return entry.get("name") or entry.get("snippet") or ""
 
 
-def find_session(entries: list, wanted: str) -> Optional[dict]:
+def find_session(entries: list, wanted: str) -> dict | None:
     """A session by its number in `entries`, or by its id or the start of it."""
     if wanted.isdigit() and 1 <= int(wanted) <= len(entries) and len(wanted) < 4:
         return entries[int(wanted) - 1]

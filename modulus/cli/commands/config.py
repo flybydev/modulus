@@ -8,7 +8,8 @@ import sys
 import webbrowser
 from pathlib import Path
 
-from colorama import Fore, Style, init as colorama_init
+from colorama import Fore, Style
+from colorama import init as colorama_init
 
 from modulus.cli.pick import choose_deployment
 from modulus.core.project import PROJECT_FILE, load_project

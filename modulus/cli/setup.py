@@ -22,27 +22,33 @@ costs nothing) and for the agents' requests.
 """
 import getpass
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
 
 from modulus.core.setup_detect import (
     PROVIDERS,
     SECRETS_DIR,
     TIERS,
     _current_vars,
-    _safe_error,
     anthropic_signed_in,
     check_provider,
-    detected_providers as _detected_providers,
     google_signed_in,
-    needs_setup,
     save_secret,
     setup_config,
     write_vars,
 )
+from modulus.core.setup_detect import (
+    _safe_error as _safe_error,
+)
+from modulus.core.setup_detect import (
+    detected_providers as _detected_providers,
+)
+from modulus.core.setup_detect import (
+    needs_setup as needs_setup,
+)
 
 
-def detected_providers() -> List[str]:
+def detected_providers() -> list[str]:
     return _detected_providers(
         anthropic_signed_in_fn=anthropic_signed_in,
         google_signed_in_fn=google_signed_in,
@@ -56,7 +62,7 @@ class Ask:
                  say: Callable[[str], None] = print):
         self.read, self.secret, self.say = read, secret, say
 
-    def choice(self, question: str, options: List[str], default: int = 1) -> int:
+    def choice(self, question: str, options: list[str], default: int = 1) -> int:
         """One of the options, by number (1-based)."""
         self.say(question)
         for n, option in enumerate(options, 1):
@@ -69,7 +75,7 @@ class Ask:
                 return int(answer)
             self.say(f"  Type a number from 1 to {len(options)}")
 
-    def choices(self, question: str, options: List[str], default: List[int]) -> List[int]:
+    def choices(self, question: str, options: list[str], default: list[int]) -> list[int]:
         """Several of the options, by numbers separated by commas or spaces."""
         self.say(question)
         for n, option in enumerate(options, 1):
@@ -93,7 +99,7 @@ class Ask:
 # ---------------------------------------------------------------------------
 
 
-def ask_key(ask: Ask, root: Path, provider: str) -> Optional[str]:
+def ask_key(ask: Ask, root: Path, provider: str) -> str | None:
     """
     Ask where the provider's key is, check it works, and return the reference to record: "@env:NAME",
     "@file:path" or "@file:path#NAME" ("" for the provider's usual environment variable).
@@ -154,7 +160,7 @@ def ask_key(ask: Ask, root: Path, provider: str) -> Optional[str]:
                 return reference
             continue
         if not key:
-            ask.say(f"  That isn't set in this shell. Set it before running `modulus code`, or pick another way.")
+            ask.say("  That isn't set in this shell. Set it before running `modulus code`, or pick another way.")
             if ask.choice("  Keep it anyway?", ["No, choose again", "Yes, I'll set it"], 1) == 1:
                 continue
             return reference
@@ -168,7 +174,7 @@ def ask_key(ask: Ask, root: Path, provider: str) -> Optional[str]:
             return reference
 
 
-def ask_vertex(ask: Ask, current: Dict[str, str]) -> Dict[str, str]:
+def ask_vertex(ask: Ask, current: dict[str, str]) -> dict[str, str]:
     from modulus.cli.commands.init import gcp_project
 
     if not google_signed_in():
@@ -187,7 +193,7 @@ def ask_vertex(ask: Ask, current: Dict[str, str]) -> Dict[str, str]:
 # The questions
 # ---------------------------------------------------------------------------
 
-def run_setup(root: Path, ask: Optional[Ask] = None) -> Dict[str, str]:
+def run_setup(root: Path, ask: Ask | None = None) -> dict[str, str]:
     """Ask the setup questions and write the answers to <root>/modulus.toml. Returns what was written."""
     ask = ask or Ask()
     path = root / "modulus.toml"
@@ -203,7 +209,7 @@ def run_setup(root: Path, ask: Optional[Ask] = None) -> Dict[str, str]:
     default = [names.index(p) + 1 for p in detected] or [names.index("anthropic") + 1]
     picked = [names[n - 1] for n in ask.choices("Which providers do you want to use?", labels, default[:1])]
 
-    values: Dict[str, str] = {}
+    values: dict[str, str] = {}
     for provider in picked:
         if provider == "vertex":
             values.update(ask_vertex(ask, current))

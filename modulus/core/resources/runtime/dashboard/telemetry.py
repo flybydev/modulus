@@ -13,10 +13,11 @@ import shutil
 import socket
 import subprocess
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from collections.abc import Sequence
+from typing import Any
 
 
-def _fmt_bytes(num: Optional[float]) -> str:
+def _fmt_bytes(num: float | None) -> str:
     if num is None or num < 0:
         return "n/a"
     units = ("B", "KB", "MB", "GB", "TB")
@@ -28,7 +29,7 @@ def _fmt_bytes(num: Optional[float]) -> str:
     return f"{val:.1f} TB"
 
 
-def _fmt_rate(bps: Optional[float]) -> str:
+def _fmt_rate(bps: float | None) -> str:
     if bps is None or bps < 0:
         return "—"
     return f"{_fmt_bytes(bps)}/s"
@@ -53,7 +54,7 @@ def _clip(text: str, width: int) -> str:
 _SPARK_BLOCKS = "▁▂▃▄▅▆▇█"
 
 
-def _bar(pct: Optional[float], width: int = 10) -> str:
+def _bar(pct: float | None, width: int = 10) -> str:
     if pct is None:
         return ""
     clamped = max(0.0, min(100.0, pct))
@@ -65,7 +66,7 @@ def _sparkline(
     values: Sequence[float],
     width: int = 36,
     min_val: float = 0.0,
-    max_val: Optional[float] = 100.0,
+    max_val: float | None = 100.0,
 ) -> str:
     """Render a right-aligned Unicode block sparkline of recent samples."""
     width = max(4, width)
@@ -74,7 +75,7 @@ def _sparkline(
     recent = list(values)[-width:]
     hi = max_val if max_val is not None else max(max(recent), min_val + 1.0)
     span = max(1e-9, hi - min_val)
-    chars: List[str] = []
+    chars: list[str] = []
     n_blocks = len(_SPARK_BLOCKS) - 1
     for v in recent:
         norm = max(0.0, min(1.0, (float(v) - min_val) / span))
@@ -84,7 +85,7 @@ def _sparkline(
     return pad + "".join(chars)
 
 
-def _memory_stats() -> Tuple[Optional[int], Optional[int]]:
+def _memory_stats() -> tuple[int | None, int | None]:
     """Return (used_bytes, total_bytes) using OS-native probes with no third-party deps."""
     if sys.platform == "darwin":
         try:
@@ -96,7 +97,7 @@ def _memory_stats() -> Tuple[Optional[int], Optional[int]]:
                 ["vm_stat"], stderr=subprocess.DEVNULL, timeout=1.0
             ).decode()
             page_size = 4096
-            pages: Dict[str, int] = {}
+            pages: dict[str, int] = {}
             for line in vm_out.splitlines():
                 if "page size of" in line:
                     for tok in line.split():
@@ -118,8 +119,8 @@ def _memory_stats() -> Tuple[Optional[int], Optional[int]]:
 
     if os.path.exists("/proc/meminfo"):
         try:
-            info: Dict[str, int] = {}
-            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            info: dict[str, int] = {}
+            with open("/proc/meminfo", encoding="utf-8") as f:
                 for line in f:
                     if ":" in line:
                         key, rest = line.split(":", 1)
@@ -136,7 +137,7 @@ def _memory_stats() -> Tuple[Optional[int], Optional[int]]:
     return None, None
 
 
-def _network_stats() -> Dict[str, Any]:
+def _network_stats() -> dict[str, Any]:
     """Return local IP and cumulative RX/TX bytes when available."""
     ip = "127.0.0.1"
     try:
@@ -153,13 +154,13 @@ def _network_stats() -> Dict[str, Any]:
         except Exception:
             ip = "n/a"
 
-    rx_bytes: Optional[int] = None
-    tx_bytes: Optional[int] = None
+    rx_bytes: int | None = None
+    tx_bytes: int | None = None
     if os.path.exists("/proc/net/dev"):
         try:
             rx_total = 0
             tx_total = 0
-            with open("/proc/net/dev", "r", encoding="utf-8") as f:
+            with open("/proc/net/dev", encoding="utf-8") as f:
                 for line in f.readlines()[2:]:
                     if ":" not in line:
                         continue
@@ -202,7 +203,7 @@ def _network_stats() -> Dict[str, Any]:
     return {"ip": ip, "rx_bytes": rx_bytes, "tx_bytes": tx_bytes}
 
 
-def _gpu_stats() -> Optional[Dict[str, Any]]:
+def _gpu_stats() -> dict[str, Any] | None:
     """Return GPU utilization percent and name when available, or None."""
     if shutil.which("nvidia-smi"):
         try:
@@ -236,7 +237,7 @@ def _gpu_stats() -> Optional[Dict[str, Any]]:
 
     for path in sorted(glob.glob("/sys/class/drm/card*/device/gpu_busy_percent")):
         try:
-            with open(path, "r", encoding="utf-8") as f:
+            with open(path, encoding="utf-8") as f:
                 val = float(f.read().strip())
             return {"pct": max(0.0, min(100.0, val)), "name": "GPU"}
         except Exception:
@@ -245,7 +246,7 @@ def _gpu_stats() -> Optional[Dict[str, Any]]:
     return None
 
 
-def _battery_stats() -> Optional[Dict[str, Any]]:
+def _battery_stats() -> dict[str, Any] | None:
     """Return battery percentage and charging status when a battery is present, or None."""
     if sys.platform == "darwin":
         try:
@@ -280,12 +281,12 @@ def _battery_stats() -> Optional[Dict[str, Any]]:
 
     for cap_path in sorted(glob.glob("/sys/class/power_supply/BAT*/capacity")):
         try:
-            with open(cap_path, "r", encoding="utf-8") as f:
+            with open(cap_path, encoding="utf-8") as f:
                 pct = max(0.0, min(100.0, float(f.read().strip())))
             status_path = os.path.join(os.path.dirname(cap_path), "status")
             raw_status = ""
             if os.path.exists(status_path):
-                with open(status_path, "r", encoding="utf-8") as f:
+                with open(status_path, encoding="utf-8") as f:
                     raw_status = f.read().strip().lower()
             if raw_status == "charging":
                 status, charging = "chg", True
@@ -300,7 +301,7 @@ def _battery_stats() -> Optional[Dict[str, Any]]:
     return None
 
 
-def collect_machine_info() -> Dict[str, Any]:
+def collect_machine_info() -> dict[str, Any]:
     """Collect standard machine info (host, OS, CPU, GPU, RAM, disk, battery, network)."""
     cpus = os.cpu_count() or 1
     try:
