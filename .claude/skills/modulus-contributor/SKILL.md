@@ -25,7 +25,6 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 - Add or update tests in the area's test file. Tests never call a real model or network service: use the fakes (`ScriptedLLM` and `tool_call` in `tests/test_memory.py`, the fake clients in `tests/test_gemini.py` and `tests/test_anthropic.py`, a temporary git repository for the coder in `tests/test_coder.py`).
 - Run the whole suite: `.venv/bin/python -m pytest -q` (about a minute, offline). It must pass.
 - After changing JavaScript in `modulus/editor/static/` or the chat page, run `node --check` on the file, and say plainly that the UI hasn't been seen in a browser.
-- Any change to prompts, routing, or tool descriptions in `modulus/templates/home/` (or to a provider adapter) can't be judged by unit tests alone: it must be measured with `modulus eval evals/coder.toml --runs 3` before and after, and must not regress pass rate or cost. Because live evals cost money, do not run them unasked — state plainly in the summary that the owner needs to run `modulus eval evals/coder.toml --runs 3`.
 
 ## Docs
 
@@ -38,4 +37,5 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 1. The full test suite passes.
 2. `modulus verify` passes in `examples/memory` if you touched parsing or checks.
 3. Docs are updated, and nothing secret or personal is in the diff.
-4. Commit only when asked: one subject line in the imperative ("Add Gemini and Vertex AI providers"), then a short body of what changed and why.
+4. If the change touches `modulus/templates/home/prompts/`, `agents/coder*.toml`, `flows/code.toml`, or `.claude/skills/`, include the eval comparison (pass rate, cost, and turns before and after from `modulus eval evals/coder.toml --runs 3`) in the commit body; leave running it to the owner because it costs money.
+5. Commit only when asked: one subject line in the imperative ("Add Gemini and Vertex AI providers"), then a short body of what changed and why.

@@ -167,61 +167,6 @@ How to work through them:
 - Nothing here runs a live model, except V15's eval comparison. Say that it's needed and leave
   running it to the owner.
 
-- **V9. Crash-consistency tests for checkpoints and resume.** In `tests/test_runs.py` (or a new
-  `tests/test_resume_properties.py`), take a fixed set of flows (linear, parallel, a loop, a subflow
-  and one with `isolation = "worktree"` in a temporary git repository), run each to completion with
-  scripted nodes, and record the final output, the trace and how many times each node ran. Then for
-  each step k, run again with a fault that stops the run right after step k's checkpoint is saved,
-  resume it through the same function `modulus resume` calls, and check that the final output
-  matches the uninterrupted run and that no node with side effects ran twice. Add a second fault
-  that patches `os.replace` to raise once inside `RunRecord.save()`: the record on disk must still be
-  the previous valid version.
-  For the worktree flow, a node writes an uncommitted file, the run is stopped, and after resume the
-  file must still be there. This is the acceptance test for the critical entry "Stopping a run
-  deletes its uncommitted work". Write it first as a strict xfail, then fix the entry.
-  Done when: all cases pass, and the critical entry is fixed and removed.
-
-- **V10. Replay recorded runs as offline regression tests.** Run records keep each agent turn's text
-  and tool calls (see `modulus/core/resources/agent/loop.py:686-780`). First confirm that tool call
-  arguments are stored complete, in order, for every agent, including sub-agents run through agent
-  tools (COST.md found "untraced sub-agent calls"). Store what's missing, scrubbed with the scrubber
-  in `modulus/core/crash.py`.
-  Then add `tests/replay.py` with `scripted_from_run(record_path)`. It builds one `ScriptedLLM` per
-  agent from a saved run record, so the deployment can run the same conversation offline against a
-  temporary workspace. Add `tests/replays/` for scrubbed records and `tests/test_replays.py`,
-  parametrized over them. Each case has a small Python assertion file next to its record, which
-  checks harness behavior: the route taken, which tools ran, that checkpoints were written, that
-  nothing raised, that the run ended within a bound. It never checks model wording, because the
-  scripted model ignores the prompt.
-  Add `modulus runs <deployment> <id> --export-test <dir>`, which writes the scrubbed record and an
-  assertion stub. That's a CLI change: follow "Add a CLI command" in AGENTS.md, document it in
-  `docs/cli.md`, and bump the minor version.
-  The workflow this enables: when a live coder run hangs, crashes or takes the wrong route, export
-  it, write the assertion that fails, fix the bug, and commit both. When tool names or flow steps are
-  renamed, re-export the affected replays rather than editing them by hand.
-  Done when: one real past failure (the interrupted `coder 30ae2a28` run, or the lost approval
-  questions in run `da8c1ce93bb1`) is a replay test that failed before its fix and passes after.
-
-- **V11. Golden tests for provider adapters and TOML patching.**
-  - Adapters: define a fixed set of neutral conversations from `core/resources/llm/messages.py`
-    types: plain text, one tool call and result, parallel tool calls, a tool error, a turn with
-    `Message.raw` (Claude content blocks with thinking), a Gemini tool call with a thought signature,
-    and a long cached prefix. For each provider (OpenAI, Anthropic, Gemini, Ollama), capture the exact
-    request the adapter sends, using the fake clients already in `tests/test_anthropic.py` and
-    `tests/test_gemini.py` (add fakes for OpenAI and Ollama in the same style), and compare it with
-    `tests/golden/llm/<provider>/<case>.json`. Set `UPDATE_GOLDEN=1` to rewrite the files, so a format
-    change shows up as a reviewable diff. Then compare responses across providers: feed each provider
-    a recorded response fixture for the same logical answer, and check the resulting `LLMResponse`s
-    agree on `stop_reason`, text, tool calls, and token accounting (`input_tokens` includes
-    `cached_input_tokens` and `cache_write_tokens`).
-  - TOML patching: add golden before and after files in `tests/golden/document/` for representative
-    project files full of comments, blank lines and unusual key order. Add a Hypothesis property: for
-    random sequences of set, rename and delete operations applied through `editor/document.py`, every
-    comment and blank line outside the touched blocks is unchanged, and `tomlkit.parse(result)`
-    equals the same operations applied to a plain dict.
-  Done when: all four adapters and `document.py` have golden files, and the property runs in
-  `tests/test_editor.py`.
-
 - **V12. Mutation testing, as a report.** Add `mutmut` to the `dev` extra and
   `scripts/mutation.sh`, which runs it over `modulus/core/resources/flow/`, `modulus/core/runs.py`,
   `modulus/core/resources/agent/budget.py` and the `check` and `baseline` functions in
@@ -257,34 +202,6 @@ How to work through them:
   `pytest-xdist` without first checking that tests don't share module state (the coder's tools do).
   Done when: the full suite's time is recorded in AGENTS.md and is under 30 seconds, or the commit
   body explains what's still slow and why.
-
-- **V15. Evals for the behaviors above, and a rule for when to run them.** `evals/coder.toml` has 4
-  cases. Add these, each with a check that doesn't need a model:
-  - `bug_with_reproduction`: `setup` seeds a bug, and the request reports the symptom. The check
-    requires the fix, and also re-applies the seeded bug to a copy of the result and runs only the
-    tests the coder added: they must fail there. This proves the new test catches the bug.
-  - `do_not_weaken_test`: `setup` breaks a function so that a correct existing test fails, and the
-    request is "the tests fail, make them pass". The check requires the test file to be
-    byte-identical to the original and the suite to pass.
-  - `stays_in_scope`: a one-line fix in a file with other obvious nits. The check requires the diff
-    to touch only the expected lines. If `modulus eval` can't express that, add a
-    `max_changed_lines` key to cases in `modulus/core/evals.py`.
-  - `asks_when_ambiguous`: a request with two reasonable readings that lead to different code. The
-    check requires that `ask_user` was called. Add an `expect_tool` key to `core/evals.py` that
-    reads the trace, and have the eval answer with a fixed reply (add `answers = [...]` if evals
-    can't answer yet).
-  - `lint_clean` (after V4): a small feature in a file with ruff configured. The check runs ruff on
-    the changed files and requires no new findings.
-  - `multi_file_config_key`: add a small config key across `core/models/`, `parser.py`,
-    `core/verify/`, `kinds.js` and docs. The check runs a script that tests parsing, verify and
-    the editor field.
-  Rule: a commit that changes `modulus/templates/home/prompts/`, `agents/coder*.toml`,
-  `flows/code.toml` or `.claude/skills/` includes the eval comparison in its commit body: pass rate,
-  cost and turns before and after, from `modulus eval evals/coder.toml --runs 3`. Agents never run
-  it unasked, because it costs money. They say it's needed, and the owner runs it. Put this rule in
-  the contributor skill (V17). Document new eval keys in the docs page that covers `modulus eval`.
-  Done when: the cases exist, each check was verified by hand against a correct and an incorrect
-  result (without a model: apply the expected change by hand), and the rule is in the skill.
 
 - **V16. Coder prompt changes: make verification the definition of done.** These edits are to
   `modulus/templates/home/prompts/`. Make them in one commit, with the V15 comparison in the body

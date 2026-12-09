@@ -218,6 +218,8 @@ def _tools_called(trace: list[dict[str, Any]]) -> set[str]:
                     names.add(str(call["name"]))
             if step.get("trace"):
                 walk_steps(step["trace"])
+            if step.get("subagents"):
+                walk_steps(step["subagents"])
 
     for node in trace:
         if isinstance(node, dict):

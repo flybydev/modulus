@@ -256,6 +256,12 @@ expect_tool = "ask_user"
     assert heard == ["option A", "yes", "yes"]
     assert not did_not_ask["passed"] and "tool 'ask_user' was not called" in did_not_ask["failed"][0]
 
+    # Tools invoked inside nested sub-agents (AgentTool) are also found
+    from modulus.core.evals import Case, grade
+    sub_case = Case("sub", "x", expect_tool=["ask_user"])
+    sub_trace = [{"steps": [{"subagents": [{"tool_calls": [{"name": "ask_user"}]}]}]}]
+    assert grade(sub_case, "ok", None, sub_trace)["passed"]
+
 
 def test_the_coder_eval_in_this_repository_loads():
     spec = load_eval(Path(__file__).resolve().parents[1] / "evals" / "coder.toml")
