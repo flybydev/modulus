@@ -104,12 +104,13 @@ cd examples/memory && modulus verify      # check a project without running it
 ```
 
 - Tests never call a real model or network service (enforced by `tests/conftest.py::no_network`). They use fakes: a scripted LLM and a
-  bag-of-words embedder in `tests/fakes.py`, fake Gemini and Anthropic clients (and a local
+  bag-of-words embedder in `tests/fakes.py`, fault-injecting fakes and bounded-execution helpers in
+  `tests/faults.py`, fake Gemini and Anthropic clients (and a local
   stand-in for the Anthropic API) in `tests/test_gemini.py` and `tests/test_anthropic.py`, a
   temporary git repository for the coder in `tests/test_coder.py`, and a temporary folder for run
   checkpoints (`tests/conftest.py`). Follow that pattern. Live model runs cost money: do them only
   when asked, against a copy of a repository, not the working tree.
-- One test file per area: `test_flow.py`, `test_nodes.py`, `test_subflows.py`, `test_editor.py`,
+- One test file per area: `test_flow.py`, `test_flow_properties.py`, `test_faults.py`, `test_nodes.py`, `test_subflows.py`, `test_editor.py`,
   `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and Flow),
   `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
   `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,
