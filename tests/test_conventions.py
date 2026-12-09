@@ -1,0 +1,277 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Repository convention checks enforced as tests instead of prose in AGENTS.md.
+
+Each test fails with one sentence naming the file, the line and the fix, matching
+the style of `modulus verify`.
+"""
+
+import ast
+import socket
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+HASH_HEADER = [
+    "# This Source Code Form is subject to the terms of the Mozilla Public",
+    "# License, v. 2.0. If a copy of the MPL was not distributed with this",
+    "# file, You can obtain one at https://mozilla.org/MPL/2.0/.",
+]
+JS_BLOCK_HEADER = [
+    "/* This Source Code Form is subject to the terms of the Mozilla Public",
+    " * License, v. 2.0. If a copy of the MPL was not distributed with this",
+    " * file, You can obtain one at https://mozilla.org/MPL/2.0/. */",
+]
+JS_LINE_HEADER = [
+    "// This Source Code Form is subject to the terms of the Mozilla Public",
+    "// License, v. 2.0. If a copy of the MPL was not distributed with this",
+    "// file, You can obtain one at https://mozilla.org/MPL/2.0/.",
+]
+
+# Files that legitimately do not carry the MPL 2.0 header.
+LICENSE_ALLOWLIST: dict[str, str] = {
+    "modulus/__init__.py": "empty package marker",
+    "modulus/core/__init__.py": "empty package marker",
+    "modulus/core/resources/__init__.py": "empty package marker",
+    "modulus/editor/__init__.py": "empty package marker",
+    "tests/__init__.py": "empty package marker",
+    ".modulus/skills/agent-ready/assets/quality-gate-test-template.sh": "third-party installed skill asset",
+    ".modulus/skills/codebase-readiness/scripts/recon.sh": "third-party installed skill asset",
+}
+
+# Paths allowed to contain emoji characters (e.g. third-party skills or emoji test fixtures).
+EMOJI_ALLOWLIST_PREFIXES: tuple[tuple[str, str], ...] = (
+    (".modulus/skills/", "third-party installed skills"),
+)
+
+# Unicode BMP code points in U+2600..U+27BF and U+2B00..U+2BFF that have
+# Emoji_Presentation=Yes (so TUI glyphs like ✓, ✗, ✕, ✻, ❯, ⚠, arrows and
+# box-drawing characters are not flagged).
+_BMP_EMOJI_PRESENTATION = frozenset({
+    0x2614, 0x2615, 0x2648, 0x2649, 0x264A, 0x264B, 0x264C, 0x264D, 0x264E,
+    0x264F, 0x2650, 0x2651, 0x2652, 0x2653, 0x267F, 0x2693, 0x26A1, 0x26AA,
+    0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26D4, 0x26EA, 0x26F2,
+    0x26F3, 0x26F5, 0x26FA, 0x26FD, 0x2705, 0x270A, 0x270B, 0x2728, 0x274C,
+    0x274E, 0x2753, 0x2754, 0x2755, 0x2757, 0x2795, 0x2796, 0x2797, 0x27B0,
+    0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B55,
+})
+
+# Existing TOML writers outside modulus/editor/document.py.
+TOML_WRITE_ALLOWLIST: dict[str, str] = {
+    "modulus/cli/commands/code.py": "scaffolds a new home modulus.toml on first run",
+    "modulus/cli/commands/flow.py": "scaffolds a new home modulus.toml on first run",
+    "modulus/cli/commands/init.py": "scaffolds a new project modulus.toml",
+    "modulus/core/setup_detect.py": "legacy setup writer; should move to editor/document.py",
+    "modulus/templates/home/functions/code_tools/shell.py": "writes coder config; should move to editor/document.py",
+}
+
+# Reviewed print/logging/warn calls whose argument names contain a sensitive substring
+# (such as `token`) but refer to non-secret values (such as LLM token counts).
+SECRETS_LOG_ALLOWLIST: dict[tuple[str, str], str] = {
+    ("modulus/core/resources/agent/loop.py", "tokens"): "LLM token count, not a secret",
+    ("modulus/core/resources/agent/loop.py", "input_tokens"): "LLM input token count, not a secret",
+}
+
+SENSITIVE_SUBSTRINGS = ("api_key", "token", "secret", "password")
+LOG_METHODS = frozenset({"debug", "info", "warning", "warn", "error", "exception", "critical", "log"})
+
+
+def _tracked_files() -> list[str]:
+    out = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True)
+    return [line for line in out.splitlines() if line]
+
+
+def _is_emoji_char(ch: str) -> bool:
+    cp = ord(ch)
+    if 0x1F000 <= cp <= 0x1FAFF:
+        return True
+    if cp == 0xFE0F:
+        return True
+    if cp in _BMP_EMOJI_PRESENTATION:
+        return True
+    return False
+
+
+def _find_emoji_in_text(text: str) -> tuple[int, str] | None:
+    for lineno, line in enumerate(text.splitlines(), 1):
+        for i, ch in enumerate(line):
+            if _is_emoji_char(ch):
+                return lineno, ch
+            if ch == "\u200d" and 0 < i < len(line) - 1:
+                if _is_emoji_char(line[i - 1]) or _is_emoji_char(line[i + 1]):
+                    return lineno, ch
+    return None
+
+
+def _check_license_header(rel: str, text: str) -> str | None:
+    lines = text.splitlines()
+    if rel.endswith(".js"):
+        if lines[:3] != JS_BLOCK_HEADER and lines[:3] != JS_LINE_HEADER:
+            return (
+                f"{rel}:1 is missing the MPL 2.0 license header: "
+                "add the three-line MPL 2.0 comment block at the top of the file."
+            )
+        return None
+    start = 1 if lines and lines[0].startswith("#!") else 0
+    if lines[start:start + 3] != HASH_HEADER:
+        return (
+            f"{rel}:{start + 1} is missing the MPL 2.0 license header: "
+            "add the three-line MPL 2.0 comment header at the top of the file."
+        )
+    return None
+
+
+def _check_toml_writes(rel: str, src: str) -> list[str]:
+    tree = ast.parse(src, filename=rel)
+    problems: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if isinstance(fn, ast.Attribute) and fn.attr in ("dump", "dumps"):
+            if isinstance(fn.value, ast.Name) and fn.value.id == "tomlkit":
+                problems.append(
+                    f"{rel}:{node.lineno} calls tomlkit.{fn.attr} directly: "
+                    "route TOML writes through modulus/editor/document.py so comments and formatting survive."
+                )
+        elif isinstance(fn, ast.Attribute) and fn.attr == "write_text":
+            seg = ast.get_source_segment(src, fn.value) or ""
+            if ".toml" in seg:
+                problems.append(
+                    f"{rel}:{node.lineno} writes a .toml file via write_text(): "
+                    "route TOML writes through modulus/editor/document.py so comments and formatting survive."
+                )
+    return problems
+
+
+def _sensitive_names_in(node: ast.AST) -> list[str]:
+    found: list[str] = []
+    for sub in ast.walk(node):
+        if isinstance(sub, ast.Name):
+            low = sub.id.lower()
+            if any(k in low for k in SENSITIVE_SUBSTRINGS):
+                found.append(sub.id)
+        elif isinstance(sub, ast.Attribute):
+            low = sub.attr.lower()
+            if any(k in low for k in SENSITIVE_SUBSTRINGS):
+                found.append(sub.attr)
+    return found
+
+
+def _check_secrets_logged(rel: str, src: str) -> list[str]:
+    tree = ast.parse(src, filename=rel)
+    problems: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        is_log = False
+        if isinstance(fn, ast.Name) and fn.id in ("print", "warn"):
+            is_log = True
+        elif isinstance(fn, ast.Attribute) and fn.attr in LOG_METHODS:
+            if isinstance(fn.value, ast.Name) and fn.value.id in ("logging", "logger", "log"):
+                is_log = True
+        if not is_log:
+            continue
+        hits: list[str] = []
+        for arg in node.args:
+            hits.extend(_sensitive_names_in(arg))
+        for kw in node.keywords:
+            hits.extend(_sensitive_names_in(kw.value))
+        for name in sorted(set(hits)):
+            if (rel, name) in SECRETS_LOG_ALLOWLIST:
+                continue
+            problems.append(
+                f"{rel}:{node.lineno} logs or prints '{name}': "
+                "scrub secrets before logging, or add a reviewed entry to SECRETS_LOG_ALLOWLIST."
+            )
+    return problems
+
+
+def test_license_header():
+    problems: list[str] = []
+    for rel in _tracked_files():
+        if rel in LICENSE_ALLOWLIST:
+            continue
+        is_py = rel.endswith(".py") and (
+            rel.startswith("modulus/") or rel.startswith("tests/") or rel.startswith("scripts/")
+        )
+        is_js = rel.endswith(".js") and (
+            rel.startswith("modulus/editor/static/")
+            or rel.startswith("modulus/core/resources/runtime/static/")
+        )
+        is_sh = rel.endswith(".sh")
+        if not (is_py or is_js or is_sh):
+            continue
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        err = _check_license_header(rel, path.read_text(encoding="utf-8", errors="replace"))
+        if err:
+            problems.append(err)
+    assert not problems, "\n".join(problems)
+
+
+def test_no_emojis():
+    problems: list[str] = []
+    for rel in _tracked_files():
+        if any(rel.startswith(prefix) for prefix, _ in EMOJI_ALLOWLIST_PREFIXES):
+            continue
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        hit = _find_emoji_in_text(text)
+        if hit is not None:
+            lineno, ch = hit
+            problems.append(
+                f"{rel}:{lineno} contains emoji character U+{ord(ch):04X}: "
+                "remove the emoji (use plain text instead)."
+            )
+    assert not problems, "\n".join(problems)
+
+
+def test_toml_writes_go_through_document():
+    problems: list[str] = []
+    for rel in _tracked_files():
+        if not rel.startswith("modulus/") or not rel.endswith(".py"):
+            continue
+        if rel == "modulus/editor/document.py" or rel in TOML_WRITE_ALLOWLIST:
+            continue
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        problems.extend(_check_toml_writes(rel, path.read_text(encoding="utf-8")))
+    assert not problems, "\n".join(problems)
+
+
+def test_no_secrets_logged():
+    problems: list[str] = []
+    for rel in _tracked_files():
+        if not rel.startswith("modulus/") or not rel.endswith(".py"):
+            continue
+        path = ROOT / rel
+        if not path.is_file():
+            continue
+        problems.extend(_check_secrets_logged(rel, path.read_text(encoding="utf-8")))
+    assert not problems, "\n".join(problems)
+
+
+def test_no_network_blocks_external_sockets():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        with pytest.raises(RuntimeError, match="Tests must not make network connections"):
+            s.connect(("1.1.1.1", 80))
+        with pytest.raises(RuntimeError, match="Tests must not make network connections"):
+            s.connect_ex(("1.1.1.1", 80))
+    finally:
+        s.close()

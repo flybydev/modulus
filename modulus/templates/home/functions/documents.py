@@ -1,3 +1,7 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
 """
 Tools for reading documents, for any agent: PDFs, Word files (.docx) and text files, anywhere on
 this computer. Give an agent `functions/documents.read_document` (and `find_documents`) as tools.

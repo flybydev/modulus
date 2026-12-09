@@ -96,7 +96,7 @@ scripts/check.sh                          # lint and full test suite: run this b
 cd examples/memory && modulus verify      # check a project without running it
 ```
 
-- Tests never call a real model or network service. They use fakes: a scripted LLM and a
+- Tests never call a real model or network service (enforced by `tests/conftest.py::no_network`). They use fakes: a scripted LLM and a
   bag-of-words embedder in `tests/fakes.py`, fake Gemini and Anthropic clients (and a local
   stand-in for the Anthropic API) in `tests/test_gemini.py` and `tests/test_anthropic.py`, a
   temporary git repository for the coder in `tests/test_coder.py`, and a temporary folder for run
@@ -109,7 +109,7 @@ cd examples/memory && modulus verify      # check a project without running it
   `test_terminal_input.py`, `test_terminal_commands.py`, `test_terminal_parallel.py`,
   `test_terminal_btw.py`, `test_dashboard.py` (with shared helpers in `tests/tui_helpers.py`),
   `test_crash.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
-  `test_skills.py`, `test_gemini.py`, `test_anthropic.py`.
+  `test_skills.py`, `test_gemini.py`, `test_anthropic.py`, `test_conventions.py`.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
 - The `modulus` command on a developer's machine may be installed into a different Python than
@@ -117,28 +117,22 @@ cd examples/memory && modulus verify      # check a project without running it
 
 ## Conventions
 
-- **License header.** Every source file starts with the three-line MPL 2.0 header. Copy it from any
-  existing file.
+- **License header.** Every source file starts with the three-line MPL 2.0 header (`tests/test_conventions.py::test_license_header`).
 - **Comments say why.** Short, plain sentences above the code they explain, about intent, limits
   and surprising behavior, not a restatement of the line. Module docstrings explain the concept
   (see `flow.py`, `runs.py`, `document.py`). Match the density of the surrounding code.
 - **Names and shapes.** Config dataclasses in `core/models/` keep known keys as fields and pass
   everything else through `params`. Runtime classes take `(provider, model, params)` or similar and
   read options from `params`. Look at a sibling class before writing a new one, and mirror it.
-- **Secrets.** Never print, log or commit a key. Settings record where a key is (`@env:`, `@file:`),
-  not the key; the setup writes typed keys to an owner-only file, and the coder asks before reading
-  files that hold secrets. Error messages that might contain a key go through a scrubber.
+- **Secrets.** Never print, log or commit a key (`tests/test_conventions.py::test_no_secrets_logged`); record where a key is (`@env:`, `@file:`) and scrub error messages that might contain one.
 - **Errors users can act on.** Config problems are reported by `verify.py` as one sentence naming
   the file, the block and the fix ("LLM 'x' references non-existent provider 'y': add a
   [provider.y] block"). Runtime warnings print as `[modulus] warning: ...`.
 - **Few dependencies.** The editor and chat page are plain JavaScript with no build step and no
   libraries (DOM built with the `h()` helper in `state.js`). PDF output is hand-written. Add a Python
   dependency only when it's the provider's own SDK or clearly unavoidable.
-- **Editing TOML.** The editor never rewrites a file wholesale. `editor/document.py` patches only the
-  blocks that changed, so comments, blank lines and key order survive. Code that writes project
-  files should go through it.
-- **Docs.** Plain, direct prose in full sentences, written for users. No emojis anywhere: in
-  docs, code, comments, commit messages or UI text. A change in behavior updates the page in `docs/`
+- **Editing TOML.** Write project TOML files through `editor/document.py` so comments and formatting survive (`tests/test_conventions.py::test_toml_writes_go_through_document`).
+- **Docs.** Plain, direct prose in full sentences, written for users; no emojis anywhere (`tests/test_conventions.py::test_no_emojis`). A change in behavior updates the page in `docs/`
   (or the README's `modulus code` section) that describes it, `examples/` if they use it, and `ROADMAP.md` if it finishes or changes an item.
 - **Commits.** One subject line in the imperative ("Add Gemini and Vertex AI providers"), then a
   short body of what changed and why.
