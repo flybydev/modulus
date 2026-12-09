@@ -12,4 +12,5 @@ else
 fi
 
 "$PYTHON" -m ruff check modulus tests scripts
+"$PYTHON" -m pyright
 "$PYTHON" -m pytest -q

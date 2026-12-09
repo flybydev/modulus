@@ -39,6 +39,15 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 - **Document reading edge cases (`modulus/core/documents.py:53, 78-82`).** `read_pages()` reads files with `path.read_bytes()` without a size limit, and `_pdf_pages()` on macOS does not convert `TimeoutExpired` or `JSONDecodeError` into `DocumentError`.
 - **Tool validation and schema edge cases (`modulus/core/resources/tool.py:132-136, 263-268`).** `_validate()` does not retry `"3.14"` as `float` when `allowed` is `["integer", "number"]`, and `type_to_schema` for `tuple[T1, T2]` only inspects `args[0]`.
 - **`/btw <question>` response is hard to read and unclear how to clear.** The response shows up at the bottom of the screen with only two lines, making it impossible to see the full response, and it's not clear how to dismiss/clear it once asked.
+- **Pyright excludes (`pyproject.toml` `[tool.pyright].exclude`).** Type checking (`pyright`, `typeCheckingMode = "basic"`) currently runs on `modulus/core/` (excluding the areas below). Shrink this list over time:
+  - `modulus/templates/home/functions`: runtime `code_tools` imports via `sys.path`.
+  - `modulus/core/resources/runtime/terminal`: ~306 errors (mixin `self` attribute access across `parallel.py`, `commands.py`, `input.py`, `btw.py`, `ask.py`).
+  - `modulus/core/resources/agent/loop.py`: ~51 errors.
+  - `modulus/core/pdf`: ~25 errors.
+  - `modulus/cli`: ~22 errors.
+  - `modulus/editor`: ~20 errors.
+  - `modulus/core/resources/runtime/fastapi_runtime.py`: ~10 errors.
+  - `tests`: ~290 errors (fakes, mocks, and dynamic fixtures).
 
 ## Missing features
 

@@ -45,7 +45,7 @@ Repository = "https://github.com/flybydev/modulus"
 Issues = "https://github.com/flybydev/modulus/issues"
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.9"]
+dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.9", "pyright>=1.1"]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
@@ -68,3 +68,20 @@ line-length = 120
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
 ignore = ["E501"]
+
+[tool.pyright]
+typeCheckingMode = "basic"
+pythonVersion = "3.11"
+include = ["modulus", "tests"]
+exclude = [
+    # Its code_tools imports resolve only at run time via sys.path
+    "modulus/templates/home/functions",
+    # Deferred areas (tracked in ISSUES.md under Pyright excludes)
+    "modulus/core/resources/runtime/terminal",
+    "modulus/core/resources/runtime/fastapi_runtime.py",
+    "modulus/core/resources/agent/loop.py",
+    "modulus/core/pdf",
+    "modulus/cli",
+    "modulus/editor",
+    "tests",
+]
