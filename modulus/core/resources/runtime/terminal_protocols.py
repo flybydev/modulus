@@ -96,6 +96,7 @@ class TerminalReports:
         self._last = None
         self._last_at = 0.0
         self._pending = None
+        self._timer: threading.Timer | None = None
         # Taken out of the environment so programs the chat starts (the coder's commands) never see it
         self._token = os.environ.pop(RESUME_TOKEN, None)
 
@@ -122,10 +123,15 @@ class TerminalReports:
             wait = MIN_INTERVAL - (now - self._last_at)
             if not force and self._last and self._last[0] == state and wait > 0:
                 self._pending = report
-                timer = threading.Timer(wait, self._flush)
-                timer.daemon = True
-                timer.start()
+                if self._timer is None or not self._timer.is_alive():
+                    timer = threading.Timer(wait, self._flush)
+                    timer.daemon = True
+                    self._timer = timer
+                    timer.start()
                 return
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
             self._send(report, now)
 
     def _send(self, report, now: float) -> None:
@@ -135,6 +141,7 @@ class TerminalReports:
 
     def _flush(self) -> None:
         with self.lock:
+            self._timer = None
             if self._pending is not None and self._pending != self._last:
                 self._send(self._pending, time.monotonic())
             self._pending = None
@@ -142,6 +149,9 @@ class TerminalReports:
     def clear_status(self) -> None:
         if self.on:
             with self.lock:
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
                 self._last, self._pending = None, None
                 self._write("\x1b]7501;state=clear\x1b\\")
 

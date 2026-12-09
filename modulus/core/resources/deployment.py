@@ -111,6 +111,7 @@ class Deployment:
         # deployment's earlier versions too, which may still be finishing a request.
         self.runs: dict[str, Event] = runs if runs is not None else {}
         self._runs_lock = threading.Lock()
+        self._file_lock = threading.Lock()
 
     def nodes_of(self, *types: str) -> list[NodeConfig]:
         return [n for n in self.config.nodes.values() if n.type in types]
@@ -261,9 +262,10 @@ class Deployment:
 
         if node.type == "file":
             path = self.file_path(node)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a" if node.params.get("append") else "w", encoding="utf-8") as f:
-                f.write(value + ("\n" if node.params.get("append") else ""))
+            with self._file_lock:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("a" if node.params.get("append") else "w", encoding="utf-8") as f:
+                    f.write(value + ("\n" if node.params.get("append") else ""))
             print(f"[modulus] {node.name}: wrote {path}")
             return
 

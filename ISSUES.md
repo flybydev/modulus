@@ -60,12 +60,10 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   `coder_review.toml`, with no `[vars]` entry or environment override. Budget limits need more
   robust handling and customization options exposed through `modulus code`.
 - **`AgentTool._run_in_worktree()` silently falls back to the main workspace (`modulus/core/resources/agent/subagent.py:118-119`).** If `git rev-parse --show-toplevel` fails, it runs the sub-agent in the main workspace instead of raising an error, bypassing `isolation = "worktree"`.
-- **Unbounded caches and concurrent file writes in deployment and flow (`modulus/core/resources/deployment.py:71-76, 252-265`; `modulus/core/resources/flow/graph.py:14-23`).** `SessionLocks._locks` and `_functions` never evict old entries (`_functions` is also unsynchronized), and `Deployment._receive()` writes to `file` nodes without a lock so concurrent requests can interleave or overwrite each other.
-- **Fixed `.tmp` path in `RunRecord.save()` (`modulus/core/runs.py:63`).** Using `self.path.with_suffix(".tmp")` instead of a unique temp file can collide under concurrent saves to the same run record.
+- **Unbounded caches in deployment and flow (`modulus/core/resources/deployment.py:71-76`; `modulus/core/resources/flow/graph.py:14-23`).** `SessionLocks._locks` and `_functions` never evict old entries (`_functions` is also unsynchronized).
 - **Ollama client socket leaks (`modulus/core/resources/provider/ollama_provider.py:45`; `modulus/core/resources/llm/ollama_llm.py:91`).** `list_models()` allocates a new `ollama.Client` without closing it, and `OllamaLLM.chat()` leaks a newly allocated client when `timeout` is set without `cancel`.
 - **`OpenAIProvider` passes empty string `api_key` (`modulus/core/resources/provider/openai_provider.py:20`).** Unlike `AnthropicProvider` (`self.api_key or None`), `OpenAIProvider` passes `""` directly to `OpenAI(...)` when an env var is empty.
 - **`embed_batch([])` sends empty requests (`modulus/core/resources/embedding/openai_embedding.py:24-29`, `gemini_embedding.py:20-25`, `ollama_embedding.py:20-25`).** Empty text lists are not short-circuited and are sent to providers, which reject them with 400 errors.
-- **Unbounded `threading.Timer` spawning in `TerminalReports.status()` (`modulus/core/resources/runtime/terminal_protocols.py:125-127`).** Repeated status updates within `MIN_INTERVAL` spawn a new timer thread on every call without cancelling the previous timer.
 - **Unhandled malformed JSON/input in runtime and editor routes (`modulus/core/resources/runtime/fastapi_runtime.py:387`; `modulus/editor/server.py:314-317, 371`; `modulus/editor/document.py:184-185`).** `add_to_memory` raises 500 on invalid or non-object JSON; `Project.rename()` does not check if the source exists; `Project.create(..., copy=...)` does not validate `copy` or check existence; `to_item()` does not catch `tomlkit` `ParseError` on invalid `$toml` values.
 - **Shared memory scoping (`modulus/core/build.py:29, 177, 196`).** `_shared_conversations` is a process-global dict not scoped by project root.
 - **Document reading edge cases (`modulus/core/documents.py:52, 77-80`).** `read_pages()` reads files with `path.read_bytes()` without a size limit, and `_pdf_pages()` on macOS does not convert `TimeoutExpired` or `JSONDecodeError` into `DocumentError`.
@@ -183,26 +181,6 @@ How to work through them:
   version bump for them is minor.
 - Nothing here runs a live model, except V15's eval comparison. Say that it's needed and leave
   running it to the owner.
-
-- **V8. A fault-injection harness, and a test for each concurrency entry above.** Add
-  `tests/faults.py` with:
-  - Fake tools, LLMs and nodes that can hang (block on an `Event` until the test releases it), raise,
-    return slowly or return malformed output.
-  - `cancel_after(event, seconds)`.
-  - `assert_returns_within(fn, seconds)`, which runs `fn` in a daemon thread and, if it doesn't
-    return in time, fails with every thread's stack (`sys._current_frames()` and
-    `traceback.format_stack`), so a deadlock shows where it's stuck instead of hanging the suite.
-  Also add an autouse fixture in `tests/conftest.py` that calls `faulthandler.dump_traceback_later(120)`
-  for each test and cancels it afterwards, as a backstop for any test that hangs. This uses only the
-  standard library, so no `pytest-timeout`.
-  Then add one test per entry above, each landing with its fix or as a strict xfail naming the entry
-  (`tests/test_watchdog.py` already covers `_run_node()` cancelling during `step.timeout`,
-  compaction stopping on a stall, and a hung tool): `TerminalReports.status()` called 100 times
-  within `MIN_INTERVAL` leaves at most one live timer thread (count with `threading.enumerate()`);
-  10 threads calling `RunRecord.save()` on the same record leave valid JSON and raise nothing; and
-  `Deployment._receive()` writing to a `file` node from 10 threads loses no lines.
-  Done when: every concurrency and cancellation entry in Warnings has a test that fails without its
-  fix, and each entry is either fixed and removed from this file or linked to its xfail test.
 
 - **V9. Crash-consistency tests for checkpoints and resume.** In `tests/test_runs.py` (or a new
   `tests/test_resume_properties.py`), take a fixed set of flows (linear, parallel, a loop, a subflow

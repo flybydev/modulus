@@ -22,6 +22,8 @@ newest `keep_runs` (under [deployment]) are kept, so `modulus runs` can show wha
 import builtins
 import json
 import os
+import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -44,6 +46,7 @@ class RunRecord:
     def __init__(self, path: Path, data: dict[str, Any]):
         self.path = path
         self.data = data
+        self._lock = threading.Lock()
 
     @property
     def id(self) -> str:
@@ -58,14 +61,34 @@ class RunRecord:
         return status
 
     def save(self) -> None:
-        self.data["updated"] = time.time()
+        with self._lock:
+            self.data["updated"] = time.time()
+            payload = json.dumps(self.data, ensure_ascii=False, default=str)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(self.data, ensure_ascii=False, default=str), encoding="utf-8")
-        temporary.replace(self.path)
+        tmp_path: str | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=self.path.parent,
+                prefix=f".{self.path.stem}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp:
+                tmp_path = tmp.name
+                tmp.write(payload)
+            os.replace(tmp_path, self.path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     def set(self, **values) -> None:
-        self.data.update(values)
+        with self._lock:
+            self.data.update(values)
         self.save()
 
     def remove(self) -> None:

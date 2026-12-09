@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import faulthandler
 import ipaddress
 import os
 import socket
@@ -74,3 +75,13 @@ def a_google_cloud_project(monkeypatch, tmp_path_factory):
 def clean_modulus_cwd(monkeypatch):
     """Tests must not inherit MODULUS_CWD from a parent `modulus code` process."""
     monkeypatch.delenv("MODULUS_CWD", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def dump_tracebacks_on_hang():
+    """Backstop for any test that hangs: dump all thread stacks after 120s."""
+    faulthandler.dump_traceback_later(120)
+    try:
+        yield
+    finally:
+        faulthandler.cancel_dump_traceback_later()
