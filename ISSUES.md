@@ -117,6 +117,9 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   rigor/scope.
 - **No full UI test harness using Rex.** Build a full test harness for UI so that `modulus` and
   `modulus code` can test UI changes end-to-end using Rex.
+- **No interactive `/budget` UI in `modulus code` for budget settings.** `/budget` with no
+  parameters should bring up a more robust, easier-to-use UI to view and control each individual
+  agent, flow, and tool budget.
 - **No `release` skill for this repository.** Releasing (choosing the SemVer bump, checking
   `pyproject.toml` against `git tag -l 'v*'`, bumping the version, tagging `main`, and never pushing
   the tag unless asked) is written as prose under "Versioning" in AGENTS.md. Agents work it out again
