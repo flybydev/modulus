@@ -4,6 +4,7 @@
 
 import os
 import re
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -11,16 +12,24 @@ from modulus.core.models.flow import EXIT, ConditionConfig, EdgeConfig, FlowConf
 from modulus.core.nodes.text import as_text, json_path, loads_loose
 
 # Condition functions by (path, file modification time), so an edited file is loaded again
+_FUNCTIONS_MAX = 256
 _functions: dict[tuple[str, float], Callable] = {}
+_functions_lock = threading.Lock()
 
 
 def _condition_function(path: str) -> Callable:
     from modulus.core.build import load_function
     module = path.rsplit(".", 1)[0] + ".py"
     key = (path, os.path.getmtime(module) if os.path.isfile(module) else 0.0)
-    if key not in _functions:
-        _functions[key] = load_function(path)
-    return _functions[key]
+    with _functions_lock:
+        fn = _functions.get(key)
+    if fn is not None:
+        return fn
+    loaded = load_function(path)
+    with _functions_lock:
+        if len(_functions) >= _FUNCTIONS_MAX and key not in _functions:
+            _functions.pop(next(iter(_functions)))
+        return _functions.setdefault(key, loaded)
 
 
 def _compare(actual: Any, op: str, expected: Any) -> bool:

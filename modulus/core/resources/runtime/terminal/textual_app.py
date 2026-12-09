@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from typing import Any
 
 from rich.console import Console, Group
@@ -164,6 +165,8 @@ class ModulusTerminalApp(App[bool]):
         self._interrupted_at: float = 0.0
         self._active_event: Any = None
         self._pending_question: dict[str, Any] | None = None
+        self._question_queue: deque[dict[str, Any]] = deque()
+        self._question_lock = threading.Lock()
         self._question_buf: str = ""
         self._busy_lock = threading.Lock()
         self._worker_busy = False
@@ -296,9 +299,13 @@ class ModulusTerminalApp(App[bool]):
         self._refresh_bottom()
 
     def request_user_answer(self, asked: dict[str, Any]) -> None:
-        """Display an ask_user prompt in the docked area until answered."""
-        self._pending_question = asked
-        self._question_buf = ""
+        """Display an ask_user prompt in the docked area until answered (queuing concurrent prompts)."""
+        with self._question_lock:
+            if self._pending_question is None:
+                self._pending_question = asked
+                self._question_buf = ""
+            else:
+                self._question_queue.append(asked)
         if threading.get_ident() == self._main_thread_id:
             self._refresh_bottom()
         else:
@@ -306,6 +313,41 @@ class ModulusTerminalApp(App[bool]):
                 self.post_message(self._RefreshBottom())
             except Exception:
                 pass
+
+    def _resolve_pending_question(self, answer: str) -> None:
+        """Answer the current question and advance to the next queued question, if any."""
+        with self._question_lock:
+            asked = self._pending_question
+            if asked is None:
+                return
+            asked["answer"] = answer
+            self._pending_question = self._question_queue.popleft() if self._question_queue else None
+            self._question_buf = ""
+        asked["done"].set()
+        self._refresh_bottom()
+
+    def _cancel_all_questions(self) -> None:
+        """Release all pending and queued ask_user prompts so blocked tool threads can exit."""
+        with self._question_lock:
+            pending: list[dict[str, Any]] = []
+            if self._pending_question is not None:
+                pending.append(self._pending_question)
+                self._pending_question = None
+            pending.extend(self._question_queue)
+            self._question_queue.clear()
+            self._question_buf = ""
+        for asked in pending:
+            asked["cancelled"] = True
+            asked["answer"] = ""
+            asked["done"].set()
+
+    def _begin_quit(self) -> None:
+        """Mark an intentional quit, cancel any active run and pending questions, and exit."""
+        self._user_quit = True
+        if self._active_event is not None:
+            self._active_event.cancel.set()
+        self._cancel_all_questions()
+        self.exit(True)
 
     def _snapshot_input(self) -> tuple[str, list[str], int | None, dict[str, Any]]:
         chat = self.chat
@@ -342,7 +384,10 @@ class ModulusTerminalApp(App[bool]):
         lines.append(Text(""))
         lines.append(Text.assemble(("> ", "bold"), self._question_buf, ("█", "dim")))
         lines.append(Text(hint, style="dim"))
-        return Panel(Group(*lines), border_style=ACCENT, title="Question", padding=(0, 1))
+        with self._question_lock:
+            waiting = len(self._question_queue)
+        title = f"Question (1 of {waiting + 1})" if waiting else "Question"
+        return Panel(Group(*lines), border_style=ACCENT, title=title, padding=(0, 1))
 
     def _render_idle_bottom(self) -> Any:
         box = self._snapshot_input()
@@ -442,8 +487,7 @@ class ModulusTerminalApp(App[bool]):
             with self.chat._input_lock:
                 empty = not self.chat._draft
             if not self._worker_busy and empty:
-                self._user_quit = True
-                self.exit(True)
+                self._begin_quit()
             return
 
         # Translate key to sequence for InputMixin._feed_key
@@ -470,12 +514,7 @@ class ModulusTerminalApp(App[bool]):
             self.screen.dismiss(None)
             return
         if self._pending_question is not None:
-            asked = self._pending_question
-            asked["answer"] = ""
-            self._pending_question = None
-            self._question_buf = ""
-            asked["done"].set()
-            self._refresh_bottom()
+            self._resolve_pending_question("")
             return
         if self._active_event is not None:
             ev = self._active_event
@@ -490,8 +529,7 @@ class ModulusTerminalApp(App[bool]):
             return
         now = time.monotonic()
         if now - self._interrupted_at < 2.0:
-            self._user_quit = True
-            self.exit(True)
+            self._begin_quit()
             return
         cleared = False
         with self.chat._input_lock:
@@ -509,8 +547,7 @@ class ModulusTerminalApp(App[bool]):
 
     async def action_quit(self) -> None:
         """Mark Ctrl+Q as an intentional user quit so session-resume cleanup runs."""
-        self._user_quit = True
-        self.exit(True)
+        self._begin_quit()
 
     def _handle_question_key(self, event: events.Key) -> None:
         asked = self._pending_question
@@ -526,11 +563,7 @@ class ModulusTerminalApp(App[bool]):
         ):
             idx = int(event.character) - 1
             if 0 <= idx < len(choices):
-                asked["answer"] = choices[idx]
-                self._pending_question = None
-                self._question_buf = ""
-                asked["done"].set()
-                self._refresh_bottom()
+                self._resolve_pending_question(choices[idx])
                 return
         if event.key == "enter":
             ans = self._question_buf.strip()
@@ -538,20 +571,17 @@ class ModulusTerminalApp(App[bool]):
                 idx = int(ans) - 1
                 if 0 <= idx < len(choices):
                     ans = choices[idx]
-            asked["answer"] = ans
-            self._pending_question = None
-            self._question_buf = ""
-            asked["done"].set()
+            self._resolve_pending_question(ans)
+            return
         elif event.key == "backspace":
             self._question_buf = self._question_buf[:-1]
+            self._refresh_bottom()
         elif event.key == "escape":
-            asked["answer"] = ""
-            self._pending_question = None
-            self._question_buf = ""
-            asked["done"].set()
+            self._resolve_pending_question("")
+            return
         elif event.character and event.is_printable:
             self._question_buf += event.character
-        self._refresh_bottom()
+            self._refresh_bottom()
 
     def _handle_idle_enter(self) -> None:
         chat = self.chat
@@ -606,8 +636,7 @@ class ModulusTerminalApp(App[bool]):
             self.open_dashboard()
             return
         if text.lower() in ("/quit", "/exit", "/q"):
-            self._user_quit = True
-            self.exit(True)
+            self._begin_quit()
             return
 
         def _run() -> None:

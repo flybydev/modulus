@@ -4,36 +4,7 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Critical issues
 
-- **Approval questions asked by parallel tool calls are lost, and the run waits forever.** The
-  Textual app keeps one question at a time (`_pending_question` in
-  `modulus/core/resources/runtime/terminal/textual_app.py:300`), and `request_user_answer`
-  overwrites it. When the lead calls several tools in one turn that each need an OK (`web_search`
-  and three `web_fetch` calls to different sites, in run `da8c1ce93bb1`), every question but the
-  last is replaced before it's shown. Their threads block on `asked["done"].wait()` with no timeout
-  (`chat.py:293-297`). After the visible one is answered, nothing is on screen, and the status line
-  says "running web_fetch ..." indefinitely. The stall watchdog doesn't report it, because the
-  tools are waiting on a person. Fix: keep a queue of pending questions in the app and show them one
-  after another (or serialize `ask` with a lock in `chat.py`, so the next question is posted only
-  after the previous one is answered), show how many are waiting, and add a test in
-  `tests/test_textual_ui.py` with four tools asking at once. The V8 fault-injection harness should
-  cover this case too.
-- **Quitting `modulus code` hangs while a tool thread is stuck, and a second Ctrl+C prints a
-  traceback.** Parallel tool calls run on a `ThreadPoolExecutor` (`agent/loop.py:845`). The stall
-  watchdog and `tool_timeout` (0.8.0) let the agent stop waiting on a hung tool, but the pool's
-  worker threads are still not daemon threads, and quitting (`textual_app.py:482-494`) only sets the
-  request's `cancel`. Its
-  `shutdown(wait=False, cancel_futures=True)` only cancels calls that haven't started, and
-  `concurrent.futures` joins every worker thread at interpreter exit (`_python_exit`), so a tool
-  that is still running keeps the process alive after the app has quit and printed "Resume this
-  session with". That includes one waiting on a lost approval question (entry above), a hung fetch or
-  a long command. The flow engine's pool (`flow/engine.py:420`) has the same exposure. The person
-  presses Ctrl+C again, and Python prints `Exception ignored on threading shutdown ... KeyboardInterrupt`.
-  Fix: on a deliberate quit, set the running request's stop flag, release every pending question
-  with `NoOneToAsk` so its tool fails instead of waiting, stop the processes `run_process` started,
-  and wait a short grace period (about 2 seconds). Then flush the session and checkpoints and
-  leave with `os._exit`. Alternatively, run tool calls on daemon threads instead of a
-  `ThreadPoolExecutor`. Add a test that quits while a tool is blocked and checks that the process
-  exits within the grace period.
+(None currently.)
 
 ## Warnings
 
@@ -60,7 +31,7 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   `coder_review.toml`, with no `[vars]` entry or environment override. Budget limits need more
   robust handling and customization options exposed through `modulus code`.
 - **`AgentTool._run_in_worktree()` silently falls back to the main workspace (`modulus/core/resources/agent/subagent.py:118-119`).** If `git rev-parse --show-toplevel` fails, it runs the sub-agent in the main workspace instead of raising an error, bypassing `isolation = "worktree"`.
-- **Unbounded caches in deployment and flow (`modulus/core/resources/deployment.py:71-76`; `modulus/core/resources/flow/graph.py:14-23`).** `SessionLocks._locks` and `_functions` never evict old entries (`_functions` is also unsynchronized).
+- **Unbounded caches in deployment and flow (`modulus/core/resources/deployment.py:71-76`; `modulus/core/resources/flow/graph.py:14-23`).** `SessionLocks._locks` and `_functions` never evict old entries.
 - **Ollama client socket leaks (`modulus/core/resources/provider/ollama_provider.py:45`; `modulus/core/resources/llm/ollama_llm.py:91`).** `list_models()` allocates a new `ollama.Client` without closing it, and `OllamaLLM.chat()` leaks a newly allocated client when `timeout` is set without `cancel`.
 - **`OpenAIProvider` passes empty string `api_key` (`modulus/core/resources/provider/openai_provider.py:20`).** Unlike `AnthropicProvider` (`self.api_key or None`), `OpenAIProvider` passes `""` directly to `OpenAI(...)` when an env var is empty.
 - **`embed_batch([])` sends empty requests (`modulus/core/resources/embedding/openai_embedding.py:24-29`, `gemini_embedding.py:20-25`, `ollama_embedding.py:20-25`).** Empty text lists are not short-circuited and are sent to providers, which reject them with 400 errors.

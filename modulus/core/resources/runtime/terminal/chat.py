@@ -290,9 +290,13 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self.reports.status("working", "Working", force=True)
 
         def ask(question: str, choices: list[str] | None) -> str:
+            from modulus.core.resources.human import NoOneToAsk
+
             asked = {"question": question, "choices": choices, "answer": None, "done": threading.Event()}
             app.request_user_answer(asked)
             asked["done"].wait()
+            if asked.get("cancelled"):
+                raise NoOneToAsk("Session closed")
             return asked["answer"] or ""
 
         self._steer_now.clear()

@@ -155,3 +155,143 @@ def test_deployment_file_node_concurrent_writes_lose_no_lines(tmp_path):
     expected = {f"t{idx}-m{j}" for idx in range(10) for j in range(20)}
     assert len(lines) == 200
     assert set(lines) == expected
+
+
+def test_parallel_approval_questions_are_queued_not_lost():
+    """Concurrent request_user_answer calls queue cleanly so neither caller hangs."""
+    from types import SimpleNamespace
+
+    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+
+    app = ModulusTerminalApp.__new__(ModulusTerminalApp)
+    app._main_thread_id = threading.get_ident()
+    app._pending_question = None
+    app._question_queue = __import__("collections").deque()
+    app._question_lock = threading.Lock()
+    app._question_buf = ""
+    app._refresh_bottom = lambda: None
+    app.post_message = lambda _msg: None
+
+    q1 = {"question": "Approve tool A?", "choices": ["yes", "no"], "answer": None, "done": threading.Event()}
+    q2 = {"question": "Approve tool B?", "choices": ["yes", "no"], "answer": None, "done": threading.Event()}
+    barrier = threading.Barrier(2)
+
+    def ask_in_thread(q):
+        barrier.wait()
+        app.request_user_answer(q)
+        assert q["done"].wait(timeout=3.0), f"Question lost: {q['question']}"
+
+    def run_both():
+        t1 = threading.Thread(target=ask_in_thread, args=(q1,))
+        t2 = threading.Thread(target=ask_in_thread, args=(q2,))
+        t1.start()
+        t2.start()
+
+        # Wait until both questions are registered (one pending, one queued).
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with app._question_lock:
+                if app._pending_question is not None and len(app._question_queue) == 1:
+                    break
+            time.sleep(0.01)
+        assert app._pending_question is not None
+        assert len(app._question_queue) == 1
+
+        app._resolve_pending_question("yes")
+        assert app._pending_question is not None
+        app._resolve_pending_question("no")
+        assert app._pending_question is None
+        t1.join(timeout=2.0)
+        t2.join(timeout=2.0)
+        assert not t1.is_alive() and not t2.is_alive()
+
+    assert_returns_within(run_both, 5.0)
+    assert {q1["answer"], q2["answer"]} == {"yes", "no"}
+
+    # _begin_quit also cancels pending and queued questions so blocked callers wake up immediately.
+    q3 = {"question": "Still waiting?", "choices": None, "answer": None, "done": threading.Event()}
+    q4 = {"question": "Queued too?", "choices": None, "answer": None, "done": threading.Event()}
+    app.request_user_answer(q3)
+    app.request_user_answer(q4)
+    app._active_event = SimpleNamespace(cancel=threading.Event())
+    app._user_quit = False
+    exited = []
+    app.exit = lambda val=None: exited.append(val)
+    app._begin_quit()
+    assert app._user_quit is True
+    assert app._active_event.cancel.is_set()
+    assert q3["done"].is_set() and q3.get("cancelled") is True
+    assert q4["done"].is_set() and q4.get("cancelled") is True
+    assert exited == [True]
+
+
+def test_quit_does_not_hang_on_stuck_parallel_tool_thread():
+    """Parallel tool calls run on daemon threads, so a stuck tool never hangs interpreter exit."""
+    import subprocess
+    import sys
+
+    script = """
+import threading
+from modulus.core.resources.agent import Agent
+from modulus.core.resources.llm import LLMResponse, ToolCall
+from modulus.core.resources.tool import Function
+from tests.fakes import ScriptedLLM
+
+stuck = threading.Event()
+def hang_forever() -> str:
+    \"\"\"Block forever.\"\"\"
+    stuck.wait()
+    return "never"
+
+def quick() -> str:
+    \"\"\"Return fast.\"\"\"
+    return "ok"
+
+llm = ScriptedLLM(
+    LLMResponse(text="", tool_calls=[ToolCall("1", "hang_forever", {}), ToolCall("2", "quick", {})]),
+    LLMResponse(text="done"),
+)
+agent = Agent(
+    "a",
+    llm,
+    tools={"hang_forever": Function("hang_forever", hang_forever), "quick": Function("quick", quick)},
+    tool_timeout=0.05,
+)
+res = agent.message("go")
+assert res == "done", repr(res)
+"""
+    proc = subprocess.run([sys.executable, "-c", script], timeout=5, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_condition_function_cache_thread_safe_and_bounded(tmp_path):
+    """Concurrent _condition_function calls are synchronized and the cache stays bounded."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from modulus.core.resources.flow import graph as flow_graph
+
+    fn_file = tmp_path / "cond.py"
+    fn_file.write_text("def check(x):\n    return True\n", encoding="utf-8")
+    mod_path = f"{tmp_path / 'cond'}.check"
+
+    flow_graph._functions.clear()
+    # Pre-fill near the cap to exercise eviction under concurrency.
+    for i in range(flow_graph._FUNCTIONS_MAX):
+        flow_graph._functions[(f"dummy_{i}", 0.0)] = lambda x: True
+
+    barrier = threading.Barrier(8)
+
+    def worker(_i):
+        barrier.wait()
+        fn = flow_graph._condition_function(mod_path)
+        assert fn("anything") is True
+
+    def run_all():
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futs = [pool.submit(worker, i) for i in range(8)]
+            for f in futs:
+                f.result()
+
+    assert_returns_within(run_all, 5.0)
+    assert len(flow_graph._functions) <= flow_graph._FUNCTIONS_MAX
+    flow_graph._functions.clear()

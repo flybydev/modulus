@@ -10,7 +10,6 @@ import json
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -842,43 +841,62 @@ class Agent:
                 for call in response.tool_calls:
                     emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, json.dumps(call.arguments))})
                 started = time.monotonic()
-                pool = ThreadPoolExecutor(max_workers=min(8, len(response.tool_calls)))
-                try:
-                    # Copy context on the calling thread so worker threads inherit WORKSPACE_OVERRIDE,
-                    # ORIGIN_WORKSPACE, ORIGIN_BRANCH, Budget, and asking() contextvars.
-                    timer_pause = _TimerPause() if tool_timeout is not None else None
-                    with pause_on_ask(timer_pause):
-                        futures = [pool.submit(contextvars.copy_context().run, self._run_tool, c) for c in response.tool_calls]
-                    poll = 0.05
-                    if watchdog is not None:
-                        poll = min(poll, watchdog._poll)
-                    if tool_timeout is not None:
-                        poll = min(poll, max(0.01, tool_timeout / 4.0))
-                    active_elapsed = 0.0
-                    last_tick = time.monotonic()
-                    while not all(f.done() for f in futures):
-                        now = time.monotonic()
-                        if timer_pause is None or not timer_pause.paused:
-                            active_elapsed += now - last_tick
-                        last_tick = now
-                        check()
-                        if tool_timeout is not None and active_elapsed >= tool_timeout:
-                            break
-                        time.sleep(poll)
+                # Run parallel tool calls on daemon threads (bounded by a semaphore) rather than
+                # ThreadPoolExecutor, because concurrent.futures._python_exit joins all pool worker
+                # threads at interpreter shutdown and would hang quitting on a stuck tool.
+                sem = threading.Semaphore(min(8, len(response.tool_calls)))
+                slots: list[dict[str, Any]] = [
+                    {"done": threading.Event(), "result": None, "error": None}
+                    for _ in response.tool_calls
+                ]
+
+                def _run_slot(slot: dict[str, Any], ctx: contextvars.Context, call_obj) -> None:
+                    with sem:
+                        try:
+                            slot["result"] = ctx.run(self._run_tool, call_obj)
+                        except BaseException as exc:
+                            slot["error"] = exc
+                        finally:
+                            slot["done"].set()
+
+                timer_pause = _TimerPause() if tool_timeout is not None else None
+                with pause_on_ask(timer_pause):
+                    for slot, c in zip(slots, response.tool_calls):
+                        t = threading.Thread(
+                            target=_run_slot,
+                            args=(slot, contextvars.copy_context(), c),
+                            daemon=True,
+                        )
+                        t.start()
+                poll = 0.05
+                if watchdog is not None:
+                    poll = min(poll, watchdog._poll)
+                if tool_timeout is not None:
+                    poll = min(poll, max(0.01, tool_timeout / 4.0))
+                active_elapsed = 0.0
+                last_tick = time.monotonic()
+                while not all(s["done"].is_set() for s in slots):
+                    now = time.monotonic()
+                    if timer_pause is None or not timer_pause.paused:
+                        active_elapsed += now - last_tick
+                    last_tick = now
                     check()
-                    ran = []
-                    for c, f in zip(response.tool_calls, futures):
-                        if f.done():
-                            ran.append(f.result())
-                        else:
-                            f.cancel()
-                            ran.append(ToolResult(
-                                c.id, c.name,
-                                f"Error: tool '{c.name}' timed out after {tool_timeout:g}s",
-                                is_error=True,
-                            ))
-                finally:
-                    pool.shutdown(wait=False, cancel_futures=True)
+                    if tool_timeout is not None and active_elapsed >= tool_timeout:
+                        break
+                    time.sleep(poll)
+                check()
+                ran = []
+                for c, s in zip(response.tool_calls, slots):
+                    if s["done"].is_set():
+                        if s["error"] is not None:
+                            raise s["error"]
+                        ran.append(s["result"])
+                    else:
+                        ran.append(ToolResult(
+                            c.id, c.name,
+                            f"Error: tool '{c.name}' timed out after {tool_timeout:g}s",
+                            is_error=True,
+                        ))
                 touch("processing")
             for i, call in enumerate(response.tool_calls):
                 check()
