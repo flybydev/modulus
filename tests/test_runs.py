@@ -299,3 +299,131 @@ def test_modulus_runs_delete_keeps_runs_that_are_still_going(tmp_path, monkeypat
     store.get("bbbb2222").set(status="done")
     assert runs_cmd.delete_runs(project, "bbbb2222", None, False, False) is True
     assert store.list() == []
+
+
+def test_run_record_cost_rounding_and_error_clearing(tmp_path):
+    store = RunStore(tmp_path, "dep")
+    rec = store.create("r1", "chat", "hi", None)
+    rec.set(status="failed", error="boom")
+    rec.record_outcome(0.1234567, [{"step": "a"}])
+    assert rec.data["cost"] == 0.123457
+    rec.set(status="running")
+    rec.finish("ok", 0.2345678, [{"step": "a"}], keep=True)
+    reloaded = store.get("r1")
+    assert reloaded.status == "done"
+    assert reloaded.data["cost"] == 0.234568
+    assert reloaded.data["error"] is None
+
+
+def test_run_store_prune_by_age_and_count(tmp_path):
+    import json
+    import time
+    from modulus.core.runs import KEEP_DAYS, KEEP_RUNS
+
+    store = RunStore(tmp_path, "dep", keep_finished=1)
+    now = time.time()
+
+    def set_updated(rec, ts: float) -> None:
+        rec.data["started"] = ts
+        rec.data["updated"] = ts
+        rec.path.write_text(json.dumps(rec.data))
+
+    for i in range(KEEP_RUNS + 1):
+        r = store.create(f"u{i:03d}", "chat", "x", None)
+        r.set(status="paused")
+        set_updated(r, now - i)
+
+    too_old = store.create("u_old", "chat", "x", None)
+    too_old.set(status="paused")
+    set_updated(too_old, now - KEEP_DAYS * 86400 - 1)
+
+    for i in range(2):
+        f = store.create(f"f{i}", "chat", "x", None)
+        f.set(status="done")
+        set_updated(f, now - i)
+
+    store.prune(now=now)
+    remaining_ids = {r.id for r in store.list()}
+    assert "u_old" not in remaining_ids
+    assert f"u{KEEP_RUNS:03d}" not in remaining_ids
+    assert "f0" in remaining_ids and "f1" not in remaining_ids
+    assert sum(1 for r in store.list() if r.status == "paused") == KEEP_RUNS
+
+    # A single unfinished run right at KEEP_DAYS * 86400 is kept; 1 second older is pruned
+    store2 = RunStore(tmp_path / "edge", "dep_edge")
+    edge = store2.create("u_edge", "chat", "x", None)
+    edge.set(status="paused")
+    set_updated(edge, now - KEEP_DAYS * 86400)
+    store2.prune(now=now)
+    assert [r.id for r in store2.list()] == ["u_edge"]
+    set_updated(edge, now - KEEP_DAYS * 86400 - 1)
+    store2.prune(now=now)
+    assert store2.list() == []
+
+
+def test_run_store_find_and_lookup_by_index(tmp_path):
+    store = RunStore(tmp_path, "dep")
+    r1 = store.create("aaaa1111", "chat", "one", None)
+    r1.set(status="paused", updated=100.0)
+    r2 = store.create("bbbb2222", "chat", "two", None)
+    r2.set(status="paused", updated=200.0)
+
+    # list() is newest-first: index "1" -> r2, index "2" -> r1
+    assert store.find("1").id == "bbbb2222"
+    assert store.find("2").id == "aaaa1111"
+    assert store.find("0") is None
+    assert store.find("3") is None
+    assert store.find("1000") is None
+
+    assert store.lookup("1").id == "bbbb2222"
+    assert store.lookup("2").id == "aaaa1111"
+    assert store.lookup("0") is None
+    assert store.lookup("3") is None
+    assert store.lookup("1000") is None
+    # A 4-digit string is treated as a run id, not a 1-based list index
+    assert store.lookup("0001") is None
+    assert store.find("0001") is None
+
+
+def test_checkpoint_save_serializes_non_json_values(tmp_path):
+    store = RunStore(tmp_path, "dep")
+    rec = store.create("r_ckpt", "chat", "hi", None)
+    rec.checkpoint("main").save({"path": tmp_path / "a.txt", "text": "café"})
+    loaded = store.get("r_ckpt").checkpoint("main").load()
+    assert loaded == {"path": str(tmp_path / "a.txt"), "text": "café"}
+
+
+def test_run_store_list_handles_missing_started(tmp_path):
+    import json
+
+    store = RunStore(tmp_path, "dep")
+    rec = store.create("r_norm", "chat", "hi", None)
+    legacy = store.folder / "r_legacy.json"
+    legacy.write_text(json.dumps({"id": "r_legacy", "status": "done"}))
+    listed = store.list()
+    assert [r.id for r in listed] == [rec.id, "r_legacy"]
+
+
+def test_run_record_describe_and_idempotent_remove(tmp_path):
+    store = RunStore(tmp_path, "dep")
+    rec = store.create("r_desc", "chat", "hello", None)
+    rec.set(step="draft", error="oops", cost=0.25)
+    info = rec.describe()
+    assert info["id"] == "r_desc"
+    assert info["status"] == "running"
+    assert info["node"] == "chat"
+    assert info["text"] == "hello"
+    assert isinstance(info["started"], float)
+    assert isinstance(info["updated"], float)
+    assert info["step"] == "draft"
+    assert info["error"] == "oops"
+    assert info["cost"] == 0.25
+
+    # Missing optional text defaults to ""
+    rec.data.pop("text", None)
+    assert rec.describe()["text"] == ""
+
+    # Removing twice is a no-op (missing_ok=True)
+    rec.remove()
+    rec.remove()
+    assert store.get("r_desc") is None

@@ -129,7 +129,7 @@ class RunRecord:
         """What a stopped or failed run had cost and done so far, for the history (it keeps its checkpoints)."""
         self.data.update(cost=round(cost, 6), trace=trace)
 
-    def checkpoint(self, key: str) -> "Checkpoint":
+    def checkpoint(self, key: str) -> Checkpoint:
         return Checkpoint(self, key)
 
     def describe(self) -> dict[str, Any]:
@@ -154,7 +154,7 @@ class Checkpoint:
         self.record.data.setdefault("flows", {})[self.key] = state
         self.record.save()
 
-    def child(self, step: str) -> "Checkpoint":
+    def child(self, step: str) -> Checkpoint:
         """The checkpoint of the flow a flow step runs."""
         return Checkpoint(self.record, f"{self.key}/{step}")
 

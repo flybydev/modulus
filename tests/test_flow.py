@@ -902,3 +902,71 @@ def test_merge_flow_branch_concurrent_merges_serialize(tmp_path):
         ).stdout.strip()
         assert remaining == ""
         subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)], capture_output=True)
+
+
+def test_json_condition_operators():
+    from modulus.core.models.flow import ConditionConfig
+    from modulus.core.resources.flow.graph import condition_holds
+
+    # exists (implicit when op and value are None)
+    assert condition_holds(ConditionConfig(json="a"), '{"a": 0}') is True
+    assert condition_holds(ConditionConfig(json="missing"), '{"a": 0}') is False
+    assert condition_holds(ConditionConfig(json="a"), "not json") is False
+
+    # == and != for numbers, strings (case/whitespace insensitive), bools, and non-numeric strings
+    assert condition_holds(ConditionConfig(json="n", op="==", value=3), '{"n": "3.0"}') is True
+    assert condition_holds(ConditionConfig(json="n", op="==", value=3), '{"n": "abc"}') is False
+    assert condition_holds(ConditionConfig(json="n", op="!=", value=3), '{"n": 4}') is True
+    assert condition_holds(ConditionConfig(json="n", op="!=", value=3), '{"n": 3}') is False
+    assert condition_holds(ConditionConfig(json="s", op="==", value="Yes"), '{"s": "  yes  "}') is True
+    assert condition_holds(ConditionConfig(json="s", op="!=", value="Yes"), '{"s": "no"}') is True
+    assert condition_holds(ConditionConfig(json="b", op="==", value=True), '{"b": true}') is True
+    assert condition_holds(ConditionConfig(json="b", op="==", value=True), '{"b": 1}') is True
+    assert condition_holds(ConditionConfig(json="b", op="==", value=False), '{"b": true}') is False
+
+    # Numeric comparisons: >, >=, <, <= and non-numeric fallback
+    assert condition_holds(ConditionConfig(json="n", op=">", value=5), '{"n": 6}') is True
+    assert condition_holds(ConditionConfig(json="n", op=">", value=5), '{"n": 5}') is False
+    assert condition_holds(ConditionConfig(json="n", op=">=", value=5), '{"n": 5}') is True
+    assert condition_holds(ConditionConfig(json="n", op=">=", value=5), '{"n": 4}') is False
+    assert condition_holds(ConditionConfig(json="n", op="<", value=5), '{"n": 4}') is True
+    assert condition_holds(ConditionConfig(json="n", op="<", value=5), '{"n": 5}') is False
+    assert condition_holds(ConditionConfig(json="n", op="<=", value=5), '{"n": 5}') is True
+    assert condition_holds(ConditionConfig(json="n", op="<=", value=5), '{"n": 6}') is False
+    assert condition_holds(ConditionConfig(json="n", op=">", value=5), '{"n": "nan-text"}') is False
+
+    # contains (list and string) and in (list)
+    assert condition_holds(ConditionConfig(json="tags", op="contains", value="bug"), '{"tags": ["bug", "ui"]}') is True
+    assert condition_holds(ConditionConfig(json="tags", op="contains", value="sec"), '{"tags": ["bug", "ui"]}') is False
+    assert condition_holds(ConditionConfig(json="msg", op="contains", value="Err"), '{"msg": "fatal error"}') is True
+    assert condition_holds(ConditionConfig(json="msg", op="contains", value="ok"), '{"msg": "fatal error"}') is False
+    assert condition_holds(ConditionConfig(json="env", op="in", value=["prod", "staging"]), '{"env": "prod"}') is True
+    assert condition_holds(ConditionConfig(json="env", op="in", value=["prod", "staging"]), '{"env": "dev"}') is False
+    assert condition_holds(ConditionConfig(json="env", op="in", value="prod"), '{"env": "prod"}') is False
+
+    # negate and unknown op
+    assert condition_holds(ConditionConfig(json="a", negate=True), '{"a": 1}') is False
+    assert condition_holds(ConditionConfig(json="missing", negate=True), '{"a": 1}') is True
+    assert condition_holds(ConditionConfig(json="a", op="bogus", value=1), '{"a": 1}') is False
+
+
+def test_flow_token_totals():
+    from modulus.core.resources.flow.engine import token_totals
+
+    class FakeLLM:
+        def context_window(self):
+            return 8192
+
+    assert token_totals([], FakeLLM()) is None
+    assert token_totals([{"output_tokens": 5}], FakeLLM()) is None
+    totals = token_totals(
+        [
+            {"input_tokens": 100, "output_tokens": 20},
+            {"input_tokens": 250, "output_tokens": None},
+            {"input_tokens": 150, "output_tokens": 30},
+        ],
+        FakeLLM(),
+    )
+    assert totals == {"input": 500, "output": 50, "context_used": 250, "context": 8192}
+    totals_no_ctx = token_totals([{"input_tokens": 10, "output_tokens": 5}], object())
+    assert totals_no_ctx == {"input": 10, "output": 5, "context_used": 10, "context": None}

@@ -10,6 +10,7 @@
 # Usage:
 #   scripts/mutation.sh                  # run all four areas
 #   scripts/mutation.sh budget           # run one area: budget | runs | flow | git_flow
+#   scripts/mutation.sh summary [area..] # print per-module tally from mutants/<area>/**/*.meta
 
 set -euo pipefail
 
@@ -23,35 +24,156 @@ else
     MUTMUT="mutmut"
 fi
 
-CREATED_SETUP_CFG=0
+if [ -n "${PYTHON:-}" ]; then
+    :
+elif [ -x "$(dirname "$MUTMUT")/python" ]; then
+    PYTHON="$(dirname "$MUTMUT")/python"
+else
+    PYTHON="python3"
+fi
+
+summarize_area() {
+    local area="$1"
+    "$PYTHON" - "$area" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+area = sys.argv[1]
+root = Path("mutants") / area
+if not root.exists():
+    print(f"{area}: no mutants directory ({root})")
+    sys.exit(0)
+
+metas = sorted(root.rglob("*.meta"))
+if not metas:
+    print(f"{area}: no .meta files found under {root}")
+    sys.exit(0)
+
+area_total = area_killed = area_surv = 0
+for meta in metas:
+    data = json.loads(meta.read_text()).get("exit_code_by_key", {})
+    tested = {k: v for k, v in data.items() if v is not None}
+    if not tested:
+        continue
+    surv = [k for k, v in tested.items() if v == 0]
+    killed = len(tested) - len(surv)
+    total = len(tested)
+    pct = (len(surv) / total * 100.0) if total else 0.0
+    rel = meta.relative_to(root).with_suffix("")
+    print(f"{rel}: {total} total, {killed} killed, {len(surv)} survived ({pct:.1f}%)")
+    for s in surv:
+        print(f"  {s}")
+    area_total += total
+    area_killed += killed
+    area_surv += len(surv)
+
+if len(metas) > 1 and area_total:
+    pct = area_surv / area_total * 100.0
+    print(f"TOTAL ({area}): {area_total} total, {area_killed} killed, {area_surv} survived ({pct:.1f}%)")
+PY
+}
+
+if [ "${1:-}" = "summary" ]; then
+    shift
+    AREAS=("$@")
+    if [ "${#AREAS[@]}" -eq 0 ]; then
+        AREAS=(budget runs flow git_flow)
+    fi
+    for area in "${AREAS[@]}"; do
+        summarize_area "$area"
+    done
+    exit 0
+fi
+
+survivors_area() {
+    local area="$1"
+    "$PYTHON" - "$area" <<'PY'
+import ast, difflib, json, sys
+from pathlib import Path
+
+area = sys.argv[1]
+root = Path("mutants") / area
+if not root.exists():
+    print(f"{area}: no mutants directory ({root})")
+    sys.exit(0)
+
+metas = sorted(root.rglob("*.meta"))
+for meta in metas:
+    data = json.loads(meta.read_text()).get("exit_code_by_key", {})
+    surv = [k for k, v in data.items() if v == 0]
+    if not surv:
+        continue
+    src_path = meta.with_suffix("")
+    src = src_path.read_text()
+    tree = ast.parse(src)
+    funcs = {n.name: ast.get_source_segment(src, n) for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    rel = meta.relative_to(root).with_suffix("")
+    print(f"=== {rel} ({len(surv)} survived) ===")
+    for k in surv:
+        short = k.split(".")[-1]
+        base = short.split("__mutmut_")[0]
+        orig = funcs.get(base + "__mutmut_orig", "")
+        mut = funcs.get(short, "")
+        diff = [
+            l.strip()
+            for l in difflib.unified_diff(orig.splitlines(), mut.splitlines(), lineterm="")
+            if l.startswith(("+", "-")) and not l.startswith(("+++", "---", "-def ", "+def "))
+        ]
+        print(f"{short} => {' | '.join(diff[:4])}")
+PY
+}
+
+if [ "${1:-}" = "survivors" ]; then
+    shift
+    AREAS=("$@")
+    if [ "${#AREAS[@]}" -eq 0 ]; then
+        AREAS=(budget runs flow git_flow)
+    fi
+    for area in "${AREAS[@]}"; do
+        survivors_area "$area"
+    done
+    exit 0
+fi
+
+CREATED_SETUP_CFG=""
 cleanup() {
-    if [ "$CREATED_SETUP_CFG" -eq 1 ]; then
-        rm -f setup.cfg
+    if [ -n "$CREATED_SETUP_CFG" ]; then
+        rm -f "$CREATED_SETUP_CFG"
     fi
 }
 trap cleanup EXIT
 
-if [ -f setup.cfg ]; then
-    echo "error: setup.cfg already exists; move it aside before running scripts/mutation.sh" >&2
-    exit 1
-fi
-
 run_area() {
     local name="$1"
-    local only_mutate="$2"
-    local test_files="$3"
-    shift 3
+    local source_paths="$2"
+    local only_mutate="$3"
+    local test_files="$4"
+    shift 4
     local filters=("$@")
 
     echo "================================================================"
     echo "Mutation testing: $name ($only_mutate)"
     echo "================================================================"
 
-    CREATED_SETUP_CFG=1
-    cat > setup.cfg <<EOF
+    local cfg_path="setup.cfg"
+    if [ -f "$cfg_path" ]; then
+        echo "error: $cfg_path already exists; move it aside before running scripts/mutation.sh" >&2
+        exit 1
+    fi
+
+    local extra_copy=""
+    if [ "$source_paths" != "modulus" ]; then
+        extra_copy=$'also_copy =\n    modulus'
+    fi
+
+    CREATED_SETUP_CFG="$cfg_path"
+    cat > "$cfg_path" <<EOF
 [mutmut]
-source_paths = modulus
+source_paths =
+    $source_paths
 mutants_dir = mutants/$name
+$extra_copy
 only_mutate =
     $only_mutate
 pytest_add_cli_args =
@@ -71,7 +193,9 @@ EOF
     fi
 
     echo "--- Surviving mutants ($name) ---"
-    "$MUTMUT" results || true
+    summarize_area "$name"
+    rm -f "$cfg_path"
+    CREATED_SETUP_CFG=""
     echo ""
 }
 
@@ -84,31 +208,46 @@ for target in "${TARGETS[@]}"; do
     case "$target" in
         budget)
             run_area "budget" \
+                "modulus" \
                 "modulus/core/resources/agent/budget.py" \
                 "    tests/test_cost.py
-    tests/test_invariants.py"
+    tests/test_invariants.py
+    tests/test_context.py
+    tests/test_agent_tools.py"
             ;;
         runs)
             run_area "runs" \
+                "modulus" \
                 "modulus/core/runs.py" \
                 "    tests/test_runs.py
     tests/test_resume_properties.py
-    tests/test_invariants.py"
+    tests/test_invariants.py
+    tests/test_live.py
+    tests/test_flow.py
+    tests/test_replays.py
+    tests/test_subflows.py"
             ;;
         flow)
             run_area "flow" \
+                "modulus" \
                 "modulus/core/resources/flow/*" \
                 "    tests/test_flow.py
     tests/test_flow_properties.py
     tests/test_subflows.py
     tests/test_faults.py
-    tests/test_invariants.py"
+    tests/test_invariants.py
+    tests/test_live.py
+    tests/test_replays.py
+    tests/test_runs.py
+    tests/test_agent_tools.py
+    tests/test_human.py"
             ;;
         git_flow)
             run_area "git_flow" \
-                "modulus/templates/home/functions/code_tools/git_flow.py" \
+                "modulus/templates/home/functions" \
+                "code_tools/git_flow.py" \
                 "    tests/test_coder.py" \
-                '*check*' '*baseline*'
+                '*x_check__mutmut*' '*x_baseline__mutmut*'
             ;;
         *)
             echo "Unknown target: $target (expected: budget, runs, flow, git_flow)" >&2

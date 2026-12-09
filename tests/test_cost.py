@@ -150,3 +150,16 @@ def test_fallbacks_are_checked_and_linked_when_built(tmp_path):
     flows, _, _ = build_flows(load_project(tmp_path), ["f"])
     llm = flows["f"].agents["x"].llm
     assert llm.get_model() == "a" and llm.fallback.get_model() == "b"
+
+
+def test_budget_zero_charge_and_boundary():
+    parent = Budget(limit=1.0)
+    child = Budget(limit=0.5, parent=parent)
+    child.charge(0.0)
+    assert child.spent == 0.0 and parent.spent == 0.0
+    assert child.exceeded() is None and parent.exceeded() is None
+    child.charge(0.5)
+    assert child.exceeded() is child
+    assert parent.exceeded() is None
+    parent.charge(0.5)
+    assert parent.exceeded() is parent
