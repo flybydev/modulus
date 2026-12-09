@@ -207,36 +207,6 @@ How to work through them:
   Prompt edits and tests are merged (`v0.12.1`). Remaining: owner runs `modulus eval evals/coder.toml --runs 3`
   before and after to record pass rate, cost, and turns.
 
-- **V17. Update the contributor skill and AGENTS.md to match.**
-  - `.claude/skills/modulus-contributor/SKILL.md`, "Tests": make the first bullet "For a bug, write
-    the failing test first, see it fail, then fix the code." Replace "Run the whole suite" with "Run
-    `scripts/check.sh` (ruff, pyright and the tests): it's exactly what CI runs." Add "A change to
-    concurrency, cancellation, checkpoints or resume needs a test from `tests/faults.py` or a property
-    in `tests/test_flow_properties.py`, because example tests rarely catch these bugs."
-  - The same file: add a section titled "Prefer a check to a rule":
-
-    > When you notice a mistake that a tool could catch (yours or an earlier change's), add the check
-    > instead of a sentence in AGENTS.md: a test in `tests/test_conventions.py`, a lint rule in
-    > `pyproject.toml`, an import boundary, or an `invariant()` call. Add a rule to AGENTS.md only for
-    > what no tool can decide: naming, design, when a dependency is worth it, how docs read.
-
-  - The same file, "Before you report": add "A change to the coder's prompts, agents or flow, or to
-    a skill, needs an eval comparison (`modulus eval evals/coder.toml --runs 3`). It costs money, so
-    say it's needed and leave running it to the owner, then put the numbers in the commit body."
-  - `AGENTS.md`: add a section "How Modulus checks itself" after "Running and testing". It names each
-    layer and where it lives: static (ruff, pyright, `tests/test_conventions.py`, import boundaries),
-    tests (examples, properties, fault injection, crash consistency, replays, golden files), runtime
-    (`MODULUS_STRICT` invariants, the stall watchdog), and evals (`evals/coder.toml`). It also says the
-    order to reach for them in: a type or lint rule first, then a test, then an invariant, and a prompt
-    rule last.
-  - `AGENTS.md`: replace the conventions now enforced by tests with one sentence each, pointing to the
-    test. Correct "Python 3.9+" to 3.11+ (`requires-python = ">=3.11"`), the suite's run time (V14),
-    the test file list (add `test_conventions.py`, `test_flow_properties.py`, `test_replays.py`,
-    `test_watchdog.py`, `test_textual_ui.py`, `test_critical_fixes.py`), and the stale
-    `core/resources/agent.py` path.
-  Done when: the skill and AGENTS.md describe the checks that actually exist (update them again as
-  each V entry lands, not ahead of it).
-
 - **V18 (deferred). A formal model of scheduling and resume.** Only if V7 to V9 keep finding
   cancellation or resume bugs after their fixes: write a TLA+ specification of the engine's step
   states (pending, running, done, failed, cancelled), checkpoint writes, stops and resume in

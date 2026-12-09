@@ -22,9 +22,15 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 
 ## Tests
 
+- For a bug, write the failing test first, see it fail, then fix the code.
 - Add or update tests in the area's test file. Tests never call a real model or network service: use the fakes (`ScriptedLLM` and `tool_call` in `tests/test_memory.py`, the fake clients in `tests/test_gemini.py` and `tests/test_anthropic.py`, a temporary git repository for the coder in `tests/test_coder.py`).
-- Run the whole suite: `.venv/bin/python -m pytest -q` (about a minute, offline). It must pass.
+- A change to concurrency, cancellation, checkpoints or resume needs a test from `tests/faults.py`, a property in `tests/test_flow_properties.py`, or a property in `tests/test_resume_properties.py`, because example tests rarely catch these bugs.
+- Run `scripts/check.sh` (ruff, pyright and the tests): it's exactly what CI runs.
 - After changing JavaScript in `modulus/editor/static/` or the chat page, run `node --check` on the file, and say plainly that the UI hasn't been seen in a browser.
+
+## Prefer a check to a rule
+
+When you notice a mistake that a tool could catch (yours or an earlier change's), add the check instead of a sentence in AGENTS.md: a test in `tests/test_conventions.py`, a lint rule in `pyproject.toml`, an import boundary, or an `invariant()` call. Add a rule to AGENTS.md only for what no tool can decide: naming, design, when a dependency is worth it, how docs read.
 
 ## Docs
 
@@ -37,5 +43,5 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 1. The full test suite passes.
 2. `modulus verify` passes in `examples/memory` if you touched parsing or checks.
 3. Docs are updated, and nothing secret or personal is in the diff.
-4. If the change touches `modulus/templates/home/prompts/`, `agents/coder*.toml`, `flows/code.toml`, or `.claude/skills/`, include the eval comparison (pass rate, cost, and turns before and after from `modulus eval evals/coder.toml --runs 3`) in the commit body; leave running it to the owner because it costs money.
+4. If the change touches `modulus/templates/home/prompts/`, `agents/coder*.toml`, `flows/code.toml`, or `.claude/skills/`, a change to the coder's prompts, agents or flow, or to a skill, needs an eval comparison (`modulus eval evals/coder.toml --runs 3`). It costs money, so say it's needed and leave running it to the owner, then put the numbers in the commit body.
 5. Commit only when asked: one subject line in the imperative ("Add Gemini and Vertex AI providers"), then a short body of what changed and why.

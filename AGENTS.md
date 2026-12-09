@@ -116,12 +116,22 @@ cd examples/memory && modulus verify      # check a project without running it
   `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,
   `test_terminal_input.py`, `test_terminal_commands.py`, `test_terminal_parallel.py`,
   `test_terminal_btw.py`, `test_dashboard.py` (with shared helpers in `tests/tui_helpers.py`),
+  `test_textual_ui.py`, `test_watchdog.py`, `test_critical_fixes.py`,
   `test_crash.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
   `test_skills.py`, `test_gemini.py`, `test_anthropic.py`, `test_conventions.py`.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
 - The `modulus` command on a developer's machine may be installed into a different Python than
   `.venv`. A new dependency in `pyproject.toml` has to be installed into whichever Python runs it.
+
+## How Modulus checks itself
+
+- **Static:** `ruff`, `pyright`, and `tests/test_conventions.py` (import boundaries, license headers, no secrets logged, TOML writes through `editor/document.py`, no emojis, and the replay-leak guard).
+- **Tests:** example tests, Hypothesis property tests (`tests/test_flow_properties.py`), fault injection (`tests/faults.py`, `tests/test_faults.py`), crash consistency (`tests/test_resume_properties.py`), recorded replays (`tests/replays/`, `tests/test_replays.py`), and golden files (`tests/golden/`, `tests/test_llm_golden.py`).
+- **Runtime:** the stall watchdog (`tests/test_watchdog.py`).
+- **Evals:** `evals/coder.toml` (`modulus eval evals/coder.toml --runs 3`).
+
+Reach for checks in this order: a type or lint rule first, then a test, then an invariant, and a prompt rule last.
 
 ## Conventions
 
@@ -132,14 +142,14 @@ cd examples/memory && modulus verify      # check a project without running it
 - **Names and shapes.** Config dataclasses in `core/models/` keep known keys as fields and pass
   everything else through `params`. Runtime classes take `(provider, model, params)` or similar and
   read options from `params`. Look at a sibling class before writing a new one, and mirror it.
-- **Secrets.** Never print, log or commit a key (`tests/test_conventions.py::test_no_secrets_logged`); record where a key is (`@env:`, `@file:`) and scrub error messages that might contain one.
+- **Secrets.** Enforced by `tests/test_conventions.py::test_no_secrets_logged` (record where a key is with `@env:` or `@file:`, and scrub error messages).
 - **Errors users can act on.** Config problems are reported by `verify.py` as one sentence naming
   the file, the block and the fix ("LLM 'x' references non-existent provider 'y': add a
   [provider.y] block"). Runtime warnings print as `[modulus] warning: ...`.
 - **Few dependencies.** The editor and chat page are plain JavaScript with no build step and no
   libraries (DOM built with the `h()` helper in `state.js`). PDF output is hand-written. Add a Python
   dependency only when it's the provider's own SDK or clearly unavoidable.
-- **Editing TOML.** Write project TOML files through `editor/document.py` so comments and formatting survive (`tests/test_conventions.py::test_toml_writes_go_through_document`).
+- **Editing TOML.** Enforced by `tests/test_conventions.py::test_toml_writes_go_through_document`.
 - **Docs.** Plain, direct prose in full sentences, written for users; no emojis anywhere (`tests/test_conventions.py::test_no_emojis`). A change in behavior updates the page in `docs/`
   (or the README's `modulus code` section) that describes it, `examples/` if they use it, and `ROADMAP.md` if it finishes or changes an item.
 - **Commits.** One subject line in the imperative ("Add Gemini and Vertex AI providers"), then a
@@ -221,7 +231,7 @@ stashes/restores dirty origin checkouts, `read_crash_log` inspects crash logs fr
 manage Rex terminal panes.
 `tests/conftest.py` clears `MODULUS_CWD` in an autouse fixture so tests started from inside
 `modulus code` never create worktrees of the parent repository. Parallel tool execution in `Agent`
-(`core/resources/agent.py`) must capture `contextvars.copy_context()` on the calling thread before
+(`core/resources/agent/loop.py`) must capture `contextvars.copy_context()` on the calling thread before
 submitting to `ThreadPoolExecutor` so worker threads inherit `WORKSPACE_OVERRIDE`, `Budget`, and
 `asking()`.
 
@@ -257,7 +267,7 @@ command in `cli/main.py` that calls it. Document it in `docs/cli.md` and the pag
 
 ## Skills a change needs
 
-- **Python 3.9+** with dataclasses, type hints and `typing`. Threads (not asyncio) run flows and
+- **Python 3.11+** with dataclasses, type hints and `typing`. Threads (not asyncio) run flows and
   agents. The FastAPI server is the only async code.
 - **TOML** and how `tomlkit` keeps formatting: needed for the parser and anything in `editor/document.py`.
 - **LLM APIs**: tool calling, streaming, prompt caching and stop reasons in the OpenAI Responses
