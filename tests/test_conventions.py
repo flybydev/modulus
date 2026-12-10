@@ -273,6 +273,7 @@ IMPORT_BOUNDARY_ALLOWLIST: dict[tuple[str, str], str] = {
     ("modulus/core/resources/llm/gemini_llm.py", "modulus.core.resources.tool"): "ToolSpec type for chat() tool declarations",
     ("modulus/core/resources/llm/ollama_llm.py", "modulus.core.resources.tool"): "ToolSpec type for chat() tool declarations",
     ("modulus/core/resources/llm/openai_llm.py", "modulus.core.resources.tool"): "ToolSpec type for chat() tool declarations",
+    ("modulus/core/resources/llm/vllm_llm.py", "modulus.core.resources.tool"): "ToolSpec type for chat() tool declarations",
 }
 
 # Third-party SDK top-level packages allowed per LLM adapter in modulus/core/resources/llm/.
@@ -281,6 +282,7 @@ _LLM_ADAPTER_SDKS: dict[str, frozenset[str]] = {
     "gemini_llm.py": frozenset({"google"}),
     "ollama_llm.py": frozenset({"ollama", "httpx"}),
     "openai_llm.py": frozenset({"openai"}),
+    "vllm_llm.py": frozenset({"openai"}),
 }
 
 
@@ -364,6 +366,11 @@ def _check_import_boundaries(rel: str, src: str) -> list[str]:
         #    the base llm module, their own provider, stdlib, and their SDK.
         if rel.startswith("modulus/core/resources/llm/"):
             filename = rel.rsplit("/", 1)[-1]
+            if filename.endswith("_llm.py") and filename not in _LLM_ADAPTER_SDKS:
+                problems.append(
+                    f"{rel}: LLM adapter is not listed in _LLM_ADAPTER_SDKS in tests/test_conventions.py."
+                )
+                break
             if filename in _LLM_ADAPTER_SDKS:
                 stem = filename.removesuffix("_llm.py")
                 top = mod.split(".", 1)[0]

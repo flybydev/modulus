@@ -116,7 +116,12 @@ def test_vllm_llm_non_streaming_text_and_usage():
         prompt_tokens_details=SimpleNamespace(cached_tokens=40),
     )
     response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content="Hello!", tool_calls=None), finish_reason="stop")],
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="Hello!", reasoning_content="Greeting.", tool_calls=None),
+                finish_reason="stop",
+            )
+        ],
         usage=usage,
     )
     client = _FakeClient(chat_response=response)
@@ -129,6 +134,7 @@ def test_vllm_llm_non_streaming_text_and_usage():
     out = llm.chat([Message(role="user", content="Hi")], system="Be brief.", timeout=15)
 
     assert out.text == "Hello!"
+    assert out.thinking == "Greeting."
     assert out.stop_reason == "end_turn"
     assert out.tool_calls == []
     assert out.input_tokens == 100
@@ -255,6 +261,7 @@ def test_vllm_llm_streaming_text_thinking_and_tool_calls():
     assert stream.closed is True
     assert deltas == [("thinking", "Let me think"), ("text", "Calling tool")]
     assert out.text == "Calling tool"
+    assert out.thinking == "Let me think"
     assert out.stop_reason == "tool_use"
     assert out.tool_calls == [ToolCall(id="call_9", name="search", arguments={"q": "vllm"}, raw_arguments='{"q": "vllm"}')]
     assert out.input_tokens == 50

@@ -154,8 +154,10 @@ class VLLMLLM(LLM):
             ]
             stop_reason = _normalize_stop_reason(choice.finish_reason, bool(tool_calls))
             in_tok, out_tok, cached_tok = _extract_usage(getattr(response, "usage", None))
+            thinking = getattr(message, "reasoning_content", None) or getattr(message, "reasoning", None) or ""
             return LLMResponse(
                 text=message.content or "",
+                thinking=thinking,
                 tool_calls=tool_calls,
                 stop_reason=stop_reason,
                 input_tokens=in_tok,
@@ -168,6 +170,7 @@ class VLLMLLM(LLM):
         stream = client.chat.completions.create(**kwargs)
 
         text_parts: list[str] = []
+        thinking_parts: list[str] = []
         # Tool call chunks arrive indexed; assemble id, name and argument fragments per index
         pending_calls: dict[int, dict[str, str]] = {}
         finish_reason: str | None = None
@@ -189,6 +192,7 @@ class VLLMLLM(LLM):
 
                 reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
                 if reasoning:
+                    thinking_parts.append(reasoning)
                     on_delta("thinking", reasoning)
 
                 content = getattr(delta, "content", None)
@@ -225,6 +229,7 @@ class VLLMLLM(LLM):
         in_tok, out_tok, cached_tok = _extract_usage(usage)
         return LLMResponse(
             text="".join(text_parts),
+            thinking="".join(thinking_parts),
             tool_calls=tool_calls,
             stop_reason=stop_reason,
             input_tokens=in_tok,
