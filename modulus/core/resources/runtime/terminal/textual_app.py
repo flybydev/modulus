@@ -163,9 +163,6 @@ class ModulusTerminalApp(App[bool]):
         self._orig_console = chat.console
         self._proxy_console = _TextualConsoleProxy(self, chat.console)
         self._interrupted_at: float = 0.0
-        self._active_event: Any = None
-        self._pending_question: dict[str, Any] | None = None
-        self._question_queue: deque[dict[str, Any]] = deque()
         self._question_lock = threading.Lock()
         self._question_buf: str = ""
         self._busy_lock = threading.Lock()
@@ -173,8 +170,81 @@ class ModulusTerminalApp(App[bool]):
         self._user_quit = False
         self._main_thread_id = threading.get_ident()
         self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
-        self._transcript_items: list[Any] = []
         self._last_reflow_width: int = 0
+
+    def _task_questions(self) -> deque[dict[str, Any]]:
+        chat = getattr(self, "chat", None)
+        if chat is not None and hasattr(chat, "tasks"):
+            return chat.tasks.current.questions
+        q = getattr(self, "_fallback_questions", None)
+        if q is None:
+            q = deque()
+            self._fallback_questions = q
+        return q
+
+    @property
+    def _transcript_items(self) -> list[Any]:
+        chat = getattr(self, "chat", None)
+        if chat is not None and hasattr(chat, "tasks"):
+            return chat.tasks.current.transcript
+        items = getattr(self, "_fallback_transcript_items", None)
+        if items is None:
+            items = []
+            self._fallback_transcript_items = items
+        return items
+
+    @_transcript_items.setter
+    def _transcript_items(self, value: list[Any]) -> None:
+        chat = getattr(self, "chat", None)
+        if chat is not None and hasattr(chat, "tasks"):
+            chat.tasks.current.transcript = value
+        else:
+            self._fallback_transcript_items = value
+
+    @property
+    def _active_event(self) -> Any:
+        chat = getattr(self, "chat", None)
+        if chat is not None and hasattr(chat, "tasks"):
+            return chat.tasks.current.event
+        return getattr(self, "_fallback_active_event", None)
+
+    @_active_event.setter
+    def _active_event(self, value: Any) -> None:
+        chat = getattr(self, "chat", None)
+        if chat is not None and hasattr(chat, "tasks"):
+            chat.tasks.current.event = value
+        else:
+            self._fallback_active_event = value
+
+    @property
+    def _pending_question(self) -> dict[str, Any] | None:
+        q = self._task_questions()
+        return q[0] if q else None
+
+    @_pending_question.setter
+    def _pending_question(self, value: dict[str, Any] | None) -> None:
+        q = self._task_questions()
+        if value is None:
+            if q:
+                q.popleft()
+        elif q:
+            q[0] = value
+        else:
+            q.append(value)
+
+    @property
+    def _question_queue(self) -> deque[dict[str, Any]]:
+        q = self._task_questions()
+        return deque(list(q)[1:])
+
+    @_question_queue.setter
+    def _question_queue(self, value: deque[dict[str, Any]]) -> None:
+        q = self._task_questions()
+        head = q[0] if q else None
+        q.clear()
+        if head is not None:
+            q.append(head)
+        q.extend(value)
 
     def compose(self) -> ComposeResult:
         log = RichLog(
@@ -305,11 +375,10 @@ class ModulusTerminalApp(App[bool]):
     def request_user_answer(self, asked: dict[str, Any]) -> None:
         """Display an ask_user prompt in the docked area until answered (queuing concurrent prompts)."""
         with self._question_lock:
-            if self._pending_question is None:
-                self._pending_question = asked
+            q = self._task_questions()
+            if not q:
                 self._question_buf = ""
-            else:
-                self._question_queue.append(asked)
+            q.append(asked)
         if threading.get_ident() == self._main_thread_id:
             self._refresh_bottom()
         else:
@@ -321,11 +390,11 @@ class ModulusTerminalApp(App[bool]):
     def _resolve_pending_question(self, answer: str) -> None:
         """Answer the current question and advance to the next queued question, if any."""
         with self._question_lock:
-            asked = self._pending_question
-            if asked is None:
+            q = self._task_questions()
+            if not q:
                 return
+            asked = q.popleft()
             asked["answer"] = answer
-            self._pending_question = self._question_queue.popleft() if self._question_queue else None
             self._question_buf = ""
         asked["done"].set()
         self._refresh_bottom()
@@ -333,12 +402,9 @@ class ModulusTerminalApp(App[bool]):
     def _cancel_all_questions(self) -> None:
         """Release all pending and queued ask_user prompts so blocked tool threads can exit."""
         with self._question_lock:
-            pending: list[dict[str, Any]] = []
-            if self._pending_question is not None:
-                pending.append(self._pending_question)
-                self._pending_question = None
-            pending.extend(self._question_queue)
-            self._question_queue.clear()
+            q = self._task_questions()
+            pending = list(q)
+            q.clear()
             self._question_buf = ""
         for asked in pending:
             asked["cancelled"] = True

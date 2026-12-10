@@ -37,6 +37,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
 from modulus.core.resources.runtime.terminal.input import InputMixin
 from modulus.core.resources.runtime.terminal.parallel import ParallelMixin
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
+from modulus.core.resources.runtime.terminal.task import TaskManager
 from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
 
@@ -51,7 +52,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         # A given session carries on an earlier conversation (with persisted conversation memory)
         self.session_id = session_id or secrets.token_hex(6)
         self.show_thinking = True
-        self.last = None            # the last request's Event, for /trace
         self.interactive = sys.stdin.isatty() and self.console.is_terminal
         # Tab status and restart for terminals that support them (Rex), written only to a real terminal
         self.reports = TerminalReports(self.console.file)
@@ -62,11 +62,11 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self.spent = {"cost": 0.0, "requests": 0, "input": 0, "output": 0, "agents": {}}
         # Messages typed while a reply is running, and any unsubmitted draft carried into the next prompt
         self._input_lock = threading.Lock()
+        self.tasks = TaskManager(self.session_id, lock=self._input_lock)
+        self.tasks.new()
         self._view = TerminalViewState()
-        self._queued: deque[str] = deque()
         self._draft: str = ""
         self._saved_draft: str = ""
-        self._steer_now = threading.Event()
         self._pastes = _PasteStore()
         self._in_paste = False
         self._paste_buf = ""
@@ -74,7 +74,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._parallel_seq: int = 0
         self._immediate_commands: deque[str] = deque()
         self._btw_seq: int = 0
-        self._active_activity: Activity | None = None
         self._cursor: int = 0
         self._history: list[str] = self._load_history()
         self._history_idx: int | None = None
@@ -109,12 +108,44 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._view.selected_parallel = value
 
     @property
+    def last(self) -> Any:
+        return self.tasks.current.last
+
+    @last.setter
+    def last(self, value: Any) -> None:
+        self.tasks.current.last = value
+
+    @property
+    def _queued(self) -> deque[str]:
+        return self.tasks.current.queued
+
+    @_queued.setter
+    def _queued(self, value: deque[str]) -> None:
+        self.tasks.current.queued = value
+
+    @property
+    def _steer_now(self) -> threading.Event:
+        return self.tasks.current.steer_now
+
+    @_steer_now.setter
+    def _steer_now(self, value: threading.Event) -> None:
+        self.tasks.current.steer_now = value
+
+    @property
+    def _active_activity(self) -> Activity | None:
+        return self.tasks.current.activity
+
+    @_active_activity.setter
+    def _active_activity(self, value: Activity | None) -> None:
+        self.tasks.current.activity = value
+
+    @property
     def _selected_queued(self) -> int | None:
-        return self._view.selected_queued
+        return self.tasks.current.selected_queued
 
     @_selected_queued.setter
     def _selected_queued(self, value: int | None) -> None:
-        self._view.selected_queued = value
+        self.tasks.current.selected_queued = value
 
     @property
     def _btw_panel(self) -> dict[str, Any] | None:

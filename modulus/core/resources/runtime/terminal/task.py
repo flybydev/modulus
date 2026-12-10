@@ -1,0 +1,176 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Unified task state and manager for the interactive terminal chat.
+
+Every conversation/request slot in the terminal chat is a ``Task`` with the same
+fields (transcript, activity, queued messages, steering event, pending questions,
+session id, and cost tracking). ``TaskManager`` owns the task table, focus
+pointer, and thread-safe snapshots for the UI.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any
+
+TRANSCRIPT_MAX_ITEMS = 2000
+TITLE_MAX_LEN = 60
+
+
+def _clip_title(text: str) -> str:
+    line = " ".join(text.strip().split())
+    if len(line) <= TITLE_MAX_LEN:
+        return line
+    return line[: TITLE_MAX_LEN - 3].rstrip() + "..."
+
+
+@dataclass
+class Task:
+    """State for one terminal chat task (task 1 is the initial conversation)."""
+
+    id: int
+    title: str = ""
+    session_id: str = ""
+    status: str = "idle"  # "idle" | "running" | "waiting" | "done" | "error" | "stopped"
+    event: Any = None
+    last: Any = None
+    thread: threading.Thread | None = None
+    activity: Any = None
+    transcript: list[Any] = field(default_factory=list)
+    queued: deque[str] = field(default_factory=deque)
+    steer_now: threading.Event = field(default_factory=threading.Event)
+    selected_queued: int | None = None
+    questions: deque[dict[str, Any]] = field(default_factory=deque)
+    spent: dict[str, Any] = field(
+        default_factory=lambda: {"cost": 0.0, "requests": 0, "input": 0, "output": 0}
+    )
+    started: float = 0.0
+    elapsed: float | None = None
+    doing: str = ""
+    result: str | None = None
+    error: str | None = None
+
+
+class TaskManager:
+    """Owns all tasks in a TerminalChat session, focus state, and snapshots."""
+
+    def __init__(self, chat_session_id: str, lock: threading.Lock | None = None) -> None:
+        self._chat_session_id = chat_session_id
+        self._lock = lock or threading.Lock()
+        self.tasks: dict[int, Task] = {}
+        self.focused: int = 0
+        self.next_id: int = 1
+
+    @property
+    def current(self) -> Task:
+        """Return the currently focused task."""
+        return self.tasks[self.focused]
+
+    def new(self, prompt: str | None = None) -> Task:
+        """Create and register a new task. Task 1 uses the chat's session id."""
+        with self._lock:
+            tid = self.next_id
+            self.next_id += 1
+            session_id = self._chat_session_id if tid == 1 else f"{self._chat_session_id}-p{tid}"
+            title = _clip_title(prompt) if prompt else ""
+            task = Task(id=tid, title=title, session_id=session_id)
+            self.tasks[tid] = task
+            if self.focused not in self.tasks:
+                self.focused = tid
+            return task
+
+    def focus(self, task_id: int) -> Task | None:
+        """Switch focus to task_id if it exists; does not mutate any task's data."""
+        with self._lock:
+            task = self.tasks.get(task_id)
+            if task is None:
+                return None
+            self.focused = task_id
+            return task
+
+    def next(self) -> Task:
+        """Focus the next task in id order, wrapping around to the first."""
+        with self._lock:
+            ids = sorted(self.tasks)
+            idx = ids.index(self.focused)
+            self.focused = ids[(idx + 1) % len(ids)]
+            return self.tasks[self.focused]
+
+    def previous(self) -> Task:
+        """Focus the previous task in id order, wrapping around to the last."""
+        with self._lock:
+            ids = sorted(self.tasks)
+            idx = ids.index(self.focused)
+            self.focused = ids[(idx - 1) % len(ids)]
+            return self.tasks[self.focused]
+
+    def stop(self, task_id: int) -> bool:
+        """Cancel a running or waiting task. Returns True if a running task was signalled."""
+        with self._lock:
+            task = self.tasks.get(task_id)
+            if task is None:
+                return False
+            active = task.status in ("running", "waiting") or task.event is not None
+            if not active:
+                return False
+            if task.event is not None and getattr(task.event, "cancel", None) is not None:
+                task.event.cancel.set()
+            if task.activity is not None:
+                task.activity.stopping = True
+            task.status = "stopped"
+            return True
+
+    def dismiss(self, task_id: int) -> bool:
+        """Remove a non-running task, unless it is the last remaining task."""
+        with self._lock:
+            task = self.tasks.get(task_id)
+            if task is None or len(self.tasks) <= 1:
+                return False
+            if task.status in ("running", "waiting"):
+                return False
+            del self.tasks[task_id]
+            if self.focused == task_id:
+                ids = sorted(self.tasks)
+                below = [i for i in ids if i < task_id]
+                self.focused = below[-1] if below else ids[0]
+            return True
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        """Return a thread-safe snapshot of all tasks for UI rendering."""
+        now = time.monotonic()
+        with self._lock:
+            rows: list[dict[str, Any]] = []
+            for tid in sorted(self.tasks):
+                task = self.tasks[tid]
+                if task.elapsed is not None:
+                    elapsed = task.elapsed
+                elif task.started:
+                    elapsed = max(0.0, now - task.started)
+                else:
+                    elapsed = 0.0
+                rows.append({
+                    "id": task.id,
+                    "title": task.title,
+                    "prompt": task.title,
+                    "session_id": task.session_id,
+                    "status": task.status,
+                    "focused": task.id == self.focused,
+                    "elapsed": elapsed,
+                    "doing": task.doing,
+                    "live_text": "",
+                    "events": [],
+                    "history": [],
+                    "result": task.result,
+                    "error": task.error,
+                    "input_tokens": int(task.spent.get("input", 0)),
+                    "output_tokens": int(task.spent.get("output", 0)),
+                    "cost": float(task.spent.get("cost", 0.0)),
+                    "activity": task.activity,
+                    "questions_waiting": len(task.questions),
+                })
+            return rows
