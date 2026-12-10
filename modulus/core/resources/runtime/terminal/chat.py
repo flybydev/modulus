@@ -228,7 +228,12 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             if text == "\x00__view_parallel__":
                 self._watch_parallel_view()
                 continue
-            self._record_history(text.strip())
+            persist = self.interactive or self._textual_app is not None
+            if persist and self.read == self._read:
+                session = getattr(self, "_session", None)
+                if session is not None and hasattr(getattr(session, "history", None), "filename"):
+                    persist = False
+            self._record_history(text.strip(), persist=persist)
             if not self.handle(text.strip()):
                 return True
 
