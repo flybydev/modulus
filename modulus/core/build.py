@@ -93,9 +93,9 @@ def build_providers(config_data: dict[str, Any]) -> dict[str, Provider]:
     for name, provider_config in config_data.get("provider", {}).items():
         backend = get_backend(provider_config.type)
         api_key = provider_key(provider_config, config_data)
-        # Other settings can come from the environment or [vars] too: base_url = "@var:OLLAMA_URL"
+        # Other settings can come from the environment or [vars] too: base_url = "@var:OLLAMA_URL"; an empty one is unset
         params = {key: resolve_value(value, config_data) for key, value in provider_config.params.items()}
-        providers[name] = backend.provider(api_key, {k: v for k, v in params.items() if v is not None})  # type: ignore[call-arg]  # backend.provider factory
+        providers[name] = backend.provider(api_key, {k: v for k, v in params.items() if v not in (None, "")})  # type: ignore[call-arg]  # backend.provider factory
     return providers
 
 

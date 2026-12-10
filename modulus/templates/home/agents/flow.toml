@@ -21,6 +21,7 @@ max_cost = 4.0
 type = "@var:PROVIDER_STRONG"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
+base_url = "@var:PROVIDER_BASE_URL"
 
 [llm.strong]
 provider = "main"
@@ -34,6 +35,7 @@ max_tokens = 32768
 type = "@var:PROVIDER_CHEAP"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
+base_url = "@var:PROVIDER_BASE_URL"
 
 [llm.compact]
 provider = "cheap"

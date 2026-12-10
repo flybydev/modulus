@@ -23,6 +23,7 @@ max_cost = 0.75
 type = "@var:PROVIDER_CHEAP"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
+base_url = "@var:PROVIDER_BASE_URL"
 
 [llm.cheap]
 provider = "main"

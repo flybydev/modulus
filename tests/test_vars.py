@@ -269,3 +269,63 @@ def test_terminal_profile_masks_raw_secrets(tmp_path):
     assert "sk-super-secret" not in text
     assert "OPENAI_API_KEY=***" in text
     assert "ANTHROPIC_API_KEY=@env:ANTHROPIC_API_KEY" in text
+
+
+def test_home_profile_provider_base_url_reaches_built_providers(tmp_path):
+    from modulus.cli.commands.init import init_home
+    from modulus.core.build import build_providers
+
+    home = tmp_path / "home"
+    init_home(home)
+    settings = (home / "modulus.toml").read_text()
+    settings += (
+        "\n[profile.internal]\n"
+        'PROVIDER = "vllm"\n'
+        'PROVIDER_CHEAP = "vllm"\n'
+        'PROVIDER_MID = "vllm"\n'
+        'PROVIDER_STRONG = "vllm"\n'
+        'PROVIDER_BASE_URL = "http://gpu-box:8000/v1"\n'
+        'VLLM_API_KEY = "test-key"\n'
+    )
+    (home / "modulus.toml").write_text(settings)
+
+    project = load_project(home, profile="internal")
+    agents = (
+        "coder",
+        "coder_quick",
+        "coder_ask",
+        "coder_explore",
+        "coder_worker",
+        "coder_review",
+        "coder_triage",
+        "flow",
+        "flow_review",
+    )
+    for name in agents:
+        providers = build_providers({**project.agents[name], "vars": {"vars": project.vars}})
+        assert providers, f"{name} has no providers"
+        for pname, provider in providers.items():
+            assert provider.base_url == "http://gpu-box:8000/v1", f"{name}.{pname} got {provider.base_url!r}"
+
+
+def test_build_providers_drops_empty_base_url(tmp_path):
+    from modulus.cli.commands.init import init_home
+    from modulus.core.build import build_providers
+
+    home = tmp_path / "home"
+    init_home(home)
+    settings = (home / "modulus.toml").read_text()
+    settings += (
+        "\n[profile.openai_default]\n"
+        'PROVIDER = "openai"\n'
+        'PROVIDER_CHEAP = "openai"\n'
+        'PROVIDER_MID = "openai"\n'
+        'PROVIDER_STRONG = "openai"\n'
+        'OPENAI_API_KEY = "sk-test"\n'
+    )
+    (home / "modulus.toml").write_text(settings)
+
+    project = load_project(home, profile="openai_default")
+    providers = build_providers({**project.agents["coder"], "vars": {"vars": project.vars}})
+    for pname, provider in providers.items():
+        assert "base_url" not in provider.params, f"coder.{pname} kept empty base_url: {provider.params!r}"

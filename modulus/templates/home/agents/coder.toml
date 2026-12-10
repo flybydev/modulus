@@ -27,6 +27,7 @@ stall_timeout = 180
 type = "@var:PROVIDER_MID"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
+base_url = "@var:PROVIDER_BASE_URL"
 
 [llm.mid]
 provider = "main"
@@ -40,6 +41,7 @@ max_tokens = 32768
 type = "@var:PROVIDER_CHEAP"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
+base_url = "@var:PROVIDER_BASE_URL"
 
 [llm.compact]
 provider = "cheap"
