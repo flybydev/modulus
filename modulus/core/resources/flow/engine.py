@@ -234,7 +234,8 @@ class Flow:
                     continue
                 if (name, target) in self.loops:
                     count = loop_counts.get((name, target), 0)
-                    if count + 1 >= self.config.max_rounds:
+                    max_rounds = self.config.max_rounds
+                    if count + 1 >= max_rounds or runs.get(target, 0) >= max_rounds:
                         entry["dropped"].append(target)
                         # The first loop to run out of rounds goes to on_max_rounds, if the flow has one
                         fallback = self.config.on_max_rounds
