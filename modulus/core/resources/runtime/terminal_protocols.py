@@ -3,8 +3,10 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Telling the terminal what the chat is doing, for terminals that listen (Rex does):
+Telling the terminal what the chat is doing:
 
+- Window/pane title (OSC 0): sets the terminal title to a short blurb while working or waiting for
+  input, restores the base title when idle or done, and clears it on exit.
 - Program Status (OSC 7501): working while a request runs, blocked while it waits for an answer
   (an approval or a question), done or error when it's finished, idle when it was stopped. A terminal
   can show it on the tab and notify the user, so a chat in a background tab says when it needs them.
@@ -12,7 +14,7 @@ Telling the terminal what the chat is doing, for terminals that listen (Rex does
   (after a reboot, or an app update) can reopen it in the same folder. Only when the terminal hands
   the program a token (OSC7577_TOKEN); the token signs each report and is never shown or passed on.
 
-Both are escape sequences other terminals ignore. They're only written to an interactive terminal,
+All are escape sequences other terminals ignore. They're only written to an interactive terminal,
 and MODULUS_TERMINAL_STATUS=0 turns them off.
 
 Specs: https://www.superlogical.com/rex/docs/build/program-status and .../program-resume
@@ -28,6 +30,7 @@ from typing import TextIO
 APP = "modulus"
 MSG_BYTES = 2048
 TITLE_BYTES = 192
+WINDOW_TITLE_CHARS = 72
 # Status reports while a request runs: at most this often, unless the state changes
 MIN_INTERVAL = 0.5
 # Sequences longer than this are discarded whole by the terminal
@@ -35,11 +38,32 @@ MAX_SEQUENCE = 4096
 RESUME_TOKEN = "OSC7577_TOKEN"
 
 
+def _one_line(text: str) -> str:
+    """One line of printable text with collapsed whitespace."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())
+
+
 def _b64(text: str, limit: int) -> str:
     """One line of UTF-8, without control characters, cut to `limit` bytes, in base64."""
-    line = " ".join("".join(c if c.isprintable() else " " for c in text).split())
-    data = line.encode("utf-8")[:limit]
+    data = _one_line(text).encode("utf-8")[:limit]
     return base64.b64encode(data.decode("utf-8", "ignore").encode("utf-8")).decode("ascii")
+
+
+def title_sequence(text: str) -> str:
+    """An OSC 0 sequence setting the terminal window/pane title (empty string clears it)."""
+    clean = _one_line(text)
+    if len(clean) > WINDOW_TITLE_CHARS:
+        clean = clean[: WINDOW_TITLE_CHARS - 3].rstrip() + "..."
+    return f"\x1b]0;{clean}\x07"
+
+
+def window_title(state: str, msg: str = "", title: str = "") -> str:
+    """Short window/pane title for the current state: the base title when idle/done, or a blurb while active."""
+    base = _one_line(title) or APP
+    detail = _one_line(msg)
+    if state in ("working", "blocked", "error") and detail:
+        return f"{base}: {detail}"
+    return base
 
 
 def status_sequence(state: str, msg: str = "", title: str = "", kind: str | None = None,
@@ -138,6 +162,7 @@ class TerminalReports:
         self._last, self._last_at = report, now
         state, msg, kind = report
         self._write(status_sequence(state, msg, self.title, kind))
+        self._write(title_sequence(window_title(state, msg, self.title)))
 
     def _flush(self) -> None:
         with self.lock:
@@ -154,6 +179,7 @@ class TerminalReports:
                     self._timer = None
                 self._last, self._pending = None, None
                 self._write("\x1b]7501;state=clear\x1b\\")
+                self._write(title_sequence(""))
 
     @property
     def can_resume(self) -> bool:

@@ -7,10 +7,13 @@ import base64
 import io
 
 from modulus.core.resources.runtime.terminal_protocols import (
+    WINDOW_TITLE_CHARS,
     TerminalReports,
     restart_command,
     resume_sequence,
     status_sequence,
+    title_sequence,
+    window_title,
 )
 
 
@@ -68,3 +71,32 @@ def test_reports_go_only_to_a_terminal_and_repeats_are_dropped(monkeypatch):
 def test_the_restart_command_runs_this_deployment_on_this_project():
     command = restart_command("/proj", "coder")
     assert command[-5:] == ["-p", "/proj", "run", "coder", "--no-open"]
+
+
+def test_window_title_and_osc0_sequence():
+    assert window_title("idle", "", "Coder") == "Coder"
+    assert window_title("done", "All tests passed", "Coder") == "Coder"
+    assert window_title("working", "coder is calling run_tests", "Coder") == "Coder: coder is calling run_tests"
+    assert window_title("blocked", "Approve?", "Coder") == "Coder: Approve?"
+    assert window_title("error", "Timed out", "Coder") == "Coder: Timed out"
+    assert window_title("working", "Working") == "modulus: Working"
+
+    # Control characters are stripped and long titles are truncated cleanly
+    assert title_sequence("Coder:\x1b[31m line1\nline2\x07") == "\x1b]0;Coder: [31m line1 line2\x07"
+    long_seq = title_sequence("a" * (WINDOW_TITLE_CHARS + 20))
+    assert long_seq.startswith("\x1b]0;") and long_seq.endswith("...\x07")
+    assert len(long_seq) - len("\x1b]0;\x07") == WINDOW_TITLE_CHARS
+    assert title_sequence("") == "\x1b]0;\x07"
+
+
+def test_reports_emit_osc0_window_titles_and_clear_on_exit():
+    out = Tty()
+    reports = TerminalReports(out, title="Coder")
+    reports.status("idle")
+    reports.status("working", "coder is calling run_tests")
+    reports.status("done", "Fixed the bug")
+    reports.clear_status()
+    raw = out.getvalue()
+    assert "\x1b]0;Coder\x07" in raw
+    assert "\x1b]0;Coder: coder is calling run_tests\x07" in raw
+    assert raw.endswith("\x1b]0;\x07")
