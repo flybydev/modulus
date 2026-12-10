@@ -429,7 +429,7 @@ class Activity:
         return parts
 
     def _render_input_chrome(self, box, viewed_task: dict[str, Any] | None = None) -> list[Any]:
-        """Render the shared input box, queued messages, hints, parallel tasks list, and btw panel."""
+        """Render the shared input box, queued messages, hints, task list, and btw panel."""
         parts: list[Any] = []
         draft, queued = box[0], box[1]
         selected = box[2] if len(box) > 2 else None
@@ -439,9 +439,9 @@ class Activity:
         slash_dismissed = bool(meta.get("slash_dismissed", False))
         history_pos = meta.get("history_pos")
         btw = meta.get("btw")
-        parallel = meta.get("parallel") or []
-        selected_parallel = meta.get("selected_parallel")
-        viewing_parallel = meta.get("viewing_parallel")
+        tasks = meta.get("tasks") or []
+        selected_task = meta.get("selected_task")
+        focused_task = meta.get("focused_task")
         if selected is not None and not (0 <= selected < len(queued)):
             selected = None
         start = 0 if selected is None or len(queued) <= 3 else max(0, min(selected - 1, len(queued) - 3))
@@ -489,24 +489,24 @@ class Activity:
                     parts.append(row)
         if selected is not None:
             hint = "  enter saves · ↑/↓ select · ctrl/alt+↑/↓ reorder · esc cancel"
-        elif selected_parallel is not None:
+        elif selected_task is not None:
             hint = "  ↑/↓ select task · enter focus · x stop · d dismiss · esc back"
         elif queued:
             hint = "  enter queues message · ↑/↓ edit queued · ctrl+o sends now · ctrl+c stops"
-        elif parallel:
+        elif tasks:
             hint = "  enter queues message · alt+←/→ switch task · ↓ tasks · ctrl+o sends now · ctrl+c stops"
         else:
             hint = "  enter queues message · ctrl+o sends now · ctrl+c stops reply"
         parts.append(Text(clip(hint, max(self.console.width, 10)), style="dim"))
-        if parallel:
+        if tasks:
             parts.append(Text("  tasks:", style="dim"))
-            sel_pos = next((i for i, t in enumerate(parallel) if t.get("id") == selected_parallel), None)
-            p_start = 0 if sel_pos is None or len(parallel) <= 5 else max(0, min(sel_pos - 2, len(parallel) - 5))
-            p_end = min(len(parallel), p_start + 5)
+            sel_pos = next((i for i, t in enumerate(tasks) if t.get("id") == selected_task), None)
+            p_start = 0 if sel_pos is None or len(tasks) <= 5 else max(0, min(sel_pos - 2, len(tasks) - 5))
+            p_end = min(len(tasks), p_start + 5)
             if p_start > 0:
                 parts.append(Text(f"    … {p_start} earlier", style="dim"))
             w_p = max(self.console.width - 36, 10)
-            for t in parallel[p_start:p_end]:
+            for t in tasks[p_start:p_end]:
                 tid = t.get("id")
                 t_status = t.get("status", "idle")
                 t_elapsed = duration(float(t.get("elapsed", 0.0)))
@@ -520,8 +520,8 @@ class Activity:
                     glyph, g_style = "○", "dim"
                 else:
                     glyph, g_style = "✕", "red"
-                is_sel = tid == selected_parallel
-                is_focused = bool(t.get("focused")) or tid == viewing_parallel
+                is_sel = tid == selected_task
+                is_focused = bool(t.get("focused")) or tid == focused_task
                 row = Text()
                 row.append("  ▸ " if is_sel else "    ", style=f"bold {ACCENT}" if is_sel else "dim")
                 row.append(f"{glyph} ", style=g_style)
@@ -539,8 +539,8 @@ class Activity:
                 if is_focused:
                     row.append(" [focused]", style=f"bold {ACCENT}")
                 parts.append(row)
-            if p_end < len(parallel):
-                parts.append(Text(f"    … and {len(parallel) - p_end} more", style="dim"))
+            if p_end < len(tasks):
+                parts.append(Text(f"    … and {len(tasks) - p_end} more", style="dim"))
         if btw:
             status = btw.get("status", "running")
             border = "cyan" if status == "running" else ("green" if status == "done" else "red")

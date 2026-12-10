@@ -119,7 +119,7 @@ def test_textual_btw_and_parallel_views():
             t.status = "running"
             t.started = 0.0
             t.doing = "Running pytest"
-            chat._selected_parallel = t.id
+            chat._selected_task = t.id
             app.focus_task(t.id)
             app._refresh_bottom()
             await pilot.pause(0.05)
@@ -245,15 +245,15 @@ def test_textual_resize_across_all_screens():
             t.status = "running"
             t.started = 0.0
             t.doing = "Running pytest"
-            chat._selected_parallel = t.id
-            chat._viewing_parallel = t.id
+            chat._selected_task = t.id
+            app.focus_task(t.id)
             app._refresh_bottom()
             await pilot.resize_terminal(90, 28)
             await pilot.pause(0.08)
             txt = _export_screen_text(app)
             assert "refactor parser" in txt
-            chat._viewing_parallel = None
-            chat._selected_parallel = None
+            app.focus_task(1)
+            chat._selected_task = None
 
             # 3. ask_user panel + resize
             import threading
@@ -338,7 +338,7 @@ def test_textual_idle_enter_with_parallel_selected_and_slash_autocomplete_no_dea
             t.status = "running"
             t.started = 0.0
             t.doing = "Checking locks"
-            chat._selected_parallel = t.id
+            chat._selected_task = t.id
             app._refresh_bottom()
             await pilot.pause(0.05)
 
@@ -350,7 +350,7 @@ def test_textual_idle_enter_with_parallel_selected_and_slash_autocomplete_no_dea
 
             # Return to task 1 and clear selection
             app.focus_task(1)
-            chat._selected_parallel = None
+            chat._selected_task = None
 
             # 2. Slash autocomplete open -> Enter accepts command without deadlocking
             await pilot.press("/", "h", "e")

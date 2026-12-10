@@ -139,7 +139,5 @@ def run_textual_dashboard(chat: DashboardChatProtocol | Any) -> dict[str, Any] |
         return None
     app = DashboardApp(chat)
     action = app.run()
-    result = apply_dashboard_action(chat, action)
-    if result == "parallel_view":
-        chat._watch_parallel_view()
+    apply_dashboard_action(chat, action)
     return action

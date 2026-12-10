@@ -148,7 +148,5 @@ def run_dashboard(chat: DashboardChatProtocol | Any) -> dict[str, Any] | None:
         if outer_live is not None:
             outer_live.start()
 
-    result = apply_dashboard_action(chat, action)
-    if result == "parallel_view":
-        chat._watch_parallel_view()
+    apply_dashboard_action(chat, action)
     return action

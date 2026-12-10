@@ -335,7 +335,7 @@ class CommandsMixin:
                 return
             from modulus.core.sessions import record_session
             self.session_id = chosen
-            self._restore_parallel_runs()
+            self._restore_tasks()
             record_session(self.deployment.name, ws, chosen)
             self.console.print(Text(f"  Switched to session {chosen}", style="dim"))
             return

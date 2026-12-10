@@ -614,17 +614,6 @@ def test_double_esc_clear_and_reset(monkeypatch):
     assert chat._history_idx is None
     assert chat._cursor == 0
 
-    # Busy mode: selecting /parallel -> first Esc exits parallel, second Esc clears draft
-    t = chat.tasks.new("task")
-    t.status = "running"
-    chat._draft = "keep me"
-    chat._selected_parallel = t.id
-    chat._feed_key("\x1b")
-    assert chat._selected_parallel is None
-    assert chat._draft == "keep me"
-    chat._feed_key("\x1b")
-    assert chat._draft == ""
-
     # Busy mode: normal text -> double Esc clears draft
     chat._feed_key("hello world")
     assert chat._draft == "hello world"
@@ -664,19 +653,6 @@ def test_double_esc_clear_and_reset(monkeypatch):
     now[0] += 0.2
     handlers[("escape",)](ev_norm)
     assert buf_norm.reset_calls == 1
-
-    # Idle mode: selecting /parallel (first Esc exits parallel, second Esc resets)
-    t_idle = idle_chat.tasks.new("task")
-    t_idle.status = "running"
-    idle_chat._selected_parallel = t_idle.id
-    buf_par = FakeResetBuf(working_index=1)
-    ev_par = SimpleNamespace(current_buffer=buf_par, app=SimpleNamespace(invalidate=lambda: None))
-    handlers[("escape",)](ev_par)
-    assert idle_chat._selected_parallel is None
-    assert buf_par.reset_calls == 0
-    now[0] += 0.2
-    handlers[("escape",)](ev_par)
-    assert buf_par.reset_calls == 1
 
 
 def test_double_ctrl_c_detaches_from_stuck_worker(monkeypatch):

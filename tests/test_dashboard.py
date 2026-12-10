@@ -75,7 +75,7 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
     assert len(state.items) == 3
     assert state.items[0]["kind"] == "agent"
     assert state.items[1]["kind"] == "agent"
-    assert state.items[2]["kind"] == "parallel"
+    assert state.items[2]["kind"] == "task"
     assert "Checking auth handlers" in state.items[2]["snippet"]
 
     # Render to string and verify all sections appear
@@ -99,14 +99,14 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
     assert apply_dashboard_action(chat, action) == "agent"
     assert act.view_index == 1
 
-    # Navigate down to parallel #1 (index 2) and press Enter
+    # Navigate down to task #2 (index 2) and press Enter
     assert state.handle_key("\x1b[B") is None
     assert state.selected == 2
     action_p = state.handle_key("\r")
     assert action_p["action"] == "open"
-    assert action_p["item"]["kind"] == "parallel"
-    assert apply_dashboard_action(chat, action_p) == "parallel_active"
-    assert chat._viewing_parallel == t.id
+    assert action_p["item"]["kind"] == "task"
+    assert apply_dashboard_action(chat, action_p) == "task"
+    assert chat.tasks.focused == t.id
 
     # Press 'x' to stop parallel #2, then 'd' to dismiss it
     state.handle_key("x")
@@ -180,7 +180,7 @@ def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatc
         if w_fd != -1:
             os.close(w_fd)
 
-    # Idle parallel_view path + _watch_parallel_view without crashing
+    # Idle task focus path without crashing
     chat._active_activity = None
     t = chat.tasks.new("check lint")
     t.status = "running"
@@ -188,12 +188,12 @@ def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatc
     t.doing = "running ruff"
     t.event = SimpleNamespace(cancel=threading.Event())
     state = dash_mod.DashboardState(chat)
-    # SS3 Down keeps parallel task selected at index 0
+    # SS3 Down keeps task selected at index 0
     assert state.handle_key("\x1bOB") is None
     assert state.selected == 0
     action = state.handle_key("\r")
-    assert dash_mod.apply_dashboard_action(chat, action) == "parallel_view"
-    assert chat._viewing_parallel == t.id
+    assert dash_mod.apply_dashboard_action(chat, action) == "task"
+    assert chat.tasks.focused == t.id
     # EOF exits cleanly
     assert state.handle_key("\x04") == {"action": "exit"}
 
@@ -224,19 +224,6 @@ def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatc
         assert events_log == ["outer_stop", "outer_start"]
     finally:
         chat.console._live_stack.remove(outer)
-        os.close(r_fd)
-        os.close(w_fd)
-
-    # _watch_parallel_view runs cleanly in TTY mode and exits on Esc
-    chat._viewing_parallel = 1
-    r_fd, w_fd = os.pipe()
-    try:
-        os.write(w_fd, b"\x1b")
-        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
-        monkeypatch.setattr(sys.stdin, "fileno", lambda: r_fd)
-        chat._watch_parallel_view()
-        assert chat._viewing_parallel is None
-    finally:
         os.close(r_fd)
         os.close(w_fd)
 
@@ -506,22 +493,21 @@ def test_dashboard_uses_tasks_snapshot_and_focuses_selected_task():
             self.tasks = tasks
             self._input_lock = threading.RLock()
             self._active_activity = None
-            self._selected_parallel = None
-            self._viewing_parallel = None
+            self._selected_task = None
             self.deployment = SimpleNamespace(name="demo", agents={})
             self.spent = {"cost": 0.0, "requests": 0, "input": 0, "output": 0, "agents": {}}
             self._textual_app = None
 
     chat = _MinimalChat()
     items = collect_dashboard_items(chat)
-    parallel_items = [it for it in items if it.get("kind") == "parallel"]
-    assert len(parallel_items) == 1
-    assert parallel_items[0]["id"] == t2.id
-    assert "inspect logs" in parallel_items[0]["title"]
+    task_items = [it for it in items if it.get("kind") == "task"]
+    assert len(task_items) == 1
+    assert task_items[0]["id"] == t2.id
+    assert "inspect logs" in task_items[0]["title"]
 
     # Selecting the task focuses it in TaskManager
     assert chat.tasks.focused == 1
-    apply_dashboard_action(chat, {"action": "open", "item": {"kind": "parallel", "id": t2.id}})
+    apply_dashboard_action(chat, {"action": "open", "item": {"kind": "task", "id": t2.id}})
     assert chat.tasks.focused == t2.id
 
     # Selecting main focuses task 1
@@ -531,7 +517,7 @@ def test_dashboard_uses_tasks_snapshot_and_focuses_selected_task():
     # When a Textual app is attached, selecting a task calls app.focus_task(pid)
     focused_calls: list[int] = []
     chat._textual_app = SimpleNamespace(focus_task=lambda tid: focused_calls.append(tid))
-    apply_dashboard_action(chat, {"action": "open", "item": {"kind": "parallel", "id": t2.id}})
+    apply_dashboard_action(chat, {"action": "open", "item": {"kind": "task", "id": t2.id}})
     assert focused_calls == [t2.id]
 
 

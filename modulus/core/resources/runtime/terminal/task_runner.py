@@ -1,0 +1,440 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Background task execution, /parallel command, and session task restore."""
+
+from __future__ import annotations
+
+import contextvars
+import os
+import threading
+import time
+from typing import Any
+
+from rich.markdown import Markdown
+from rich.table import Table
+from rich.text import Text
+
+from modulus.core.resources.human import asking, steering
+from modulus.core.resources.runtime.terminal.activity import Activity
+from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, duration
+from modulus.core.resources.runtime.terminal.task import Task, _clip_title, _TaskConsole
+
+
+class TaskRunnerMixin:
+    """Mixin for TerminalChat: task selection, /parallel, and session restore."""
+
+    def _task_ids(self) -> list[int]:
+        """Sorted IDs of all tasks in this session."""
+        return sorted(self.tasks.tasks)
+
+    def _select_task(self, delta: int) -> bool:
+        """Move task selection in the bottom strip by delta (+1 down, -1 up)."""
+        with self._input_lock:
+            ids = sorted(self.tasks.tasks)
+            if not ids:
+                self._selected_task = None
+                return False
+            cur = self._selected_task
+            if cur not in ids:
+                self._selected_task = ids[0] if delta > 0 else ids[-1]
+                return True
+            idx = ids.index(cur)
+            nxt = idx + delta
+            if nxt < 0 or nxt >= len(ids):
+                self._selected_task = None
+                return False
+            self._selected_task = ids[nxt]
+            return True
+
+    def _stop_selected_task(self) -> bool:
+        """Stop the currently selected task if it is running or waiting."""
+        with self._input_lock:
+            tid = self._selected_task
+            task = self.tasks.tasks.get(tid) if tid is not None else None
+            if task is None or task.status not in ("running", "waiting"):
+                return False
+            event = task.event
+            task.status = "stopped"
+            task.elapsed = time.monotonic() - task.started
+            task.doing = "stopped"
+        if event is not None:
+            if hasattr(event, "stop"):
+                event.stop()
+            else:
+                event.cancel.set()
+        return True
+
+    def _dismiss_selected_task(self) -> bool:
+        """Remove the currently selected finished task from the list."""
+        with self._input_lock:
+            tid = self._selected_task
+            task = self.tasks.tasks.get(tid) if tid is not None else None
+            if task is None or task.status in ("running", "waiting") or len(self.tasks.tasks) <= 1:
+                return False
+            old_ids = sorted(self.tasks.tasks)
+            idx = old_ids.index(tid) if tid in old_ids else 0
+            self.tasks.dismiss(tid)
+            ids = sorted(self.tasks.tasks)
+            self._selected_task = ids[min(idx, len(ids) - 1)] if ids else None
+        self._save_session_tasks()
+        return True
+
+    def parallel_command(self, raw_arg: str) -> None:
+        """/parallel <prompt>: run an independent task in the background (full-screen chat)."""
+        arg = raw_arg.strip()
+        if getattr(self, "_in_legacy_loop", False) or os.environ.get("MODULUS_TUI_LEGACY", "").lower() in ("1", "true", "yes"):
+            # Legacy loop (MODULUS_TUI_LEGACY=1, piped stdin, -p) is single-task only.
+            style = "dim" if not arg else "yellow"
+            self.console.print(
+                Text("  /parallel needs the full-screen chat (remove MODULUS_TUI_LEGACY=1).", style=style)
+            )
+            return
+
+        if not arg:
+            with self._input_lock:
+                items = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
+            if not items:
+                self.console.print(Text("  No tasks. Use /parallel <prompt> to start one.", style="dim"))
+                return
+            for t in items:
+                status = t.status
+                elapsed = (
+                    time.monotonic() - t.started
+                    if status in ("running", "waiting")
+                    else (t.elapsed if t.elapsed is not None else 0.0)
+                )
+                style = "cyan" if status in ("running", "waiting") else ("green" if status == "done" else "red")
+                icon = "⏺" if status in ("running", "waiting", "done") else "✕"
+                title = clip(t.title or "(untitled)", 72)
+                doing = f" · {t.doing}" if status in ("running", "waiting") and t.doing else ""
+                self.console.print(
+                    Text(f"  {icon} #{t.id} [{status} {duration(elapsed)}{doing}] {title}", style=style)
+                )
+            return
+
+        parts = arg.split()
+        sub = parts[0].lower()
+
+        if sub in ("stop", "cancel"):
+            target = parts[1].lstrip("#") if len(parts) > 1 else ""
+            stopped = 0
+            with self._input_lock:
+                items = list(self.tasks.tasks.values())
+            for t in items:
+                if target not in ("", "all") and str(t.id) != target:
+                    continue
+                if t.status in ("running", "waiting"):
+                    ev = t.event
+                    if ev is not None:
+                        if hasattr(ev, "stop"):
+                            ev.stop()
+                        else:
+                            ev.cancel.set()
+                    with self._input_lock:
+                        t.status = "stopped"
+                        t.elapsed = time.monotonic() - t.started
+                        t.doing = "stopped"
+                    stopped += 1
+            if stopped:
+                self.console.print(Text(f"  Stopped {stopped} task{'s' if stopped != 1 else ''}", style="dim"))
+            else:
+                self.console.print(Text("  No running task matched.", style="dim"))
+            return
+
+        if sub == "clear":
+            with self._input_lock:
+                doomed = [
+                    tid for tid, t in self.tasks.tasks.items()
+                    if t.status not in ("running", "waiting") and tid != 1
+                ]
+                for tid in doomed:
+                    self.tasks.dismiss(tid)
+                removed = len(doomed)
+            self._save_session_tasks()
+            self.console.print(
+                Text(f"  Cleared {removed} finished task{'s' if removed != 1 else ''}", style="dim")
+            )
+            return
+
+        if (sub.startswith("#") and sub[1:].isdigit() and len(parts) == 1) or (
+            sub == "view" and len(parts) == 2 and parts[1].lstrip("#").isdigit()
+        ):
+            tid = int(sub[1:]) if sub.startswith("#") else int(parts[1].lstrip("#"))
+            with self._input_lock:
+                task = self.tasks.tasks.get(tid)
+            if task is None:
+                self.console.print(Text(f"  No task #{tid}", style="yellow"))
+                return
+            self.tasks.focus(tid)
+            if self._textual_app is not None:
+                self._textual_app.focus_task(tid)
+            return
+
+        prompt = arg
+        with self._input_lock:
+            task = self.tasks.new(_clip_title(prompt))
+            tid = task.id
+            task.status = "running"
+            task.started = time.monotonic()
+            task.doing = "starting"
+        self._save_session_tasks()
+        _TaskConsole(self, task).print(Text.assemble(("> ", "bold " + ACCENT), (prompt, "")))
+        ctx = contextvars.copy_context()
+
+        def _worker() -> None:
+            try:
+                ctx.run(self.run_request, task, prompt)
+                while True:
+                    with self._input_lock:
+                        if task.status == "stopped":
+                            break
+                        next_text = task.queued.popleft() if task.queued else None
+                    if next_text is None:
+                        break
+                    if next_text.strip():
+                        q_lines = next_text.splitlines() or [next_text]
+                        _TaskConsole(self, task).print(Text("> " + "\n  ".join(q_lines), style="bold"))
+                    next_expanded = self._pastes.expand(next_text).strip()
+                    if next_expanded:
+                        keep_going = ctx.run(self.handle, next_expanded, task=task)
+                        if not keep_going and self._textual_app is not None:
+                            try:
+                                self._textual_app.call_from_thread(self._textual_app._begin_quit)
+                            except Exception:
+                                pass
+                            return
+            except Exception as e:
+                elapsed = time.monotonic() - task.started
+                with self._input_lock:
+                    if task.status in ("running", "waiting", "idle"):
+                        task.status = "error"
+                        task.elapsed = elapsed
+                        task.error = str(e)
+                        task.doing = "error"
+                if getattr(self.reports, "_last_state", None) in ("working", "blocked"):
+                    self._update_task_reports()
+                return
+            finally:
+                if self._textual_app is not None:
+                    try:
+                        self._textual_app.post_message(self._textual_app._RefreshBottom())
+                    except Exception:
+                        pass
+
+        thread = threading.Thread(target=_worker, name=f"modulus-task-{tid}", daemon=True)
+        with self._input_lock:
+            task.thread = thread
+        thread.start()
+        self.console.print(Text(f"  ⏺ [task #{tid}] started: {clip(prompt, 100)}", style="cyan"))
+
+    def _rebuild_task_transcript(self, task: Task, records: list[Any] | None = None) -> None:
+        """Rebuild a task's transcript from its conversation memory and run records."""
+        if task.transcript:
+            return
+        exchanges: list[tuple[str, str]] = []
+        deployment = self.deployment
+        memories = getattr(deployment, "memories", None) or {}
+        seen_turns: set[tuple[float, str, str]] = set()
+        turns: list[tuple[float, str, str]] = []
+        for agent_name, mems in memories.items():
+            if not isinstance(mems, dict):
+                continue
+            for mem in mems.values():
+                if not hasattr(mem, "history"):
+                    continue
+                for turn in mem.history(task.session_id, agent_name):
+                    key = (
+                        float(getattr(turn, "at", 0.0)),
+                        str(getattr(turn, "user", "")),
+                        str(getattr(turn, "reply", "")),
+                    )
+                    if key not in seen_turns:
+                        seen_turns.add(key)
+                        turns.append(key)
+        if turns:
+            turns.sort(key=lambda item: item[0])
+            exchanges = [(user, reply) for _, user, reply in turns]
+        elif records:
+            ordered = sorted(records, key=lambda r: float(r.data.get("started") or r.data.get("created") or 0.0))
+            for rec in ordered:
+                user_text = str(rec.data.get("text") or "")
+                reply_text = str(rec.data.get("output") or "") if rec.status == "done" else ""
+                if user_text or reply_text:
+                    exchanges.append((user_text, reply_text))
+        if not exchanges:
+            return
+        task_console = _TaskConsole(self, task)
+        for user_text, reply_text in exchanges:
+            if user_text:
+                task_console.print(Text.assemble(("> ", "bold " + ACCENT), (user_text, "")))
+            if reply_text:
+                grid = Table.grid(padding=(0, 1))
+                grid.add_column(width=1, no_wrap=True)
+                grid.add_column()
+                grid.add_row(Text("⏺", style=f"bold {ACCENT}"), Markdown(reply_text))
+                task_console.print(grid)
+
+    def _restore_tasks(self) -> None:
+        """Restore all tasks for this session, rebuild transcripts, and resume unfinished runs."""
+        from modulus.core.sessions import session_tasks
+
+        deployment = self.deployment
+        dep_name = getattr(deployment, "name", "")
+        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+
+        # 1. Restore saved tasks from the session entry (empty for older entries without a task list).
+        if dep_name:
+            for item in session_tasks(dep_name, ws, self.session_id):
+                try:
+                    tid = int(item["id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                title = str(item.get("title") or "")
+                sid = str(item.get("session_id") or (self.session_id if tid == 1 else f"{self.session_id}-p{tid}"))
+                with self._input_lock:
+                    self.tasks.next_id = max(self.tasks.next_id, tid + 1)
+                    existing = self.tasks.tasks.get(tid)
+                    if existing is not None:
+                        if title and not existing.title:
+                            existing.title = title
+                        existing.session_id = sid
+                    else:
+                        self.tasks.tasks[tid] = Task(
+                            id=tid,
+                            title=title,
+                            session_id=sid,
+                            status="idle",
+                        )
+
+        # 2. Scan run_store for records belonging to this session or its -pN tasks
+        # (also handles pre-Step-8 sessions that had no saved task list).
+        run_store = getattr(deployment, "run_store", None)
+        records_by_sid: dict[str, list[Any]] = {}
+        latest_by_sid: dict[str, Any] = {}
+        prefix = f"{self.session_id}-p"
+        if run_store is not None:
+            for record in run_store.list():
+                sid = str(record.data.get("session_id") or "")
+                if not sid:
+                    continue
+                records_by_sid.setdefault(sid, []).append(record)
+                if sid not in latest_by_sid:
+                    latest_by_sid[sid] = record
+                if sid.startswith(prefix):
+                    suffix = sid[len(prefix):]
+                    if suffix.isdigit():
+                        pid = int(suffix)
+                        with self._input_lock:
+                            self.tasks.next_id = max(self.tasks.next_id, pid + 1)
+                            if pid not in self.tasks.tasks:
+                                desc = record.describe()
+                                prompt_text = desc.get("text") or ""
+                                self.tasks.tasks[pid] = Task(
+                                    id=pid,
+                                    title=_clip_title(prompt_text),
+                                    session_id=sid,
+                                    status="idle",
+                                )
+
+        # 3. For every task, rebuild its transcript and resume any unfinished run.
+        with self._input_lock:
+            all_tasks = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
+
+        resumed = 0
+        for task in all_tasks:
+            task_records = records_by_sid.get(task.session_id, [])
+            self._rebuild_task_transcript(task, task_records)
+            record = latest_by_sid.get(task.session_id)
+            if record is None:
+                continue
+            status = record.status
+            if status == "done":
+                out = str(record.data.get("output") or "")
+                with self._input_lock:
+                    if task.status == "idle":
+                        task.status = "done"
+                        task.elapsed = 0.0
+                        task.doing = "done"
+                        task.result = out
+                    task.spent["cost"] = max(float(task.spent.get("cost") or 0.0), float(record.data.get("cost") or 0.0))
+                continue
+            if status not in ("interrupted", "paused", "failed"):
+                continue
+            with self._input_lock:
+                if task.status in ("running", "waiting") or task.thread is not None:
+                    continue
+            event = deployment.new_event(record.data.get("node") or self.node)
+            if not self._limit(event):
+                continue
+            desc = record.describe()
+            prompt_text = desc.get("text") or task.title
+            task_console = _TaskConsole(self, task)
+            p_activity = Activity(task_console, show_thinking=self.show_thinking)
+            with self._input_lock:
+                if not task.title and prompt_text:
+                    task.title = _clip_title(prompt_text)
+                task.status = "running"
+                task.event = event
+                task.started = time.monotonic()
+                task.doing = "resuming"
+                task.activity = p_activity
+                task.spent["cost"] = max(float(task.spent.get("cost") or 0.0), float(record.data.get("cost") or 0.0))
+
+            ask = self._make_task_asker(task)
+            drain = lambda t=task: self._drain_task_interjections(t)  # noqa: E731
+            task.steer_now.clear()
+            ctx = contextvars.copy_context()
+
+            def _make_worker(
+                rec_id: str,
+                p_task: Task,
+                p_event: Any,
+                p_act: Activity,
+                p_ask: Any,
+                p_drain: Any,
+                p_ctx: Any,
+            ):
+                def _run() -> None:
+                    def _invoke() -> None:
+                        with asking(p_ask), steering(p_drain, p_task.steer_now):
+                            deployment.resume(rec_id, p_act.on_event, p_event)
+
+                    try:
+                        p_ctx.run(_invoke)
+                    except Exception as e:
+                        elapsed = time.monotonic() - p_task.started
+                        with self._input_lock:
+                            p_task.activity = None
+                            p_task.event = None
+                            if p_task.status in ("running", "waiting"):
+                                p_task.status = "stopped" if p_event.cancel.is_set() else "error"
+                                p_task.elapsed = elapsed
+                                p_task.error = "stopped" if p_event.cancel.is_set() else str(e)
+                                p_task.doing = p_task.status
+                        return
+                    elapsed = time.monotonic() - p_task.started
+                    with self._input_lock:
+                        p_task.activity = None
+                        p_task.event = None
+                        if p_task.status in ("running", "waiting"):
+                            p_task.status = "stopped" if p_event.cancel.is_set() else "done"
+                            p_task.elapsed = elapsed
+                            p_task.result = str(p_event.response or "")
+                            p_task.doing = p_task.status
+                    self._count(p_act, task=p_task)
+                return _run
+
+            t = threading.Thread(
+                target=_make_worker(record.id, task, event, p_activity, ask, drain, ctx),
+                name=f"modulus-task-{task.id}",
+                daemon=True,
+            )
+            with self._input_lock:
+                task.thread = t
+            t.start()
+            resumed += 1
+            self.console.print(Text(f"  ⏺ [task #{task.id}] resumed: {clip(prompt_text, 100)}", style="cyan"))
+        if resumed:
+            self.console.print(Text("  Use /task to switch tasks, or keep chatting normally.", style="dim"))

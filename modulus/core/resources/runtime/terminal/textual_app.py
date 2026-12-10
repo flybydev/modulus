@@ -277,7 +277,7 @@ class ModulusTerminalApp(App[bool]):
         self.chat._textual_app = self
         self._last_reflow_width = self.size.width
         self.chat.banner()
-        self.chat._restore_parallel_runs()
+        self.chat._restore_tasks()
         self._refresh_bottom()
         self.set_interval(0.08, self._tick)
 
@@ -393,9 +393,7 @@ class ModulusTerminalApp(App[bool]):
             self.call_from_thread(_push)
 
     def _on_dashboard_closed(self, action: dict[str, Any] | None) -> None:
-        result = apply_dashboard_action(self.chat, action)
-        if result == "parallel_view":
-            self._refresh_bottom()
+        apply_dashboard_action(self.chat, action)
         self._refresh_bottom()
 
     def _task_questions_for(self, task_id: int | None = None) -> deque[dict[str, Any]]:
@@ -515,8 +513,7 @@ class ModulusTerminalApp(App[bool]):
             task = self.chat.tasks.focus(task_id)
             if task is None:
                 return False
-            self.chat._selected_parallel = None
-            self.chat._viewing_parallel = None
+            self.chat._selected_task = None
             self._transcript_gen += 1
             items = list(task.transcript)
         with self._question_lock:
@@ -562,9 +559,9 @@ class ModulusTerminalApp(App[bool]):
                     "slash_dismissed": chat._slash_dismissed,
                     "history_pos": (chat._history_idx + 1, len(chat._history)) if chat._history_idx is not None else None,
                     "btw": chat._view.btw_snapshot(),
-                    "parallel": tasks_snap,
-                    "selected_parallel": chat._selected_parallel,
-                    "viewing_parallel": chat.tasks.focused,
+                    "tasks": tasks_snap,
+                    "selected_task": chat._selected_task,
+                    "focused_task": chat.tasks.focused,
                 },
             )
 
@@ -596,7 +593,7 @@ class ModulusTerminalApp(App[bool]):
         # Render the exact same input chrome as Activity, with the idle hint line
         chrome = self._idle_activity._render_input_chrome(box)
         # Replace the busy hint line ("enter queues message...") with the idle hint
-        has_tasks = bool(meta.get("parallel"))
+        has_tasks = bool(meta.get("tasks"))
         idle_hint = (
             "enter sends · shift+enter newline · alt+←/→ switch task · ↓ tasks · /help commands · ctrl+d quits"
             if has_tasks
@@ -706,7 +703,7 @@ class ModulusTerminalApp(App[bool]):
         # Pressing Enter while a task is selected in the task list focuses it
         if seq == "\r":
             with self.chat._input_lock:
-                sel_tid = self.chat._selected_parallel if not self.chat._draft.strip() else None
+                sel_tid = self.chat._selected_task if not self.chat._draft.strip() else None
             if sel_tid is not None:
                 self.focus_task(sel_tid)
                 return
@@ -882,8 +879,6 @@ class ModulusTerminalApp(App[bool]):
                         if target.status == "stopped":
                             break
                         next_text = target.queued.popleft() if target.queued else None
-                        if next_text is not None:
-                            self.chat._viewing_parallel = None
                     if next_text is None:
                         break
                     if next_text.strip():

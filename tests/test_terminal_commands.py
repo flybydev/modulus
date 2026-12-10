@@ -316,7 +316,7 @@ def test_terminal_chat_clears_screen_on_start(monkeypatch):
     order = []
     monkeypatch.setattr(chat.console, "clear", lambda: order.append("clear"))
     monkeypatch.setattr(chat, "banner", lambda: order.append("banner"))
-    monkeypatch.setattr(chat, "_restore_parallel_runs", lambda: None)
+    monkeypatch.setattr(chat, "_restore_tasks", lambda: None)
     monkeypatch.setattr(chat, "_loop", lambda: False)
 
     chat.run()

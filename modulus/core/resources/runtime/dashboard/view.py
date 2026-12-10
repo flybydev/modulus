@@ -134,7 +134,7 @@ class DashboardState:
             return {"action": "exit"}
         if key in ("x", "X"):
             item = self.selected_item()
-            if item is not None and item["kind"] == "parallel":
+            if item is not None and item["kind"] == "task":
                 pid = item["id"]
                 with self.chat._input_lock:
                     tasks = getattr(self.chat, "tasks", None)
@@ -144,15 +144,13 @@ class DashboardState:
             return None
         if key in ("d", "D"):
             item = self.selected_item()
-            if item is not None and item["kind"] == "parallel":
-                pid = item["id"]
+            if item is not None and item["kind"] == "task":
+                tid = item["id"]
                 with self.chat._input_lock:
                     tasks = getattr(self.chat, "tasks", None)
-                    if tasks is not None and tasks.dismiss(pid):
-                        if self.chat._selected_parallel == pid:
-                            self.chat._selected_parallel = None
-                        if self.chat._viewing_parallel == pid:
-                            self.chat._viewing_parallel = None
+                    if tasks is not None and tasks.dismiss(tid):
+                        if self.chat._selected_task == tid:
+                            self.chat._selected_task = None
                 self.refresh()
             return None
         return None

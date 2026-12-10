@@ -18,7 +18,6 @@ from modulus.core.resources.runtime.terminal.formatting import (
     _match_slash_commands,
     _workspace_files,
     clip,
-    duration,
 )
 
 if TYPE_CHECKING:
@@ -79,8 +78,6 @@ class InputMixin:
         else:
             sys.stdout.write("\r\x1b[J")
         sys.stdout.flush()
-        if text == "\x00__view_parallel__":
-            return text
         if text.strip():
             lines = text.splitlines() or [text]
             self.console.print(Text("> " + "\n  ".join(lines), style="bold"))
@@ -158,12 +155,7 @@ class InputMixin:
                                     if found >= 40:
                                         return
 
-                try:
-                    from prompt_toolkit.filters import Condition
-                except ImportError:
-                    Condition = None
                 kb = KeyBindings()
-                parallel_selected = Condition(lambda: self._selected_parallel is not None) if Condition is not None else None
 
                 @kb.add("tab")
                 def _tab_complete(event):
@@ -181,12 +173,6 @@ class InputMixin:
                 @kb.add("enter")
                 def _submit(event):
                     self._last_esc_at = 0.0
-                    with self._input_lock:
-                        if self._selected_parallel is not None and self._selected_parallel in self._parallel_ids():
-                            self.tasks.focus(self._selected_parallel)
-                            self._selected_parallel = None
-                            event.app.exit(result="\x00__view_parallel__")
-                            return
                     buf = event.current_buffer
                     if buf.complete_state and buf.complete_state.current_completion:
                         buf.apply_completion(buf.complete_state.current_completion)
@@ -202,37 +188,15 @@ class InputMixin:
                 def _down(event):
                     self._last_esc_at = 0.0
                     buf = event.current_buffer
-                    with self._input_lock:
-                        if self._selected_parallel is not None:
-                            self._select_parallel(1)
-                            event.app.invalidate()
-                            return
                     if buf.complete_state:
                         buf.complete_next()
                         return
-                    lines = getattr(buf, "_working_lines", None)
-                    if lines is None:
-                        lines = getattr(buf, "working_lines", None)
-                    in_history = lines is not None and buf.working_index < len(lines) - 1
-                    if in_history:
-                        buf.auto_down()
-                        return
-                    with self._input_lock:
-                        if self._parallel_ids() and buf.document.on_last_line:
-                            self._select_parallel(1)
-                            event.app.invalidate()
-                            return
                     buf.auto_down()
 
                 @kb.add("up")
                 def _up(event):
                     self._last_esc_at = 0.0
                     buf = event.current_buffer
-                    with self._input_lock:
-                        if self._selected_parallel is not None:
-                            self._select_parallel(-1)
-                            event.app.invalidate()
-                            return
                     if buf.complete_state:
                         buf.complete_previous()
                     else:
@@ -247,11 +211,6 @@ class InputMixin:
                     with self._input_lock:
                         if self._view.dismiss_btw():
                             dismissed = True
-                        elif self._view.close_parallel():
-                            dismissed = True
-                        elif self._selected_parallel is not None:
-                            self._selected_parallel = None
-                            dismissed = True
                     if not dismissed and buf.complete_state:
                         buf.cancel_completion()
                         dismissed = True
@@ -261,19 +220,6 @@ class InputMixin:
                     else:
                         self._last_esc_at = now
                     event.app.invalidate()
-
-                if parallel_selected is not None:
-                    @kb.add("x", filter=parallel_selected)
-                    def _stop_parallel(event):
-                        with self._input_lock:
-                            self._stop_selected_parallel()
-                        event.app.invalidate()
-
-                    @kb.add("d", filter=parallel_selected)
-                    def _dismiss_parallel(event):
-                        with self._input_lock:
-                            self._dismiss_selected_parallel()
-                        event.app.invalidate()
 
                 @kb.add("escape", "enter")
                 @kb.add("c-j")
@@ -346,43 +292,12 @@ class InputMixin:
 
     def _box_bottom(self):
         from prompt_toolkit.formatted_text import ANSI
-        with self._input_lock:
-            tasks = self._parallel_snapshot()
-            selected_parallel = self._selected_parallel
-        if selected_parallel is not None and tasks:
-            hint = "  ↑/↓ select task · enter view · x stop · d dismiss · esc back"
-        elif tasks:
-            hint = "  shift+enter newline · ↓ parallel tasks · /help · ctrl+c clears/stops · ctrl+d quits"
-        else:
-            hint = "  shift+enter newline · /help · ctrl+c clears/stops · ctrl+d quits"
+        hint = "  shift+enter newline · /help · ctrl+c clears/stops · ctrl+d quits"
         width = max(10, self.console.width)
         lines = [
             f"\x1b[2m{'─' * width}",
             f"{clip(hint, width)}\x1b[0m",
         ]
-        if tasks:
-            lines.append("\x1b[2m  parallel tasks:\x1b[0m")
-            sel_pos = next((i for i, t in enumerate(tasks) if t["id"] == selected_parallel), None)
-            p_start = 0 if sel_pos is None or len(tasks) <= 5 else max(0, min(sel_pos - 2, len(tasks) - 5))
-            p_end = min(len(tasks), p_start + 5)
-            if p_start > 0:
-                lines.append(f"\x1b[2m    … {p_start} earlier\x1b[0m")
-            w_p = max(self.console.width - 36, 10)
-            for t in tasks[p_start:p_end]:
-                status = t["status"]
-                glyph = "●" if status == "running" else ("✓" if status == "done" else "✕")
-                color = "\x1b[36m" if status == "running" else ("\x1b[32m" if status == "done" else "\x1b[31m")
-                doing = f" · {t['doing']}" if status == "running" and t.get("doing") else ""
-                prompt_s = clip(t["prompt"].replace("\n", " "), w_p)
-                is_sel = t["id"] == selected_parallel
-                prefix = "  \x1b[1;36m▸\x1b[0m " if is_sel else "    "
-                p_style = "" if is_sel else "\x1b[2m"
-                lines.append(
-                    f"{prefix}{color}{glyph}\x1b[0m \x1b[1m#{t['id']}\x1b[0m "
-                    f"{color}[{status} {duration(t['elapsed'])}{doing}]\x1b[0m {p_style}{prompt_s}\x1b[0m"
-                )
-            if p_end < len(tasks):
-                lines.append(f"\x1b[2m    … and {len(tasks) - p_end} more\x1b[0m")
         return ANSI("\n".join(lines))
 
     def _commit_selected_queued(self, delete_if_empty: bool = False) -> None:
@@ -547,14 +462,14 @@ class InputMixin:
         self._cursor = len(self._draft)
 
     def _reset_input(self) -> None:
-        """Clear the live input draft and reset history/menu/parallel selection (caller holds _input_lock)."""
+        """Clear the live input draft and reset history/menu/task selection (caller holds _input_lock)."""
         self._draft = ""
         self._cursor = 0
         self._slash_idx = 0
         self._slash_dismissed = False
         self._history_idx = None
         self._history_saved = ""
-        self._selected_parallel = None
+        self._selected_task = None
         self._last_esc_at = 0.0
 
     def _feed_key(self, data: str) -> None:
@@ -593,10 +508,10 @@ class InputMixin:
                         self._draft = self._saved_draft
                         self._saved_draft = ""
                         self._cursor = len(self._draft)
-                    elif self._selected_parallel is not None:
-                        if self._selected_parallel in self._parallel_ids():
-                            self.tasks.focus(self._selected_parallel)
-                            self._selected_parallel = None
+                    elif self._selected_task is not None:
+                        if self._selected_task in self._task_ids():
+                            self.tasks.focus(self._selected_task)
+                            self._selected_task = None
                     else:
                         msg = self._draft.strip()
                         self._draft = ""
@@ -621,8 +536,8 @@ class InputMixin:
                             self._slash_dismissed = False
                     i += 1
                 elif ch in ("\x7f", "\x08"):
-                    if self._selected_parallel is not None:
-                        self._selected_parallel = None
+                    if self._selected_task is not None:
+                        self._selected_task = None
                     elif self._cursor > 0:
                         self._draft = self._draft[:self._cursor - 1] + self._draft[self._cursor:]
                         self._cursor -= 1
@@ -676,10 +591,8 @@ class InputMixin:
                             dismissed = True
                         elif self._view.dismiss_btw():
                             dismissed = True
-                        elif self._view.close_parallel():
-                            dismissed = True
-                        elif self._selected_parallel is not None:
-                            self._selected_parallel = None
+                        elif self._selected_task is not None:
+                            self._selected_task = None
                             dismissed = True
                         elif (
                             not self._slash_dismissed
@@ -703,11 +616,9 @@ class InputMixin:
                         if i < len(data):
                             i += 1
                         seq = data[start:i]
-                        if self._viewing_parallel is not None and not self._draft and self._selected_queued is None and self._selected_parallel is None and seq in ("\x1b[C", "\x1bOC", "\x1b[D", "\x1bOD"):
-                            self._swap_parallel_view(1 if seq[-1] == "C" else -1)
-                        elif seq in ("\x1b[A", "\x1bOA"):
-                            if self._selected_parallel is not None:
-                                self._select_parallel(-1)
+                        if seq in ("\x1b[A", "\x1bOA"):
+                            if self._selected_task is not None:
+                                self._select_task(-1)
                             elif self._selected_queued is None and not self._slash_dismissed and _match_slash_commands(self._draft):
                                 self._slash_idx -= 1
                             elif self._selected_queued is not None or (self._queued and self._history_idx is None):
@@ -723,10 +634,10 @@ class InputMixin:
                                 self._cursor = len(self._draft)
                             elif self._history_idx is not None:
                                 self._browse_history(1)
-                            elif self._selected_parallel is not None:
-                                self._select_parallel(1)
-                            elif self._parallel_ids():
-                                self._select_parallel(1)
+                            elif self._selected_task is not None:
+                                self._select_task(1)
+                            elif len(self._task_ids()) > 1:
+                                self._select_task(1)
                             elif self._active_activity is not None and self._active_activity.cycle_agent(1):
                                 pass
                             else:
@@ -752,13 +663,13 @@ class InputMixin:
                     else:
                         i += 1
                 elif ch >= " ":
-                    if self._selected_parallel is not None and ch == "x":
-                        self._stop_selected_parallel()
-                    elif self._selected_parallel is not None and ch == "d":
-                        self._dismiss_selected_parallel()
+                    if self._selected_task is not None and ch == "x":
+                        self._stop_selected_task()
+                    elif self._selected_task is not None and ch == "d":
+                        self._dismiss_selected_task()
                     else:
-                        if self._selected_parallel is not None:
-                            self._selected_parallel = None
+                        if self._selected_task is not None:
+                            self._selected_task = None
                         self._draft = self._draft[:self._cursor] + ch + self._draft[self._cursor:]
                         self._cursor += 1
                         self._slash_idx = 0

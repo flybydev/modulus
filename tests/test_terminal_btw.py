@@ -103,16 +103,11 @@ def test_main_view_render_is_bounded_to_console_height():
     assert len(rendered_lines) <= 12
 
 
-def test_esc_dismisses_btw_before_exiting_parallel_view():
+def test_esc_dismisses_btw_panel():
     chat = TerminalChat(object(), "chat", console=Console(file=io.StringIO(), force_terminal=False, color_system=None))
-    chat._view.open_parallel(1)
     chat._view.open_btw(1, "side question")
-    # First Esc dismisses the /btw overlay while staying in parallel view
+    # Esc dismisses the /btw overlay
     chat._feed_key("\x1b")
     assert chat._btw_panel is None
-    assert chat._viewing_parallel == 1
-    # Second Esc exits parallel view
-    chat._feed_key("\x1b")
-    assert chat._viewing_parallel is None
 
 

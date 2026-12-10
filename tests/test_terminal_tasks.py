@@ -549,7 +549,7 @@ def test_session_resume_restores_all_tasks_titles_and_transcripts(tmp_path, monk
     dep2 = _make_dep(Agent("coder", llm=ScriptedLLM()))
     dep2.deployment.memories = {"coder": {"conv": mem2}}
     chat2 = TerminalChat(dep2, "term", session_id="sess-step8", console=Console(file=io.StringIO(), width=100))
-    chat2._restore_parallel_runs()
+    chat2._restore_tasks()
 
     assert sorted(chat2.tasks.tasks.keys()) == [1, 2, 3]
     assert chat2.tasks.tasks[1].title == "first task"
@@ -591,7 +591,7 @@ def test_session_resume_handles_legacy_entries_and_pre_step8_parallel_runs(tmp_p
     rec.finish(output="legacy parallel answer", cost=0.0, trace=[])
 
     chat = TerminalChat(dep, "term", session_id="legacy-sess", console=Console(file=io.StringIO(), width=100))
-    chat._restore_parallel_runs()
+    chat._restore_tasks()
 
     assert sorted(chat.tasks.tasks.keys()) == [1, 2]
     assert chat.tasks.tasks[2].session_id == "legacy-sess-p2"
@@ -643,7 +643,7 @@ def test_resumed_unfinished_task_2_can_ask_question_and_get_answer(tmp_path, mon
             ready.set()
 
     chat._textual_app = _FakeApp()
-    chat._restore_parallel_runs()
+    chat._restore_tasks()
 
     assert 2 in chat.tasks.tasks
     t2 = chat.tasks.tasks[2]

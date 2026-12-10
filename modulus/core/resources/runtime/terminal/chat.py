@@ -35,14 +35,14 @@ from modulus.core.resources.runtime.terminal.formatting import (
     tokens,
 )
 from modulus.core.resources.runtime.terminal.input import InputMixin
-from modulus.core.resources.runtime.terminal.parallel import ParallelMixin
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
 from modulus.core.resources.runtime.terminal.task import Task, TaskManager, _clip_title, _TaskConsole
+from modulus.core.resources.runtime.terminal.task_runner import TaskRunnerMixin
 from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
 
 
-class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin):
+class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixin):
     def __init__(self, source, node: str, console: Console | None = None,
                  read: Callable[[], str | None] | None = None, session_id: str | None = None):
         self.source = source
@@ -83,6 +83,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._slash_idx: int = 0
         self._slash_dismissed: bool = False
         self._last_esc_at: float = 0.0
+        self._in_legacy_loop: bool = False
         self._textual_app: Any = None
 
     @property
@@ -94,20 +95,12 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._view.in_watch = value
 
     @property
-    def _viewing_parallel(self) -> int | None:
-        return self._view.viewing_parallel
+    def _selected_task(self) -> int | None:
+        return self._view.selected_task
 
-    @_viewing_parallel.setter
-    def _viewing_parallel(self, value: int | None) -> None:
-        self._view.viewing_parallel = value
-
-    @property
-    def _selected_parallel(self) -> int | None:
-        return self._view.selected_parallel
-
-    @_selected_parallel.setter
-    def _selected_parallel(self, value: int | None) -> None:
-        self._view.selected_parallel = value
+    @_selected_task.setter
+    def _selected_task(self, value: int | None) -> None:
+        self._view.selected_task = value
 
     @property
     def last(self) -> Any:
@@ -207,7 +200,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             else:
                 self.console.clear()
                 self.banner()
-                self._restore_parallel_runs()
+                self._restore_tasks()
                 left_on_purpose = self._loop()
             if left_on_purpose:
                 # Left on purpose (not the terminal closing): nothing to start again
@@ -221,6 +214,14 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
 
     def _loop(self) -> bool:
         """Read and handle messages until the user leaves. True when they chose to."""
+        self._in_legacy_loop = True
+        try:
+            return self._legacy_loop()
+        finally:
+            self._in_legacy_loop = False
+
+    def _legacy_loop(self) -> bool:
+        """Single-task legacy input loop."""
         interrupted = 0.0
         while True:
             with self._input_lock:
@@ -230,8 +231,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                     self._draft, self._saved_draft = self._saved_draft, ""
                 imm_cmd = self._immediate_commands.popleft() if self._immediate_commands else None
                 queued_text = self._queued.popleft() if (imm_cmd is None and self._queued) else None
-                if queued_text is not None:
-                    self._viewing_parallel = None
             if imm_cmd is not None:
                 if not self.handle(self._pastes.expand(imm_cmd).strip()):
                     return True
@@ -258,9 +257,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             if text is None:
                 self.console.print()
                 return True
-            if text == "\x00__view_parallel__":
-                self._watch_parallel_view()
-                continue
             persist = self.interactive or self._textual_app is not None
             if persist and self.read == self._read:
                 session = getattr(self, "_session", None)
@@ -589,7 +585,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             self._active_activity = None
             with self._input_lock:
                 self._in_watch = False
-                self._viewing_parallel = None
                 if self._selected_queued is not None:
                     self._commit_selected_queued(delete_if_empty=False)
                     self._selected_queued = None
@@ -616,9 +611,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                         "slash_dismissed": self._slash_dismissed,
                         "history_pos": (self._history_idx + 1, len(self._history)) if self._history_idx is not None else None,
                         "btw": self._view.btw_snapshot(),
-                        "parallel": self._parallel_snapshot(),
-                        "selected_parallel": self._selected_parallel,
-                        "viewing_parallel": self._viewing_parallel,
                     },
                 )
 
@@ -722,8 +714,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                     else:
                         worker.join(0.1)
                     self._drain_immediate_commands(activity)
-                    if self._viewing_parallel is None:
-                                    drain_questions(live)
+                    drain_questions(live)
                 except KeyboardInterrupt:
                     if _handle_interrupt():
                         break
@@ -744,7 +735,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             self._active_activity = None
             with self._input_lock:
                 self._in_watch = False
-                self._viewing_parallel = None
                 if self._selected_queued is not None:
                     self._commit_selected_queued(delete_if_empty=False)
                     self._selected_queued = None
