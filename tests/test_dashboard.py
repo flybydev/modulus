@@ -542,9 +542,9 @@ def test_dashboard_total_cost_excludes_finished_tasks():
     from types import SimpleNamespace
 
     from modulus.core.resources.runtime.dashboard.inspector import collect_provider_model_info
-    from modulus.core.resources.runtime.terminal.task_manager import TaskManager
+    from modulus.core.resources.runtime.terminal.task import TaskManager
 
-    tasks = TaskManager()
+    tasks = TaskManager("sess-1")
     done_a = tasks.create(prompt="finished A")
     done_b = tasks.create(prompt="finished B")
     running_c = tasks.create(prompt="still running")
