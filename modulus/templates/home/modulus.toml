@@ -36,8 +36,13 @@ OPENAI_API_KEY = ""
 # For vertex: your Google Cloud project (empty: GOOGLE_CLOUD_PROJECT) and location
 GCP_PROJECT = ""
 GCP_LOCATION = "global"
-# Optional custom endpoint for OpenAI-compatible or vLLM providers (empty: provider default)
+# Optional custom endpoint for OpenAI-compatible or vLLM providers (empty: provider default).
+# Each tier uses its own, which is PROVIDER_BASE_URL unless set: a profile can run one tier on a
+# local server and the others on a hosted provider
 PROVIDER_BASE_URL = ""
+PROVIDER_BASE_URL_CHEAP = "@var:PROVIDER_BASE_URL"
+PROVIDER_BASE_URL_MID = "@var:PROVIDER_BASE_URL"
+PROVIDER_BASE_URL_STRONG = "@var:PROVIDER_BASE_URL"
 # Three tiers of model. The coder's reviewer and Modulus Flow use MODEL_STRONG, where careful judgment
 # matters most; the coder's lead agent uses MODEL_MID; routing, searching, answers, small changes,
 # commits, and delegated worker tasks use MODEL_CHEAP. Agents Modulus Flow

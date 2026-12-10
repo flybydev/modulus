@@ -120,6 +120,16 @@ MODEL_MID = "gemini-4-neon"
 
 Pass `--profile <name>` to `modulus run` or `modulus code` to start with a profile, or switch mid-session in a terminal chat with `/profile <name>` (`/profile` lists available profiles; `/profile default` resets to `[vars]`).
 
+The home project's agents take their server address from `PROVIDER_BASE_URL_CHEAP`, `PROVIDER_BASE_URL_MID` and `PROVIDER_BASE_URL_STRONG`, which default to `PROVIDER_BASE_URL`. Set one tier's address to run that tier on your own server while the others stay on a hosted provider; setting `PROVIDER_BASE_URL` itself moves every tier, so a hosted provider would be sent to your server too:
+
+```toml
+[profile.local_cheap]
+PROVIDER_CHEAP = "vllm"
+MODEL_CHEAP = "qwen3.6-35b-a3b"
+PROVIDER_BASE_URL_CHEAP = "http://gpu-box:8000/v1"
+VLLM_API_KEY = "@file:~/.modulus/.secrets/vllm.key"
+```
+
 ## First-run setup questions
 
 A project can ask questions the first time it runs: a `[setup]` table in `modulus.toml` makes `modulus run` ask which providers to use, where each key is, which model each tier runs and how hard the models think, and write the answers to `[vars]`. `modulus run --setup` asks again.
