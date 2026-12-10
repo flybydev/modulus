@@ -345,7 +345,7 @@ class DashboardState:
                 lines.append(Text(f"    {indent}{_clip(item['snippet'], snippet_width)}", style="dim"))
 
         if not lines:
-            lines.append(Text("  No active agents or parallel tasks.", style="dim"))
+            lines.append(Text("  No active agents or tasks.", style="dim"))
 
         return Panel(
             Group(*lines),

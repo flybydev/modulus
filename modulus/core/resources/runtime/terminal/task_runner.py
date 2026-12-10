@@ -283,6 +283,7 @@ class TaskRunnerMixin:
         deployment = self.deployment
         dep_name = getattr(deployment, "name", "")
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        legacy = getattr(self, "_in_legacy_loop", False) or os.environ.get("MODULUS_TUI_LEGACY") == "1"
 
         # 1. Restore saved tasks from the session entry (empty for older entries without a task list).
         if dep_name:
@@ -290,6 +291,8 @@ class TaskRunnerMixin:
                 try:
                     tid = int(item["id"])
                 except (KeyError, TypeError, ValueError):
+                    continue
+                if legacy and tid != 1:
                     continue
                 title = str(item.get("title") or "")
                 sid = str(item.get("session_id") or (self.session_id if tid == 1 else f"{self.session_id}-p{tid}"))
@@ -322,7 +325,7 @@ class TaskRunnerMixin:
                 records_by_sid.setdefault(sid, []).append(record)
                 if sid not in latest_by_sid:
                     latest_by_sid[sid] = record
-                if sid.startswith(prefix):
+                if not legacy and sid.startswith(prefix):
                     suffix = sid[len(prefix):]
                     if suffix.isdigit():
                         pid = int(suffix)
@@ -344,6 +347,8 @@ class TaskRunnerMixin:
 
         resumed = 0
         for task in all_tasks:
+            if legacy and task.id != 1:
+                continue
             task_records = records_by_sid.get(task.session_id, [])
             self._rebuild_task_transcript(task, task_records)
             record = latest_by_sid.get(task.session_id)

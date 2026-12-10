@@ -198,10 +198,14 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 # Disable Textual mouse capture so native terminal text selection works.
                 left_on_purpose = bool(ModulusTerminalApp(self).run(mouse=False))
             else:
-                self.console.clear()
-                self.banner()
-                self._restore_tasks()
-                left_on_purpose = self._loop()
+                self._in_legacy_loop = True
+                try:
+                    self.console.clear()
+                    self.banner()
+                    self._restore_tasks()
+                    left_on_purpose = self._loop()
+                finally:
+                    self._in_legacy_loop = False
             if left_on_purpose:
                 # Left on purpose (not the terminal closing): nothing to start again
                 self.reports.clear_resume()

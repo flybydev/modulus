@@ -620,6 +620,17 @@ def test_double_esc_clear_and_reset(monkeypatch):
     chat._feed_key("\x1b\x1b")
     assert chat._draft == ""
 
+    # Busy mode: task selected -> first Esc clears task selection (keeping draft), second Esc clears draft
+    t = chat.tasks.new("bg task")
+    chat._draft = "keep me"
+    chat._cursor = len(chat._draft)
+    chat._selected_task = t.id
+    chat._feed_key("\x1b")
+    assert chat._selected_task is None
+    assert chat._draft == "keep me"
+    chat._feed_key("\x1b\x1b")
+    assert chat._draft == ""
+
     # Idle mode
     idle_chat, _ = _chat()
     handlers = _get_kb_handlers(idle_chat)
@@ -748,7 +759,7 @@ def test_narrow_terminal_clips_hints_without_wrapping():
 
     # Activity._render_input_chrome should clip hint to console width
     act = Activity(chat.console, input_box=lambda: ("", [], None, {}))
-    parts = act._render_input_chrome(("", [], None, {}), None)
+    parts = act._render_input_chrome(("", [], None, {}))
     opts = chat.console.options.update(width=30)
     hint_part = parts[-1]
     rendered_hint_lines = chat.console.render_lines(hint_part, opts, pad=False)

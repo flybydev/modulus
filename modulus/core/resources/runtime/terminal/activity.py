@@ -428,7 +428,7 @@ class Activity:
         parts.append(self.spinner)
         return parts
 
-    def _render_input_chrome(self, box, viewed_task: dict[str, Any] | None = None) -> list[Any]:
+    def _render_input_chrome(self, box) -> list[Any]:
         """Render the shared input box, queued messages, hints, task list, and btw panel."""
         parts: list[Any] = []
         draft, queued = box[0], box[1]

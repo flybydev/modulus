@@ -63,11 +63,41 @@ def test_parallel_tasks_list_below_input_and_view_switching():
     assert snap[1]["doing"] == "running read_file"
     assert snap[2]["title"] == "write docs"
 
+    def render_out() -> str:
+        c = Console(file=io.StringIO(), width=100, force_terminal=False, color_system=None)
+        act = Activity(
+            c,
+            input_box=lambda: (
+                chat._draft,
+                list(chat._queued),
+                chat._selected_queued,
+                {
+                    "cursor": chat._cursor,
+                    "tasks": chat.tasks.snapshot(),
+                    "selected_task": chat._selected_task,
+                    "focused_task": chat.tasks.focused,
+                },
+            ),
+        )
+        c.print(act._render())
+        return c.file.getvalue()
+
+    initial = render_out()
+    assert "tasks:" in initial
+    assert "#2" in initial
+    assert "refactor parser" in initial
+    assert "running read_file" in initial
+    assert "#3" in initial
+    assert "write docs" in initial
+    assert initial.index("> ") < initial.index("tasks:")
+
     # Down arrow selects #1, then #2, then #3
     chat._feed_key("\x1b[B")
     assert chat._selected_task == 1
     chat._feed_key("\x1b[B")
     assert chat._selected_task == 2
+    selected_out = render_out()
+    assert "▸ ● #2" in selected_out
 
     chat._feed_key("\x1b[B")
     assert chat._selected_task == 3
@@ -76,6 +106,8 @@ def test_parallel_tasks_list_below_input_and_view_switching():
     chat._feed_key("\r")
     assert chat.tasks.focused == 3
     assert chat._selected_task is None
+    focused_out = render_out()
+    assert "[focused]" in focused_out
 
     # Select #2 and press x to stop it
     chat._feed_key("\x1b[B")
@@ -413,11 +445,32 @@ def test_parallel_view_renders_identical_activity_formatting():
 
 def test_parallel_view_clips_to_terminal_height_preserving_tail_and_chrome():
     console = Console(file=io.StringIO(), width=80, height=24, force_terminal=False)
+    tasks = [
+        {
+            "id": 1,
+            "title": "main",
+            "status": "idle",
+            "elapsed": 0.0,
+            "doing": "",
+            "waiting_question": False,
+        },
+        {
+            "id": 2,
+            "title": "plan modularization",
+            "status": "running",
+            "elapsed": 3.0,
+            "doing": "thinking",
+            "waiting_question": False,
+        },
+    ]
 
     def _snap():
-        return ("", [], None, {})
+        return ("", [], None, {"tasks": tasks, "selected_task": None, "focused_task": 2})
 
     host = Activity(console, input_box=_snap)
+    for i in range(40):
+        host.on_event({"event": "step", "flow": "code", "step": f"step_{i}", "type": "agent", "depth": 0})
+        host.on_event({"event": "step_done", "flow": "code", "step": f"step_{i}", "type": "agent", "depth": 0})
     renderable = host._render()
     opts = console.options.update(width=80)
     lines = console.render_lines(renderable, opts, pad=False)
@@ -425,7 +478,43 @@ def test_parallel_view_clips_to_terminal_height_preserving_tail_and_chrome():
 
     rendered = "\n".join("".join(seg.text for seg in ln if not seg.control) for ln in lines)
     assert ">" in rendered
+    assert "tasks:" in rendered
+    assert "plan modularization" in rendered
     assert "esc return to main" not in rendered
+
+
+def test_legacy_loop_does_not_restore_or_spawn_background_tasks(tmp_path, monkeypatch):
+    from modulus.core.runs import RunStore
+    from modulus.core.sessions import record_session
+
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))
+    monkeypatch.setenv("MODULUS_TUI_LEGACY", "1")
+
+    chat, _ = _chat()
+    chat.session_id = "legacy-sess"
+    chat.tasks.tasks[1].session_id = "legacy-sess"
+    record_session(
+        chat.deployment.name,
+        str(tmp_path / "ws"),
+        "legacy-sess",
+        tasks=[
+            {"id": 1, "title": "main", "session_id": "legacy-sess"},
+            {"id": 2, "title": "bg work", "session_id": "legacy-sess-p2"},
+        ],
+    )
+    store = RunStore(tmp_path / "runs", chat.deployment.name)
+    rec = store.create("run-legacy-p2", "term", "unfinished bg", "legacy-sess-p2")
+    rec.data["status"] = "interrupted"
+    rec.save()
+    chat.deployment.run_store = store
+
+    resumed_ids: list[str] = []
+    chat.deployment.resume = lambda rid, *a, **kw: resumed_ids.append(rid)
+
+    chat._restore_tasks()
+    assert list(chat.tasks.tasks.keys()) == [1]
+    assert resumed_ids == []
 
 
 def test_print_parallel_detail_uses_activity_and_markdown_formatting():
