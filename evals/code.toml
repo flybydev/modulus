@@ -1,12 +1,12 @@
-# Small tasks for the coder, each in a fresh clone of this repository: run with
-#   modulus eval evals/coder.toml
-# and compare a change to the coder's prompts, models or flow with the last run (--runs 3 for less noise).
-deployment = "coder"
+# Small tasks for the code, each in a fresh clone of this repository: run with
+#   modulus eval evals/code.toml
+# and compare a change to the code's prompts, models or flow with the last run (--runs 3 for less noise).
+deployment = "code"
 workspace = "clone"
 max_cost = 2
 
 [env]
-CODER_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q -p no:cacheprovider"
+CODE_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q -p no:cacheprovider"
 
 [[case]]
 name = "bug_duration"
@@ -26,7 +26,7 @@ check = """PYTHONPATH=. {python} -c "from modulus.core.resources.llm.prices impo
 
 [[case]]
 name = "question_safe"
-input = "Which function in the coder's tools decides whether a shell command may run without asking the person, and how does it treat a command like `cd src && pytest -q`? Answer briefly."
+input = "Which function in the code's tools decides whether a shell command may run without asking the person, and how does it treat a command like `cd src && pytest -q`? Answer briefly."
 expect_contains = ["command_is_safe", "cd", ["segment", "each part", "each command", "every program", "both"]]
 
 [[case]]

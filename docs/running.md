@@ -158,7 +158,7 @@ workspace = "clone"      # each case in a fresh git clone of this repository
 max_cost = 2             # dollars per case
 
 [env]
-CODER_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q"
+CODE_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q"
 
 [[case]]
 name = "bug_duration"

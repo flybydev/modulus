@@ -31,5 +31,5 @@ In Modulus, the price of a request is dominated by `prompt_tokens * turns`. Prom
 ## Measuring & Auditing Cost
 
 - Inspect run traces in `~/.modulus/.modulus/runs/<app>/` to break down turns, input tokens, cached input %, output tokens, and cost per model.
-- For single-request profiling (only when asked to run live models), run `modulus code -p "..." --output-format json` against a scratch clone to inspect turn count, context growth, and cost.
+- For single-request profiling (only when asked to run live models), run `modulus -p "..." --output-format json` against a scratch clone to inspect turn count, context growth, and cost.
 - Check `tests/test_cost.py` and `tests/test_context.py` when changing pricing, budget accounting, or compaction logic.

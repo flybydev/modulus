@@ -38,9 +38,9 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   but a token breakdown built from traces can't be checked against a Claude bill.
 - **The worker and reviewer agents stop at $0.75, whatever the session's budget.** Delegated tasks
   and reviews end at $0.75 even when the session and run budgets are set much higher, because
-  `max_cost = 0.75` is fixed in `modulus/templates/home/agents/coder_worker.toml` and
-  `coder_review.toml`, with no `[vars]` entry or environment override. Budget limits need more
-  robust handling and customization options exposed through `modulus code`.
+  `max_cost = 0.75` is fixed in `modulus/templates/home/agents/code_worker.toml` and
+  `code_review.toml`, with no `[vars]` entry or environment override. Budget limits need more
+  robust handling and customization options exposed through `modulus`.
 - **`AgentTool._run_in_worktree()` silently falls back to the main workspace (`modulus/core/resources/agent/subagent.py:118-119`).** If `git rev-parse --show-toplevel` fails, it runs the sub-agent in the main workspace instead of raising an error, bypassing `isolation = "worktree"`.
 - **Unbounded caches in deployment and flow (`modulus/core/resources/deployment.py:71-76`; `modulus/core/resources/flow/graph.py:14-23`).** `SessionLocks._locks` and `_functions` never evict old entries.
 - **Ollama client socket leaks (`modulus/core/resources/provider/ollama_provider.py:45`; `modulus/core/resources/llm/ollama_llm.py:91`).** `list_models()` allocates a new `ollama.Client` without closing it, and `OllamaLLM.chat()` leaks a newly allocated client when `timeout` is set without `cancel`.
@@ -115,9 +115,9 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   overboard by default, and there is no simple control to distinguish a quick, simple app from
   robust, enterprise-grade software. Need an easier way to cap effort and specify desired
   rigor/scope.
-- **No full UI test harness using Rex.** Build a full test harness for UI so that `modulus` and
-  `modulus code` can test UI changes end-to-end using Rex.
-- **No interactive `/budget` UI in `modulus code` for budget settings.** `/budget` with no
+- **No full UI test harness using Rex.** Build a full test harness for UI so that `modulus`
+  can test UI changes end-to-end using Rex.
+- **No interactive `/budget` UI in `modulus` for budget settings.** `/budget` with no
   parameters should bring up a more robust, easier-to-use UI to view and control each individual
   agent, flow, and tool budget.
 - **No `release` skill for this repository.** Releasing (choosing the SemVer bump, checking

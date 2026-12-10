@@ -163,7 +163,7 @@ def init(directory: str):
     print("  modulus run      serve deployments/default.toml (needs OPENAI_API_KEY)")
 
 
-# The files `modulus init` puts in ~/.modulus: Modulus Flow and the coder
+# The files `modulus init` puts in ~/.modulus: Modulus Flow and code
 HOME_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "home"
 
 
@@ -329,7 +329,7 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
             'OLLAMA_URL = "http://localhost:11434"', f'OLLAMA_URL = "{ollama_url}"'), encoding="utf-8")
 
     if quiet:
-        print(f"{'Added the coder to' if existed else 'Created'} {root}")
+        print(f"{'Added code to' if existed else 'Created'} {root}")
         return
     if existed and not added and not updated and not removed:
         print(f"{root} is already set up" + (" and up to date" if update else " (--update brings Modulus Flow up to date)"))

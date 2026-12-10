@@ -1,6 +1,6 @@
 [agent]
 description = "Reviews the current changes against the request and reports real problems (read-only)"
-prompt = "@file:prompts/coder_review.prompt"
+prompt = "@file:prompts/code_review.prompt"
 llm = "strong"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
@@ -16,7 +16,7 @@ stall_timeout = 180
 max_cost = 0.75
 
 # The provider and model come from modulus.toml's [vars] (PROVIDER_STRONG, MODEL_STRONG), set by
-# `modulus code` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
+# `modulus` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
 # Vertex AI signs in with `gcloud auth application-default login`.
 [provider.main]
 type = "@var:PROVIDER_STRONG"

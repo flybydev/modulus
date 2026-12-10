@@ -24,7 +24,7 @@ chat. Around them:
   declared first-run setup (`[setup]`), evals.
 - **Editing:** a node-graph editor that patches TOML without losing comments, with a Test pane that
   runs an agent or flow in the running deployment.
-- **Applications:** the coder (`modulus code`) and Modulus Flow (`modulus flow`), in the home template, built only
+- **Applications:** the code agent (`modulus`) and Modulus Flow (`modulus flow`), in the home template, built only
   from the features above. A test checks that nothing outside `modulus/templates/` names the coder.
 
 Measured in December 2026 on this repository's eval (`evals/coder.toml`, Gemini 4 on Vertex AI): the
@@ -35,7 +35,7 @@ coder passed 12 of 12 runs of the four tasks for $0.55 in all, about 1 minute pe
 
 ## Before 1.0
 
-Releasing Modulus to PyPI as `flyby-modulus`, with `modulus code` as a peer to Claude Code.
+Releasing Modulus to PyPI as `flyby-modulus`, with `modulus` as a peer to Claude Code.
 
 ### Packaging
 
@@ -75,7 +75,7 @@ Releasing Modulus to PyPI as `flyby-modulus`, with `modulus code` as a peer to C
 
 ### The coder, compared with Claude Code
 
-High-impact features that make `modulus code` complete in daily use. Each should be a general feature
+High-impact features that make `modulus` complete in daily use. Each should be a general feature
 first (the coder is an application of Modulus, not part of it), then used from the home template.
 
 - [x] **Terminal ergonomics** (`modulus/core/resources/runtime/terminal.py`): `@file` completion to name

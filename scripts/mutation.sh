@@ -290,7 +290,7 @@ for target in "${TARGETS[@]}"; do
     code_tools.git_flow
     -k
     check or baseline
-    tests/test_coder.py" \
+    tests/test_code.py" \
                 '*x_check__mutmut*' '*x_baseline__mutmut*'
             rm -f "code_tools"
             CREATED_SYMLINK=""

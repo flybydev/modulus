@@ -368,12 +368,12 @@ def test_flow_run_node_respects_cancel_during_timeout():
 # --- Home template (modulus code) verification ---
 
 
-def test_home_coder_agents_have_stall_timeout():
+def test_home_code_agents_have_stall_timeout():
     home_dir = Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home"
     project = load_project(home_dir)
-    coder_agents = [name for name in project.agents if name.startswith("coder")]
-    assert coder_agents
-    for name in coder_agents:
+    code_agents = [name for name in project.agents if name.startswith("code")]
+    assert code_agents
+    for name in code_agents:
         cfg = project.agents[name]["agent"]
         stall_timeout = cfg.params.get("stall_timeout")
         assert isinstance(stall_timeout, (int, float)) and stall_timeout > 0, (

@@ -1,17 +1,17 @@
 {
-  "deployment": "coder",
+  "deployment": "code",
   "id": "cb6eff76cc5a",
-  "node": "coder",
+  "node": "code",
   "text": "can you make sure to update all documentation (remove tasks that are finished inside ISSUES.md for example, update AGENTS.md if needed, etc. Once done, tag and push. Once that's done, continue on to the next task (V9 I think)",
   "status": "done",
-  "kind": "coder_worktree",
+  "kind": "code_worktree",
   "trace": [
     {
       "node": "code",
       "steps": [
         {
           "step": "lead",
-          "agent": "coder",
+          "agent": "code",
           "round": 1,
           "turns": [
             {
@@ -48,18 +48,18 @@
         },
         {
           "step": "lead",
-          "agent": "coder",
+          "agent": "code",
           "turns": [
             {
               "turn": 1,
-              "text": "[coder didn't start: the budget of $5.00 is used up ($5.34 spent)]",
+              "text": "[code didn't start: the budget of $5.00 is used up ($5.34 spent)]",
               "calls": []
             }
           ],
           "tool_calls": [],
           "type": "agent",
           "round": 2,
-          "output": "[coder didn't start: the budget of $5.00 is used up ($5.34 spent)]"
+          "output": "[code didn't start: the budget of $5.00 is used up ($5.34 spent)]"
         },
         {
           "step": "check",
@@ -69,18 +69,18 @@
         },
         {
           "step": "lead",
-          "agent": "coder",
+          "agent": "code",
           "turns": [
             {
               "turn": 1,
-              "text": "[coder didn't start: the budget of $5.00 is used up ($5.34 spent)]",
+              "text": "[code didn't start: the budget of $5.00 is used up ($5.34 spent)]",
               "calls": []
             }
           ],
           "tool_calls": [],
           "type": "agent",
           "round": 3,
-          "output": "[coder didn't start: the budget of $5.00 is used up ($5.34 spent)]"
+          "output": "[code didn't start: the budget of $5.00 is used up ($5.34 spent)]"
         },
         {
           "step": "check",
@@ -92,7 +92,7 @@
           "step": "give_up",
           "type": "template",
           "round": 1,
-          "output": "[coder didn't start: the budget of $5.00 is used up ($5.34 spent)]\n\n---\n\nThe tests still fail after 3 rounds of fixing (`<repo>/.venv/bin/python -m pytest -q -p no:cacheprovider`): 5 failed, 13 passed, 2 warnings in 2.09s (the changed modules' tests: tests/test_runs.py, tests/test_resume_properties.py)\n\nNew failures: [\"tests/test_resume_properties.py::test_stop_after_every_checkpoint_and_resume_matches_uninterrupted[linear]\", \"tests/test_resume_properties.py::test_stop_after_every_checkpoint_and_resume_matches_uninterrupted[loop]\", \"tests/test_resume_properties.py::test_stop_after_every_checkpoint_and_resume_matches_uninterrupted[parallel]\", \"tests/test_resume_properties.py::test_stop_after_every_checkpoint_and_resume_matches_uninterrupted[subflow]\", \"tests/test_resume_properties.py::test_worktree_flow_preserves_uncommitted_file_across_stop_and_resume\"]\n\nThe changes are still in the workspace (`git diff` shows them). Tell me how to proceed."
+          "output": "[code didn't start: the budget of $5.00 is used up ($5.34 spent)]\n\n---\n\nThe tests still fail after 3 rounds of fixing (`<repo>/.venv/bin/python -m pytest -q -p no:cacheprovider`): 5 failed, 13 passed, 2 warnings in 2.09s (the changed modules' tests: tests/test_runs.py, tests/test_resume_properties.py)\n\nNew failures: [\"tests/test_resume_properties.py::test_stop_after_every_checkpoint_and_resume_matches_uninterrupted[linear]\", \"tests/test_resume_properties.py::test_stop_after_every_checkpoint_and_resume_matches_uninterrupted[loop]\", \"tests/test_resume_properties.py::test_stop_after_every_checkpoint_and_resume_matches_uninterrupted[parallel]\", \"tests/test_resume_properties.py::test_stop_after_every_checkpoint_and_resume_matches_uninterrupted[subflow]\", \"tests/test_resume_properties.py::test_worktree_flow_preserves_uncommitted_file_across_stop_and_resume\"]\n\nThe changes are still in the workspace (`git diff` shows them). Tell me how to proceed."
         }
       ]
     }

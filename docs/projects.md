@@ -29,7 +29,7 @@ A Modulus project is a folder of TOML files. File names are the names things are
 
 Commands work on the project in the current folder when it has a `modulus.toml`, and otherwise on your home project: `~/.modulus`, or the folder `$MODULUS_HOME` names. `--project <folder>` (`-p`) picks one explicitly.
 
-The home project holds the applications that come with Modulus (Modulus Code and Modulus Flow) and whatever Flow makes for you. Keeping everything there means any application can use any agent or flow, wherever you run `modulus` from. `modulus init` creates it, `modulus code` and `modulus flow` create it the first time they run, and `modulus init --update` brings their files up to date with a newer Modulus, keeping your `modulus.toml` and adding only settings it doesn't have yet.
+The home project holds the applications that come with Modulus (Modulus Code and Modulus Flow) and whatever Flow makes for you. Keeping everything there means any application can use any agent or flow, wherever you run `modulus` from. `modulus init` creates it, `modulus` and `modulus flow` create it the first time they run, and `modulus init --update` brings their files up to date with a newer Modulus, keeping your `modulus.toml` and adding only settings it doesn't have yet.
 
 A project usually holds several applications (deployments), so `modulus run` and `modulus config` work on one at a time: name it (`modulus run <deployment>`), or choose from the list they show. `--all` runs every deployment, or shows every file in the editor.
 
@@ -118,7 +118,7 @@ PROVIDER_MID = "vertex"
 MODEL_MID = "gemini-4-neon"
 ```
 
-Pass `--profile <name>` to `modulus run` or `modulus code` to start with a profile, or switch mid-session in a terminal chat with `/profile <name>` (`/profile` lists available profiles; `/profile default` resets to `[vars]`).
+Pass `--profile <name>` to `modulus run` or `modulus` to start with a profile, or switch mid-session in a terminal chat with `/profile <name>` (`/profile` lists available profiles; `/profile default` resets to `[vars]`).
 
 ## First-run setup questions
 

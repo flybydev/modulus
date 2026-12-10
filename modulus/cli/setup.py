@@ -6,11 +6,11 @@
 The questions `modulus run` asks the first time a project with a [setup] table runs (and with --setup):
 which providers to use, how Modulus finds each one's key or sign-in, which model each of the project's
 tiers runs, and how hard the models think. The answers go in the project's modulus.toml [vars], which
-its agents read (`model = "@var:MODEL_STRONG"`). The home project's coder is set up this way:
+its agents read (`model = "@var:MODEL_STRONG"`). The home project's code is set up this way:
 
     [setup]
-    title = "the Modulus coder"
-    done = "CODER_SETUP"                 # the var set once it's answered
+    title = "Modulus code"
+    done = "CODE_SETUP"                  # the var set once it's answered
     tiers = [{ name = "STRONG", job = "the reviewer: careful judgment" }, { name = "FAST", like = "CHEAP", job = "routing" }]
     efforts = [{ label = "Balanced", values = { EFFORT_STRONG = "", EFFORT_CHEAP = "low" } }]
 
@@ -146,7 +146,7 @@ def ask_key(ask: Ask, root: Path, provider: str) -> str | None:
         else:
             reference, key = "", None
             if not cli_signed_in:
-                ask.say("  Not signed in with `ant auth login` yet. Run `ant auth login` before running `modulus code`, or pick another way.")
+                ask.say("  Not signed in with `ant auth login` yet. Run `ant auth login` before running `modulus`, or pick another way.")
                 if ask.choice("  Keep it anyway?", ["No, choose again", "Yes, I'll sign in"], 1) == 1:
                     continue
                 return reference
@@ -160,7 +160,7 @@ def ask_key(ask: Ask, root: Path, provider: str) -> str | None:
                 return reference
             continue
         if not key:
-            ask.say("  That isn't set in this shell. Set it before running `modulus code`, or pick another way.")
+            ask.say("  That isn't set in this shell. Set it before running `modulus`, or pick another way.")
             if ask.choice("  Keep it anyway?", ["No, choose again", "Yes, I'll set it"], 1) == 1:
                 continue
             return reference

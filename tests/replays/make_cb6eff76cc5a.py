@@ -3,8 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Regenerate tests/replays/coder_cb6eff76cc5a.json from the local run record
-~/.modulus/.modulus/runs/coder/cb6eff76cc5a.json, keeping only real recorded
+Regenerate tests/replays/code_cb6eff76cc5a.json from the local run record
+~/.modulus/.modulus/runs/code/cb6eff76cc5a.json, keeping only real recorded
 turns, tool calls, and step outputs (scrubbed via export_run_test).
 """
 
@@ -15,15 +15,15 @@ from tempfile import TemporaryDirectory
 from modulus.cli.commands.runs import export_run_test
 from modulus.core.runs import RunRecord
 
-SRC = Path.home() / ".modulus" / ".modulus" / "runs" / "coder" / "cb6eff76cc5a.json"
-OUT = Path(__file__).parent / "coder_cb6eff76cc5a.json"
+SRC = Path.home() / ".modulus" / ".modulus" / "runs" / "code" / "cb6eff76cc5a.json"
+OUT = Path(__file__).parent / "code_cb6eff76cc5a.json"
 
 
 def main() -> None:
     raw = json.loads(SRC.read_text(encoding="utf-8"))
     with TemporaryDirectory() as tmp:
-        export_run_test("coder", RunRecord(SRC, raw), Path(tmp))
-        scrubbed = json.loads((Path(tmp) / "coder_cb6eff76cc5a.json").read_text(encoding="utf-8"))
+        export_run_test("code", RunRecord(SRC, raw), Path(tmp))
+        scrubbed = json.loads((Path(tmp) / "code_cb6eff76cc5a.json").read_text(encoding="utf-8"))
 
     orig_steps = scrubbed["trace"][0]["steps"]
     # Step 4 is round-1 lead; steps 5..10 are check, lead, check, lead, check, give_up.
@@ -78,12 +78,12 @@ def main() -> None:
         trimmed_steps.append(entry)
 
     out_data = {
-        "deployment": "coder",
+        "deployment": "code",
         "id": scrubbed["id"],
         "node": scrubbed.get("node", "chat"),
         "text": scrubbed.get("text", ""),
         "status": scrubbed.get("status", "done"),
-        "kind": "coder_worktree",
+        "kind": "code_worktree",
         "trace": [{"node": "code", "steps": trimmed_steps}],
     }
     OUT.write_text(json.dumps(out_data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

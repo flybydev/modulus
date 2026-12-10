@@ -8,7 +8,7 @@ Modulus Flow's tools (agents/flow.toml) and the checks its flow runs (flows/buil
 The tools read and write this project's files: agents, flows, deployments, prompts and functions.
 Every file is checked as it's written, the same way `modulus verify` checks it, and Flow is
 told what's wrong so it can fix it. try_flow runs a flow it built on an example, to see it work.
-Flow's and the coder's own files can't be changed through them (copy them to new names).
+Flow's and the code agent's own files can't be changed through them (copy them to new names).
 """
 import ast
 import json
@@ -22,12 +22,12 @@ from modulus.core.resources.tool import function
 ROOT = Path(__file__).resolve().parent.parent
 WRITABLE = ("agents", "flows", "deployments", "prompts", "functions")
 TOML_KINDS = {"agents": "agent", "flows": "flow", "deployments": "deployment"}
-# Changing these while Flow runs would change it under its own feet; the coder's are protected so
-# a new coding agent is built beside it (coder2), and the one that works stays as it is
-_CODERS = ("coder", "coder_ask", "coder_explore", "coder_quick", "coder_review", "coder_triage", "coder_worker")
+# Changing these while Flow runs would change it under its own feet; the code agent's are protected so
+# a new coding agent is built beside it (code2), and the one that works stays as it is
+_CODERS = ("code", "code_ask", "code_explore", "code_quick", "code_review", "code_triage", "code_worker")
 PROTECTED = {"agents/flow.toml", "agents/flow_review.toml", "flows/build.toml", "deployments/flow.toml",
              "prompts/flow.prompt", "prompts/flow_review.prompt", "functions/flow.py", "functions/code.py",
-             "flows/code.toml", "deployments/coder.toml",
+             "flows/code.toml", "deployments/code.toml",
              *(f"agents/{n}.toml" for n in _CODERS), *(f"prompts/{n}.prompt" for n in _CODERS)}
 # Model tiers agents can use, from modulus.toml's [vars]
 TIERS = {"cheap": "MODEL_CHEAP", "mid": "MODEL_MID", "strong": "MODEL_STRONG"}
@@ -137,7 +137,7 @@ def _checked_path(path: str) -> str:
     if folder not in WRITABLE or "/" in filename:
         raise ValueError(f"Files go directly in one of: {', '.join(f + '/' for f in WRITABLE)}")
     if relative in PROTECTED:
-        raise ValueError(f"{relative} is one of Flow's or the coder's own files; it can't be changed from "
+        raise ValueError(f"{relative} is one of Flow's or the code agent's own files; it can't be changed from "
                          f"here. To build on it, copy it to a new name (read it, then write the copy)")
     stem, dot, extension = filename.rpartition(".")
     expected = {"prompts": "prompt", "functions": "py"}.get(folder, "toml")
@@ -526,8 +526,8 @@ def try_flow(flow: Annotated[str, "The flow, e.g. weather"],
     project = load_project(ROOT)
     if flow not in project.flows:
         raise ValueError(f"There's no flow {flow}")
-    if flow == "build" or "coder" in project.flow_agents([flow]) or "flow" in project.flow_agents([flow]):
-        raise ValueError("Flow's and the coder's flows can't be tried from here")
+    if flow == "build" or "code" in project.flow_agents([flow]) or "flow" in project.flow_agents([flow]):
+        raise ValueError("Flow's and the code agent's flows can't be tried from here")
     flows, _, _ = build_flows(project, [flow])
     # Spent from Flow's own budget too, and shown nested under it, like an agent it hands work to
     caller = running_agent()

@@ -63,11 +63,11 @@ def _init_git_repo(repo: Path) -> None:
     subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
 
 
-def _run_coder_worktree_replay(record_path: Path, record: dict[str, Any], tmp_path: Path, monkeypatch):
+def _run_code_worktree_replay(record_path: Path, record: dict[str, Any], tmp_path: Path, monkeypatch):
     repo = tmp_path / "repo"
     _init_git_repo(repo)
     llms = scripted_from_run(record_path, workspace=repo, repo=repo, home=tmp_path)
-    assert "coder" in llms
+    assert "code" in llms
 
     def write_file(path: str, content: str) -> str:
         """Write a file in the active worktree."""
@@ -85,7 +85,7 @@ max_rounds = 3
 on_max_rounds = "give_up"
 
 [step.lead]
-agent = "coder"
+agent = "code"
 next = ["check"]
 
 [step.check]
@@ -101,7 +101,7 @@ agent = "give_up"
     check_outputs = [s.get("output") or "FAIL" for s in steps_data if s.get("step") == "check"]
     give_up_output = next((s.get("output") or "" for s in steps_data if s.get("step") == "give_up"), "")
     agents = {
-        "coder": Agent("coder", llms["coder"], tools={"write_file": Function("write_file", write_file)}),
+        "code": Agent("code", llms["code"], tools={"write_file": Function("write_file", write_file)}),
         "check": Agent("check", ScriptedLLM(*(LLMResponse(text=f"FAIL\n{o}") for o in check_outputs))),
         "give_up": Agent("give_up", ScriptedLLM(LLMResponse(text=give_up_output))),
     }
@@ -116,8 +116,8 @@ def test_saved_replay_case(record_path: Path, tmp_path: Path, monkeypatch):
     record = load_run_record(record_path)
     assertion_mod = _load_assertion_module(record_path.with_suffix(".py"))
 
-    if record.get("kind") == "coder_worktree":
-        result, workspace = _run_coder_worktree_replay(record_path, record, tmp_path, monkeypatch)
+    if record.get("kind") == "code_worktree":
+        result, workspace = _run_code_worktree_replay(record_path, record, tmp_path, monkeypatch)
         assertion_mod.assert_replay(result, record, workspace)
         return
 

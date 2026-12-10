@@ -5,7 +5,7 @@
 """
 `modulus flow`: `modulus run flow` in the home project, from whatever folder it's started in, creating the
 home project (or adding Flow's files to an older one) first. Everything else, the setup questions,
--p, --continue, is `modulus run`'s, so any deployment can work like Flow and the coder do.
+-p, --continue, is `modulus run`'s, so any deployment can work like Flow and code do.
 """
 from pathlib import Path
 

@@ -55,11 +55,11 @@ _results: dict[tuple[Path, str], dict] = {}
 
 def workspace() -> Path:
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
-    root = Path(WORKSPACE_OVERRIDE.get() or os.environ.get("CODER_WORKSPACE")
+    root = Path(WORKSPACE_OVERRIDE.get() or os.environ.get("CODE_WORKSPACE")
                 or os.environ.get("MODULUS_CWD") or os.getcwd()).resolve()
     if root == Path.home().resolve() or root == Path(root.anchor):
-        raise ValueError(f"the workspace is {root}, which is too broad to work in: start `modulus run coder` "
-                         f"from inside a project folder, or set CODER_WORKSPACE")
+        raise ValueError(f"the workspace is {root}, which is too broad to work in: start `modulus run code` "
+                         f"from inside a project folder, or set CODE_WORKSPACE")
     return root
 
 
@@ -81,7 +81,7 @@ SENSITIVE = re.compile(r"(^|/)(\.secrets|\.ssh|\.aws|\.gnupg|\.azure|\.kube|\.do
 def _secrets_allowed(what: str) -> None:
     """Ask before something that would read secrets; raise when the person says no or no one can answer."""
     try:
-        answer = ask_person(f"The coder wants to read {what}, which may hold secrets (keys, passwords). Its "
+        answer = ask_person(f"The code agent wants to read {what}, which may hold secrets (keys, passwords). Its "
                             f"contents would be sent to the model's provider. Allow it?", ["yes", "no"])
     except NoOneToAsk:
         answer = "no"
@@ -267,7 +267,7 @@ def _var_raw(name: str):
 
 def _var(name: str, keep_empty: bool = False) -> str | None:
     """
-    A value from the coder's project [vars] (modulus.toml in the folder modulus runs in): None when it isn't
+    A value from the code agent's project [vars] (modulus.toml in the folder modulus runs in): None when it isn't
     set, and when it's empty too unless `keep_empty` (for settings where "" means "off").
     """
     value = _var_raw(name)

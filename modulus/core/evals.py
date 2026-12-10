@@ -10,7 +10,7 @@ An eval file names the deployment and lists cases. Each case has an `input` and 
 happened: `expect_contains` (strings the answer must contain, or lists of alternatives where any one
 will do), `expect_regex`, and `check`, a shell command that must exit 0. A case can run in a fresh
 clone of a git repository (`workspace = "clone"`), with `setup` changes made there first (planting a
-bug, say), so agents that change files, like the coder, work on a copy and their changes can be
+bug, say), so agents that change files, like code, work on a copy and their changes can be
 checked. In commands and env values, `{python}` is the Python that runs Modulus and `{eval_dir}` the
 eval file's folder (for check scripts kept next to it, out of the workspace the agents can read).
 
@@ -90,7 +90,7 @@ def load_eval(path: Path) -> EvalSpec:
         raise EvalError(f"{path}: isn't valid TOML: {e}") from None
     deployment = data.get("deployment")
     if not isinstance(deployment, str) or not deployment:
-        raise EvalError(f'{path}: name the deployment to run, e.g. deployment = "coder"')
+        raise EvalError(f'{path}: name the deployment to run, e.g. deployment = "code"')
     workspace = data.get("workspace", "none")
     if workspace not in ("none", "clone"):
         raise EvalError(f'{path}: workspace is "none" or "clone", not {workspace!r}')

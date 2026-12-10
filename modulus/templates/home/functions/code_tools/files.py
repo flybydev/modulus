@@ -252,7 +252,7 @@ def _may_edit(file: Path, creating: bool) -> None:
         else:
             try:
                 answer = ask_person(f"{root} isn't a git repository, so changes here can't be undone with git. "
-                                    f"Let the coder change files in it?", ["yes", "no"])
+                                    f"Let the code agent change files in it?", ["yes", "no"])
             except NoOneToAsk:
                 answer = "no"
             _edits_allowed[root] = answer == "yes"

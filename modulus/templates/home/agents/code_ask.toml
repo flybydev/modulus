@@ -1,6 +1,6 @@
 [agent]
 description = "Answers questions about the code without changing it, on the cheap model"
-prompt = "@file:prompts/coder_ask.prompt"
+prompt = "@file:prompts/code_ask.prompt"
 llm = "cheap"
 # The workspace, and where its guide is: questions and searches read the guide only when they need it
 context = "functions/code.environment_brief"
@@ -17,7 +17,7 @@ compact_at = 60000
 stall_timeout = 180
 
 # The provider and model come from modulus.toml's [vars] (PROVIDER_CHEAP, MODEL_CHEAP), set by
-# `modulus code` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
+# `modulus` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
 # Vertex AI signs in with `gcloud auth application-default login`.
 [provider.main]
 type = "@var:PROVIDER_CHEAP"
@@ -32,13 +32,13 @@ model = "@var:MODEL_CHEAP"
 effort = "@var:EFFORT_CHEAP"
 max_tokens = 16384
 
-# One conversation shared by the coding agents (coder, coder_quick, coder_ask), so a follow-up
+# One conversation shared by the coding agents (code, code_quick, code_ask), so a follow-up
 # makes sense whichever of them answered the message before. Keep this block the same in each.
 [memory.session]
 type = "conversation"
-shared = "coder"
+shared = "code"
 max_turns = 30
-# Kept on disk for a week, so `modulus code --continue` picks up where the last chat left off
+# Kept on disk for a week, so `modulus --continue` picks up where the last chat left off
 persist = true
 ttl_minutes = 10080
 # Enough of each tool result for follow-ups to build on what was read and run

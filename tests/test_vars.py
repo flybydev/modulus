@@ -221,7 +221,7 @@ def test_home_profiles_override_explicit_tier_providers(tmp_path):
     (home / "modulus.toml").write_text(settings)
 
     project = load_project(home, profile="gemini")
-    for name in ("coder", "coder_quick", "coder_ask", "coder_explore", "coder_worker", "coder_review"):
+    for name in ("code", "code_quick", "code_ask", "code_explore", "code_worker", "code_review"):
         provider = next(iter(project.agents[name]["provider"].values()))
         assert provider.type == "vertex", f"{name} kept provider {provider.type}"
 
@@ -291,13 +291,13 @@ def test_home_profile_provider_base_url_reaches_built_providers(tmp_path):
 
     project = load_project(home, profile="internal")
     agents = (
-        "coder",
-        "coder_quick",
-        "coder_ask",
-        "coder_explore",
-        "coder_worker",
-        "coder_review",
-        "coder_triage",
+        "code",
+        "code_quick",
+        "code_ask",
+        "code_explore",
+        "code_worker",
+        "code_review",
+        "code_triage",
         "flow",
         "flow_review",
     )
@@ -326,6 +326,6 @@ def test_build_providers_drops_empty_base_url(tmp_path):
     (home / "modulus.toml").write_text(settings)
 
     project = load_project(home, profile="openai_default")
-    providers = build_providers({**project.agents["coder"], "vars": {"vars": project.vars}})
+    providers = build_providers({**project.agents["code"], "vars": {"vars": project.vars}})
     for pname, provider in providers.items():
-        assert "base_url" not in provider.params, f"coder.{pname} kept empty base_url: {provider.params!r}"
+        assert "base_url" not in provider.params, f"code.{pname} kept empty base_url: {provider.params!r}"

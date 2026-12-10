@@ -32,7 +32,7 @@ def _target_dir(use_project: bool, project_opt: str | None = None) -> Path:
     root = find_root(None)
     if (root / PROJECT_FILE).is_file() and root.resolve() != home().resolve():
         return root / "skills"
-    # Outside a Modulus project (e.g. a normal git repo), use .modulus/skills which the coder reads
+    # Outside a Modulus project (e.g. a normal git repo), use .modulus/skills which code reads
     return cwd / ".modulus" / "skills"
 
 

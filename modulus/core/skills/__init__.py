@@ -22,7 +22,7 @@ instructions when it decides it needs them. Extra files are read with its other 
 
 Skills are found in the home project's skills/ (every project), the project's own skills/, and the
 folders an agent's `skill_dirs` names, in that order: a skill of the same name found later wins.
-`@cwd` in a skill_dirs entry is the folder the command was started in (the repository the coder
+`@cwd` in a skill_dirs entry is the folder the command was started in (the repository code
 works on). Folders are read again when a SKILL.md changes, so edits take effect on the next request.
 """
 from modulus.core.skills.audit import (

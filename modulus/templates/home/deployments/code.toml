@@ -1,0 +1,15 @@
+[deployment]
+description = "A coding agent for the repository you start it in, like Claude Code: `modulus run code`"
+
+# Chat with it in the terminal. It works on the folder `modulus run code` was started in
+# (or CODE_WORKSPACE); see functions/code.py for what it may do without asking
+[terminal.chat]
+title = "Code"
+input = "code"
+# /undo puts back the files the last request changed
+undo = "functions/code.undo"
+resume_command = "modulus --resume {session}"
+
+[flow.code]
+flow = "code"
+input = "chat"

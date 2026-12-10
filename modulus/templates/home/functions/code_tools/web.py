@@ -111,7 +111,7 @@ def web_fetch(url: Annotated[str, "The address, starting with https:// or http:/
     _public_host(host)
     if setting != "allow" and host not in _sites:
         try:
-            answer = ask_person(f"The coder wants to read {url}. Allow pages from {host} for this session?",
+            answer = ask_person(f"The code agent wants to read {url}. Allow pages from {host} for this session?",
                                 ["yes", "no"])
         except NoOneToAsk:
             raise ValueError(f"reading {host} needs a person's OK, and no one can give it here "
@@ -126,7 +126,7 @@ def web_fetch(url: Annotated[str, "The address, starting with https:// or http:/
             _public_host(target)
             return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-    request = urllib.request.Request(url, headers={"User-Agent": "modulus-coder (+https://github.com/flybydev/modulus)",
+    request = urllib.request.Request(url, headers={"User-Agent": "modulus-code (+https://github.com/flybydev/modulus)",
                                                    "Accept": "text/html,text/plain,application/json;q=0.9,*/*;q=0.5"})
     try:
         with urllib.request.build_opener(Redirects).open(request, timeout=20) as response:
@@ -231,7 +231,7 @@ def web_search(query: Annotated[str, "What to search for"],
     _public_host(host)
     if setting != "allow" and host not in _sites:
         try:
-            answer = ask_person(f"The coder wants to search the web for {q!r} via {host}. "
+            answer = ask_person(f"The code agent wants to search the web for {q!r} via {host}. "
                                 f"Allow searches via {host} for this session?", ["yes", "no"])
         except NoOneToAsk:
             raise ValueError(f"searching via {host} needs a person's OK, and no one can give it here "
@@ -244,7 +244,7 @@ def web_search(query: Annotated[str, "What to search for"],
     sep = "&" if parsed.query else "?"
     url = f"{endpoint}{sep}q={urllib.parse.quote_plus(q)}"
     request = urllib.request.Request(url, headers={
-        "User-Agent": "modulus-coder (+https://github.com/flybydev/modulus)",
+        "User-Agent": "modulus-code (+https://github.com/flybydev/modulus)",
         "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
     })
     try:

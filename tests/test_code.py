@@ -60,12 +60,12 @@ def repo(tmp_path, monkeypatch, _template_repo):
     """A git repository with a bug its test catches, as the coder's workspace."""
     root = tmp_path / "repo"
     shutil.copytree(_template_repo, root)
-    monkeypatch.setenv("CODER_WORKSPACE", str(root))
+    monkeypatch.setenv("CODE_WORKSPACE", str(root))
     # What the coder remembers for a session (approvals, reads, baselines) starts empty for each test
     code("stop_all")()
     for state in ("_approved", "_read", "_baseline", "_results", "_todos", "_edits_allowed", "_sites", "_plans"):
         code(state).clear()
-    monkeypatch.setenv("CODER_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
+    monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
     return root
 
 
@@ -212,7 +212,7 @@ def test_anything_unclear_goes_to_the_lead(triage, route):
 # ----------------------------
 
 @pytest.fixture
-def coder(tmp_path, repo, monkeypatch, _template_home):
+def code_flow(tmp_path, repo, monkeypatch, _template_home):
     """The home project's code flow, with each agent's model replaced by a script."""
     home = tmp_path / "home"
     shutil.copytree(_template_home, home)
@@ -226,85 +226,85 @@ def coder(tmp_path, repo, monkeypatch, _template_home):
     return script, agents
 
 
-def test_questions_are_answered_without_the_lead(coder):
-    script, agents = coder
-    flow = script(coder_triage=['{"route": "ask", "confidence": 0.95, "reason": "question"}'],
-                  coder_ask=["It's in pkg/calc.py:1"], coder=["should not run"])
+def test_questions_are_answered_without_the_lead(code_flow):
+    script, agents = code_flow
+    flow = script(code_triage=['{"route": "ask", "confidence": 0.95, "reason": "question"}'],
+                  code_ask=["It's in pkg/calc.py:1"], code=["should not run"])
     assert flow.run("where is add?", session_id="s").output == "It's in pkg/calc.py:1"
-    assert not agents["coder"].llm.messages
+    assert not agents["code"].llm.messages
 
 
-def test_a_quick_change_that_breaks_the_tests_goes_to_the_lead(coder, repo):
-    script, agents = coder
+def test_a_quick_change_that_breaks_the_tests_goes_to_the_lead(code_flow, repo):
+    script, agents = code_flow
     flow = script(
         # A new failing test: a failure that wasn't there before the change
-        coder_quick=[tool_call("write_file", path="tests/test_mul.py",
+        code_quick=[tool_call("write_file", path="tests/test_mul.py",
                                content="from pkg.calc import add\n\n\ndef test_mul():\n    assert add(2, 2) == 5\n"),
                      "Changed it"],
-        coder=[tool_call("write_file", path="tests/test_mul.py", content="def test_mul():\n    assert 2 + 2 == 4\n"),
+        code=[tool_call("write_file", path="tests/test_mul.py", content="def test_mul():\n    assert 2 + 2 == 4\n"),
                "Fixed the new test in tests/test_mul.py"])
     result = flow.run("@quick make add add", session_id="s")
     assert result.output == "Fixed the new test in tests/test_mul.py"
-    handed_over = agents["coder"].llm.messages[0][-1].content
+    handed_over = agents["code"].llm.messages[0][-1].content
     assert "The quick agent's change" in handed_over and "tests/test_mul.py::test_mul" in handed_over
 
 
-def test_the_lead_is_sent_back_while_its_change_breaks_tests(coder, repo):
-    script, agents = coder
-    flow = script(coder=[tool_call("write_file", path="tests/test_x.py", content="def test_x():\n    assert False\n"),
+def test_the_lead_is_sent_back_while_its_change_breaks_tests(code_flow, repo):
+    script, agents = code_flow
+    flow = script(code=[tool_call("write_file", path="tests/test_x.py", content="def test_x():\n    assert False\n"),
                          "Added a test",
                          tool_call("write_file", path="tests/test_x.py", content="def test_x():\n    assert True\n"),
                          "Fixed the test"])
     assert flow.run("@task add a test", session_id="s").output == "Fixed the test"
-    assert "tests/test_x.py::test_x" in agents["coder"].llm.messages[2][-1].content
+    assert "tests/test_x.py::test_x" in agents["code"].llm.messages[2][-1].content
 
 
-def test_a_large_change_is_reviewed_and_sent_back_when_the_reviewer_finds_problems(coder, repo, monkeypatch):
-    script, agents = coder
+def test_a_large_change_is_reviewed_and_sent_back_when_the_reviewer_finds_problems(code_flow, repo, monkeypatch):
+    script, agents = code_flow
     big = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(20))
     flow = script(
-        coder=[tool_call("write_file", path="pkg/more.py", content=big), "Added pkg/more.py",
+        code=[tool_call("write_file", path="pkg/more.py", content=big), "Added pkg/more.py",
                tool_call("read_file", path="pkg/more.py"),
                tool_call("edit_file", path="pkg/more.py", old="return 0\n", new="return 100\n"), "Fixed f0"],
-        coder_review=["f0 must return 100, not 0 (pkg/more.py:2)\n\nROUTE: revise",
+        code_review=["f0 must return 100, not 0 (pkg/more.py:2)\n\nROUTE: revise",
                       "No problems found\n\nROUTE: approved"])
     assert flow.run("@task add twenty functions", session_id="s").output == "Fixed f0"
-    first_review = agents["coder_review"].llm.messages[0][-1].content
+    first_review = agents["code_review"].llm.messages[0][-1].content
     # The reviewer gets the change itself, new file included, not just a command to see it
     assert "git diff" in first_review and "new file: pkg/more.py" in first_review and "def f11():" in first_review
-    assert "f0 must return 100" in agents["coder"].llm.messages[2][-1].content
+    assert "f0 must return 100" in agents["code"].llm.messages[2][-1].content
     # Reviewed once per request: after the fix, the tests decide
-    assert len(agents["coder_review"].llm.messages) == 1
+    assert len(agents["code_review"].llm.messages) == 1
 
 
-def test_test_files_dont_count_toward_the_review(coder, repo):
-    script, agents = coder
+def test_test_files_dont_count_toward_the_review(code_flow, repo):
+    script, agents = code_flow
     tests = "".join(f"def test_{n}():\n    assert {n} == {n}\n\n\n" for n in range(30))
-    flow = script(coder=[tool_call("write_file", path="tests/test_more.py", content=tests), "Added tests"], coder_review=[])
+    flow = script(code=[tool_call("write_file", path="tests/test_more.py", content=tests), "Added tests"], code_review=[])
     assert flow.run("@task add tests", session_id="s").output == "Added tests"
-    assert agents["coder_review"].llm.messages == []
+    assert agents["code_review"].llm.messages == []
 
 
-def test_deleting_an_assert_sends_change_to_review(coder, repo):
-    script, agents = coder
+def test_deleting_an_assert_sends_change_to_review(code_flow, repo):
+    script, agents = code_flow
     flow = script(
-        coder=[
+        code=[
             tool_call("read_file", path="tests/test_calc.py"),
             tool_call("edit_file", path="tests/test_calc.py", old="    assert add(2, 3) == 5\n", new="    pass\n"),
             "Removed assertion",
         ],
-        coder_review=["Approved\n\nROUTE: approved"],
+        code_review=["Approved\n\nROUTE: approved"],
     )
     assert flow.run("@task fix calc", session_id="s").output == "Removed assertion"
-    assert len(agents["coder_review"].llm.messages) == 1
-    review_prompt = agents["coder_review"].llm.messages[0][-1].content
+    assert len(agents["code_review"].llm.messages) == 1
+    review_prompt = agents["code_review"].llm.messages[0][-1].content
     assert "test_changes" in review_prompt and "tests/test_calc.py:5" in review_prompt
 
 
-def test_adding_a_skip_marker_sends_change_to_review(coder, repo):
-    script, agents = coder
+def test_adding_a_skip_marker_sends_change_to_review(code_flow, repo):
+    script, agents = code_flow
     flow = script(
-        coder=[
+        code=[
             tool_call("read_file", path="tests/test_calc.py"),
             tool_call(
                 "edit_file",
@@ -314,75 +314,75 @@ def test_adding_a_skip_marker_sends_change_to_review(coder, repo):
             ),
             "Skipped test",
         ],
-        coder_review=["Approved\n\nROUTE: approved"],
+        code_review=["Approved\n\nROUTE: approved"],
     )
     assert flow.run("@task fix calc", session_id="s").output == "Skipped test"
-    assert len(agents["coder_review"].llm.messages) == 1
-    review_prompt = agents["coder_review"].llm.messages[0][-1].content
+    assert len(agents["code_review"].llm.messages) == 1
+    review_prompt = agents["code_review"].llm.messages[0][-1].content
     assert "test_changes" in review_prompt and "pytest.mark.skip" in review_prompt
 
 
-def test_renaming_test_file_sends_change_to_review(coder, repo):
+def test_renaming_test_file_sends_change_to_review(code_flow, repo):
     (repo / "tests" / "test_extra.py").write_text("def test_extra():\n    assert True\n")
     subprocess.run(["git", "add", "tests/test_extra.py"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "add extra test"], cwd=repo, check=True)
-    script, agents = coder
+    script, agents = code_flow
     flow = script(
-        coder=[
+        code=[
             tool_call("run_command", command="git mv tests/test_extra.py tests/helpers_extra.py"),
             "Renamed test file",
         ],
-        coder_review=["Approved\n\nROUTE: approved"],
+        code_review=["Approved\n\nROUTE: approved"],
     )
     with asking(lambda q, c: "yes"):
         assert flow.run("@task clean up tests", session_id="s").output == "Renamed test file"
-    assert len(agents["coder_review"].llm.messages) == 1
-    review_prompt = agents["coder_review"].llm.messages[0][-1].content
+    assert len(agents["code_review"].llm.messages) == 1
+    review_prompt = agents["code_review"].llm.messages[0][-1].content
     assert "test_changes" in review_prompt and "renamed test file" in review_prompt
 
 
-def test_shrinking_parametrize_sends_change_to_review(coder, repo):
+def test_shrinking_parametrize_sends_change_to_review(code_flow, repo):
     (repo / "tests" / "test_param.py").write_text(
         "import pytest\n\n\n@pytest.mark.parametrize('x', [1, 2, 3])\ndef test_positive(x):\n    assert x > 0\n"
     )
     subprocess.run(["git", "add", "tests/test_param.py"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "add parametrized test"], cwd=repo, check=True)
-    script, agents = coder
+    script, agents = code_flow
     flow = script(
-        coder=[
+        code=[
             tool_call("read_file", path="tests/test_param.py"),
             tool_call("edit_file", path="tests/test_param.py", old="[1, 2, 3]", new="[1]"),
             "Shrunk parametrize",
         ],
-        coder_review=["Approved\n\nROUTE: approved"],
+        code_review=["Approved\n\nROUTE: approved"],
     )
     assert flow.run("@task adjust param test", session_id="s").output == "Shrunk parametrize"
-    assert len(agents["coder_review"].llm.messages) == 1
-    review_prompt = agents["coder_review"].llm.messages[0][-1].content
+    assert len(agents["code_review"].llm.messages) == 1
+    review_prompt = agents["code_review"].llm.messages[0][-1].content
     assert "test_changes" in review_prompt and "shrunk @pytest.mark.parametrize" in review_prompt
 
 
-def test_quick_weakening_a_test_escalates_to_lead(coder, repo):
-    script, agents = coder
+def test_quick_weakening_a_test_escalates_to_lead(code_flow, repo):
+    script, agents = code_flow
     flow = script(
-        coder_quick=[
+        code_quick=[
             tool_call("read_file", path="tests/test_calc.py"),
             tool_call("edit_file", path="tests/test_calc.py", old="    assert add(2, 3) == 5\n", new="    pass\n"),
             "Removed assertion",
         ],
-        coder=[
+        code=[
             tool_call("edit_file", path="tests/test_calc.py", old="    pass\n", new="    assert add(2, 3) == 5\n"),
             tool_call("edit_file", path="pkg/calc.py", old="return a - b", new="return a + b"),
             "Restored test and fixed add",
         ],
-        coder_review=[],
+        code_review=[],
     )
     assert flow.run("@quick fix add", session_id="s").output == "Restored test and fixed add"
-    handed_over = agents["coder"].llm.messages[0][-1].content
+    handed_over = agents["code"].llm.messages[0][-1].content
     assert "weakened tests" in handed_over and "tests/test_calc.py:5" in handed_over
 
 
-def test_static_check_new_finding_sends_lead_back_and_ignores_moved_baseline_finding(coder, repo, monkeypatch):
+def test_static_check_new_finding_sends_lead_back_and_ignores_moved_baseline_finding(code_flow, repo, monkeypatch):
     # A small fake linter that flags any line containing "UNUSED" as F401
     linter = repo / "fake_lint.py"
     linter.write_text(
@@ -404,11 +404,11 @@ def test_static_check_new_finding_sends_lead_back_and_ignores_moved_baseline_fin
     (repo / "pkg" / "calc.py").write_text("# UNUSED_OLD\ndef add(a, b):\n    return a - b\n")
     subprocess.run(["git", "add", "fake_lint.py", "pkg/calc.py"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-q", "-m", "add fake linter and pre-existing finding"], cwd=repo, check=True)
-    monkeypatch.setenv("CODER_CHECK_COMMANDS", f"{sys.executable} {linter}")
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", f"{sys.executable} {linter}")
 
-    script, agents = coder
+    script, agents = code_flow
     flow = script(
-        coder=[
+        code=[
             # Move UNUSED_OLD down a line (should NOT count as new) and introduce UNUSED_NEW (SHOULD fail)
             tool_call("read_file", path="pkg/calc.py"),
             tool_call("edit_file", path="pkg/calc.py",
@@ -423,16 +423,16 @@ def test_static_check_new_finding_sends_lead_back_and_ignores_moved_baseline_fin
         ],
     )
     assert flow.run("@task fix add", session_id="s").output == "Removed unused import"
-    feedback = agents["coder"].llm.messages[3][-1].content
+    feedback = agents["code"].llm.messages[3][-1].content
     assert "pkg/calc.py | F401 | `new` imported but unused" in feedback
     assert "pkg/calc.py | F401 | `old` imported but unused" not in feedback
 
 
-def test_static_check_missing_tool_is_skipped_with_note(coder, repo, monkeypatch):
-    monkeypatch.setenv("CODER_CHECK_COMMANDS", "nonexistent_linter_xyz check")
-    script, _ = coder
+def test_static_check_missing_tool_is_skipped_with_note(code_flow, repo, monkeypatch):
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", "nonexistent_linter_xyz check")
+    script, _ = code_flow
     flow = script(
-        coder=[
+        code=[
             tool_call("read_file", path="pkg/calc.py"),
             tool_call("edit_file", path="pkg/calc.py", old="return a - b", new="return a + b"),
             "Fixed add",
@@ -451,10 +451,10 @@ def test_npx_static_check_commands_are_safe():
     assert not command_is_safe("npx create-react-app foo")
 
 
-def test_adding_a_test_and_changing_code_goes_to_done(coder, repo):
-    script, agents = coder
+def test_adding_a_test_and_changing_code_goes_to_done(code_flow, repo):
+    script, agents = code_flow
     flow = script(
-        coder=[
+        code=[
             tool_call("read_file", path="pkg/calc.py"),
             tool_call("edit_file", path="pkg/calc.py", old="return a - b", new="return a + b"),
             tool_call("read_file", path="tests/test_calc.py"),
@@ -466,20 +466,20 @@ def test_adding_a_test_and_changing_code_goes_to_done(coder, repo):
             ),
             "Fixed add and added a test",
         ],
-        coder_review=[],
+        code_review=[],
     )
     assert flow.run("@task fix add", session_id="s").output == "Fixed add and added a test"
-    assert agents["coder_review"].llm.messages == []
+    assert agents["code_review"].llm.messages == []
 
 
-def test_docs_only_change_is_unaffected_by_test_check(coder, repo):
-    script, agents = coder
+def test_docs_only_change_is_unaffected_by_test_check(code_flow, repo):
+    script, agents = code_flow
     flow = script(
-        coder=[tool_call("write_file", path="README.md", content="# Calc\n"), "Added README"],
-        coder_review=[],
+        code=[tool_call("write_file", path="README.md", content="# Calc\n"), "Added README"],
+        code_review=[],
     )
     assert flow.run("@task add readme", session_id="s").output == "Added README"
-    assert agents["coder_review"].llm.messages == []
+    assert agents["code_review"].llm.messages == []
 
 
 def test_files_that_hold_secrets_need_the_persons_ok(repo):
@@ -937,16 +937,16 @@ def test_commits_name_modulus_as_co_author_not_author(repo):
     assert log.startswith("Person|Person|Fix add") and "Co-authored-by: Modulus <modulus@flybyrobotics.com>" in log
 
 
-def test_a_change_to_documentation_only_skips_the_tests_and_the_review(coder, repo):
-    script, agents = coder
+def test_a_change_to_documentation_only_skips_the_tests_and_the_review(code_flow, repo):
+    script, agents = code_flow
     long_doc = "".join(f"- step {n}\n" for n in range(80))
-    flow = script(coder=[tool_call("write_file", path="RELEASE.md", content=long_doc), "Wrote RELEASE.md"],
-                  coder_review=[])
+    flow = script(code=[tool_call("write_file", path="RELEASE.md", content=long_doc), "Wrote RELEASE.md"],
+                  code_review=[])
     result = flow.run("@task write a release checklist to RELEASE.md", session_id="s")
     assert result.output == "Wrote RELEASE.md"
     check = next(s for s in result.trace if s["step"] == "check")
     assert "only documentation changed (RELEASE.md)" in check["output"]
-    assert agents["coder_review"].llm.messages == []
+    assert agents["code_review"].llm.messages == []
 
 
 def test_question_agents_get_a_pointer_to_the_guide_not_the_guide(repo):
@@ -1144,7 +1144,7 @@ def test_run_cancellable_completes_times_out_and_stops(repo):
 
 
 def test_triage_prompt_routes_rex_terminal_requests_to_task():
-    prompt = (Path(__file__).resolve().parent.parent / "modulus/templates/home/prompts/coder_triage.prompt").read_text()
+    prompt = (Path(__file__).resolve().parent.parent / "modulus/templates/home/prompts/code_triage.prompt").read_text()
     assert "Rex terminal pane" in prompt
     assert '"open a terminal and run the dev server" -> {"route": "task"' in prompt
 
@@ -1275,13 +1275,13 @@ def test_baseline_respects_ctx_stopped(repo, monkeypatch):
     assert calls == []
 
 
-def test_coder_prompts_skip_tests_for_documentation_only_edits():
+def test_code_prompts_skip_tests_for_documentation_only_edits():
     prompts_dir = Path(__file__).resolve().parent.parent / "modulus/templates/home/prompts"
-    coder_prompt = (prompts_dir / "coder.prompt").read_text()
-    coder_quick_prompt = (prompts_dir / "coder_quick.prompt").read_text()
+    code_prompt = (prompts_dir / "code.prompt").read_text()
+    code_quick_prompt = (prompts_dir / "code_quick.prompt").read_text()
 
-    assert "Skip tests for changes that are only documentation" in coder_prompt
-    assert "Skip tests for documentation-only" in coder_quick_prompt
+    assert "Skip tests for changes that are only documentation" in code_prompt
+    assert "Skip tests for documentation-only" in code_quick_prompt
 
 
 def test_test_command_falls_back_to_origin_workspace_venv(repo, tmp_path, monkeypatch):
@@ -1293,7 +1293,7 @@ def test_test_command_falls_back_to_origin_workspace_venv(repo, tmp_path, monkey
     venv_python.parent.mkdir(parents=True)
     venv_python.write_text("#!/bin/sh\n")
 
-    monkeypatch.delenv("CODER_TEST_COMMAND", raising=False)
+    monkeypatch.delenv("CODE_TEST_COMMAND", raising=False)
     test_cmd = code("test_command")
     token = ORIGIN_WORKSPACE.set(str(origin))
     try:

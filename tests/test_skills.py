@@ -295,15 +295,15 @@ def test_cli_skill_add_list_update_remove(tmp_path, home, monkeypatch):
     assert not (home / "skills" / "fastapi-pro").exists()
 
 
-def test_coder_add_skill_asks_approval_and_becomes_immediately_loadable(tmp_path, home, monkeypatch):
+def test_code_add_skill_asks_approval_and_becomes_immediately_loadable(tmp_path, home, monkeypatch):
     import importlib.util
 
     from modulus.core.resources.human import asking
     from modulus.core.skills import load_skill_tool
 
-    # Load coder's functions/code.py
+    # Load code's functions/code.py
     code_py = Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions" / "code.py"
-    spec = importlib.util.spec_from_file_location("coder_code_test", code_py)
+    spec = importlib.util.spec_from_file_location("code_code_test", code_py)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
@@ -454,13 +454,13 @@ def test_skill_update_blocks_newly_introduced_risk(tmp_path, home):
     assert "Step 1: check tests." in (home / "skills" / "helper" / "SKILL.md").read_text(encoding="utf-8")
 
 
-def test_coder_add_skill_shows_security_warning_in_approval_prompt(tmp_path, home, monkeypatch):
+def test_code_add_skill_shows_security_warning_in_approval_prompt(tmp_path, home, monkeypatch):
     import importlib.util
 
     from modulus.core.resources.human import asking
 
     code_py = Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions" / "code.py"
-    spec = importlib.util.spec_from_file_location("coder_code_sec_test", code_py)
+    spec = importlib.util.spec_from_file_location("code_code_sec_test", code_py)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 

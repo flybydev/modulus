@@ -2,14 +2,14 @@
 # can't read goes to the lead agent, so a mistake costs money rather than a bad answer.
 [agent]
 description = "Reads a coding request and picks who handles it: a quick answer, a small change, or the lead agent"
-prompt = "@file:prompts/coder_triage.prompt"
+prompt = "@file:prompts/code_triage.prompt"
 llm = "cheap"
 memory = ["triage"]
 max_tool_iterations = 1
 stall_timeout = 60
 
 # The provider and model come from modulus.toml's [vars] (PROVIDER_CHEAP, MODEL_CHEAP), set by
-# `modulus code` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
+# `modulus` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
 # Vertex AI signs in with `gcloud auth application-default login`.
 [provider.main]
 type = "@var:PROVIDER_CHEAP"

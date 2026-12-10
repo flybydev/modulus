@@ -1,23 +1,23 @@
 [agent]
-description = "Makes small, clearly specified code changes and git operations on the cheap model"
-prompt = "@file:prompts/coder_quick.prompt"
+description = "Carries out a well-defined change it's handed: edits files, runs commands and tests, reports back"
+prompt = "@file:prompts/code_worker.prompt"
 llm = "cheap"
-# Brief workspace context: reads AGENTS.md only when a change needs it, saving ~4k tokens per turn
+# Brief workspace context: the lead agent passes the task details, so we don't resend AGENTS.md
 context = "functions/code.environment_brief"
-turn_context = "functions/code.now"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "ask_user", "read_crash_log"]
+tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "read_process", "stop_process"]
 # Skills: the home project's skills/, and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["@cwd/.modulus/skills", "@cwd/.claude/skills"]
-memory = ["session"]
-max_tool_iterations = 30
+max_tool_iterations = 40
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
 compact_at = 60000
 stall_timeout = 180
+# The most one request may cost, in dollars, with the agents it hands work to
+max_cost = 0.75
 
 # The provider and model come from modulus.toml's [vars] (PROVIDER_CHEAP, MODEL_CHEAP), set by
-# `modulus code` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
+# `modulus` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
 # Vertex AI signs in with `gcloud auth application-default login`.
 [provider.main]
 type = "@var:PROVIDER_CHEAP"
@@ -31,20 +31,6 @@ model = "@var:MODEL_CHEAP"
 # How hard it thinks before acting: low, medium, high (EFFORT_CHEAP in modulus.toml)
 effort = "@var:EFFORT_CHEAP"
 max_tokens = 16384
-
-# One conversation shared by the coding agents (coder, coder_quick, coder_ask), so a follow-up
-# makes sense whichever of them answered the message before. Keep this block the same in each.
-[memory.session]
-type = "conversation"
-shared = "coder"
-max_turns = 30
-# Kept on disk for a week, so `modulus code --continue` picks up where the last chat left off
-persist = true
-ttl_minutes = 10080
-# Enough of each tool result for follow-ups to build on what was read and run
-tool_result_chars = 2000
-# The most of the chat each request is sent again: the newest turns that fit (about 6,000 tokens)
-max_history_chars = 24000
 
 [tool.read_file]
 type = "function"
@@ -82,14 +68,10 @@ function = "functions/code.run_command"
 type = "function"
 function = "functions/code.run_tests"
 
-[tool.merge_to_origin]
+[tool.read_process]
 type = "function"
-function = "functions/code.merge_to_origin"
+function = "functions/code.read_process"
 
-[tool.ask_user]
+[tool.stop_process]
 type = "function"
-function = "functions/code.ask_user"
-
-[tool.read_crash_log]
-type = "function"
-function = "functions/code.read_crash_log"
+function = "functions/code.stop_process"

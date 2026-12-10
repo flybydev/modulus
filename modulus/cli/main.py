@@ -13,22 +13,40 @@ from modulus.core.project import PROJECT_FILE, find_root, home
 app = typer.Typer()
 
 
-@app.callback()
+@app.callback(invoke_without_command=True)
 def main(ctx: typer.Context,
          project: str | None = typer.Option(None, "--project", "-p", help="The project folder to use (default: the "
-                                               "current folder if it has a modulus.toml, else $MODULUS_HOME or ~/.modulus)")) -> None:
-    """Agents, flows and deployments, defined in TOML files."""
+                                               "current folder if it has a modulus.toml, else $MODULUS_HOME or ~/.modulus)"),
+         setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
+         open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser"),
+         carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation in this folder"),
+         resume: str | None = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
+         prompt: str | None = typer.Option(None, "--print", help="Run one request without a chat and print "
+                                           "the answer (text piped in is added to it)"),
+         output_format: str = typer.Option("text", "--output-format", help="With --print: text or json"),
+         max_cost: float | None = typer.Option(None, "--max-cost", help="With --print: the most the request may cost, "
+                                               "in dollars"),
+         profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml")) -> None:
+    """Agents, flows and deployments, defined in TOML files. Run `modulus` with no command to open Modulus Code."""
     if ctx.invoked_subcommand == "init":
         ctx.obj = project
         return
-    # The folder the command was started in, before moving to the project: tools like the coder's
-    # work on it ("the repository you ran `modulus run coder` in")
+    # The folder the command was started in, before moving to the project: tools like code's
+    # work on it ("the repository you ran `modulus run code` in")
     os.environ["MODULUS_CWD"] = os.getcwd()
     if ctx.invoked_subcommand == "skill":
         ctx.obj = project
         return
-    if ctx.invoked_subcommand in ("code", "flow"):
-        # The coder and Flow live in the home project (created if it isn't there yet), wherever they're started from
+    if ctx.invoked_subcommand is None:
+        # `modulus` with no subcommand is an alias for `modulus run code` in the home project
+        root = Path(project).resolve() if project else home()
+        root.mkdir(parents=True, exist_ok=True)
+        os.chdir(root)
+        if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile):
+            raise typer.Exit(1)
+        return
+    if ctx.invoked_subcommand == "flow":
+        # Flow lives in the home project (created if it isn't there yet), wherever it's started from
         root = Path(project).resolve() if project else home()
         root.mkdir(parents=True, exist_ok=True)
         os.chdir(root)
@@ -73,21 +91,6 @@ def verify(online: bool = typer.Option(False, help="Also check that Ollama serve
 def plan() -> None:
     """[Experimental] Show planned changes to project resources (state tracking is not yet implemented)."""
     commands.plan()
-
-@app.command()
-def code(setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
-         open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser"),
-         carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation in this folder"),
-         resume: str | None = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
-         prompt: str | None = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
-                                              "the answer (text piped in is added to it)"),
-         output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
-         max_cost: float | None = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, "
-                                                  "in dollars"),
-         profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml")) -> None:
-    """Open the coding agent on the folder you're in. The first time, it asks which providers and models to use."""
-    if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile):
-        raise typer.Exit(1)
 
 
 @app.command()

@@ -334,7 +334,7 @@ Every run is also kept with its full trace (`modulus runs`), and `modulus replay
 
 ## A worked example: the coder
 
-`modulus code` combines most of these patterns, and its files are in your home project to read:
+`modulus` (running the `code` agent) combines most of these patterns, and its files are in your home project to read:
 
 | Pattern | In the coder |
 | --- | --- |

@@ -51,7 +51,7 @@ def test_eval_files_with_problems_are_refused_with_the_fix(tmp_path):
 def test_a_case_runs_in_a_fresh_clone_with_its_setup_and_its_check(tmp_path, monkeypatch):
     repo = repository(tmp_path)
     spec = load_eval(write(tmp_path / "evals" / "calc.toml", f'''
-deployment = "coder"
+deployment = "code"
 workspace = "clone"
 repo = "{repo}"
 
@@ -88,7 +88,7 @@ expect_contains = ["adds", ["numbers", "values"]]
     assert fixed["passed"] and fixed["turns"] == 2 and "calc.py" in fixed["diff"]
     assert answer["passed"] and answer["diff"] == ""
     assert result["summary"] == {"cases": 2, "passed": 2, "seconds": result["summary"]["seconds"], "cost": 0.012}
-    assert seen[0][0] == "coder" and seen[0][2] == str(seen[0][1]) and seen[0][3] == "set" and seen[0][4] == 2.0
+    assert seen[0][0] == "code" and seen[0][2] == str(seen[0][1]) and seen[0][3] == "set" and seen[0][4] == 2.0
     # Put back as it was, and the repository untouched
     assert "EVAL_MARK" not in os.environ and "a + b" in (repo / "calc.py").read_text()
     assert not seen[0][1].exists()
@@ -263,7 +263,7 @@ expect_tool = "ask_user"
     assert grade(sub_case, "ok", None, sub_trace)["passed"]
 
 
-def test_the_coder_eval_in_this_repository_loads():
-    spec = load_eval(Path(__file__).resolve().parents[1] / "evals" / "coder.toml")
-    assert spec.deployment == "coder" and spec.workspace == "clone" and len(spec.cases) == 10
-    assert "{python}" not in spec.env["CODER_TEST_COMMAND"]
+def test_the_code_eval_in_this_repository_loads():
+    spec = load_eval(Path(__file__).resolve().parents[1] / "evals" / "code.toml")
+    assert spec.deployment == "code" and spec.workspace == "clone" and len(spec.cases) == 10
+    assert "{python}" not in spec.env["CODE_TEST_COMMAND"]

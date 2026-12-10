@@ -49,16 +49,16 @@ def test_setup_records_where_keys_are_never_the_keys(tmp_path, monkeypatch):
     assert ("anthropic", KEY) in checked
     assert values["PROVIDER_STRONG"] == "anthropic" and values["MODEL_STRONG"] == "claude-opus-5-5"
     assert values["PROVIDER_MID"] == "vertex" and values["MODEL_CHEAP"] == "gemini-4-neon"
-    assert 'GCP_PROJECT = "my-project"' in text and 'CODER_SETUP = "done"' in text
+    assert 'GCP_PROJECT = "my-project"' in text and 'CODE_SETUP = "done"' in text
     assert values["EFFORT_STRONG"] == "" and values["EFFORT_MID"] == "low" and values["EFFORT_CHEAP"] == "low"
     assert "# Three tiers of model" in text     # comments survive
     assert not setup.needs_setup(tmp_path)
 
     # The agents pick it up: the lead runs on Claude with the saved key, the triage agent on Vertex
     project = load_project(tmp_path)
-    assert project.agents["coder_review"]["provider"]["main"].type == "anthropic"
-    assert project.agents["coder_triage"]["provider"]["main"].type == "vertex"
-    providers = build_providers(project.agent_resources("coder_review"))
+    assert project.agents["code_review"]["provider"]["main"].type == "anthropic"
+    assert project.agents["code_triage"]["provider"]["main"].type == "vertex"
+    providers = build_providers(project.agent_resources("code_review"))
     assert providers["main"].api_key == KEY
 
 
@@ -93,7 +93,7 @@ def test_vars_can_point_at_vars_and_files(tmp_path):
     assert resolve_value("@var:A", config) == "file-key"
 
 
-def test_modulus_code_sets_up_the_home_project_and_runs_the_coder(tmp_path, monkeypatch):
+def test_modulus_code_sets_up_the_home_project_and_runs_the_code(tmp_path, monkeypatch):
     import importlib
     code_module = importlib.import_module("modulus.cli.commands.code")
     home = tmp_path / "home"
@@ -103,12 +103,12 @@ def test_modulus_code_sets_up_the_home_project_and_runs_the_coder(tmp_path, monk
     monkeypatch.chdir(repo)
     started = []
     monkeypatch.setattr(code_module, "run", lambda name, **kw: started.append((name, os.getcwd(), kw)) or True)
-    result = CliRunner().invoke(app, ["code", "-c"])
+    result = CliRunner().invoke(app, ["-c"])
     assert result.exit_code == 0, result.output
-    # It's `modulus run coder` in the home project, with the same options
-    assert started[0][:2] == ("coder", str(home)) and os.environ["MODULUS_CWD"] == str(repo)
+    # It's `modulus run code` in the home project, with the same options
+    assert started[0][:2] == ("code", str(home)) and os.environ["MODULUS_CWD"] == str(repo)
     assert started[0][2]["carry_on"] and not started[0][2]["setup"]
-    assert (home / "deployments/coder.toml").is_file()
+    assert (home / "deployments/code.toml").is_file()
 
 
 def test_a_project_with_setup_questions_asks_them_when_it_first_runs(tmp_path, monkeypatch, capsys):
@@ -176,7 +176,7 @@ def test_print_mode_answers_through_any_deployment(tmp_path, monkeypatch, capsys
     assert result["response"] == "heard hi" and result["error"] is None and result["run_id"]
 
 
-def test_print_mode_runs_the_coder_once_and_prints_its_answer(tmp_path, monkeypatch, capsys):
+def test_print_mode_runs_the_code_once_and_prints_its_answer(tmp_path, monkeypatch, capsys):
     import json as jsonlib
 
     from modulus.core.resources.llm.gemini_llm import GeminiLLM
@@ -184,14 +184,14 @@ def test_print_mode_runs_the_coder_once_and_prints_its_answer(tmp_path, monkeypa
 
     run_module = __import__("importlib").import_module("modulus.cli.commands.run")
     init_home(tmp_path)
-    (tmp_path / "modulus.toml").write_text((tmp_path / "modulus.toml").read_text().replace('CODER_SETUP = ""', 'CODER_SETUP = "done"'))
+    (tmp_path / "modulus.toml").write_text((tmp_path / "modulus.toml").read_text().replace('CODE_SETUP = ""', 'CODE_SETUP = "done"'))
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CODER_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
     monkeypatch.setattr(GeminiLLM, "chat", lambda self, *a, **k: LLMResponse(text="It's in pkg/calc.py:1"))
     capsys.readouterr()                                   # what setting up the home printed
-    assert run_module.headless("coder", "@ask where is add?", "s1", "text", None)
+    assert run_module.headless("code", "@ask where is add?", "s1", "text", None)
     assert capsys.readouterr().out.strip() == "It's in pkg/calc.py:1"
-    assert run_module.headless("coder", "@ask where is add?", "s1", "json", 0.5)
+    assert run_module.headless("code", "@ask where is add?", "s1", "json", 0.5)
     result = jsonlib.loads(capsys.readouterr().out)
     assert result["response"] == "It's in pkg/calc.py:1" and result["session_id"] == "s1" and result["error"] is None
 

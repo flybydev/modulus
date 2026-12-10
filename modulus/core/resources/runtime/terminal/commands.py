@@ -148,7 +148,7 @@ class CommandsMixin:
     def undo(self) -> None:
         """
         Take back the last request: its turns leave the conversation memories, and the terminal node's
-        `undo` function (a deployment's own, like the coder's, which puts changed files back) runs.
+        `undo` function (a deployment's own, like code's, which puts changed files back) runs.
         """
         if self.last is None:
             self.console.print(Text("  Nothing to undo yet", style="dim"))

@@ -3,7 +3,7 @@
 # ============================
 # Every agent, flow and deployment lives here, so any application can use any of them.
 #
-#   modulus run coder     a coding agent for the repository you start it in
+#   modulus run code      a coding agent for the repository you start it in
 #   modulus flow          describe an application and Modulus Flow writes it here
 #   modulus run           pick a deployment to run
 #   modulus config        pick a deployment to edit as node graphs
@@ -16,10 +16,10 @@ OLLAMA_URL = "http://localhost:11434"
 # The model Modulus Flow gives agents it makes to run locally on Ollama (model = "local")
 APP_MODEL = "qwen3:14b"
 
-# `modulus code` asks about these the first time it runs (`modulus code --setup` asks again), and
-# writes your answers here. Set CODER_SETUP back to "" to be asked again too.
-CODER_SETUP = ""
-# The provider the coder, Modulus Flow and the apps Modulus Flow makes use: "anthropic" (Claude),
+# `modulus` asks about these the first time it runs (`modulus --setup` asks again), and
+# writes your answers here. Set CODE_SETUP back to "" to be asked again too.
+CODE_SETUP = ""
+# The provider the code agent, Modulus Flow and the apps Modulus Flow makes use: "anthropic" (Claude),
 # "vertex" (Gemini on Google Cloud, signs in with `gcloud auth application-default login`), "gemini"
 # (Gemini with a Google AI Studio key) or "openai". Each tier can use its own (PROVIDER_STRONG, ...)
 PROVIDER = "vertex"
@@ -38,8 +38,8 @@ GCP_PROJECT = ""
 GCP_LOCATION = "global"
 # Optional custom endpoint for OpenAI-compatible or vLLM providers (empty: provider default)
 PROVIDER_BASE_URL = ""
-# Three tiers of model. The coder's reviewer and Modulus Flow use MODEL_STRONG, where careful judgment
-# matters most; the coder's lead agent uses MODEL_MID; routing, searching, answers, small changes,
+# Three tiers of model. The code agent's reviewer and Modulus Flow use MODEL_STRONG, where careful judgment
+# matters most; the code agent's lead agent uses MODEL_MID; routing, searching, answers, small changes,
 # commits, and delegated worker tasks use MODEL_CHEAP. Agents Modulus Flow
 # makes pick a tier. For Claude, for example: claude-haiku-5-5, claude-sonnet-5-5 and claude-opus-5-5
 MODEL_CHEAP = "gemini-4-hydrogen"
@@ -52,32 +52,32 @@ MODEL_STRONG = "gemini-4-carbon"
 EFFORT_STRONG = ""
 EFFORT_MID = "low"
 EFFORT_CHEAP = "low"
-# The command that runs the tests of the repository the coder works on (empty: found from its files)
+# The command that runs the tests of the repository the code agent works on (empty: found from its files)
 TEST_COMMAND = ""
 # Static-check commands run before tests on changed files (empty: detected from the repository's config
-# files, e.g. ruff, pyright, mypy, tsc, eslint; override with CODER_CHECK_COMMANDS)
+# files, e.g. ruff, pyright, mypy, tsc, eslint; override with CODE_CHECK_COMMANDS)
 CHECK_COMMANDS = []
 # Run the tests before each change, so only failures it causes count ("false" for slow test suites)
 TEST_BASELINE = "true"
-# "on": the coder's commands run in the system's sandbox, able to write only in the workspace and temporary
+# "on": the code agent's commands run in the system's sandbox, able to write only in the workspace and temporary
 # folders (sandbox-exec on macOS, bwrap on Linux)
 SANDBOX = "off"
-# The co-author the coder adds to its commits (a Co-authored-by trailer), as "Name <email>"; "" for none.
+# The co-author the code agent adds to its commits (a Co-authored-by trailer), as "Name <email>"; "" for none.
 # You stay the author and the committer
 COMMIT_COAUTHOR = "Modulus <modulus@flybyrobotics.com>"
-# Whether the coder may read web pages: "ask" (once per site), "allow" or "off"
+# Whether the code agent may read web pages: "ask" (once per site), "allow" or "off"
 WEB_FETCH = "ask"
-# Changes of at least this many lines are read by the reviewer agent before the coder reports them ("0": never)
+# Changes of at least this many lines are read by the reviewer agent before the code agent reports them ("0": never)
 REVIEW_LINES = "60"
 # How many times one request's change may go to the reviewer; after that the tests decide
 REVIEW_ROUNDS = "1"
 
-# The questions `modulus code`, `modulus flow` (and `modulus run`) ask the first time: providers, keys, a model
+# The questions `modulus`, `modulus flow` (and `modulus run`) ask the first time: providers, keys, a model
 # for each tier, and how hard the models think. The answers go in [vars] above
 [setup]
 title = "Modulus Code and Modulus Flow"
-command = "modulus code --setup"
-done = "CODER_SETUP"
+command = "modulus --setup"
+done = "CODE_SETUP"
 tiers = [
     { name = "STRONG", word = "strong", job = "the reviewer and Modulus Flow: careful judgment" },
     { name = "MID", word = "mid", job = "the lead coding agent: design, debugging, multi-file tasks" },
@@ -108,7 +108,7 @@ efforts = [
 "claude-sonnet-5" = { input = 2.0, output = 10.0, cached_input = 0.20, cache_write = 2.5 }
 "claude-haiku-5-5" = { input = 0.10, output = 0.50, cached_input = 0.01, cache_write = 0.125 }
 
-# Named overrides for [vars]. Use with `modulus code --profile gemini` (or `modulus run <app> --profile <name>`),
+# Named overrides for [vars]. Use with `modulus --profile gemini` (or `modulus run <app> --profile <name>`),
 # or switch mid-session in the terminal chat with `/profile gemini` (and `/profile default` to reset).
 [profile.gemini]
 PROVIDER = "vertex"

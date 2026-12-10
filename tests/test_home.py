@@ -52,15 +52,15 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
 
     result = runner.invoke(app, ["init", "--ollama", "http://10.0.0.5:11434"])
     assert result.exit_code == 0, result.output
-    coders = ["coder", "coder_ask", "coder_explore", "coder_quick", "coder_review", "coder_triage", "coder_worker"]
+    codes = ["code", "code_ask", "code_explore", "code_quick", "code_review", "code_triage", "code_worker"]
     code_tools = ["__init__.py", "state.py", "files.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
         "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/build.toml", "deployments/flow.toml",
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
-        "functions/eng_calc.py", "functions/code.py", "flows/code.toml", "deployments/coder.toml",
+        "functions/eng_calc.py", "functions/code.py", "flows/code.toml", "deployments/code.toml",
         *(f"functions/code_tools/{n}" for n in code_tools),
         "agents/flow_review.toml", "prompts/flow_review.prompt", "skills/new-skill/SKILL.md", "skills/commit/SKILL.md",
-        *(f"agents/{n}.toml" for n in coders), *(f"prompts/{n}.prompt" for n in coders)}
+        *(f"agents/{n}.toml" for n in codes), *(f"prompts/{n}.prompt" for n in codes)}
     assert 'OLLAMA_URL = "http://10.0.0.5:11434"' in (home / "modulus.toml").read_text()
 
     # From anywhere, verify checks the home project
@@ -222,8 +222,8 @@ def tools():
 
 
 @pytest.mark.parametrize("path, content, message", [
-    ("agents/flow.toml", "x", "Flow's or the coder's own files"),
-    ("functions/code.py", "x", "Flow's or the coder's own files"),
+    ("agents/flow.toml", "x", "Flow's or the code agent's own files"),
+    ("functions/code.py", "x", "Flow's or the code agent's own files"),
     ("../elsewhere.toml", "x", "isn't inside the project"),
     ("notes/x.txt", "x", "Files go directly in one of"),
     ("agents/bad name.toml", "x", "isn't a valid name"),
@@ -249,8 +249,8 @@ def test_flow_writes_files_and_hears_whats_wrong(flow_home):
     verdict = json.loads(t["check"]("", Ctx()))
     assert verdict["ok"] is False and verdict["problems"] == [
         "flows/quiz.toml: Step 'a' uses agent 'quizzer', which doesn't exist yet (agents/quizzer.toml): "
-        "create it, or use one of: coder, coder_ask, coder_explore, coder_quick, coder_review, "
-        "coder_triage, coder_worker, flow (and 1 more)"]
+        "create it, or use one of: code, code_ask, code_explore, code_quick, code_review, "
+        "code_triage, code_worker, flow (and 1 more)"]
     assert t["write_file"]("agents/quizzer.toml", AGENT) == "Created agents/quizzer.toml."
     assert json.loads(t["check"]("", Ctx())) == {"ok": True}
     assert "quizzer" in t["list_project"]() and t["read_file"]("agents/quizzer.toml").startswith("\n[agent]")
@@ -313,7 +313,7 @@ def test_create_agent_flow_and_deployment_write_a_working_app(flow_home):
 
     with pytest.raises(ValueError, match="needs a port"):
         t["create_deployment"]("w2", "x", "weather", web=True)
-    with pytest.raises(ValueError, match="Flow's or the coder's own files"):
+    with pytest.raises(ValueError, match="Flow's or the code agent's own files"):
         t["create_agent"]("flow", "x", "y")
     # A tool whose file isn't written yet: the agent is written, and told what's still to write
     result = t["create_agent"]("news", "News", "You read the news.", tools=["functions/news.headlines"])
@@ -479,8 +479,8 @@ def test_undo_in_the_terminal_forgets_the_last_request_and_runs_the_nodes_undo(t
     assert "Nothing to undo yet" in out.getvalue()
 
 
-def test_nothing_outside_the_home_template_is_written_for_the_coder():
-    """The coder is an ordinary application of Modulus: only `modulus code`, its alias, names it in code."""
+def test_nothing_outside_the_home_template_is_written_for_the_code():
+    """The code is an ordinary application of Modulus: only `modulus code`, its alias, names it in code."""
     import ast
     import pathlib
 
@@ -498,7 +498,7 @@ def test_nothing_outside_the_home_template_is_written_for_the_coder():
             # String constants other than docstrings: names, keys, environment variables
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
                 text = node.value
-                if text in ("coder", "coder_review") or "CODER_" in text:
+                if text in ("code_review",) or "CODE_" in text:
                     found.append(f"{file.relative_to(package)}:{node.lineno}: {text[:60]!r}")
     assert not found, found
 
@@ -520,7 +520,7 @@ def test_a_change_shows_as_a_diff_with_line_numbers():
 
     out = io.StringIO()
     activity = Activity(Console(file=out, width=100, color_system=None))
-    activity.on_event({"event": "step", "flow": "f", "step": "lead", "agent": "coder"})
+    activity.on_event({"event": "step", "flow": "f", "step": "lead", "agent": "code"})
     activity.on_event({"event": "tool", "flow": "f", "step": "lead", "name": "edit_file", "arguments": '{"path": "calc.py"}'})
     activity.on_event({"event": "tool_done", "flow": "f", "step": "lead", "name": "edit_file", "is_error": False,
                        "result": "Edited calc.py:\n     2\t    return a + b", "diff": diff})
@@ -537,13 +537,13 @@ def test_the_status_line_says_what_is_happening_and_the_steps_so_far():
     for step in ("rules", "triage"):
         activity.on_event({"event": "step", "flow": "f", "step": step, "agent": None, "type": "function"})
         activity.on_event({"event": "step_done", "flow": "f", "step": step, "next": ["x"], "elapsed": 0})
-    activity.on_event({"event": "step", "flow": "f", "step": "lead", "agent": "coder"})
+    activity.on_event({"event": "step", "flow": "f", "step": "lead", "agent": "code"})
     activity.on_event({"event": "tool", "flow": "f", "step": "lead", "name": "run_tests", "arguments": "{}"})
     activity.on_event({"event": "log", "flow": "f", "step": "lead", "text": "........ [ 61%]"})
     console.print(activity)
     frame = out.getvalue()
     assert "rules ✓ › triage ✓ › lead ●" in frame
-    assert "coder is running run_tests" in frame and "[ 61%]" in frame and "ctrl+c to stop" in frame
+    assert "code is running run_tests" in frame and "[ 61%]" in frame and "ctrl+c to stop" in frame
     # A blank line between the request's steps
     lines = frame.splitlines()
     at = next(n for n, line in enumerate(lines) if "⏺ triage" in line)
@@ -575,7 +575,7 @@ def test_events_from_many_threads_never_deadlock_the_status_line():
 
     console = Console(file=io.StringIO(), force_terminal=True, width=100)
     activity = Activity(console)
-    activity.on_event({"event": "step", "flow": "f", "step": "lead", "agent": "coder"})
+    activity.on_event({"event": "step", "flow": "f", "step": "lead", "agent": "code"})
 
     def events(n):
         for _ in range(200):
@@ -685,26 +685,26 @@ def test_init_home_migrates_legacy_builder_files(tmp_path):
     assert 'STRONG_MODEL = "custom-model"' in (tmp_path / "modulus.toml").read_text(encoding="utf-8")
 
 
-def test_coder_prompts_include_verification_rules_and_update(tmp_path):
+def test_code_prompts_include_verification_rules_and_update(tmp_path):
     """Coder prompts load with the V16 verification rules and survive init --update."""
     init_home(tmp_path, quiet=True)
     # Simulate an older home directory with stale prompt files, then update it
     prompts_dir = tmp_path / "prompts"
-    for name in ("coder.prompt", "coder_review.prompt", "coder_quick.prompt",
-                 "coder_worker.prompt", "coder_triage.prompt"):
+    for name in ("code.prompt", "code_review.prompt", "code_quick.prompt",
+                 "code_worker.prompt", "code_triage.prompt"):
         (prompts_dir / name).write_text("old prompt\n", encoding="utf-8")
 
     init_home(tmp_path, update=True, quiet=True)
 
-    coder = (prompts_dir / "coder.prompt").read_text(encoding="utf-8")
-    review = (prompts_dir / "coder_review.prompt").read_text(encoding="utf-8")
-    quick = (prompts_dir / "coder_quick.prompt").read_text(encoding="utf-8")
-    worker = (prompts_dir / "coder_worker.prompt").read_text(encoding="utf-8")
-    triage = (prompts_dir / "coder_triage.prompt").read_text(encoding="utf-8")
+    code = (prompts_dir / "code.prompt").read_text(encoding="utf-8")
+    review = (prompts_dir / "code_review.prompt").read_text(encoding="utf-8")
+    quick = (prompts_dir / "code_quick.prompt").read_text(encoding="utf-8")
+    worker = (prompts_dir / "code_worker.prompt").read_text(encoding="utf-8")
+    triage = (prompts_dir / "code_triage.prompt").read_text(encoding="utf-8")
 
-    assert "Tests are the specification." in coder
-    assert "## Prefer a check to a rule" in coder
-    assert "When you delegate tests," in coder
+    assert "Tests are the specification." in code
+    assert "## Prefer a check to a rule" in code
+    assert "When you delegate tests," in code
     assert "test_changes" in review
     assert "Weakened tests:" in review
     assert "Missing checks:" in review
@@ -712,3 +712,24 @@ def test_coder_prompts_include_verification_rules_and_update(tmp_path):
     assert 'starting with "ESCALATE:"' in quick
     assert "Never delete, skip or loosen an existing test." in worker
     assert '"the tests are failing, make them pass"' in triage
+
+
+def test_default_command_invokes_code(tmp_path, monkeypatch):
+    from modulus.cli import commands
+
+    called = []
+
+    def fake_code(*args, **kw):
+        called.append((Path.cwd(), args, kw))
+        return True
+
+    monkeypatch.setattr(commands, "code", fake_code)
+    result = CliRunner().invoke(app, ["--project", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert len(called) == 1
+    assert called[0][0] == tmp_path.resolve()
+
+
+def test_modulus_code_subcommand_is_removed():
+    result = CliRunner().invoke(app, ["code"])
+    assert result.exit_code != 0

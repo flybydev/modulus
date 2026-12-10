@@ -169,7 +169,7 @@ def save_rule(pattern: str) -> Path:
     file = Path.cwd() / PERMISSIONS
     doc = tomlkit.parse(file.read_text(encoding="utf-8")) if file.is_file() else tomlkit.document()
     if not file.is_file():
-        doc.add(tomlkit.comment("Commands the coder may run without asking, and ones it may never run (see README)"))
+        doc.add(tomlkit.comment("Commands the code agent may run without asking, and ones it may never run (see README)"))
     workspaces = doc.setdefault("workspace", tomlkit.table(is_super_table=True))
     root = str(_permission_workspace())
     if root not in workspaces:

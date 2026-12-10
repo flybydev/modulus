@@ -1,10 +1,10 @@
 # Working on Modulus
 
 This file is for coding agents (and people) who are about to change Modulus. The
-`modulus-contributor` skill (`.claude/skills/`, read by `modulus code` and Claude Code alike) is the
+`modulus-contributor` skill (`.claude/skills/`, read by `modulus` and Claude Code alike) is the
 working checklist for a change; this file is the full reference. It covers what the
 code does, where each part lives, how to run and test it, the conventions the code follows, and
-the knowledge each kind of change needs. The [README](README.md) introduces Modulus and `modulus code`, and
+the knowledge each kind of change needs. The [README](README.md) introduces Modulus and `modulus`, and
 [`docs/`](docs) is the user manual, one page per topic. The
 [ROADMAP](ROADMAP.md) has the open work, with design sketches.
 
@@ -65,7 +65,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Area | Files |
 | --- | --- |
 | CLI entry and commands | `modulus/cli/main.py`, `modulus/cli/commands/*.py`, `modulus/cli/pick.py` |
-| `modulus run` for one request (`-p`), `--continue`, `--resume`, a project's first-run setup (`[setup]`: providers, keys, models); `modulus code`, its alias | `modulus/cli/commands/run.py`, `modulus/core/sessions.py`, `modulus/cli/setup.py`, `modulus/core/setup_detect.py`, `modulus/cli/commands/code.py` |
+| `modulus run` for one request (`-p`), `--continue`, `--resume`, a project's first-run setup (`[setup]`: providers, keys, models); `modulus` (default alias for `modulus run code`) | `modulus/cli/commands/run.py`, `modulus/core/sessions.py`, `modulus/cli/setup.py`, `modulus/core/setup_detect.py`, `modulus/cli/commands/code.py` |
 | Config dataclasses and parsing | `modulus/core/models/`, `modulus/core/parser.py`, `modulus/core/project.py` |
 | Config checks | `modulus/core/verify/` (`resources.py`, `agents.py`, `flows.py`), thin CLI wrapper `modulus/cli/commands/verify.py` |
 | Building runtime objects | `modulus/core/build.py`, `modulus/core/resources/registry.py` |
@@ -151,7 +151,7 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
   dependency only when it's the provider's own SDK or clearly unavoidable.
 - **Editing TOML.** Enforced by `tests/test_conventions.py::test_toml_writes_go_through_document`.
 - **Docs.** Plain, direct prose in full sentences, written for users; no emojis anywhere (`tests/test_conventions.py::test_no_emojis`). A change in behavior updates the page in `docs/`
-  (or the README's `modulus code` section) that describes it, `examples/` if they use it, and `ROADMAP.md` if it finishes or changes an item.
+  (or the README's `modulus` / Modulus code section) that describes it, `examples/` if they use it, and `ROADMAP.md` if it finishes or changes an item.
 - **Commits.** One subject line in the imperative ("Add Gemini and Vertex AI providers"), then a
   short body of what changed and why.
 - **Versioning.** `pyproject.toml` (`[project].version`) is the single source of truth, and pushing
@@ -198,8 +198,8 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
 
 ### Change the coder or Flow
 
-The coder and Flow are applications built with Modulus, not part of it: nothing outside
-`modulus/templates/` knows about them except `modulus code`, a short alias for `modulus run coder` in
+The code agent and Flow are applications built with Modulus, not part of it: nothing outside
+`modulus/templates/` knows about them except `modulus`, a short alias for `modulus run code` in
 the home project (`tests/test_home.py` checks this). When the coder needs something Modulus can't do,
 add a general feature any project can use (an agent setting, a node hook, a `modulus run` option),
 then use it from the template.
@@ -210,7 +210,7 @@ permissions and test comparison are in `functions/code.py`; its routing is `flow
 `route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/coder*.prompt`. Test changes
 with `tests/test_coder.py` (scripted models against a temporary git repository), and check prompt
 changes with a live run on a copy of a repository: `modulus eval evals/coder.toml` runs the benchmark
-tasks in fresh clones and compares with the last run, and `modulus code -p "..." --output-format json` against a
+tasks in fresh clones and compares with the last run, and `modulus -p "..." --output-format json` against a
 clone (with `MODULUS_HOME` pointing at a scratch home project) prints the answer, cost and full trace,
 so turns, context sizes and tool calls can be checked. Flow's tools are `functions/flow.py`;
 it writes agents on the `[vars]` model tiers and can run what it built with `try_flow`.
@@ -218,8 +218,8 @@ it writes agents on the `[vars]` model tiers and can run what it built with `try
 Things the coder relies on, so keep them working: tools from one file share module state (`_read`,
 `_approved`, `_baseline`); `run_process` runs commands in their own process group and polls the
 request's stop flag; the lead's flow step has `keep_context = true`, so a round after a failed check
-continues its conversation; `modulus code` (`cli/commands/code.py`) creates or updates the home
-project and hands over to `modulus run coder`, which runs the setup (`cli/setup.py`, driven by `[setup]` in
+continues its conversation; `modulus` (`cli/commands/code.py`) creates or updates the home
+project and hands over to `modulus run code`, which runs the setup (`cli/setup.py`, driven by `[setup]` in
 the template's modulus.toml) and keeps the last session per folder for `--continue`.
 Flows also support `isolation = "worktree"` (`core/models/flow.py`, `core/resources/flow.py`),
 running top-level flows in a temporary git worktree/branch and setting `WORKSPACE_OVERRIDE`,
@@ -230,7 +230,7 @@ stashes/restores dirty origin checkouts, `read_crash_log` inspects crash logs fr
 `permissions.toml`, and `open_terminal`/`send_terminal`/`wait_terminal`/`read_terminal`/`close_terminal`
 manage Rex terminal panes.
 `tests/conftest.py` clears `MODULUS_CWD` in an autouse fixture so tests started from inside
-`modulus code` never create worktrees of the parent repository. Parallel tool execution in `Agent`
+`modulus` never create worktrees of the parent repository. Parallel tool execution in `Agent`
 (`core/resources/agent/loop.py`) must capture `contextvars.copy_context()` on the calling thread before
 submitting to `ThreadPoolExecutor` so worker threads inherit `WORKSPACE_OVERRIDE`, `Budget`, and
 `asking()`.

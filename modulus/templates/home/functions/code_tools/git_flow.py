@@ -39,7 +39,7 @@ from modulus.core.resources.tool import function
 
 def test_command() -> str | None:
     """The command that runs the workspace's tests: TEST_COMMAND if set, else one found from its files."""
-    configured = os.environ.get("CODER_TEST_COMMAND") or _var("TEST_COMMAND")
+    configured = os.environ.get("CODE_TEST_COMMAND") or _var("TEST_COMMAND")
     if configured:
         return configured
     root = workspace()
@@ -161,9 +161,9 @@ def _command_available(command: str) -> tuple[bool, str]:
 def check_commands() -> tuple[list[str], list[str]]:
     """
     Static-check commands for the workspace and any notes about skipped missing tools.
-    Uses CODER_CHECK_COMMANDS / CHECK_COMMANDS when set, else detects from project config files.
+    Uses CODE_CHECK_COMMANDS / CHECK_COMMANDS when set, else detects from project config files.
     """
-    env_val = os.environ.get("CODER_CHECK_COMMANDS")
+    env_val = os.environ.get("CODE_CHECK_COMMANDS")
     configured = _parse_configured_checks(env_val if env_val is not None else _var_raw("CHECK_COMMANDS"))
     notes: list[str] = []
     if configured is not None:
@@ -529,9 +529,9 @@ def run_tests(paths: Annotated[list[str] | None, "Test files or folders to run (
 PREFIXES = {"@ask": "ask", "@quick": "quick", "@task": "task", "@deep": "task", "@plan": "plan"}
 # Answers that approve a @plan request's plan
 APPROVALS = {"approve", "approved", "yes", "y", "ok", "go", "go ahead", "lgtm", "do it"}
-# Short read-only git inspection requests handled directly by coder_ask without a triage call or baseline
+# Short read-only git inspection requests handled directly by code_ask without a triage call or baseline
 _ASK_RE = re.compile(r"^(?:git\s+)?(?:status|diff|log)[\s.!?]*$", re.IGNORECASE)
-# Short commit requests handled directly by coder_quick without a triage call or the lead agent
+# Short commit requests handled directly by code_quick without a triage call or the lead agent
 _QUICK_RE = re.compile(
     r"^(?:please\s+)?commit(?:\s+(?:this|these(?:\s+changes)?|all(?:\s+changes)?|the\s+changes|everything|and\s+push))?[\s.!?]*$",
     re.IGNORECASE,
@@ -642,7 +642,7 @@ def baseline(text: str, ctx) -> str:
     return json.dumps(report)
 
 
-# Changes of at least this many lines, tests not counted, are reviewed before the coder reports (REVIEW_LINES
+# Changes of at least this many lines, tests not counted, are reviewed before the code agent reports (REVIEW_LINES
 # in [vars]; 0: never), at most REVIEW_ROUNDS times per request: after that the tests decide, since each review
 # costs a slow, careful model's turns and later rounds tend to find smaller things
 REVIEW_LINES = 60
@@ -1025,10 +1025,10 @@ def check(text: str, ctx) -> str:
         )
         if needs_review and diff and reviews < int(_var("REVIEW_ROUNDS") or REVIEW_ROUNDS):
             _baseline.setdefault(root, {})["reviews"] = reviews + 1
-            # A change this size (or one that weakens tests) is read by the reviewer before the coder reports
+            # A change this size (or one that weakens tests) is read by the reviewer before the code agent reports
             # it, with the diff in hand: reading it with tools would cost turns, each resending everything
             report["verdict"] = "review"
-            report["what_the_coder_said"] = (ctx.outputs.get("lead") or "")[:3000]
+            report["what_the_code_said"] = (ctx.outputs.get("lead") or "")[:3000]
             report["diff"] = _review_diff(diff, new_files)
     elif passed and ctx is not None and ctx.step == "check_quick":
         diff, new_files, lines = changes_since_baseline()

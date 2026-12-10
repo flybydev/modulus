@@ -2,12 +2,12 @@
 
 Modulus is a declarative framework for building applications out of AI agents. You describe agents, the flows that connect them, and the deployments that put them in front of people, in plain TOML files, one file per agent, flow and deployment. Modulus runs them, serves them, shows you what they're doing, and keeps what they cost under control.
 
-It comes with a serious application built entirely from those files: **`modulus code`**, a coding agent for your repositories in the terminal, in the style of Claude Code. It's the best demonstration of what the framework can do, and a starting point for your own.
+It comes with a serious application built entirely from those files: **`modulus`**, a coding agent for your repositories in the terminal, in the style of Claude Code. It's the best demonstration of what the framework can do, and a starting point for your own.
 
 ```bash
 pip install flyby-modulus
 cd ~/code/my-project
-modulus code                  # a coding agent for this repository; the first run asks which models to use
+modulus                       # a coding agent for this repository; the first run asks which models to use
 ```
 
 Inspired by infrastructure-as-code tools like Terraform, Modulus brings the same declarative control to systems of language models: everything is a file you can read, review, version and change.
@@ -105,7 +105,7 @@ Providers: Anthropic (Claude), OpenAI, Google Gemini (with an AI Studio key, or 
 
 ## Quickstart
 
-**Code with it.** From inside a repository, `modulus code` opens the coding agent. The first time, it creates your home project (`~/.modulus`) and asks which providers to use, where each key is, and which model each tier runs. See [Modulus code](#modulus-code).
+**Code with it.** From inside a repository, `modulus` opens the coding agent. The first time, it creates your home project (`~/.modulus`) and asks which providers to use, where each key is, and which model each tier runs. See [Modulus code](#modulus-code).
 
 **Build with it.** `modulus flow` opens a chat with Modulus Flow. Describe an application ("a science trivia quiz I can chat with") and it writes the agents, flows and deployment into `~/.modulus`, tries them, and fixes what's wrong. Then `modulus run` runs what it made, and `modulus config` opens it as node graphs.
 
@@ -125,21 +125,21 @@ The repository's [`examples/`](examples) folder has a complete project that runs
 
 ## Modulus code
 
-`modulus code` is a coding agent for the repository you start it in. It reads and searches the code, plans, edits files, runs commands and tests, checks its own work, and reports what it did, in a terminal chat with a live view of every step. It's built to be fast and cheap without cutting corners: several agents share the work, each on the cheapest model that does its part well, and the test suite, not the model's opinion, decides when a change is done.
+`modulus` is a coding agent for the repository you start it in. It reads and searches the code, plans, edits files, runs commands and tests, checks its own work, and reports what it did, in a terminal chat with a live view of every step. It's built to be fast and cheap without cutting corners: several agents share the work, each on the cheapest model that does its part well, and the test suite, not the model's opinion, decides when a change is done.
 
-It's also an ordinary Modulus application. `modulus code` is `modulus run coder` in your home project; its agents, flow, prompts and tools are files in `~/.modulus` you can read and change; and a test in this repository checks that nothing outside the home template knows it exists. Everything below is built from the features in the rest of this document, so a coder of your own, or a very different agent, can be built the same way.
+It's also an ordinary Modulus application. `modulus` is `modulus run code` in your home project; its agents, flow, prompts and tools are files in `~/.modulus` you can read and change; and a test in this repository checks that nothing outside the home template knows it exists. Everything below is built from the features in the rest of this document, so a coding agent of your own, or a very different agent, can be built the same way.
 
 ### Using it
 
 ```bash
 cd ~/code/my-project
-modulus code                          # chat with the coder about this repository
-modulus code --continue               # carry on the last conversation in this folder (-c)
-modulus code --resume <session_id>    # resume a specific conversation by ID (-r)
-modulus code -p "fix the flaky auth test"                 # one request, then print the answer and exit
-git diff | modulus code -p "review this change"           # text piped in is added to the request
-modulus code -p "..." --output-format json --max-cost 1   # the answer with its cost, run id and trace
-modulus code --setup                  # ask the setup questions again
+modulus                               # chat with the code agent about this repository
+modulus --continue                    # carry on the last conversation in this folder (-c)
+modulus --resume <session_id>         # resume a specific conversation by ID (-r)
+modulus -p "fix the flaky auth test"                      # one request, then print the answer and exit
+git diff | modulus -p "review this change"                # text piped in is added to the request
+modulus -p "..." --output-format json --max-cost 1        # the answer with its cost, run id and trace
+modulus --setup                       # ask the setup questions again
 ```
 
 Type a request at the `>` prompt. As it works you see each step, each tool call with the start of what came back, and every edit as a diff with line numbers (added lines on green, removed on red). The status line shows the steps so far (`rules ✓ › triage ✓ › lead ●`), what's happening in words (`coder is running run_tests  42s`, `coder is thinking  12s`) with the latest line of a long command's output, and the time, tokens and cost so far. Ctrl+C stops it at once, including any command it's running and everything that command started.
@@ -175,7 +175,7 @@ The conversation is kept on disk for a week, so `--continue` picks up where you 
 
 ### First run
 
-The first time, `modulus code` asks a few questions, and writes the answers to `~/.modulus/modulus.toml`, where you can change them later:
+The first time, `modulus` asks a few questions, and writes the answers to `~/.modulus/modulus.toml`, where you can change them later:
 
 - **Providers**: one or several of Anthropic, Gemini on Vertex AI (your Google Cloud sign-in, no key), the Gemini API and OpenAI. Each tier can use a different one: the lead on Claude and the searching on Gemini, say.
 - **Keys**: where each key is, never the key itself. Point it at an environment variable or a file you already have (a key file, or one variable in a `.env` file), or type the key once, hidden, and it's saved to `~/.modulus/.secrets/`, readable only by you. Each key is checked by listing the provider's models, which costs nothing, and is sent only to its provider.
@@ -210,7 +210,7 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
 5. **The review.** A change of 60 lines or more, test files and documentation not counted, is read by a reviewer agent on the strong tier, which gets the diff with its task (so it doesn't spend turns finding it) and either approves it or sends it back with what's wrong. Any change that weakens tests (removing assertions or tests, adding skip/xfail markers, or collecting fewer tests than at the baseline) is also sent to the reviewer regardless of size. That happens once per request; after a revision, the tests decide.
 6. **Sent back, it carries on.** The lead keeps its whole conversation across rounds, with everything it already read, so a fix after a failed check doesn't start from scratch, and the provider's prompt cache still covers what came before.
 
-The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prompt; lighter agents (`coder_ask`, `coder_quick`, `coder_explore`, `coder_worker`) get a pointer to it and read it only when needed. The state of the files (branch, uncommitted changes, recent commits, the todo list) comes after each request instead, so the system prompt stays the same from one request to the next and providers that cache prompts can reuse it.
+The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prompt; lighter agents (`code_ask`, `code_quick`, `code_explore`, `code_worker`) get a pointer to it and read it only when needed. The state of the files (branch, uncommitted changes, recent commits, the todo list) comes after each request instead, so the system prompt stays the same from one request to the next and providers that cache prompts can reuse it.
 
 ### Its tools
 
@@ -277,10 +277,10 @@ Measured on this repository in December 2026 (Gemini 4 on Vertex AI, the default
 
 | | Passed | Time | Cost |
 | --- | --- | --- | --- |
-| `modulus code` | 4/4 | 3m 27s | $0.19 |
+| `modulus` | 4/4 | 3m 27s | $0.19 |
 | Claude Code | 4/4 | 4m 15s | $1.37 |
 
-The tasks are in [`evals/coder.toml`](evals/coder.toml), so you can measure it yourself, on your models, after any change: `modulus eval evals/coder.toml`.
+The tasks are in [`evals/code.toml`](evals/code.toml), so you can measure it yourself, on your models, after any change: `modulus eval evals/code.toml`.
 
 ### Settings
 
@@ -294,19 +294,19 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` | Where each key is: `@env:NAME`, `@file:path` or `@file:path#NAME`. Empty: the provider's usual environment variable. |
 | `GCP_PROJECT`, `GCP_LOCATION` | For Vertex AI. |
 | `TEST_COMMAND` | How to run the repository's tests (empty: found from its files). |
-| `CHECK_COMMANDS` | Static-check commands run before tests on changed files (empty: detected from project configs such as `ruff`, `pyright`, `mypy`, `tsc`, `eslint`; `CODER_CHECK_COMMANDS` overrides it). |
+| `CHECK_COMMANDS` | Static-check commands run before tests on changed files (empty: detected from project configs such as `ruff`, `pyright`, `mypy`, `tsc`, `eslint`; `CODE_CHECK_COMMANDS` overrides it). |
 | `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests and docs not counted; `0` never), and how many times per request (1). |
 | `WEB_FETCH` | `ask` (once per site), `allow` or `off`. |
 | `SANDBOX` | `on` to run commands in the operating system's sandbox. |
 | `COMMIT_COAUTHOR` | The co-author added to its commits (default `Modulus <modulus@flybyrobotics.com>`; `""` for none). |
 
-`CODER_WORKSPACE` in the environment points it at a folder other than the one you're in.
+`CODE_WORKSPACE` in the environment points it at a folder other than the one you're in.
 
 ### Making it yours
 
-The coder is files in `~/.modulus`: `agents/coder*.toml`, `flows/code.toml`, `deployments/coder.toml`, `functions/code.py` (its tools and the flow steps that run without a model) and `prompts/coder*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a step to the flow; `modulus config coder` opens it all as node graphs. `modulus init --update` brings the files up to date with a newer Modulus, keeping your `modulus.toml`.
+The code agent is files in `~/.modulus`: `agents/code*.toml`, `flows/code.toml`, `deployments/code.toml`, `functions/code.py` (its tools and the flow steps that run without a model) and `prompts/code*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a step to the flow; `modulus config code` opens it all as node graphs. `modulus init --update` brings the files up to date with a newer Modulus, keeping your `modulus.toml`.
 
-To judge a change, run the eval before and after: `modulus eval evals/coder.toml --runs 3` prints pass rate, time and cost per task, compared with the last run.
+To judge a change, run the eval before and after: `modulus eval evals/code.toml --runs 3` prints pass rate, time and cost per task, compared with the last run.
 
 ## Modulus Flow
 
@@ -357,7 +357,7 @@ Working on Modulus itself? [AGENTS.md](AGENTS.md) explains how the code is organ
 - [x] Parallel steps and concurrent conversations
 - [x] Pausing and resuming, run history and replay
 - [x] Evals
-- [x] `modulus code` and `modulus flow`, built from all of the above
+- [x] `modulus` and `modulus flow`, built from all of the above
 - [ ] A repository of nodes and flows to download
 - [ ] Deployment nodes that pull and push data outside Modulus (schedules, webhooks, MQTT)
 

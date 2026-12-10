@@ -121,7 +121,7 @@ class TerminalReports:
         self._last_at = 0.0
         self._pending = None
         self._timer: threading.Timer | None = None
-        # Taken out of the environment so programs the chat starts (the coder's commands) never see it
+        # Taken out of the environment so programs the chat starts (code's commands) never see it
         self._token = os.environ.pop(RESUME_TOKEN, None)
 
     def _write(self, sequence: str) -> None:

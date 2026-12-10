@@ -13,9 +13,9 @@ import modulus.main as main_mod
 from modulus.core import crash
 
 
-def _load_coder_module():
+def _load_code_module():
     path = Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions" / "code.py"
-    spec = importlib.util.spec_from_file_location("test_coder_crash_mod", path)
+    spec = importlib.util.spec_from_file_location("test_code_crash_mod", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -105,7 +105,7 @@ def test_main_records_uncaught_exception_and_skips_normal_exits(tmp_path, monkey
     assert len(crash.list_crashes(project_root=tmp_path)) == 1
 
 
-def test_coder_now_and_read_crash_log(tmp_path, monkeypatch):
+def test_code_now_and_read_crash_log(tmp_path, monkeypatch):
     project_root = tmp_path / "home"
     project_root.mkdir()
     (project_root / "modulus.toml").write_text("", encoding="utf-8")
@@ -120,7 +120,7 @@ def test_coder_now_and_read_crash_log(tmp_path, monkeypatch):
     except AttributeError as exc:
         crash.record_crash(type(exc), exc, exc.__traceback__, project_root=project_root, command=["modulus", "code"])
 
-    code_mod = _load_coder_module()
+    code_mod = _load_code_module()
     now_text = code_mod.now()
     assert "Recent crash log:" in now_text
     assert "AttributeError" in now_text
