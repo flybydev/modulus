@@ -17,11 +17,14 @@ from typing import Any
 
 from rich.console import Console, Group
 from rich.panel import Panel
+from rich.segment import Segment
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Vertical
 from textual.message import Message
+from textual.selection import Selection
+from textual.strip import Strip
 from textual.widgets import RichLog, Static
 
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
@@ -53,6 +56,51 @@ _KEY_TO_SEQ: dict[str, str] = {
     "ctrl+c": "\x03",
     "ctrl+d": "\x04",
 }
+
+
+class _SelectableRichLog(RichLog):
+    """RichLog with Textual text selection and highlight support."""
+
+    def get_selection(self, selection: Selection) -> tuple[str, str] | None:
+        text = "\n".join(line.text for line in self.lines)
+        return selection.extract(text), "\n"
+
+    def selection_updated(self, selection: Selection | None) -> None:
+        self._line_cache.clear()
+        self.refresh()
+
+    def _render_line(self, y: int, scroll_x: int, width: int) -> Strip:
+        if y >= len(self.lines):
+            return Strip.blank(width, self.rich_style)
+
+        selection = self.text_selection
+        key = (y + self._start_line, scroll_x, width, self._widest_line_width)
+        if selection is None and key in self._line_cache:
+            return self._line_cache[key]
+
+        line = self.lines[y]
+        if selection is not None:
+            if (select_span := selection.get_span(y)) is not None:
+                start, end = select_span
+                if end == -1:
+                    end = line.cell_length
+                if start < end:
+                    selection_style = self.screen.get_component_rich_style("screen--selection")
+                    before = line.crop(0, start) if start > 0 else Strip([], 0)
+                    selected_strip = line.crop(start, end)
+                    selected = Strip(
+                        Segment.apply_style(selected_strip._segments, post_style=selection_style),
+                        selected_strip.cell_length,
+                    )
+                    after = line.crop(end) if end < line.cell_length else Strip([], 0)
+                    line = Strip.join([before, selected, after])
+
+        line = line.crop_extend(scroll_x, scroll_x + width, self.rich_style)
+        line = line.apply_offsets(scroll_x, y)
+
+        if selection is None:
+            self._line_cache[key] = line
+        return line
 
 
 class _TextualConsoleProxy:
@@ -258,7 +306,7 @@ class ModulusTerminalApp(App[bool]):
         q.extend(value)
 
     def compose(self) -> ComposeResult:
-        log = RichLog(
+        log = _SelectableRichLog(
             id="transcript",
             highlight=False,
             markup=False,

@@ -1533,3 +1533,53 @@ def test_quit_confirms_when_other_task_is_running(tmp_path):
         assert rec_holder and store.get(rec_holder[0].id).status == "paused"
 
     _run_with_timeout(_run, timeout=15.0)
+
+
+def test_textual_transcript_text_selection_and_copy():
+    """Dragging across #transcript selects text (including when scrolled) and Ctrl+C copies it."""
+    from textual.widgets import RichLog
+
+    async def _run():
+        chat = _make_demo_chat(100, 24)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 24)) as pilot:
+            await pilot.pause(0.05)
+            log = app.query_one("#transcript", RichLog)
+            log.clear()
+            for i in range(40):
+                app._write_transcript_now(f"line-{i:02d} alpha beta gamma")
+            await pilot.pause(0.05)
+
+            # Scroll to top so line-00 is at y=0 of #transcript
+            log.scroll_home(animate=False)
+            await pilot.pause(0.05)
+
+            # Drag across "alpha beta" on line-00 (columns 8..17 inclusive)
+            await pilot.mouse_down(log, offset=(8, 0))
+            await pilot.hover(log, offset=(17, 0))
+            await pilot.mouse_up(log, offset=(17, 0))
+            await pilot.pause(0.05)
+
+            selected = app.screen.get_selected_text()
+            assert selected == "alpha beta", f"expected 'alpha beta', got {selected!r}"
+
+            # Ctrl+C copies selected text to clipboard without quitting
+            await pilot.press("ctrl+c")
+            await pilot.pause(0.05)
+            assert app.is_running
+            assert app.clipboard == "alpha beta"
+
+            # Scroll down and select across two lines
+            log.scroll_to(y=10, animate=False)
+            await pilot.pause(0.05)
+            await pilot.mouse_down(log, offset=(0, 0))
+            await pilot.hover(log, offset=(6, 1))
+            await pilot.mouse_up(log, offset=(6, 1))
+            await pilot.pause(0.05)
+
+            selected_multi = app.screen.get_selected_text()
+            assert selected_multi == "line-10 alpha beta gamma\nline-11", (
+                f"expected multi-line selection, got {selected_multi!r}"
+            )
+
+    _run_with_timeout(_run, timeout=10.0)
