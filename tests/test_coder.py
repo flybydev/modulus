@@ -36,7 +36,13 @@ def _template_repo(tmp_path_factory):
     (root / "pkg/calc.py").write_text("def add(a, b):\n    return a - b\n")
     (root / "tests/test_calc.py").write_text("from pkg.calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n")
     (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath = ["."]\n')
-    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"]):
+    for args in (
+        ["init", "-q"],
+        ["config", "user.name", "t"],
+        ["config", "user.email", "t@t"],
+        ["add", "-A"],
+        ["commit", "-qm", "init"],
+    ):
         subprocess.run(["git", *args], cwd=root, check=True)
     return root
 

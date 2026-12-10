@@ -124,8 +124,22 @@ class VLLMLLM(LLM):
         for key in ("temperature", "max_tokens", "top_p", "seed", "stop"):
             if key in self.params and self.params[key] is not None:
                 kwargs[key] = self.params[key]
-        if "extra_body" in self.params and self.params["extra_body"] is not None:
-            kwargs["extra_body"] = self.params["extra_body"]
+        extra_body = dict(self.params["extra_body"]) if self.params.get("extra_body") is not None else {}
+        thinking = self.params.get("thinking")
+        if thinking is not None:
+            enable_thinking: bool | None = bool(thinking)
+        elif self.params.get("effort") in ("low", "none"):
+            enable_thinking = False
+        else:
+            enable_thinking = None
+
+        if enable_thinking is not None:
+            chat_template_kwargs = dict(extra_body.get("chat_template_kwargs") or {})
+            chat_template_kwargs.setdefault("enable_thinking", enable_thinking)
+            extra_body["chat_template_kwargs"] = chat_template_kwargs
+
+        if extra_body:
+            kwargs["extra_body"] = extra_body
         return kwargs
 
     def chat(

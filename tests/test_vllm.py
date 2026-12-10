@@ -302,3 +302,55 @@ def test_vllm_embedding_single_and_batch():
     client._embedding_response = batch_resp
     assert emb.embed_batch(["a", "b"]) == [[0.1, 0.2], [0.3, 0.4]]
     assert client.embedding_calls[1] == {"model": "BAAI/bge-small-en-v1.5", "input": ["a", "b"]}
+
+
+@pytest.mark.parametrize("effort", ["low", "none"])
+def test_vllm_llm_effort_low_or_none_disables_thinking(effort):
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
+        usage=None,
+    )
+    client = _FakeClient(chat_response=response)
+    llm = VLLMLLM(
+        _provider_with(client),
+        model="Qwen/Qwen3-8B",
+        params={"effort": effort, "extra_body": {"repetition_penalty": 1.1}},
+    )
+    llm.chat([Message(role="user", content="Hi")])
+
+    assert client.chat_calls[0]["extra_body"] == {
+        "repetition_penalty": 1.1,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+
+
+@pytest.mark.parametrize("effort", ["medium", "high"])
+def test_vllm_llm_effort_medium_or_high_leaves_thinking_on(effort):
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
+        usage=None,
+    )
+    client = _FakeClient(chat_response=response)
+    llm = VLLMLLM(_provider_with(client), model="Qwen/Qwen3-8B", params={"effort": effort})
+    llm.chat([Message(role="user", content="Hi")])
+
+    assert "extra_body" not in client.chat_calls[0]
+
+
+@pytest.mark.parametrize(
+    ("params", "expected"),
+    [
+        ({"thinking": True, "effort": "low"}, True),
+        ({"thinking": False, "effort": "high"}, False),
+    ],
+)
+def test_vllm_llm_explicit_thinking_overrides_effort(params, expected):
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
+        usage=None,
+    )
+    client = _FakeClient(chat_response=response)
+    llm = VLLMLLM(_provider_with(client), model="Qwen/Qwen3-8B", params=params)
+    llm.chat([Message(role="user", content="Hi")])
+
+    assert client.chat_calls[0]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": expected}}
