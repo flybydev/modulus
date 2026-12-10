@@ -129,7 +129,11 @@ def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> dict[str, 
     tasks_mgr = getattr(chat, "tasks", None)
     if lock is not None and tasks_mgr is not None:
         with lock:
-            parallel_tasks = [row for row in tasks_mgr.snapshot() if row["id"] != 1]
+            parallel_tasks = [
+                row
+                for row in tasks_mgr.snapshot()
+                if row["id"] != 1 and row.get("status") == "running"
+            ]
     for t in parallel_tasks:
         total_cost += float(t.get("cost") or 0.0)
         total_input += int(t.get("input_tokens") or 0)

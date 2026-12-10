@@ -537,4 +537,38 @@ def test_dashboard_uses_tasks_snapshot_and_focuses_selected_task():
     assert focused_calls == [t2.id]
 
 
+def test_dashboard_total_cost_excludes_finished_tasks():
+    import threading
+    from types import SimpleNamespace
+
+    from modulus.core.resources.runtime.dashboard.inspector import collect_provider_model_info
+    from modulus.core.resources.runtime.task_manager import TaskManager
+
+    tasks = TaskManager()
+    done_a = tasks.create(prompt="finished A")
+    done_b = tasks.create(prompt="finished B")
+    running_c = tasks.create(prompt="still running")
+
+    done_a.status = "done"
+    done_a.activity = SimpleNamespace(cost=1.25, input_tokens=100, output_tokens=50)
+    done_b.status = "failed"
+    done_b.activity = SimpleNamespace(cost=2.50, input_tokens=200, output_tokens=75)
+    running_c.status = "running"
+    running_c.activity = SimpleNamespace(cost=0.75, input_tokens=60, output_tokens=30)
+
+    chat = SimpleNamespace(
+        tasks=tasks,
+        _input_lock=threading.RLock(),
+        _active_activity=None,
+        deployment=SimpleNamespace(name="demo", agents={}),
+        spent={"cost": 3.75, "requests": 2, "input": 300, "output": 125, "agents": {}},
+    )
+
+    info = collect_provider_model_info(chat)
+    assert info["total_cost"] == pytest.approx(3.75 + 0.75)
+    assert info["total_input"] == 300 + 60
+    assert info["total_output"] == 125 + 30
+
+
+
 
