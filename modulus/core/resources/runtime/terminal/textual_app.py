@@ -523,6 +523,7 @@ class ModulusTerminalApp(App[bool]):
             self._question_buf = ""
         self._repaint_transcript(items)
         self._refresh_bottom()
+        self.chat._update_task_reports()
         return True
 
     def focus_task(self, task_id: int) -> bool:

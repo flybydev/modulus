@@ -301,16 +301,12 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         with self._input_lock:
             return any(t.status == "waiting" for t in self.tasks.tasks.values())
 
-    def _update_task_reports(self) -> None:
-        """Update OSC 7501 status and OSC 0 window title from all tasks' states."""
+    def _update_task_reports(self, message: str = "", *, force: bool = False) -> None:
+        """Update OSC 7501 status and OSC 0 window title from the focused task and other active tasks."""
         with self._input_lock:
-            statuses = [t.status for t in self.tasks.tasks.values()]
-        if "waiting" in statuses:
-            self.reports.status("blocked", "a task needs you", kind="permission", force=True)
-        elif "running" in statuses:
-            self.reports.status("working", "Working", force=True)
-        else:
-            self.reports.status("idle", "Ready", force=True)
+            snap = self.tasks.snapshot()
+            focused_id = self.tasks.focused
+        self.reports.multi_task_status(snap, focused_id=focused_id, message=message, force=force)
 
     def _task_reports_proxy(self):
         """Guard Activity's reports so a running task never overwrites another task's blocked status."""
@@ -319,6 +315,9 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         class _Proxy:
             def status(self, state: str, message: str = "", **kwargs) -> None:
                 if state != "blocked" and chat._any_task_waiting():
+                    return
+                if state == "working":
+                    chat._update_task_reports(message=message, force=bool(kwargs.get("force", False)))
                     return
                 chat.reports.status(state, message, **kwargs)
 

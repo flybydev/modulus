@@ -23,11 +23,10 @@ class DashboardChatProtocol(Protocol):
     console: Any
     _active_activity: Any
     _input_lock: Any
-    _parallel_runs: dict[Any, dict[str, Any]]
+    tasks: Any
     _selected_parallel: Any
     _viewing_parallel: Any
 
-    def _parallel_snapshot(self) -> list[dict[str, Any]]: ...
     def _watch_parallel_view(self) -> None: ...
 
 
@@ -207,12 +206,16 @@ def collect_dashboard_items(chat: DashboardChatProtocol | Any) -> list[dict[str,
             "depth": depth + 1,
         })
 
-    # 2. Parallel tasks
+    # 2. Parallel tasks (all tasks other than task 1)
     parallel_tasks: list[dict[str, Any]] = []
     lock = getattr(chat, "_input_lock", None)
-    if lock is not None and hasattr(chat, "_parallel_snapshot"):
-        with lock:
-            parallel_tasks = chat._parallel_snapshot()
+    tasks_mgr = getattr(chat, "tasks", None)
+    if tasks_mgr is not None:
+        if lock is not None:
+            with lock:
+                parallel_tasks = [row for row in tasks_mgr.snapshot() if row["id"] != 1]
+        else:
+            parallel_tasks = [row for row in tasks_mgr.snapshot() if row["id"] != 1]
 
     for t in parallel_tasks:
         status = t.get("status") or "running"
@@ -256,10 +259,18 @@ def apply_dashboard_action(chat: DashboardChatProtocol | Any, action: dict[str, 
     kind = item.get("kind")
     if kind == "parallel":
         pid = item.get("id")
+        app = getattr(chat, "_textual_app", None)
+        if app is not None and isinstance(pid, int):
+            app.focus_task(pid)
+            return "parallel_active"
+        was_active = getattr(chat, "_active_activity", None) is not None
         with chat._input_lock:
+            tasks_mgr = getattr(chat, "tasks", None)
+            if tasks_mgr is not None and isinstance(pid, int):
+                tasks_mgr.focus(pid)
             chat._selected_parallel = pid
             chat._viewing_parallel = pid
-        if getattr(chat, "_active_activity", None) is None and hasattr(chat, "_watch_parallel_view"):
+        if not was_active and hasattr(chat, "_watch_parallel_view"):
             return "parallel_view"
         return "parallel_active"
     if kind == "agent":
@@ -272,8 +283,14 @@ def apply_dashboard_action(chat: DashboardChatProtocol | Any, action: dict[str, 
                 if isinstance(idx, int) and 0 <= idx < len(active.running):
                     active.view_index = idx
         return "agent"
-    # Main session
+    # Main session (task 1)
+    app = getattr(chat, "_textual_app", None)
+    if app is not None:
+        app.focus_task(1)
     with chat._input_lock:
+        tasks_mgr = getattr(chat, "tasks", None)
+        if tasks_mgr is not None and app is None:
+            tasks_mgr.focus(1)
         chat._viewing_parallel = None
     active = getattr(chat, "_active_activity", None)
     if active is not None:

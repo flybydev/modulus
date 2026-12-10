@@ -5,7 +5,6 @@
 """Interactive state and Rich panel renderer for /dashboard."""
 from __future__ import annotations
 
-import time
 from collections import deque
 from typing import Any
 
@@ -141,13 +140,6 @@ class DashboardState:
                     tasks = getattr(self.chat, "tasks", None)
                     if tasks is not None:
                         tasks.stop(pid)
-                    else:
-                        info = self.chat._parallel_runs.get(pid)
-                        if info and info["status"] == "running":
-                            info["cancel"].set()
-                            info["status"] = "stopped"
-                            info["doing"] = "stopped"
-                            info["elapsed"] = time.monotonic() - info["started"]
                 self.refresh()
             return None
         if key in ("d", "D"):
@@ -156,20 +148,11 @@ class DashboardState:
                 pid = item["id"]
                 with self.chat._input_lock:
                     tasks = getattr(self.chat, "tasks", None)
-                    if tasks is not None:
-                        if tasks.dismiss(pid):
-                            if self.chat._selected_parallel == pid:
-                                self.chat._selected_parallel = None
-                            if self.chat._viewing_parallel == pid:
-                                self.chat._viewing_parallel = None
-                    else:
-                        info = self.chat._parallel_runs.get(pid)
-                        if info and info["status"] != "running":
-                            del self.chat._parallel_runs[pid]
-                            if self.chat._selected_parallel == pid:
-                                self.chat._selected_parallel = None
-                            if self.chat._viewing_parallel == pid:
-                                self.chat._viewing_parallel = None
+                    if tasks is not None and tasks.dismiss(pid):
+                        if self.chat._selected_parallel == pid:
+                            self.chat._selected_parallel = None
+                        if self.chat._viewing_parallel == pid:
+                            self.chat._viewing_parallel = None
                 self.refresh()
             return None
         return None

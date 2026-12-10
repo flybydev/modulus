@@ -100,3 +100,66 @@ def test_reports_emit_osc0_window_titles_and_clear_on_exit():
     assert "\x1b]0;Coder\x07" in raw
     assert "\x1b]0;Coder: coder is calling run_tests\x07" in raw
     assert raw.endswith("\x1b]0;\x07")
+
+
+def test_multi_task_status_formatting_and_throttling():
+    from modulus.core.resources.runtime.terminal_protocols import format_multi_task_status
+
+    # Focused task running, 2 others active (1 running, 1 waiting) -> blocked is authoritative
+    tasks = [
+        {"id": 1, "status": "running", "focused": True, "doing": ""},
+        {"id": 2, "status": "running", "focused": False, "doing": ""},
+        {"id": 3, "status": "waiting", "focused": False, "doing": "waiting for you"},
+    ]
+    state, msg, kind = format_multi_task_status(tasks, focused_id=1)
+    assert state == "blocked"
+    assert kind == "permission"
+    assert msg == "Working · 2 more tasks, 1 needs approval"
+
+    # Focused task idle, 1 other waiting -> authoritative "a task needs you"
+    tasks_wait = [
+        {"id": 1, "status": "idle", "focused": True, "doing": ""},
+        {"id": 2, "status": "waiting", "focused": False, "doing": ""},
+    ]
+    assert format_multi_task_status(tasks_wait, focused_id=1) == ("blocked", "a task needs you", "permission")
+
+    # Focused task running, 1 other running
+    tasks_two = [
+        {"id": 1, "status": "running", "focused": True, "doing": ""},
+        {"id": 2, "status": "running", "focused": False, "doing": ""},
+    ]
+    assert format_multi_task_status(tasks_two, focused_id=1) == ("working", "Working · 1 more task", None)
+
+    # Focused task idle, 2 others running
+    tasks_bg = [
+        {"id": 1, "status": "idle", "focused": True, "doing": ""},
+        {"id": 2, "status": "running", "focused": False, "doing": ""},
+        {"id": 3, "status": "running", "focused": False, "doing": ""},
+    ]
+    assert format_multi_task_status(tasks_bg, focused_id=1) == ("working", "Ready · 2 more tasks", None)
+
+    # All idle
+    assert format_multi_task_status([{"id": 1, "status": "idle", "focused": True}], focused_id=1) == (
+        "idle",
+        "Ready",
+        None,
+    )
+
+    # TerminalReports.multi_task_status uses the single MIN_INTERVAL throttle and timer
+    out = Tty()
+    reports = TerminalReports(out, title="Coder")
+    reports.multi_task_status(tasks_two, focused_id=1)
+    first_raw = out.getvalue()
+    assert "Working · 1 more task" in first_raw
+
+    # Immediate second update is throttled onto the single timer (not emitted right away)
+    reports.multi_task_status(tasks_bg, focused_id=1)
+    assert out.getvalue() == first_raw
+    assert reports._timer is not None
+    first_timer = reports._timer
+
+    # A third update before the timer fires does not start a second timer
+    reports.multi_task_status(tasks_two, focused_id=1, message="running tests")
+    assert reports._timer is first_timer
+    reports.clear_status()
+

@@ -25,7 +25,7 @@ import os
 import sys
 import threading
 import time
-from typing import TextIO
+from typing import Any, TextIO
 
 APP = "modulus"
 MSG_BYTES = 2048
@@ -106,6 +106,64 @@ def enabled(stream: TextIO) -> bool:
         return False
 
 
+def format_multi_task_status(
+    tasks: list[dict[str, Any]],
+    focused_id: int | None = None,
+    message: str = "",
+) -> tuple[str, str, str | None]:
+    """Build (state, text, kind) for OSC 7501 / OSC 0 from a TaskManager snapshot.
+
+    Reflects the focused task, appends a count of other working/waiting tasks
+    (e.g. "Working · 2 more tasks, 1 needs approval"), and keeps 'blocked'
+    authoritative whenever any task is waiting for approval.
+    """
+    if not tasks:
+        return ("idle", "Ready", None)
+
+    focused = None
+    if focused_id is not None:
+        focused = next((t for t in tasks if t.get("id") == focused_id), None)
+    if focused is None:
+        focused = next((t for t in tasks if t.get("focused")), tasks[0])
+
+    fid = focused.get("id")
+    other_waiting = sum(1 for t in tasks if t.get("id") != fid and t.get("status") == "waiting")
+    other_running = sum(1 for t in tasks if t.get("id") != fid and t.get("status") == "running")
+    other_active = other_running + other_waiting
+
+    suffix = ""
+    if other_active > 0:
+        more = f"{other_active} more task" if other_active == 1 else f"{other_active} more tasks"
+        if other_waiting > 0:
+            suffix = f"{more}, {other_waiting} needs approval"
+        else:
+            suffix = more
+
+    fstatus = focused.get("status")
+    if fstatus == "waiting":
+        base = message or "a task needs you"
+        text = f"{base} · {suffix}" if suffix else base
+        return ("blocked", text, "permission")
+
+    if other_waiting > 0:
+        if fstatus == "running":
+            base = message or focused.get("doing") or "Working"
+            return ("blocked", f"{base} · {suffix}", "permission")
+        base = "a task needs you"
+        text = f"{base} · {suffix}" if other_active > 1 else base
+        return ("blocked", text, "permission")
+
+    if fstatus == "running":
+        base = message or focused.get("doing") or "Working"
+        text = f"{base} · {suffix}" if suffix else base
+        return ("working", text, None)
+
+    if other_running > 0:
+        return ("working", f"Ready · {suffix}", None)
+
+    return ("idle", "Ready", None)
+
+
 class TerminalReports:
     """
     The chat's reports to the terminal. Status calls are safe from any thread (the request runs in
@@ -157,6 +215,18 @@ class TerminalReports:
                 self._timer.cancel()
                 self._timer = None
             self._send(report, now)
+
+    def multi_task_status(
+        self,
+        tasks: list[dict[str, Any]],
+        focused_id: int | None = None,
+        message: str = "",
+        *,
+        force: bool = False,
+    ) -> None:
+        """Report multi-task status through the single MIN_INTERVAL throttle."""
+        state, text, kind = format_multi_task_status(tasks, focused_id=focused_id, message=message)
+        self.status(state, text, kind=kind, force=force)
 
     def _send(self, report, now: float) -> None:
         self._last, self._last_at = report, now

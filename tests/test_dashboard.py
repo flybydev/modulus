@@ -481,3 +481,60 @@ def test_dashboard_screen_hides_horizontal_scrollbar():
     asyncio.run(_check())
 
 
+def test_dashboard_uses_tasks_snapshot_and_focuses_selected_task():
+    import threading
+
+    from modulus.core.resources.runtime.dashboard import (
+        DashboardChatProtocol,
+        apply_dashboard_action,
+        collect_dashboard_items,
+    )
+    from modulus.core.resources.runtime.terminal.task import TaskManager
+
+    # DashboardChatProtocol no longer declares _parallel_runs or _parallel_snapshot
+    proto_attrs = set(DashboardChatProtocol.__annotations__) | set(DashboardChatProtocol.__dict__)
+    assert "_parallel_runs" not in proto_attrs
+    assert "_parallel_snapshot" not in proto_attrs
+    assert "tasks" in proto_attrs
+
+    # Minimal chat object with tasks.snapshot() and NO _parallel_snapshot/_parallel_runs
+    tasks = TaskManager("sess-1")
+    tasks.new("main")
+    t2 = tasks.new("inspect logs")
+    t2.status = "running"
+
+    class _MinimalChat:
+        def __init__(self) -> None:
+            self.tasks = tasks
+            self._input_lock = threading.RLock()
+            self._active_activity = None
+            self._selected_parallel = None
+            self._viewing_parallel = None
+            self.deployment = SimpleNamespace(name="demo", agents={})
+            self.spent = {"cost": 0.0, "requests": 0, "input": 0, "output": 0, "agents": {}}
+            self._textual_app = None
+
+    chat = _MinimalChat()
+    items = collect_dashboard_items(chat)
+    parallel_items = [it for it in items if it.get("kind") == "parallel"]
+    assert len(parallel_items) == 1
+    assert parallel_items[0]["id"] == t2.id
+    assert "inspect logs" in parallel_items[0]["title"]
+
+    # Selecting the task focuses it in TaskManager
+    assert chat.tasks.focused == 1
+    apply_dashboard_action(chat, {"action": "open", "item": {"kind": "parallel", "id": t2.id}})
+    assert chat.tasks.focused == t2.id
+
+    # Selecting main focuses task 1
+    apply_dashboard_action(chat, {"action": "open", "item": {"kind": "main", "id": 1}})
+    assert chat.tasks.focused == 1
+
+    # When a Textual app is attached, selecting a task calls app.focus_task(pid)
+    focused_calls: list[int] = []
+    chat._textual_app = SimpleNamespace(focus_task=lambda tid: focused_calls.append(tid))
+    apply_dashboard_action(chat, {"action": "open", "item": {"kind": "parallel", "id": t2.id}})
+    assert focused_calls == [t2.id]
+
+
+
