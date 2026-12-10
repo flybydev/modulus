@@ -150,6 +150,21 @@ class _SimpleNodeType:
 
 
 @settings(deadline=None)
+@example(
+    spec=_FlowSpec(
+        steps=(
+            _StepSpec(name="s0", behavior="json", ok=False, delay_ms=1, retries=0, next_edges=(("s2", None), ("s6", None)), on_error=None),
+            _StepSpec(name="s1", behavior="json", ok=False, delay_ms=1, retries=0, next_edges=(), on_error=None),
+            _StepSpec(name="s2", behavior="json", ok=False, delay_ms=1, retries=0, next_edges=(("s3", None),), on_error=None),
+            _StepSpec(name="s3", behavior="json", ok=False, delay_ms=1, retries=0, next_edges=(("s6", None),), on_error=None),
+            _StepSpec(name="s4", behavior="json", ok=False, delay_ms=1, retries=0, next_edges=(), on_error=None),
+            _StepSpec(name="s5", behavior="json", ok=False, delay_ms=1, retries=0, next_edges=(), on_error=None),
+            _StepSpec(name="s6", behavior="json", ok=False, delay_ms=1, retries=0, next_edges=(("s0", None),), on_error=None),
+        ),
+        max_rounds=2,
+        loop_edge=("s6", "s0"),
+    )
+)
 @given(spec=flow_specs())
 def test_flow_engine_properties(spec: _FlowSpec):
     toml_text = _render_flow_toml(spec)

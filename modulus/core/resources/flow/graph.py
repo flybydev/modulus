@@ -136,10 +136,13 @@ def back_edges(flow: FlowConfig, starts: list[str]) -> set[tuple[str, str]]:
                     following.append(target)
         layer = following
 
-    def reaches(start: str, goal: str) -> bool:
+    def reaches(start: str, goal: str, skip: set[tuple[str, str]]) -> bool:
         seen, stack = {start}, [start]
         while stack:
-            for target in targets[stack.pop()]:
+            src = stack.pop()
+            for target in targets[src]:
+                if (src, target) in skip:
+                    continue
                 if target == goal:
                     return True
                 if target not in seen:
@@ -147,9 +150,21 @@ def back_edges(flow: FlowConfig, starts: list[str]) -> set[tuple[str, str]]:
                     stack.append(target)
         return False
 
-    found: set[tuple[str, str]] = {(name, target) for name in targets for target in targets[name]
-                                   if name in depth and target in depth and depth[target] < depth[name]
-                                   and reaches(target, name)}
+    # Process edges leading closest to start first, skipping already-found back-edges so a forward
+    # join edge (e.g. s3 -> s6 when s0 -> s6 and s6 -> s0) is not misclassified as a second loop.
+    candidates = sorted(
+        (
+            (name, target)
+            for name in targets
+            for target in targets[name]
+            if name in depth and target in depth and depth[target] < depth[name]
+        ),
+        key=lambda edge: (depth[edge[1]], depth[edge[0]]),
+    )
+    found: set[tuple[str, str]] = set()
+    for name, target in candidates:
+        if reaches(target, name, found):
+            found.add((name, target))
     done: set[str] = set()
     on_path: set[str] = set()
 
