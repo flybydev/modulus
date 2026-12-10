@@ -18,6 +18,18 @@
 #   scripts/mutation.sh                  # run all four areas
 #   scripts/mutation.sh budget           # run one area: budget | runs | flow | git_flow
 #   scripts/mutation.sh summary [area..] # print per-module tally from mutants/<area>/**/*.meta
+#
+# Last recorded run (2026-12-09), surviving mutants per module, for comparison with later runs:
+#   agent/budget.py   55 mutants, 17 survived (30.9%), all inside invariant() diagnostics
+#   runs.py           328 mutants, 45 survived (13.7%), invariant diagnostics, describe() strings,
+#                     corrupt-file fallbacks
+#   flow/graph.py     167 mutants, 40 survived (24.0%), condition error messages and edge-case
+#                     comparisons
+#   flow/routing.py   51 mutants, 9 survived (17.6%), route prompt wording
+#   flow/engine.py    partial: 976 of 1273 tested, 392 survived (40.2%), invariant diagnostics,
+#                     event and error strings, worktree paths, retry timing
+#   git_flow.py       partial: 72 of 658 tested (check and baseline), 30 survived; slow because
+#                     each mutant runs git subprocesses in tests/test_coder.py
 
 set -euo pipefail
 

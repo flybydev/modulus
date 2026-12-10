@@ -329,3 +329,37 @@ def test_build_providers_drops_empty_base_url(tmp_path):
     providers = build_providers({**project.agents["code"], "vars": {"vars": project.vars}})
     for pname, provider in providers.items():
         assert "base_url" not in provider.params, f"code.{pname} kept empty base_url: {provider.params!r}"
+
+
+def test_home_profile_per_tier_base_url_keeps_hosted_tiers_on_their_own_address(tmp_path):
+    # A mixed profile: the cheap tier on a local vLLM server, the others on a hosted provider
+    from modulus.cli.commands.init import init_home
+    from modulus.core.build import build_providers
+
+    home = tmp_path / "home"
+    init_home(home)
+    settings = (home / "modulus.toml").read_text()
+    settings += (
+        "\n[profile.mixed]\n"
+        'PROVIDER_CHEAP = "vllm"\n'
+        'PROVIDER_MID = "openai"\n'
+        'PROVIDER_STRONG = "openai"\n'
+        'PROVIDER_BASE_URL_CHEAP = "http://gpu-box:8000/v1"\n'
+        'VLLM_API_KEY = "test-key"\n'
+        'OPENAI_API_KEY = "sk-test"\n'
+    )
+    (home / "modulus.toml").write_text(settings)
+
+    project = load_project(home, profile="mixed")
+    seen = set()
+    for name in ("code", "code_quick", "code_ask", "code_explore", "code_worker", "code_review",
+                 "code_triage", "flow", "flow_review"):
+        providers = build_providers({**project.agents[name], "vars": {"vars": project.vars}})
+        for pname, provider in providers.items():
+            kind = type(provider).__name__
+            seen.add(kind)
+            if kind == "VLLMProvider":
+                assert provider.base_url == "http://gpu-box:8000/v1", f"{name}.{pname} got {provider.base_url!r}"
+            else:
+                assert "base_url" not in provider.params, f"{name}.{pname} kept a base_url: {provider.params!r}"
+    assert seen == {"VLLMProvider", "OpenAIProvider"}

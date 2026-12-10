@@ -78,6 +78,12 @@ def clean_modulus_cwd(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolated_modulus_home(tmp_path_factory, monkeypatch):
+    """Isolate MODULUS_HOME so tests never read or write the developer's real ~/.modulus."""
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path_factory.mktemp("modulus_home")))
+
+
+@pytest.fixture(autouse=True)
 def strict_invariants(monkeypatch):
     """Every test runs with runtime invariants in strict mode."""
     from modulus.core.invariants import reset_warnings

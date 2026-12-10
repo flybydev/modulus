@@ -4,6 +4,7 @@
 
 """Offline tests for the vLLM provider, LLM, and embedding model."""
 
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -354,3 +355,118 @@ def test_vllm_llm_explicit_thinking_overrides_effort(params, expected):
     llm.chat([Message(role="user", content="Hi")])
 
     assert client.chat_calls[0]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": expected}}
+
+
+def _tool_delta(index, name=None, arguments=None, call_id=None):
+    function = SimpleNamespace(name=name, arguments=arguments)
+    delta = SimpleNamespace(content=None, tool_calls=[SimpleNamespace(index=index, id=call_id, function=function)])
+    return SimpleNamespace(choices=[SimpleNamespace(delta=delta, finish_reason=None)], usage=None)
+
+
+def test_vllm_llm_streaming_drops_phantom_call_between_parallel_calls():
+    # What vLLM's qwen3_xml parser streams for two read_file calls in one turn: an empty call at index 1
+    chunks = [
+        _tool_delta(0, name="read_file", call_id="call_a"),
+        _tool_delta(0, arguments='{"path": "a.py"}'),
+        _tool_delta(1),
+        _tool_delta(2, name="read_file", call_id="call_b"),
+        _tool_delta(2, arguments='{"path": "b.py"}'),
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=None, tool_calls=None), finish_reason="tool_calls")], usage=None),
+    ]
+    client = _FakeClient(chat_response=_FakeStream(chunks))
+    llm = VLLMLLM(_provider_with(client), model="qwen3.6-35b-a3b")
+
+    out = llm.chat([Message(role="user", content="read both")], on_delta=lambda kind, text: None)
+
+    assert [(c.name, c.arguments) for c in out.tool_calls] == [("read_file", {"path": "a.py"}), ("read_file", {"path": "b.py"})]
+
+
+def test_vllm_llm_repairs_repeated_closing_brace_in_arguments():
+    chunks = [
+        _tool_delta(0, name="read_file", call_id="call_a"),
+        _tool_delta(0, arguments='{"path": "core/resources/flow/routing.py"}'),
+        _tool_delta(0, arguments="}"),
+    ]
+    client = _FakeClient(chat_response=_FakeStream(chunks))
+    llm = VLLMLLM(_provider_with(client), model="qwen3.6-35b-a3b")
+
+    out = llm.chat([Message(role="user", content="read it")], on_delta=lambda kind, text: None)
+
+    assert out.tool_calls[0].arguments == {"path": "core/resources/flow/routing.py"}
+
+
+def test_vllm_llm_does_not_repair_arguments_with_trailing_content():
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[
+            SimpleNamespace(id="c1", function=SimpleNamespace(name="run", arguments='{"cmd": "ls"} {"cmd": "rm"}')),
+        ]), finish_reason="tool_calls")],
+        usage=None,
+    )
+    llm = VLLMLLM(_provider_with(_FakeClient(chat_response=response)), model="qwen3.6-35b-a3b")
+
+    out = llm.chat([Message(role="user", content="go")])
+
+    assert out.tool_calls[0].arguments is None
+
+
+def test_vllm_llm_never_replays_invalid_json_arguments():
+    # vLLM's chat template parses replayed arguments and rejects the whole request ("Extra data") if they aren't JSON
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
+        usage=None,
+    )
+    client = _FakeClient(chat_response=response)
+    llm = VLLMLLM(_provider_with(client), model="qwen3.6-35b-a3b")
+    history = [
+        Message(role="user", content="read it"),
+        Message(role="assistant", content="", tool_calls=[
+            ToolCall(id="c1", name="read_file", arguments={"path": "a.py"}, raw_arguments='{"path": "a.py"}}'),
+            ToolCall(id="c2", name="read_file", arguments=None, raw_arguments="{not json"),
+            ToolCall(id="c3", name="read_file", arguments={"path": "b.py"}, raw_arguments='{"path": "b.py"}'),
+        ]),
+        Message(role="tool", tool_results=[
+            ToolResult("c1", "read_file", "a"), ToolResult("c2", "read_file", "Error: bad arguments", is_error=True),
+            ToolResult("c3", "read_file", "b"),
+        ]),
+    ]
+
+    llm.chat(history)
+
+    sent = [c["function"]["arguments"] for c in client.chat_calls[0]["messages"][1]["tool_calls"]]
+    assert sent == ['{"path": "a.py"}', "{}", '{"path": "b.py"}']
+    for arguments in sent:
+        json.loads(arguments)
+
+
+@pytest.mark.parametrize(("value", "expected"), [("false", False), ("off", False), ("0", False), ("true", True)])
+def test_vllm_llm_thinking_from_vars_string(value, expected):
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop")],
+        usage=None,
+    )
+    client = _FakeClient(chat_response=response)
+    llm = VLLMLLM(_provider_with(client), model="Qwen/Qwen3-8B", params={"thinking": value})
+    llm.chat([Message(role="user", content="Hi")])
+
+    assert client.chat_calls[0]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": expected}}
+
+
+def test_vllm_llm_accepts_raw_newlines_in_arguments_and_replays_them_escaped():
+    # Qwen writes file contents with raw newlines inside the JSON string; vLLM rejects them when replayed
+    raw = '{"path": "a.py", "content": "line one\nline two"}'
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[
+            SimpleNamespace(id="c1", function=SimpleNamespace(name="write_file", arguments=raw)),
+        ]), finish_reason="tool_calls")],
+        usage=None,
+    )
+    client = _FakeClient(chat_response=response)
+    llm = VLLMLLM(_provider_with(client), model="qwen3.6-35b-a3b")
+
+    call = llm.chat([Message(role="user", content="write it")]).tool_calls[0]
+    assert call.arguments == {"path": "a.py", "content": "line one\nline two"}
+
+    llm.chat([Message(role="user", content="write it"), Message(role="assistant", content="", tool_calls=[call]),
+              Message(role="tool", tool_results=[ToolResult("c1", "write_file", "ok")])])
+    replayed = client.chat_calls[1]["messages"][1]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(replayed) == {"path": "a.py", "content": "line one\nline two"}

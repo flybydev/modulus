@@ -14,11 +14,37 @@ from modulus.core.resources.tool import ToolSpec
 def _parse_arguments(raw: str | None) -> dict[str, Any] | None:
     if not raw:
         return {}
+    # strict=False: models put raw newlines and tabs inside strings (a file's content, say)
     try:
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else None
+        parsed = json.loads(raw, strict=False)
     except json.JSONDecodeError:
-        return None
+        # vLLM's streaming tool parsers sometimes repeat the closing brace ('{"path": "a.py"}}'):
+        # keep the first complete JSON object when what follows it is only stray braces
+        try:
+            parsed, end = json.JSONDecoder(strict=False).raw_decode(raw.strip())
+        except json.JSONDecodeError:
+            return None
+        if raw.strip()[end:].strip(" \n\t}"):
+            return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _replay_arguments(call: ToolCall) -> str:
+    """A tool call's arguments as sent back in history: vLLM's chat template rejects anything that isn't JSON."""
+    if call.raw_arguments:
+        try:
+            json.loads(call.raw_arguments)
+            return call.raw_arguments
+        except json.JSONDecodeError:
+            pass
+    return json.dumps(call.arguments or {})
+
+
+def _flag(value: Any) -> bool:
+    """A setting that may come from [vars] as a string ("false", "0", "no", "off")."""
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "false", "0", "no", "off")
+    return bool(value)
 
 
 def _normalize_stop_reason(finish_reason: str | None, has_tool_calls: bool) -> str:
@@ -67,7 +93,7 @@ class VLLMLLM(LLM):
                             "type": "function",
                             "function": {
                                 "name": call.name,
-                                "arguments": call.raw_arguments or json.dumps(call.arguments or {}),
+                                "arguments": _replay_arguments(call),
                             },
                         }
                         for call in msg.tool_calls
@@ -127,7 +153,7 @@ class VLLMLLM(LLM):
         extra_body = dict(self.params["extra_body"]) if self.params.get("extra_body") is not None else {}
         thinking = self.params.get("thinking")
         if thinking is not None:
-            enable_thinking: bool | None = bool(thinking)
+            enable_thinking: bool | None = _flag(thinking)
         elif self.params.get("effort") in ("low", "none"):
             enable_thinking = False
         else:
@@ -165,6 +191,7 @@ class VLLMLLM(LLM):
                     raw_arguments=tc.function.arguments,
                 )
                 for tc in (getattr(message, "tool_calls", None) or [])
+                if tc.function.name
             ]
             stop_reason = _normalize_stop_reason(choice.finish_reason, bool(tool_calls))
             in_tok, out_tok, cached_tok = _extract_usage(getattr(response, "usage", None))
@@ -237,7 +264,9 @@ class VLLMLLM(LLM):
                 arguments=_parse_arguments(slot["arguments"]),
                 raw_arguments=slot["arguments"] or None,
             )
+            # vLLM's qwen3_xml parser streams an empty call between parallel ones: no name, nothing to run
             for idx, slot in sorted(pending_calls.items())
+            if slot["name"]
         ]
         stop_reason = _normalize_stop_reason(finish_reason, bool(tool_calls))
         in_tok, out_tok, cached_tok = _extract_usage(usage)

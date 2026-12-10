@@ -515,10 +515,11 @@ class InputMixin:
         except OSError:
             pass
 
-    def _record_history(self, msg: str) -> None:
+    def _record_history(self, msg: str, *, persist: bool = True) -> None:
         if msg and (not self._history or self._history[-1] != msg):
             self._history.append(msg)
-            self._append_history(msg)
+            if persist:
+                self._append_history(msg)
         self._history_idx = None
         self._history_saved = ""
 

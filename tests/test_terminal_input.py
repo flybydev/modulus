@@ -783,3 +783,58 @@ def test_narrow_terminal_clips_hints_without_wrapping():
     clean_hint = re.sub(r"\x1b\[[0-9;]*m", "", lines[1])
     assert len(clean_hint) <= 30
 
+
+def test_history_isolated_from_real_home():
+    """Default test fixtures isolate MODULUS_HOME so TerminalChat never touches ~/.modulus."""
+    from pathlib import Path
+
+    chat, _ = _chat()
+    hist_path = chat._history_path()
+    assert hist_path is not None
+    assert not str(hist_path).startswith(str(Path.home() / ".modulus"))
+
+
+def test_non_interactive_loop_does_not_persist_history():
+    """Piped/scripted non-interactive loops must not write scripted inputs to disk history."""
+    inputs = iter(["scripted msg", None])
+    chat, _ = _chat()
+    chat.read = lambda: next(inputs)
+    chat.interactive = False
+    chat._textual_app = None
+    chat.handle = lambda text: True
+    chat._loop()
+    assert chat._history == ["scripted msg"]
+    hist_path = chat._history_path()
+    assert hist_path is not None
+    assert not hist_path.exists()
+
+
+def test_legacy_prompt_toolkit_does_not_duplicate_history(monkeypatch):
+    """Legacy PromptSession(FileHistory) already appends to disk; _loop must not write a second copy."""
+    import types
+
+    chat, _ = _chat()
+    chat.interactive = True
+    hist_path = chat._history_path()
+    assert hist_path is not None
+
+    calls = iter(["hello legacy", None])
+
+    def fake_read():
+        val = next(calls)
+        if val is not None:
+            hist_path.parent.mkdir(parents=True, exist_ok=True)
+            with hist_path.open("a", encoding="utf-8") as f:
+                f.write(f"\n# 2026-01-01 00:00:00\n+{val}\n")
+        return val
+
+    chat._session = types.SimpleNamespace(history=types.SimpleNamespace(filename=str(hist_path)))
+    monkeypatch.setattr(chat, "_read", fake_read)
+    chat.read = chat._read
+    chat.handle = lambda text: True
+    chat._loop()
+
+    content = hist_path.read_text(encoding="utf-8")
+    assert content.count("+hello legacy") == 1
+
+
