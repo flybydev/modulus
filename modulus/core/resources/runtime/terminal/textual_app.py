@@ -61,6 +61,14 @@ _KEY_TO_SEQ: dict[str, str] = {
 class _SelectableRichLog(RichLog):
     """RichLog with Textual text selection and highlight support."""
 
+    # Whether the view follows new output. Only scrolling changes it, so a burst
+    # of writes (whose layout hasn't caught up yet) can't make us lose the bottom.
+    follow_tail = True
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        self.follow_tail = self.max_scroll_y - new_value <= 1
+
     def get_selection(self, selection: Selection) -> tuple[str, str] | None:
         text = "\n".join(line.text for line in self.lines)
         return selection.extract(text), "\n"
@@ -412,7 +420,7 @@ class ModulusTerminalApp(App[bool]):
                 self._transcript_items = self._transcript_items[-2000:]
         try:
             log = self.query_one("#transcript", RichLog)
-            at_bottom = log.is_vertical_scroll_end
+            at_bottom = log.is_vertical_scroll_end or getattr(log, "follow_tail", False)
             log.write(renderable, width=self._transcript_width(), shrink=True, scroll_end=at_bottom)
         except Exception:
             pass
