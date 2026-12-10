@@ -292,6 +292,20 @@ class ParallelMixin:
         def _worker() -> None:
             try:
                 ctx.run(self.run_request, task, expanded)
+                # Drain any follow-up messages queued on this task while it was running
+                while True:
+                    with self._input_lock:
+                        if task.status == "stopped":
+                            break
+                        next_text = task.queued.popleft() if task.queued else None
+                    if next_text is None:
+                        break
+                    if next_text.strip():
+                        q_lines = next_text.splitlines() or [next_text]
+                        _TaskConsole(self, task).print(Text("> " + "\n  ".join(q_lines), style="bold"))
+                    next_expanded = self._pastes.expand(next_text).strip()
+                    if next_expanded:
+                        ctx.run(self.run_request, task, next_expanded)
             except Exception as e:
                 elapsed = time.monotonic() - (task.started or time.monotonic())
                 with self._input_lock:
@@ -307,6 +321,12 @@ class ParallelMixin:
                         Text(f"\n✕ [parallel #{pid}] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red")
                     )
                 return
+            finally:
+                if self._textual_app is not None:
+                    try:
+                        self._textual_app.post_message(self._textual_app._RefreshBottom())
+                    except Exception:
+                        pass
             if self._textual_app is not None:
                 return
             elapsed = task.elapsed if task.elapsed is not None else 0.0

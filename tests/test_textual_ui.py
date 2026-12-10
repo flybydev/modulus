@@ -1150,3 +1150,231 @@ def test_textual_osc_blocked_survives_focused_activity_and_clears_on_bg_done():
     t2.status = "done"
     chat._update_task_reports()
     assert "idle" in osc_buf.getvalue()
+
+
+def test_textual_interjection_goes_to_focused_task_2_not_task_1():
+    """Typing and steering while task 2 runs and is focused interjects into task 2, never task 1."""
+    from modulus.core.resources.human import drain_interjections, steer_requested
+
+    t1_started = threading.Event()
+    t2_started = threading.Event()
+    t2_steered_1 = threading.Event()
+    t2_steered_2 = threading.Event()
+    release_t1 = threading.Event()
+    t1_interjections: list[str] = []
+    t2_interjections: list[str] = []
+
+    def _push(node, text, session_id, on_event, event):
+        if text == "run task 1":
+            t1_started.set()
+            release_t1.wait(timeout=5.0)
+            t1_interjections.extend(drain_interjections())
+            event.response = "t1 done"
+        elif text == "run task 2":
+            t2_started.set()
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not t2_steered_2.is_set():
+                if steer_requested():
+                    got = drain_interjections()
+                    if got:
+                        t2_interjections.extend(got)
+                        if not t2_steered_1.is_set():
+                            t2_steered_1.set()
+                        else:
+                            t2_steered_2.set()
+                time.sleep(0.01)
+            event.response = "t2 done"
+        else:
+            event.response = f"unexpected: {text}"
+
+    async def _run():
+        chat = _make_demo_chat(120, 30)
+        chat.source.deployment.push = _push
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause(0.05)
+
+            # Start task 1 running via Enter on task 1
+            for ch in "run task 1":
+                await pilot.press(ch)
+            await pilot.press("enter")
+            assert t1_started.wait(timeout=3.0)
+
+            # Start task 2 via /parallel and focus task 2
+            chat.parallel_command("run task 2")
+            assert t2_started.wait(timeout=3.0)
+            await pilot.press("alt+right")
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == 2
+
+            # Type an interjection while task 2 is focused and both tasks run, then steer with ctrl+o
+            for ch in "steer task two":
+                await pilot.press(ch)
+            await pilot.press("ctrl+o")
+            await pilot.pause(0.05)
+
+            assert t2_steered_1.wait(timeout=3.0)
+            assert t2_interjections == ["steer task two"]
+
+            # Release task 1 and verify it never received task 2's interjection
+            release_t1.set()
+            deadline = time.monotonic() + 3.0
+            while chat.tasks.tasks[1].status == "running" and time.monotonic() < deadline:
+                await pilot.pause(0.02)
+            assert t1_interjections == []
+
+            # Task 1 is now idle while task 2 is still running: ctrl+o must still steer task 2
+            for ch in "steer while t1 idle":
+                await pilot.press(ch)
+            await pilot.press("ctrl+o")
+            await pilot.pause(0.05)
+            assert t2_steered_2.wait(timeout=3.0)
+            assert t2_interjections == ["steer task two", "steer while t1 idle"]
+
+    _run_with_timeout(_run, timeout=15.0)
+
+
+def test_textual_queued_message_for_task_1_survives_switching_and_renders_per_task():
+    """Task 1's queued message survives switching to task 2 and back, renders only on task 1, and idle task 2 accepts Enter."""
+    t1_started = threading.Event()
+    release_t1 = threading.Event()
+    t1_calls: list[str] = []
+    t2_calls: list[str] = []
+    t2_done = threading.Event()
+
+    def _push(node, text, session_id, on_event, event):
+        if text == "slow task 1":
+            t1_calls.append(text)
+            t1_started.set()
+            release_t1.wait(timeout=5.0)
+            event.response = "t1 first done"
+        elif text == "queued for t1":
+            t1_calls.append(text)
+            event.response = "t1 queued done"
+        elif text == "direct on t2":
+            t2_calls.append(text)
+            event.response = "t2 direct done"
+            t2_done.set()
+        else:
+            event.response = f"other: {text}"
+
+    async def _run():
+        chat = _make_demo_chat(120, 30)
+        chat.source.deployment.push = _push
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause(0.05)
+
+            # Start task 1 running
+            for ch in "slow task 1":
+                await pilot.press(ch)
+            await pilot.press("enter")
+            assert t1_started.wait(timeout=3.0)
+
+            # Queue a message on task 1 while it is running
+            for ch in "queued for t1":
+                await pilot.press(ch)
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            assert list(chat.tasks.tasks[1].queued) == ["queued for t1"]
+            assert "queued for t1" in _export_screen_text(app)
+
+            # Leave a shared draft and switch to idle task 2
+            for ch in "direct on t2":
+                await pilot.press(ch)
+            await pilot.pause(0.05)
+            chat.tasks.new("idle task 2")
+            await pilot.press("alt+right")
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == 2
+
+            # Task 1's queued message must not render on task 2, while the draft is shared
+            assert "queued for t1" not in _export_screen_text(app)
+            assert chat._draft == "direct on t2"
+
+            # Task 2 is idle: Enter submits immediately to task 2 even though task 1 is still running
+            await pilot.press("enter")
+            assert t2_done.wait(timeout=3.0)
+            assert t2_calls == ["direct on t2"]
+
+            # Switch back to task 1: queued message survived and renders again
+            await pilot.press("alt+left")
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == 1
+            assert list(chat.tasks.tasks[1].queued) == ["queued for t1"]
+            assert "queued for t1" in _export_screen_text(app)
+
+            # Release task 1 and verify its queued follow-up runs on task 1
+            release_t1.set()
+            deadline = time.monotonic() + 3.0
+            while len(t1_calls) < 2 and time.monotonic() < deadline:
+                await pilot.pause(0.02)
+            assert t1_calls == ["slow task 1", "queued for t1"]
+
+    _run_with_timeout(_run, timeout=15.0)
+
+
+def test_textual_task_2_queued_followup_runs_in_same_session_without_recording_last_session(tmp_path, monkeypatch):
+    """After task 2 finishes, its queued follow-up runs in task 2's session_id without overwriting last_session."""
+    from modulus.core.sessions import list_sessions, record_session
+
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path))
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+
+    t2_first_started = threading.Event()
+    release_t2_first = threading.Event()
+    t2_followup_done = threading.Event()
+    seen: list[tuple[str, str]] = []
+
+    def _push(node, text, session_id, on_event, event):
+        seen.append((session_id, text))
+        if text == "first task 2 prompt":
+            t2_first_started.set()
+            release_t2_first.wait(timeout=5.0)
+            event.response = "t2 turn 1 done"
+        elif text == "followup for task 2":
+            event.response = "t2 turn 2 done"
+            t2_followup_done.set()
+        else:
+            event.response = f"other: {text}"
+
+    async def _run():
+        chat = _make_demo_chat(120, 30)
+        chat.source.deployment.name = "coder"
+        chat.source.deployment.push = _push
+        record_session("coder", str(tmp_path), chat.session_id, "main session")
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause(0.05)
+
+            # Task 1 is idle; start task 2 via /parallel and focus task 2
+            chat.parallel_command("first task 2 prompt")
+            assert t2_first_started.wait(timeout=3.0)
+            t2 = chat.tasks.tasks[2]
+            assert t2.session_id != chat.session_id
+
+            await pilot.press("alt+right")
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == 2
+
+            # Task 2 is running (while task 1 is idle): Enter must queue on task 2
+            for ch in "followup for task 2":
+                await pilot.press(ch)
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            assert list(t2.queued) == ["followup for task 2"]
+
+            # Release task 2's first turn: queued follow-up must run in task 2's same session_id
+            release_t2_first.set()
+            assert t2_followup_done.wait(timeout=3.0)
+            assert seen == [
+                (t2.session_id, "first task 2 prompt"),
+                (t2.session_id, "followup for task 2"),
+            ]
+
+            # Session-recording rule: task 2 must NOT overwrite the folder's last session with t2.session_id
+            recorded_ids = [e["id"] for e in list_sessions("coder", str(tmp_path))]
+            assert recorded_ids == [chat.session_id]
+            assert t2.session_id not in recorded_ids
+
+    _run_with_timeout(_run, timeout=15.0)

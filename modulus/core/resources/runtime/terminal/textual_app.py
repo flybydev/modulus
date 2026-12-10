@@ -166,12 +166,20 @@ class ModulusTerminalApp(App[bool]):
         self._question_lock = getattr(chat, "_input_lock", None) or threading.RLock()
         self._question_buf: str = ""
         self._busy_lock = threading.Lock()
-        self._worker_busy = False
         self._user_quit = False
         self._main_thread_id = threading.get_ident()
         self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
         self._last_reflow_width: int = 0
         self._transcript_gen: int = 0
+
+    @property
+    def _worker_busy(self) -> bool:
+        return self._focused_task_busy()
+
+    def _focused_task_busy(self) -> bool:
+        with self.chat._input_lock:
+            task = self.chat.tasks.current
+            return task.status in ("running", "waiting")
 
     def _task_questions(self) -> deque[dict[str, Any]]:
         chat = getattr(self, "chat", None)
@@ -823,11 +831,12 @@ class ModulusTerminalApp(App[bool]):
         expanded = chat._pastes.expand(text).strip()
         chat._record_history(expanded)
         lines = text.splitlines() or [text]
+        target = chat.tasks.current
         self.write_transcript(Text("> " + "\n  ".join(lines), style="bold"))
         self._refresh_bottom()
-        self._dispatch_text(expanded)
+        self._dispatch_text(expanded, task=target)
 
-    def _dispatch_text(self, text: str) -> None:
+    def _dispatch_text(self, text: str, task: Any = None) -> None:
         if not text:
             return
         # Handle /dashboard directly on the Textual main thread
@@ -838,37 +847,54 @@ class ModulusTerminalApp(App[bool]):
             self._begin_quit()
             return
 
-        def _run() -> None:
-            with self._busy_lock:
-                self._worker_busy = True
+        target = task if task is not None else self.chat.tasks.current
+        if not text.startswith(("/", "!")):
+            with self.chat._input_lock:
+                target.status = "running"
+
+        def _invoke_handle(msg: str) -> bool:
             try:
-                keep_going = self.chat.handle(text)
+                return self.chat.handle(msg, task=target)
+            except TypeError:
+                return self.chat.handle(msg)
+
+        def _run() -> None:
+            from modulus.core.resources.runtime.terminal.task import _TaskConsole
+
+            try:
+                keep_going = _invoke_handle(text)
                 if not keep_going:
                     self._user_quit = True
                     self.call_from_thread(self.exit, True)
                     return
-                # Drain any messages queued while this turn was running
+                # Drain any messages queued on this task while its turn was running
                 while True:
                     with self.chat._input_lock:
-                        next_text = self.chat._queued.popleft() if self.chat._queued else None
+                        if target.status == "stopped":
+                            break
+                        next_text = target.queued.popleft() if target.queued else None
                         if next_text is not None:
                             self.chat._viewing_parallel = None
                     if next_text is None:
                         break
                     if next_text.strip():
                         q_lines = next_text.splitlines() or [next_text]
-                        self.write_transcript(Text("> " + "\n  ".join(q_lines), style="bold"))
+                        _TaskConsole(self.chat, target).print(Text("> " + "\n  ".join(q_lines), style="bold"))
                     expanded = self.chat._pastes.expand(next_text).strip()
-                    if not self.chat.handle(expanded):
+                    if not _invoke_handle(expanded):
                         self._user_quit = True
                         self.call_from_thread(self.exit, True)
                         return
             finally:
-                with self._busy_lock:
-                    self._worker_busy = False
+                with self.chat._input_lock:
+                    if target.status == "running":
+                        target.status = "idle"
                 try:
                     self.post_message(self._RefreshBottom())
                 except Exception:
                     pass
 
-        threading.Thread(target=_run, daemon=True).start()
+        thread = threading.Thread(target=_run, daemon=True)
+        with self.chat._input_lock:
+            target.thread = thread
+        thread.start()

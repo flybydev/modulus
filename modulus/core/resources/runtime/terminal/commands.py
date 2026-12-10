@@ -25,7 +25,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
 
 
 class CommandsMixin:
-    def handle(self, text: str) -> bool:
+    def handle(self, text: str, task: Any = None) -> bool:
         """Run a message or a /command. Returns False to quit."""
         if not text:
             return True
@@ -95,7 +95,10 @@ class CommandsMixin:
                 self.console.print(Text(f"  Unknown command {command}: /help lists them", style="yellow"))
             self.console.print()
             return True
-        self.send(text)
+        if task is not None:
+            self.run_request(task, text)
+        else:
+            self.send(text)
         return True
 
     def dashboard_command(self) -> None:
