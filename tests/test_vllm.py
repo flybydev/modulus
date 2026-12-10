@@ -449,3 +449,24 @@ def test_vllm_llm_thinking_from_vars_string(value, expected):
     llm.chat([Message(role="user", content="Hi")])
 
     assert client.chat_calls[0]["extra_body"] == {"chat_template_kwargs": {"enable_thinking": expected}}
+
+
+def test_vllm_llm_accepts_raw_newlines_in_arguments_and_replays_them_escaped():
+    # Qwen writes file contents with raw newlines inside the JSON string; vLLM rejects them when replayed
+    raw = '{"path": "a.py", "content": "line one\nline two"}'
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content=None, tool_calls=[
+            SimpleNamespace(id="c1", function=SimpleNamespace(name="write_file", arguments=raw)),
+        ]), finish_reason="tool_calls")],
+        usage=None,
+    )
+    client = _FakeClient(chat_response=response)
+    llm = VLLMLLM(_provider_with(client), model="qwen3.6-35b-a3b")
+
+    call = llm.chat([Message(role="user", content="write it")]).tool_calls[0]
+    assert call.arguments == {"path": "a.py", "content": "line one\nline two"}
+
+    llm.chat([Message(role="user", content="write it"), Message(role="assistant", content="", tool_calls=[call]),
+              Message(role="tool", tool_results=[ToolResult("c1", "write_file", "ok")])])
+    replayed = client.chat_calls[1]["messages"][1]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(replayed) == {"path": "a.py", "content": "line one\nline two"}

@@ -14,13 +14,14 @@ from modulus.core.resources.tool import ToolSpec
 def _parse_arguments(raw: str | None) -> dict[str, Any] | None:
     if not raw:
         return {}
+    # strict=False: models put raw newlines and tabs inside strings (a file's content, say)
     try:
-        parsed = json.loads(raw)
+        parsed = json.loads(raw, strict=False)
     except json.JSONDecodeError:
         # vLLM's streaming tool parsers sometimes repeat the closing brace ('{"path": "a.py"}}'):
         # keep the first complete JSON object when what follows it is only stray braces
         try:
-            parsed, end = json.JSONDecoder().raw_decode(raw.strip())
+            parsed, end = json.JSONDecoder(strict=False).raw_decode(raw.strip())
         except json.JSONDecodeError:
             return None
         if raw.strip()[end:].strip(" \n\t}"):
