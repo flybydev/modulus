@@ -163,7 +163,7 @@ class ModulusTerminalApp(App[bool]):
         self._orig_console = chat.console
         self._proxy_console = _TextualConsoleProxy(self, chat.console)
         self._interrupted_at: float = 0.0
-        self._question_lock = threading.Lock()
+        self._question_lock = getattr(chat, "_input_lock", None) or threading.RLock()
         self._question_buf: str = ""
         self._busy_lock = threading.Lock()
         self._worker_busy = False
@@ -643,6 +643,22 @@ class ModulusTerminalApp(App[bool]):
             self.query_one("#transcript", RichLog).scroll_page_down()
             return
 
+        # Switch tasks with Alt+Left / Alt+Right (works even while a task has a pending question)
+        if event.key == "alt+left":
+            event.stop()
+            task = self.chat.tasks.previous()
+            self.focus_task(task.id)
+            return
+        if event.key == "alt+right":
+            event.stop()
+            task = self.chat.tasks.next()
+            self.focus_task(task.id)
+            return
+
+        # Allow Ctrl+Q to reach Textual's action_quit binding even when a question is pending
+        if event.key == "ctrl+q":
+            return
+
         # Handle pending ask_user question
         if self._pending_question is not None:
             event.stop()
@@ -661,18 +677,6 @@ class ModulusTerminalApp(App[bool]):
                 empty = not self.chat._draft
             if not self._worker_busy and empty:
                 self._begin_quit()
-            return
-
-        # Switch tasks with Alt+Left / Alt+Right
-        if event.key == "alt+left":
-            event.stop()
-            task = self.chat.tasks.previous()
-            self.focus_task(task.id)
-            return
-        if event.key == "alt+right":
-            event.stop()
-            task = self.chat.tasks.next()
-            self.focus_task(task.id)
             return
 
         # Translate key to sequence for InputMixin._feed_key

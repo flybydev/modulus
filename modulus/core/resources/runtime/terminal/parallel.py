@@ -300,6 +300,8 @@ class ParallelMixin:
                         task.elapsed = elapsed
                         task.error = str(e)
                         task.doing = "error"
+                if getattr(self.reports, "_last_state", None) in ("working", "blocked"):
+                    self._update_task_reports()
                 if self._textual_app is None:
                     self.console.print(
                         Text(f"\n✕ [parallel #{pid}] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red")

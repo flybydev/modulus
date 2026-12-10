@@ -765,6 +765,27 @@ def test_focus_task_while_streaming_shows_every_line_exactly_once():
 
             t2 = chat.tasks.new("streaming task")
             c2 = _TaskConsole(chat, t2)
+            # Deterministic race: a worker prints to focused task 2 (appending to
+            # task.transcript and queuing _TranscriptWrite on Textual's message queue),
+            # then focus_task repaints BEFORE the queued _TranscriptWrite is handled.
+            # Without generation filtering, STALE-RACE-LINE would appear twice.
+            app.focus_task(t2.id)
+            await pilot.pause(0.05)
+            race_posted = threading.Event()
+
+            def _post_race_line():
+                c2.print(Text("STALE-RACE-LINE"))
+                race_posted.set()
+
+            race_th = threading.Thread(target=_post_race_line, daemon=True)
+            race_th.start()
+            assert race_posted.wait(timeout=2.0)
+            race_th.join(timeout=2.0)
+            # Repaint immediately before awaiting pilot.pause(), while _TranscriptWrite is still queued
+            app.focus_task(t2.id)
+            await pilot.pause(0.05)
+            assert _richlog_text(app).count("STALE-RACE-LINE") == 1
+
             total = 80
             started = threading.Event()
             done = threading.Event()
@@ -892,31 +913,47 @@ def test_textual_two_tasks_asking_at_once_route_answers_independently():
 
             th1 = threading.Thread(target=_w1, daemon=True)
             th2 = threading.Thread(target=_w2, daemon=True)
+            # Task 1 asks strictly first
             th1.start()
-            th2.start()
-
             deadline = time.monotonic() + 2.0
-            while (t1.status != "waiting" or t2.status != "waiting") and time.monotonic() < deadline:
+            while t1.status != "waiting" and time.monotonic() < deadline:
                 await pilot.pause(0.02)
-            assert t1.status == "waiting" and t2.status == "waiting"
+            assert t1.status == "waiting"
+
+            # Task 2 asks second while task 1 is focused
+            th2.start()
+            deadline = time.monotonic() + 2.0
+            while t2.status != "waiting" and time.monotonic() < deadline:
+                await pilot.pause(0.02)
+            assert t2.status == "waiting"
             await pilot.pause(0.05)
 
-            # Task 1 is focused: sees Question 1, answers '2' -> "Beta"
-            assert "Question for task 1?" in _export_screen_text(app)
-            await pilot.press("2")
-            await pilot.pause(0.05)
-            assert done1.wait(timeout=2.0)
-            assert ans1 == ["Beta"]
-            assert not done2.is_set()
+            # While task 1 is focused, task 1's question is shown and task 2's never appears
+            screen1 = _export_screen_text(app)
+            assert "Question for task 1?" in screen1
+            assert "Question for task 2?" not in screen1
 
-            # Switch to task 2: sees Question 2, answers '1' -> "Gamma"
+            # Switch to task 2 and answer task 2 FIRST (out of arrival order)
             await pilot.press("alt+right")
             await pilot.pause(0.05)
+            assert chat.tasks.focused == 2
             assert "Question for task 2?" in _export_screen_text(app)
             await pilot.press("1")
             await pilot.pause(0.05)
             assert done2.wait(timeout=2.0)
             assert ans2 == ["Gamma"]
+            assert not done1.is_set()
+            assert t1.status == "waiting"
+
+            # Switch back to task 1 and answer task 1 ('2' -> "Beta")
+            await pilot.press("alt+left")
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == 1
+            assert "Question for task 1?" in _export_screen_text(app)
+            await pilot.press("2")
+            await pilot.pause(0.05)
+            assert done1.wait(timeout=2.0)
+            assert ans1 == ["Beta"]
             th1.join(timeout=2.0)
             th2.join(timeout=2.0)
 
@@ -1004,14 +1041,112 @@ def test_textual_quit_while_task_2_waits_raises_no_one_to_ask():
                 await pilot.pause(0.02)
             assert t2.status == "waiting"
 
-            # Quit while task 1 is focused and task 2 is waiting
+            # Quit via Ctrl+Q while task 1 is focused and task 2 is waiting
             t0 = time.monotonic()
-            app._begin_quit()
+            await pilot.press("ctrl+q")
             await pilot.pause(0.05)
 
             assert worker_done.wait(timeout=2.0)
             th.join(timeout=2.0)
             assert time.monotonic() - t0 < 2.0
             assert len(exc_box) == 1 and isinstance(exc_box[0], NoOneToAsk)
+        assert app.return_value is True
+        assert not app.is_running
 
     _run_with_timeout(_run, timeout=10.0)
+
+
+def test_textual_multiple_questions_on_one_task_keeps_waiting_until_all_answered():
+    """Answering the first of two queued questions on one task shows the second and keeps status='waiting'."""
+    import io
+
+    from modulus.core.resources.runtime.terminal_protocols import TerminalReports
+
+    async def _run():
+        chat = _make_demo_chat(120, 30)
+        osc_buf = io.StringIO()
+        osc_buf.isatty = lambda: True  # type: ignore[method-assign]
+        chat.reports = TerminalReports(stream=osc_buf, title="Modulus")
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause(0.05)
+
+            t2 = chat.tasks.new("two-question task")
+            t2.status = "running"
+            ans_a: list[str] = []
+            ans_b: list[str] = []
+            done_a = threading.Event()
+            done_b = threading.Event()
+
+            def _qa():
+                ans_a.append(chat._make_task_asker(t2)("First question?", ["Yes", "No"]))
+                done_a.set()
+
+            def _qb():
+                ans_b.append(chat._make_task_asker(t2)("Second question?", ["Allow", "Deny"]))
+                done_b.set()
+
+            th_a = threading.Thread(target=_qa, daemon=True)
+            th_b = threading.Thread(target=_qb, daemon=True)
+            th_a.start()
+            deadline = time.monotonic() + 2.0
+            while len(t2.questions) < 1 and time.monotonic() < deadline:
+                await pilot.pause(0.02)
+            th_b.start()
+            deadline = time.monotonic() + 2.0
+            while len(t2.questions) < 2 and time.monotonic() < deadline:
+                await pilot.pause(0.02)
+            assert len(t2.questions) == 2
+
+            # Focus task 2 and answer the first question
+            await pilot.press("alt+right")
+            await pilot.pause(0.05)
+            assert "First question?" in _export_screen_text(app)
+            await pilot.press("1")
+            await pilot.pause(0.05)
+            assert done_a.wait(timeout=2.0)
+            assert ans_a == ["Yes"]
+
+            # Second question is still queued: task 2 must remain 'waiting'
+            assert t2.status == "waiting"
+            assert "Second question?" in _export_screen_text(app)
+
+            # Answer second question: task 2 transitions back to 'running'
+            await pilot.press("2")
+            await pilot.pause(0.05)
+            assert done_b.wait(timeout=2.0)
+            assert ans_b == ["Deny"]
+            assert t2.status == "running"
+            th_a.join(timeout=2.0)
+            th_b.join(timeout=2.0)
+
+    _run_with_timeout(_run, timeout=15.0)
+
+
+def test_textual_osc_blocked_survives_focused_activity_and_clears_on_bg_done():
+    """OSC 'blocked' is not overwritten by focused task activity, and clears when bg task finishes."""
+    import io
+
+    from modulus.core.resources.runtime.terminal_protocols import TerminalReports
+
+    chat = _make_demo_chat(120, 30)
+    osc_buf = io.StringIO()
+    osc_buf.isatty = lambda: True  # type: ignore[method-assign]
+    chat.reports = TerminalReports(stream=osc_buf, title="Modulus")
+
+    t2 = chat.tasks.new("bg waiting")
+    t2.status = "waiting"
+    chat._update_task_reports()
+    assert "a task needs you" in osc_buf.getvalue()
+
+    # Focused task's Activity proxy must not overwrite 'blocked' while task 2 is waiting
+    osc_buf.seek(0)
+    osc_buf.truncate(0)
+    proxy = chat._task_reports_proxy()
+    proxy.status("working", "coder is working")
+    assert osc_buf.getvalue() == ""
+
+    # Once task 2 finishes and no tasks remain running/waiting, _update_task_reports emits idle
+    t2.status = "done"
+    chat._update_task_reports()
+    assert "idle" in osc_buf.getvalue()

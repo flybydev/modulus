@@ -297,6 +297,10 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         if app is not None:
             app.cancel_task_questions(task_id)
 
+    def _any_task_waiting(self) -> bool:
+        with self._input_lock:
+            return any(t.status == "waiting" for t in self.tasks.tasks.values())
+
     def _update_task_reports(self) -> None:
         """Update OSC 7501 status and OSC 0 window title from all tasks' states."""
         with self._input_lock:
@@ -307,6 +311,18 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             self.reports.status("working", "Working", force=True)
         else:
             self.reports.status("idle", "Ready", force=True)
+
+    def _task_reports_proxy(self):
+        """Guard Activity's reports so a running task never overwrites another task's blocked status."""
+        chat = self
+
+        class _Proxy:
+            def status(self, state: str, message: str = "", **kwargs) -> None:
+                if state != "blocked" and chat._any_task_waiting():
+                    return
+                chat.reports.status(state, message, **kwargs)
+
+        return _Proxy()
 
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
@@ -339,7 +355,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                         task.questions.remove(asked)
                     except ValueError:
                         pass
-                    if task.status == "waiting":
+                    if task.status == "waiting" and not task.questions:
                         task.status = prev_status if prev_status == "running" else "running"
                         task.doing = "working"
                 self._update_task_reports()
@@ -426,13 +442,13 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         app = self._textual_app
         is_focused = task.id == self.tasks.focused
         input_box = app._snapshot_input if (app is not None and is_focused) else None
-        reports = self.reports if is_focused else None
+        reports = self._task_reports_proxy() if is_focused else None
         activity = Activity(task_console, self.show_thinking, reports, input_box=input_box)
         task.activity = activity
         if is_focused:
             with self._input_lock:
                 self._in_watch = True
-            self.reports.status("working", "Working", force=True)
+            self._update_task_reports()
 
         def on_event(ev: dict[str, Any]) -> None:
             activity.on_event(ev)
@@ -480,7 +496,17 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                 task.result = (event.response or "").strip()
                 task.doing = "done"
         self._count(activity, task=task)
-        self.print_reply(event, activity, console=task_console, report_status=(task.id == self.tasks.focused))
+        waiting = self._any_task_waiting()
+        with self._input_lock:
+            others_running = any(t.status == "running" for t in self.tasks.tasks.values())
+        report_done = task.id == self.tasks.focused and not waiting and not others_running
+        self.print_reply(event, activity, console=task_console, report_status=report_done)
+        if not report_done and (
+            task.id == self.tasks.focused
+            or waiting
+            or getattr(self.reports, "_last_state", None) in ("working", "blocked")
+        ):
+            self._update_task_reports()
         return event
 
     # ---------- spending ----------
