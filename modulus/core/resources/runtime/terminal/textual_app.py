@@ -675,6 +675,22 @@ class ModulusTerminalApp(App[bool]):
         else:
             live_area.update(self._render_idle_bottom())
 
+    def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
+        # Forward wheel events that bubble past #bottom-dock / #live-area to #transcript.
+        try:
+            self.query_one("#transcript", RichLog).scroll_up()
+            event.stop()
+        except Exception:
+            pass
+
+    def on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
+        # Forward wheel events that bubble past #bottom-dock / #live-area to #transcript.
+        try:
+            self.query_one("#transcript", RichLog).scroll_down()
+            event.stop()
+        except Exception:
+            pass
+
     def on_paste(self, event: events.Paste) -> None:
         event.stop()
         text = event.text or ""

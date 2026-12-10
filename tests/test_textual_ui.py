@@ -479,8 +479,8 @@ def test_textual_question_single_key_number_selection():
     _run_with_timeout(_run, timeout=10.0)
 
 
-def test_textual_hides_internal_scrollbar_and_disables_mouse(monkeypatch):
-    """#transcript hides Textual's scrollbar (avoiding double scrollbars) and run() passes mouse=False."""
+def test_textual_hides_internal_scrollbar_and_enables_mouse(monkeypatch):
+    """#transcript hides Textual's scrollbar (avoiding double scrollbars) and run() enables mouse scrolling."""
     async def _run():
         chat = _make_demo_chat(120, 24)
         app = ModulusTerminalApp(chat)
@@ -505,7 +505,65 @@ def test_textual_hides_internal_scrollbar_and_disables_mouse(monkeypatch):
     chat = _make_demo_chat(120, 24)
     chat.interactive = True
     chat.run()
-    assert seen["kwargs"].get("mouse") is False
+    assert seen["kwargs"].get("mouse", True) is True
+
+
+def test_textual_mouse_scroll_scrolls_transcript_not_history():
+    """Mouse wheel events scroll #transcript (even over the bottom dock) and never browse chat history."""
+    async def _run():
+        chat = _make_demo_chat(120, 24)
+        chat._record_history("older prompt", persist=False)
+        chat._record_history("latest prompt", persist=False)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 24)) as pilot:
+            await pilot.pause(0.05)
+            for i in range(80):
+                app.write_transcript(f"output line {i}")
+            await pilot.pause(0.1)
+            log = app.query_one("#transcript")
+            bottom_y = log.scroll_y
+            assert bottom_y > 0
+
+            # Scroll up while hovering over the transcript
+            await pilot.hover("#transcript")
+            await pilot.mouse_down("#transcript")
+            from textual import events as textual_events
+            log.post_message(
+                textual_events.MouseScrollUp(
+                    log, 5, 5, 0, 0, 0, False, False, False
+                )
+            )
+            await pilot.pause(0.1)
+            after_up = log.scroll_y
+            assert after_up < bottom_y
+            assert chat._history_idx is None
+            assert chat._draft == ""
+
+            # Scroll up while hovering over the bottom input dock (bubbles to app)
+            live_area = app.query_one("#live-area")
+            live_area.post_message(
+                textual_events.MouseScrollUp(
+                    live_area, 5, 0, 0, 0, 0, False, False, False
+                )
+            )
+            await pilot.pause(0.1)
+            after_dock_up = log.scroll_y
+            assert after_dock_up < after_up
+            assert chat._history_idx is None
+            assert chat._draft == ""
+
+            # Scroll down over the bottom input dock
+            live_area.post_message(
+                textual_events.MouseScrollDown(
+                    live_area, 5, 0, 0, 0, 0, False, False, False
+                )
+            )
+            await pilot.pause(0.1)
+            assert log.scroll_y > after_dock_up
+            assert chat._history_idx is None
+            assert chat._draft == ""
+
+    _run_with_timeout(_run, timeout=10.0)
 
 
 def test_textual_history_navigation_and_persistence(tmp_path, monkeypatch):
