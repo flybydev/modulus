@@ -100,17 +100,18 @@ class TaskRunnerMixin:
                 return
             for t in items:
                 status = t.status
-                elapsed = (
+                elapsed: float | None = (
                     time.monotonic() - t.started
-                    if status in ("running", "waiting")
-                    else (t.elapsed if t.elapsed is not None else 0.0)
+                    if status in ("running", "waiting") and t.started
+                    else t.elapsed
                 )
                 style = "cyan" if status in ("running", "waiting") else ("green" if status == "done" else "red")
                 icon = "⏺" if status in ("running", "waiting", "done") else "✕"
                 title = clip(t.title or "(untitled)", 72)
                 doing = f" · {t.doing}" if status in ("running", "waiting") and t.doing else ""
+                time_part = f" {duration(elapsed)}" if elapsed is not None else ""
                 self.console.print(
-                    Text(f"  {icon} #{t.id} [{status} {duration(elapsed)}{doing}] {title}", style=style)
+                    Text(f"  {icon} #{t.id} [{status}{time_part}{doing}] {title}", style=style)
                 )
             return
 
@@ -357,10 +358,19 @@ class TaskRunnerMixin:
             status = record.status
             if status == "done":
                 out = str(record.data.get("output") or "")
+                started = record.data.get("started")
+                finished = record.data.get("finished") or record.data.get("updated")
+                rec_elapsed: float | None = None
+                if (
+                    isinstance(started, (int, float))
+                    and isinstance(finished, (int, float))
+                    and finished > started
+                ):
+                    rec_elapsed = float(finished) - float(started)
                 with self._input_lock:
                     if task.status == "idle":
                         task.status = "done"
-                        task.elapsed = 0.0
+                        task.elapsed = rec_elapsed
                         task.doing = "done"
                         task.result = out
                     task.spent["cost"] = max(float(task.spent.get("cost") or 0.0), float(record.data.get("cost") or 0.0))

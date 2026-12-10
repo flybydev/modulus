@@ -509,7 +509,8 @@ class Activity:
             for t in tasks[p_start:p_end]:
                 tid = t.get("id")
                 t_status = t.get("status", "idle")
-                t_elapsed = duration(float(t.get("elapsed", 0.0)))
+                raw_elapsed = t.get("elapsed")
+                t_elapsed = duration(float(raw_elapsed)) if raw_elapsed is not None else ""
                 if t_status == "running":
                     glyph, g_style = "●", "cyan"
                 elif t_status == "waiting":
@@ -532,7 +533,8 @@ class Activity:
                 elif t_status == "waiting":
                     row.append("[needs approval] ", style=g_style)
                 else:
-                    row.append(f"[{t_status} {t_elapsed}{t_doing}] ", style=g_style)
+                    time_part = f" {t_elapsed}" if t_elapsed else ""
+                    row.append(f"[{t_status}{time_part}{t_doing}] ", style=g_style)
                 label = (t.get("title") or t.get("prompt") or "").replace("\n", " ")
                 if label:
                     row.append(clip(label, w_p), style="" if is_sel else "dim")

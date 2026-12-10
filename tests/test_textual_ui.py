@@ -1392,3 +1392,73 @@ def test_textual_task_2_queued_followup_runs_in_same_session_without_recording_l
             assert t2.session_id not in recorded_ids
 
     _run_with_timeout(_run, timeout=15.0)
+
+
+def test_quit_confirms_when_other_task_is_running(tmp_path):
+    """Ctrl+D and /quit ask once when another task is working; 'no' keeps running, 'yes' exits and pauses it."""
+    from modulus.core.runs import RunStore
+
+    store = RunStore(tmp_path, "coder")
+    t2_started = threading.Event()
+    t2_paused = threading.Event()
+    rec_holder: list = []
+
+    def _push(node, text, session_id, on_event, event):
+        rec = store.create("run-quit-p2", node, text, session_id)
+        rec_holder.append(rec)
+        t2_started.set()
+        event.cancel.wait(timeout=5.0)
+        if event.cancel.is_set():
+            rec.set(status="paused")
+            event.error = {"stopped": True, "message": "Stopped by user"}
+            t2_paused.set()
+
+    async def _run():
+        chat = _make_demo_chat(120, 30)
+        chat.source.deployment.name = "coder"
+        chat.source.deployment.push = _push
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause(0.05)
+
+            # Task 1 is idle and focused; start task 2 in the background
+            chat.parallel_command("long running task")
+            assert t2_started.wait(timeout=3.0)
+            t2 = chat.tasks.tasks[2]
+            assert chat.tasks.focused == 1
+            assert t2.status == "running"
+
+            # Ctrl+D while task 1 is idle and task 2 is running -> shows confirmation prompt
+            await pilot.press("ctrl+d")
+            await pilot.pause(0.05)
+            assert app.is_running
+            assert app._pending_question is not None
+            assert "1 task is working" in app._pending_question["question"]
+            assert app._pending_question["choices"] == ["yes", "no"]
+
+            # Answer "no" -> dismisses prompt, app stays open, task 2 keeps running
+            await pilot.press("2")
+            await pilot.pause(0.05)
+            assert app.is_running
+            assert app._pending_question is None
+            assert t2.status == "running"
+            assert not t2.event.cancel.is_set()
+
+            # /quit while task 2 is still running -> shows confirmation prompt again
+            for ch in "/quit":
+                await pilot.press(ch)
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            assert app.is_running
+            assert app._pending_question is not None
+            assert "1 task is working" in app._pending_question["question"]
+
+            # Answer "yes" -> exits and cancels/pauses task 2 so its run is resumable
+            await pilot.press("1")
+            await pilot.pause(0.1)
+
+        assert app._user_quit is True
+        assert t2_paused.wait(timeout=3.0)
+        assert rec_holder and store.get(rec_holder[0].id).status == "paused"
+
+    _run_with_timeout(_run, timeout=15.0)

@@ -227,6 +227,8 @@ class ModulusTerminalApp(App[bool]):
 
     @property
     def _pending_question(self) -> dict[str, Any] | None:
+        if getattr(self, "_quit_confirm", None) is not None:
+            return self._quit_confirm
         q = self._task_questions()
         return q[0] if q else None
 
@@ -425,13 +427,25 @@ class ModulusTerminalApp(App[bool]):
 
     def _resolve_pending_question(self, answer: str) -> None:
         """Answer the focused task's current question and advance to its next queued question."""
+        confirm_quit: bool | None = None
         with self._question_lock:
-            q = self._task_questions()
-            if not q:
-                return
-            asked = q.popleft()
-            asked["answer"] = answer
-            self._question_buf = ""
+            if getattr(self, "_quit_confirm", None) is not None:
+                self._quit_confirm = None
+                self._question_buf = ""
+                confirm_quit = answer.strip().lower() in ("yes", "y")
+            else:
+                q = self._task_questions()
+                if not q:
+                    return
+                asked = q.popleft()
+                asked["answer"] = answer
+                self._question_buf = ""
+        if confirm_quit is not None:
+            if confirm_quit:
+                self._begin_quit()
+            else:
+                self._refresh_bottom()
+            return
         asked["done"].set()
         self._refresh_bottom()
 
@@ -487,8 +501,36 @@ class ModulusTerminalApp(App[bool]):
             if done is not None:
                 done.set()
 
+    def _working_task_count(self) -> int:
+        chat = getattr(self, "chat", None)
+        if chat is None or not hasattr(chat, "tasks"):
+            return 0
+        return sum(
+            1
+            for t in list(chat.tasks.tasks.values())
+            if t.status in ("running", "waiting") or t.id in self._busy_tasks
+        )
+
+    def _request_quit(self) -> None:
+        """Ask once before quitting if any task is still working; otherwise quit immediately."""
+        working = self._working_task_count()
+        if working == 0:
+            self._begin_quit()
+            return
+        noun = "1 task is" if working == 1 else f"{working} tasks are"
+        pronoun = "it" if working == 1 else "them"
+        with self._question_lock:
+            self._quit_confirm = {
+                "question": f"{noun} working; quit and pause {pronoun}?",
+                "choices": ["yes", "no"],
+                "done": threading.Event(),
+            }
+            self._question_buf = ""
+        self._refresh_bottom()
+
     def _begin_quit(self) -> None:
         """Mark an intentional quit, cancel all active runs and pending questions, and exit."""
+        self._quit_confirm = None
         self._user_quit = True
         if self._active_event is not None:
             self._active_event.cancel.set()
@@ -689,7 +731,7 @@ class ModulusTerminalApp(App[bool]):
             with self.chat._input_lock:
                 empty = not self.chat._draft
             if not self._worker_busy and empty:
-                self._begin_quit()
+                self._request_quit()
             return
 
         # Translate key to sequence for InputMixin._feed_key
@@ -849,7 +891,7 @@ class ModulusTerminalApp(App[bool]):
             self.open_dashboard()
             return
         if text.lower() in ("/quit", "/exit", "/q"):
-            self._begin_quit()
+            self._request_quit()
             return
 
         target = task if task is not None else self.chat.tasks.current

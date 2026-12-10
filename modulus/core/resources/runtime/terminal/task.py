@@ -185,11 +185,11 @@ class TaskManager:
             for tid in sorted(self.tasks):
                 task = self.tasks[tid]
                 if task.elapsed is not None:
-                    elapsed = task.elapsed
+                    elapsed: float | None = task.elapsed
                 elif task.started:
                     elapsed = max(0.0, now - task.started)
                 else:
-                    elapsed = 0.0
+                    elapsed = None
                 rows.append({
                     "id": task.id,
                     "title": task.title,

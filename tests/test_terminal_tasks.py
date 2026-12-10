@@ -660,3 +660,71 @@ def test_resumed_unfinished_task_2_can_ask_question_and_get_answer(tmp_path, mon
     assert t2.status == "done"
     assert t2.result == "resumed with yes"
     assert steering_active == [True]
+
+
+def test_restored_finished_task_elapsed_shows_real_duration_or_omits_time(tmp_path, monkeypatch):
+    """Restored finished tasks show their real elapsed time from the run record, or omit time instead of 0s."""
+    from io import StringIO
+
+    from rich.console import Console
+
+    from modulus.core.resources.runtime.terminal.activity import Activity
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.runs import RunStore
+    from modulus.core.sessions import record_session
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+
+    store = RunStore(tmp_path, "coder")
+    base_sid = "sess-elapsed"
+    record_session(
+        "coder",
+        str(tmp_path),
+        base_sid,
+        "main",
+        tasks=[
+            {"id": 1, "session_id": base_sid, "title": "main"},
+            {"id": 2, "session_id": f"{base_sid}-p2", "title": "twelve sec task"},
+            {"id": 3, "session_id": f"{base_sid}-p3", "title": "zero sec task"},
+        ],
+    )
+
+    # Task 2: finished in 12s
+    r2 = store.create("run-elapsed-2", "chat", "twelve sec task", f"{base_sid}-p2")
+    r2.set(status="done", output="ok 2", started=1000.0, finished=1012.0, updated=1012.0)
+
+    # Task 3: finished with no duration (started == finished)
+    r3 = store.create("run-elapsed-3", "chat", "zero sec task", f"{base_sid}-p3")
+    r3.set(status="done", output="ok 3", started=1000.0, finished=1000.0, updated=1000.0)
+
+    class _Dep:
+        name = "coder"
+        run_store = store
+
+        def new_event(self, node):
+            return SimpleNamespace(cancel=threading.Event(), max_cost=None, error=None, response=None)
+
+    chat = TerminalChat(SimpleNamespace(deployment=_Dep()), node="chat")
+    chat.session_id = base_sid
+    chat.tasks.tasks[1].session_id = base_sid
+    chat._restore_tasks()
+
+    t2 = chat.tasks.tasks[2]
+    t3 = chat.tasks.tasks[3]
+    assert t2.status == "done"
+    assert t2.elapsed == 12.0
+    assert t3.status == "done"
+    assert t3.elapsed is None
+
+    buf = StringIO()
+    con = Console(file=buf, width=100, force_terminal=False, color_system=None)
+    act = Activity(con)
+    for part in act._render_input_chrome(
+        ("", [], None, {"tasks": chat.tasks.snapshot(), "focused_task": 1})
+    ):
+        con.print(part)
+    rendered = buf.getvalue()
+    assert "[done 12s]" in rendered
+    assert "[done] " in rendered
+    assert "[done 0s]" not in rendered
