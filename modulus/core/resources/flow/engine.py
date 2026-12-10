@@ -230,25 +230,27 @@ class Flow:
 
         def deliver(name: str, targets: list[str], text: str, entry: dict[str, Any], error: bool = False) -> list[str]:
             delivered = []
+            max_rounds = self.config.max_rounds
             for target in targets:
                 if target not in self.config.steps:
                     continue
-                if (name, target) in self.loops:
-                    count = loop_counts.get((name, target), 0)
-                    max_rounds = self.config.max_rounds
-                    # A sibling that already ran in this parallel batch hasn't called finish() yet,
-                    # so its run count is one behind until its turn to finish.
-                    target_runs = runs.get(target, 0) + (1 if target in in_batch else 0)
-                    if count + 1 >= max_rounds or target_runs >= max_rounds:
-                        entry["dropped"].append(target)
-                        # The first loop to run out of rounds goes to on_max_rounds, if the flow has one
-                        fallback = self.config.on_max_rounds
-                        if fallback in self.config.steps and not gave_up and fallback != name:
-                            gave_up.append(name)
-                            pending.setdefault(fallback, []).append(Arrival(name, text))
-                            delivered.append(fallback)
-                            entry["gave_up"] = fallback
-                        continue
+                # A sibling that already ran in this parallel batch hasn't called finish() yet,
+                # so its run count is one behind until its turn to finish.
+                target_runs = runs.get(target, 0) + (1 if target in in_batch else 0)
+                is_loop = (name, target) in self.loops
+                count = loop_counts.get((name, target), 0) if is_loop else 0
+                if target_runs >= max_rounds or (is_loop and count + 1 >= max_rounds):
+                    entry["dropped"].append(target)
+                    # The first edge to hit max_rounds goes to on_max_rounds, if the flow has one
+                    fallback = self.config.on_max_rounds
+                    fallback_runs = runs.get(fallback, 0) + (1 if fallback in in_batch else 0) if fallback else 0
+                    if fallback in self.config.steps and not gave_up and fallback != name and fallback_runs < max_rounds:
+                        gave_up.append(name)
+                        pending.setdefault(fallback, []).append(Arrival(name, text))
+                        delivered.append(fallback)
+                        entry["gave_up"] = fallback
+                    continue
+                if is_loop:
                     loop_counts[(name, target)] = count + 1
                     invariant(
                         loop_counts[(name, target)] < self.config.max_rounds,
