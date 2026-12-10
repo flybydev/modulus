@@ -553,11 +553,11 @@ def test_dashboard_total_cost_excludes_finished_tasks():
     running_c = tasks.new("still running")
 
     done_a.status = "done"
-    done_a.activity = SimpleNamespace(cost=1.25, input_tokens=100, output_tokens=50)
+    done_a.spent = {"cost": 1.25, "input": 100, "output": 50}
     done_b.status = "failed"
-    done_b.activity = SimpleNamespace(cost=2.50, input_tokens=200, output_tokens=75)
+    done_b.spent = {"cost": 2.50, "input": 200, "output": 75}
     running_c.status = "running"
-    running_c.activity = SimpleNamespace(cost=0.75, input_tokens=60, output_tokens=30)
+    running_c.spent = {"cost": 0.75, "input": 60, "output": 30}
 
     chat = SimpleNamespace(
         tasks=tasks,
