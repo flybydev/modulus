@@ -177,7 +177,7 @@ class ModulusTerminalApp(App[bool]):
         self._last_reflow_width: int = 0
 
     def compose(self) -> ComposeResult:
-        yield RichLog(
+        log = RichLog(
             id="transcript",
             highlight=False,
             markup=False,
@@ -185,6 +185,10 @@ class ModulusTerminalApp(App[bool]):
             wrap=True,
             min_width=1,
         )
+        # Keep keyboard focus off RichLog so ScrollView's up/down bindings never
+        # hijack input history or cursor movement when the user clicks the pane.
+        log.can_focus = False
+        yield log
         with Vertical(id="bottom-dock"):
             yield Static("", id="live-area")
 

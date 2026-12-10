@@ -466,9 +466,59 @@ class InputMixin:
                 if activity is not None:
                     activity.show_thinking = self.show_thinking
 
+    def _history_path(self) -> Path | None:
+        """Path to the persistent input history file for this deployment."""
+        dep = getattr(self, "deployment", None)
+        name = getattr(dep, "name", "") if dep is not None else ""
+        if not name:
+            return None
+        home = Path(os.environ.get("MODULUS_HOME") or (Path.home() / ".modulus"))
+        return home / "history" / f"{name}.txt"
+
+    def _load_history(self, limit: int = 500) -> list[str]:
+        """Load persisted input history (prompt_toolkit FileHistory format)."""
+        path = self._history_path()
+        if path is None or not path.is_file():
+            return []
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        entries: list[str] = []
+        current: list[str] = []
+        for line in raw.splitlines():
+            if line.startswith("+"):
+                current.append(line[1:])
+            else:
+                if current:
+                    msg = "\n".join(current).strip()
+                    if msg and (not entries or entries[-1] != msg):
+                        entries.append(msg)
+                    current = []
+        if current:
+            msg = "\n".join(current).strip()
+            if msg and (not entries or entries[-1] != msg):
+                entries.append(msg)
+        return entries[-limit:] if len(entries) > limit else entries
+
+    def _append_history(self, msg: str) -> None:
+        """Append one entry to the persistent input history file (FileHistory format)."""
+        path = self._history_path()
+        if path is None:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+            body = "\n".join("+" + ln for ln in msg.splitlines())
+            with path.open("a", encoding="utf-8") as f:
+                f.write(f"\n# {stamp}\n{body}\n")
+        except OSError:
+            pass
+
     def _record_history(self, msg: str) -> None:
         if msg and (not self._history or self._history[-1] != msg):
             self._history.append(msg)
+            self._append_history(msg)
         self._history_idx = None
         self._history_saved = ""
 

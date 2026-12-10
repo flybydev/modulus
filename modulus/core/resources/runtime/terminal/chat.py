@@ -76,7 +76,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._btw_seq: int = 0
         self._active_activity: Activity | None = None
         self._cursor: int = 0
-        self._history: list[str] = []
+        self._history: list[str] = self._load_history()
         self._history_idx: int | None = None
         self._history_saved: str = ""
         self._slash_idx: int = 0

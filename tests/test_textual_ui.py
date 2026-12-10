@@ -525,3 +525,68 @@ def test_textual_hides_internal_scrollbar_and_disables_mouse(monkeypatch):
     chat.interactive = True
     chat.run()
     assert seen["kwargs"].get("mouse") is False
+
+
+def test_textual_history_navigation_and_persistence(tmp_path, monkeypatch):
+    """Up/Down arrows cycle through current and persisted message history even if #transcript is clicked/focused."""
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path))
+    hist_dir = tmp_path / "history"
+    hist_dir.mkdir(parents=True, exist_ok=True)
+    (hist_dir / "coder.txt").write_text(
+        "# 2026-01-01 00:00:00\n+from previous session\n\n",
+        encoding="utf-8",
+    )
+
+    async def _run():
+        chat = _make_demo_chat(120, 24)
+        chat.handle = lambda text: True
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 24)) as pilot:
+            await pilot.pause(0.05)
+            log = app.query_one("#transcript")
+            assert log.can_focus is False
+
+            # Submit two messages
+            for ch in "first message":
+                await pilot.press(ch)
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+
+            for ch in "second message":
+                await pilot.press(ch)
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+
+            # Clicking the transcript must not steal focus or Up/Down keys
+            await pilot.click("#transcript")
+            await pilot.pause(0.05)
+
+            await pilot.press("up")
+            await pilot.pause(0.05)
+            assert chat._draft == "second message"
+
+            await pilot.press("up")
+            await pilot.pause(0.05)
+            assert chat._draft == "first message"
+
+            await pilot.press("up")
+            await pilot.pause(0.05)
+            assert chat._draft == "from previous session"
+
+            await pilot.press("down")
+            await pilot.pause(0.05)
+            assert chat._draft == "first message"
+
+            await pilot.press("down")
+            await pilot.pause(0.05)
+            assert chat._draft == "second message"
+
+            await pilot.press("down")
+            await pilot.pause(0.05)
+            assert chat._draft == ""
+
+    _run_with_timeout(_run, timeout=10.0)
+
+    # A fresh session loads the messages recorded above from disk
+    chat2 = _make_demo_chat(120, 24)
+    assert chat2._history[-3:] == ["from previous session", "first message", "second message"]
