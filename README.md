@@ -163,15 +163,16 @@ In the chat:
 | `/cost` | What this chat has cost so far, by agent, with tokens in and out. |
 | `/trace` | Every step of the last reply: inputs, tool calls and results, warnings, routes. |
 | `/runs`, `/resume` | Requests that were stopped or failed part way, and carrying one on from where it stopped. |
-| `/parallel` | Run a task in the background alongside the current chat, and switch between parallel task views. |
+| `/task` | Work on several identical tasks in one chat, each with its own conversation, transcript, approvals, and follow-ups. Start one with `/task new [title]` or `/parallel <prompt>`, and switch with `Alt+Left`/`Alt+Right`, `Down` then `Enter`, or `/task <n>`. |
+| `/parallel` | List all tasks (`/parallel`), start a new task immediately (`/parallel <prompt>`), focus one (`/parallel #id`), stop one (`/parallel stop #id`), or dismiss finished ones (`/parallel clear`). |
 | `/btw` | Ask a quick side question without disturbing the main conversation. |
 | `/dashboard` | Open a fullscreen TUI dashboard showing machine telemetry, models/costs, and active tasks. |
 | `/sessions` | List, switch, rename, or delete saved sessions. |
 | `/compact` | Shorten the conversation history on demand. |
 | `/thinking` | Toggle showing the models' thinking in full (default) or only how long they thought. |
-| `/new` | Start a new conversation. |
+| `/new` | Start a new conversation for the focused task. |
 
-The conversation is kept on disk for a week, so `--continue` picks up where you left off, even after a restart. With `-p`, nobody is there to approve commands, so commands that would ask aren't run, and a `@plan` request answers with its plan.
+The conversation and its tasks are kept on disk for a week, so `--continue` and `--resume` bring back every task, even after a restart. With `-p`, nobody is there to approve commands, so commands that would ask aren't run, and a `@plan` request answers with its plan.
 
 ### First run
 

@@ -71,7 +71,7 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   dead one and doesn't delete the worktree of a session that is still running.
 - **Pyright excludes (`pyproject.toml` `[tool.pyright].exclude`).** Type checking (`pyright`, `typeCheckingMode = "basic"`) currently runs on `modulus/core/` (excluding the areas below). Shrink this list over time:
   - `modulus/templates/home/functions`: runtime `code_tools` imports via `sys.path`.
-  - `modulus/core/resources/runtime/terminal`: ~306 errors (mixin `self` attribute access across `parallel.py`, `commands.py`, `input.py`, `btw.py`, `ask.py`).
+  - `modulus/core/resources/runtime/terminal`: ~306 errors (mixin `self` attribute access across `task_runner.py`, `commands.py`, `input.py`, `btw.py`, `ask.py`).
   - `modulus/core/resources/agent/loop.py`: ~51 errors.
   - `modulus/core/pdf`: ~25 errors.
   - `modulus/cli`: ~22 errors.
@@ -98,9 +98,6 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 - **No streaming JSON output in `-p` mode.** Claude Code's `--output-format stream-json` emits
   newline-delimited JSON events as the agent works, whereas Modulus's `--output-format json`
   only outputs the result after the run finishes.
-- **Parallel task history has no size cap.** Completed and unfinished `/parallel` tasks are now
-  persisted and restored across session resumes, but each task's in-memory `history` list still has
-  no line or size cap, so very long tasks grow it unbounded.
 - **No graceful handling or context saving when budget cap is reached or agents are interrupted.**
   When an agent or flow is nearing its budget, it should leave a bit of buffer to write what it
   was working on and what it still needs to do, and when a budget cap is hit or an agent run is

@@ -80,7 +80,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Memory (conversation, numpy vector store, memory tools) | `modulus/core/resources/memory/` |
 | Flow engine | `modulus/core/resources/flow/` (`graph.py`, `routing.py`, `engine.py`) |
 | Node types (manifest loading, templates) and built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
-| Deployment graph, HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` |
+| Deployment graph, HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` (`chat.py`, `task.py`, `task_runner.py`, `textual_app.py`) |
 | Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard/` (`telemetry.py`, `inspector.py`, `view.py`, `loop.py`) |
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
 | Crash log recording, secret scrubbing, and crash handlers | `modulus/core/crash.py` |
@@ -115,7 +115,7 @@ cd examples/memory && modulus verify      # check a project without running it
   `test_code.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
   `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,
   `test_terminal_input.py`, `test_terminal_commands.py`, `test_terminal_parallel.py`,
-  `test_terminal_btw.py`, `test_dashboard.py` (with shared helpers in `tests/tui_helpers.py`),
+  `test_terminal_tasks.py`, `test_terminal_btw.py`, `test_dashboard.py` (with shared helpers in `tests/tui_helpers.py`),
   `test_textual_ui.py`, `test_watchdog.py`, `test_critical_fixes.py`,
   `test_crash.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
   `test_skills.py`, `test_gemini.py`, `test_anthropic.py`, `test_conventions.py`.

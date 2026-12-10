@@ -53,10 +53,22 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `/sessions` | List recent sessions for this folder, or switch to one (`/sessions 2`, `/sessions <id>`). `/sessions delete 2` (a number, an id or `all`) forgets sessions and their conversation memory; `/sessions rename 2 <name>` names another one. |
 | `/rename` | Name this conversation (`/rename parser fix`): `/sessions` and `--resume` show the name instead of the first message. |
 | `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). |
-| `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on (`/resume 2`, `/resume <id>`). `/runs delete 2` (a number, an id or `all`) forgets them. |
-| `/dashboard` | Open a fullscreen TUI dashboard showing machine stats (CPU, GPU when available, RAM, disk, battery when present, network), live sparkline graphs over time (CPU, GPU, battery, network RX/TX), configured providers/models with pricing and session cost, and all active agents, subagents, and parallel tasks. Use arrow keys and Enter to open a task or agent's live view, `x` to stop a running parallel task, `d` to dismiss a finished one, and `Esc` or `q` to return. |
-| `/new` | A new conversation: agents with conversation memory forget this one. |
+| `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on in the focused task (`/resume 2`, `/resume <id>`). `/runs delete 2` (a number, an id or `all`) forgets them. |
+| `/task` | Switch to a task (`/task <n>`) or create a new idle task (`/task new [title]`). |
+| `/parallel` | List all tasks (`/parallel`), start a new task immediately (`/parallel <prompt>`), focus one (`/parallel #id`), stop one (`/parallel stop #id`), or dismiss finished ones (`/parallel clear`). |
+| `/dashboard` | Open a fullscreen TUI dashboard showing machine stats (CPU, GPU when available, RAM, disk, battery when present, network), live sparkline graphs over time (CPU, GPU, battery, network RX/TX), configured providers/models with pricing and session cost, and all active agents, subagents, and tasks. Use arrow keys and Enter to open a task or agent's live view, `x` to stop a running task, `d` to dismiss a finished one, and `Esc` or `q` to return. |
+| `/new` | A new conversation for the focused task: agents with conversation memory forget this one. |
 | `/help`, `/quit` | |
+
+### Tasks
+
+A terminal chat can hold several tasks at once. Every task is identical: each has its own conversation, transcript, tool approvals and questions, and queued follow-up messages.
+
+- **Start a task:** `/parallel <prompt>` starts a new task right away with that prompt; `/task new [title]` opens an idle task ready for your next message.
+- **Switch tasks:** press `Alt+Left` or `Alt+Right`, press `Down` to highlight a task in the task list then `Enter` to focus it, or run `/task <n>` (or `/parallel #n`).
+- **Approvals and follow-ups:** when a tool asks a question or waits for approval in any task, switch to that task and answer as usual; typing while a task is running queues follow-ups for that task.
+- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/undo`, `/resume`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/help`, and `/quit` apply to the whole chat.
+- **Resume:** `--resume` and `--continue` bring back every task from the session, with its transcript and any unfinished runs.
 
 When a tool asks a question, the status line pauses and the question is shown with its choices; type a number, a choice, or anything else as your answer.
 
