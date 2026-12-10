@@ -6,10 +6,7 @@
 PDF reports (modulus.core.pdf), and the engineering calculators the home project's agents use.
 """
 import re
-import sys
 import zlib
-
-import pytest
 
 from modulus.core.pdf import BarChart, BlockDiagram, Gantt, Report, Stackup, Tree, clean, schedule, text_width, wrap
 from tests.test_documents import needs_pdf
@@ -87,31 +84,4 @@ def test_its_pages_can_be_read_back(tmp_path):
     assert len(text) == pages and "Integration Design" in text[0] and "Table of Contents" in text[1]
 
 
-# ----------------------------
-# Engineering calculators
-# ----------------------------
 
-@pytest.fixture
-def calc(tmp_path, monkeypatch):
-    from modulus.cli.commands.init import HOME_TEMPLATE
-    monkeypatch.syspath_prepend(str(HOME_TEMPLATE / "functions"))
-    sys.modules.pop("eng_calc", None)
-    import eng_calc
-    return eng_calc
-
-
-def test_calculators_match_the_standards(calc):
-    assert calc.calculate("(5 - 3.3) * 0.2") == "(5 - 3.3) * 0.2 = 0.34"
-    with pytest.raises(ValueError):
-        calc.calculate("__import__('os')")
-    # IPC-2221: 1 A, 10 degC rise, 1 oz outer copper needs about 12 mil
-    assert calc.trace_width(1.0)["width_mil"] == pytest.approx(11.8, abs=0.1)
-    assert calc.trace_width(1.0, external=False)["width_mil"] > 25
-    width = calc.microstrip_width(50, 0.2, 4.3)
-    assert calc.microstrip_impedance(width["width_mm"], 0.2, 4.3)["z0_ohm"] == pytest.approx(50, abs=0.5)
-    ldo = calc.ldo_dissipation(5, 3.3, 200, theta_ja=50, ambient_c=25)
-    assert ldo["dissipation_mw"] == 340 and ldo["junction_c"] == 42.0
-    assert calc.led_resistor(3.3, 2.0, 2)["resistor_ohm"] == 650
-    assert calc.rc_filter(1000, capacitor_nf=159.15)["cutoff_hz"] == pytest.approx(1000, rel=1e-3)
-    with pytest.raises(ValueError):
-        calc.ldo_dissipation(3.3, 5, 100)

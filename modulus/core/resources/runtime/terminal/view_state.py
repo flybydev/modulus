@@ -44,9 +44,5 @@ class TerminalViewState:
             return True
         return False
 
-    def exit_watch(self) -> None:
-        """Reset transient live-watch state when exiting a Live loop."""
-        self.in_watch = False
-
     def btw_snapshot(self) -> dict[str, Any] | None:
         return dict(self.btw_panel) if self.btw_panel is not None else None

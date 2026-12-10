@@ -65,13 +65,6 @@ def main(ctx: typer.Context,
     os.chdir(root)
 
 
-@app.command(hidden=True, context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
-def code() -> None:
-    """Removed: run `modulus` with no subcommand instead."""
-    typer.echo("`modulus code` has been removed. Run `modulus` instead (or `modulus run code`).", err=True)
-    raise typer.Exit(1)
-
-
 @app.command()
 def init(ctx: typer.Context,
          directory: str | None = typer.Argument(None, help="Where to create it (default: ~/.modulus, with Modulus Code and Modulus Flow)"),

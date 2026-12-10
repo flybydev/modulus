@@ -51,9 +51,6 @@ class OllamaProvider(Provider):
                 names.add(m.model[: -len(":latest")])
         return names
 
-    def has_model(self, model: str) -> bool:
-        return model in self.list_models()
-
     def pull(self, model: str, progress=None):
         """Download a model. `progress(status, completed, total)` is called as it goes, if given."""
         if progress is None:

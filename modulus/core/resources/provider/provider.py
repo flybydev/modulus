@@ -22,9 +22,6 @@ class Provider(ABC):
     def connect(self):
         self.connected = True
 
-    def is_connected(self):
-        return self.connected
-
     def shared_client(self):
         """The provider's client, made on first use by connect() (which sets self._client), once."""
         if getattr(self, "_client", None) is None:

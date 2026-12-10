@@ -57,7 +57,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
         "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/build.toml", "deployments/flow.toml",
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
-        "functions/eng_calc.py", "functions/code.py", "flows/code.toml", "deployments/code.toml",
+        "functions/code.py", "flows/code.toml", "deployments/code.toml",
         *(f"functions/code_tools/{n}" for n in code_tools),
         "agents/flow_review.toml", "prompts/flow_review.prompt", "skills/new-skill/SKILL.md", "skills/commit/SKILL.md",
         *(f"agents/{n}.toml" for n in codes), *(f"prompts/{n}.prompt" for n in codes)}
@@ -827,11 +827,11 @@ def test_default_command_print_mode(monkeypatch):
 def test_modulus_code_subcommand_is_removed():
     result = CliRunner().invoke(app, ["code"])
     assert result.exit_code != 0
-    assert "Run `modulus` instead" in result.output
+    assert "No such command 'code'" in result.output
 
     result_flags = CliRunner().invoke(app, ["code", "-c"])
     assert result_flags.exit_code != 0
-    assert "Run `modulus` instead" in result_flags.output
+    assert "No such command 'code'" in result_flags.output
 
     help_result = CliRunner().invoke(app, ["--help"])
     assert help_result.exit_code == 0
