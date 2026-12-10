@@ -37,7 +37,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
 from modulus.core.resources.runtime.terminal.input import InputMixin
 from modulus.core.resources.runtime.terminal.parallel import ParallelMixin
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
-from modulus.core.resources.runtime.terminal.task import TaskManager
+from modulus.core.resources.runtime.terminal.task import Task, TaskManager, _clip_title, _TaskConsole
 from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
 
@@ -61,7 +61,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self.session_limit: float | None = None
         self.spent = {"cost": 0.0, "requests": 0, "input": 0, "output": 0, "agents": {}}
         # Messages typed while a reply is running, and any unsubmitted draft carried into the next prompt
-        self._input_lock = threading.Lock()
+        self._input_lock = threading.RLock()
         self.tasks = TaskManager(self.session_id, lock=self._input_lock)
         self.tasks.new()
         self._view = TerminalViewState()
@@ -70,8 +70,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self._pastes = _PasteStore()
         self._in_paste = False
         self._paste_buf = ""
-        self._parallel_runs: dict[int, dict[str, Any]] = {}
-        self._parallel_seq: int = 0
         self._immediate_commands: deque[str] = deque()
         self._btw_seq: int = 0
         self._cursor: int = 0
@@ -269,51 +267,232 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                 return True
 
     def send(self, text: str):
-        """Send a message through the terminal node, showing what runs, then the reply."""
+        """Send a message through the terminal node for the focused task."""
+        return self.run_request(self.tasks.current, text)
+
+    def _drain_task_interjections(self, task: Task) -> list[str]:
+        """Pop all non-slash/non-bang queued messages for a specific task."""
+        with self._input_lock:
+            task.steer_now.clear()
+            if task.selected_queued is not None and task.id == self.tasks.focused:
+                return []
+            take: list[str] = []
+            keep: deque[str] = deque()
+            while task.queued:
+                item = task.queued.popleft()
+                expanded = self._pastes.expand(item).strip()
+                if not expanded or expanded.startswith(("/", "!")):
+                    keep.append(item)
+                else:
+                    take.append(expanded)
+            task.queued = keep
+            return take
+
+    def _make_task_asker(self, task: Task):
+        """Return an ask(question, choices) callable for a task (never asking(None))."""
+        from modulus.core.resources.human import NoOneToAsk
+
+        app = self._textual_app
+
+        def ask(question: str, choices: list[str] | None) -> str:
+            asked: dict[str, Any] = {
+                "question": question,
+                "choices": choices,
+                "answer": None,
+                "done": threading.Event(),
+                "task_id": task.id,
+            }
+            with self._input_lock:
+                prev_status = task.status
+                task.status = "waiting"
+                task.doing = "waiting for approval"
+            if app is not None:
+                # Until Step 4 adds per-task question routing, use the shared question
+                # queue on the Textual app so background questions are always visible.
+                app.request_user_answer(asked)
+            else:
+                with self._input_lock:
+                    task.questions.append(asked)
+            try:
+                asked["done"].wait()
+            finally:
+                with self._input_lock:
+                    if task.status == "waiting":
+                        task.status = prev_status if prev_status == "running" else "running"
+                        task.doing = "working"
+            if asked.get("cancelled"):
+                raise NoOneToAsk()
+            return asked["answer"] or ""
+
+        return ask
+
+    def run_request(self, task: Task, text: str):
+        """Run one request for any task (focused or background) through the unified path."""
         from modulus.core.sessions import record_session
+
+        task_console = _TaskConsole(self, task)
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
-        record_session(self.deployment.name, ws, self.session_id, snippet=text)
-        reload = getattr(self.source, "reload", None)
-        if reload is not None:
-            result = reload()
-            if not result.get("ok"):
-                self.console.print(Text("  The files have problems, so this runs the previous version:", style="yellow"))
-                for problem in result.get("problems", []):
-                    self.console.print(Text("    " + problem, style="yellow"))
-            elif result.get("changed"):
-                self.console.print(Text(f"  Reloaded: {', '.join(result['changed'])}", style="dim"))
+        dep_name = getattr(self.deployment, "name", "")
+        if dep_name:
+            record_session(dep_name, ws, task.session_id, snippet=text)
+        if task.id == self.tasks.focused:
+            reload = getattr(self.source, "reload", None)
+            if reload is not None:
+                result = reload()
+                if not result.get("ok"):
+                    task_console.print(
+                        Text("  The files have problems, so this runs the previous version:", style="yellow")
+                    )
+                    for problem in result.get("problems", []):
+                        task_console.print(Text("    " + problem, style="yellow"))
+                elif result.get("changed"):
+                    task_console.print(Text(f"  Reloaded: {', '.join(result['changed'])}", style="dim"))
         deployment = self.deployment
-        event = deployment.new_event(self.node)
-        if not self._limit(event):
+        if hasattr(deployment, "new_event"):
+            event = deployment.new_event(self.node)
+        else:
+            from modulus.core.resources.deployment import Event
+            event = Event(origin=self.node, cancel=threading.Event())
+        if not self._limit(event, console=task_console):
+            with self._input_lock:
+                task.status = "error"
+                task.error = "session budget exhausted"
+                task.doing = "error"
             return event
-        return self._watch(event, lambda activity: deployment.push(self.node, text, self.session_id, activity.on_event, event))
+
+        with self._input_lock:
+            if not task.title:
+                task.title = _clip_title(text)
+            task.status = "running"
+            task.event = event
+            task.started = time.monotonic()
+            task.elapsed = None
+            task.doing = "starting"
+            task.result = None
+            task.error = None
+
+        # Legacy synchronous terminal path (non-Textual, focused task on main thread)
+        if (
+            self._textual_app is None
+            and task.id == self.tasks.focused
+            and threading.current_thread() is threading.main_thread()
+        ):
+            res = self._watch(
+                event,
+                lambda activity: deployment.push(self.node, text, task.session_id, activity.on_event, event),
+                task=task,
+                task_console=task_console,
+            )
+            with self._input_lock:
+                task.event = None
+                task.elapsed = time.monotonic() - task.started
+                if event.cancel.is_set() or (event.error and event.error.get("stopped")):
+                    task.status = "stopped"
+                    task.doing = "stopped"
+                elif event.error:
+                    task.status = "error"
+                    task.error = str(event.error.get("message") or event.error)
+                    task.doing = "error"
+                else:
+                    task.status = "done"
+                    task.result = (event.response or "").strip()
+                    task.doing = "done"
+            return res
+
+        # Unified threaded / Textual path (used by focused Textual requests and all /parallel tasks)
+        app = self._textual_app
+        input_box = app._snapshot_input if (app is not None and task.id == self.tasks.focused) else None
+        activity = Activity(task_console, self.show_thinking, self.reports, input_box=input_box)
+        task.activity = activity
+        if task.id == self.tasks.focused:
+            with self._input_lock:
+                self._in_watch = True
+            self.reports.status("working", "Working", force=True)
+
+        def on_event(ev: dict[str, Any]) -> None:
+            activity.on_event(ev)
+            kind = ev.get("event")
+            if kind == "tool":
+                name = ev.get("name") or ev.get("tool") or "tool"
+                task.doing = f"running {name}"
+            elif kind == "delta" and ev.get("kind") == "thinking":
+                task.doing = "thinking"
+            elif kind == "step":
+                step = ev.get("step") or ""
+                if step:
+                    task.doing = f"step {step}"
+            elif kind == "turn":
+                task.doing = "thinking"
+
+        ask = self._make_task_asker(task)
+        drain = lambda: self._drain_task_interjections(task)  # noqa: E731
+        task.steer_now.clear()
+        try:
+            with asking(ask), steering(drain, task.steer_now):
+                deployment.push(self.node, text, task.session_id, on_event, event)
+        finally:
+            task.activity = None
+            task.event = None
+            if task.id == self.tasks.focused:
+                with self._input_lock:
+                    self._in_watch = False
+                    if self._selected_queued is not None:
+                        self._commit_selected_queued(delete_if_empty=False)
+                        self._selected_queued = None
+                        self._draft, self._saved_draft = self._saved_draft, ""
+        with self._input_lock:
+            task.last = event
+            task.elapsed = time.monotonic() - task.started
+            if event.cancel.is_set() or (event.error and event.error.get("stopped")):
+                task.status = "stopped"
+                task.doing = "stopped"
+            elif event.error:
+                task.status = "error"
+                task.error = str(event.error.get("message") or event.error)
+                task.doing = "error"
+            else:
+                task.status = "done"
+                task.result = (event.response or "").strip()
+                task.doing = "done"
+        self._count(activity, task=task)
+        self.print_reply(event, activity, console=task_console)
+        return event
 
     # ---------- spending ----------
 
-    def _limit(self, event) -> bool:
+    def _limit(self, event, console=None) -> bool:
         """Put this chat's limits on a request. False (and why) when the session's budget is used up."""
         from modulus.core.resources.agent import Budget
 
+        out = console or self.console
         if self.session_limit is not None:
-            left = self.session_limit - self.spent["cost"]
+            with self._input_lock:
+                left = self.session_limit - self.spent["cost"]
             if left <= 0:
-                self.console.print(Text(f"  This chat's budget of {money(self.session_limit)} is used up "
-                                        f"({money(self.spent['cost'])} spent). /budget session <dollars> to raise it, "
-                                        f"or /budget session off", style="yellow"))
-                self.console.print()
+                out.print(Text(f"  This chat's budget of {money(self.session_limit)} is used up "
+                               f"({money(self.spent['cost'])} spent). /budget session <dollars> to raise it, "
+                               f"or /budget session off", style="yellow"))
+                out.print()
                 return False
             event.budget = Budget(left)
         event.max_cost = self.request_limit
         return True
 
-    def _count(self, activity: "Activity") -> None:
-        s = self.spent
-        s["cost"] += activity.cost
-        s["requests"] += 1
-        s["input"] += activity.input_tokens
-        s["output"] += activity.output_tokens
-        for agent, dollars in activity.cost_by_agent.items():
-            s["agents"][agent] = s["agents"].get(agent, 0.0) + dollars
+    def _count(self, activity: "Activity", task: Task | None = None) -> None:
+        with self._input_lock:
+            s = self.spent
+            s["cost"] += activity.cost
+            s["requests"] += 1
+            s["input"] += activity.input_tokens
+            s["output"] += activity.output_tokens
+            for agent, dollars in activity.cost_by_agent.items():
+                s["agents"][agent] = s["agents"].get(agent, 0.0) + dollars
+            if task is not None:
+                ts = task.spent
+                ts["cost"] += activity.cost
+                ts["requests"] += 1
+                ts["input"] += activity.input_tokens
+                ts["output"] += activity.output_tokens
 
     def _watch_textual(self, event, start):
         """Run start(activity) while hosted inside ModulusTerminalApp."""
@@ -355,10 +534,11 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self.print_reply(event, activity)
         return event
 
-    def _watch(self, event, start):
+    def _watch(self, event, start, task: Task | None = None, task_console=None):
         """Run start(activity) in the background, showing its progress, then the reply."""
         if self._textual_app is not None:
             return self._watch_textual(event, start)
+        out = task_console or self.console
         def _snapshot_input() -> tuple[str, list[str], int | None, dict[str, Any]]:
             with self._input_lock:
                 return (
@@ -511,11 +691,12 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
         activity.flush_buffered()
         self.last = event
-        self._count(activity)
-        self.print_reply(event, activity)
+        self._count(activity, task=task)
+        self.print_reply(event, activity, console=out)
         return event
 
-    def print_reply(self, event, activity: Activity) -> None:
+    def print_reply(self, event, activity: Activity, console=None) -> None:
+        out = console or self.console
         elapsed = time.monotonic() - activity.started
         if event.error and event.error.get("stopped"):
             self.reports.status("idle", "Paused", force=True)
@@ -525,23 +706,23 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             reply = next((line.strip(" #*") for line in str(event.response or "").splitlines() if line.strip()), "Done")
             self.reports.status("done", reply, force=True)
         if event.error and event.error.get("stopped"):
-            self.console.print(Text.assemble(("⏺ ", "yellow"), ("Paused", "bold yellow"),
-                                              (f" during {event.error['step']}" if event.error.get("step") else "", "dim"),
-                                              ("  /resume carries on from there", "dim")))
+            out.print(Text.assemble(("⏺ ", "yellow"), ("Paused", "bold yellow"),
+                                     (f" during {event.error['step']}" if event.error.get("step") else "", "dim"),
+                                     ("  /resume carries on from there", "dim")))
         elif event.error:
             where = f"  (flow {event.error['flow']}, step {event.error['step']})" if event.error.get("step") else ""
-            self.console.print(Text.assemble(("⏺ ", "red"), (event.error["message"], "red"), (where, "dim")))
-            self.console.print(Text("  Fix the cause, then /resume runs it again from that step", style="dim"))
+            out.print(Text.assemble(("⏺ ", "red"), (event.error["message"], "red"), (where, "dim")))
+            out.print(Text("  Fix the cause, then /resume runs it again from that step", style="dim"))
         elif not event.responded:
-            self.console.print(Text.assemble(("⏺ ", "yellow"), ("No reply: nothing in the deployment leads back to "
-                                                              f"the terminal node {self.node}", "yellow")))
+            out.print(Text.assemble(("⏺ ", "yellow"), ("No reply: nothing in the deployment leads back to "
+                                                      f"the terminal node {self.node}", "yellow")))
         else:
-            self.console.print()
+            out.print()
             grid = Table.grid(padding=(0, 1))
             grid.add_column(width=1, no_wrap=True)
             grid.add_column()
             grid.add_row(Text("⏺", style=f"bold {ACCENT}"), Markdown(event.response or "*(empty answer)*"))
-            self.console.print(grid)
+            out.print(grid)
         footer = [duration(elapsed), f"{activity.steps} step{'s' if activity.steps != 1 else ''}"]
         if activity.input_tokens:
             footer.append(f"{tokens(activity.input_tokens)} tokens sent")
@@ -550,7 +731,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         if activity.cost:
             footer.append(money(activity.cost))
         footer.append("/trace for every step")
-        self.console.print(Text("  " + " · ".join(footer), style="dim"))
-        self.console.print()
+        out.print(Text("  " + " · ".join(footer), style="dim"))
+        out.print()
 
     # ---------- /trace ----------

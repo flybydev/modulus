@@ -115,18 +115,12 @@ def test_textual_btw_and_parallel_views():
             assert "what port?" not in txt_after
 
             # Open /parallel task view
-            chat._parallel_runs[1] = {
-                "id": 1,
-                "prompt": "refactor parser",
-                "status": "running",
-                "started": 0.0,
-                "finished": None,
-                "tools": 2,
-                "history": ["  Read parser.py"],
-                "doing": "Running pytest",
-            }
-            chat._selected_parallel = 1
-            chat._viewing_parallel = 1
+            t = chat.tasks.new("refactor parser")
+            t.status = "running"
+            t.started = 0.0
+            t.doing = "Running pytest"
+            chat._selected_parallel = t.id
+            chat._viewing_parallel = t.id
             app._refresh_bottom()
             await pilot.pause(0.05)
             ptxt = _export_screen_text(app)
@@ -247,18 +241,12 @@ def test_textual_resize_across_all_screens():
             await pilot.pause(0.05)
 
             # 2. /parallel open + resize
-            chat._parallel_runs[1] = {
-                "id": 1,
-                "prompt": "refactor parser",
-                "status": "running",
-                "started": 0.0,
-                "finished": None,
-                "tools": 2,
-                "history": ["  Read parser.py"],
-                "doing": "Running pytest",
-            }
-            chat._selected_parallel = 1
-            chat._viewing_parallel = 1
+            t = chat.tasks.new("refactor parser")
+            t.status = "running"
+            t.started = 0.0
+            t.doing = "Running pytest"
+            chat._selected_parallel = t.id
+            chat._viewing_parallel = t.id
             app._refresh_bottom()
             await pilot.resize_terminal(90, 28)
             await pilot.pause(0.08)
@@ -346,24 +334,18 @@ def test_textual_idle_enter_with_parallel_selected_and_slash_autocomplete_no_dea
             await pilot.pause(0.05)
 
             # 1. Parallel task selected, empty draft -> Enter opens parallel view without deadlocking
-            chat._parallel_runs[1] = {
-                "id": 1,
-                "prompt": "audit locks",
-                "status": "running",
-                "started": 0.0,
-                "finished": None,
-                "tools": 1,
-                "history": ["  Read textual_app.py"],
-                "doing": "Checking locks",
-            }
-            chat._selected_parallel = 1
+            t = chat.tasks.new("audit locks")
+            t.status = "running"
+            t.started = 0.0
+            t.doing = "Checking locks"
+            chat._selected_parallel = t.id
             chat._viewing_parallel = None
             app._refresh_bottom()
             await pilot.pause(0.05)
 
             await pilot.press("enter")
             await pilot.pause(0.05)
-            assert chat._viewing_parallel == 1
+            assert chat._viewing_parallel == t.id
             txt = _export_screen_text(app)
             assert "audit locks" in txt
 

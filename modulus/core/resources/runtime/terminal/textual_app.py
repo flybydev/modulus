@@ -302,9 +302,10 @@ class ModulusTerminalApp(App[bool]):
             log.scroll_end(animate=False)
 
     class _TranscriptWrite(Message):
-        def __init__(self, renderable: Any) -> None:
+        def __init__(self, renderable: Any, append: bool = True) -> None:
             super().__init__()
             self.renderable = renderable
+            self.append = append
 
     class _TranscriptClear(Message):
         pass
@@ -313,7 +314,7 @@ class ModulusTerminalApp(App[bool]):
         pass
 
     def on_modulus_terminal_app__transcript_write(self, message: _TranscriptWrite) -> None:
-        self._write_transcript_now(message.renderable)
+        self._write_transcript_now(message.renderable, append=message.append)
 
     def on_modulus_terminal_app__transcript_clear(self, _message: _TranscriptClear) -> None:
         self._clear_transcript_now()
@@ -323,17 +324,28 @@ class ModulusTerminalApp(App[bool]):
 
     def write_transcript(self, renderable: Any) -> None:
         if threading.get_ident() == self._main_thread_id:
-            self._write_transcript_now(renderable)
+            self._write_transcript_now(renderable, append=True)
         else:
             try:
-                self.post_message(self._TranscriptWrite(renderable))
+                self.post_message(self._TranscriptWrite(renderable, append=True))
             except Exception:
                 pass
 
-    def _write_transcript_now(self, renderable: Any) -> None:
-        self._transcript_items.append(renderable)
-        if len(self._transcript_items) > 2000:
-            self._transcript_items = self._transcript_items[-2000:]
+    def write_transcript_only(self, renderable: Any) -> None:
+        """Write a renderable to the RichLog without appending to task.transcript (already recorded)."""
+        if threading.get_ident() == self._main_thread_id:
+            self._write_transcript_now(renderable, append=False)
+        else:
+            try:
+                self.post_message(self._TranscriptWrite(renderable, append=False))
+            except Exception:
+                pass
+
+    def _write_transcript_now(self, renderable: Any, append: bool = True) -> None:
+        if append:
+            self._transcript_items.append(renderable)
+            if len(self._transcript_items) > 2000:
+                self._transcript_items = self._transcript_items[-2000:]
         try:
             log = self.query_one("#transcript", RichLog)
             log.write(renderable, width=self._transcript_width(), shrink=True)

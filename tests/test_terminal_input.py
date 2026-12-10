@@ -615,9 +615,10 @@ def test_double_esc_clear_and_reset(monkeypatch):
     assert chat._cursor == 0
 
     # Busy mode: selecting /parallel -> first Esc exits parallel, second Esc clears draft
-    chat._parallel_runs = {1: {"id": 1, "prompt": "task", "status": "running"}}
+    t = chat.tasks.new("task")
+    t.status = "running"
     chat._draft = "keep me"
-    chat._selected_parallel = 1
+    chat._selected_parallel = t.id
     chat._feed_key("\x1b")
     assert chat._selected_parallel is None
     assert chat._draft == "keep me"
@@ -665,8 +666,9 @@ def test_double_esc_clear_and_reset(monkeypatch):
     assert buf_norm.reset_calls == 1
 
     # Idle mode: selecting /parallel (first Esc exits parallel, second Esc resets)
-    idle_chat._parallel_runs = {1: {"id": 1, "prompt": "task", "status": "running"}}
-    idle_chat._selected_parallel = 1
+    t_idle = idle_chat.tasks.new("task")
+    t_idle.status = "running"
+    idle_chat._selected_parallel = t_idle.id
     buf_par = FakeResetBuf(working_index=1)
     ev_par = SimpleNamespace(current_buffer=buf_par, app=SimpleNamespace(invalidate=lambda: None))
     handlers[("escape",)](ev_par)

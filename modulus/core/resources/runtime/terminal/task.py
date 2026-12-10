@@ -18,6 +18,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
+from rich.text import Text
+
 TRANSCRIPT_MAX_ITEMS = 2000
 TITLE_MAX_LEN = 60
 
@@ -59,9 +61,9 @@ class Task:
 class TaskManager:
     """Owns all tasks in a TerminalChat session, focus state, and snapshots."""
 
-    def __init__(self, chat_session_id: str, lock: threading.Lock | None = None) -> None:
+    def __init__(self, chat_session_id: str, lock: threading.Lock | threading.RLock | None = None) -> None:
         self._chat_session_id = chat_session_id
-        self._lock = lock or threading.Lock()
+        self._lock = lock or threading.RLock()
         self.tasks: dict[int, Task] = {}
         self.focused: int = 0
         self.next_id: int = 1
@@ -122,7 +124,18 @@ class TaskManager:
                 task.event.cancel.set()
             if task.activity is not None:
                 task.activity.stopping = True
+            pending = list(task.questions)
+            task.questions.clear()
+            for asked in pending:
+                asked["cancelled"] = True
+                asked["answer"] = ""
+                done = asked.get("done")
+                if done is not None:
+                    done.set()
             task.status = "stopped"
+            if task.started:
+                task.elapsed = time.monotonic() - task.started
+            task.doing = "stopped"
             return True
 
     def dismiss(self, task_id: int) -> bool:
@@ -164,7 +177,7 @@ class TaskManager:
                     "doing": task.doing,
                     "live_text": "",
                     "events": [],
-                    "history": [],
+                    "history": list(task.transcript),
                     "result": task.result,
                     "error": task.error,
                     "input_tokens": int(task.spent.get("input", 0)),
@@ -174,3 +187,71 @@ class TaskManager:
                     "questions_waiting": len(task.questions),
                 })
             return rows
+
+
+def _to_renderable(objects: tuple[Any, ...], sep: str = " ", style: str | None = None) -> Any:
+    """Convert console.print() arguments to a single Rich renderable."""
+    if not objects:
+        return Text("")
+    if len(objects) == 1:
+        obj = objects[0]
+        if isinstance(obj, str):
+            return Text(obj, style=style or "")
+        return obj
+    parts: list[Any] = []
+    for i, obj in enumerate(objects):
+        if i > 0 and sep:
+            parts.append(sep)
+        parts.append(obj if isinstance(obj, (str, Text)) else str(obj))
+    renderable = Text.assemble(*parts)
+    if style:
+        renderable.stylize(style)
+    return renderable
+
+
+class _TaskConsole:
+    """Per-task console proxy: always appends to task.transcript, and writes to screen when focused."""
+
+    def __init__(self, chat: Any, task: Task) -> None:
+        self._chat = chat
+        self._task = task
+
+    @property
+    def width(self) -> int:
+        return self._chat.console.width
+
+    @property
+    def height(self) -> int:
+        return self._chat.console.height
+
+    @property
+    def is_terminal(self) -> bool:
+        return self._chat.console.is_terminal
+
+    @property
+    def file(self) -> Any:
+        return self._chat.console.file
+
+    def print(self, *objects: Any, sep: str = " ", end: str = "\n", style: str | None = None, **kwargs: Any) -> None:
+        renderable = _to_renderable(objects, sep=sep, style=style)
+        transcript = self._task.transcript
+        transcript.append(renderable)
+        if len(transcript) > TRANSCRIPT_MAX_ITEMS:
+            del transcript[:-TRANSCRIPT_MAX_ITEMS]
+        if self._task.id != self._chat.tasks.focused:
+            return
+        app = getattr(self._chat, "_textual_app", None)
+        if app is not None:
+            app.write_transcript_only(renderable)
+        else:
+            self._chat.console.print(*objects, sep=sep, end=end, style=style, **kwargs)
+
+    def clear(self) -> None:
+        self._task.transcript.clear()
+        if self._task.id == self._chat.tasks.focused:
+            app = getattr(self._chat, "_textual_app", None)
+            if app is not None:
+                app.clear_transcript()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._chat.console, name)

@@ -55,24 +55,15 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
 
     # Add a running parallel task
     cancel1 = threading.Event()
-    chat._parallel_runs = {
-        1: {
-            "prompt": "audit security",
-            "status": "running",
-            "started": time.monotonic() - 3.0,
-            "elapsed": None,
-            "result": None,
-            "error": None,
-            "thread": None,
-            "cancel": cancel1,
-            "doing": "running search",
-            "live_text": "Checking auth handlers...",
-            "events": ["tool search"],
-            "input_tokens": 800,
-            "output_tokens": 150,
-            "cost": 0.01,
-        }
-    }
+    t = chat.tasks.new("audit security: Checking auth handlers...")
+    t.status = "running"
+    t.started = time.monotonic() - 3.0
+    t.elapsed = None
+    t.doing = "running search"
+    t.event = SimpleNamespace(cancel=cancel1)
+    t.spent["input"] = 800
+    t.spent["output"] = 150
+    t.spent["cost"] = 0.01
 
     pm = collect_provider_model_info(chat)
     assert len(pm["rows"]) == 1
@@ -117,14 +108,14 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
     assert action_p["action"] == "open"
     assert action_p["item"]["kind"] == "parallel"
     assert apply_dashboard_action(chat, action_p) == "parallel_active"
-    assert chat._viewing_parallel == 1
+    assert chat._viewing_parallel == t.id
 
-    # Press 'x' to stop parallel #1, then 'd' to dismiss it
+    # Press 'x' to stop parallel #2, then 'd' to dismiss it
     state.handle_key("x")
     assert cancel1.is_set()
-    assert chat._parallel_runs[1]["status"] == "stopped"
+    assert t.status == "stopped"
     state.handle_key("d")
-    assert 1 not in chat._parallel_runs
+    assert t.id not in chat.tasks.tasks
 
     # Esc / q exits
     assert state.handle_key("q") == {"action": "exit"}
@@ -193,31 +184,18 @@ def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatc
 
     # Idle parallel_view path + _watch_parallel_view without crashing
     chat._active_activity = None
-    chat._parallel_runs = {
-        1: {
-            "prompt": "check lint",
-            "status": "running",
-            "started": time.monotonic() - 1.0,
-            "elapsed": None,
-            "result": None,
-            "error": None,
-            "thread": None,
-            "cancel": threading.Event(),
-            "doing": "running ruff",
-            "live_text": "ok",
-            "events": [],
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "cost": 0.0,
-        }
-    }
+    t = chat.tasks.new("check lint")
+    t.status = "running"
+    t.started = time.monotonic() - 1.0
+    t.doing = "running ruff"
+    t.event = SimpleNamespace(cancel=threading.Event())
     state = dash_mod.DashboardState(chat)
-    # SS3 Down keeps parallel #1 selected at index 0
+    # SS3 Down keeps parallel task selected at index 0
     assert state.handle_key("\x1bOB") is None
     assert state.selected == 0
     action = state.handle_key("\r")
     assert dash_mod.apply_dashboard_action(chat, action) == "parallel_view"
-    assert chat._viewing_parallel == 1
+    assert chat._viewing_parallel == t.id
     # EOF exits cleanly
     assert state.handle_key("\x04") == {"action": "exit"}
 

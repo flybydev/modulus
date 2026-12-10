@@ -138,12 +138,15 @@ class DashboardState:
             if item is not None and item["kind"] == "parallel":
                 pid = item["id"]
                 with self.chat._input_lock:
-                    info = self.chat._parallel_runs.get(pid)
-                    if info and info["status"] == "running":
-                        info["cancel"].set()
-                        info["status"] = "stopped"
-                        info["doing"] = "stopped"
-                        info["elapsed"] = time.monotonic() - info["started"]
+                    if hasattr(self.chat, "tasks"):
+                        self.chat.tasks.stop(pid)
+                    else:
+                        info = self.chat._parallel_runs.get(pid)
+                        if info and info["status"] == "running":
+                            info["cancel"].set()
+                            info["status"] = "stopped"
+                            info["doing"] = "stopped"
+                            info["elapsed"] = time.monotonic() - info["started"]
                 self.refresh()
             return None
         if key in ("d", "D"):
@@ -151,13 +154,20 @@ class DashboardState:
             if item is not None and item["kind"] == "parallel":
                 pid = item["id"]
                 with self.chat._input_lock:
-                    info = self.chat._parallel_runs.get(pid)
-                    if info and info["status"] != "running":
-                        del self.chat._parallel_runs[pid]
-                        if self.chat._selected_parallel == pid:
-                            self.chat._selected_parallel = None
-                        if self.chat._viewing_parallel == pid:
-                            self.chat._viewing_parallel = None
+                    if hasattr(self.chat, "tasks"):
+                        if self.chat.tasks.dismiss(pid):
+                            if self.chat._selected_parallel == pid:
+                                self.chat._selected_parallel = None
+                            if self.chat._viewing_parallel == pid:
+                                self.chat._viewing_parallel = None
+                    else:
+                        info = self.chat._parallel_runs.get(pid)
+                        if info and info["status"] != "running":
+                            del self.chat._parallel_runs[pid]
+                            if self.chat._selected_parallel == pid:
+                                self.chat._selected_parallel = None
+                            if self.chat._viewing_parallel == pid:
+                                self.chat._viewing_parallel = None
                 self.refresh()
             return None
         return None

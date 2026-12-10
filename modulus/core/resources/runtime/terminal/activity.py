@@ -487,7 +487,7 @@ class Activity:
             with p_activity.lock:
                 printed = list(p_activity.printed)
                 live_parts = p_activity._render_main_content() if p_status == "running" else []
-            body.extend(printed)
+            body.extend(printed or (viewed_task.get("history") or []))
             if p_status == "running":
                 pinned.extend(live_parts)
             else:

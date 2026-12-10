@@ -182,7 +182,7 @@ class InputMixin:
                 def _submit(event):
                     self._last_esc_at = 0.0
                     with self._input_lock:
-                        if self._selected_parallel is not None and self._selected_parallel in self._parallel_runs:
+                        if self._selected_parallel is not None and self._selected_parallel in self._parallel_ids():
                             self._viewing_parallel = self._selected_parallel
                             self._selected_parallel = None
                             event.app.exit(result="\x00__view_parallel__")
@@ -218,7 +218,7 @@ class InputMixin:
                         buf.auto_down()
                         return
                     with self._input_lock:
-                        if self._parallel_runs and buf.document.on_last_line:
+                        if self._parallel_ids() and buf.document.on_last_line:
                             self._select_parallel(1)
                             event.app.invalidate()
                             return
@@ -594,7 +594,7 @@ class InputMixin:
                         self._saved_draft = ""
                         self._cursor = len(self._draft)
                     elif self._selected_parallel is not None:
-                        if self._selected_parallel in self._parallel_runs:
+                        if self._selected_parallel in self._parallel_ids():
                             self._viewing_parallel = self._selected_parallel
                             self._selected_parallel = None
                     else:
@@ -725,7 +725,7 @@ class InputMixin:
                                 self._browse_history(1)
                             elif self._selected_parallel is not None:
                                 self._select_parallel(1)
-                            elif self._parallel_runs:
+                            elif self._parallel_ids():
                                 self._select_parallel(1)
                             elif self._active_activity is not None and self._active_activity.cycle_agent(1):
                                 pass
