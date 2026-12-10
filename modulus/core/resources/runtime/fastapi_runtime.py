@@ -22,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from modulus.core.live import DEPLOYMENTS_ROUTE, RELOAD_ROUTE, START_ROUTE, TEST_ROUTE, TOKEN_HEADER
 from modulus.core.models.deployment import NodeConfig
 from modulus.core.resources.deployment import Deployment
-from modulus.core.resources.memory import ConversationMemory, Memory, VectorMemory
+from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, VectorMemory
 
 # Routes the chat page uses. Under /_modulus so no api or web node's path collides with them
 INFO_ROUTE = "/_modulus/info"
@@ -370,6 +370,15 @@ def add_memory_routes(app: FastAPI, memories, token: str | None = None) -> None:
         memory = get(agent, name)
         if isinstance(memory, ConversationMemory):
             return {"memory": memory.describe(), "sessions": memory.sessions()}
+        if isinstance(memory, NotesMemory):
+            notes = await run_in_threadpool(memory.list_notes)
+            return {
+                "memory": memory.describe(),
+                "notes": [
+                    {"name": n.name, "description": n.description, "type": n.type, "content": n.content}
+                    for n in notes
+                ],
+            }
         if q.strip():
             # min_score=-1: show every match with its score, so it's clear why something isn't recalled
             hits = await run_in_threadpool(memory.search, q, max(1, min(limit, 50)), -1.0)

@@ -516,3 +516,40 @@ memory = "notes"
     assert "hello" in read_msg
     del_msg = toolset["delete_note"].call({"name": "n1"})
     assert json.loads(del_msg)["deleted"] is True
+
+
+def test_notes_memory_http_endpoints(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from modulus.core.resources.memory.notes import NotesMemory
+    from modulus.core.resources.runtime.fastapi_runtime import build_app
+
+    mem = NotesMemory("notes", path=str(tmp_path / "notes"), scope="global")
+    mem.save("deploy_rule", "Freeze on Fridays", "project", "No production deploys on Friday.")
+
+    agent = Agent("coder", llm=ScriptedLLM(["ok"]), memories=[mem])
+    flow = Flow(FlowConfig(name="f", steps={"a": StepConfig(name="a", type="agent", agent="coder")}), {"coder": agent})
+    dep = Deployment(
+        DeploymentConfig(name="d", nodes={"api": NodeConfig(name="api", type="api")}),
+        {"f": flow},
+        memories={"coder": {"notes": mem}},
+    )
+    client = TestClient(build_app(dep))
+
+    listed = client.get("/_modulus/memory")
+    assert listed.status_code == 200
+    assert any(m["name"] == "notes" and m["agent"] == "coder" for m in listed.json())
+
+    resp = client.get("/_modulus/memory/coder/notes")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["notes"]) == 1
+    assert body["notes"][0]["name"] == "deploy_rule"
+    assert "Friday" in body["notes"][0]["content"]
+
+    post_resp = client.post("/_modulus/memory/coder/notes", json={"text": "hi"})
+    assert post_resp.status_code == 400
+
+    del_resp = client.delete("/_modulus/memory/coder/notes/deploy_rule")
+    assert del_resp.status_code == 200
+    assert mem.read("deploy_rule") is None

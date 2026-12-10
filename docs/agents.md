@@ -242,11 +242,11 @@ scope = "repo"            # "repo" (per-repository) or "global"
 shared = "notes"          # share the same notes store across agents
 # path = "..."            # optional custom directory for notes
 # max_index_lines = 200   # maximum lines of MEMORY.md injected into the prompt
-# max_index_chars = 16000 # maximum characters of MEMORY.md injected into the prompt
+# max_index_chars = 8000  # maximum characters of MEMORY.md injected into the prompt
 # read_only = false       # true to inject the index without allowing writes
 ```
 
-To let the model read, save, and delete notes directly, attach a notes tool block pointing at that memory:
+To let the model read, save, and delete notes directly, attach a notes tool block pointing at that memory (see [Memory](memory.md#notes-memory)):
 
 ```toml
 [tool.notes]

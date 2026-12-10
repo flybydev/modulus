@@ -1,6 +1,6 @@
 # Memory
 
-Agents can remember two kinds of things. Memories are defined in the agent's file; give the agent one or a list of them with `memory = "name"` or `memory = ["a", "b"]`.
+Agents can remember three kinds of things. Memories are defined in the agent's file; give the agent one or a list of them with `memory = "name"` or `memory = ["a", "b"]`.
 
 ## Conversation memory
 
@@ -51,17 +51,38 @@ Before answering, the agent searches each of its vector memories for the request
 
 Similarity scores depend on the embedding model. With `nomic-embed-text`, related text scores above about 0.5 and unrelated text 0.3 to 0.5. To see the scores and tune `min_score`, search a memory while the deployment runs: `GET /_modulus/memory/<agent>/<memory>?q=your+text` (`GET /_modulus/memory` lists them; `POST {"text": ...}` adds a note; `DELETE .../<id>` removes one). A store remembers which embedding model built it and refuses to load with another, because vectors from different models can't be compared.
 
+## Notes memory
+
+Notes memory stores persistent Markdown files with YAML frontmatter (`name`, `description`, `type` in `user | feedback | project | reference`) alongside a `MEMORY.md` index of one line per note. No embedding model is required:
+
+```toml
+[memory.notes]
+type = "notes"
+scope = "repo"            # "repo" (per-repository, default) or "global"
+shared = "notes"          # optional: share one store across agents
+# path = "..."            # optional custom directory (default: .modulus/memory/<agent>/<name> or .modulus/memory/shared/<shared>)
+# max_index_lines = 200   # maximum lines of MEMORY.md injected into the prompt (default 200)
+# max_index_chars = 8000  # maximum characters of MEMORY.md injected into the prompt (default 8000)
+# read_only = false       # true to inject the index without allowing writes
+```
+
+Before each request, the capped `MEMORY.md` index is injected into the agent's system prompt so it costs little; full notes are read on demand. When `scope = "repo"`, notes are keyed by the repository's git common directory (or workspace path outside git), so flow worktrees and the origin checkout share one memory. Writes are atomic, serialized across concurrent tasks, and scrubbed for secrets before touching disk.
+
 ## Tools
 
-Two tool types give the model direct access to a vector memory, for when it should decide what to look up or keep:
+Tool types give the model direct access to a memory, for when it should decide what to look up or keep:
 
 ```toml
 [tool.search_notes]
-type = "vector_lookup"     # search(query, k)
+type = "vector_lookup"     # search(query, k) on a vector memory
 memory = "notes"
 
 [tool.save_note]
-type = "memory_write"      # save(text)
+type = "memory_write"      # save(text) on a vector memory
+memory = "notes"
+
+[tool.notes]
+type = "notes"             # read_note, save_note, delete_note on a notes memory
 memory = "notes"
 ```
 
