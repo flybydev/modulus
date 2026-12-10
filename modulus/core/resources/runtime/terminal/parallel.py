@@ -224,18 +224,35 @@ class ParallelMixin:
         prompt = prompt.strip()
         if not prompt:
             with self._input_lock:
-                tasks = self._parallel_snapshot()
-            if not tasks:
-                self.console.print(Text("  No parallel runs yet. Use /parallel <prompt> to start one.", style="dim"))
-                return
-            for t in tasks:
+                focused_id = self.tasks.focused
+                now = time.monotonic()
+                all_tasks = [
+                    {
+                        "id": t.id,
+                        "title": t.title,
+                        "status": t.status,
+                        "elapsed": (
+                            t.elapsed
+                            if t.elapsed is not None
+                            else ((now - t.started) if t.started else 0.0)
+                        ),
+                        "doing": t.doing,
+                    }
+                    for t in self.tasks.tasks.values()
+                ]
+            for t in all_tasks:
                 status = t["status"]
-                style = "green" if status == "done" else ("red" if status in ("error", "stopped") else "cyan")
-                doing = f" · {t['doing']}" if status == "running" and t.get("doing") else ""
+                style = "green" if status == "done" else (
+                    "red" if status in ("error", "stopped") else (
+                        "yellow" if status == "waiting" else ("cyan" if status == "running" else "dim")
+                    )
+                )
+                doing = f" · {t['doing']}" if status in ("running", "waiting") and t.get("doing") else ""
+                marker = "▸ " if t["id"] == focused_id else "  "
                 self.console.print(Text.assemble(
-                    (f"  #{t['id']} ", "bold"),
+                    (f"{marker}#{t['id']} ", "bold"),
                     (f"[{status} {duration(t['elapsed'])}{doing}] ", style),
-                    (clip(t["prompt"], 80), "dim"),
+                    (clip(t["title"], 80), "dim"),
                 ))
             return
 
@@ -255,12 +272,24 @@ class ParallelMixin:
             return
 
         if prompt.startswith("#") and prompt[1:].isdigit():
-            self._print_parallel_detail(int(prompt[1:]))
+            tid = int(prompt[1:])
+            app = getattr(self, "_textual_app", None)
+            ok = app.focus_task(tid) if app is not None else self.tasks.focus(tid)
+            if not ok:
+                self.console.print(Text(f"  No task #{tid}", style="yellow"))
+            elif app is None:
+                self._print_parallel_detail(tid)
             return
 
         parts = prompt.split(None, 1)
         if len(parts) == 2 and parts[0] == "view" and parts[1].lstrip("#").isdigit():
-            self._print_parallel_detail(int(parts[1].lstrip("#")))
+            tid = int(parts[1].lstrip("#"))
+            app = getattr(self, "_textual_app", None)
+            ok = app.focus_task(tid) if app is not None else self.tasks.focus(tid)
+            if not ok:
+                self.console.print(Text(f"  No task #{tid}", style="yellow"))
+            elif app is None:
+                self._print_parallel_detail(tid)
             return
 
         if len(parts) == 2 and parts[0] == "stop" and parts[1].lstrip("#").isdigit():

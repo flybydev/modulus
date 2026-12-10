@@ -323,3 +323,194 @@ def test_terminal_chat_clears_screen_on_start(monkeypatch):
 
     assert order == ["clear", "banner"]
 
+
+# ---------- Step 6: Per-task and chat-wide command scoping ----------
+
+def test_new_command_is_per_task_and_only_task_1_records_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    recorded: list[tuple[str, str, str]] = []
+    import modulus.core.sessions as sessions_mod
+    monkeypatch.setattr(sessions_mod, "record_session", lambda dep, ws, sid: recorded.append((dep, ws, sid)))
+
+    chat, _ = _chat()
+    t1 = chat.tasks.tasks[1]
+    t1_orig_sid = t1.session_id
+    t2 = chat.tasks.new("second task")
+    t2_orig_sid = t2.session_id
+
+    # /new on task 2 only changes task 2's session_id; chat.session_id and record_session untouched
+    chat.tasks.focus(t2.id)
+    chat.handle("/new")
+    assert t2.session_id != t2_orig_sid
+    assert t1.session_id == t1_orig_sid
+    assert chat.session_id == t1_orig_sid
+    assert recorded == []
+
+    # /new on task 1 updates task 1, chat.session_id, and records the folder's last session
+    chat.tasks.focus(1)
+    chat.handle("/new")
+    assert t1.session_id != t1_orig_sid
+    assert chat.session_id == t1.session_id
+    assert len(recorded) == 1
+    assert recorded[0][2] == t1.session_id
+
+
+def test_rename_command_renames_focused_task_and_only_task_1_renames_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    renamed: list[tuple[str, str]] = []
+    import modulus.core.sessions as sessions_mod
+    monkeypatch.setattr(sessions_mod, "record_session", lambda *a, **kw: None)
+    monkeypatch.setattr(sessions_mod, "rename_session", lambda dep, ws, sid, name: renamed.append((sid, name)))
+
+    chat, _ = _chat()
+    t1 = chat.tasks.tasks[1]
+    t2 = chat.tasks.new("initial title")
+
+    # /rename on task 2 updates task 2's title only
+    chat.tasks.focus(t2.id)
+    chat.handle("/rename refactor parser")
+    assert t2.title == "refactor parser"
+    assert renamed == []
+
+    # /rename on task 1 updates task 1's title and renames the saved session
+    chat.tasks.focus(1)
+    chat.handle("/rename main work")
+    assert t1.title == "main work"
+    assert renamed == [(chat.session_id, "main work")]
+
+
+def test_trace_undo_compact_act_on_focused_task():
+    class _Mem:
+        def __init__(self):
+            self.forgotten: list[tuple[str, float]] = []
+            self.compacted: list[str] = []
+
+        def forget_since(self, sid: str, since: float) -> int:
+            self.forgotten.append((sid, since))
+            return 2
+
+        def compact(self, sid: str) -> int:
+            self.compacted.append(sid)
+            return 3
+
+    chat, buf = _chat()
+    mem = _Mem()
+    chat.deployment.memories = {"a": {"m": mem}}
+    chat.deployment.config = SimpleNamespace(nodes={})
+
+    t1 = chat.tasks.tasks[1]
+    t2 = chat.tasks.new("task two")
+    t1.last = SimpleNamespace(started=10.0, trace=[{"flow": "flow_one", "steps": []}])
+    t2.last = SimpleNamespace(started=20.0, trace=[{"flow": "flow_two", "steps": []}])
+    chat.last = t1.last
+
+    chat.tasks.focus(t2.id)
+    chat.handle("/trace")
+    out = buf.getvalue()
+    assert "flow_two" in out
+    assert "flow_one" not in out
+
+    chat.handle("/compact")
+    assert mem.compacted == [t2.session_id]
+
+    chat.handle("/undo")
+    assert mem.forgotten == [(t2.session_id, 20.0)]
+    assert t2.last is None
+    assert t1.last is not None
+    assert chat.last is None
+    chat.tasks.focus(1)
+    assert chat.last is t1.last
+
+
+def test_cost_command_shows_total_and_per_task_breakdown():
+    chat, buf = _chat()
+    t1 = chat.tasks.tasks[1]
+    t2 = chat.tasks.new("bg task")
+    t1.spent["requests"] = 1
+    t1.spent["cost"] = 0.12
+    t2.spent["requests"] = 2
+    t2.spent["cost"] = 0.34
+    chat.spent["requests"] = 3
+    chat.spent["cost"] = 0.46
+    chat.spent["input"] = 1000
+    chat.spent["output"] = 500
+    chat.spent["agents"] = {"coder": 0.46}
+
+    chat.handle("/cost")
+    out = buf.getvalue()
+    assert "By task:" in out
+    assert "#1 " in out
+    assert "#2 bg task" in out
+
+
+def test_profile_command_refused_while_any_task_running():
+    chat, buf = _chat()
+    switched: list[str | None] = []
+    chat.source = SimpleNamespace(
+        profile=None,
+        profiles=lambda: {"fast": {}},
+        set_profile=lambda name: (switched.append(name), {"ok": True})[1],
+    )
+
+    t2 = chat.tasks.new("running bg")
+    t2.status = "running"
+
+    # Task 1 is focused and idle, but task 2 is running -> must refuse
+    chat.tasks.focus(1)
+    chat.handle("/profile fast")
+    assert switched == []
+    assert "Cannot switch profiles while a task is running" in buf.getvalue()
+
+    # Once task 2 finishes, switching succeeds
+    t2.status = "done"
+    chat.handle("/profile fast")
+    assert switched == ["fast"]
+
+
+def test_task_new_and_parallel_list_and_focus():
+    chat, buf = _chat()
+    chat.handle("/task new write docs")
+    assert len(chat.tasks.tasks) == 2
+    assert chat.tasks.focused == 2
+    assert chat.tasks.tasks[2].title == "write docs"
+    assert chat.tasks.tasks[2].status == "idle"
+
+    # /parallel with no arg lists all tasks (including task 1 and task 2)
+    buf.seek(0)
+    buf.truncate(0)
+    chat.handle("/parallel")
+    out = buf.getvalue()
+    assert "#1 " in out
+    assert "#2 " in out
+    assert "write docs" in out
+
+    # /parallel #1 and /parallel view #2 switch focus
+    chat.handle("/parallel #1")
+    assert chat.tasks.focused == 1
+    chat.handle("/parallel view #2")
+    assert chat.tasks.focused == 2
+    chat.handle("/task 1")
+    assert chat.tasks.focused == 1
+
+
+def test_shell_command_output_goes_to_focused_task_transcript():
+    chat, _ = _chat()
+
+    class _FakeApp:
+        _transcript_gen = 0
+
+        def write_transcript_only(self, renderable, gen=None):
+            pass
+
+    chat._textual_app = _FakeApp()
+    t1 = chat.tasks.tasks[1]
+    t2 = chat.tasks.new("shell task")
+    chat.tasks.focus(t2.id)
+
+    chat.handle("!echo step6-shell-output")
+    t2_text = "\n".join(str(x) for x in t2.transcript)
+    t1_text = "\n".join(str(x) for x in t1.transcript)
+    assert "step6-shell-output" in t2_text
+    assert "step6-shell-output" not in t1_text
+
+

@@ -25,13 +25,27 @@ from modulus.core.resources.runtime.terminal.formatting import (
 
 
 class CommandsMixin:
+    def _active_task(self, task: Any = None) -> Any:
+        if task is not None:
+            return task
+        tasks = getattr(self, "tasks", None)
+        return tasks.current if tasks is not None else None
+
+    def _task_console(self, task: Any = None) -> Any:
+        target = self._active_task(task)
+        if target is not None and getattr(self, "_textual_app", None) is not None:
+            from modulus.core.resources.runtime.terminal.task import _TaskConsole
+            return _TaskConsole(self, target)
+        return self.console
+
     def handle(self, text: str, task: Any = None) -> bool:
         """Run a message or a /command. Returns False to quit."""
         if not text:
             return True
+        target = self._active_task(task)
         if text.startswith("!"):
-            self.run_shell(text[1:].strip())
-            self.console.print()
+            self.run_shell(text[1:].strip(), task=target)
+            self._task_console(target).print()
             return True
         if text.startswith("/"):
             command = text.split()[0].lower()
@@ -42,19 +56,26 @@ class CommandsMixin:
                     self.console.print(Text.assemble(("  " + name.ljust(11), "bold"), (what, "dim")))
             elif command == "/new":
                 from modulus.core.sessions import record_session
-                self.session_id = secrets.token_hex(6)
-                ws = os.environ.get("MODULUS_CWD") or os.getcwd()
-                record_session(self.deployment.name, ws, self.session_id)
-                self.console.print(Text("  New conversation", style="dim"))
+                new_sid = secrets.token_hex(6)
+                out = self._task_console(target)
+                if target is not None:
+                    target.session_id = new_sid
+                if target is None or target.id == 1:
+                    self.session_id = new_sid
+                    ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+                    record_session(self.deployment.name, ws, self.session_id)
+                    out.print(Text("  New conversation", style="dim"))
+                else:
+                    out.print(Text(f"  New conversation for task #{target.id}", style="dim"))
             elif command == "/compact":
-                self.compact()
+                self.compact(task=target)
             elif command == "/sessions":
                 self.sessions_command(text.split()[1:])
             elif command == "/thinking":
                 self.show_thinking = not self.show_thinking
                 self.console.print(Text(f"  Thinking is {'shown in full' if self.show_thinking else 'summarised'}", style="dim"))
             elif command == "/trace":
-                self.print_trace()
+                self.print_trace(task=target)
             elif command == "/budget":
                 self.budget_command(text.split()[1:])
             elif command == "/cost":
@@ -62,30 +83,41 @@ class CommandsMixin:
             elif command == "/profile":
                 self.profile_command(text.split()[1:])
             elif command == "/rename":
-                self.rename_command(text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else "")
+                self.rename_command(text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else "", task=target)
             elif command == "/runs":
                 if text.split()[1:2] == ["delete"]:
                     self.delete_runs(text.split()[2:])
                 else:
                     self.print_runs()
             elif command == "/undo":
-                self.undo()
+                self.undo(task=target)
             elif command == "/resume":
-                self.resume(text.split()[1] if len(text.split()) > 1 else None)
+                self.resume(text.split()[1] if len(text.split()) > 1 else None, task=target)
                 return True
             elif command == "/parallel":
                 arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
                 self.parallel_command(arg)
             elif command == "/task":
                 arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
-                if not arg.isdigit():
-                    self.console.print(Text("  Usage: /task <number>", style="yellow"))
-                else:
-                    tid = int(arg)
+                parts = arg.split(None, 1) if arg else []
+                if parts and parts[0].lower() == "new":
+                    title = parts[1].strip() if len(parts) > 1 else "new task"
+                    new_task = self.tasks.new(title)
+                    new_task.status = "idle"
+                    app = getattr(self, "_textual_app", None)
+                    if app is not None:
+                        app.focus_task(new_task.id)
+                    else:
+                        self.tasks.focus(new_task.id)
+                    self._task_console(new_task).print(Text(f"  Created task #{new_task.id}: {new_task.title}", style="dim"))
+                elif arg.lstrip("#").isdigit():
+                    tid = int(arg.lstrip("#"))
                     app = getattr(self, "_textual_app", None)
                     ok = app.focus_task(tid) if app is not None else self.tasks.focus(tid)
                     if not ok:
                         self.console.print(Text(f"  No task #{tid}", style="yellow"))
+                else:
+                    self.console.print(Text("  Usage: /task <number> | /task new [title]", style="yellow"))
             elif command == "/dashboard":
                 self.dashboard_command()
             elif command == "/btw":
@@ -148,6 +180,16 @@ class CommandsMixin:
             target = options[labels.index(picked)][0]
         else:
             target = None if args[0].lower() in ("default", "none", "off", "reset") else args[0]
+        tasks_mgr = getattr(self, "tasks", None)
+        if tasks_mgr is not None:
+            with self._input_lock:
+                running = [t.id for t in tasks_mgr.tasks.values() if t.status in ("running", "waiting")]
+            if running:
+                self.console.print(Text(
+                    "  Cannot switch profiles while a task is running; wait for running tasks to finish or stop them first.",
+                    style="yellow",
+                ))
+                return
         result = set_profile(target)
         if result.get("ok"):
             if target is None:
@@ -158,16 +200,22 @@ class CommandsMixin:
         for problem in result.get("problems", ["couldn't switch profile"]):
             self.console.print(Text(f"  {problem}", style="yellow"))
 
-    def undo(self) -> None:
+    def undo(self, task: Any = None) -> None:
         """
         Take back the last request: its turns leave the conversation memories, and the terminal node's
         `undo` function (a deployment's own, like code's, which puts changed files back) runs.
         """
-        if self.last is None:
-            self.console.print(Text("  Nothing to undo yet", style="dim"))
+        target = self._active_task(task)
+        out = self._task_console(target)
+        last = target.last if target is not None else self.last
+        if last is None and (target is None or target.id == 1):
+            last = self.last
+        if last is None:
+            out.print(Text("  Nothing to undo yet", style="dim"))
             return
+        sid = target.session_id if target is not None else self.session_id
         deployment = self.deployment
-        since = self.last.started
+        since = last.started
         node = deployment.config.nodes.get(self.node)
         hook = node.params.get("undo") if node is not None else None
         if hook:
@@ -175,25 +223,29 @@ class CommandsMixin:
             try:
                 said = load_function(str(hook))(since)
                 if said:
-                    self.console.print(Text("  " + str(said).replace("\n", "\n  ")))
+                    out.print(Text("  " + str(said).replace("\n", "\n  ")))
             except Exception as e:
-                self.console.print(Text(f"  Files weren't put back: {e}", style="yellow"))
+                out.print(Text(f"  Files weren't put back: {e}", style="yellow"))
         forgotten = 0
         seen = set()
         for memories in deployment.memories.values():
             for memory in memories.values():
                 if id(memory) not in seen and hasattr(memory, "forget_since"):
                     seen.add(id(memory))
-                    forgotten += memory.forget_since(self.session_id, since)
-        self.console.print(Text(f"  Forgot the last request ({forgotten} saved turn{'s' if forgotten != 1 else ''})", style="dim"))
-        self.last = None
+                    forgotten += memory.forget_since(sid, since)
+        out.print(Text(f"  Forgot the last request ({forgotten} saved turn{'s' if forgotten != 1 else ''})", style="dim"))
+        if target is not None:
+            target.last = None
+        if target is None or target.id == 1:
+            self.last = None
 
-    def run_shell(self, command: str, timeout: float = 120.0) -> None:
+    def run_shell(self, command: str, timeout: float = 120.0, task: Any = None) -> None:
         """Run a shell command directly in the workspace without a model turn (!command)."""
         import signal
         import subprocess
+        out = self._task_console(task)
         if not command:
-            self.console.print(Text("  Usage: !command (runs a shell command directly in this folder)", style="dim"))
+            out.print(Text("  Usage: !command (runs a shell command directly in this folder)", style="dim"))
             return
         cwd = os.environ.get("MODULUS_CWD") or os.getcwd()
         proc = subprocess.Popen(
@@ -230,34 +282,37 @@ class CommandsMixin:
         try:
             assert proc.stdout is not None
             for raw in proc.stdout:
-                self.console.print(Text("  " + raw.rstrip("\r\n")))
+                out.print(Text("  " + raw.rstrip("\r\n")))
             proc.wait()
         except KeyboardInterrupt:
             _kill_group()
-            self.console.print(Text("  Stopped", style="yellow"))
+            out.print(Text("  Stopped", style="yellow"))
             return
         finally:
             timer.cancel()
             if proc.stdout is not None:
                 proc.stdout.close()
         if timed_out.is_set():
-            self.console.print(Text(f"  Timed out after {int(timeout)}s", style="yellow"))
+            out.print(Text(f"  Timed out after {int(timeout)}s", style="yellow"))
         elif proc.returncode != 0:
-            self.console.print(Text(f"  exit {proc.returncode}", style="yellow"))
+            out.print(Text(f"  exit {proc.returncode}", style="yellow"))
 
-    def compact(self) -> None:
-        """Collapse older turns in every conversation memory for this session."""
+    def compact(self, task: Any = None) -> None:
+        """Collapse older turns in every conversation memory for the focused task's session."""
+        target = self._active_task(task)
+        out = self._task_console(target)
+        sid = target.session_id if target is not None else self.session_id
         compacted = 0
         seen = set()
         for memories in self.deployment.memories.values():
             for memory in memories.values():
                 if id(memory) not in seen and hasattr(memory, "compact"):
                     seen.add(id(memory))
-                    compacted += memory.compact(self.session_id)
+                    compacted += memory.compact(sid)
         if compacted:
-            self.console.print(Text(f"  Compacted {compacted} older turn{'s' if compacted != 1 else ''}", style="dim"))
+            out.print(Text(f"  Compacted {compacted} older turn{'s' if compacted != 1 else ''}", style="dim"))
         else:
-            self.console.print(Text("  Nothing to compact yet", style="dim"))
+            out.print(Text("  Nothing to compact yet", style="dim"))
 
     def sessions_command(self, args: list) -> None:
         """List recent sessions for this folder, or switch to one by number or id."""
@@ -331,16 +386,24 @@ class CommandsMixin:
                     seen.add(id(memory))
                     memory.clear(session_id)
 
-    def rename_command(self, name: str) -> None:
-        """/rename <name>: name this conversation, so /sessions shows it instead of the first message."""
+    def rename_command(self, name: str, task: Any = None) -> None:
+        """/rename <name>: name the focused task (and also rename the saved session on task 1)."""
         from modulus.core.sessions import record_session, rename_session
-        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        target = self._active_task(task)
+        out = self._task_console(target)
         if not name.strip():
-            self.console.print(Text("  Use /rename <name>", style="yellow"))
+            out.print(Text("  Use /rename <name>", style="yellow"))
             return
-        record_session(self.deployment.name, ws, self.session_id)
-        rename_session(self.deployment.name, ws, self.session_id, name)
-        self.console.print(Text(f"  Renamed this conversation to {' '.join(name.split())[:60]!r}", style="dim"))
+        clean = " ".join(name.split())[:60]
+        if target is not None:
+            target.title = clean
+        if target is None or target.id == 1:
+            ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+            record_session(self.deployment.name, ws, self.session_id)
+            rename_session(self.deployment.name, ws, self.session_id, name)
+            out.print(Text(f"  Renamed this conversation to {clean!r}", style="dim"))
+        else:
+            out.print(Text(f"  Renamed task #{target.id} to {clean!r}", style="dim"))
 
     def delete_runs(self, args: list) -> None:
         """/runs delete <number, id or all>: forget unfinished runs (the numbers /runs shows)."""
@@ -397,6 +460,17 @@ class CommandsMixin:
         for agent, dollars in sorted(s["agents"].items(), key=lambda x: -x[1]):
             share = dollars * 100 / s["cost"] if s["cost"] else 0
             self.console.print(Text(f"    {agent:<16} {money(dollars):>8}  {share:3.0f}%", style="dim"))
+        tasks_mgr = getattr(self, "tasks", None)
+        if tasks_mgr is not None and len(tasks_mgr.tasks) > 1:
+            self.console.print(Text("  By task:", style="dim"))
+            for t in tasks_mgr.tasks.values():
+                ts = t.spent
+                req = ts["requests"]
+                label = f"#{t.id} {clip(t.title, 24)}"
+                self.console.print(Text(
+                    f"    {label:<28} {money(ts['cost']):>8}  ({req} repl{'y' if req == 1 else 'ies'})",
+                    style="dim",
+                ))
 
     def _resumable(self):
         try:
@@ -417,40 +491,51 @@ class CommandsMixin:
             self.console.print(Text("     " + clip(info["text"], max(self.console.width - 8, 10)), style="dim"))
         self.console.print(Text("  /resume to carry on with the first, /resume <number or id> for another", style="dim"))
 
-    def resume(self, which: str | None = None):
+    def resume(self, which: str | None = None, task: Any = None):
         """Carry on with a paused, failed or cut-off run, from the step it was on."""
+        target = self._active_task(task)
+        out = self._task_console(target)
         record = self.deployment.run_store.find(which)
         if record is None:
-            self.console.print(Text(f"  No unfinished run {which!r}: /runs lists them" if which else "  No unfinished runs",
-                                    style="yellow"))
-            self.console.print()
+            out.print(Text(f"  No unfinished run {which!r}: /runs lists them" if which else "  No unfinished runs",
+                           style="yellow"))
+            out.print()
             return None
         info = record.describe()
-        self.console.print(Text.assemble(("  Resuming ", "dim"), (record.id[:8], ACCENT),
-                                         (f" from {info['step']}" if info.get("step") else "", "dim"), (": ", "dim"),
-                                         (clip(info["text"], max(self.console.width - 40, 10)), "")))
+        out.print(Text.assemble(("  Resuming ", "dim"), (record.id[:8], ACCENT),
+                                (f" from {info['step']}" if info.get("step") else "", "dim"), (": ", "dim"),
+                                (clip(info["text"], max(self.console.width - 40, 10)), "")))
         if record.data.get("session_id"):
-            self.session_id = record.data["session_id"]
+            if target is not None:
+                target.session_id = record.data["session_id"]
+            if target is None or target.id == 1:
+                self.session_id = record.data["session_id"]
         deployment = self.deployment
         event = deployment.new_event(record.data["node"])
         if not self._limit(event):
             return None
         return self._watch(event, lambda activity: deployment.resume(record.id, activity.on_event, event))
 
-    def print_trace(self) -> None:
-        if self.last is None or not self.last.trace:
-            self.console.print(Text("  Nothing to show yet: send a message first", style="dim"))
+    def print_trace(self, task: Any = None) -> None:
+        target = self._active_task(task)
+        out = self._task_console(target)
+        last = target.last if target is not None else self.last
+        if last is None and (target is None or target.id == 1):
+            last = self.last
+        if last is None or not last.trace:
+            out.print(Text("  Nothing to show yet: send a message first", style="dim"))
             return
-        for flow in self.last.trace:
-            self.console.print(Rule(Text(f"flow {flow['flow']}", style="bold"), style="dim", align="left"))
+        for flow in last.trace:
+            out.print(Rule(Text(f"flow {flow['flow']}", style="bold"), style="dim", align="left"))
             for entry in flow.get("steps") or []:
-                self._trace_step(entry, 0)
+                self._trace_step(entry, 0, console=out)
 
-    def _trace_step(self, st: dict[str, Any], depth: int) -> None:
+    def _trace_step(self, st: dict[str, Any], depth: int, console: Any = None) -> None:
+        out = console if console is not None else self.console
         def pad(r, extra=0):
             return Padding(r, (0, 0, 0, depth * 2 + extra))
         if st.get("step") is None:
-            self.console.print(pad(Text(str(st.get("error")), style="red")))
+            out.print(pad(Text(str(st.get("error")), style="red")))
             return
         name = st.get("agent") or st["step"]
         details = [d for d in [
@@ -461,29 +546,29 @@ class CommandsMixin:
             f"context {tokens(st['tokens']['context_used'])}/{tokens(st['tokens']['context'])}"
             if st.get("tokens") and st["tokens"].get("context") else None,
         ] if d]
-        self.console.print(pad(Text.assemble(("⏺ ", ACCENT), (name, "bold"), ("  " + " · ".join(details), "dim"))))
+        out.print(pad(Text.assemble(("⏺ ", ACCENT), (name, "bold"), ("  " + " · ".join(details), "dim"))))
         if st.get("thinking"):
-            self.console.print(pad(Text("✻ " + clip(st["thinking"], 300), style="dim italic"), 2))
+            out.print(pad(Text("✻ " + clip(st["thinking"], 300), style="dim italic"), 2))
         for call in st.get("tool_calls") or []:
-            self.console.print(pad(Text.assemble(("⏺ ", "red" if call.get("is_error") else "green"), (call["name"], "bold"),
-                                                 f"({short_args(call.get('arguments'))})"), 2))
+            out.print(pad(Text.assemble(("⏺ ", "red" if call.get("is_error") else "green"), (call["name"], "bold"),
+                                        f"({short_args(call.get('arguments'))})"), 2))
             result = str(call.get("result") or "").strip().splitlines()
             shown = "\n".join(result[:6]) + (f"\n… +{len(result) - 6} lines" if len(result) > 6 else "")
-            self.console.print(pad(Text("⎿  " + (shown or "(nothing)"), style="dim"), 4))
+            out.print(pad(Text("⎿  " + (shown or "(nothing)"), style="dim"), 4))
         for warning in st.get("warnings") or []:
-            self.console.print(pad(Text("⚠ " + warning, style="yellow"), 2))
+            out.print(pad(Text("⚠ " + warning, style="yellow"), 2))
         if st.get("error"):
-            self.console.print(pad(Text("✕ " + st["error"], style="red"), 2))
+            out.print(pad(Text("✕ " + st["error"], style="red"), 2))
         for inner in st.get("trace") or []:
-            self._trace_step(inner, depth + 1)
+            self._trace_step(inner, depth + 1, console=out)
         output = str(st.get("output") or "").strip()
         if output:
             lines = output.splitlines()
             shown = "\n".join(lines[:20]) + (f"\n… +{len(lines) - 20} lines" if len(lines) > 20 else "")
-            self.console.print(pad(Text(shown), 2))
+            out.print(pad(Text(shown), 2))
         if st.get("route"):
             to = "done" if st["route"]["to"] == "@exit" else st["route"]["to"]
-            self.console.print(pad(Text.assemble(("⎿  ", "dim"), (st["route"]["label"], f"bold {ACCENT}"), f" → {to}",
-                                                 (f"  ({st['route']['how']})", "dim")), 2))
+            out.print(pad(Text.assemble(("⎿  ", "dim"), (st["route"]["label"], f"bold {ACCENT}"), f" → {to}",
+                                        (f"  ({st['route']['how']})", "dim")), 2))
         elif st.get("next"):
-            self.console.print(pad(Text("⎿  → " + ", ".join(st["next"]), style="dim"), 2))
+            out.print(pad(Text("⎿  → " + ", ".join(st["next"]), style="dim"), 2))
