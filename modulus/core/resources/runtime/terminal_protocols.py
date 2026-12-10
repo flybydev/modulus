@@ -203,4 +203,4 @@ def restart_command(project: str, deployment: str) -> list[str]:
         start = [os.path.abspath(program)]
     else:
         start = [sys.executable, "-m", "modulus.main"]
-    return start + ["-p", os.path.abspath(project), "run", deployment, "--no-open"]
+    return start + ["--project", os.path.abspath(project), "run", deployment, "--no-open"]

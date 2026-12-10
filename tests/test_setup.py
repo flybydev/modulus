@@ -153,7 +153,7 @@ def test_any_deployment_carries_on_this_folders_last_conversation_and_runs_one_r
     asked = []
     monkeypatch.setattr(run_module, "headless", lambda name, prompt, s, fmt, cost, profile=None: asked.append((name, prompt, s, fmt, cost)) or True)
     os.chdir(repo)
-    result = CliRunner().invoke(app, ["-p", str(project), "run", "echo", "-p", "review this", "--output-format", "json",
+    result = CliRunner().invoke(app, ["--project", str(project), "run", "echo", "-p", "review this", "--output-format", "json",
                                       "--max-cost", "0.5", "--continue"], input="diff --git a/x b/x\n")
     assert result.exit_code == 0, result.output
     name, prompt, used, fmt, cost = asked[0]

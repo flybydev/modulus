@@ -70,7 +70,7 @@ def test_reports_go_only_to_a_terminal_and_repeats_are_dropped(monkeypatch):
 
 def test_the_restart_command_runs_this_deployment_on_this_project():
     command = restart_command("/proj", "coder")
-    assert command[-5:] == ["-p", "/proj", "run", "coder", "--no-open"]
+    assert command[-5:] == ["--project", "/proj", "run", "coder", "--no-open"]
 
 
 def test_window_title_and_osc0_sequence():
