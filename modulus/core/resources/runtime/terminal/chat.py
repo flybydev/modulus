@@ -195,8 +195,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         try:
             if use_textual:
                 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
-                # Disable Textual mouse capture so native terminal text selection works.
-                left_on_purpose = bool(ModulusTerminalApp(self).run(mouse=False))
+                # Enable Textual mouse capture so mouse wheel scrolls #transcript instead of
+                # the terminal translating scroll events into Up/Down history keys in alt-screen.
+                left_on_purpose = bool(ModulusTerminalApp(self).run(mouse=True))
             else:
                 self._in_legacy_loop = True
                 try:
