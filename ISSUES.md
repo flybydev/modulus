@@ -8,12 +8,21 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Warnings
 
+- **A loop can run past `max_rounds` when a step inside it fails over to `on_error`.** Hypothesis
+  found it on 2026-12-09 (`tests/test_flow_properties.py::test_flow_engine_properties`, 4 rounds with
+  `max_rounds = 3`): `s0 -> s1, s4`, `s1 -> s3`, `s2 -> s3, s4`, `s3 -> s5` with `on_error = "s4"` (it
+  raises), `s4 -> s5`, `s5 -> s2` as the loop edge. The two earlier loop fixes (`back_edges` and the
+  re-entry cap) don't count a round reached through `on_error`. Pin the example with `@example` and fix
+  the engine; the property fails on main until then.
+
 - **After the lead stops at `max_cost`, `flows/code.toml` still runs two more `lead` and `check` rounds that can do nothing.** When `lead` hits the flow's `max_cost` in round 1, `check` fails and routes back to `lead` until `max_rounds = 3` is exhausted, even though the budget is already spent and `lead` immediately stops on each extra round.
 
-- **Flow worktrees have no `.venv`, so `scripts/check.sh` fails with exit 127.** Worktrees created
-  for flow runs don't copy the ignored `.venv` directory, so `scripts/check.sh` fails unless `PATH`
-  and `VIRTUAL_ENV` point at the origin checkout's `.venv`. The coder should detect and use the
-  origin repo's `.venv` automatically.
+- **`scripts/check.sh` doesn't find the main checkout's `.venv` in a flow worktree.** Worktrees
+  don't copy the ignored `.venv`, and the script only looks for `.venv/bin/python` in the current
+  folder, so it falls back to `python` on `PATH` and fails (exit 127) unless `PATH` and
+  `VIRTUAL_ENV` point at the origin checkout's `.venv`. The coder's own `run_tests` and static
+  checks already look there (`code_tools/git_flow.py`); the script should too, for example through
+  `git rev-parse --git-common-dir`.
 
 - **The lead calls `merge_to_origin` inside its own step, making flow review advisory only.** In
   the `code` flow, the lead merges its branch into `main` before the `check` and `review` steps
@@ -42,8 +51,8 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   `coder_review.toml`, with no `[vars]` entry or environment override. Budget limits need more
   robust handling and customization options exposed through `modulus code`.
 - **`AgentTool._run_in_worktree()` silently falls back to the main workspace (`modulus/core/resources/agent/subagent.py:118-119`).** If `git rev-parse --show-toplevel` fails, it runs the sub-agent in the main workspace instead of raising an error, bypassing `isolation = "worktree"`.
-- **Unbounded caches in deployment and flow (`modulus/core/resources/deployment.py:71-76`; `modulus/core/resources/flow/graph.py:14-23`).** `SessionLocks._locks` and `_functions` never evict old entries.
-- **Ollama client socket leaks (`modulus/core/resources/provider/ollama_provider.py:45`; `modulus/core/resources/llm/ollama_llm.py:91`).** `list_models()` allocates a new `ollama.Client` without closing it, and `OllamaLLM.chat()` leaks a newly allocated client when `timeout` is set without `cancel`.
+- **`SessionLocks._locks` never evicts old entries (`modulus/core/resources/deployment.py`).** Every conversation id adds a lock that stays for the life of the deployment.
+- **Ollama client socket leaks (`modulus/core/resources/provider/ollama_provider.py`; `modulus/core/resources/llm/ollama_llm.py`).** `list_models()` creates a new `ollama.Client` with a timeout on every call and never closes it, and `OllamaLLM.chat()` does the same when `timeout` is set without `cancel` (`get_client` makes a client of its own for any timeout, but `chat` only closes it when `cancel` is given).
 - **`OpenAIProvider` passes empty string `api_key` (`modulus/core/resources/provider/openai_provider.py:20`).** Unlike `AnthropicProvider` (`self.api_key or None`), `OpenAIProvider` passes `""` directly to `OpenAI(...)` when an env var is empty.
 - **`embed_batch([])` sends empty requests (`modulus/core/resources/embedding/openai_embedding.py:24-29`, `gemini_embedding.py:20-25`, `ollama_embedding.py:20-25`).** Empty text lists are not short-circuited and are sent to providers, which reject them with 400 errors.
 - **Unhandled malformed JSON/input in runtime and editor routes (`modulus/core/resources/runtime/fastapi_runtime.py:387`; `modulus/editor/server.py:314-317, 371`; `modulus/editor/document.py:184-185`).** `add_to_memory` raises 500 on invalid or non-object JSON; `Project.rename()` does not check if the source exists; `Project.create(..., copy=...)` does not validate `copy` or check existence; `to_item()` does not catch `tomlkit` `ParseError` on invalid `$toml` values.
@@ -51,21 +60,15 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 - **Document reading edge cases (`modulus/core/documents.py:52, 77-80`).** `read_pages()` reads files with `path.read_bytes()` without a size limit, and `_pdf_pages()` on macOS does not convert `TimeoutExpired` or `JSONDecodeError` into `DocumentError`.
 - **Tool validation and schema edge cases (`modulus/core/resources/tool.py:132-136, 263-268`).** `_validate()` does not retry `"3.14"` as `float` when `allowed` is `["integer", "number"]`, and `type_to_schema` for `tuple[T1, T2]` only inspects `args[0]`.
 - **`/btw <question>` response is hard to read and unclear how to clear.** The response shows up at the bottom of the screen with only two lines, making it impossible to see the full response, and it's not clear how to dismiss/clear it once asked.
-- **Concurrency and cancellation bugs are found by reading the code, not by tests.** Several of the
-  Warnings above (partial batch loss, the shared `.tmp` path, unbounded timers) and the critical
-  entries on lost questions and quitting are this kind of bug, and all were found by review or in
-  use. `tests/test_watchdog.py` now covers hung tools, hung LLM calls and cancelling a node during
-  its timeout, but no test cancels a request at a random moment or saves a run record from several
-  threads. Fix: V7, V8 and V9.
 - **Flow worktrees and branches pile up.** Every run with `isolation = "worktree"` creates a
-  `modulus/<flow>-<hex>` branch and a worktree in the system temp folder, and only the `finally`
-  block in `_flow_worktree` (`modulus/core/worktree.py:250-265`) removes them. A run that is killed,
-  crashes, or leaves through `os._exit` or a hung quit (see the critical entry on quitting) never
-  reaches it, and nothing cleans up later. On 2026-12-08 this repository had 6 such branches, all
-  merged into main, and 5 worktrees, 3 of them holding uncommitted work. One of those (`oukwfugv`,
-  transcript reflow on resize) is not on main. Merged branches also survive because `merge_flow_branch` (`worktree.py:211-214`)
-  deletes with `git branch -d` and ignores the result. That fails while another worktree still has the
-  branch checked out, and the person isn't told. Fix: when a flow starts, sweep up after earlier runs.
+  `modulus/<flow>-<hex>` branch and a worktree in the system temp folder. Stopped and failed runs
+  now keep theirs on purpose so resume can reuse them (`_flow_worktree` in
+  `modulus/core/worktree.py`), and a run that is killed never cleans up, but nothing sweeps up later.
+  On 2026-12-09 this repository had 8 such branches and 5 worktrees, 3 of them holding uncommitted
+  work (`oukwfugv`, transcript reflow on resize, is not on main). Merged branches also survive
+  because `merge_flow_branch` deletes with `git branch -d` and ignores the result. That fails while
+  another worktree still has the branch checked out, and the person isn't told. Fix: when a flow
+  starts, sweep up after earlier runs.
   Remove worktrees whose run is no longer alive and that have no uncommitted changes (`git worktree
   prune` for missing folders), and delete `modulus/*` branches with no commits beyond the origin
   branch. Never remove a worktree with uncommitted changes. Commit them to its branch, or report it.
@@ -136,88 +139,17 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ### Verification-first development
 
-These entries move Modulus's quality out of agent judgment (prompts, AGENTS.md rules, review) and into
-deterministic checks the codebase runs itself: static analysis, tests that search for bugs rather than
-confirm examples, runtime invariants, and evals for what only a model can decide. A check runs every
-time, costs no tokens and doesn't depend on the agent remembering a rule. What's left for prompts is
-what no tool can decide, and that part gets measured with evals.
+V1 to V17 are done: `scripts/check.sh` runs ruff, pyright and the tests (with Hypothesis properties,
+fault injection, crash consistency, replays and golden files), `MODULUS_STRICT` invariants are on in
+tests, `evals/coder.toml` has the behavior evals, and `scripts/mutation.sh` reports surviving mutants
+(the last recorded counts are in its header). AGENTS.md's "How Modulus checks itself" describes them.
 
-How to work through them:
+- **V16 eval comparison (waiting on the owner).** The coder prompt changes are merged (`v0.12.1`).
+  Run `modulus eval evals/coder.toml --runs 3` before and after them to record pass rate, cost and
+  turns. It costs money, so agents don't run it.
 
-- V1, the single check command, is done: `scripts/check.sh` runs ruff with the configured rules and
-  the tests, and CI runs only that script on 3.11 to 3.13. New checks (pyright, Hypothesis profiles)
-  go in that script.
-- Work in this order, because later entries build on earlier ones: V16, V17 (the
-  conventions and the coder's prompts), then V5, V6, V14 (static checks and a fast loop), then
-  V8, V9, V7 (fault injection, crash consistency, properties: these will find real bugs, so fix each
-  one in the same commit as the test that found it), then V4, V10, V11, V15, V13, V12. V18 is
-  deferred.
-- One commit per entry, or per bullet where an entry has several independent parts. Each entry ends
-  with "Done when": don't check an entry off until that holds.
-- When a new test finds a bug that is listed above, fix it in the same commit and update or remove
-  that entry. When a test finds a bug that isn't listed and you can't fix it in the same change, add
-  the test with `@pytest.mark.xfail(strict=True, reason="ISSUES.md: <entry title>")` and add the
-  entry, so the test flips to a failure the moment someone fixes it.
-- Dependencies: `hypothesis`, `pyright` and `mutmut` go in the `dev` extra in `pyproject.toml`,
-  pinned to a minimum version. Users never install them, so they fit AGENTS.md's dependency rule.
-  Nothing here adds a runtime dependency.
-- Versioning: tests, CI, scripts and docs don't bump the version. Coder prompt changes (V16) are a
-  patch. `CHECK_COMMANDS` (V4), `MODULUS_STRICT` (V13) and eval keys (V15) are user-facing, so the
-  version bump for them is minor.
-- Nothing here runs a live model, except V15's eval comparison. Say that it's needed and leave
-  running it to the owner.
-
-- **V12. Mutation testing, as a report (done).** Added `mutmut>=3.0` to the `dev` extra in
-  `pyproject.toml` and `scripts/mutation.sh` (per-area runner with `GIT_CEILING_DIRECTORIES` and
-  worktree/branch leak checks, plus `summary` and `survivors` subcommands). Baseline vs. after new
-  behavioral tests:
-  - `modulus/core/resources/agent/budget.py`: 55 total, 38 killed, 17 survived (30.9%, unchanged
-    after `test_budget_zero_charge_and_boundary` in `tests/test_cost.py`). All 17 survivors are
-    inside V13 `invariant(...)` assertions (diagnostic detail lambdas, message strings, and
-    floating-point epsilon guards); 0 behavioral survivors.
-  - `modulus/core/runs.py`: 328 total, 277 killed, 51 survived (15.5%) -> 283 killed, 45 survived
-    (13.7%) after adding 7 behavioral tests in `tests/test_runs.py`. Remaining 45 are V13
-    `invariant(...)` diagnostics, `describe()` formatting strings, and defensive corrupt-file
-    fallbacks.
-  - `modulus/core/resources/flow/`:
-    - `graph.py`: 167 total, 57 killed, 110 survived (65.9%) -> 127 killed, 40 survived (24.0%)
-      after adding `test_json_condition_operators` in `tests/test_flow.py`. Remaining 40 are
-      condition-function error messages and edge-case comparisons.
-    - `routing.py`: 51 total, 42 killed, 9 survived (17.6%). 8 are prompt wording mutations in
-      `_route_prompt` and 1 in `_pick_route`.
-    - `engine.py`: partial run (976 tested before time-box: 584 killed, 392 survived, 40.2%; down
-      from 44.2% baseline after `test_flow_token_totals`). Remaining survivors are mainly V13
-      `invariant(...)` diagnostics, event/error message strings, worktree isolation paths, and
-      retry/backoff timing.
-  - `modulus/templates/home/functions/code_tools/git_flow.py` (`check` and `baseline`): not
-    measured in full (reached 72/658 mutants — 42 killed, 30 survived — before the time-box due to
-    per-mutant git subprocess overhead in `tests/test_coder.py`; `scripts/mutation.sh git_flow` is
-    kept for targeted runs). Fixed a `_step_stopped` state-leak bug in `baseline()`/`check()` and
-    added `test_check_and_baseline_clear_stale_stopped_callback` in `tests/test_coder.py`.
-
-- **V13. Runtime invariants (`MODULUS_STRICT`).** Add `modulus/core/invariants.py` with
-  `invariant(condition, message)`. With `MODULUS_STRICT=1` it raises `AssertionError`. Otherwise it
-  prints `[modulus] warning: invariant failed: <message>` once per message and records it in the
-  crash log through `core/crash.py`. Set `MODULUS_STRICT=1` for every test in `tests/conftest.py`.
-  Call it at points that are cheap to check:
-  - Flow engine: a step never finishes twice in one round, a join never runs with an input missing,
-    and rounds never exceed `max_rounds`.
-  - `Budget`: spending never decreases, and a child's spending is included in its parent's.
-  - Agent loop: every tool call has exactly one result before the next model call (providers reject
-    the request otherwise, so catching it here gives a clearer error).
-  - `RunRecord`: status changes only along allowed transitions (running to paused, failed, done or
-    interrupted; paused or interrupted to running).
-  Document `MODULUS_STRICT` in the docs page on debugging runs (or `docs/cli.md` if there isn't one).
-  Done when: the invariants are in place, the suite passes with strict mode on, and the docs
-  describe it.
-
-- **V16. Coder prompt changes: make verification the definition of done (waiting on owner's eval run).**
-  Prompt edits and tests are merged (`v0.12.1`). Remaining: owner runs `modulus eval evals/coder.toml --runs 3`
-  before and after to record pass rate, cost, and turns.
-
-- **V18 (deferred). A formal model of scheduling and resume.** Only if V7 to V9 keep finding
-  cancellation or resume bugs after their fixes: write a TLA+ specification of the engine's step
-  states (pending, running, done, failed, cancelled), checkpoint writes, stops and resume in
-  `docs/design/flow.tla`, and check with TLC that no step is lost or run twice across a stop, and that
-  a cancelled run always ends. Don't start this before the property tests: they're cheaper and run on
-  every commit.
+- **V18 (deferred). A formal model of scheduling and resume.** Only if the property and
+  crash-consistency tests keep finding cancellation or resume bugs: write a TLA+ specification of the
+  engine's step states (pending, running, done, failed, cancelled), checkpoint writes, stops and
+  resume in `docs/design/flow.tla`, and check with TLC that no step is lost or run twice across a
+  stop, and that a cancelled run always ends.
