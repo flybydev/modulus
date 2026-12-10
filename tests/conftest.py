@@ -73,7 +73,7 @@ def a_google_cloud_project(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def clean_modulus_cwd(monkeypatch):
-    """Tests must not inherit MODULUS_CWD from a parent `modulus code` process."""
+    """Tests must not inherit MODULUS_CWD from a parent `modulus` process."""
     monkeypatch.delenv("MODULUS_CWD", raising=False)
 
 

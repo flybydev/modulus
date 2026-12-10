@@ -136,13 +136,13 @@ cd ~/code/my-project
 modulus                               # chat with the code agent about this repository
 modulus --continue                    # carry on the last conversation in this folder (-c)
 modulus --resume <session_id>         # resume a specific conversation by ID (-r)
-modulus -p "fix the flaky auth test"                      # one request, then print the answer and exit
-git diff | modulus -p "review this change"                # text piped in is added to the request
-modulus -p "..." --output-format json --max-cost 1        # the answer with its cost, run id and trace
+modulus --print "fix the flaky auth test"                      # one request, then print the answer and exit
+git diff | modulus --print "review this change"                # text piped in is added to the request
+modulus --print "..." --output-format json --max-cost 1        # the answer with its cost, run id and trace
 modulus --setup                       # ask the setup questions again
 ```
 
-Type a request at the `>` prompt. As it works you see each step, each tool call with the start of what came back, and every edit as a diff with line numbers (added lines on green, removed on red). The status line shows the steps so far (`rules ✓ › triage ✓ › lead ●`), what's happening in words (`coder is running run_tests  42s`, `coder is thinking  12s`) with the latest line of a long command's output, and the time, tokens and cost so far. Ctrl+C stops it at once, including any command it's running and everything that command started.
+Type a request at the `>` prompt. As it works you see each step, each tool call with the start of what came back, and every edit as a diff with line numbers (added lines on green, removed on red). The status line shows the steps so far (`rules ✓ › triage ✓ › lead ●`), what's happening in words (`code is running run_tests  42s`, `code is thinking  12s`) with the latest line of a long command's output, and the time, tokens and cost so far. Ctrl+C stops it at once, including any command it's running and everything that command started.
 
 A request can start with a word that decides who handles it:
 

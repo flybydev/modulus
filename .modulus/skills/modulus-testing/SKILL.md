@@ -38,8 +38,8 @@ Put new tests in the matching area file rather than creating scattered files:
 
 Live model runs cost money — run them only when explicitly asked, and against a copy of a repository (never the working tree):
 
-- Benchmark suite: `modulus eval evals/coder.toml` (runs tasks in fresh clones and compares against the last run).
-- Single trace inspection: `modulus -p "..." --output-format json` with `MODULUS_HOME` pointing at a scratch home project to inspect answer, turns, context sizes, tool calls, and cost.
+- Benchmark suite: `modulus eval evals/code.toml` (runs tasks in fresh clones and compares against the last run).
+- Single trace inspection: `modulus --print "..." --output-format json` with `MODULUS_HOME` pointing at a scratch home project to inspect answer, turns, context sizes, tool calls, and cost.
 
 ## Editor / Chat UI JavaScript
 

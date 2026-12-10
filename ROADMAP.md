@@ -25,10 +25,10 @@ chat. Around them:
 - **Editing:** a node-graph editor that patches TOML without losing comments, with a Test pane that
   runs an agent or flow in the running deployment.
 - **Applications:** the code agent (`modulus`) and Modulus Flow (`modulus flow`), in the home template, built only
-  from the features above. A test checks that nothing outside `modulus/templates/` names the coder.
+  from the features above. A test checks that nothing outside `modulus/templates/` names the code agent.
 
-Measured in December 2026 on this repository's eval (`evals/coder.toml`, Gemini 4 on Vertex AI): the
-coder passed 12 of 12 runs of the four tasks for $0.55 in all, about 1 minute per small fix and 2 to
+Measured in December 2026 on this repository's eval (`evals/code.toml`, Gemini 4 on Vertex AI): the
+code agent passed 12 of 12 runs of the four tasks for $0.55 in all, about 1 minute per small fix and 2 to
 3 minutes for a new option with a test. Claude Code passed the same four tasks in 4m 15s for $1.37.
 
 ---
@@ -73,10 +73,10 @@ Releasing Modulus to PyPI as `flyby-modulus`, with `modulus` as a peer to Claude
   `[deployment] api_key = "@env:MODULUS_API_KEY"` (requests need `Authorization: Bearer`; the chat page
   asks for the key once), and `--password` (or `MODULUS_EDITOR_PASSWORD`) for the editor.
 
-### The coder, compared with Claude Code
+### The code agent, compared with Claude Code
 
 High-impact features that make `modulus` complete in daily use. Each should be a general feature
-first (the coder is an application of Modulus, not part of it), then used from the home template.
+first (the code agent is an application of Modulus, not part of it), then used from the home template.
 
 - [x] **Terminal ergonomics** (`modulus/core/resources/runtime/terminal.py`): `@file` completion to name
   files in the prompt; `!command` to run a shell command from the prompt without a model turn;

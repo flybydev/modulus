@@ -332,11 +332,11 @@ modulus eval evals/support.toml --runs 3
 
 Every run is also kept with its full trace (`modulus runs`), and `modulus replay <id>` runs a past request again after a change, showing both answers side by side. See [Running](running.md#evals).
 
-## A worked example: the coder
+## A worked example: the code agent
 
 `modulus` (running the `code` agent) combines most of these patterns, and its files are in your home project to read:
 
-| Pattern | In the coder |
+| Pattern | In the code agent |
 | --- | --- |
 | Router with a safe fallback | `rules` (prefixes, no model), `triage` (cheap model, JSON with a confidence), `route` (a function: unsure goes to the lead) |
 | Lead and helpers | The lead hands searches to `explore` (cheap, parallel), changes to `delegate`, second opinions to `review` |
@@ -344,6 +344,6 @@ Every run is also kept with its full trace (`modulus runs`), and `modulus replay
 | Critic loops | Failed checks and the reviewer's findings send the lead back, with `keep_context` |
 | People in the loop | `ask_user`, command approvals, and `@plan`, enforced in the editing tools |
 | Reliability and cost | Budgets on every agent and the flow, compaction by a cheaper model, tiers from `[vars]` |
-| Measuring | `evals/coder.toml` in this repository |
+| Measuring | `evals/code.toml` in this repository |
 
-`modulus config coder` opens it as node graphs.
+`modulus config code` opens it as node graphs.

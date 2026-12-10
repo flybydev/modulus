@@ -365,7 +365,7 @@ def test_flow_run_node_respects_cancel_during_timeout():
         t.join(timeout=1.0)
 
 
-# --- Home template (modulus code) verification ---
+# --- Home template (code agent) verification ---
 
 
 def test_home_code_agents_have_stall_timeout():

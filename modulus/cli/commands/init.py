@@ -332,6 +332,14 @@ def _migrate_coder_state(root: Path) -> list[str]:
                 if not dest.exists():
                     shutil.move(str(item), str(dest))
             shutil.rmtree(old_runs, ignore_errors=True)
+        for run_file in new_runs.glob("*.json"):
+            try:
+                data = json.loads(run_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("deployment") == "coder":
+                    data["deployment"] = "code"
+                    run_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            except (OSError, ValueError):
+                pass
         migrated.append(".modulus/runs/code/")
 
     # 3. Persisted conversation memory: .modulus/memory/conversations/coder/ -> .../code/
@@ -354,14 +362,32 @@ def _migrate_coder_state(root: Path) -> list[str]:
     # 4. modulus.toml: CODER_SETUP -> setup.done from home template, and setup command
     project_file = root / "modulus.toml"
     if project_file.is_file():
+        import re
         import tomllib
 
         text = project_file.read_text(encoding="utf-8")
         updated = text
         template_setup = tomllib.loads((HOME_TEMPLATE / "modulus.toml").read_text(encoding="utf-8")).get("setup", {})
         done_var = template_setup.get("done", "")
-        if done_var and "CODER_SETUP" in updated and done_var not in updated:
-            updated = updated.replace("CODER_SETUP", done_var)
+        if done_var and "CODER_SETUP" in updated:
+            if done_var not in updated:
+                updated = updated.replace("CODER_SETUP", done_var)
+            else:
+                try:
+                    parsed_vars = tomllib.loads(updated).get("vars", {})
+                except tomllib.TOMLDecodeError:
+                    parsed_vars = {}
+                old_val = parsed_vars.get("CODER_SETUP", "")
+                new_val = parsed_vars.get(done_var, "")
+                if old_val and not new_val:
+                    updated = re.sub(
+                        rf'^({re.escape(done_var)}\s*=\s*)""\s*$',
+                        rf'\1"{old_val}"',
+                        updated,
+                        flags=re.MULTILINE,
+                    )
+                updated = re.sub(r'^CODER_SETUP\s*=.*\n?', "", updated, flags=re.MULTILINE)
+                updated = updated.replace('done = "CODER_SETUP"', f'done = "{done_var}"')
         if 'command = "modulus code --setup"' in updated:
             updated = updated.replace('command = "modulus code --setup"', 'command = "modulus --setup"')
         if updated != text:
@@ -396,7 +422,13 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
         rel = source.relative_to(HOME_TEMPLATE).as_posix()
         target = root / rel
         if target.exists():
-            replace = update or (migrating and rel in ("flows/build.toml", "flows/code.toml"))
+            replace = update or (
+                migrating
+                and (
+                    rel in ("flows/build.toml", "flows/code.toml", "functions/code.py")
+                    or rel.startswith("functions/code_tools/")
+                )
+            )
             if replace and target.name != "modulus.toml" and target.read_bytes() != source.read_bytes():
                 shutil.copyfile(source, target)
                 updated.append(rel)

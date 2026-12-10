@@ -25,7 +25,7 @@ File names are the names things are referred to by. Paths inside the files are r
 project folder, and the CLI changes into that folder before doing anything (`modulus/cli/main.py`),
 after saving the folder it started in as `MODULUS_CWD`. Without a `modulus.toml` in the current
 folder, commands use the home project, `~/.modulus` (or `$MODULUS_HOME`), which `modulus init`
-creates from `modulus/templates/home/`: the coder (`modulus run coder`, a coding agent for the
+creates from `modulus/templates/home/`: the code agent (`modulus run code`, a coding agent for the
 repository it's started in) and Modulus Flow (`modulus run flow`). Both are ordinary Modulus
 applications built from the features below, and the best worked example of them.
 
@@ -88,8 +88,8 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf/` (`writer.py`, `layout.py`, `charts.py`) |
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `state.js` (state, `h()` helper, schema helpers), `graph.js` (graph model, history, copy and paste), `api.js` (load and save), `canvas.js` (layout, viewport, rendering), `inspector.js` (inspector, prompt and file editors), `interaction.js` (menus, pointer, keyboard, boot), `library.js` (sidebar, file cache, wiring of buttons) |
-| Home project template: the coder and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/`, `functions/flow.py`, `agents/coder*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
-| Evals (`modulus eval`) and the coder's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/coder.toml` |
+| Home project template: the code agent and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/`, `functions/flow.py`, `agents/code*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
+| Evals (`modulus eval`) and the code agent's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/code.toml` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
 | Container | `Dockerfile`, `docker/entrypoint.sh`, `docker/flyby-service/` |
 | Running an example natively on a Mac | `scripts/run-local.sh` |
@@ -107,12 +107,12 @@ cd examples/memory && modulus verify      # check a project without running it
   bag-of-words embedder in `tests/fakes.py`, fault-injecting fakes and bounded-execution helpers in
   `tests/faults.py`, fake Gemini and Anthropic clients (and a local
   stand-in for the Anthropic API) in `tests/test_gemini.py` and `tests/test_anthropic.py`, a
-  temporary git repository for the coder in `tests/test_coder.py`, and a temporary folder for run
+  temporary git repository for the code agent in `tests/test_code.py`, and a temporary folder for run
   checkpoints (`tests/conftest.py`). Follow that pattern. Live model runs cost money: do them only
   when asked, against a copy of a repository, not the working tree.
 - One test file per area: `test_flow.py`, `test_flow_properties.py`, `test_faults.py`, `test_resume_properties.py`, `test_replays.py` (with `tests/replay.py` and `tests/replays/`), `test_llm_golden.py` (with `tests/golden/`), `test_nodes.py`, `test_subflows.py`, `test_editor.py`,
   `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and Flow),
-  `test_coder.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
+  `test_code.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`,
   `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,
   `test_terminal_input.py`, `test_terminal_commands.py`, `test_terminal_parallel.py`,
   `test_terminal_btw.py`, `test_dashboard.py` (with shared helpers in `tests/tui_helpers.py`),
@@ -196,26 +196,26 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
    `DEFAULT_PRICES` (or the home template's `[prices]`) when they're published, document it under
    "Providers" in `docs/agents.md`, and add a test with a fake client.
 
-### Change the coder or Flow
+### Change the code agent or Flow
 
 The code agent and Flow are applications built with Modulus, not part of it: nothing outside
 `modulus/templates/` knows about them except `modulus`, a short alias for `modulus run code` in
-the home project (`tests/test_home.py` checks this). When the coder needs something Modulus can't do,
+the home project (`tests/test_home.py` checks this). When the code agent needs something Modulus can't do,
 add a general feature any project can use (an agent setting, a node hook, a `modulus run` option),
 then use it from the template.
 
 They live in `modulus/templates/home/`, and `modulus init --update` copies them into a home project
-(adding new `[vars]` to its modulus.toml without touching the user's values). The coder's tools,
+(adding new `[vars]` to its modulus.toml without touching the user's values). The code agent's tools,
 permissions and test comparison are in `functions/code.py`; its routing is `flows/code.toml` plus
-`route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/coder*.prompt`. Test changes
-with `tests/test_coder.py` (scripted models against a temporary git repository), and check prompt
-changes with a live run on a copy of a repository: `modulus eval evals/coder.toml` runs the benchmark
-tasks in fresh clones and compares with the last run, and `modulus -p "..." --output-format json` against a
+`route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/code*.prompt`. Test changes
+with `tests/test_code.py` (scripted models against a temporary git repository), and check prompt
+changes with a live run on a copy of a repository: `modulus eval evals/code.toml` runs the benchmark
+tasks in fresh clones and compares with the last run, and `modulus --print "..." --output-format json` against a
 clone (with `MODULUS_HOME` pointing at a scratch home project) prints the answer, cost and full trace,
 so turns, context sizes and tool calls can be checked. Flow's tools are `functions/flow.py`;
 it writes agents on the `[vars]` model tiers and can run what it built with `try_flow`.
 
-Things the coder relies on, so keep them working: tools from one file share module state (`_read`,
+Things the code agent relies on, so keep them working: tools from one file share module state (`_read`,
 `_approved`, `_baseline`); `run_process` runs commands in their own process group and polls the
 request's stop flag; the lead's flow step has `keep_context = true`, so a round after a failed check
 continues its conversation; `modulus` (`cli/commands/code.py`) creates or updates the home

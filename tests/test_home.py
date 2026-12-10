@@ -480,7 +480,7 @@ def test_undo_in_the_terminal_forgets_the_last_request_and_runs_the_nodes_undo(t
 
 
 def test_nothing_outside_the_home_template_is_written_for_the_code():
-    """The code is an ordinary application of Modulus: only `modulus code`, its alias, names it in code."""
+    """The code agent is an ordinary application of Modulus: only `modulus`, its alias, names it in code."""
     import ast
     import pathlib
 
@@ -754,13 +754,27 @@ def test_init_home_migrates_legacy_coder_files_and_state(tmp_path):
 
     runs_dir = tmp_path / ".modulus" / "runs" / "coder"
     runs_dir.mkdir(parents=True, exist_ok=True)
-    (runs_dir / "run1.json").write_text('{"id": "run1"}', encoding="utf-8")
+    (runs_dir / "run1.json").write_text(
+        json.dumps({"id": "run1", "deployment": "coder", "status": "done", "started_at": 1.0}),
+        encoding="utf-8",
+    )
 
     mem_dir = tmp_path / ".modulus" / "memory" / "conversations" / "coder" / "session"
     mem_dir.mkdir(parents=True, exist_ok=True)
     (mem_dir / "s1.json").write_text('[{"role": "user", "content": "hi"}]', encoding="utf-8")
 
-    init_home(tmp_path, update=True, quiet=True)
+    # Stale code_tools file to verify implicit migration (update=False) replaces it
+    stale_tool = tmp_path / "functions" / "code_tools" / "state.py"
+    stale_tool.parent.mkdir(parents=True, exist_ok=True)
+    stale_tool.write_text("# stale legacy code_tools\n", encoding="utf-8")
+
+    # Pre-existing empty CODE_SETUP alongside CODER_SETUP = "1"
+    (tmp_path / "modulus.toml").write_text(
+        '[vars]\nCODER_SETUP = "1"\nCODE_SETUP = ""\n\n[setup]\ndone = "CODER_SETUP"\ncommand = "modulus code --setup"\n',
+        encoding="utf-8",
+    )
+
+    init_home(tmp_path, update=False, quiet=True)
 
     assert not (tmp_path / "deployments" / "coder.toml").exists()
     assert not (tmp_path / "agents" / "coder.toml").exists()
@@ -770,20 +784,39 @@ def test_init_home_migrates_legacy_coder_files_and_state(tmp_path):
     code_flow = (tmp_path / "flows" / "code.toml").read_text(encoding="utf-8")
     assert 'agent = "code_triage"' in code_flow
     assert 'agent = "coder_triage"' not in code_flow
+    assert "# stale legacy code_tools" not in stale_tool.read_text(encoding="utf-8")
 
     # Sessions, runs, and memory migrated to 'code'
     assert not (sessions_dir / "coder.json").exists()
     assert json.loads((sessions_dir / "code.json").read_text(encoding="utf-8")) == {"/tmp/repo": [{"id": "s1"}]}
     assert not (tmp_path / ".modulus" / "runs" / "coder").exists()
-    assert (tmp_path / ".modulus" / "runs" / "code" / "run1.json").is_file()
+    migrated_run = json.loads((tmp_path / ".modulus" / "runs" / "code" / "run1.json").read_text(encoding="utf-8"))
+    assert migrated_run["id"] == "run1"
+    assert migrated_run["deployment"] == "code"
     assert not (tmp_path / ".modulus" / "memory" / "conversations" / "coder").exists()
     assert (tmp_path / ".modulus" / "memory" / "conversations" / "code" / "session" / "s1.json").is_file()
 
-    # CODER_SETUP migrated to CODE_SETUP
+    # CODER_SETUP migrated to CODE_SETUP even when empty CODE_SETUP existed
     settings = (tmp_path / "modulus.toml").read_text(encoding="utf-8")
     assert 'CODE_SETUP = "1"' in settings
     assert "CODER_SETUP" not in settings
+    assert 'done = "CODE_SETUP"' in settings
     assert 'command = "modulus --setup"' in settings
+
+
+def test_default_command_print_mode(monkeypatch):
+    """Top-level `modulus --print "..."` runs headless mode without treating the prompt as --project."""
+    captured = {}
+
+    def fake_code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, *, profile=None):
+        captured["prompt"] = prompt
+        captured["output_format"] = output_format
+        return True
+
+    monkeypatch.setattr("modulus.cli.commands.code", fake_code)
+    result = CliRunner().invoke(app, ["--print", "hello world"])
+    assert result.exit_code == 0, result.output
+    assert captured["prompt"] == "hello world"
 
 
 def test_modulus_code_subcommand_is_removed():

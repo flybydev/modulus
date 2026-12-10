@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""`modulus code` and the setup questions it asks the first time: providers, keys and models."""
+"""`modulus` and the setup questions it asks the first time: providers, keys and models."""
 import os
 import stat
 
