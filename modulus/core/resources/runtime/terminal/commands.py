@@ -76,6 +76,16 @@ class CommandsMixin:
             elif command == "/parallel":
                 arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
                 self.parallel_command(arg)
+            elif command == "/task":
+                arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
+                if not arg.isdigit():
+                    self.console.print(Text("  Usage: /task <number>", style="yellow"))
+                else:
+                    tid = int(arg)
+                    app = getattr(self, "_textual_app", None)
+                    ok = app.focus_task(tid) if app is not None else self.tasks.focus(tid)
+                    if not ok:
+                        self.console.print(Text(f"  No task #{tid}", style="yellow"))
             elif command == "/dashboard":
                 self.dashboard_command()
             elif command == "/btw":

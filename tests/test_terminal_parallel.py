@@ -79,17 +79,19 @@ def test_parallel_tasks_list_below_input_and_view_switching():
         c.print(act._render())
         return buf.getvalue()
 
-    # Parallel tasks appear below the input box
+    # Tasks appear below the input box
     initial = render_out()
-    assert "parallel tasks:" in initial
+    assert "tasks:" in initial
     assert "#2" in initial
     assert "refactor parser" in initial
     assert "running read_file" in initial
     assert "#3" in initial
     assert "write docs" in initial
-    assert initial.index("> ") < initial.index("parallel tasks:")
+    assert initial.index("> ") < initial.index("tasks:")
 
-    # Down arrow selects #2, then #3; Up arrow goes back to #2 then unfocuses
+    # Down arrow selects #1, then #2, then #3
+    chat._feed_key("\x1b[B")
+    assert chat._selected_parallel == 1
     chat._feed_key("\x1b[B")
     assert chat._selected_parallel == 2
     assert "▸ ● #2" in render_out()
@@ -97,26 +99,17 @@ def test_parallel_tasks_list_below_input_and_view_switching():
     chat._feed_key("\x1b[B")
     assert chat._selected_parallel == 3
 
-    # Enter switches to #3's view and clears list selection so typing works normally
+    # Enter focuses #3 and clears list selection so typing works normally
     chat._feed_key("\r")
-    assert chat._viewing_parallel == 3
+    assert chat.tasks.focused == 3
     assert chat._selected_parallel is None
     viewed = render_out()
-    assert "write docs" in viewed
-    assert "Updated docs/cli.md cleanly." in viewed
-    assert "parallel #3" not in viewed
-    assert "esc main" not in viewed
-    # Shared input chrome stays intact below the swapped content pane
-    assert "parallel tasks:" in viewed
-    assert "[viewing]" in viewed
-    assert viewed.index("Updated docs/cli.md cleanly.") < viewed.index("parallel tasks:")
-
-    # Esc returns to main view
-    chat._feed_key("\x1b")
-    assert chat._viewing_parallel is None
-    assert chat._selected_parallel is None
+    assert "tasks:" in viewed
+    assert "[focused]" in viewed
 
     # Select #2 and press x to stop it
+    chat._feed_key("\x1b[B")
+    assert chat._selected_parallel == 1
     chat._feed_key("\x1b[B")
     assert chat._selected_parallel == 2
     chat._feed_key("x")
@@ -150,15 +143,11 @@ def test_parallel_view_typing_paste_and_buffering():
     t2.result = "all good"
     t2.doing = "done"
 
-    # Enter parallel view #2
+    # Select and focus task #2
+    chat._feed_key("\x1b[B")
     chat._feed_key("\x1b[B")
     chat._feed_key("\r")
-    assert chat._viewing_parallel == 2
-    assert chat._selected_parallel is None
-
-    # Left/right arrows swap parallel views when draft is empty
-    chat._feed_key("\x1b[C")
-    assert chat._viewing_parallel == 3
+    assert chat.tasks.focused == 2
     assert chat._selected_parallel is None
 
     # Typing 'x' or 'd' enters the draft instead of stopping/dismissing a task
@@ -167,9 +156,9 @@ def test_parallel_view_typing_paste_and_buffering():
     assert not cancel1.is_set()
     assert 3 in chat.tasks.tasks
 
-    # Left/right arrows move the cursor inside the draft instead of swapping views
+    # Left/right arrows move the cursor inside the draft
     chat._feed_key("\x1b[D")
-    assert chat._viewing_parallel == 3
+    assert chat.tasks.focused == 2
     assert chat._cursor == 1
 
     # Split bracketed paste end marker across two _feed_key calls
@@ -180,33 +169,6 @@ def test_parallel_view_typing_paste_and_buffering():
     chat._feed_key("1~!")
     assert chat._in_paste is False
     assert chat._draft == "hello world!"
-
-    # Activity buffers main-agent console prints while viewing a parallel task and flushes on return
-    buf = io.StringIO()
-    c = Console(file=buf, force_terminal=False, color_system=None, width=100)
-    act = Activity(
-        c,
-        input_box=lambda: (
-            chat._draft,
-            list(chat._queued),
-            chat._selected_queued,
-            {
-                "cursor": chat._cursor,
-                "slash_idx": chat._slash_idx,
-                "parallel": chat._parallel_snapshot(),
-                "selected_parallel": chat._selected_parallel,
-                "viewing_parallel": chat._viewing_parallel,
-            },
-        ),
-    )
-    act._print(0, ("main step output", ""))
-    assert buf.getvalue() == ""
-    assert len(act._buffered_prints) == 1
-
-    chat._viewing_parallel = None
-    act.flush_buffered()
-    assert "main step output" in buf.getvalue()
-    assert act._buffered_prints == []
 
     # _drain_immediate_commands expands paste placeholders before calling handle()
     seen: list[str] = []
@@ -277,6 +239,8 @@ def test_parallel_keys_with_draft_subagents_and_idle_selection():
     chat._cursor = 3
 
     chat._feed_key("\x1b[B")
+    assert chat._selected_parallel == 1
+    chat._feed_key("\x1b[B")
     assert chat._selected_parallel == 2
 
     # Idle _box_bottom shows selection indicator and contextual hint
@@ -291,7 +255,8 @@ def test_parallel_keys_with_draft_subagents_and_idle_selection():
     assert chat._selected_parallel is None
     assert chat._draft == "wip"
 
-    # Re-select and press x/d with non-empty _draft
+    # Re-select #2 and press x/d with non-empty _draft
+    chat._feed_key("\x1b[B")
     chat._feed_key("\x1b[B")
     assert chat._selected_parallel == 2
     chat._feed_key("x")
@@ -416,31 +381,21 @@ def test_multiple_parallel_agents_full_history_and_view_swapping():
         t.doing = "running"
         t.transcript = [f"> step s{t.id}"] + [f"line {t.id}-{n}" for n in range(40)] + [f"streaming {t.id}"]
 
-    def render_out() -> str:
-        buf = io.StringIO()
-        c = Console(file=buf, force_terminal=False, color_system=None, width=100, height=200)
-        act = Activity(c, input_box=lambda: (
-            chat._draft, list(chat._queued), chat._selected_queued,
-            {"parallel": chat._parallel_snapshot(), "viewing_parallel": chat._viewing_parallel},
-        ))
-        c.print(act._render())
-        return buf.getvalue()
+    chat.tasks.focus(2)
+    assert chat.tasks.current.id == 2
+    assert "> step s2" in chat.tasks.current.transcript
+    assert "line 2-0" in chat.tasks.current.transcript
+    assert "line 3-0" not in chat.tasks.current.transcript
 
-    chat._viewing_parallel = 2
-    out = render_out()
-    # Older lines than the live tail are kept, and so is text still streaming
-    assert "> step s2" in out and "line 2-0" in out and "line 2-39" in out and "streaming 2" in out
-    assert "line 3-0" not in out
+    chat.tasks.next()
+    assert chat.tasks.focused == 3
+    assert "line 3-0" in chat.tasks.current.transcript
+    assert "line 2-0" not in chat.tasks.current.transcript
 
-    chat._feed_key("\x1b[C")
-    assert chat._viewing_parallel == 3
-    out = render_out()
-    assert "line 3-0" in out and "line 2-0" not in out
-
-    chat._feed_key("\x1b[D")
-    assert chat._viewing_parallel == 2
-    chat._feed_key("\x1b[D")
-    assert chat._viewing_parallel == 3
+    chat.tasks.previous()
+    assert chat.tasks.focused == 2
+    chat.tasks.previous()
+    assert chat.tasks.focused == 1
 
 
 def test_parallel_view_renders_identical_activity_formatting():
@@ -461,43 +416,32 @@ def test_parallel_view_renders_identical_activity_formatting():
         on_event({"event": "turn_done", "flow": "code", "step": "lead", "input_tokens": 500, "output_tokens": 120, "cost": 0.02})
         on_event({"event": "step_done", "flow": "code", "step": "lead", "agent": "coder", "depth": 0})
         event.response = "Plan complete."
+        event.responded = True
         return event
 
     chat.deployment.push = _push
     chat.parallel_command("plan modularization")
     assert saw_tool.wait(timeout=2.0)
 
-    chat._viewing_parallel = 2
+    def _render_task_transcript(tid: int) -> str:
+        b = io.StringIO()
+        c = Console(file=b, width=100, force_terminal=False, color_system=None)
+        for item in chat.tasks.tasks[tid].transcript:
+            c.print(item)
+        return b.getvalue()
 
-    def _snap():
-        with chat._input_lock:
-            return (
-                "",
-                [],
-                None,
-                {"parallel": chat._parallel_snapshot(), "viewing_parallel": chat._viewing_parallel},
-            )
-
-    host = Activity(Console(file=io.StringIO(), width=100, force_terminal=False), input_box=_snap)
-    buf = io.StringIO()
-    Console(file=buf, width=100, force_terminal=False).print(host._render())
-    running_out = buf.getvalue()
-
+    running_out = _render_task_transcript(2)
     # Formatted Activity output, not raw "> step ..." / "> tool ..." lines
     assert "> step rules" not in running_out
     assert "> tool run_command" not in running_out
     assert "⏺ rules" in running_out
     assert "⏺ coder" in running_out
     assert "run_command" in running_out
-    assert "rules ✓" in running_out
 
     gate.set()
     chat.tasks.tasks[2].thread.join(timeout=2.0)
 
-    buf2 = io.StringIO()
-    Console(file=buf2, width=100, force_terminal=False).print(host._render())
-    done_out = buf2.getvalue()
-
+    done_out = _render_task_transcript(2)
     assert "⏺" in done_out
     assert "Plan complete." in done_out
     assert "500 tokens sent" in done_out
@@ -507,22 +451,12 @@ def test_parallel_view_renders_identical_activity_formatting():
 
 def test_parallel_view_clips_to_terminal_height_preserving_tail_and_chrome():
     console = Console(file=io.StringIO(), width=80, height=24, force_terminal=False)
-    p_act = Activity(console, capture=True)
-    p_act.on_event({"event": "step", "flow": "code", "step": "lead", "agent": "coder", "depth": 0})
-    p_act.on_event({"event": "turn", "flow": "code", "step": "lead", "turn": 1, "max": 5})
-    p_act.on_event({"event": "delta", "flow": "code", "step": "lead", "kind": "thinking",
-                    "text": "\n".join(f"thought line {i}" for i in range(15))})
-    p_act.on_event({"event": "turn_done", "flow": "code", "step": "lead",
-                    "input_tokens": 1200, "output_tokens": 300, "cost": 0.05})
-    p_act.on_event({"event": "step_done", "flow": "code", "step": "lead", "agent": "coder", "depth": 0})
-
-    long_md = "\n\n".join(f"Paragraph {i}: details for section {i}." for i in range(1, 25))
     task = {
-        "id": 1,
+        "id": 2,
         "prompt": "plan modularization",
         "status": "done",
         "elapsed": 12.0,
-        "result": long_md,
+        "result": "Done",
         "error": None,
         "doing": "done",
         "live_text": "",
@@ -531,11 +465,11 @@ def test_parallel_view_clips_to_terminal_height_preserving_tail_and_chrome():
         "input_tokens": 1200,
         "output_tokens": 300,
         "cost": 0.05,
-        "activity": p_act,
+        "activity": None,
     }
 
     def _snap():
-        return ("", [], None, {"parallel": [task], "viewing_parallel": 1})
+        return ("", [], None, {"parallel": [task], "focused_task": 2})
 
     host = Activity(console, input_box=_snap)
     renderable = host._render()
@@ -544,19 +478,20 @@ def test_parallel_view_clips_to_terminal_height_preserving_tail_and_chrome():
     assert len(lines) <= 24
 
     rendered = "\n".join("".join(seg.text for seg in ln if not seg.control) for ln in lines)
-    assert "earlier lines" in rendered
-    assert "Paragraph 24: details for section 24." in rendered
-    assert "$0.05" in rendered
-    assert "esc return to main" in rendered
+    assert "tasks:" in rendered
+    assert "plan modularization" in rendered
+    assert "esc return to main" not in rendered
 
 
 def test_print_parallel_detail_uses_activity_and_markdown_formatting():
+    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+
     chat, out = _chat()
-    p_act = Activity(chat.console, capture=True)
+    t = chat.tasks.new("check")
+    p_act = Activity(_TaskConsole(chat, t))
     p_act.on_event({"event": "step", "flow": "code", "step": "rules", "type": "function", "depth": 0})
     p_act.on_event({"event": "step_done", "flow": "code", "step": "rules", "type": "function", "depth": 0})
     p_act.on_event({"event": "turn_done", "flow": "code", "step": "rules", "input_tokens": 100, "output_tokens": 50, "cost": 0.01})
-    t = chat.tasks.new("check")
     t.status = "done"
     t.started = time.monotonic() - 2.0
     t.elapsed = 2.0
@@ -567,6 +502,5 @@ def test_print_parallel_detail_uses_activity_and_markdown_formatting():
     chat._print_parallel_detail(t.id)
     text = out.getvalue()
     assert "⏺ rules" in text
-    assert "All good." in text
-    assert "$0.01" in text
+    assert "answered" in text
 

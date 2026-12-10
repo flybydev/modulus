@@ -32,10 +32,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     tokens,
     without_route,
 )
-from modulus.core.resources.runtime.terminal.state import (
-    Running,
-    _parallel_outcome_parts,
-)
+from modulus.core.resources.runtime.terminal.state import Running
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports
 
 
@@ -46,16 +43,13 @@ class Activity:
     """
 
     def __init__(self, console: Console, show_thinking: bool = True, reports: TerminalReports | None = None,
-                 input_box: Callable[[], tuple[str, list[str]]] | None = None, capture: bool = False):
+                 input_box: Callable[[], tuple[str, list[str]]] | None = None):
         self.console = console
         self.show_thinking = show_thinking
         # The terminal's tab status (OSC 7501), kept up to date with what's running
         self.reports = reports
         # Optional (draft, queued) supplier so the input box stays visible while a reply is running
         self.input_box = input_box
-        # When True, _emit captures Rich renderables in self.printed instead of printing to console
-        self.capture = capture
-        self.printed: list[Any] = []
         # Not on screen (a log file): each step gets the time it started, to follow a long run
         self.timestamps = not console.is_terminal
         self.running: list[Running] = []
@@ -78,48 +72,14 @@ class Activity:
         self.spinner = Spinner("dots", style=ACCENT)
         # The status as last drawn, shown when it can't be drawn afresh (see __rich__)
         self._frame = Text("")
-        # Main-agent prints buffered while a parallel task view is active
-        self._buffered_prints: list[Any] = []
         # Prints collected during on_event while holding self.lock, flushed after releasing it
         self._pending_emits: list[tuple[Any, ...]] | None = None
 
-    def _is_viewing_parallel(self) -> bool:
-        if self.input_box is None:
-            return False
-        box = self.input_box()
-        meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
-        vp = meta.get("viewing_parallel")
-        if vp is None:
-            return False
-        return any(p.get("id") == vp for p in (meta.get("parallel") or ()))
-
     def _emit(self, *args) -> None:
-        if self.capture:
-            if not args:
-                self.printed.append(Text(""))
-            elif len(args) == 1:
-                self.printed.append(args[0])
-            else:
-                self.printed.append(Group(*args))
-            return
         if self._pending_emits is not None:
             self._pending_emits.append(args)
             return
-        if self._is_viewing_parallel():
-            with self.lock:
-                self._buffered_prints.append(args)
-            return
         self.console.print(*args)
-
-    def flush_buffered(self) -> None:
-        """Print any main-agent output buffered while viewing a parallel task."""
-        with self.lock:
-            if not self._buffered_prints:
-                return
-            pending = self._buffered_prints
-            self._buffered_prints = []
-        for args in pending:
-            self.console.print(*args)
 
     def cycle_agent(self, delta: int = 1) -> bool:
         """Switch which running subagent is shown in the live view."""
@@ -174,12 +134,8 @@ class Activity:
             finally:
                 self._pending_emits = prev_pending
         if pending:
-            if self._is_viewing_parallel():
-                with self.lock:
-                    self._buffered_prints.extend(pending)
-            else:
-                for args in pending:
-                    self.console.print(*args)
+            for args in pending:
+                self.console.print(*args)
         if status_doing is not None and self.reports is not None:
             self.reports.status("working", status_doing)
 
@@ -472,61 +428,7 @@ class Activity:
         parts.append(self.spinner)
         return parts
 
-    def _render_parallel_parts(self, viewed_task: dict[str, Any]) -> tuple[list[Any], list[Any]]:
-        """Split a parallel task's view into scrollable body parts and pinned bottom parts."""
-        body: list[Any] = []
-        pinned: list[Any] = []
-        p_prompt = (viewed_task.get("prompt") or "").strip()
-        if p_prompt:
-            body.append(Text.assemble(("> ", "bold"), (p_prompt, "")))
-            body.append(Text(""))
-        p_status = viewed_task.get("status", "running")
-        p_elapsed = duration(float(viewed_task.get("elapsed", 0.0)))
-        p_activity = viewed_task.get("activity")
-        if isinstance(p_activity, Activity):
-            with p_activity.lock:
-                printed = list(p_activity.printed)
-                live_parts = p_activity._render_main_content() if p_status == "running" else []
-            body.extend(printed or (viewed_task.get("history") or []))
-            if p_status == "running":
-                pinned.extend(live_parts)
-            else:
-                body.extend(_parallel_outcome_parts(viewed_task, p_activity))
-            return body, pinned
-        p_history = viewed_task.get("history") or []
-        if p_status == "done" and (viewed_task.get("result") or "").strip():
-            body.extend(_parallel_outcome_parts(viewed_task, None))
-            return body, pinned
-        for ln in p_history:
-            if ln.startswith("> "):
-                body.append(Text(ln, style="dim"))
-            else:
-                body.append(Text(ln))
-        if p_status == "running":
-            p_doing = viewed_task.get("doing") or "running"
-            p_details = [p_elapsed]
-            if viewed_task.get("input_tokens"):
-                p_details.append(f"↑ {tokens(int(viewed_task['input_tokens']))} sent")
-            if viewed_task.get("output_tokens"):
-                p_details.append(f"↓ {tokens(int(viewed_task['output_tokens']))}")
-            if viewed_task.get("cost"):
-                p_details.append(money(float(viewed_task["cost"])))
-            pinned.append(Text(""))
-            pinned.append(Text.assemble(
-                ("● ", "cyan"),
-                (p_doing, ""),
-                (f"  · {' · '.join(p_details)}", "dim"),
-            ))
-        else:
-            body.extend(_parallel_outcome_parts(viewed_task, None))
-        return body, pinned
-
-    def _render_parallel_content(self, viewed_task: dict[str, Any]) -> list[Any]:
-        """Render a parallel task's content pane (same UI chrome sits below it)."""
-        body, pinned = self._render_parallel_parts(viewed_task)
-        return body + pinned
-
-    def _render_input_chrome(self, box, viewed_task: dict[str, Any] | None) -> list[Any]:
+    def _render_input_chrome(self, box, viewed_task: dict[str, Any] | None = None) -> list[Any]:
         """Render the shared input box, queued messages, hints, parallel tasks list, and btw panel."""
         parts: list[Any] = []
         draft, queued = box[0], box[1]
@@ -588,18 +490,16 @@ class Activity:
         if selected is not None:
             hint = "  enter saves · ↑/↓ select · ctrl/alt+↑/↓ reorder · esc cancel"
         elif selected_parallel is not None:
-            hint = "  ↑/↓ select task · enter view · x stop · d dismiss · esc back"
-        elif viewed_task is not None:
-            hint = "  viewing parallel task · ←/→ switch · ↓ select tasks · esc return to main"
+            hint = "  ↑/↓ select task · enter focus · x stop · d dismiss · esc back"
         elif queued:
             hint = "  enter queues message · ↑/↓ edit queued · ctrl+o sends now · ctrl+c stops"
         elif parallel:
-            hint = "  enter queues message · ↓ parallel tasks · ctrl+o sends now · ctrl+c stops"
+            hint = "  enter queues message · alt+←/→ switch task · ↓ tasks · ctrl+o sends now · ctrl+c stops"
         else:
             hint = "  enter queues message · ctrl+o sends now · ctrl+c stops reply"
         parts.append(Text(clip(hint, max(self.console.width, 10)), style="dim"))
         if parallel:
-            parts.append(Text("  parallel tasks:", style="dim"))
+            parts.append(Text("  tasks:", style="dim"))
             sel_pos = next((i for i, t in enumerate(parallel) if t.get("id") == selected_parallel), None)
             p_start = 0 if sel_pos is None or len(parallel) <= 5 else max(0, min(sel_pos - 2, len(parallel) - 5))
             p_end = min(len(parallel), p_start + 5)
@@ -608,21 +508,34 @@ class Activity:
             w_p = max(self.console.width - 36, 10)
             for t in parallel[p_start:p_end]:
                 tid = t.get("id")
-                t_status = t.get("status", "running")
+                t_status = t.get("status", "idle")
                 t_elapsed = duration(float(t.get("elapsed", 0.0)))
-                glyph = "●" if t_status == "running" else ("✓" if t_status == "done" else "✕")
-                g_style = "cyan" if t_status == "running" else ("green" if t_status == "done" else "red")
+                if t_status == "running":
+                    glyph, g_style = "●", "cyan"
+                elif t_status == "waiting":
+                    glyph, g_style = "?", "yellow"
+                elif t_status == "done":
+                    glyph, g_style = "✓", "green"
+                elif t_status == "idle":
+                    glyph, g_style = "○", "dim"
+                else:
+                    glyph, g_style = "✕", "red"
                 is_sel = tid == selected_parallel
-                is_view = tid == viewing_parallel
+                is_focused = bool(t.get("focused")) or tid == viewing_parallel
                 row = Text()
                 row.append("  ▸ " if is_sel else "    ", style=f"bold {ACCENT}" if is_sel else "dim")
                 row.append(f"{glyph} ", style=g_style)
                 row.append(f"#{tid} ", style=f"bold {ACCENT}" if is_sel else "bold")
-                t_doing = f" · {t['doing']}" if t_status == "running" and t.get("doing") else ""
-                row.append(f"[{t_status} {t_elapsed}{t_doing}] ", style=g_style)
-                row.append(clip(t.get("prompt", "").replace("\n", " "), w_p), style="" if is_sel else "dim")
-                if is_view:
-                    row.append(" [viewing]", style=f"bold {ACCENT}")
+                t_doing = f" · {t['doing']}" if t_status in ("running", "waiting") and t.get("doing") else ""
+                if t_status == "idle":
+                    row.append("[idle] ", style=g_style)
+                else:
+                    row.append(f"[{t_status} {t_elapsed}{t_doing}] ", style=g_style)
+                label = (t.get("title") or t.get("prompt") or "").replace("\n", " ")
+                if label:
+                    row.append(clip(label, w_p), style="" if is_sel else "dim")
+                if is_focused:
+                    row.append(" [focused]", style=f"bold {ACCENT}")
                 parts.append(row)
             if p_end < len(parallel):
                 parts.append(Text(f"    … and {len(parallel) - p_end} more", style="dim"))
@@ -686,19 +599,8 @@ class Activity:
     def _render(self):
         """Render the active view's content pane above the shared input chrome."""
         box = self.input_box() if self.input_box is not None else None
-        viewed_task = None
-        if box is not None:
-            meta = box[3] if len(box) > 3 and isinstance(box[3], dict) else {}
-            parallel = meta.get("parallel") or []
-            viewing_parallel = meta.get("viewing_parallel")
-            if viewing_parallel is not None:
-                viewed_task = next((t for t in parallel if t.get("id") == viewing_parallel), None)
-        if viewed_task is not None:
-            body_parts, pinned_parts = self._render_parallel_parts(viewed_task)
-            chrome_parts = self._render_input_chrome(box, viewed_task) if box is not None else []
-            return self._fit_to_height(body_parts, pinned_parts + chrome_parts)
         body_parts = self._render_main_content()
-        chrome_parts = self._render_input_chrome(box, viewed_task) if box is not None else []
+        chrome_parts = self._render_input_chrome(box) if box is not None else []
         if not chrome_parts:
             return Group(*body_parts)
         return self._fit_to_height(body_parts, chrome_parts)

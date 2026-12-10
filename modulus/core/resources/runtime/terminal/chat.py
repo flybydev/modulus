@@ -456,7 +456,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                         self._commit_selected_queued(delete_if_empty=False)
                         self._selected_queued = None
                         self._draft, self._saved_draft = self._saved_draft, ""
-        activity.flush_buffered()
         with self._input_lock:
             task.last = event
             task.elapsed = time.monotonic() - task.started
@@ -545,7 +544,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                     self._commit_selected_queued(delete_if_empty=False)
                     self._selected_queued = None
                     self._draft, self._saved_draft = self._saved_draft, ""
-        activity.flush_buffered()
         self.last = event
         self._count(activity)
         self.print_reply(event, activity)
@@ -675,8 +673,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                         worker.join(0.1)
                     self._drain_immediate_commands(activity)
                     if self._viewing_parallel is None:
-                        activity.flush_buffered()
-                    drain_questions(live)
+                                    drain_questions(live)
                 except KeyboardInterrupt:
                     if _handle_interrupt():
                         break
@@ -706,7 +703,6 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                 sys.stdout.write("\x1b[?2004l")
                 sys.stdout.flush()
                 termios.tcsetattr(fd, termios.TCSADRAIN, old_term)
-        activity.flush_buffered()
         self.last = event
         self._count(activity, task=task)
         self.print_reply(event, activity, console=out)

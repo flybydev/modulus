@@ -183,7 +183,7 @@ class InputMixin:
                     self._last_esc_at = 0.0
                     with self._input_lock:
                         if self._selected_parallel is not None and self._selected_parallel in self._parallel_ids():
-                            self._viewing_parallel = self._selected_parallel
+                            self.tasks.focus(self._selected_parallel)
                             self._selected_parallel = None
                             event.app.exit(result="\x00__view_parallel__")
                             return
@@ -595,7 +595,7 @@ class InputMixin:
                         self._cursor = len(self._draft)
                     elif self._selected_parallel is not None:
                         if self._selected_parallel in self._parallel_ids():
-                            self._viewing_parallel = self._selected_parallel
+                            self.tasks.focus(self._selected_parallel)
                             self._selected_parallel = None
                     else:
                         msg = self._draft.strip()

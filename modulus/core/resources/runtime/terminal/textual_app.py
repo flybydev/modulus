@@ -462,9 +462,41 @@ class ModulusTerminalApp(App[bool]):
         self._cancel_all_questions()
         self.exit(True)
 
+    def focus_task(self, task_id: int) -> bool:
+        """Focus task_id, repaint #transcript from its transcript, and refresh the dock."""
+        task = self.chat.tasks.focus(task_id)
+        if task is None:
+            return False
+        with self.chat._input_lock:
+            self.chat._selected_parallel = None
+            self.chat._viewing_parallel = None
+            items = list(task.transcript)
+        if threading.get_ident() == self._main_thread_id:
+            self._repaint_transcript(items)
+            self._refresh_bottom()
+        else:
+            try:
+                self.call_from_thread(self._repaint_transcript, items)
+                self.post_message(self._RefreshBottom())
+            except Exception:
+                pass
+        return True
+
+    def _repaint_transcript(self, items: list[Any]) -> None:
+        try:
+            log = self.query_one("#transcript", RichLog)
+        except Exception:
+            return
+        w = self._transcript_width()
+        log.clear()
+        for item in items:
+            log.write(item, width=w, shrink=True, scroll_end=False)
+        log.scroll_end(animate=False)
+
     def _snapshot_input(self) -> tuple[str, list[str], int | None, dict[str, Any]]:
         chat = self.chat
         with chat._input_lock:
+            tasks_snap = chat.tasks.snapshot() if len(chat.tasks.tasks) > 1 else []
             return (
                 chat._draft,
                 list(chat._queued),
@@ -475,9 +507,9 @@ class ModulusTerminalApp(App[bool]):
                     "slash_dismissed": chat._slash_dismissed,
                     "history_pos": (chat._history_idx + 1, len(chat._history)) if chat._history_idx is not None else None,
                     "btw": chat._view.btw_snapshot(),
-                    "parallel": chat._parallel_snapshot(),
+                    "parallel": tasks_snap,
                     "selected_parallel": chat._selected_parallel,
-                    "viewing_parallel": chat._viewing_parallel,
+                    "viewing_parallel": chat.tasks.focused,
                 },
             )
 
@@ -504,40 +536,28 @@ class ModulusTerminalApp(App[bool]):
 
     def _render_idle_bottom(self) -> Any:
         box = self._snapshot_input()
-        draft, queued, selected_queued, meta = box
-        viewing_id = meta.get("viewing_parallel")
-        viewed_task = None
-        if viewing_id is not None:
-            for item in meta.get("parallel") or []:
-                if item["id"] == viewing_id:
-                    viewed_task = item
-                    break
-
+        meta = box[3]
         self._idle_activity.input_box = self._snapshot_input
-        if viewed_task is not None:
-            body_parts, bottom_parts = self._idle_activity._render_parallel_parts(viewed_task)
-            bottom_parts.extend(self._idle_activity._render_input_chrome(box, viewed_task))
-            return self._idle_activity._fit_to_height(body_parts, bottom_parts)
-
         # Render the exact same input chrome as Activity, with the idle hint line
-        chrome = self._idle_activity._render_input_chrome(box, None)
+        chrome = self._idle_activity._render_input_chrome(box)
         # Replace the busy hint line ("enter queues message...") with the idle hint
+        has_tasks = bool(meta.get("parallel"))
+        idle_hint = (
+            "enter sends · shift+enter newline · alt+←/→ switch task · ↓ tasks · /help commands · ctrl+d quits"
+            if has_tasks
+            else "enter sends · shift+enter newline · /help commands · ctrl+d quits"
+        )
         for i, part in enumerate(chrome):
             if isinstance(part, Text) and "queues message" in part.plain:
-                chrome[i] = Text(
-                    "enter sends · shift+enter newline · /help commands · ctrl+d quits",
-                    style="dim",
-                )
+                chrome[i] = Text(idle_hint, style="dim")
                 break
         return Group(*chrome)
 
     def _tick(self) -> None:
         chat = self.chat
-        act = chat._active_activity
+        act = chat.tasks.current.activity
         if act is not None:
             chat._drain_immediate_commands(act)
-            if chat._viewing_parallel is None:
-                act.flush_buffered()
         else:
             # Drain any immediate commands queued while idle
             with chat._input_lock:
@@ -554,8 +574,9 @@ class ModulusTerminalApp(App[bool]):
         if self._pending_question is not None:
             live_area.update(self._render_question_panel(self._pending_question))
             return
-        act = self.chat._active_activity
+        act = self.chat.tasks.current.activity
         if act is not None:
+            act.input_box = self._snapshot_input
             live_area.update(act._render())
         else:
             live_area.update(self._render_idle_bottom())
@@ -603,6 +624,18 @@ class ModulusTerminalApp(App[bool]):
                 self._begin_quit()
             return
 
+        # Switch tasks with Alt+Left / Alt+Right
+        if event.key == "alt+left":
+            event.stop()
+            task = self.chat.tasks.previous()
+            self.focus_task(task.id)
+            return
+        if event.key == "alt+right":
+            event.stop()
+            task = self.chat.tasks.next()
+            self.focus_task(task.id)
+            return
+
         # Translate key to sequence for InputMixin._feed_key
         seq = _KEY_TO_SEQ.get(event.key)
         if seq is None and event.character and event.is_printable:
@@ -611,14 +644,27 @@ class ModulusTerminalApp(App[bool]):
             return
         event.stop()
 
+        # Pressing Enter while a task is selected in the task list focuses it
+        if seq == "\r":
+            with self.chat._input_lock:
+                sel_tid = self.chat._selected_parallel if not self.chat._draft.strip() else None
+            if sel_tid is not None:
+                self.focus_task(sel_tid)
+                return
+
         # When idle and pressing Enter, submit directly instead of queuing
         if not self._worker_busy and seq == "\r":
             self._handle_idle_enter()
             return
 
+        prev_focused = self.chat.tasks.focused
         self.chat._feed_key(seq)
-        if self.chat._active_activity is not None:
-            self.chat._drain_immediate_commands(self.chat._active_activity)
+        if self.chat.tasks.focused != prev_focused:
+            self.focus_task(self.chat.tasks.focused)
+            return
+        act = self.chat.tasks.current.activity
+        if act is not None:
+            self.chat._drain_immediate_commands(act)
         self._refresh_bottom()
 
     def action_help_quit(self) -> None:
@@ -701,12 +747,9 @@ class ModulusTerminalApp(App[bool]):
         handled = False
         raw = ""
         with chat._input_lock:
-            if chat._selected_parallel is not None and not chat._draft.strip():
-                chat._viewing_parallel = chat._selected_parallel
-                handled = True
             # If slash autocomplete popup is open, accept the highlighted command
             # unless the user already typed a complete shorthand command like /q or /dash.
-            elif (
+            if (
                 chat._draft.startswith("/")
                 and not chat._slash_dismissed
                 and chat._draft.strip().lower() not in ("/q", "/dash")

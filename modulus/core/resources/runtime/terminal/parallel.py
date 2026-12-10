@@ -16,11 +16,11 @@ from rich.text import Text
 from modulus.core.resources.human import asking
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import (
+    ACCENT,
     _handle_live_resize,
     clip,
     duration,
 )
-from modulus.core.resources.runtime.terminal.state import _parallel_outcome_parts
 from modulus.core.resources.runtime.terminal.task import Task, _clip_title, _TaskConsole
 
 
@@ -143,8 +143,8 @@ class ParallelMixin:
         return True
 
     def _select_parallel(self, delta: int) -> bool:
-        """Move selection through parallel tasks below the input (caller holds _input_lock)."""
-        pids = self._parallel_ids()
+        """Move selection through all tasks below the input (caller holds _input_lock)."""
+        pids = sorted(self.tasks.tasks) if len(self.tasks.tasks) > 1 else []
         if not pids:
             self._selected_parallel = None
             return False
@@ -168,24 +168,24 @@ class ParallelMixin:
         return True
 
     def _stop_selected_parallel(self) -> bool:
-        """Cancel the currently selected running parallel task (caller holds _input_lock)."""
+        """Cancel the currently selected running task (caller holds _input_lock)."""
         pid = self._selected_parallel
-        if pid is None or pid == 1:
+        if pid is None:
             return False
         return self.tasks.stop(pid)
 
     def _dismiss_selected_parallel(self) -> bool:
-        """Remove a finished parallel task from the list (caller holds _input_lock)."""
+        """Remove a non-running task from the list (caller holds _input_lock)."""
         pid = self._selected_parallel
-        if pid is None or pid == 1 or pid not in self.tasks.tasks:
+        if pid is None or pid not in self.tasks.tasks:
             return False
-        pids = self._parallel_ids()
+        pids = sorted(self.tasks.tasks)
         idx = pids.index(pid)
         if not self.tasks.dismiss(pid):
             return False
         if self._viewing_parallel == pid:
             self._viewing_parallel = None
-        rem = self._parallel_ids()
+        rem = sorted(self.tasks.tasks) if len(self.tasks.tasks) > 1 else []
         if not rem:
             self._selected_parallel = None
         else:
@@ -209,23 +209,15 @@ class ParallelMixin:
             (f"[{status} {duration(snap['elapsed'])}] ", style),
             (snap["prompt"], ""),
         ))
-        p_activity = snap.get("activity")
-        if isinstance(p_activity, Activity):
-            with p_activity.lock:
-                printed = list(p_activity.printed)
-                live_parts = p_activity._render_main_content() if status == "running" else []
-            for item in printed:
+        task = self.tasks.tasks.get(pid)
+        if task is not None:
+            for item in list(task.transcript):
                 self.console.print(item)
-            if status == "running":
+            if status == "running" and isinstance(task.activity, Activity):
+                with task.activity.lock:
+                    live_parts = task.activity._render_main_content()
                 for item in live_parts:
                     self.console.print(item)
-            else:
-                for item in _parallel_outcome_parts(snap, p_activity):
-                    self.console.print(item)
-            return
-        if status != "running":
-            for item in _parallel_outcome_parts(snap, None):
-                self.console.print(item)
 
     def parallel_command(self, prompt: str) -> None:
         """Start a prompt in a background thread so multiple tasks can run in parallel, or manage runs."""
@@ -292,6 +284,9 @@ class ParallelMixin:
 
         task = self.tasks.new(expanded)
         pid = task.id
+        from modulus.core.resources.runtime.terminal.task import _TaskConsole
+
+        _TaskConsole(self, task).print(Text.assemble(("> ", "bold " + ACCENT), (expanded, "")))
         ctx = contextvars.copy_context()
 
         def _worker() -> None:
@@ -305,9 +300,12 @@ class ParallelMixin:
                         task.elapsed = elapsed
                         task.error = str(e)
                         task.doing = "error"
-                self.console.print(
-                    Text(f"\n✕ [parallel #{pid}] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red")
-                )
+                if self._textual_app is None:
+                    self.console.print(
+                        Text(f"\n✕ [parallel #{pid}] failed ({duration(elapsed)}): {clip(str(e), 120)}", style="red")
+                    )
+                return
+            if self._textual_app is not None:
                 return
             elapsed = task.elapsed if task.elapsed is not None else 0.0
             if task.status == "error":

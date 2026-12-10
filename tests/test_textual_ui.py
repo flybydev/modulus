@@ -114,19 +114,19 @@ def test_textual_btw_and_parallel_views():
             txt_after = _export_screen_text(app)
             assert "what port?" not in txt_after
 
-            # Open /parallel task view
+            # Open /parallel task view (focus task 2)
             t = chat.tasks.new("refactor parser")
             t.status = "running"
             t.started = 0.0
             t.doing = "Running pytest"
             chat._selected_parallel = t.id
-            chat._viewing_parallel = t.id
+            app.focus_task(t.id)
             app._refresh_bottom()
             await pilot.pause(0.05)
             ptxt = _export_screen_text(app)
             assert "refactor parser" in ptxt
             assert "Running pytest" in ptxt
-            assert "parallel tasks:" in ptxt
+            assert "tasks:" in ptxt
 
     _run_with_timeout(_run)
 
@@ -333,24 +333,23 @@ def test_textual_idle_enter_with_parallel_selected_and_slash_autocomplete_no_dea
         async with app.run_test(size=(120, 36)) as pilot:
             await pilot.pause(0.05)
 
-            # 1. Parallel task selected, empty draft -> Enter opens parallel view without deadlocking
+            # 1. Task selected, empty draft -> Enter focuses task without deadlocking
             t = chat.tasks.new("audit locks")
             t.status = "running"
             t.started = 0.0
             t.doing = "Checking locks"
             chat._selected_parallel = t.id
-            chat._viewing_parallel = None
             app._refresh_bottom()
             await pilot.pause(0.05)
 
             await pilot.press("enter")
             await pilot.pause(0.05)
-            assert chat._viewing_parallel == t.id
+            assert chat.tasks.focused == t.id
             txt = _export_screen_text(app)
             assert "audit locks" in txt
 
-            # Close parallel view
-            chat._viewing_parallel = None
+            # Return to task 1 and clear selection
+            app.focus_task(1)
             chat._selected_parallel = None
 
             # 2. Slash autocomplete open -> Enter accepts command without deadlocking
@@ -572,3 +571,181 @@ def test_textual_history_navigation_and_persistence(tmp_path, monkeypatch):
     # A fresh session loads the messages recorded above from disk
     chat2 = _make_demo_chat(120, 24)
     assert chat2._history[-3:] == ["from previous session", "first message", "second message"]
+
+
+def _richlog_text(app: ModulusTerminalApp) -> str:
+    from textual.widgets import RichLog
+
+    log = app.query_one("#transcript", RichLog)
+    return "\n".join(strip.text for strip in log.lines)
+
+
+def test_textual_task_switching_repaints_transcript_and_restores_exact_text():
+    """Switching to task 2 shows only task 2's transcript; switching back restores task 1 exactly."""
+    from rich.text import Text
+
+    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+
+    async def _run():
+        chat = _make_demo_chat(120, 28)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 28)) as pilot:
+            await pilot.pause(0.05)
+
+            t1 = chat.tasks.tasks[1]
+            t2 = chat.tasks.new("audit auth module")
+            c1 = _TaskConsole(chat, t1)
+            c2 = _TaskConsole(chat, t2)
+
+            c1.print(Text("> fix login bug"))
+            c1.print(Text("  ✓ read_file auth.py"))
+            c1.print(Text("Fixed login bug in auth.py."))
+            await pilot.pause(0.05)
+
+            t1_before = _richlog_text(app)
+            assert "fix login bug" in t1_before
+            assert "read_file auth.py" in t1_before
+            assert "Fixed login bug in auth.py." in t1_before
+
+            # Populate task 2 while unfocused
+            c2.print(Text("> audit auth module"))
+            c2.print(Text("  ✓ search token_verify"))
+            c2.print(Text("Auth audit complete: no issues."))
+            await pilot.pause(0.05)
+
+            # Switch to task 2 via alt+right
+            await pilot.press("alt+right")
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == 2
+
+            t2_text = _richlog_text(app)
+            assert "audit auth module" in t2_text
+            assert "search token_verify" in t2_text
+            assert "Auth audit complete: no issues." in t2_text
+            assert "fix login bug" not in t2_text
+            assert "Fixed login bug in auth.py." not in t2_text
+
+            # Switch back to task 1 via alt+left and compare exact rendered text
+            await pilot.press("alt+left")
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == 1
+            assert _richlog_text(app) == t1_before
+
+    _run_with_timeout(_run, timeout=10.0)
+
+
+def test_textual_unfocused_task_output_never_reaches_richlog_until_focused():
+    """Output for an unfocused task must not write to #transcript until that task is focused."""
+    from rich.text import Text
+    from textual.widgets import RichLog
+
+    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+
+    async def _run():
+        chat = _make_demo_chat(120, 28)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 28)) as pilot:
+            await pilot.pause(0.05)
+
+            t2 = chat.tasks.new("background stream")
+            c2 = _TaskConsole(chat, t2)
+
+            log = app.query_one("#transcript", RichLog)
+            writes_while_unfocused = 0
+            orig_write = log.write
+
+            def _counting_write(*args, **kwargs):
+                nonlocal writes_while_unfocused
+                writes_while_unfocused += 1
+                return orig_write(*args, **kwargs)
+
+            log.write = _counting_write  # type: ignore[method-assign]
+            try:
+                for i in range(5):
+                    c2.print(Text(f"bg-stream-line-{i}"))
+                await pilot.pause(0.05)
+                assert writes_while_unfocused == 0
+                assert "bg-stream-line-0" not in _richlog_text(app)
+            finally:
+                log.write = orig_write  # type: ignore[method-assign]
+
+            # Focus task 2 via /task 2 and verify the buffered transcript appears
+            assert chat.handle("/task 2") is True
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == 2
+            rendered = _richlog_text(app)
+            for i in range(5):
+                assert f"bg-stream-line-{i}" in rendered
+
+    _run_with_timeout(_run, timeout=10.0)
+
+
+def test_textual_dock_shows_focused_task_activity_spinner_and_status():
+    """The bottom dock renders the focused task's Activity spinner/status, not another task's."""
+    from rich.console import Console
+    from textual.widgets import Static
+
+    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+
+    async def _run():
+        chat = _make_demo_chat(120, 28)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 28)) as pilot:
+            await pilot.pause(0.05)
+
+            t2 = chat.tasks.new("run tests")
+            t2.status = "running"
+            act2 = Activity(_TaskConsole(chat, t2), show_thinking=False, input_box=app._snapshot_input)
+            act2.on_event({"event": "tool", "tool": "run_tests", "detail": "pytest -q"})
+            t2.activity = act2
+
+            def _dock_text() -> str:
+                live = app.query_one("#live-area", Static)
+                c = Console(width=120, force_terminal=False)
+                with c.capture() as cap:
+                    c.print(live.content)
+                return cap.get()
+
+            # Task 1 is focused and idle: dock must not show task 2's spinner/status
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+            dock1 = _dock_text()
+            assert "ctrl+c to stop" not in dock1
+            assert "Working" not in dock1
+
+            # Focus task 2: dock must show task 2's Activity spinner and status
+            await pilot.press("alt+right")
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == 2
+            dock2 = _dock_text()
+            assert "ctrl+c to stop" in dock2
+            assert "Working" in dock2
+
+            # Switch back to task 1: dock returns to idle chrome
+            await pilot.press("alt+left")
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == 1
+            dock1_again = _dock_text()
+            assert "ctrl+c to stop" not in dock1_again
+            assert "Working" not in dock1_again
+
+    _run_with_timeout(_run, timeout=10.0)
+
+
+def test_focus_task_repaints_2000_items_quickly():
+    """Switching to a task with a 2000-item transcript repaints RichLog well under 1s."""
+    from rich.text import Text
+
+    async def _run():
+        chat = _make_demo_chat(120, 36)
+        t2 = chat.tasks.new("large transcript")
+        t2.transcript = [Text(f"line {i} sample output from tool execution") for i in range(2000)]
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 36)) as pilot:
+            await pilot.pause(0.05)
+            t0 = time.perf_counter()
+            assert app.focus_task(t2.id) is True
+            elapsed = time.perf_counter() - t0
+            assert elapsed < 1.0, f"focus_task(2000 items) took {elapsed:.3f}s"
+
+    _run_with_timeout(_run, timeout=10.0)
