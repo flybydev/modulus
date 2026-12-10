@@ -62,7 +62,11 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self.spent = {"cost": 0.0, "requests": 0, "input": 0, "output": 0, "agents": {}}
         # Messages typed while a reply is running, and any unsubmitted draft carried into the next prompt
         self._input_lock = threading.RLock()
-        self.tasks = TaskManager(self.session_id, lock=self._input_lock)
+        self.tasks = TaskManager(
+            self.session_id,
+            lock=self._input_lock,
+            on_stop=self._on_task_stopped,
+        )
         self.tasks.new()
         self._view = TerminalViewState()
         self._draft: str = ""
@@ -288,6 +292,11 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             task.queued = keep
             return take
 
+    def _on_task_stopped(self, task_id: int) -> None:
+        app = self._textual_app
+        if app is not None:
+            app.cancel_task_questions(task_id)
+
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
         from modulus.core.resources.human import NoOneToAsk
@@ -295,6 +304,9 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         app = self._textual_app
 
         def ask(question: str, choices: list[str] | None) -> str:
+            cur_app = self._textual_app or app
+            if cur_app is None:
+                raise NoOneToAsk()
             asked: dict[str, Any] = {
                 "question": question,
                 "choices": choices,
@@ -306,17 +318,19 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                 prev_status = task.status
                 task.status = "waiting"
                 task.doing = "waiting for approval"
-            if app is not None:
-                # Until Step 4 adds per-task question routing, use the shared question
-                # queue on the Textual app so background questions are always visible.
-                app.request_user_answer(asked)
-            else:
-                with self._input_lock:
+                if task.id != self.tasks.focused:
                     task.questions.append(asked)
+            # Until Step 4 adds per-task question routing, use the shared question
+            # queue on the Textual app so background questions are always visible.
+            cur_app.request_user_answer(asked)
             try:
                 asked["done"].wait()
             finally:
                 with self._input_lock:
+                    try:
+                        task.questions.remove(asked)
+                    except ValueError:
+                        pass
                     if task.status == "waiting":
                         task.status = prev_status if prev_status == "running" else "running"
                         task.doing = "working"
@@ -334,7 +348,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         dep_name = getattr(self.deployment, "name", "")
         if dep_name:
-            record_session(dep_name, ws, task.session_id, snippet=text)
+            record_session(dep_name, ws, self.session_id, snippet=text if task.id == 1 else None)
         if task.id == self.tasks.focused:
             reload = getattr(self.source, "reload", None)
             if reload is not None:
@@ -401,10 +415,12 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
 
         # Unified threaded / Textual path (used by focused Textual requests and all /parallel tasks)
         app = self._textual_app
-        input_box = app._snapshot_input if (app is not None and task.id == self.tasks.focused) else None
-        activity = Activity(task_console, self.show_thinking, self.reports, input_box=input_box)
+        is_focused = task.id == self.tasks.focused
+        input_box = app._snapshot_input if (app is not None and is_focused) else None
+        reports = self.reports if is_focused else None
+        activity = Activity(task_console, self.show_thinking, reports, input_box=input_box)
         task.activity = activity
-        if task.id == self.tasks.focused:
+        if is_focused:
             with self._input_lock:
                 self._in_watch = True
             self.reports.status("working", "Working", force=True)
@@ -440,6 +456,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                         self._commit_selected_queued(delete_if_empty=False)
                         self._selected_queued = None
                         self._draft, self._saved_draft = self._saved_draft, ""
+        activity.flush_buffered()
         with self._input_lock:
             task.last = event
             task.elapsed = time.monotonic() - task.started
@@ -455,7 +472,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                 task.result = (event.response or "").strip()
                 task.doing = "done"
         self._count(activity, task=task)
-        self.print_reply(event, activity, console=task_console)
+        self.print_reply(event, activity, console=task_console, report_status=(task.id == self.tasks.focused))
         return event
 
     # ---------- spending ----------
@@ -695,16 +712,17 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         self.print_reply(event, activity, console=out)
         return event
 
-    def print_reply(self, event, activity: Activity, console=None) -> None:
+    def print_reply(self, event, activity: Activity, console=None, report_status: bool = True) -> None:
         out = console or self.console
         elapsed = time.monotonic() - activity.started
-        if event.error and event.error.get("stopped"):
-            self.reports.status("idle", "Paused", force=True)
-        elif event.error:
-            self.reports.status("error", str(event.error.get("message", "Failed")), force=True)
-        else:
-            reply = next((line.strip(" #*") for line in str(event.response or "").splitlines() if line.strip()), "Done")
-            self.reports.status("done", reply, force=True)
+        if report_status:
+            if event.error and event.error.get("stopped"):
+                self.reports.status("idle", "Paused", force=True)
+            elif event.error:
+                self.reports.status("error", str(event.error.get("message", "Failed")), force=True)
+            else:
+                reply = next((line.strip(" #*") for line in str(event.response or "").splitlines() if line.strip()), "Done")
+                self.reports.status("done", reply, force=True)
         if event.error and event.error.get("stopped"):
             out.print(Text.assemble(("⏺ ", "yellow"), ("Paused", "bold yellow"),
                                      (f" during {event.error['step']}" if event.error.get("step") else "", "dim"),

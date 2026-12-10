@@ -361,3 +361,121 @@ def test_parallel_task_cost_counted_and_session_budget_stops_it():
     assert_returns_within(lambda: t3.thread.join(timeout=5.0), 5.0)
     assert t3.status == "error"
     assert "budget" in _render_transcript(t3.transcript).lower()
+
+
+def test_parallel_task_does_not_record_p_suffix_session(tmp_path, monkeypatch):
+    """Background /parallel tasks must not record <session>-pN in .modulus/sessions/."""
+    import io
+
+    from rich.console import Console
+
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.llm.messages import LLMResponse
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.sessions import list_sessions
+    from tests.fakes import ScriptedLLM
+    from tests.faults import assert_returns_within
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+
+    llm = ScriptedLLM(LLMResponse(text="background ok"))
+    dep = _make_dep(Agent("coder", llm=llm))
+    buf = io.StringIO()
+    chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
+
+    assert chat.handle("/parallel background work") is True
+    t2 = chat.tasks.tasks[2]
+    assert_returns_within(lambda: t2.thread.join(timeout=5.0), 5.0)
+    assert t2.status == "done"
+
+    sessions = list_sessions(dep.deployment.name, str(tmp_path))
+    assert sessions
+    assert sessions[0]["id"] == chat.session_id
+    assert all("-p" not in entry["id"] for entry in sessions)
+
+
+def test_stopping_waiting_parallel_task_unblocks_worker_and_clears_question():
+    """Stopping a /parallel task waiting on ask_user exits its worker and clears app._pending_question."""
+    import io
+    import time
+
+    from rich.console import Console
+
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.human import ask_user
+    from modulus.core.resources.llm.messages import LLMResponse, ToolCall
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from modulus.core.resources.tool import Function
+    from tests.fakes import ScriptedLLM
+    from tests.faults import assert_returns_within
+
+    def need_approval(action: str) -> str:
+        """Ask for approval before running an action."""
+        return ask_user(f"Approve {action}?", choices=["Yes", "No"])
+
+    llm = ScriptedLLM(
+        LLMResponse(
+            text="",
+            tool_calls=[ToolCall(id="c1", name="need_approval", arguments={"action": "deploy"})],
+            stop_reason="tool_use",
+        ),
+        LLMResponse(text="done"),
+    )
+    dep = _make_dep(Agent("coder", llm=llm, tools={"need_approval": Function("need_approval", need_approval)}))
+    buf = io.StringIO()
+    chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
+
+    app = ModulusTerminalApp.__new__(ModulusTerminalApp)
+    app.chat = chat
+    app._main_thread_id = threading.get_ident()
+    app._question_lock = threading.Lock()
+    app._question_buf = ""
+    app._refresh_bottom = lambda: None
+    app.post_message = lambda _msg: None
+    app.write_transcript_only = lambda _r: None
+    chat._textual_app = app
+
+    assert chat.handle("/parallel deploy release") is True
+    t2 = chat.tasks.tasks[2]
+
+    def wait_for_question():
+        while app._pending_question is None:
+            time.sleep(0.01)
+
+    assert_returns_within(wait_for_question, 5.0)
+    assert app._pending_question is not None
+    assert chat.tasks.snapshot()[1]["questions_waiting"] == 1
+
+    assert chat.tasks.stop(t2.id) is True
+    assert_returns_within(lambda: t2.thread.join(timeout=5.0), 5.0)
+    assert not t2.thread.is_alive()
+    assert app._pending_question is None
+
+
+def test_background_parallel_task_does_not_overwrite_terminal_reports():
+    """Unfocused /parallel tasks must not emit OSC 7501 status reports."""
+    import io
+
+    from rich.console import Console
+
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.llm.messages import LLMResponse
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from tests.fakes import ScriptedLLM
+    from tests.faults import assert_returns_within
+
+    llm = ScriptedLLM(LLMResponse(text="background done"))
+    dep = _make_dep(Agent("coder", llm=llm))
+    buf = io.StringIO()
+    chat = TerminalChat(dep, "term", console=Console(file=buf, width=100, force_terminal=False))
+
+    recorded: list[tuple[str, str]] = []
+    chat.reports.status = lambda state, text="", force=False: recorded.append((state, text))
+
+    assert chat.handle("/parallel quiet background") is True
+    t2 = chat.tasks.tasks[2]
+    assert_returns_within(lambda: t2.thread.join(timeout=5.0), 5.0)
+    assert t2.status == "done"
+    assert recorded == []

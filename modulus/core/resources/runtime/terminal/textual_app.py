@@ -411,6 +411,37 @@ class ModulusTerminalApp(App[bool]):
         asked["done"].set()
         self._refresh_bottom()
 
+    def cancel_task_questions(self, task_id: int) -> None:
+        """Remove any queued questions belonging to task_id and refresh the bottom dock."""
+        removed = False
+        with self._question_lock:
+            q = self._task_questions()
+            head = q[0] if q else None
+            keep: deque[dict[str, Any]] = deque()
+            for asked in q:
+                if asked.get("task_id") == task_id:
+                    asked["cancelled"] = True
+                    asked["answer"] = ""
+                    done = asked.get("done")
+                    if done is not None:
+                        done.set()
+                    removed = True
+                else:
+                    keep.append(asked)
+            if removed:
+                q.clear()
+                q.extend(keep)
+                if head is not None and head.get("task_id") == task_id:
+                    self._question_buf = ""
+        if removed:
+            if threading.get_ident() == self._main_thread_id:
+                self._refresh_bottom()
+            else:
+                try:
+                    self.post_message(self._RefreshBottom())
+                except Exception:
+                    pass
+
     def _cancel_all_questions(self) -> None:
         """Release all pending and queued ask_user prompts so blocked tool threads can exit."""
         with self._question_lock:

@@ -61,9 +61,15 @@ class Task:
 class TaskManager:
     """Owns all tasks in a TerminalChat session, focus state, and snapshots."""
 
-    def __init__(self, chat_session_id: str, lock: threading.Lock | threading.RLock | None = None) -> None:
+    def __init__(
+        self,
+        chat_session_id: str,
+        lock: threading.Lock | threading.RLock | None = None,
+        on_stop: Any = None,
+    ) -> None:
         self._chat_session_id = chat_session_id
         self._lock = lock or threading.RLock()
+        self._on_stop = on_stop
         self.tasks: dict[int, Task] = {}
         self.focused: int = 0
         self.next_id: int = 1
@@ -126,7 +132,23 @@ class TaskManager:
                 task.activity.stopping = True
             pending = list(task.questions)
             task.questions.clear()
+            # Also remove any questions owned by this task that were routed to another
+            # task's queue (e.g., the interim shared Textual question queue).
+            for other in self.tasks.values():
+                if other.id == task_id or not other.questions:
+                    continue
+                keep: deque[dict[str, Any]] = deque()
+                for asked in other.questions:
+                    if asked.get("task_id") == task_id:
+                        pending.append(asked)
+                    else:
+                        keep.append(asked)
+                other.questions = keep
+            seen: set[int] = set()
             for asked in pending:
+                if id(asked) in seen:
+                    continue
+                seen.add(id(asked))
                 asked["cancelled"] = True
                 asked["answer"] = ""
                 done = asked.get("done")
@@ -136,7 +158,9 @@ class TaskManager:
             if task.started:
                 task.elapsed = time.monotonic() - task.started
             task.doing = "stopped"
-            return True
+        if self._on_stop is not None:
+            self._on_stop(task_id)
+        return True
 
     def dismiss(self, task_id: int) -> bool:
         """Remove a non-running task, unless it is the last remaining task."""
@@ -184,7 +208,9 @@ class TaskManager:
                     "output_tokens": int(task.spent.get("output", 0)),
                     "cost": float(task.spent.get("cost", 0.0)),
                     "activity": task.activity,
-                    "questions_waiting": len(task.questions),
+                    "questions_waiting": sum(
+                        1 for q in task.questions if q.get("task_id", task.id) == task.id
+                    ),
                 })
             return rows
 
