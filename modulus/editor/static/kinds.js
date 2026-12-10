@@ -17,8 +17,8 @@
 
 const EXIT = "@exit";
 
-const isVectorMemoryValues = v => !!v && v.type !== "conversation";
-const usesMemory = v => v.type === "vector_lookup" || v.type === "memory_write";
+const isVectorMemoryValues = v => !!v && v.type !== "conversation" && v.type !== "notes";
+const usesMemory = v => v.type === "vector_lookup" || v.type === "memory_write" || v.type === "notes";
 // The memory blocks an agent references (memory can be one name or a list)
 function agentMemories(v) {
   const list = Array.isArray(v.memory) ? v.memory : typeof v.memory === "string" ? [v.memory] : [];
@@ -140,27 +140,30 @@ const KIND_DEFS = {
       memory: {
         desc: "Notes or conversation history",
         fields: [
-          { key: "type", kind: "enum", options: ["local", "conversation"], required: true },
+          { key: "type", kind: "enum", options: ["local", "conversation", "notes"], required: true },
           { key: "embedding", kind: "ref", to: "embedding", required: isVectorMemoryValues, show: isVectorMemoryValues },
           { key: "top_k", kind: "number", placeholder: "4", show: isVectorMemoryValues, hint: "How many notes to recall per request" },
           { key: "min_score", kind: "number", placeholder: "0.3", show: isVectorMemoryValues, hint: "Skip notes less similar than this (0 to 1)" },
           { key: "sources", kind: "list", show: isVectorMemoryValues, hint: "Files to load into memory at startup, e.g. [\"docs/*.md\"]" },
-          { key: "read_only", kind: "bool", show: isVectorMemoryValues },
+          { key: "read_only", kind: "bool", show: v => isVectorMemoryValues(v) || v.type === "notes" },
           { key: "persist", kind: "bool", default: true, show: isVectorMemoryValues },
-          { key: "path", kind: "string", placeholder: ".modulus/memory/<agent>/<name>", show: isVectorMemoryValues },
+          { key: "path", kind: "string", placeholder: ".modulus/memory/<agent>/<name>", show: v => isVectorMemoryValues(v) || v.type === "notes" },
           { key: "namespace", kind: "string", placeholder: "main", show: isVectorMemoryValues },
           { key: "max_items", kind: "number", placeholder: "5000", show: isVectorMemoryValues },
+          { key: "scope", kind: "enum", options: ["repo", "global"], show: v => v.type === "notes", hint: "repo: one folder per git repository; global: shared across all folders" },
+          { key: "max_index_lines", kind: "number", placeholder: "200", show: v => v.type === "notes", hint: "Maximum note lines included in the system prompt index" },
+          { key: "max_index_chars", kind: "number", placeholder: "8000", show: v => v.type === "notes", hint: "Maximum characters included in the system prompt index" },
           { key: "max_turns", kind: "number", placeholder: "20", show: v => v.type === "conversation", hint: "Turns of history the agent sees" },
           { key: "ttl_minutes", kind: "number", placeholder: "60", show: v => v.type === "conversation", hint: "Forget sessions idle this long" },
           { key: "tool_result_chars", kind: "number", placeholder: "300", show: v => v.type === "conversation", hint: "How much of each tool result a turn keeps for later requests" },
-          { key: "shared", kind: "string", placeholder: "myapp", show: v => v.type === "conversation", hint: "Agents whose memory has the same shared name see one conversation" },
+          { key: "shared", kind: "string", placeholder: "myapp", show: v => v.type === "conversation" || v.type === "notes", hint: "Agents whose memory has the same shared name share one store" },
         ],
         defaults: () => ({ type: "local", embedding: "" }),
       },
       tool: {
         desc: "A Python function, an API, or another agent",
         fields: [
-          { key: "type", kind: "enum", options: ["function", "api", "vector_lookup", "memory_write", "agent", "mcp"], required: true },
+          { key: "type", kind: "enum", options: ["function", "api", "vector_lookup", "memory_write", "notes", "agent", "mcp"], required: true },
           { key: "command", kind: "string", placeholder: "npx", show: v => v.type === "mcp", hint: "An MCP server to start (or set url for one over HTTP). Every tool it lists becomes a tool named <this block>_<tool>" },
           { key: "args", kind: "list", show: v => v.type === "mcp" && !v.url, hint: "e.g. [\"-y\", \"@modelcontextprotocol/server-github\"]" },
           { key: "env", kind: "dict", show: v => v.type === "mcp" && !v.url, hint: "Environment for the server, e.g. {\"GITHUB_TOKEN\": \"@env:GITHUB_TOKEN\"}" },

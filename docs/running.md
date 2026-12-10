@@ -51,6 +51,7 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `/cost` | What this chat has cost so far, with tokens in and out, by agent. |
 | `/compact` | Summarise older turns in conversation memory to shorten the context. |
 | `/sessions` | List recent sessions for this folder, or switch to one (`/sessions 2`, `/sessions <id>`). `/sessions delete 2` (a number, an id or `all`) forgets sessions and their conversation memory; `/sessions rename 2 <name>` names another one. |
+| `/memory` | List persistent notes for the current repository; `/memory forget <name>` deletes a note after confirming. |
 | `/rename` | Name this conversation (`/rename parser fix`): `/sessions` and `--resume` show the name instead of the first message. |
 | `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). |
 | `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on in the focused task (`/resume 2`, `/resume <id>`). `/runs delete 2` (a number, an id or `all`) forgets them. |

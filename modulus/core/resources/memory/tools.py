@@ -16,6 +16,7 @@ Tools that give the model direct access to a vector memory:
 from typing import Any
 
 from modulus.core.resources.memory.memory import VectorMemory
+from modulus.core.resources.memory.notes import NOTE_TYPES, NotesMemory
 from modulus.core.resources.tool import Tool, ToolSpec
 
 RESULT_CHARS = 1500
@@ -79,3 +80,110 @@ class MemoryWriteTool(Tool):
         if not text:
             raise ValueError("text is empty; nothing to save")
         return {"saved": self.memory.add(text, {"kind": "note"})}
+
+
+class NoteSaveTool(Tool):
+    def __init__(self, name: str, memory: NotesMemory, description: str | None = None):
+        super().__init__(name)
+        self.memory = memory
+        self._spec = ToolSpec(
+            name=name,
+            description=description or (
+                f"Save or update a persistent note in `{memory.name}` by name (updating an existing name "
+                "replaces it rather than duplicating). Secrets are scrubbed automatically."
+            ),
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Short unique identifier for the note"},
+                    "description": {"type": "string", "description": "One-line summary shown in the memory index"},
+                    "type": {
+                        "type": "string",
+                        "enum": list(NOTE_TYPES),
+                        "description": "Category: user, feedback, project, or reference",
+                    },
+                    "content": {"type": "string", "description": "Full Markdown body of the note"},
+                },
+                "required": ["name", "description", "type", "content"],
+                "additionalProperties": False,
+            },
+        )
+
+    def spec(self) -> ToolSpec:
+        return self._spec
+
+    def run(self, arguments: dict[str, Any]) -> Any:
+        note = self.memory.save(
+            arguments["name"],
+            arguments["description"],
+            arguments["type"],
+            arguments["content"],
+        )
+        return {"saved": note.name, "filename": note.filename, "type": note.type}
+
+
+class NoteReadTool(Tool):
+    def __init__(self, name: str, memory: NotesMemory, description: str | None = None):
+        super().__init__(name)
+        self.memory = memory
+        self._spec = ToolSpec(
+            name=name,
+            description=description or f"Read the full contents of a saved note from `{memory.name}` by name.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Name of the note to read"},
+                },
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+        )
+
+    def spec(self) -> ToolSpec:
+        return self._spec
+
+    def run(self, arguments: dict[str, Any]) -> Any:
+        note = self.memory.read(arguments["name"])
+        if note is None:
+            return {"found": False, "error": f"No note named {arguments['name']!r}"}
+        return {
+            "found": True,
+            "name": note.name,
+            "description": note.description,
+            "type": note.type,
+            "content": note.content,
+        }
+
+
+class NoteDeleteTool(Tool):
+    def __init__(self, name: str, memory: NotesMemory, description: str | None = None):
+        super().__init__(name)
+        self.memory = memory
+        self._spec = ToolSpec(
+            name=name,
+            description=description or f"Delete a saved note from `{memory.name}` by name.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Name of the note to delete"},
+                },
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+        )
+
+    def spec(self) -> ToolSpec:
+        return self._spec
+
+    def run(self, arguments: dict[str, Any]) -> Any:
+        deleted = self.memory.delete(arguments["name"])
+        return {"deleted": deleted, "name": arguments["name"]}
+
+
+def notes_tools(memory: NotesMemory) -> dict[str, Tool]:
+    """Return the read/save/delete tools for a NotesMemory."""
+    tools: dict[str, Tool] = {"read_note": NoteReadTool("read_note", memory)}
+    if not memory.read_only:
+        tools["save_note"] = NoteSaveTool("save_note", memory)
+        tools["delete_note"] = NoteDeleteTool("delete_note", memory)
+    return tools

@@ -360,3 +360,159 @@ def test_memory_routes():
     assert client.post("/_modulus/memory/f11/session", json={"text": "x"}).status_code == 400
     assert client.get("/_modulus/memory/f11/nope").status_code == 404
     assert client.get("/_modulus/memory/other/notes").status_code == 404
+
+
+# ----------------------------
+# Persistent file-based notes memory
+# ----------------------------
+
+def test_notes_memory_save_update_delete(tmp_path):
+    from modulus.core.resources.memory.notes import NotesMemory
+
+    mem = NotesMemory("notes", path=str(tmp_path / "notes"), scope="global")
+    first = mem.save("prefer_pytest", "Always run pytest with -q", "feedback", "Use -q for quiet output.")
+    assert first.name == "prefer_pytest"
+    assert first.type == "feedback"
+    assert (tmp_path / "notes" / "MEMORY.md").exists()
+    assert "prefer_pytest" in (tmp_path / "notes" / "MEMORY.md").read_text(encoding="utf-8")
+
+    # Updating by name overwrites the existing note rather than duplicating it.
+    mem.save("prefer_pytest", "Run pytest quietly", "feedback", "Use -q --tb=short.")
+    listed = mem.list_notes()
+    assert len(listed) == 1
+    loaded = mem.read("prefer_pytest")
+    assert loaded is not None
+    assert loaded.description == "Run pytest quietly"
+    assert "tb=short" in loaded.content
+
+    # Deleting removes both the file and the index entry.
+    assert mem.delete("prefer_pytest") is True
+    assert mem.delete("prefer_pytest") is False
+    assert mem.list_notes() == []
+    assert mem.read("prefer_pytest") is None
+
+    # Invalid note type is rejected.
+    with pytest.raises(ValueError):
+        mem.save("bad", "desc", "unknown_type", "body")
+
+
+def test_notes_memory_index_in_prompt_and_cap(tmp_path):
+    from modulus.core.resources.memory.notes import NotesMemory
+
+    mem = NotesMemory("notes", path=str(tmp_path / "notes"), scope="global", max_index_lines=2)
+    mem.save("alpha", "First note", "project", "Body A")
+    mem.save("beta", "Second note", "user", "Body B")
+    mem.save("gamma", "Third note", "reference", "Body C")
+
+    index, _total, truncated = mem.render_index()
+    assert "alpha" in index and "beta" in index
+    assert "gamma" not in index
+    assert truncated is True
+    assert "truncated" in index.lower()
+
+    llm = ScriptedLLM(["ok"])
+    agent = Agent("coder", llm=llm, prompt="Base prompt.", memories=[mem])
+    agent.message("hello")
+    assert len(llm.systems) == 1
+    sent_system = llm.systems[0]
+    assert "Base prompt." in sent_system
+    assert "## Memory" in sent_system
+    assert "alpha" in sent_system
+    assert "truncated" in sent_system.lower()
+
+
+def test_notes_memory_shared_across_worktree_and_origin(tmp_path, monkeypatch):
+    import subprocess
+
+    from modulus.core.resources.memory.notes import NotesMemory
+
+    origin = tmp_path / "repo"
+    origin.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=origin, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=origin, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=origin, check=True)
+    (origin / "README.md").write_text("hi\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=origin, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=origin, check=True)
+
+    worktree = tmp_path / "wt"
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "feat", str(worktree)], cwd=origin, check=True)
+
+    base = str(tmp_path / "mem_root")
+    monkeypatch.setenv("MODULUS_CWD", str(origin))
+    mem_origin = NotesMemory("notes", path=base, scope="repo")
+    mem_origin.save("deploy_rule", "Never deploy on Friday", "project", "Release freeze on Fridays.")
+
+    monkeypatch.setenv("MODULUS_CWD", str(worktree))
+    mem_wt = NotesMemory("notes", path=base, scope="repo")
+    loaded = mem_wt.read("deploy_rule")
+    assert loaded is not None
+    assert "Friday" in loaded.content
+
+
+def test_notes_memory_concurrent_saves(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from modulus.core.resources.memory.notes import NotesMemory
+
+    mem = NotesMemory("notes", path=str(tmp_path / "notes"), scope="global")
+
+    def _save(i: int):
+        mem.save(f"note_{i}", f"Description {i}", "project", f"Body {i}")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(_save, range(12)))
+
+    listed = mem.list_notes()
+    assert len(listed) == 12
+    index_text = (tmp_path / "notes" / "MEMORY.md").read_text(encoding="utf-8")
+    for i in range(12):
+        assert f"note_{i}" in index_text
+
+
+def test_notes_memory_scrubs_secrets(tmp_path):
+    from modulus.core.resources.memory.notes import NotesMemory
+
+    mem = NotesMemory("notes", path=str(tmp_path / "notes"), scope="global")
+    secret = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890"
+    saved = mem.save("api_info", f"Key is {secret}", "reference", f"Token: {secret}")
+    assert secret not in saved.description
+    assert secret not in saved.content
+
+    on_disk = (tmp_path / "notes" / "api_info.md").read_text(encoding="utf-8")
+    assert secret not in on_disk
+    index_disk = (tmp_path / "notes" / "MEMORY.md").read_text(encoding="utf-8")
+    assert secret not in index_disk
+
+
+def test_notes_memory_verify_and_tools(tmp_path):
+    from modulus.core.resources.memory.notes import NotesMemory
+    from modulus.core.resources.memory.tools import notes_tools
+
+    ok, out = verify_text("""
+[memory.notes]
+type = "notes"
+scope = "repo"
+
+[tool.notes]
+type = "notes"
+memory = "notes"
+""", tools='["notes"]', memory='["notes"]')
+    assert ok, out
+
+    bad_scope_ok, bad_scope_out = verify_text('[memory.notes]\ntype = "notes"\nscope = "invalid"')
+    assert not bad_scope_ok and "invalid scope 'invalid'" in bad_scope_out
+
+    bad_emb_ok, bad_emb_out = verify_text('[memory.notes]\ntype = "notes"\nembedding = "nomic"')
+    assert not bad_emb_ok and "doesn't use an embedding" in bad_emb_out
+
+    mem = NotesMemory("notes", path=str(tmp_path / "notes"), scope="global")
+    toolset = notes_tools(mem)
+    assert set(toolset) == {"read_note", "save_note", "delete_note"}
+
+    saved_msg = toolset["save_note"].call({"name": "n1", "description": "d1", "type": "user", "content": "hello"})
+    assert json.loads(saved_msg)["saved"] == "n1"
+    read_msg = toolset["read_note"].call({"name": "n1"})
+    assert "hello" in read_msg
+    del_msg = toolset["delete_note"].call({"name": "n1"})
+    assert json.loads(del_msg)["deleted"] is True

@@ -231,6 +231,31 @@ Set `isolation = "worktree"` on an agent tool to run each call in a detached tem
 
 `vector_lookup` (search a memory) and `memory_write` (save to one) give the model direct access to a vector memory. See [Memory](memory.md#tools).
 
+### Notes memory
+
+A notes memory (`type = "notes"`) stores persistent Markdown notes with YAML frontmatter (`name`, `description`, `type` in `user | feedback | project | reference`) alongside a `MEMORY.md` index that is injected into the agent's system prompt:
+
+```toml
+[memory.notes]
+type = "notes"
+scope = "repo"            # "repo" (per-repository) or "global"
+shared = "notes"          # share the same notes store across agents
+# path = "..."            # optional custom directory for notes
+# max_index_lines = 200   # maximum lines of MEMORY.md injected into the prompt
+# max_index_chars = 16000 # maximum characters of MEMORY.md injected into the prompt
+# read_only = false       # true to inject the index without allowing writes
+```
+
+To let the model read, save, and delete notes directly, attach a notes tool block pointing at that memory:
+
+```toml
+[tool.notes]
+type = "notes"
+memory = "notes"
+```
+
+This provides `read_note`, `save_note`, and `delete_note`, with automatic secret scrubbing before notes are written to disk.
+
 ## Skills
 
 A skill is instructions an agent loads only when a task needs them: how to cut a release in this repository, how to fill in a PDF form, how to write a migration. Unlike the prompt, a skill costs nothing on requests that don't use it. Skills use the Agent Skills format, so ones written for other tools (Claude Code's, for example) work unchanged.

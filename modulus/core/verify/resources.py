@@ -7,7 +7,13 @@ import os
 from collections.abc import Iterator
 from pathlib import Path
 
-from modulus.core.build import CONVERSATION_MEMORY_TYPES, MEMORY_TYPES, VECTOR_MEMORY_TYPES, memory_path
+from modulus.core.build import (
+    CONVERSATION_MEMORY_TYPES,
+    MEMORY_TYPES,
+    NOTES_MEMORY_TYPES,
+    VECTOR_MEMORY_TYPES,
+    memory_path,
+)
 from modulus.core.resources.registry import BACKENDS
 from modulus.core.resources.tool import TOOL_NAME_PATTERN
 
@@ -156,6 +162,7 @@ def verify_embedding(resources, config) -> Iterator[str]:
 MEMORY_NUMBERS = {
     "local": {"top_k": int, "min_score": (int, float), "max_items": int},
     "conversation": {"max_turns": int, "ttl_minutes": (int, float)},
+    "notes": {"max_index_lines": int, "max_index_chars": int},
 }
 
 
@@ -183,6 +190,14 @@ def verify_memory(resources, config, agent: str = "", paths=None) -> Iterator[st
         if resource.type in CONVERSATION_MEMORY_TYPES:
             if resource.embedding is not None:
                 yield f"Memory '{resource_name}' is a conversation memory, which doesn't use an embedding"
+            continue
+
+        if resource.type in NOTES_MEMORY_TYPES:
+            if resource.embedding is not None:
+                yield f"Memory '{resource_name}' is a notes memory, which doesn't use an embedding"
+            scope = resource.params.get("scope")
+            if scope is not None and scope not in ("repo", "global"):
+                yield f"Memory '{resource_name}' has invalid scope '{scope}': expected 'repo' or 'global'"
             continue
 
         embedding = resource.embedding
@@ -214,7 +229,7 @@ def verify_tool(resources, config) -> Iterator[str]:
                    f"letters, digits, '_' and '-' (max 64 characters)")
             continue
 
-        if resource.type not in ["function", "api", "vector_lookup", "memory_write", "agent", "mcp"]:
+        if resource.type not in ["function", "api", "vector_lookup", "memory_write", "notes", "agent", "mcp"]:
             yield f"Tool '{resource_name}' references unavailable type '{resource.type}'"
             continue
 
@@ -243,6 +258,18 @@ def verify_tool(resources, config) -> Iterator[str]:
                 yield f"Tool '{resource_name}' references non-existent memory '{memory}'"
             elif memory_config.type not in VECTOR_MEMORY_TYPES:
                 yield (f"Tool '{resource_name}' of type '{resource.type}' needs a vector memory, "
+                       f"but '{memory}' is a {memory_config.type} memory")
+
+        if resource.type == "notes":
+            memory = resource.params.get("memory")
+            if memory is None:
+                yield f"Tool '{resource_name}' of type 'notes' needs a 'memory'"
+                continue
+            memory_config = config.get("memory", {}).get(memory)
+            if memory_config is None:
+                yield f"Tool '{resource_name}' references non-existent memory '{memory}'"
+            elif memory_config.type not in NOTES_MEMORY_TYPES:
+                yield (f"Tool '{resource_name}' of type 'notes' needs a notes memory, "
                        f"but '{memory}' is a {memory_config.type} memory")
 
 

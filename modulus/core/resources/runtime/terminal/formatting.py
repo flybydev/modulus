@@ -57,6 +57,7 @@ HELP = [
     ("/new", "start a new conversation for the focused task (only task 1 updates the folder's last session)"),
     ("/compact", "shorten older turns in the focused task's conversation memory so later turns use fewer tokens"),
     ("/sessions", "list recent conversations in this folder, switch to one (/sessions <number or id>), or /sessions delete <number, id or all>"),
+    ("/memory", "list persistent notes for this repository; /memory forget <name> deletes one"),
     ("/rename", "name the focused task (/rename <name>; also renames task 1's saved session), or another session (/sessions rename <number or id> <name>)"),
     ("!command", "run a shell command directly in this folder without a model turn (output goes to the focused task)"),
     ("/trace", "every step of the focused task's last reply: inputs, tool calls, outputs and routes"),

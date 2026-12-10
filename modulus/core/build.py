@@ -19,18 +19,20 @@ from typing import Any
 from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.llm import LLM
 from modulus.core.resources.llm.prices import price_for
-from modulus.core.resources.memory import LocalConversationMemory, LocalMemory, Memory
-from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool
+from modulus.core.resources.memory import LocalConversationMemory, LocalMemory, Memory, NotesMemory
+from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool, notes_tools
 from modulus.core.resources.provider import Provider
 from modulus.core.resources.registry import get_backend
 from modulus.core.resources.tool import Function, Tool
 
-# Conversation memories that agents share (`shared = "<name>"`), by that name, across every agent built
+# Conversation and notes memories that agents share (`shared = "<name>"`), by that name, across every agent built
 _shared_conversations: dict[str, Any] = {}
+_shared_notes: dict[str, Any] = {}
 
 VECTOR_MEMORY_TYPES = {"local"}
 CONVERSATION_MEMORY_TYPES = {"conversation"}
-MEMORY_TYPES = VECTOR_MEMORY_TYPES | CONVERSATION_MEMORY_TYPES
+NOTES_MEMORY_TYPES = {"notes"}
+MEMORY_TYPES = VECTOR_MEMORY_TYPES | CONVERSATION_MEMORY_TYPES | NOTES_MEMORY_TYPES
 
 
 def read_secret_file(reference: str) -> str | None:
@@ -194,6 +196,25 @@ def build_memories(config_data: dict[str, Any], embeddings: dict[str, EmbeddingM
             )
             if shared:
                 _shared_conversations[str(shared)] = memories[name]
+        elif memory_config.type in NOTES_MEMORY_TYPES:
+            shared = params.get("shared")
+            existing = _shared_notes.get(str(shared)) if shared else None
+            if existing is not None and existing.signature == signature:
+                memories[name] = existing
+                continue
+            notes_path = params.get("path") or os.path.join(
+                ".modulus", "memory", "notes", str(shared) if shared else agent, name,
+            )
+            memories[name] = NotesMemory(
+                name,
+                notes_path,
+                scope=str(params.get("scope", "repo")),
+                max_index_lines=int(params.get("max_index_lines", 200)),
+                max_index_chars=int(params.get("max_index_chars", 8000)),
+                read_only=bool(params.get("read_only", False)),
+            )
+            if shared:
+                _shared_notes[str(shared)] = memories[name]
         elif memory_config.type in VECTOR_MEMORY_TYPES:
             embedder = embeddings.get(memory_config.embedding or "")
             if embedder is None:
@@ -338,6 +359,8 @@ def build_tools(config_data: dict[str, Any], memories: dict[str, Memory]) -> dic
         elif tool_config.type in ("vector_lookup", "memory_write"):
             tool_class = VectorLookupTool if tool_config.type == "vector_lookup" else MemoryWriteTool
             tools[name] = tool_class(name, memories[tool_config.params.get("memory")], description=description)  # type: ignore[arg-type]  # VectorMemory
+        elif tool_config.type == "notes":
+            tools[name] = ToolSet(name, notes_tools(memories[tool_config.params.get("memory")]))  # type: ignore[arg-type,assignment]  # NotesMemory, ToolSet
         elif tool_config.type == "mcp":
             from modulus.core.resources.mcp import mcp_tools
             # Keys and tokens in env and headers come from @env:, @var: or @file:, never the file itself

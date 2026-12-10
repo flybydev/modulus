@@ -5,6 +5,7 @@
 from .conversation import LocalConversationMemory
 from .local import LocalMemory
 from .memory import ConversationMemory, Memory, MemoryItem, Turn, VectorMemory
+from .notes import NOTE_TYPES, Note, NotesMemory, resolve_repo_key
 
 __all__ = [
     "ConversationMemory",
@@ -12,6 +13,10 @@ __all__ = [
     "LocalMemory",
     "Memory",
     "MemoryItem",
+    "NOTE_TYPES",
+    "Note",
+    "NotesMemory",
     "Turn",
     "VectorMemory",
+    "resolve_repo_key",
 ]

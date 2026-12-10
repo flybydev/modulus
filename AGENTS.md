@@ -77,7 +77,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Tools from Python functions (JSON Schema from type hints) | `modulus/core/resources/tool.py` |
 | Tools from MCP servers (a small JSON-RPC client, stdio and streamable HTTP) | `modulus/core/resources/mcp.py` |
 | Skills (SKILL.md folders, auditing, registry, `load_skill` tool) | `modulus/core/skills/` (`loader.py`, `audit.py`, `registry.py`) |
-| Memory (conversation, numpy vector store, memory tools) | `modulus/core/resources/memory/` |
+| Memory (conversation, numpy vector store, persistent notes, memory tools) | `modulus/core/resources/memory/` (`notes.py`) |
 | Flow engine | `modulus/core/resources/flow/` (`graph.py`, `routing.py`, `engine.py`) |
 | Node types (manifest loading, templates) and built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
 | Deployment graph, HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` (`chat.py`, `task.py`, `task_runner.py`, `textual_app.py`) |

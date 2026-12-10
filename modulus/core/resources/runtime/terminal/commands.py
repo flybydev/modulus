@@ -13,6 +13,7 @@ from rich.rule import Rule
 from rich.text import Text
 
 from modulus.core.resources.llm.prices import money
+from modulus.core.resources.memory import NotesMemory
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
     HELP,
@@ -71,6 +72,8 @@ class CommandsMixin:
                 self.compact(task=target)
             elif command == "/sessions":
                 self.sessions_command(text.split()[1:])
+            elif command == "/memory":
+                self.memory_command(text.split()[1:])
             elif command == "/thinking":
                 self.show_thinking = not self.show_thinking
                 self.console.print(Text(f"  Thinking is {'shown in full' if self.show_thinking else 'summarised'}", style="dim"))
@@ -449,6 +452,67 @@ class CommandsMixin:
                    if self.session_limit is not None else f"no limit ({money(self.spent['cost'])} spent so far)")
         self.console.print(Text.assemble(("  Each reply may cost ", "dim"), (per, "bold"), (" · this chat: ", "dim"),
                                          (session, "bold")))
+
+    def _notes_memories(self) -> list[NotesMemory]:
+        """Return unique NotesMemory instances across the deployment (deduplicated by resolved folder)."""
+        seen: set[str] = set()
+        result: list[NotesMemory] = []
+        for memories in self.deployment.memories.values():
+            for memory in memories.values():
+                if isinstance(memory, NotesMemory):
+                    key = str(memory.folder().resolve())
+                    if key not in seen:
+                        seen.add(key)
+                        result.append(memory)
+        return result
+
+    def _confirm(self, prompt: str) -> bool:
+        """Ask the user for yes/no confirmation."""
+        app = getattr(self, "_textual_app", None)
+        if app is not None and hasattr(app, "ask_user_question"):
+            answer = app.ask_user_question(prompt, ["Yes", "No"])
+            return answer.strip().lower() in ("y", "yes")
+        self.console.print(Text(f"  {prompt} [y/N] ", style="yellow"), end="")
+        reply = self.read()
+        return bool(reply and reply.strip().lower() in ("y", "yes"))
+
+    def memory_command(self, args: list[str]) -> None:
+        """List saved persistent notes for this repository, or forget one after confirming."""
+        stores = self._notes_memories()
+        if not stores:
+            self.console.print(Text("  No persistent notes memory configured.", style="dim"))
+            return
+        if not args:
+            any_notes = False
+            for store in stores:
+                notes = store.list_notes()
+                if not notes:
+                    continue
+                any_notes = True
+                self.console.print(Text(f"  {store.folder()}", style="dim"))
+                for note in notes:
+                    desc = f" — {note.description}" if note.description else ""
+                    self.console.print(Text(f"    {note.name} ({note.type}){desc}"))
+            if not any_notes:
+                self.console.print(Text("  No saved notes for this repository.", style="dim"))
+            return
+        if args[0] == "forget":
+            name = " ".join(args[1:]).strip()
+            if not name:
+                self.console.print(Text("  Usage: /memory forget <name>", style="dim"))
+                return
+            for store in stores:
+                note = store.read(name)
+                if note is not None:
+                    if not self._confirm(f"Delete note '{note.name}'?"):
+                        self.console.print(Text("  Cancelled.", style="dim"))
+                        return
+                    if store.delete(note.name):
+                        self.console.print(Text(f"  Forgot note '{note.name}'.", style="dim"))
+                    return
+            self.console.print(Text(f"  No note named '{name}'.", style="dim"))
+            return
+        self.console.print(Text("  Usage: /memory [forget <name>]", style="dim"))
 
     def print_cost(self) -> None:
         s = self.spent

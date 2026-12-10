@@ -514,3 +514,35 @@ def test_shell_command_output_goes_to_focused_task_transcript():
     assert "step6-shell-output" not in t1_text
 
 
+def test_memory_command_lists_and_forgets_with_confirm(tmp_path, monkeypatch):
+    from modulus.core.resources.memory.notes import NotesMemory
+
+    mem = NotesMemory("notes", path=str(tmp_path / "notes"), scope="global")
+    mem.save("use_uv", "Prefer uv for venvs", "user", "Run uv venv instead of python -m venv.")
+
+    chat, buf = _chat(memories={"code": {"notes": mem}})
+
+    # /memory lists saved notes.
+    assert chat.handle("/memory") is True
+    out = buf.getvalue()
+    assert "use_uv" in out
+    assert "Prefer uv for venvs" in out
+
+    # /memory forget <name> cancels when declined.
+    buf.truncate(0)
+    buf.seek(0)
+    monkeypatch.setattr(chat, "_confirm", lambda prompt: False)
+    assert chat.handle("/memory forget use_uv") is True
+    assert "Cancelled" in buf.getvalue()
+    assert mem.read("use_uv") is not None
+
+    # /memory forget <name> deletes when confirmed.
+    buf.truncate(0)
+    buf.seek(0)
+    monkeypatch.setattr(chat, "_confirm", lambda prompt: True)
+    assert chat.handle("/memory forget use_uv") is True
+    assert "Forgot note 'use_uv'" in buf.getvalue()
+    assert mem.read("use_uv") is None
+
+
+

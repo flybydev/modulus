@@ -5,11 +5,11 @@ llm = "cheap"
 # The workspace, and where its guide is: questions and searches read the guide only when they need it
 context = "functions/code.environment_brief"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "list_files", "search", "run_command", "read_crash_log"]
+tools = ["read_file", "outline", "list_files", "search", "run_command", "read_crash_log", "notes"]
 # Skills: the home project's skills/, and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["@cwd/.modulus/skills", "@cwd/.claude/skills"]
-memory = ["session"]
+memory = ["session", "notes"]
 max_tool_iterations = 25
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
@@ -45,6 +45,16 @@ ttl_minutes = 10080
 tool_result_chars = 2000
 # The most of the chat each request is sent again: the newest turns that fit (about 6,000 tokens)
 max_history_chars = 24000
+
+# Persistent per-repository notes shared by code, code_quick, and code_ask
+[memory.notes]
+type = "notes"
+shared = "code"
+scope = "repo"
+
+[tool.notes]
+type = "notes"
+memory = "notes"
 
 [tool.read_file]
 type = "function"

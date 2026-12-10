@@ -20,7 +20,7 @@ from modulus.core.resources.human import ask_user, can_ask, drain_interjections,
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.llm.prices import cost, money
-from modulus.core.resources.memory import ConversationMemory, Memory, Turn, VectorMemory
+from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, Turn, VectorMemory
 from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
 
 # Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
@@ -351,6 +351,15 @@ class Agent:
                             + _clip(h.text, NOTE_CHARS).replace("\n", "\n  ")
                             for h in hits)
                         sections.append(f"Notes recalled from memory `{memory.name}`, most relevant first:\n{notes}")
+                elif isinstance(memory, NotesMemory):
+                    index_text, total, truncated = memory.render_index()
+                    self.last_memory_events.append(MemoryEvent(
+                        memory.name, "recall", f"{total} notes" + (" (truncated)" if truncated else "")))
+                    if index_text:
+                        sections.append(
+                            f"Persistent notes index (`{memory.name}`, read full notes on demand with `read_note`):\n"
+                            f"{index_text}"
+                        )
             except Exception as e:
                 # A memory that can't be reached (e.g. the embedding server is down) shouldn't fail the request
                 self.last_memory_events.append(MemoryEvent(memory.name, "recall", f"{type(e).__name__}: {e}", True))
