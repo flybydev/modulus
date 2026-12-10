@@ -305,7 +305,13 @@ class ParallelMixin:
                         _TaskConsole(self, task).print(Text("> " + "\n  ".join(q_lines), style="bold"))
                     next_expanded = self._pastes.expand(next_text).strip()
                     if next_expanded:
-                        ctx.run(self.run_request, task, next_expanded)
+                        keep_going = ctx.run(self.handle, next_expanded, task=task)
+                        if not keep_going and self._textual_app is not None:
+                            try:
+                                self._textual_app.call_from_thread(self._textual_app._begin_quit)
+                            except Exception:
+                                pass
+                            return
             except Exception as e:
                 elapsed = time.monotonic() - (task.started or time.monotonic())
                 with self._input_lock:

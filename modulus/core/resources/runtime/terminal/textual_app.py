@@ -165,7 +165,7 @@ class ModulusTerminalApp(App[bool]):
         self._interrupted_at: float = 0.0
         self._question_lock = getattr(chat, "_input_lock", None) or threading.RLock()
         self._question_buf: str = ""
-        self._busy_lock = threading.Lock()
+        self._busy_tasks: set[int] = set()
         self._user_quit = False
         self._main_thread_id = threading.get_ident()
         self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
@@ -179,7 +179,7 @@ class ModulusTerminalApp(App[bool]):
     def _focused_task_busy(self) -> bool:
         with self.chat._input_lock:
             task = self.chat.tasks.current
-            return task.status in ("running", "waiting")
+            return task.id in self._busy_tasks or task.status in ("running", "waiting")
 
     def _task_questions(self) -> deque[dict[str, Any]]:
         chat = getattr(self, "chat", None)
@@ -505,6 +505,13 @@ class ModulusTerminalApp(App[bool]):
     def _focus_task_on_main(self, task_id: int) -> bool:
         """Atomically focus task_id, bump transcript generation, copy transcript, and repaint."""
         with self.chat._input_lock:
+            if task_id not in self.chat.tasks.tasks:
+                return False
+            if self.chat._selected_queued is not None:
+                self.chat._commit_selected_queued(delete_if_empty=False)
+                self.chat._selected_queued = None
+                self.chat._draft, self.chat._saved_draft = self.chat._saved_draft, ""
+                self.chat._cursor = len(self.chat._draft)
             task = self.chat.tasks.focus(task_id)
             if task is None:
                 return False
@@ -848,8 +855,9 @@ class ModulusTerminalApp(App[bool]):
             return
 
         target = task if task is not None else self.chat.tasks.current
-        if not text.startswith(("/", "!")):
-            with self.chat._input_lock:
+        with self.chat._input_lock:
+            self._busy_tasks.add(target.id)
+            if not text.startswith(("/", "!")):
                 target.status = "running"
 
         def _invoke_handle(msg: str) -> bool:
@@ -887,6 +895,7 @@ class ModulusTerminalApp(App[bool]):
                         return
             finally:
                 with self.chat._input_lock:
+                    self._busy_tasks.discard(target.id)
                     if target.status == "running":
                         target.status = "idle"
                 try:

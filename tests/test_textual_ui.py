@@ -1158,11 +1158,12 @@ def test_textual_interjection_goes_to_focused_task_2_not_task_1():
 
     t1_started = threading.Event()
     t2_started = threading.Event()
-    t2_steered_1 = threading.Event()
-    t2_steered_2 = threading.Event()
+    t2_steered = threading.Event()
+    t2_enter_interjected = threading.Event()
     release_t1 = threading.Event()
     t1_interjections: list[str] = []
     t2_interjections: list[str] = []
+    unexpected_pushes: list[str] = []
 
     def _push(node, text, session_id, on_event, event):
         if text == "run task 1":
@@ -1173,18 +1174,21 @@ def test_textual_interjection_goes_to_focused_task_2_not_task_1():
         elif text == "run task 2":
             t2_started.set()
             deadline = time.monotonic() + 5.0
-            while time.monotonic() < deadline and not t2_steered_2.is_set():
-                if steer_requested():
+            while time.monotonic() < deadline and not t2_enter_interjected.is_set():
+                if not t2_steered.is_set() and steer_requested():
                     got = drain_interjections()
                     if got:
                         t2_interjections.extend(got)
-                        if not t2_steered_1.is_set():
-                            t2_steered_1.set()
-                        else:
-                            t2_steered_2.set()
+                        t2_steered.set()
+                elif t2_steered.is_set():
+                    got = drain_interjections()
+                    if got:
+                        t2_interjections.extend(got)
+                        t2_enter_interjected.set()
                 time.sleep(0.01)
             event.response = "t2 done"
         else:
+            unexpected_pushes.append(text)
             event.response = f"unexpected: {text}"
 
     async def _run():
@@ -1207,29 +1211,39 @@ def test_textual_interjection_goes_to_focused_task_2_not_task_1():
             await pilot.pause(0.05)
             assert chat.tasks.focused == 2
 
+            # Shared input history: pressing Up on task 2 recalls task 1's submitted prompt
+            await pilot.press("up")
+            await pilot.pause(0.02)
+            assert chat._draft == "run task 1"
+            await pilot.press("down")
+            await pilot.pause(0.02)
+            assert chat._draft == ""
+
             # Type an interjection while task 2 is focused and both tasks run, then steer with ctrl+o
             for ch in "steer task two":
                 await pilot.press(ch)
             await pilot.press("ctrl+o")
             await pilot.pause(0.05)
 
-            assert t2_steered_1.wait(timeout=3.0)
+            assert t2_steered.wait(timeout=3.0)
             assert t2_interjections == ["steer task two"]
 
-            # Release task 1 and verify it never received task 2's interjection
+            # Release task 1 so task 1 becomes idle; verify it never received task 2's interjection
             release_t1.set()
             deadline = time.monotonic() + 3.0
             while chat.tasks.tasks[1].status == "running" and time.monotonic() < deadline:
                 await pilot.pause(0.02)
             assert t1_interjections == []
 
-            # Task 1 is now idle while task 2 is still running: ctrl+o must still steer task 2
-            for ch in "steer while t1 idle":
+            # Task 1 is now idle while task 2 is still running: Enter must queue onto task 2
+            # and deliver via drain_interjections() without launching a concurrent push
+            for ch in "enter interject t2":
                 await pilot.press(ch)
-            await pilot.press("ctrl+o")
+            await pilot.press("enter")
             await pilot.pause(0.05)
-            assert t2_steered_2.wait(timeout=3.0)
-            assert t2_interjections == ["steer task two", "steer while t1 idle"]
+            assert t2_enter_interjected.wait(timeout=3.0)
+            assert t2_interjections == ["steer task two", "enter interject t2"]
+            assert unexpected_pushes == []
 
     _run_with_timeout(_run, timeout=15.0)
 

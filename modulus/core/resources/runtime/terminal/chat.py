@@ -474,13 +474,16 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         finally:
             task.activity = None
             task.event = None
-            if task.id == self.tasks.focused:
-                with self._input_lock:
+            with self._input_lock:
+                if task.id == self.tasks.focused:
                     self._in_watch = False
                     if self._selected_queued is not None:
                         self._commit_selected_queued(delete_if_empty=False)
                         self._selected_queued = None
                         self._draft, self._saved_draft = self._saved_draft, ""
+                        self._cursor = len(self._draft)
+                else:
+                    task.selected_queued = None
         with self._input_lock:
             task.last = event
             task.elapsed = time.monotonic() - task.started
