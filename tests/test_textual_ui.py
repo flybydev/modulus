@@ -749,3 +749,269 @@ def test_focus_task_repaints_2000_items_quickly():
             assert elapsed < 1.0, f"focus_task(2000 items) took {elapsed:.3f}s"
 
     _run_with_timeout(_run, timeout=10.0)
+
+
+def test_focus_task_while_streaming_shows_every_line_exactly_once():
+    """Streaming into a task from a worker thread while switching to it neither drops nor duplicates lines."""
+    from rich.text import Text
+
+    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+
+    async def _run():
+        chat = _make_demo_chat(120, 28)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 28)) as pilot:
+            await pilot.pause(0.05)
+
+            t2 = chat.tasks.new("streaming task")
+            c2 = _TaskConsole(chat, t2)
+            total = 80
+            started = threading.Event()
+            done = threading.Event()
+
+            def _stream():
+                started.set()
+                for i in range(total):
+                    c2.print(Text(f"STREAM-TOKEN-{i:03d}"))
+                    if i % 5 == 0:
+                        time.sleep(0.001)
+                done.set()
+
+            worker = threading.Thread(target=_stream, daemon=True)
+            worker.start()
+            assert started.wait(timeout=2.0)
+
+            # Switch to task 2 mid-stream, and switch away and back to exercise generation filtering
+            app.focus_task(t2.id)
+            await pilot.pause(0.01)
+            app.focus_task(1)
+            await pilot.pause(0.01)
+            app.focus_task(t2.id)
+
+            assert done.wait(timeout=5.0)
+            worker.join(timeout=2.0)
+            await pilot.pause(0.1)
+
+            rendered = _richlog_text(app)
+            for i in range(total):
+                token = f"STREAM-TOKEN-{i:03d}"
+                assert rendered.count(token) == 1, f"{token} appeared {rendered.count(token)} times"
+
+    _run_with_timeout(_run, timeout=15.0)
+
+
+def test_textual_background_task_ask_shows_needs_approval_and_unblocks_on_switch():
+    """Task 2 asking while task 1 is focused: no panel on task 1, 'needs approval' in list + OSC, panel on switch."""
+    import io
+
+    from modulus.core.resources.runtime.terminal_protocols import TerminalReports
+
+    async def _run():
+        chat = _make_demo_chat(120, 30)
+        osc_buf = io.StringIO()
+        osc_buf.isatty = lambda: True  # type: ignore[method-assign]
+        chat.reports = TerminalReports(stream=osc_buf, title="Modulus")
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause(0.05)
+
+            t2 = chat.tasks.new("deploy service")
+            t2.status = "running"
+            answer_box: list[str] = []
+            ask_done = threading.Event()
+
+            def _worker():
+                asker = chat._make_task_asker(t2)
+                answer_box.append(asker("Allow deploy?", ["Yes", "No"]))
+                ask_done.set()
+
+            th = threading.Thread(target=_worker, daemon=True)
+            th.start()
+
+            # Wait until task 2 is waiting
+            deadline = time.monotonic() + 2.0
+            while t2.status != "waiting" and time.monotonic() < deadline:
+                await pilot.pause(0.02)
+            assert t2.status == "waiting"
+            await pilot.pause(0.05)
+
+            # Task 1 is focused: no question panel on task 1, task list shows 'needs approval'
+            screen1 = _export_screen_text(app)
+            assert "Allow deploy?" not in screen1
+            assert "needs approval" in screen1
+
+            # OSC 7501 and OSC 0 reflect "a task needs you" even while unfocused
+            osc_out = osc_buf.getvalue()
+            assert "\x1b]7501;" in osc_out
+            assert "\x1b]0;" in osc_out
+            assert "a task needs you" in osc_out
+
+            # Switch to task 2: question panel appears
+            await pilot.press("alt+right")
+            await pilot.pause(0.05)
+            assert chat.tasks.focused == t2.id
+            screen2 = _export_screen_text(app)
+            assert "Allow deploy?" in screen2
+
+            # Answer '1' ("Yes"): unblocks task 2
+            await pilot.press("1")
+            await pilot.pause(0.05)
+            assert ask_done.wait(timeout=2.0)
+            th.join(timeout=2.0)
+            assert answer_box == ["Yes"]
+            assert t2.status == "running"
+
+    _run_with_timeout(_run, timeout=15.0)
+
+
+def test_textual_two_tasks_asking_at_once_route_answers_independently():
+    """Two tasks asking concurrently each receive their own answer."""
+    async def _run():
+        chat = _make_demo_chat(120, 30)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause(0.05)
+
+            t1 = chat.tasks.tasks[1]
+            t1.status = "running"
+            t2 = chat.tasks.new("second task")
+            t2.status = "running"
+
+            ans1: list[str] = []
+            ans2: list[str] = []
+            done1 = threading.Event()
+            done2 = threading.Event()
+
+            def _w1():
+                ans1.append(chat._make_task_asker(t1)("Question for task 1?", ["Alpha", "Beta"]))
+                done1.set()
+
+            def _w2():
+                ans2.append(chat._make_task_asker(t2)("Question for task 2?", ["Gamma", "Delta"]))
+                done2.set()
+
+            th1 = threading.Thread(target=_w1, daemon=True)
+            th2 = threading.Thread(target=_w2, daemon=True)
+            th1.start()
+            th2.start()
+
+            deadline = time.monotonic() + 2.0
+            while (t1.status != "waiting" or t2.status != "waiting") and time.monotonic() < deadline:
+                await pilot.pause(0.02)
+            assert t1.status == "waiting" and t2.status == "waiting"
+            await pilot.pause(0.05)
+
+            # Task 1 is focused: sees Question 1, answers '2' -> "Beta"
+            assert "Question for task 1?" in _export_screen_text(app)
+            await pilot.press("2")
+            await pilot.pause(0.05)
+            assert done1.wait(timeout=2.0)
+            assert ans1 == ["Beta"]
+            assert not done2.is_set()
+
+            # Switch to task 2: sees Question 2, answers '1' -> "Gamma"
+            await pilot.press("alt+right")
+            await pilot.pause(0.05)
+            assert "Question for task 2?" in _export_screen_text(app)
+            await pilot.press("1")
+            await pilot.pause(0.05)
+            assert done2.wait(timeout=2.0)
+            assert ans2 == ["Gamma"]
+            th1.join(timeout=2.0)
+            th2.join(timeout=2.0)
+
+    _run_with_timeout(_run, timeout=15.0)
+
+
+def test_textual_run_command_approval_in_task_2(tmp_path, monkeypatch):
+    """A real run_command approval prompt from code_tools in task 2 can be approved after switching."""
+    import sys
+
+    from modulus.core.resources.human import asking
+
+    tools_dir = str(pathlib.Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions")
+    monkeypatch.syspath_prepend(tools_dir)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    from code_tools.shell import run_command
+
+    async def _run():
+        chat = _make_demo_chat(120, 30)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause(0.05)
+
+            t2 = chat.tasks.new("run python snippet")
+            t2.status = "running"
+            result_box: list[str] = []
+            cmd_done = threading.Event()
+            cmd = f'{sys.executable} -c "print(\'approved_ok\')"'
+
+            def _worker():
+                with asking(chat._make_task_asker(t2)):
+                    result_box.append(run_command(cmd))
+                cmd_done.set()
+
+            th = threading.Thread(target=_worker, daemon=True)
+            th.start()
+
+            deadline = time.monotonic() + 3.0
+            while t2.status != "waiting" and time.monotonic() < deadline:
+                await pilot.pause(0.02)
+            assert t2.status == "waiting"
+
+            # Switch to task 2 and approve ('1' = Yes)
+            await pilot.press("alt+right")
+            await pilot.pause(0.05)
+            await pilot.press("1")
+            await pilot.pause(0.05)
+
+            assert cmd_done.wait(timeout=5.0)
+            th.join(timeout=2.0)
+            assert result_box and "approved_ok" in result_box[0]
+
+    _run_with_timeout(_run, timeout=15.0)
+
+
+def test_textual_quit_while_task_2_waits_raises_no_one_to_ask():
+    """Quitting while task 2 is waiting cancels its question with NoOneToAsk and exits promptly."""
+    from modulus.core.resources.human import NoOneToAsk
+
+    async def _run():
+        chat = _make_demo_chat(120, 30)
+        app = ModulusTerminalApp(chat)
+        exc_box: list[BaseException] = []
+        worker_done = threading.Event()
+
+        async with app.run_test(size=(120, 30)) as pilot:
+            await pilot.pause(0.05)
+
+            t2 = chat.tasks.new("waiting task")
+            t2.status = "running"
+
+            def _worker():
+                try:
+                    chat._make_task_asker(t2)("Approve dangerous action?", ["Yes", "No"])
+                except BaseException as exc:
+                    exc_box.append(exc)
+                finally:
+                    worker_done.set()
+
+            th = threading.Thread(target=_worker, daemon=True)
+            th.start()
+
+            deadline = time.monotonic() + 2.0
+            while t2.status != "waiting" and time.monotonic() < deadline:
+                await pilot.pause(0.02)
+            assert t2.status == "waiting"
+
+            # Quit while task 1 is focused and task 2 is waiting
+            t0 = time.monotonic()
+            app._begin_quit()
+            await pilot.pause(0.05)
+
+            assert worker_done.wait(timeout=2.0)
+            th.join(timeout=2.0)
+            assert time.monotonic() - t0 < 2.0
+            assert len(exc_box) == 1 and isinstance(exc_box[0], NoOneToAsk)
+
+    _run_with_timeout(_run, timeout=10.0)

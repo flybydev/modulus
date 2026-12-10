@@ -171,6 +171,7 @@ class ModulusTerminalApp(App[bool]):
         self._main_thread_id = threading.get_ident()
         self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
         self._last_reflow_width: int = 0
+        self._transcript_gen: int = 0
 
     def _task_questions(self) -> deque[dict[str, Any]]:
         chat = getattr(self, "chat", None)
@@ -302,10 +303,11 @@ class ModulusTerminalApp(App[bool]):
             log.scroll_end(animate=False)
 
     class _TranscriptWrite(Message):
-        def __init__(self, renderable: Any, append: bool = True) -> None:
+        def __init__(self, renderable: Any, append: bool = True, gen: int | None = None) -> None:
             super().__init__()
             self.renderable = renderable
             self.append = append
+            self.gen = gen
 
     class _TranscriptClear(Message):
         pass
@@ -314,6 +316,8 @@ class ModulusTerminalApp(App[bool]):
         pass
 
     def on_modulus_terminal_app__transcript_write(self, message: _TranscriptWrite) -> None:
+        if message.gen is not None and message.gen != self._transcript_gen:
+            return
         self._write_transcript_now(message.renderable, append=message.append)
 
     def on_modulus_terminal_app__transcript_clear(self, _message: _TranscriptClear) -> None:
@@ -331,13 +335,15 @@ class ModulusTerminalApp(App[bool]):
             except Exception:
                 pass
 
-    def write_transcript_only(self, renderable: Any) -> None:
+    def write_transcript_only(self, renderable: Any, gen: int | None = None) -> None:
         """Write a renderable to the RichLog without appending to task.transcript (already recorded)."""
         if threading.get_ident() == self._main_thread_id:
+            if gen is not None and gen != self._transcript_gen:
+                return
             self._write_transcript_now(renderable, append=False)
         else:
             try:
-                self.post_message(self._TranscriptWrite(renderable, append=False))
+                self.post_message(self._TranscriptWrite(renderable, append=False, gen=gen))
             except Exception:
                 pass
 
@@ -384,12 +390,24 @@ class ModulusTerminalApp(App[bool]):
             self._refresh_bottom()
         self._refresh_bottom()
 
-    def request_user_answer(self, asked: dict[str, Any]) -> None:
-        """Display an ask_user prompt in the docked area until answered (queuing concurrent prompts)."""
+    def _task_questions_for(self, task_id: int | None = None) -> deque[dict[str, Any]]:
+        chat = getattr(self, "chat", None)
+        if chat is not None and hasattr(chat, "tasks"):
+            if task_id is not None and task_id in chat.tasks.tasks:
+                return chat.tasks.tasks[task_id].questions
+            return chat.tasks.current.questions
+        if not hasattr(self, "_fallback_questions"):
+            self._fallback_questions: deque[dict[str, Any]] = deque()
+        return self._fallback_questions
+
+    def request_user_answer(self, asked: dict[str, Any], task_id: int | None = None) -> None:
+        """Queue an ask_user prompt on its task (shown in the dock when that task is focused)."""
+        tid = task_id if task_id is not None else asked.get("task_id")
         with self._question_lock:
-            q = self._task_questions()
-            if not q:
-                self._question_buf = ""
+            q = self._task_questions_for(tid)
+            if tid is None or tid == self.chat.tasks.focused:
+                if not q:
+                    self._question_buf = ""
             q.append(asked)
         if threading.get_ident() == self._main_thread_id:
             self._refresh_bottom()
@@ -400,7 +418,7 @@ class ModulusTerminalApp(App[bool]):
                 pass
 
     def _resolve_pending_question(self, answer: str) -> None:
-        """Answer the current question and advance to the next queued question, if any."""
+        """Answer the focused task's current question and advance to its next queued question."""
         with self._question_lock:
             q = self._task_questions()
             if not q:
@@ -415,11 +433,11 @@ class ModulusTerminalApp(App[bool]):
         """Remove any queued questions belonging to task_id and refresh the bottom dock."""
         removed = False
         with self._question_lock:
-            q = self._task_questions()
+            q = self._task_questions_for(task_id)
             head = q[0] if q else None
             keep: deque[dict[str, Any]] = deque()
             for asked in q:
-                if asked.get("task_id") == task_id:
+                if asked.get("task_id", task_id) == task_id:
                     asked["cancelled"] = True
                     asked["answer"] = ""
                     done = asked.get("done")
@@ -431,7 +449,7 @@ class ModulusTerminalApp(App[bool]):
             if removed:
                 q.clear()
                 q.extend(keep)
-                if head is not None and head.get("task_id") == task_id:
+                if task_id == self.chat.tasks.focused and head is not None:
                     self._question_buf = ""
         if removed:
             if threading.get_ident() == self._main_thread_id:
@@ -443,44 +461,65 @@ class ModulusTerminalApp(App[bool]):
                     pass
 
     def _cancel_all_questions(self) -> None:
-        """Release all pending and queued ask_user prompts so blocked tool threads can exit."""
+        """Release all pending and queued ask_user prompts across every task so tool threads exit."""
+        pending: list[dict[str, Any]] = []
         with self._question_lock:
-            q = self._task_questions()
-            pending = list(q)
-            q.clear()
+            chat = getattr(self, "chat", None)
+            if chat is not None and hasattr(chat, "tasks"):
+                for t in list(chat.tasks.tasks.values()):
+                    if t.questions:
+                        pending.extend(t.questions)
+                        t.questions.clear()
+            if hasattr(self, "_fallback_questions") and self._fallback_questions:
+                pending.extend(self._fallback_questions)
+                self._fallback_questions.clear()
             self._question_buf = ""
         for asked in pending:
             asked["cancelled"] = True
             asked["answer"] = ""
-            asked["done"].set()
+            done = asked.get("done")
+            if done is not None:
+                done.set()
 
     def _begin_quit(self) -> None:
-        """Mark an intentional quit, cancel any active run and pending questions, and exit."""
+        """Mark an intentional quit, cancel all active runs and pending questions, and exit."""
         self._user_quit = True
         if self._active_event is not None:
             self._active_event.cancel.set()
+        chat = getattr(self, "chat", None)
+        if chat is not None and hasattr(chat, "tasks"):
+            for t in list(chat.tasks.tasks.values()):
+                if t.event is not None:
+                    t.event.cancel.set()
         self._cancel_all_questions()
         self.exit(True)
 
-    def focus_task(self, task_id: int) -> bool:
-        """Focus task_id, repaint #transcript from its transcript, and refresh the dock."""
-        task = self.chat.tasks.focus(task_id)
-        if task is None:
-            return False
+    def _focus_task_on_main(self, task_id: int) -> bool:
+        """Atomically focus task_id, bump transcript generation, copy transcript, and repaint."""
         with self.chat._input_lock:
+            task = self.chat.tasks.focus(task_id)
+            if task is None:
+                return False
             self.chat._selected_parallel = None
             self.chat._viewing_parallel = None
+            self._transcript_gen += 1
             items = list(task.transcript)
-        if threading.get_ident() == self._main_thread_id:
-            self._repaint_transcript(items)
-            self._refresh_bottom()
-        else:
-            try:
-                self.call_from_thread(self._repaint_transcript, items)
-                self.post_message(self._RefreshBottom())
-            except Exception:
-                pass
+        with self._question_lock:
+            self._question_buf = ""
+        self._repaint_transcript(items)
+        self._refresh_bottom()
         return True
+
+    def focus_task(self, task_id: int) -> bool:
+        """Focus task_id, repaint #transcript from its transcript, and refresh the dock."""
+        if task_id not in self.chat.tasks.tasks:
+            return False
+        if threading.get_ident() == self._main_thread_id:
+            return self._focus_task_on_main(task_id)
+        try:
+            return bool(self.call_from_thread(self._focus_task_on_main, task_id))
+        except Exception:
+            return False
 
     def _repaint_transcript(self, items: list[Any]) -> None:
         try:

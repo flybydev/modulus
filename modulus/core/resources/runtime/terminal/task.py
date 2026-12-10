@@ -260,15 +260,18 @@ class _TaskConsole:
 
     def print(self, *objects: Any, sep: str = " ", end: str = "\n", style: str | None = None, **kwargs: Any) -> None:
         renderable = _to_renderable(objects, sep=sep, style=style)
-        transcript = self._task.transcript
-        transcript.append(renderable)
-        if len(transcript) > TRANSCRIPT_MAX_ITEMS:
-            del transcript[:-TRANSCRIPT_MAX_ITEMS]
-        if self._task.id != self._chat.tasks.focused:
-            return
         app = getattr(self._chat, "_textual_app", None)
+        with self._chat._input_lock:
+            transcript = self._task.transcript
+            transcript.append(renderable)
+            if len(transcript) > TRANSCRIPT_MAX_ITEMS:
+                del transcript[:-TRANSCRIPT_MAX_ITEMS]
+            is_focused = self._task.id == self._chat.tasks.focused
+            gen = app._transcript_gen if (is_focused and app is not None) else None
+        if not is_focused:
+            return
         if app is not None:
-            app.write_transcript_only(renderable)
+            app.write_transcript_only(renderable, gen=gen)
         else:
             self._chat.console.print(*objects, sep=sep, end=end, style=style, **kwargs)
 

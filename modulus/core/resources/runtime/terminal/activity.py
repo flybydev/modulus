@@ -526,9 +526,11 @@ class Activity:
                 row.append("  ▸ " if is_sel else "    ", style=f"bold {ACCENT}" if is_sel else "dim")
                 row.append(f"{glyph} ", style=g_style)
                 row.append(f"#{tid} ", style=f"bold {ACCENT}" if is_sel else "bold")
-                t_doing = f" · {t['doing']}" if t_status in ("running", "waiting") and t.get("doing") else ""
+                t_doing = f" · {t['doing']}" if t_status == "running" and t.get("doing") else ""
                 if t_status == "idle":
                     row.append("[idle] ", style=g_style)
+                elif t_status == "waiting":
+                    row.append("[needs approval] ", style=g_style)
                 else:
                     row.append(f"[{t_status} {t_elapsed}{t_doing}] ", style=g_style)
                 label = (t.get("title") or t.get("prompt") or "").replace("\n", " ")

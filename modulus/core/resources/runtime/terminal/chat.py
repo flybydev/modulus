@@ -297,6 +297,17 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
         if app is not None:
             app.cancel_task_questions(task_id)
 
+    def _update_task_reports(self) -> None:
+        """Update OSC 7501 status and OSC 0 window title from all tasks' states."""
+        with self._input_lock:
+            statuses = [t.status for t in self.tasks.tasks.values()]
+        if "waiting" in statuses:
+            self.reports.status("blocked", "a task needs you", kind="permission", force=True)
+        elif "running" in statuses:
+            self.reports.status("working", "Working", force=True)
+        else:
+            self.reports.status("idle", "Ready", force=True)
+
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
         from modulus.core.resources.human import NoOneToAsk
@@ -317,12 +328,9 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
             with self._input_lock:
                 prev_status = task.status
                 task.status = "waiting"
-                task.doing = "waiting for approval"
-                if task.id != self.tasks.focused:
-                    task.questions.append(asked)
-            # Until Step 4 adds per-task question routing, use the shared question
-            # queue on the Textual app so background questions are always visible.
-            cur_app.request_user_answer(asked)
+                task.doing = "needs approval"
+            cur_app.request_user_answer(asked, task_id=task.id)
+            self._update_task_reports()
             try:
                 asked["done"].wait()
             finally:
@@ -334,6 +342,7 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
                     if task.status == "waiting":
                         task.status = prev_status if prev_status == "running" else "running"
                         task.doing = "working"
+                self._update_task_reports()
             if asked.get("cancelled"):
                 raise NoOneToAsk()
             return asked["answer"] or ""

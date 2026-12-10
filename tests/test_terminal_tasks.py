@@ -242,27 +242,32 @@ def test_parallel_task_approval_question_waits_and_is_answerable():
     app._main_thread_id = threading.get_ident()
     app._question_lock = threading.Lock()
     app._question_buf = ""
+    app._transcript_gen = 0
     app._refresh_bottom = lambda: None
     app.post_message = lambda _msg: None
-    app.write_transcript_only = lambda _r: None
+    app.write_transcript_only = lambda _r, gen=None: None
     chat._textual_app = app
 
     assert chat.handle("/parallel run dangerous command") is True
     task = chat.tasks.tasks[2]
 
     def _wait_for_question():
-        while app._pending_question is None:
+        while not task.questions:
             if task.thread is not None and not task.thread.is_alive():
                 break
             threading.Event().wait(0.01)
-        return app._pending_question
+        return task.questions[0] if task.questions else None
 
     asked = assert_returns_within(_wait_for_question, 5.0)
     assert asked is not None, f"Expected pending question, got task status={task.status}, error={task.error}"
     assert "Allow `rm -rf /tmp/demo`?" in asked["question"]
     assert task.status == "waiting"
+    # Unfocused task's question does not hijack task 1's panel
+    assert app._pending_question is None
 
-    # Answer the question via the panel resolver; task must finish with the answer.
+    # Focusing task 2 exposes its question in the panel; answering unblocks it.
+    chat.tasks.focus(task.id)
+    assert app._pending_question is asked
     app._resolve_pending_question("yes")
     assert_returns_within(lambda: task.thread.join(timeout=5.0), 5.0)
     assert task.status == "done"
@@ -432,25 +437,29 @@ def test_stopping_waiting_parallel_task_unblocks_worker_and_clears_question():
     app._main_thread_id = threading.get_ident()
     app._question_lock = threading.Lock()
     app._question_buf = ""
+    app._transcript_gen = 0
     app._refresh_bottom = lambda: None
     app.post_message = lambda _msg: None
-    app.write_transcript_only = lambda _r: None
+    app.write_transcript_only = lambda _r, gen=None: None
     chat._textual_app = app
 
     assert chat.handle("/parallel deploy release") is True
     t2 = chat.tasks.tasks[2]
 
     def wait_for_question():
-        while app._pending_question is None:
+        while not t2.questions:
             time.sleep(0.01)
 
     assert_returns_within(wait_for_question, 5.0)
-    assert app._pending_question is not None
+    assert app._pending_question is None
     assert chat.tasks.snapshot()[1]["questions_waiting"] == 1
+    chat.tasks.focus(t2.id)
+    assert app._pending_question is not None
 
     assert chat.tasks.stop(t2.id) is True
     assert_returns_within(lambda: t2.thread.join(timeout=5.0), 5.0)
     assert not t2.thread.is_alive()
+    assert not t2.questions
     assert app._pending_question is None
 
 
