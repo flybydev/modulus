@@ -541,6 +541,8 @@ def test_dashboard_total_cost_excludes_finished_tasks():
     import threading
     from types import SimpleNamespace
 
+    import pytest
+
     from modulus.core.resources.runtime.dashboard.inspector import collect_provider_model_info
     from modulus.core.resources.runtime.terminal.task import TaskManager
 
