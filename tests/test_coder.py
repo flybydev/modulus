@@ -154,6 +154,22 @@ def test_the_check_counts_only_new_failures(repo):
     assert json.loads(code("check")("", Ctx()))["passed"] is True
 
 
+def test_check_and_baseline_clear_stale_stopped_callback(repo):
+    class StoppedCtx:
+        outputs = {"rules": json.dumps({"route": "task"})}
+        stopped = staticmethod(lambda: True)
+
+    class PlainCtx:
+        outputs = {"rules": json.dumps({"route": "task"})}
+        step = "check"
+
+    # A prior call with a stopped ctx must not leak into a later call whose ctx has no stopped attr
+    code("baseline")("hi", StoppedCtx())
+    code("baseline")("hi", PlainCtx())
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    assert json.loads(code("check")("", PlainCtx()))["passed"] is True
+
+
 # ----------------------------
 # Routing
 # ----------------------------

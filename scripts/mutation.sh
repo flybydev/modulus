@@ -144,9 +144,13 @@ if [ "${1:-}" = "survivors" ]; then
 fi
 
 CREATED_SETUP_CFG=""
+CREATED_SYMLINK=""
 cleanup() {
     if [ -n "$CREATED_SETUP_CFG" ]; then
         rm -f "$CREATED_SETUP_CFG"
+    fi
+    if [ -n "$CREATED_SYMLINK" ]; then
+        rm -f "$CREATED_SYMLINK"
     fi
 }
 trap cleanup EXIT
@@ -198,9 +202,9 @@ EOF
     before_branches="$(git branch --list 'modulus/*')"
 
     if [ "${#filters[@]}" -gt 0 ]; then
-        GIT_CEILING_DIRECTORIES="$PWD/mutants" "$MUTMUT" run "${filters[@]}"
+        env -u MODULUS_CWD GIT_CEILING_DIRECTORIES="$PWD/mutants:$(pwd -P)/mutants" "$MUTMUT" run "${filters[@]}"
     else
-        GIT_CEILING_DIRECTORIES="$PWD/mutants" "$MUTMUT" run
+        env -u MODULUS_CWD GIT_CEILING_DIRECTORIES="$PWD/mutants:$(pwd -P)/mutants" "$MUTMUT" run
     fi
 
     after_worktrees="$(git worktree list)"
@@ -273,11 +277,23 @@ for target in "${TARGETS[@]}"; do
     tests/test_human.py"
             ;;
         git_flow)
+            if [ -e "code_tools" ]; then
+                echo "error: code_tools already exists in repo root" >&2
+                exit 1
+            fi
+            ln -s "modulus/templates/home/functions/code_tools" "code_tools"
+            CREATED_SYMLINK="code_tools"
             run_area "git_flow" \
-                "modulus/templates/home/functions" \
+                "code_tools" \
                 "code_tools/git_flow.py" \
-                "    tests/test_coder.py" \
+                "    -p
+    code_tools.git_flow
+    -k
+    check or baseline
+    tests/test_coder.py" \
                 '*x_check__mutmut*' '*x_baseline__mutmut*'
+            rm -f "code_tools"
+            CREATED_SYMLINK=""
             ;;
         *)
             echo "Unknown target: $target (expected: budget, runs, flow, git_flow)" >&2

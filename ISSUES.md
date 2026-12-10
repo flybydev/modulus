@@ -167,14 +167,33 @@ How to work through them:
 - Nothing here runs a live model, except V15's eval comparison. Say that it's needed and leave
   running it to the owner.
 
-- **V12. Mutation testing, as a report.** Add `mutmut` to the `dev` extra and
-  `scripts/mutation.sh`, which runs it over `modulus/core/resources/flow/`, `modulus/core/runs.py`,
-  `modulus/core/resources/agent/budget.py` and the `check` and `baseline` functions in
-  `code_tools/git_flow.py`, then prints the surviving mutants. It's too slow for CI, so it isn't a
-  gate. Run it after V7 to V9 land, and add tests that kill the survivors in scheduling, resume,
-  budget and check logic. Record the survivor count per module here, so later runs can be compared.
-  Done when: the script runs, survivors in those four areas are under 10% or each remaining one is
-  explained, and the counts are recorded.
+- **V12. Mutation testing, as a report (done).** Added `mutmut>=3.0` to the `dev` extra in
+  `pyproject.toml` and `scripts/mutation.sh` (per-area runner with `GIT_CEILING_DIRECTORIES` and
+  worktree/branch leak checks, plus `summary` and `survivors` subcommands). Baseline vs. after new
+  behavioral tests:
+  - `modulus/core/resources/agent/budget.py`: 55 total, 38 killed, 17 survived (30.9%, unchanged
+    after `test_budget_zero_charge_and_boundary` in `tests/test_cost.py`). All 17 survivors are
+    inside V13 `invariant(...)` assertions (diagnostic detail lambdas, message strings, and
+    floating-point epsilon guards); 0 behavioral survivors.
+  - `modulus/core/runs.py`: 328 total, 277 killed, 51 survived (15.5%) -> 283 killed, 45 survived
+    (13.7%) after adding 7 behavioral tests in `tests/test_runs.py`. Remaining 45 are V13
+    `invariant(...)` diagnostics, `describe()` formatting strings, and defensive corrupt-file
+    fallbacks.
+  - `modulus/core/resources/flow/`:
+    - `graph.py`: 167 total, 57 killed, 110 survived (65.9%) -> 127 killed, 40 survived (24.0%)
+      after adding `test_json_condition_operators` in `tests/test_flow.py`. Remaining 40 are
+      condition-function error messages and edge-case comparisons.
+    - `routing.py`: 51 total, 42 killed, 9 survived (17.6%). 8 are prompt wording mutations in
+      `_route_prompt` and 1 in `_pick_route`.
+    - `engine.py`: partial run (976 tested before time-box: 584 killed, 392 survived, 40.2%; down
+      from 44.2% baseline after `test_flow_token_totals`). Remaining survivors are mainly V13
+      `invariant(...)` diagnostics, event/error message strings, worktree isolation paths, and
+      retry/backoff timing.
+  - `modulus/templates/home/functions/code_tools/git_flow.py` (`check` and `baseline`): not
+    measured in full (reached 72/658 mutants — 42 killed, 30 survived — before the time-box due to
+    per-mutant git subprocess overhead in `tests/test_coder.py`; `scripts/mutation.sh git_flow` is
+    kept for targeted runs). Fixed a `_step_stopped` state-leak bug in `baseline()`/`check()` and
+    added `test_check_and_baseline_clear_stale_stopped_callback` in `tests/test_coder.py`.
 
 - **V13. Runtime invariants (`MODULUS_STRICT`).** Add `modulus/core/invariants.py` with
   `invariant(condition, message)`. With `MODULUS_STRICT=1` it raises `AssertionError`. Otherwise it

@@ -602,6 +602,8 @@ def baseline(text: str, ctx) -> str:
     root = workspace()
     if ctx is not None and hasattr(ctx, "stopped"):
         _step_stopped["now"] = ctx.stopped
+    else:
+        _step_stopped.pop("now", None)
     if ctx is not None and hasattr(ctx, "log"):
         _step_log["now"] = ctx.log
     # A new task: the last one's todo list and plan don't apply to it
@@ -941,6 +943,8 @@ def check(text: str, ctx) -> str:
     root = workspace()
     if ctx is not None and hasattr(ctx, "stopped"):
         _step_stopped["now"] = ctx.stopped
+    else:
+        _step_stopped.pop("now", None)
     if ctx is not None and hasattr(ctx, "log"):
         _step_log["now"] = ctx.log
     before = _baseline.get(root, {})

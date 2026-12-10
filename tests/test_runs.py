@@ -428,3 +428,27 @@ def test_run_record_describe_and_idempotent_remove(tmp_path):
     rec.remove()
     rec.remove()
     assert store.get("r_desc") is None
+
+
+def test_run_store_create_initial_fields_and_save_non_json(tmp_path):
+    import json
+
+    store = RunStore(tmp_path, "dep")
+    rec = store.create("r_init", "chat", "hello", "sess1")
+    raw = json.loads((store.folder / "r_init.json").read_text(encoding="utf-8"))
+    assert raw["status"] == "running"
+    assert raw["node"] == "chat"
+    assert raw["text"] == "hello"
+    assert raw["session_id"] == "sess1"
+    assert raw["flows"] == {}
+    assert raw["updated"] >= raw["started"]
+
+    # Non-JSON values stored on a record serialize via default=str
+    rec.data["extra"] = tmp_path / "file.txt"
+    rec.save()
+    reloaded = store.get("r_init")
+    assert reloaded.data["extra"] == str(tmp_path / "file.txt")
+
+    # prune() with default now=None keeps recent runs
+    store.prune()
+    assert store.get("r_init") is not None
