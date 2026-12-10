@@ -24,11 +24,11 @@ WRITABLE = ("agents", "flows", "deployments", "prompts", "functions")
 TOML_KINDS = {"agents": "agent", "flows": "flow", "deployments": "deployment"}
 # Changing these while Flow runs would change it under its own feet; the code agent's are protected so
 # a new coding agent is built beside it (code2), and the one that works stays as it is
-_CODERS = ("code", "code_ask", "code_explore", "code_quick", "code_review", "code_triage", "code_worker")
+_CODE_AGENTS = ("code", "code_ask", "code_explore", "code_quick", "code_review", "code_triage", "code_worker")
 PROTECTED = {"agents/flow.toml", "agents/flow_review.toml", "flows/build.toml", "deployments/flow.toml",
              "prompts/flow.prompt", "prompts/flow_review.prompt", "functions/flow.py", "functions/code.py",
              "flows/code.toml", "deployments/code.toml",
-             *(f"agents/{n}.toml" for n in _CODERS), *(f"prompts/{n}.prompt" for n in _CODERS)}
+             *(f"agents/{n}.toml" for n in _CODE_AGENTS), *(f"prompts/{n}.prompt" for n in _CODE_AGENTS)}
 # Model tiers agents can use, from modulus.toml's [vars]
 TIERS = {"cheap": "MODEL_CHEAP", "mid": "MODEL_MID", "strong": "MODEL_STRONG"}
 # What one try_flow run may cost, in dollars

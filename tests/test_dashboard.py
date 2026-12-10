@@ -475,3 +475,31 @@ def test_dashboard_graphs_cpu_gpu_battery_and_network(monkeypatch):
     batt = dash_mod._battery_stats()
     assert batt == {"pct": 80.0, "charging": False, "status": "ac"}
 
+
+def test_dashboard_screen_hides_horizontal_scrollbar():
+    """#dashboard-scroll must suppress horizontal overflow and horizontal scrollbar."""
+    import asyncio
+
+    import pytest
+
+    pytest.importorskip("textual")
+    from textual.app import App
+
+    from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
+
+    class _HostApp(App):
+        def on_mount(self) -> None:
+            self.push_screen(DashboardScreen(chat=None))
+
+    async def _check():
+        app = _HostApp()
+        async with app.run_test(size=(60, 24)) as pilot:
+            await pilot.pause()
+            scroll = app.screen.query_one("#dashboard-scroll")
+            assert scroll.styles.overflow_x == "hidden"
+            assert scroll.styles.scrollbar_size_horizontal == 0
+            assert not scroll.show_horizontal_scrollbar
+
+    asyncio.run(_check())
+
+

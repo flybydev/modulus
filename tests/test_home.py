@@ -730,6 +730,71 @@ def test_default_command_invokes_code(tmp_path, monkeypatch):
     assert called[0][0] == tmp_path.resolve()
 
 
+def test_init_home_migrates_legacy_coder_files_and_state(tmp_path):
+    """Upgrading an older ~/.modulus migrates coder files, flows/code.toml, sessions, runs, memory, and CODER_SETUP."""
+    import json
+
+    (tmp_path / "modulus.toml").write_text(
+        '[vars]\nCODER_SETUP = "1"\n\n[setup]\ndone = "CODER_SETUP"\ncommand = "modulus code --setup"\n',
+        encoding="utf-8",
+    )
+    for rel in ("deployments/coder.toml", "agents/coder.toml", "agents/coder_quick.toml", "prompts/coder.prompt"):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("# legacy coder\n", encoding="utf-8")
+    (tmp_path / "flows").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "flows" / "code.toml").write_text(
+        '[flow]\nstart = "triage"\n[step.triage]\nagent = "coder_triage"\n',
+        encoding="utf-8",
+    )
+    # Persisted sessions, runs, and conversation memory under 'coder'
+    sessions_dir = tmp_path / ".modulus" / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    (sessions_dir / "coder.json").write_text(json.dumps({"/tmp/repo": [{"id": "s1"}]}), encoding="utf-8")
+
+    runs_dir = tmp_path / ".modulus" / "runs" / "coder"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+    (runs_dir / "run1.json").write_text('{"id": "run1"}', encoding="utf-8")
+
+    mem_dir = tmp_path / ".modulus" / "memory" / "conversations" / "coder" / "session"
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    (mem_dir / "s1.json").write_text('[{"role": "user", "content": "hi"}]', encoding="utf-8")
+
+    init_home(tmp_path, update=True, quiet=True)
+
+    assert not (tmp_path / "deployments" / "coder.toml").exists()
+    assert not (tmp_path / "agents" / "coder.toml").exists()
+    assert not (tmp_path / "prompts" / "coder.prompt").exists()
+    assert (tmp_path / "deployments" / "code.toml").is_file()
+    assert (tmp_path / "agents" / "code.toml").is_file()
+    code_flow = (tmp_path / "flows" / "code.toml").read_text(encoding="utf-8")
+    assert 'agent = "code_triage"' in code_flow
+    assert 'agent = "coder_triage"' not in code_flow
+
+    # Sessions, runs, and memory migrated to 'code'
+    assert not (sessions_dir / "coder.json").exists()
+    assert json.loads((sessions_dir / "code.json").read_text(encoding="utf-8")) == {"/tmp/repo": [{"id": "s1"}]}
+    assert not (tmp_path / ".modulus" / "runs" / "coder").exists()
+    assert (tmp_path / ".modulus" / "runs" / "code" / "run1.json").is_file()
+    assert not (tmp_path / ".modulus" / "memory" / "conversations" / "coder").exists()
+    assert (tmp_path / ".modulus" / "memory" / "conversations" / "code" / "session" / "s1.json").is_file()
+
+    # CODER_SETUP migrated to CODE_SETUP
+    settings = (tmp_path / "modulus.toml").read_text(encoding="utf-8")
+    assert 'CODE_SETUP = "1"' in settings
+    assert "CODER_SETUP" not in settings
+    assert 'command = "modulus --setup"' in settings
+
+
 def test_modulus_code_subcommand_is_removed():
     result = CliRunner().invoke(app, ["code"])
     assert result.exit_code != 0
+    assert "Run `modulus` instead" in result.output
+
+    result_flags = CliRunner().invoke(app, ["code", "-c"])
+    assert result_flags.exit_code != 0
+    assert "Run `modulus` instead" in result_flags.output
+
+    help_result = CliRunner().invoke(app, ["--help"])
+    assert help_result.exit_code == 0
+    assert "\n  code " not in help_result.output

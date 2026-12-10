@@ -56,7 +56,9 @@ class DashboardScreen(Screen[dict[str, Any] | None]):
         background: transparent;
         padding: 0;
         margin: 0;
+        overflow-x: hidden;
         scrollbar-size-vertical: 1;
+        scrollbar-size-horizontal: 0;
         scrollbar-background: transparent;
     }
     #dashboard-body {

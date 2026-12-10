@@ -37,6 +37,8 @@ def main(ctx: typer.Context,
     if ctx.invoked_subcommand == "skill":
         ctx.obj = project
         return
+    if ctx.invoked_subcommand == "code":
+        return
     if ctx.invoked_subcommand is None:
         # `modulus` with no subcommand is an alias for `modulus run code` in the home project
         root = Path(project).resolve() if project else home()
@@ -61,6 +63,13 @@ def main(ctx: typer.Context,
         typer.echo(f"No Modulus project{where}. Run `modulus init` to create {home()}, or `modulus init <folder>`.")
         raise typer.Exit(1)
     os.chdir(root)
+
+
+@app.command(hidden=True, context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def code() -> None:
+    """Removed: run `modulus` with no subcommand instead."""
+    typer.echo("`modulus code` has been removed. Run `modulus` instead (or `modulus run code`).", err=True)
+    raise typer.Exit(1)
 
 
 @app.command()
