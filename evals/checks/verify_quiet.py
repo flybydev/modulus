@@ -17,11 +17,11 @@ with tempfile.TemporaryDirectory() as folder:
     (root / "agents").mkdir()
     (root / "agents" / "a.toml").write_text('[agent]\nllm = "m"\n\n[provider.p]\ntype = "ollama"\n\n'
                                             '[llm.m]\nprovider = "p"\nmodel = "x"\n')
-    good = subprocess.run(modulus + ["-p", str(root), "verify", "--quiet"], capture_output=True, text=True, env=env)
+    good = subprocess.run(modulus + ["--project", str(root), "verify", "--quiet"], capture_output=True, text=True, env=env)
     assert good.returncode == 0, good
     assert good.stdout.strip() == "", repr(good.stdout)
     (root / "agents" / "b.toml").write_text('[agent]\nllm = "missing"\n')
-    bad = subprocess.run(modulus + ["-p", str(root), "verify", "--quiet"], capture_output=True, text=True, env=env)
+    bad = subprocess.run(modulus + ["--project", str(root), "verify", "--quiet"], capture_output=True, text=True, env=env)
     assert bad.returncode == 1, bad
     assert bad.stdout.strip() == "", repr(bad.stdout)
 print("ok")

@@ -27,7 +27,7 @@ A Modulus project is a folder of TOML files. File names are the names things are
 
 ## The home project
 
-Commands work on the project in the current folder when it has a `modulus.toml`, and otherwise on your home project: `~/.modulus`, or the folder `$MODULUS_HOME` names. `--project <folder>` (`-p`) picks one explicitly.
+Commands work on the project in the current folder when it has a `modulus.toml`, and otherwise on your home project: `~/.modulus`, or the folder `$MODULUS_HOME` names. `--project <folder>` picks one explicitly.
 
 The home project holds the applications that come with Modulus (Modulus Code and Modulus Flow) and whatever Flow makes for you. Keeping everything there means any application can use any agent or flow, wherever you run `modulus` from. `modulus init` creates it, `modulus` and `modulus flow` create it the first time they run, and `modulus init --update` brings their files up to date with a newer Modulus, keeping your `modulus.toml` and adding only settings it doesn't have yet.
 
