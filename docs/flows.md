@@ -31,7 +31,7 @@ routes = [
 | Setting | |
 | --- | --- |
 | `start` | The steps that get the flow's input. Defaults to every step nothing leads to; a flow that's all loop needs it. |
-| `max_rounds` | How many times each loop may run (default 3). |
+| `max_rounds` | How many times each step may run in a flow, whatever edge delivers it (default 3). |
 | `on_max_rounds` | A step that gets the work when a loop runs out of rounds, instead of ending the flow with whatever came last. |
 | `max_cost` | The most one run may cost, in dollars, across every agent in it. |
 | `parallel` | `false` runs steps one at a time even when several are ready (default `true`). |
@@ -45,7 +45,7 @@ routes = [
   1. by a **condition** (`contains`, `regex`, or an `if` table): the first route whose condition matches the answer is taken, with no judgment needed from a model;
   2. by the **agent**: routes with a `when` description are listed in its instructions, and it ends its reply with `ROUTE: <label>`. That line is removed from the answer (also inside Markdown like `**ROUTE: approved**`);
   3. otherwise, the first route without a condition.
-- **Loops**: a `next` or route that leads back to an earlier step makes a loop, which runs at most `max_rounds` times.
+- **Loops**: a `next` or route that leads back to an earlier step makes a loop; no step runs more than `max_rounds` times, whatever edge delivers it.
 - A step with neither `next` nor `routes` ends the flow. If parallel branches end in different steps, the output has a section per step.
 
 ## What each step is sent
