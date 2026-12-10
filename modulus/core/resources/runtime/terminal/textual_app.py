@@ -364,7 +364,8 @@ class ModulusTerminalApp(App[bool]):
                 self._transcript_items = self._transcript_items[-2000:]
         try:
             log = self.query_one("#transcript", RichLog)
-            log.write(renderable, width=self._transcript_width(), shrink=True)
+            at_bottom = log.is_vertical_scroll_end
+            log.write(renderable, width=self._transcript_width(), shrink=True, scroll_end=at_bottom)
         except Exception:
             pass
 
@@ -678,7 +679,10 @@ class ModulusTerminalApp(App[bool]):
     def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
         # Forward wheel events that bubble past #bottom-dock / #live-area to #transcript.
         try:
-            self.query_one("#transcript", RichLog).scroll_up()
+            log = self.query_one("#transcript", RichLog)
+            if event.widget is log:
+                return
+            log.scroll_relative(y=-self.scroll_sensitivity_y, animate=False)
             event.stop()
         except Exception:
             pass
@@ -686,7 +690,10 @@ class ModulusTerminalApp(App[bool]):
     def on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
         # Forward wheel events that bubble past #bottom-dock / #live-area to #transcript.
         try:
-            self.query_one("#transcript", RichLog).scroll_down()
+            log = self.query_one("#transcript", RichLog)
+            if event.widget is log:
+                return
+            log.scroll_relative(y=self.scroll_sensitivity_y, animate=False)
             event.stop()
         except Exception:
             pass
