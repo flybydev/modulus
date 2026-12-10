@@ -138,8 +138,9 @@ class DashboardState:
             if item is not None and item["kind"] == "parallel":
                 pid = item["id"]
                 with self.chat._input_lock:
-                    if hasattr(self.chat, "tasks"):
-                        self.chat.tasks.stop(pid)
+                    tasks = getattr(self.chat, "tasks", None)
+                    if tasks is not None:
+                        tasks.stop(pid)
                     else:
                         info = self.chat._parallel_runs.get(pid)
                         if info and info["status"] == "running":
@@ -154,8 +155,9 @@ class DashboardState:
             if item is not None and item["kind"] == "parallel":
                 pid = item["id"]
                 with self.chat._input_lock:
-                    if hasattr(self.chat, "tasks"):
-                        if self.chat.tasks.dismiss(pid):
+                    tasks = getattr(self.chat, "tasks", None)
+                    if tasks is not None:
+                        if tasks.dismiss(pid):
                             if self.chat._selected_parallel == pid:
                                 self.chat._selected_parallel = None
                             if self.chat._viewing_parallel == pid:
