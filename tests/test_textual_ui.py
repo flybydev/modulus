@@ -526,7 +526,6 @@ def test_textual_mouse_scroll_scrolls_transcript_not_history():
 
             # Scroll up while hovering over the transcript
             await pilot.hover("#transcript")
-            await pilot.mouse_down("#transcript")
             from textual import events as textual_events
             log.post_message(
                 textual_events.MouseScrollUp(
@@ -538,6 +537,11 @@ def test_textual_mouse_scroll_scrolls_transcript_not_history():
             assert after_up < bottom_y
             assert chat._history_idx is None
             assert chat._draft == ""
+
+            # Writing new output while scrolled up must not snap back to the bottom
+            app.write_transcript("new output while scrolled up")
+            await pilot.pause(0.05)
+            assert log.scroll_y == after_up
 
             # Scroll up while hovering over the bottom input dock (bubbles to app)
             live_area = app.query_one("#live-area")
@@ -562,6 +566,15 @@ def test_textual_mouse_scroll_scrolls_transcript_not_history():
             assert log.scroll_y > after_dock_up
             assert chat._history_idx is None
             assert chat._draft == ""
+
+            # Scrolling back to the bottom resumes auto-scroll on new output
+            log.scroll_end(animate=False)
+            await pilot.pause(0.05)
+            prev_bottom = log.scroll_y
+            app.write_transcript("new output at bottom")
+            await pilot.pause(0.05)
+            assert log.is_vertical_scroll_end
+            assert log.scroll_y > prev_bottom
 
     _run_with_timeout(_run, timeout=10.0)
 
