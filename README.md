@@ -136,9 +136,9 @@ cd ~/code/my-project
 modulus                               # chat with the code agent about this repository
 modulus --continue                    # carry on the last conversation in this folder (-c)
 modulus --resume <session_id>         # resume a specific conversation by ID (-r)
-modulus --print "fix the flaky auth test"                      # one request, then print the answer and exit
-git diff | modulus --print "review this change"                # text piped in is added to the request
-modulus --print "..." --output-format json --max-cost 1        # the answer with its cost, run id and trace
+modulus -p "fix the flaky auth test"                            # one request, then print the answer and exit
+git diff | modulus -p "review this change"                      # text piped in is added to the request
+modulus -p "..." --output-format json --max-cost 1              # the answer with its cost, run id and trace
 modulus --setup                       # ask the setup questions again
 ```
 

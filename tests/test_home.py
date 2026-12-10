@@ -818,6 +818,11 @@ def test_default_command_print_mode(monkeypatch):
     assert result.exit_code == 0, result.output
     assert captured["prompt"] == "hello world"
 
+    captured.clear()
+    result_short = CliRunner().invoke(app, ["-p", "fix X"])
+    assert result_short.exit_code == 0, result_short.output
+    assert captured["prompt"] == "fix X"
+
 
 def test_modulus_code_subcommand_is_removed():
     result = CliRunner().invoke(app, ["code"])

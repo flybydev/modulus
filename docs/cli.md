@@ -1,6 +1,6 @@
 # Command line
 
-Every command works on the project in the current folder when it has a `modulus.toml`, and otherwise on your home project (`~/.modulus`, or `$MODULUS_HOME`). `modulus -p <folder> <command>` picks a project explicitly. `modulus <command> --help` shows a command's options.
+Every command works on the project in the current folder when it has a `modulus.toml`, and otherwise on your home project (`~/.modulus`, or `$MODULUS_HOME`). `modulus --project <folder> <command>` picks a project explicitly. `modulus <command> --help` shows a command's options.
 
 ## Building
 
@@ -23,7 +23,7 @@ Every command works on the project in the current folder when it has a `modulus.
 | `modulus run <deployment> --resume` | Pick from recent conversations with the deployment in this folder (`-r`). |
 | `modulus run --setup` | Ask the project's setup questions (`[setup]` in `modulus.toml`) again. |
 | `modulus apply [deployment]` | Update running deployments from the files on disk without restarting them, and start the project's deployments that aren't running yet. With none running, pull the Ollama models the agents use. |
-| `modulus` | The coding agent, on the folder you're in: alias for `modulus run code` in the home project, creating it the first time. Takes `--print`, `--output-format`, `--max-cost`, `--continue`, `--resume`, `--setup` and `--profile`. See [Modulus code](../README.md#modulus-code). |
+| `modulus` | The coding agent, on the folder you're in: alias for `modulus run code` in the home project, creating it the first time. Takes `-p` (`--print`), `--output-format`, `--max-cost`, `--continue`, `--resume`, `--setup` and `--profile`. See [Modulus code](../README.md#modulus-code). |
 | `modulus flow` | Modulus Flow, on the home project (`modulus run flow`, creating it the first time). Takes `--setup`, `--open`, `--continue` (`-c`), `--resume` (`-r`), `-p` (`--print`), `--output-format`, `--max-cost`. See [Modulus Flow](../README.md#modulus-flow). |
 
 ## Runs

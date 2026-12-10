@@ -15,13 +15,13 @@ app = typer.Typer()
 
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context,
-         project: str | None = typer.Option(None, "--project", "-p", help="The project folder to use (default: the "
+         project: str | None = typer.Option(None, "--project", help="The project folder to use (default: the "
                                                "current folder if it has a modulus.toml, else $MODULUS_HOME or ~/.modulus)"),
          setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
          open_browser: bool = typer.Option(False, "--open/--no-open", help="Also open the chat page in a browser"),
          carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation in this folder"),
          resume: str | None = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
-         prompt: str | None = typer.Option(None, "--print", help="Run one request without a chat and print "
+         prompt: str | None = typer.Option(None, "--print", "-p", help="Run one request without a chat and print "
                                            "the answer (text piped in is added to it)"),
          output_format: str = typer.Option("text", "--output-format", help="With --print: text or json"),
          max_cost: float | None = typer.Option(None, "--max-cost", help="With --print: the most the request may cost, "
