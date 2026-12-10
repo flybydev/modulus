@@ -59,9 +59,10 @@ def no_network(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def runs_in_a_temporary_folder(tmp_path_factory, monkeypatch):
-    """Run files (modulus.core.runs) go to a temporary folder, not the folder the tests run in."""
-    from modulus.core import runs
+    """Run and session files go to a temporary folder, not the folder the tests run in."""
+    from modulus.core import runs, sessions
     monkeypatch.setattr(runs, "RUNS_DIR", tmp_path_factory.mktemp("runs"))
+    monkeypatch.setattr(sessions, "SESSIONS", tmp_path_factory.mktemp("sessions"))
 
 
 @pytest.fixture(autouse=True)

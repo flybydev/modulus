@@ -11,14 +11,15 @@ from datetime import UTC
 from pathlib import Path
 
 # The last conversation of each deployment in each folder, for --continue
-SESSIONS = Path(".modulus") / "sessions"
+_DEFAULT_SESSIONS = Path(".modulus") / "sessions"
+SESSIONS = _DEFAULT_SESSIONS
 
 
 def _sessions_dir() -> Path:
     run_mod = sys.modules.get("modulus.cli.commands.run")
     if run_mod is not None:
-        run_sessions = getattr(run_mod, "SESSIONS", SESSIONS)
-        if run_sessions != SESSIONS:
+        run_sessions = getattr(run_mod, "SESSIONS", _DEFAULT_SESSIONS)
+        if run_sessions != _DEFAULT_SESSIONS:
             return run_sessions
     return SESSIONS
 
@@ -45,7 +46,13 @@ def list_sessions(deployment: str, workspace: str) -> list:
     return _normalize_entries(_load_sessions(deployment).get(workspace))
 
 
-def record_session(deployment: str, workspace: str, session_id: str, snippet: str | None = None) -> None:
+def record_session(
+    deployment: str,
+    workspace: str,
+    session_id: str,
+    snippet: str | None = None,
+    tasks: list[dict] | None = None,
+) -> None:
     """Remember `session_id` as the most recent session for `deployment` in `workspace`."""
     from datetime import datetime
     path = _sessions_dir() / f"{deployment}.json"
@@ -54,15 +61,30 @@ def record_session(deployment: str, workspace: str, session_id: str, snippet: st
     existing = next((e for e in entries if e.get("id") == session_id), None)
     clean_snippet = " ".join(snippet.split())[:60] if snippet else ""
     saved_snippet = (existing.get("snippet") if existing else "") or clean_snippet
-    entry = {"id": session_id, "updated": datetime.now(UTC).strftime("%Y-%m-%d %H:%M")}
+    entry: dict = {"id": session_id, "updated": datetime.now(UTC).strftime("%Y-%m-%d %H:%M")}
     if saved_snippet:
         entry["snippet"] = saved_snippet
     if existing and existing.get("name"):
         entry["name"] = existing["name"]
+    saved_tasks = tasks if tasks is not None else (existing.get("tasks") if existing else None)
+    if saved_tasks:
+        entry["tasks"] = saved_tasks
     entries = [entry] + [e for e in entries if e.get("id") != session_id]
     sessions[workspace] = entries[:20]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(sessions, indent=1), encoding="utf-8")
+
+
+def session_tasks(deployment: str, workspace: str, session_id: str) -> list[dict]:
+    """Return the saved task list for `session_id`, or [] for older entries without one."""
+    entries = list_sessions(deployment, workspace)
+    entry = next((e for e in entries if e.get("id") == session_id), None)
+    if not entry:
+        return []
+    raw = entry.get("tasks")
+    if not isinstance(raw, list):
+        return []
+    return [t for t in raw if isinstance(t, dict) and "id" in t]
 
 
 def session_label(entry: dict) -> str:

@@ -11,9 +11,11 @@ import time
 from typing import Any
 
 from rich.live import Live
+from rich.markdown import Markdown
+from rich.table import Table
 from rich.text import Text
 
-from modulus.core.resources.human import asking
+from modulus.core.resources.human import asking, steering
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
@@ -183,6 +185,7 @@ class ParallelMixin:
         idx = pids.index(pid)
         if not self.tasks.dismiss(pid):
             return False
+        self._save_session_tasks()
         if self._viewing_parallel == pid:
             self._viewing_parallel = None
         rem = sorted(self.tasks.tasks) if len(self.tasks.tasks) > 1 else []
@@ -313,6 +316,7 @@ class ParallelMixin:
 
         task = self.tasks.new(expanded)
         pid = task.id
+        self._save_session_tasks()
         from modulus.core.resources.runtime.terminal.task import _TaskConsole
 
         _TaskConsole(self, task).print(Text.assemble(("> ", "bold " + ACCENT), (expanded, "")))
@@ -383,81 +387,176 @@ class ParallelMixin:
         thread.start()
         self.console.print(Text(f"  ⏺ [parallel #{pid}] started: {clip(prompt, 100)}", style="cyan"))
 
-    def _restore_parallel_runs(self) -> None:
-        """Restore completed parallel tasks and resume unfinished ones belonging to this session."""
+    def _rebuild_task_transcript(self, task: Task, records: list[Any] | None = None) -> None:
+        """Rebuild a task's transcript from its conversation memory and run records."""
+        if task.transcript:
+            return
+        exchanges: list[tuple[str, str]] = []
         deployment = self.deployment
-        run_store = getattr(deployment, "run_store", None)
-        if run_store is None:
-            return
-        prefix = f"{self.session_id}-p"
-        by_pid: dict[int, Any] = {}
-        for record in run_store.list():
-            sid = str(record.data.get("session_id") or "")
-            if not sid.startswith(prefix):
+        memories = getattr(deployment, "memories", None) or {}
+        seen_turns: set[tuple[float, str, str]] = set()
+        turns: list[tuple[float, str, str]] = []
+        for agent_name, mems in memories.items():
+            if not isinstance(mems, dict):
                 continue
-            suffix = sid[len(prefix):]
-            if not suffix.isdigit():
-                continue
-            pid = int(suffix)
-            if pid not in by_pid:
-                by_pid[pid] = record
-        if not by_pid:
-            return
-        resumed = 0
-        for pid in sorted(by_pid):
-            record = by_pid[pid]
-            with self._input_lock:
-                self.tasks.next_id = max(self.tasks.next_id, pid + 1)
-                if pid in self.tasks.tasks:
+            for mem in mems.values():
+                if not hasattr(mem, "history"):
                     continue
-            desc = record.describe()
-            prompt_text = desc.get("text") or ""
+                for turn in mem.history(task.session_id, agent_name):
+                    key = (float(getattr(turn, "at", 0.0)), str(getattr(turn, "user", "")), str(getattr(turn, "reply", "")))
+                    if key not in seen_turns:
+                        seen_turns.add(key)
+                        turns.append(key)
+        if turns:
+            turns.sort(key=lambda item: item[0])
+            exchanges = [(user, reply) for _, user, reply in turns]
+        elif records:
+            ordered = sorted(records, key=lambda r: float(r.data.get("started") or r.data.get("created") or 0.0))
+            for rec in ordered:
+                user_text = str(rec.data.get("text") or "")
+                reply_text = str(rec.data.get("output") or "") if rec.status == "done" else ""
+                if user_text or reply_text:
+                    exchanges.append((user_text, reply_text))
+        if not exchanges:
+            return
+        task_console = _TaskConsole(self, task)
+        for user_text, reply_text in exchanges:
+            if user_text:
+                task_console.print(Text.assemble(("> ", "bold " + ACCENT), (user_text, "")))
+            if reply_text:
+                grid = Table.grid(padding=(0, 1))
+                grid.add_column(width=1, no_wrap=True)
+                grid.add_column()
+                grid.add_row(Text("⏺", style=f"bold {ACCENT}"), Markdown(reply_text))
+                task_console.print(grid)
+
+    def _restore_parallel_runs(self) -> None:
+        """Restore all tasks for this session, rebuild transcripts, and resume unfinished runs."""
+        from modulus.core.sessions import session_tasks
+
+        deployment = self.deployment
+        dep_name = getattr(deployment, "name", "")
+        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+
+        # 1. Restore saved tasks from the session entry (empty for older entries without a task list).
+        if dep_name:
+            for item in session_tasks(dep_name, ws, self.session_id):
+                try:
+                    tid = int(item["id"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                title = str(item.get("title") or "")
+                sid = str(item.get("session_id") or (self.session_id if tid == 1 else f"{self.session_id}-p{tid}"))
+                with self._input_lock:
+                    self.tasks.next_id = max(self.tasks.next_id, tid + 1)
+                    existing = self.tasks.tasks.get(tid)
+                    if existing is not None:
+                        if title and not existing.title:
+                            existing.title = title
+                        existing.session_id = sid
+                    else:
+                        self.tasks.tasks[tid] = Task(
+                            id=tid,
+                            title=title,
+                            session_id=sid,
+                            status="idle",
+                        )
+
+        # 2. Scan run_store for records belonging to this session or its -pN tasks
+        # (also handles pre-Step-8 sessions that had no saved task list).
+        run_store = getattr(deployment, "run_store", None)
+        records_by_sid: dict[str, list[Any]] = {}
+        latest_by_sid: dict[str, Any] = {}
+        prefix = f"{self.session_id}-p"
+        if run_store is not None:
+            for record in run_store.list():
+                sid = str(record.data.get("session_id") or "")
+                if not sid:
+                    continue
+                records_by_sid.setdefault(sid, []).append(record)
+                if sid not in latest_by_sid:
+                    latest_by_sid[sid] = record
+                if sid.startswith(prefix):
+                    suffix = sid[len(prefix):]
+                    if suffix.isdigit():
+                        pid = int(suffix)
+                        with self._input_lock:
+                            self.tasks.next_id = max(self.tasks.next_id, pid + 1)
+                            if pid not in self.tasks.tasks:
+                                desc = record.describe()
+                                prompt_text = desc.get("text") or ""
+                                self.tasks.tasks[pid] = Task(
+                                    id=pid,
+                                    title=_clip_title(prompt_text),
+                                    session_id=sid,
+                                    status="idle",
+                                )
+
+        # 3. For every task, rebuild its transcript and resume any unfinished run.
+        with self._input_lock:
+            all_tasks = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
+
+        resumed = 0
+        for task in all_tasks:
+            task_records = records_by_sid.get(task.session_id, [])
+            self._rebuild_task_transcript(task, task_records)
+            record = latest_by_sid.get(task.session_id)
+            if record is None:
+                continue
             status = record.status
             if status == "done":
                 out = str(record.data.get("output") or "")
-                task = Task(
-                    id=pid,
-                    title=_clip_title(prompt_text),
-                    session_id=f"{self.session_id}-p{pid}",
-                    status="done",
-                    started=time.monotonic(),
-                    elapsed=0.0,
-                    doing="done",
-                    result=out,
-                )
-                task.spent["cost"] = float(record.data.get("cost") or 0.0)
                 with self._input_lock:
-                    self.tasks.tasks[pid] = task
+                    if task.status == "idle":
+                        task.status = "done"
+                        task.elapsed = 0.0
+                        task.doing = "done"
+                        task.result = out
+                    task.spent["cost"] = max(float(task.spent.get("cost") or 0.0), float(record.data.get("cost") or 0.0))
                 continue
             if status not in ("interrupted", "paused", "failed"):
                 continue
+            with self._input_lock:
+                if task.status in ("running", "waiting") or task.thread is not None:
+                    continue
             event = deployment.new_event(record.data.get("node") or self.node)
             if not self._limit(event):
                 continue
-            task = Task(
-                id=pid,
-                title=_clip_title(prompt_text),
-                session_id=f"{self.session_id}-p{pid}",
-                status="running",
-                event=event,
-                started=time.monotonic(),
-                doing="resuming",
-            )
-            task.spent["cost"] = float(record.data.get("cost") or 0.0)
+            desc = record.describe()
+            prompt_text = desc.get("text") or task.title
             task_console = _TaskConsole(self, task)
             p_activity = Activity(task_console, show_thinking=self.show_thinking)
-            task.activity = p_activity
             with self._input_lock:
-                self.tasks.tasks[pid] = task
+                if not task.title and prompt_text:
+                    task.title = _clip_title(prompt_text)
+                task.status = "running"
+                task.event = event
+                task.started = time.monotonic()
+                task.doing = "resuming"
+                task.activity = p_activity
+                task.spent["cost"] = max(float(task.spent.get("cost") or 0.0), float(record.data.get("cost") or 0.0))
 
             ask = self._make_task_asker(task)
+            drain = lambda t=task: self._drain_task_interjections(t)  # noqa: E731
+            task.steer_now.clear()
             ctx = contextvars.copy_context()
 
-            def _make_worker(rec_id: str, p_task: Task, p_event: Any, p_act: Activity, p_ask: Any, p_ctx: Any):
+            def _make_worker(
+                rec_id: str,
+                p_task: Task,
+                p_event: Any,
+                p_act: Activity,
+                p_ask: Any,
+                p_drain: Any,
+                p_ctx: Any,
+            ):
                 def _run() -> None:
+                    def _invoke() -> None:
+                        with asking(p_ask), steering(p_drain, p_task.steer_now):
+                            deployment.resume(rec_id, p_act.on_event, p_event)
+
                     try:
-                        with asking(p_ask):
-                            p_ctx.run(deployment.resume, rec_id, p_act.on_event, p_event)
+                        p_ctx.run(_invoke)
                     except Exception as e:
                         elapsed = time.monotonic() - p_task.started
                         with self._input_lock:
@@ -482,14 +581,14 @@ class ParallelMixin:
                 return _run
 
             t = threading.Thread(
-                target=_make_worker(record.id, task, event, p_activity, ask, ctx),
-                name=f"modulus-parallel-{pid}",
+                target=_make_worker(record.id, task, event, p_activity, ask, drain, ctx),
+                name=f"modulus-task-{task.id}",
                 daemon=True,
             )
             with self._input_lock:
                 task.thread = t
             t.start()
             resumed += 1
-            self.console.print(Text(f"  ⏺ [parallel #{pid}] resumed: {clip(prompt_text, 100)}", style="cyan"))
+            self.console.print(Text(f"  ⏺ [parallel #{task.id}] resumed: {clip(prompt_text, 100)}", style="cyan"))
         if resumed:
             self.console.print(Text("  Type /parallel to check status, or keep chatting normally.", style="dim"))

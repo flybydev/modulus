@@ -104,6 +104,7 @@ class CommandsMixin:
                     title = parts[1].strip() if len(parts) > 1 else "new task"
                     new_task = self.tasks.new(title)
                     new_task.status = "idle"
+                    self._save_session_tasks()
                     app = getattr(self, "_textual_app", None)
                     if app is not None:
                         app.focus_task(new_task.id)

@@ -364,15 +364,28 @@ class TerminalChat(InputMixin, ParallelMixin, BtwMixin, CommandsMixin, AskMixin)
 
         return ask
 
-    def run_request(self, task: Task, text: str):
-        """Run one request for any task (focused or background) through the unified path."""
+    def _save_session_tasks(self, snippet: str | None = None) -> None:
+        """Persist the current task list under this chat's session entry."""
         from modulus.core.sessions import record_session
 
-        task_console = _TaskConsole(self, task)
-        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         dep_name = getattr(self.deployment, "name", "")
-        if dep_name:
-            record_session(dep_name, ws, self.session_id, snippet=text if task.id == 1 else None)
+        if not dep_name:
+            return
+        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        with self._input_lock:
+            task_list = [
+                {"id": t.id, "title": t.title, "session_id": t.session_id}
+                for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)
+            ]
+        record_session(dep_name, ws, self.session_id, snippet=snippet, tasks=task_list)
+
+    def run_request(self, task: Task, text: str):
+        """Run one request for any task (focused or background) through the unified path."""
+        task_console = _TaskConsole(self, task)
+        with self._input_lock:
+            if not task.title:
+                task.title = _clip_title(text)
+        self._save_session_tasks(snippet=text if task.id == 1 else None)
         if task.id == self.tasks.focused:
             reload = getattr(self.source, "reload", None)
             if reload is not None:

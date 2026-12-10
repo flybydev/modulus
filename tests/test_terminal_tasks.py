@@ -488,3 +488,175 @@ def test_background_parallel_task_does_not_overwrite_terminal_reports():
     assert_returns_within(lambda: t2.thread.join(timeout=5.0), 5.0)
     assert t2.status == "done"
     assert recorded == []
+
+
+def _render_transcript(items: list) -> str:
+    import io
+
+    from rich.console import Console
+
+    buf = io.StringIO()
+    con = Console(file=buf, width=100, force_terminal=False)
+    for item in items:
+        con.print(item)
+    return buf.getvalue()
+
+
+def test_session_resume_restores_all_tasks_titles_and_transcripts(tmp_path, monkeypatch):
+    """Resuming a session restores tasks 1..3 with their ids, titles, session ids, and transcripts."""
+    import io
+    import time
+
+    from rich.console import Console
+
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.llm.messages import LLMResponse
+    from modulus.core.resources.memory.conversation import LocalConversationMemory
+    from modulus.core.resources.memory.memory import Turn
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.sessions import list_sessions, session_for
+    from tests.fakes import ScriptedLLM
+
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))
+
+    mem_dir = tmp_path / "mem"
+    mem1 = LocalConversationMemory("conv", shared=True, path=str(mem_dir))
+    dep1 = _make_dep(Agent("coder", llm=ScriptedLLM(LLMResponse(text="reply one"), LLMResponse(text="reply two"))))
+    dep1.deployment.memories = {"coder": {"conv": mem1}}
+
+    chat1 = TerminalChat(dep1, "term", session_id="sess-step8", console=Console(file=io.StringIO(), width=100))
+    # Task 1 runs a turn
+    chat1.tasks.tasks[1].title = "first task"
+    mem1.append("sess-step8", "coder", Turn(user="hello task 1", reply="reply from task 1", at=time.time()))
+    # Task 2 has a -p2 session id and a turn in conversation memory
+    t2 = chat1.tasks.new("second task")
+    assert t2.id == 2 and t2.session_id == "sess-step8-p2"
+    mem1.append(t2.session_id, "coder", Turn(user="hello task 2", reply="reply from task 2", at=time.time()))
+    # Task 3 is an idle/empty task with a custom title
+    assert chat1.handle("/task new empty third task") is True
+    assert 3 in chat1.tasks.tasks
+
+    # Only chat1's session id is recorded as the folder's last session; tasks live inside that entry.
+    ws = str(tmp_path / "ws")
+    assert session_for(dep1.deployment.name, ws, carry_on=True) == "sess-step8"
+    entries = list_sessions(dep1.deployment.name, ws)
+    assert [e["id"] for e in entries] == ["sess-step8"]
+    assert [t["id"] for t in entries[0]["tasks"]] == [1, 2, 3]
+
+    # Resume in a brand new TerminalChat with a fresh memory instance pointing at the same disk dir
+    mem2 = LocalConversationMemory("conv", shared=True, path=str(mem_dir))
+    dep2 = _make_dep(Agent("coder", llm=ScriptedLLM()))
+    dep2.deployment.memories = {"coder": {"conv": mem2}}
+    chat2 = TerminalChat(dep2, "term", session_id="sess-step8", console=Console(file=io.StringIO(), width=100))
+    chat2._restore_parallel_runs()
+
+    assert sorted(chat2.tasks.tasks.keys()) == [1, 2, 3]
+    assert chat2.tasks.tasks[1].title == "first task"
+    assert chat2.tasks.tasks[1].session_id == "sess-step8"
+    assert chat2.tasks.tasks[2].title == "second task"
+    assert chat2.tasks.tasks[2].session_id == "sess-step8-p2"
+    assert chat2.tasks.tasks[3].title == "empty third task"
+    assert chat2.tasks.tasks[3].session_id == "sess-step8-p3"
+
+    t1_text = _render_transcript(chat2.tasks.tasks[1].transcript)
+    assert "hello task 1" in t1_text and "reply from task 1" in t1_text
+    t2_text = _render_transcript(chat2.tasks.tasks[2].transcript)
+    assert "hello task 2" in t2_text and "reply from task 2" in t2_text
+    assert chat2.tasks.tasks[3].transcript == []
+
+
+def test_session_resume_handles_legacy_entries_and_pre_step8_parallel_runs(tmp_path, monkeypatch):
+    """Old session entries without a task list restore task 1, plus any -pN runs from run_store."""
+    import io
+
+    from rich.console import Console
+
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.sessions import record_session
+    from tests.fakes import ScriptedLLM
+
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))
+
+    dep = _make_dep(Agent("coder", llm=ScriptedLLM()))
+    store = dep.deployment.run_store
+
+    # Write a legacy session entry (no tasks key)
+    record_session(dep.deployment.name, str(tmp_path / "ws"), "legacy-sess", snippet="old chat")
+
+    # Add a pre-Step-8 completed -p2 run record
+    rec = store.create("run-legacy-p2", "term", "legacy parallel prompt", "legacy-sess-p2")
+    rec.finish(output="legacy parallel answer", cost=0.0, trace=[])
+
+    chat = TerminalChat(dep, "term", session_id="legacy-sess", console=Console(file=io.StringIO(), width=100))
+    chat._restore_parallel_runs()
+
+    assert sorted(chat.tasks.tasks.keys()) == [1, 2]
+    assert chat.tasks.tasks[2].session_id == "legacy-sess-p2"
+    assert chat.tasks.tasks[2].status == "done"
+    t2_text = _render_transcript(chat.tasks.tasks[2].transcript)
+    assert "legacy parallel prompt" in t2_text and "legacy parallel answer" in t2_text
+
+
+def test_resumed_unfinished_task_2_can_ask_question_and_get_answer(tmp_path, monkeypatch):
+    """An unfinished task 2 resumed via _restore_parallel_runs gets its asker and can ask/receive answers."""
+    import io
+
+    from rich.console import Console
+
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.human import ask_user, drain_interjections
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from tests.fakes import ScriptedLLM
+    from tests.faults import assert_returns_within
+
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "ws"))
+
+    dep = _make_dep(Agent("coder", llm=ScriptedLLM()))
+    store = dep.deployment.run_store
+
+    rec = store.create("run-ask-p2", "term", "unfinished background job", "sess-ask-p2")
+    rec.data["status"] = "interrupted"
+    rec.save()
+
+    steering_active: list[bool] = []
+
+    def fake_resume(run_id, on_event=None, event=None):
+        steering_active.append(drain_interjections() == [])
+        ans = ask_user("Approve resumed step?", ["yes", "no"])
+        if event is not None:
+            event.response = f"resumed with {ans}"
+        return f"resumed with {ans}"
+
+    dep.deployment.resume = fake_resume
+
+    chat = TerminalChat(dep, "term", session_id="sess-ask", console=Console(file=io.StringIO(), width=100))
+    pending: list[dict] = []
+    ready = threading.Event()
+
+    class _FakeApp:
+        def request_user_answer(self, asked: dict, task_id: int | None = None) -> None:
+            pending.append(asked)
+            ready.set()
+
+    chat._textual_app = _FakeApp()
+    chat._restore_parallel_runs()
+
+    assert 2 in chat.tasks.tasks
+    t2 = chat.tasks.tasks[2]
+    assert_returns_within(lambda: ready.wait(timeout=5.0), 5.0)
+    assert len(pending) == 1
+    assert pending[0]["question"] == "Approve resumed step?"
+    assert pending[0]["task_id"] == 2
+    assert t2.status == "waiting"
+
+    # Answer the question and verify task 2 completes with the answer
+    pending[0]["answer"] = "yes"
+    pending[0]["done"].set()
+    assert_returns_within(lambda: t2.thread.join(timeout=5.0), 5.0)
+    assert t2.status == "done"
+    assert t2.result == "resumed with yes"
+    assert steering_active == [True]
