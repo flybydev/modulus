@@ -8,13 +8,6 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Warnings
 
-- **A loop can run past `max_rounds` when a step inside it fails over to `on_error`.** Hypothesis
-  found it on 2026-12-09 (`tests/test_flow_properties.py::test_flow_engine_properties`, 4 rounds with
-  `max_rounds = 3`): `s0 -> s1, s4`, `s1 -> s3`, `s2 -> s3, s4`, `s3 -> s5` with `on_error = "s4"` (it
-  raises), `s4 -> s5`, `s5 -> s2` as the loop edge. The two earlier loop fixes (`back_edges` and the
-  re-entry cap) don't count a round reached through `on_error`. Pin the example with `@example` and fix
-  the engine; the property fails on main until then.
-
 - **After the lead stops at `max_cost`, `flows/code.toml` still runs two more `lead` and `check` rounds that can do nothing.** When `lead` hits the flow's `max_cost` in round 1, `check` fails and routes back to `lead` until `max_rounds = 3` is exhausted, even though the budget is already spent and `lead` immediately stops on each extra round.
 
 - **`scripts/check.sh` doesn't find the main checkout's `.venv` in a flow worktree.** Worktrees

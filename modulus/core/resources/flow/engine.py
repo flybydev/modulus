@@ -211,6 +211,7 @@ class Flow:
         # Agent steps with keep_context: their conversation from the last round, to carry on from (in this run only)
         conversations: dict[str, Conversation] = {}
         runs: dict[str, int] = {}
+        in_batch: set[str] = set()
         loop_counts: dict[tuple[str, str], int] = {}
         results: list[tuple[str, str]] = []
         trace: list[dict[str, Any]] = []
@@ -235,7 +236,10 @@ class Flow:
                 if (name, target) in self.loops:
                     count = loop_counts.get((name, target), 0)
                     max_rounds = self.config.max_rounds
-                    if count + 1 >= max_rounds or runs.get(target, 0) >= max_rounds:
+                    # A sibling that already ran in this parallel batch hasn't called finish() yet,
+                    # so its run count is one behind until its turn to finish.
+                    target_runs = runs.get(target, 0) + (1 if target in in_batch else 0)
+                    if count + 1 >= max_rounds or target_runs >= max_rounds:
                         entry["dropped"].append(target)
                         # The first loop to run out of rounds goes to on_max_rounds, if the flow has one
                         fallback = self.config.on_max_rounds
@@ -359,6 +363,7 @@ class Flow:
                 done["shared_agent"].adopt(ran)
             reply, failure = done["reply"], done["failure"]
             runs[name] = runs.get(name, 0) + 1
+            in_batch.discard(name)
             trace.append(entry)
 
             if isinstance(failure, Stopped):
@@ -553,6 +558,8 @@ class Flow:
                     if slot_errors[idx] is not None:
                         raise slot_errors[idx]  # type: ignore[misc]
                 outcomes = slot_outcomes
+            in_batch.clear()
+            in_batch.update(done["name"] for done in outcomes)
             first_error: FlowError | None = None
             for done in outcomes:
                 try:
@@ -562,7 +569,9 @@ class Flow:
                         first_error = exc
                     continue
                 if result is not None and first_error is None:
+                    in_batch.clear()
                     return result
+            in_batch.clear()
             if first_error is not None:
                 self._save(final, query, session_id)
                 raise first_error
