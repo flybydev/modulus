@@ -104,40 +104,51 @@ def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> dict[str, 
     total_output = int(spent.get("output") or 0)
     total_requests = int(spent.get("requests") or 0)
 
-    active = getattr(chat, "_active_activity", None)
-    if active is not None:
-        alock = getattr(active, "lock", None)
+    seen_activities: set[int] = set()
+
+    def _add_activity(act: Any) -> None:
+        nonlocal total_cost, total_input, total_output
+        if act is None or id(act) in seen_activities:
+            return
+        seen_activities.add(id(act))
+        alock = getattr(act, "lock", None)
         if alock is not None:
             with alock:
-                a_cost = float(getattr(active, "cost", 0.0) or 0.0)
-                a_in = int(getattr(active, "input_tokens", 0) or 0)
-                a_out = int(getattr(active, "output_tokens", 0) or 0)
-                a_by_agent = dict(getattr(active, "cost_by_agent", None) or {})
+                a_cost = float(getattr(act, "cost", 0.0) or 0.0)
+                a_in = int(getattr(act, "input_tokens", 0) or 0)
+                a_out = int(getattr(act, "output_tokens", 0) or 0)
+                a_by_agent = dict(getattr(act, "cost_by_agent", None) or {})
         else:
-            a_cost = float(getattr(active, "cost", 0.0) or 0.0)
-            a_in = int(getattr(active, "input_tokens", 0) or 0)
-            a_out = int(getattr(active, "output_tokens", 0) or 0)
-            a_by_agent = dict(getattr(active, "cost_by_agent", None) or {})
+            a_cost = float(getattr(act, "cost", 0.0) or 0.0)
+            a_in = int(getattr(act, "input_tokens", 0) or 0)
+            a_out = int(getattr(act, "output_tokens", 0) or 0)
+            a_by_agent = dict(getattr(act, "cost_by_agent", None) or {})
         total_cost += a_cost
         total_input += a_in
         total_output += a_out
         for name, c in a_by_agent.items():
             agent_costs[name] = agent_costs.get(name, 0.0) + float(c or 0.0)
 
-    parallel_tasks: list[dict[str, Any]] = []
+    active = getattr(chat, "_active_activity", None)
+    _add_activity(active)
+
+    live_activities: list[Any] = []
     lock = getattr(chat, "_input_lock", None)
     tasks_mgr = getattr(chat, "tasks", None)
-    if lock is not None and tasks_mgr is not None:
-        with lock:
-            parallel_tasks = [
-                row
-                for row in tasks_mgr.snapshot()
-                if row["id"] != 1 and row.get("status") == "running"
-            ]
-    for t in parallel_tasks:
-        total_cost += float(t.get("cost") or 0.0)
-        total_input += int(t.get("input_tokens") or 0)
-        total_output += int(t.get("output_tokens") or 0)
+    if tasks_mgr is not None:
+        focused_id = getattr(tasks_mgr, "focused", None)
+        if lock is not None:
+            with lock:
+                task_list = list(getattr(tasks_mgr, "tasks", {}).values())
+        else:
+            task_list = list(getattr(tasks_mgr, "tasks", {}).values())
+        for task in task_list:
+            if active is not None and task.id == focused_id:
+                continue
+            if task.status in ("running", "waiting") and task.activity is not None:
+                live_activities.append(task.activity)
+    for act in live_activities:
+        _add_activity(act)
 
     rows: list[dict[str, Any]] = []
     seen_agents = set()

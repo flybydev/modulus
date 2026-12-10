@@ -61,9 +61,7 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
     t.elapsed = None
     t.doing = "running search"
     t.event = SimpleNamespace(cancel=cancel1)
-    t.spent["input"] = 800
-    t.spent["output"] = 150
-    t.spent["cost"] = 0.01
+    t.activity = SimpleNamespace(input_tokens=800, output_tokens=150, cost=0.01)
 
     pm = collect_provider_model_info(chat)
     assert len(pm["rows"]) == 1
@@ -547,31 +545,38 @@ def test_dashboard_total_cost_excludes_finished_tasks():
     from modulus.core.resources.runtime.terminal.task import TaskManager
 
     tasks = TaskManager("sess-1")
-    tasks.new("main")
-    done_a = tasks.new("finished A")
-    done_b = tasks.new("finished B")
-    running_c = tasks.new("still running")
+    focused_task = tasks.new("focused running")
+    done_task = tasks.new("finished task")
+    bg_running = tasks.new("unfocused running")
 
-    done_a.status = "done"
-    done_a.spent = {"cost": 1.25, "input": 100, "output": 50}
-    done_b.status = "failed"
-    done_b.spent = {"cost": 2.50, "input": 200, "output": 75}
-    running_c.status = "running"
-    running_c.spent = {"cost": 0.75, "input": 60, "output": 30}
+    # Focused task (id=1) is running with an in-flight request
+    focused_activity = SimpleNamespace(cost=0.40, input_tokens=40, output_tokens=20)
+    focused_task.status = "running"
+    focused_task.spent = {"cost": 1.00, "input": 100, "output": 50}
+    focused_task.activity = focused_activity
 
+    # Finished task whose cost is already in chat.spent
+    done_task.status = "done"
+    done_task.spent = {"cost": 1.25, "input": 100, "output": 50}
+    done_task.activity = SimpleNamespace(cost=1.25, input_tokens=100, output_tokens=50)
+
+    # Unfocused running task with an earlier finished request (in chat.spent and
+    # task.spent) plus an in-flight activity
+    bg_running.status = "running"
+    bg_running.spent = {"cost": 2.50, "input": 200, "output": 75}
+    bg_running.activity = SimpleNamespace(cost=0.75, input_tokens=60, output_tokens=30)
+
+    # chat.spent holds all finished requests: 1.00 + 1.25 + 2.50 = 4.75
     chat = SimpleNamespace(
         tasks=tasks,
         _input_lock=threading.RLock(),
-        _active_activity=None,
+        _active_activity=focused_activity,
         deployment=SimpleNamespace(name="demo", agents={}),
-        spent={"cost": 3.75, "requests": 2, "input": 300, "output": 125, "agents": {}},
+        spent={"cost": 4.75, "requests": 3, "input": 400, "output": 175, "agents": {}},
     )
 
     info = collect_provider_model_info(chat)
-    assert info["total_cost"] == pytest.approx(3.75 + 0.75)
-    assert info["total_input"] == 300 + 60
-    assert info["total_output"] == 125 + 30
-
-
-
+    assert info["total_cost"] == pytest.approx(4.75 + 0.40 + 0.75)
+    assert info["total_input"] == 400 + 40 + 60
+    assert info["total_output"] == 175 + 20 + 30
 
