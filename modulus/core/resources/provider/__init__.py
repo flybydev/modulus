@@ -7,6 +7,7 @@ from .gemini_provider import GeminiProvider, VertexProvider
 from .ollama_provider import OllamaProvider
 from .openai_provider import OpenAIProvider
 from .provider import Provider
+from .vllm_provider import VLLMProvider
 
 __all__ = [
     "AnthropicProvider",
@@ -14,5 +15,6 @@ __all__ = [
     "OllamaProvider",
     "OpenAIProvider",
     "Provider",
+    "VLLMProvider",
     "VertexProvider",
 ]

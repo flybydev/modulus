@@ -68,6 +68,7 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 | `gemini` | Gemini with a Google AI Studio key (LLMs, embeddings) | `GEMINI_API_KEY` |
 | `vertex` | Gemini on Vertex AI, signing in with your Google Cloud credentials (LLMs, embeddings) | none: `gcloud auth application-default login`, or a service account |
 | `ollama` | Local models on an Ollama server (LLMs, embeddings) | none |
+| `vllm` | Models on a vLLM OpenAI-compatible server (LLMs, embeddings) | none (optional `VLLM_API_KEY`) |
 
 ```toml
 [provider.claude]
@@ -81,6 +82,10 @@ location = "global"                  # optional: GOOGLE_CLOUD_LOCATION otherwise
 [provider.local]
 type = "ollama"
 base_url = "http://localhost:11434"  # optional, this is the default
+
+[provider.vllm]
+type = "vllm"
+base_url = "http://localhost:8000/v1"  # optional, this is the default
 ```
 
 **Anthropic** requests use prompt caching (each request in a tool loop reads the ones before it from the cache), adaptive thinking (streamed as a summary when a chat is watching; `thinking = "off"` for models that don't take it), `effort` (`"low"` to `"max"`), and on the current Opus and Sonnet models, server-side fallbacks: a request the model declines is retried on the model Anthropic recommends for that kind of refusal (`fallbacks = "off"` turns it off). Sampling parameters (`temperature`, `top_p`, `top_k`) aren't sent: the API rejects them.
@@ -88,6 +93,8 @@ base_url = "http://localhost:11434"  # optional, this is the default
 **Gemini** (both types) also accepts `top_k`, `seed`, `stop`, `thinking_level` and `thinking_budget`. A reply that stalls mid-stream is retried after 15 seconds (`stall_timeout`), and a reply cut short is carried on.
 
 **Ollama** takes `num_ctx` and its other options (`top_k`, `seed`, `stop`, ...) as they are, `keep_alive`, and `think = false` to skip a reasoning model's slow hidden step. `max_tokens` is sent as `num_predict`. `modulus run` and `modulus apply` pull models the agents use that aren't on the server yet, and `modulus verify --online` checks the server and the models.
+
+**vLLM** connects to a vLLM OpenAI-compatible server (`/v1/chat/completions` and `/v1/embeddings`). `base_url` defaults to `http://localhost:8000/v1`, and `api_key` is optional (reads `VLLM_API_KEY` if set, otherwise sends `"EMPTY"`). It accepts `temperature`, `max_tokens`, `top_p`, `seed`, `stop`, and `extra_body` for vLLM-specific request fields.
 
 ## LLMs
 

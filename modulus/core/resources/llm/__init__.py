@@ -8,6 +8,7 @@ from .llm import LLM
 from .messages import LLMResponse, Message, ToolCall, ToolResult
 from .ollama_llm import OllamaLLM
 from .openai_llm import OpenAILLM
+from .vllm_llm import VLLMLLM
 
 __all__ = [
     "AnthropicLLM",
@@ -19,4 +20,5 @@ __all__ = [
     "OpenAILLM",
     "ToolCall",
     "ToolResult",
+    "VLLMLLM",
 ]

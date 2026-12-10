@@ -6,10 +6,12 @@ from .embedding_model import EmbeddingModel
 from .gemini_embedding import GeminiEmbeddingModel
 from .ollama_embedding import OllamaEmbeddingModel
 from .openai_embedding import OpenAIEmbeddingModel
+from .vllm_embedding import VLLMEmbeddingModel
 
 __all__ = [
     "EmbeddingModel",
     "GeminiEmbeddingModel",
     "OllamaEmbeddingModel",
     "OpenAIEmbeddingModel",
+    "VLLMEmbeddingModel",
 ]

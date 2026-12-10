@@ -15,8 +15,9 @@ from modulus.core.resources.embedding import (
     GeminiEmbeddingModel,
     OllamaEmbeddingModel,
     OpenAIEmbeddingModel,
+    VLLMEmbeddingModel,
 )
-from modulus.core.resources.llm import LLM, AnthropicLLM, GeminiLLM, OllamaLLM, OpenAILLM
+from modulus.core.resources.llm import LLM, VLLMLLM, AnthropicLLM, GeminiLLM, OllamaLLM, OpenAILLM
 from modulus.core.resources.provider import (
     AnthropicProvider,
     GeminiProvider,
@@ -24,6 +25,7 @@ from modulus.core.resources.provider import (
     OpenAIProvider,
     Provider,
     VertexProvider,
+    VLLMProvider,
 )
 
 
@@ -43,6 +45,7 @@ BACKENDS = {
     "ollama": Backend(OllamaProvider, OllamaLLM, OllamaEmbeddingModel, requires_api_key=False),
     "gemini": Backend(GeminiProvider, GeminiLLM, GeminiEmbeddingModel, key_env=("GEMINI_API_KEY", "GOOGLE_API_KEY")),
     "vertex": Backend(VertexProvider, GeminiLLM, GeminiEmbeddingModel, requires_api_key=False),
+    "vllm": Backend(VLLMProvider, VLLMLLM, VLLMEmbeddingModel, requires_api_key=False, key_env=("VLLM_API_KEY",)),
 }
 
 
