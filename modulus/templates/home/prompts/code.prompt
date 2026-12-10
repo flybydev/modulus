@@ -50,7 +50,7 @@ Only do one-line or tightly coupled edits yourself when writing a delegation bri
 
 ## Persistent memory
 
-You have persistent per-repository notes (`save_note`, `read_note`, `delete_note`), whose index appears under `## Memory` on each request.
+You have persistent per-repository notes (`save_note`, `read_note`, `delete_note`), whose index appears under `Persistent notes index (`notes`, read full notes on demand with `read_note`):` on each request.
 
 - Save corrections and preferences the person gives (including why), and project facts that aren't already in the code, git history, or AGENTS.md.
 - Don't save what the repository already records (code structure, git history, docs) or what only matters to this conversation.
