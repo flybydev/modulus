@@ -325,14 +325,56 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
         return _Proxy()
 
+    def _auto_limits(self) -> tuple[int, float, int]:
+        """Return (max_turns_per_hour, max_auto_cost_usd, max_agent_tasks) from [vars] or env."""
+        from modulus.core.resources.inbox import (
+            DEFAULT_MAX_AGENT_TASKS,
+            DEFAULT_MAX_AUTO_COST_USD,
+            DEFAULT_MAX_AUTO_TURNS_PER_HOUR,
+        )
+
+        proj_vars = getattr(getattr(self.deployment, "project", None), "vars", None) or {}
+
+        def _get(name: str, default: float) -> float:
+            raw = proj_vars.get(name) if isinstance(proj_vars, dict) else None
+            if raw is None:
+                raw = os.environ.get(name)
+            if raw is None or str(raw).strip() == "":
+                return default
+            try:
+                return float(raw)
+            except (TypeError, ValueError):
+                return default
+
+        turns = int(_get("AUTO_MAX_TURNS_PER_HOUR", DEFAULT_MAX_AUTO_TURNS_PER_HOUR))
+        cost = float(_get("AUTO_MAX_COST", DEFAULT_MAX_AUTO_COST_USD))
+        tasks = int(_get("MAX_AGENT_TASKS", DEFAULT_MAX_AGENT_TASKS))
+        return turns, cost, tasks
+
     def _ensure_task_inbox(self, task: Task) -> Any:
         from modulus.core.resources.inbox import TaskInbox
 
         if task.inbox is None:
-            task.inbox = TaskInbox(lambda msg, t=task: self._deliver_automatic(t, msg))
+            max_turns, max_cost, _ = self._auto_limits()
+            task.inbox = TaskInbox(
+                lambda msg, t=task: self._deliver_automatic(t, msg),
+                max_turns_per_hour=max_turns,
+                max_auto_cost=max_cost,
+            )
         return task.inbox
 
+    def _make_task_spawner(self, task: Task):
+        return lambda prompt, title="": self.start_agent_task(prompt, title=title, parent_task_id=task.id)
+
     def _deliver_automatic(self, task: Task, text: str) -> None:
+        if task.inbox is not None:
+            reason = task.inbox.check_auto_limit()
+            if reason is not None:
+                if task.inbox.mark_paused_notified():
+                    _TaskConsole(self, task).print(
+                        Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
+                    )
+                return
         hook = None
         with self._input_lock:
             if task.id not in self.tasks.tasks:
@@ -496,14 +538,27 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             elif kind == "turn":
                 task.doing = "thinking"
 
-        from modulus.core.resources.inbox import with_inbox
+        from modulus.core.resources.inbox import is_automatic, with_inbox, with_spawner
+
+        if is_automatic(text) and task.inbox is not None:
+            reason = task.inbox.check_auto_limit()
+            if reason is not None:
+                if task.inbox.mark_paused_notified():
+                    task_console.print(
+                        Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
+                    )
+                with self._input_lock:
+                    task.status = "idle"
+                    task.doing = ""
+                return event
 
         ask = self._make_task_asker(task)
         drain = lambda: self._drain_task_interjections(task)  # noqa: E731
         inbox = self._ensure_task_inbox(task) if self._on_inbox_deliver is not None else None
+        spawner = self._make_task_spawner(task) if self._on_inbox_deliver is not None else None
         task.steer_now.clear()
         try:
-            with asking(ask), steering(drain, task.steer_now), with_inbox(inbox):
+            with asking(ask), steering(drain, task.steer_now), with_inbox(inbox), with_spawner(spawner):
                 deployment.push(self.node, text, task.session_id, on_event, event)
         finally:
             task.activity = None
@@ -533,6 +588,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 task.result = (event.response or "").strip()
                 task.doing = "done"
         self._count(activity, task=task)
+        if is_automatic(text) and task.inbox is not None:
+            task.inbox.record_auto_turn(cost=activity.cost)
         waiting = self._any_task_waiting()
         with self._input_lock:
             others_running = any(t.status == "running" for t in self.tasks.tasks.values())

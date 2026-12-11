@@ -374,6 +374,9 @@ from code_tools.shell import (
     schedule_wakeup as schedule_wakeup,
 )
 from code_tools.shell import (
+    start_task as start_task,
+)
+from code_tools.shell import (
     stop_all as stop_all,
 )
 from code_tools.shell import (

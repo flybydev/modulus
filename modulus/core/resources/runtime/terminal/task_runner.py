@@ -230,6 +230,161 @@ class TaskRunnerMixin:
         thread.start()
         self.console.print(Text(f"  ⏺ [task #{tid}] started: {clip(prompt, 100)}", style="cyan"))
 
+    def start_agent_task(self, prompt: str, title: str = "", parent_task_id: int | None = None) -> int:
+        """Spawn a background task started by an agent, without stealing focus. Returns its task ID."""
+        cleaned = prompt.strip()
+        if not cleaned:
+            raise ValueError("prompt must not be empty")
+        _, _, max_agent_tasks = self._auto_limits()
+        with self._input_lock:
+            running_agent_tasks = sum(
+                1 for t in self.tasks.tasks.values()
+                if t.started_by_task is not None and t.status in ("running", "waiting")
+            )
+            if max_agent_tasks > 0 and running_agent_tasks >= max_agent_tasks:
+                raise ValueError(f"too many agent-started tasks running at once (limit {max_agent_tasks})")
+            parent_id = parent_task_id if parent_task_id is not None else self.tasks.focused
+            task_title = title.strip() or _clip_title(cleaned)
+            task = self.tasks.new(task_title)
+            task.started_by_task = parent_id
+            task.status = "running"
+            task.started = time.monotonic()
+            task.doing = "starting"
+
+        marked_prompt = f"[agent-started from task #{parent_id}] {cleaned}"
+        self._save_session_tasks()
+        _TaskConsole(self, task).print(
+            Text.assemble((f"agent #{parent_id}> ", "bold magenta"), (cleaned, ""))
+        )
+        ctx = contextvars.copy_context()
+
+        def _worker() -> None:
+            try:
+                ctx.run(self.run_request, task, marked_prompt)
+                while True:
+                    with self._input_lock:
+                        if task.status == "stopped":
+                            break
+                        next_text = task.queued.popleft() if task.queued else None
+                    if next_text is None:
+                        break
+                    if next_text.strip():
+                        q_lines = next_text.splitlines() or [next_text]
+                        _TaskConsole(self, task).print(Text("auto> " + "\n      ".join(q_lines), style="dim cyan"))
+                    next_expanded = self._pastes.expand(next_text).strip()
+                    if next_expanded:
+                        keep_going = ctx.run(self.handle, next_expanded, task=task)
+                        if not keep_going and self._textual_app is not None:
+                            try:
+                                self._textual_app.call_from_thread(self._textual_app._begin_quit)
+                            except Exception:
+                                pass
+                            return
+            except Exception as e:
+                elapsed = time.monotonic() - task.started
+                with self._input_lock:
+                    if task.status in ("running", "waiting", "idle"):
+                        task.status = "error"
+                        task.elapsed = elapsed
+                        task.error = str(e)
+                        task.doing = "error"
+                if getattr(self.reports, "_last_state", None) in ("working", "blocked"):
+                    self._update_task_reports()
+                return
+            finally:
+                if self._textual_app is not None:
+                    try:
+                        self._textual_app.post_message(self._textual_app._RefreshBottom())
+                    except Exception:
+                        pass
+
+        thread = threading.Thread(target=_worker, daemon=True, name=f"modulus-agent-task-{task.id}")
+        with self._input_lock:
+            task.thread = thread
+        thread.start()
+        return task.id
+
+    def watchers_command(self, raw_arg: str) -> None:
+        """Implement /watchers, /watchers stop <id>, and /watchers stop all."""
+        arg = raw_arg.strip()
+        parts = arg.split()
+
+        if parts and parts[0].lower() in ("stop", "cancel"):
+            if len(parts) < 2:
+                self.console.print(Text("  Usage: /watchers stop <id|all>", style="dim"))
+                return
+            target_id = parts[1].strip()
+            if target_id.lower() == "all":
+                cancelled_watchers = 0
+                stopped_tasks = 0
+                with self._input_lock:
+                    all_tasks = list(self.tasks.tasks.values())
+                for t in all_tasks:
+                    if t.inbox is not None:
+                        cancelled_watchers += t.inbox.cancel_all()
+                    if t.started_by_task is not None and t.status in ("running", "waiting"):
+                        if self.tasks.stop(t.id):
+                            stopped_tasks += 1
+                self.console.print(
+                    Text(
+                        f"  Stopped {cancelled_watchers} watcher(s) and {stopped_tasks} agent-started task(s).",
+                        style="dim",
+                    )
+                )
+                return
+
+            with self._input_lock:
+                all_tasks = list(self.tasks.tasks.values())
+            for t in all_tasks:
+                if t.inbox is not None and t.inbox.cancel(target_id):
+                    self.console.print(Text(f"  Cancelled watcher {target_id} on task #{t.id}.", style="dim"))
+                    return
+
+            tid_str = target_id.lstrip("#")
+            if tid_str.isdigit():
+                tid = int(tid_str)
+                task = self.tasks.tasks.get(tid)
+                if task is not None and task.started_by_task is not None:
+                    if task.inbox is not None:
+                        task.inbox.cancel_all()
+                    self.tasks.stop(tid)
+                    self.console.print(Text(f"  Stopped agent-started task #{tid}.", style="dim"))
+                    return
+
+            self.console.print(Text(f"  No watcher or agent-started task matched {target_id!r}.", style="dim"))
+            return
+
+        with self._input_lock:
+            all_tasks = [self.tasks.tasks[k] for k in sorted(self.tasks.tasks)]
+
+        any_found = False
+        for t in all_tasks:
+            watchers = t.inbox.list_watchers() if t.inbox is not None else []
+            paused = t.inbox.check_auto_limit() if t.inbox is not None else None
+            is_agent = t.started_by_task is not None
+            if not watchers and not paused and not is_agent:
+                continue
+            any_found = True
+            header = Text.assemble((f"  Task #{t.id}", "bold " + ACCENT), (f"  {t.title}", "dim"))
+            if is_agent:
+                header.append(f"  [agent-started by #{t.started_by_task}, {t.status}]", style="magenta")
+            if paused:
+                header.append(f"  [paused: {paused}]", style="yellow")
+            self.console.print(header)
+            for w in watchers:
+                rem = f" ({duration(w['remaining'])} left)" if w["remaining"] is not None else ""
+                self.console.print(
+                    Text.assemble(
+                        ("    ", ""),
+                        (w["id"], "bold"),
+                        (f"  {w['kind']}{rem}  ", "dim"),
+                        (w["label"] or "(no label)", ""),
+                    )
+                )
+
+        if not any_found:
+            self.console.print(Text("  No active watchers, scheduled wake-ups, or agent-started tasks.", style="dim"))
+
     def _rebuild_task_transcript(self, task: Task, records: list[Any] | None = None) -> None:
         """Rebuild a task's transcript from its conversation memory and run records."""
         if task.transcript:
@@ -412,12 +567,13 @@ class TaskRunnerMixin:
                 p_ctx: Any,
             ):
                 def _run() -> None:
-                    from modulus.core.resources.inbox import with_inbox
+                    from modulus.core.resources.inbox import with_inbox, with_spawner
 
                     p_inbox = self._ensure_task_inbox(p_task) if self._on_inbox_deliver is not None else None
+                    p_spawner = self._make_task_spawner(p_task) if self._on_inbox_deliver is not None else None
 
                     def _invoke() -> None:
-                        with asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox):
+                        with asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox), with_spawner(p_spawner):
                             deployment.resume(rec_id, p_act.on_event, p_event)
 
                     try:

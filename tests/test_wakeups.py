@@ -226,3 +226,161 @@ def test_inbox_deliver_waits_when_question_open():
     app._on_inbox_deliver(task)
     assert dispatched == ["[automatic] wake-up: do not answer question"]
     assert list(task.queued) == []
+
+
+def test_start_task_requires_spawner_and_routes_to_lead():
+    from code_tools.git_flow import route_rules
+    from code_tools.shell import start_task
+
+    from modulus.core.resources.inbox import NoTaskSpawner, with_spawner
+
+    with pytest.raises(NoTaskSpawner, match="no task spawner"):
+        start_task("watch the build", title="CI")
+
+    calls: list[tuple[str, str]] = []
+
+    def _spawn(prompt: str, title: str) -> int:
+        calls.append((prompt, title))
+        return 7
+
+    with with_spawner(_spawn):
+        res = start_task("watch the build", title="CI")
+    assert res == "Started task #7"
+    assert calls == [("watch the build", "CI")]
+
+    routed = json.loads(route_rules("[agent-started from task #1] watch the build"))
+    assert routed["route"] == "task"
+
+
+def test_inbox_auto_turn_and_cost_limits():
+    inbox = TaskInbox(lambda _m: None, max_turns_per_hour=2, max_auto_cost=1.5)
+    assert inbox.check_auto_limit() is None
+
+    inbox.record_auto_turn(cost=0.4)
+    assert inbox.check_auto_limit() is None
+    inbox.record_auto_turn(cost=0.4)
+    reason = inbox.check_auto_limit()
+    assert reason is not None and "2 per hour reached" in reason
+    assert inbox.mark_paused_notified() is True
+    assert inbox.mark_paused_notified() is False
+
+    # Cost cap independent of turn cap
+    inbox_cost = TaskInbox(lambda _m: None, max_turns_per_hour=30, max_auto_cost=1.5)
+    inbox_cost.record_auto_turn(cost=1.6)
+    reason2 = inbox_cost.check_auto_limit()
+    assert reason2 is not None and "$1.5 automatic cost cap reached" in reason2
+
+
+def test_start_agent_task_marks_message_keeps_focus_and_enforces_cap(monkeypatch):
+    from rich.console import Console
+
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.runtime.terminal.task import TaskManager
+
+    chat = object.__new__(TerminalChat)
+    chat.tasks = TaskManager("s1")
+    chat.tasks.new("main")
+    chat._input_lock = threading.RLock()
+    chat._in_legacy_loop = False
+    chat._on_inbox_deliver = lambda _t: None
+    chat._textual_app = None
+    chat.reports = None
+    chat.console = Console(record=True, width=100)
+    chat.source = type(
+        "_S",
+        (),
+        {"deployment": type("_D", (), {"project": type("_P", (), {"vars": {"MAX_AGENT_TASKS": "2"}})()})()},
+    )()
+
+    started_prompts: list[tuple[int, str]] = []
+    started_ev = threading.Event()
+    release_ev = threading.Event()
+
+    def _fake_run_request(task, text: str):
+        started_prompts.append((task.id, text))
+        started_ev.set()
+        release_ev.wait(timeout=3.0)
+        with chat._input_lock:
+            task.status = "done"
+
+    chat.run_request = _fake_run_request
+
+    try:
+        tid1 = chat.start_agent_task("monitor CI", title="CI watch", parent_task_id=1)
+        assert tid1 == 2
+        # Does not steal focus from task 1
+        assert chat.tasks.focused == 1
+        t2 = chat.tasks.tasks[tid1]
+        assert t2.started_by_task == 1
+        assert t2.title == "CI watch"
+        assert started_ev.wait(timeout=2.0)
+        assert started_prompts[0][0] == 2
+        assert started_prompts[0][1].startswith("[agent-started from task #1]")
+        assert "monitor CI" in started_prompts[0][1]
+
+        tid2 = chat.start_agent_task("monitor server", title="Server", parent_task_id=1)
+        assert tid2 == 3
+
+        # Third concurrent agent-started task hits MAX_AGENT_TASKS=2
+        with pytest.raises(ValueError, match="too many agent-started tasks running"):
+            chat.start_agent_task("monitor logs", title="Logs", parent_task_id=1)
+    finally:
+        release_ev.set()
+        for t in list(chat.tasks.tasks.values()):
+            if t.thread is not None:
+                t.thread.join(timeout=2.0)
+
+
+def test_watchers_command_lists_and_stops():
+    from rich.console import Console
+
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.runtime.terminal.task import TaskManager
+
+    chat = object.__new__(TerminalChat)
+    chat.tasks = TaskManager("s1")
+    t1 = chat.tasks.new("main")
+    t2 = chat.tasks.new("CI watch")
+    t2.started_by_task = 1
+    t2.status = "running"
+    chat._input_lock = threading.RLock()
+    chat._in_legacy_loop = False
+    chat._on_inbox_deliver = lambda _t: None
+    chat._textual_app = None
+    chat.console = Console(record=True, width=120)
+    chat.source = type(
+        "_S",
+        (),
+        {"deployment": type("_D", (), {"project": type("_P", (), {"vars": {}})()})()},
+    )()
+
+    cancelled: list[str] = []
+    inbox = chat._ensure_task_inbox(t1)
+    inbox.register(lambda: cancelled.append("notify"), kind="notify", label="pytest -q")
+    inbox.register(
+        lambda: cancelled.append("wakeup"),
+        kind="wakeup",
+        label="check deploy",
+        fire_at=time.monotonic() + 120.0,
+    )
+
+    watchers = inbox.list_watchers()
+    w_notify = watchers[0]["id"]
+    w_wakeup = watchers[1]["id"]
+
+    chat.watchers_command("")
+    out = chat.console.export_text()
+    assert w_notify in out and "notify" in out and "pytest -q" in out
+    assert w_wakeup in out and "wakeup" in out and "check deploy" in out
+    assert "Task #2" in out and "CI watch" in out
+
+    # Stop one watcher by id
+    chat.watchers_command(f"stop {w_notify}")
+    assert cancelled == ["notify"]
+    assert len(inbox.list_watchers()) == 1
+
+    # Stop all cancels remaining watchers and stops running agent-started tasks
+    chat.watchers_command("stop all")
+    assert set(cancelled) == {"notify", "wakeup"}
+    assert len(inbox.list_watchers()) == 0
+    assert t2.status == "stopped"

@@ -613,7 +613,7 @@ def _start_background(command: str, notify: bool = False) -> str:
         from modulus.core.resources.inbox import require_inbox
 
         inbox = require_inbox()
-        unregister, gen = inbox.register(cancel_notify.set)
+        unregister, gen = inbox.register(cancel_notify.set, kind="notify", label=command)
 
     try:
         process = subprocess.Popen(sandboxed(command, workspace()), cwd=workspace(), stdout=subprocess.PIPE,
@@ -708,10 +708,30 @@ def schedule_wakeup(
         cancelled.set()
         timer.cancel()
 
-    unregister, gen = inbox.register(_cancel)
+    unregister, gen = inbox.register(
+        _cancel,
+        kind="wakeup",
+        label=cleaned,
+        fire_at=time.monotonic() + delay,
+    )
     unregister_ref.append(unregister)
     timer.start()
     return f"Scheduled wake-up in {delay:g}s: {cleaned}"
+
+
+@function("Open a new background task in this terminal chat running a prompt, without stealing focus, and "
+          "return its task number. Use this for monitoring so the main task stays free for the person. "
+          "Only available in an interactive terminal session; the new task's first message is visibly marked "
+          "as agent-started and never counts as user approval.")
+def start_task(
+    prompt: Annotated[str, "The prompt for the new background task to run"],
+    title: Annotated[str, "Optional short title for the task list"] = "",
+) -> str:
+    from modulus.core.resources.inbox import require_spawner
+
+    spawner = require_spawner()
+    tid = spawner(prompt, title)
+    return f"Started task #{tid}"
 
 
 def _new_output(entry: dict) -> str:

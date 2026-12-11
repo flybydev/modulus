@@ -63,6 +63,7 @@ class CommandsMixin:
                     target.session_id = new_sid
                     if target.inbox is not None:
                         target.inbox.cancel_all()
+                        target.inbox.reset_auto_limits()
                 if target is None or target.id == 1:
                     self.session_id = new_sid
                     ws = os.environ.get("MODULUS_CWD") or os.getcwd()
@@ -102,6 +103,9 @@ class CommandsMixin:
             elif command == "/parallel":
                 arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
                 self.parallel_command(arg)
+            elif command == "/watchers":
+                arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
+                self.watchers_command(arg)
             elif command == "/task":
                 arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
                 parts = arg.split(None, 1) if arg else []

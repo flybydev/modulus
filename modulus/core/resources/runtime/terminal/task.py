@@ -57,6 +57,7 @@ class Task:
     result: str | None = None
     error: str | None = None
     inbox: Any = None
+    started_by_task: int | None = None
 
 
 class TaskManager:
