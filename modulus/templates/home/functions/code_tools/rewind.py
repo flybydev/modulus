@@ -11,7 +11,6 @@ contents differ from what modulus last wrote is left alone unless the person agr
 
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -25,11 +24,18 @@ MAX_TOTAL_BYTES = 200_000_000
 MAX_SCANNED = 5000
 
 _current: dict[Path, Path] = {}
+# The session whose request is running in each workspace
+_sessions: dict[Path, str] = {}
 
 
-def _store() -> Path:
-    session = os.environ.get("MODULUS_SESSION_ID") or "default"
-    return workspace() / ".modulus" / "rewind" / session
+def _safe(session: str | None) -> str:
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in (session or "")) or "default"
+
+
+def _store(session: str | None = None) -> Path:
+    if session is None:
+        session = _sessions.get(workspace())
+    return workspace() / ".modulus" / "rewind" / _safe(session)
 
 
 def _hash(file: Path) -> str | None:
@@ -67,10 +73,11 @@ def _hide_from_git(root: Path) -> None:
         pass
 
 
-def begin_request(at: float) -> None:
-    """A new request starts: later changes are recorded under it, and old requests are pruned."""
+def begin_request(at: float, session: str | None = None) -> None:
+    """A new request of `session` starts: later changes are recorded under it, and its old requests are pruned."""
     root = workspace()
     _hide_from_git(root)
+    _sessions[root] = _safe(session)
     folder = _store() / f"{at:020.6f}"
     folder.mkdir(parents=True, exist_ok=True)
     _save(folder, {"at": at, "files": {}})
@@ -78,8 +85,8 @@ def begin_request(at: float) -> None:
     prune()
 
 
-def _folders() -> list[Path]:
-    store = _store()
+def _folders(session: str | None = None) -> list[Path]:
+    store = _store(session)
     return sorted(p for p in store.iterdir() if p.is_dir()) if store.is_dir() else []
 
 
@@ -157,10 +164,27 @@ def _tree() -> dict[str, tuple[int, int]] | None:
 
 
 def _dirty() -> set[str]:
-    return {line[3:].split(" -> ")[-1] for line in _run(["git", "status", "--porcelain"], 30)[1].splitlines()}
+    """Paths git reports as changed. -z gives raw names (no quoting); a rename or copy is followed by its source."""
+    parts = _run(["git", "status", "--porcelain", "-z"], 30)[1].split("\0")
+    out: set[str] = set()
+    i = 0
+    while i < len(parts):
+        entry = parts[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        out.add(entry[3:])
+        if entry[0] in "RC" or entry[1] in "RC":
+            if i < len(parts):
+                out.add(parts[i])
+            i += 1
+    return out
 
 
 def before_command() -> tuple[dict, set[str]] | None:
+    # Nothing is recorded outside a request, so don't pay for the scan
+    if _current.get(workspace()) is None:
+        return None
     tree = _tree()
     return None if tree is None else (tree, _dirty())
 
@@ -191,9 +215,18 @@ def after_command(before: tuple[dict, set[str]] | None) -> None:
         wrote(file)
 
 
-def restore(since: float) -> str:
-    """Put back the files changed by requests that started at or after `since`. Returns what was done."""
-    folders = [f for f in _folders() if _manifest(f).get("at", 0) >= since]
+def covered(since: float, session: str | None = None) -> set[str]:
+    """The files the recorded requests since `since` changed."""
+    out: set[str] = set()
+    for f in _folders(session):
+        if _manifest(f).get("at", 0) >= since:
+            out |= set(_manifest(f)["files"])
+    return out
+
+
+def restore(since: float, session: str | None = None) -> str:
+    """Put back the files changed by `session`'s requests that started at or after `since`. Returns what was done."""
+    folders = [f for f in _folders(session) if _manifest(f).get("at", 0) >= since]
     if not folders:
         return ""
     root = workspace()
@@ -231,7 +264,8 @@ def restore(since: float) -> str:
             deleted.append(rel)
     for folder in folders:
         shutil.rmtree(folder, ignore_errors=True)
-    _current.pop(root, None)
+    if _current.get(root) in folders:
+        _current.pop(root, None)
     lines = []
     if restored:
         lines.append(f"Put back {len(restored)} file(s): {', '.join(restored[:10])}")
