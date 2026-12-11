@@ -1,0 +1,24 @@
+╭─────────────────────────────────╮
+│ ✻ Code                          │
+│                                 │
+│ deployment code  flows code     │
+╭────────────────────────────────── Question ──────────────────────────────────╮
+│ Run this command in /workspace?                                              │
+│                                                                              │
+│   $ python3 - <<'EOF'                                                        │
+│ line 01 of the generated script                                              │
+│ line 02 of the generated script                                              │
+│ ... 56 more lines (ctrl+o to view all)                                       │
+│ line 59 of the generated script                                              │
+│ line 60 of the generated script                                              │
+│ EOF                                                                          │
+│                                                                              │
+│ Needs your approval: `python3`                                               │
+│   1. yes                                                                     │
+│   2. yes, and don't ask again for `python3`                                  │
+│   3. yes, and always allow `python3` in this workspace                       │
+│   4. no                                                                      │
+│                                                                              │
+│ > █                                                                          │
+│ press 1-4 to choose, or type answer · enter submits                          │
+╰──────────────────────────────────────────────────────────────────────────────╯
