@@ -952,6 +952,19 @@ class ModulusTerminalApp(App[bool]):
 
         text = raw.strip()
         if not text:
+            queued_text: str | None = None
+            target = chat.tasks.current
+            with chat._input_lock:
+                if target.status != "stopped" and target.queued:
+                    queued_text = target.queued.popleft()
+            if queued_text is not None:
+                if queued_text.strip():
+                    q_lines = queued_text.splitlines() or [queued_text]
+                    self.write_transcript(Text("> " + "\n  ".join(q_lines), style="bold"))
+                expanded_q = chat._pastes.expand(queued_text).strip()
+                self._refresh_bottom()
+                self._dispatch_text(expanded_q, task=target)
+                return
             self._refresh_bottom()
             return
         expanded = chat._pastes.expand(text).strip()
@@ -1011,14 +1024,23 @@ class ModulusTerminalApp(App[bool]):
                         self.call_from_thread(self.exit, True)
                         return
             finally:
+                next_queued: str | None = None
                 with self.chat._input_lock:
                     self._busy_tasks.discard(target.id)
                     if target.status == "running":
                         target.status = "idle"
+                    if not self._user_quit and target.status != "stopped" and target.queued:
+                        next_queued = target.queued.popleft()
                 try:
                     self.post_message(self._RefreshBottom())
                 except Exception:
                     pass
+                if next_queued is not None:
+                    if next_queued.strip():
+                        q_lines = next_queued.splitlines() or [next_queued]
+                        _TaskConsole(self.chat, target).print(Text("> " + "\n  ".join(q_lines), style="bold"))
+                    expanded = self.chat._pastes.expand(next_queued).strip()
+                    self._dispatch_text(expanded, task=target)
 
         thread = threading.Thread(target=_run, daemon=True)
         with self.chat._input_lock:

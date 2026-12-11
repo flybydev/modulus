@@ -728,3 +728,109 @@ def test_restored_finished_task_elapsed_shows_real_duration_or_omits_time(tmp_pa
     assert "[done 12s]" in rendered
     assert "[done] " in rendered
     assert "[done 0s]" not in rendered
+
+
+def test_queued_message_runs_when_queued_just_as_worker_finishes(tmp_path, monkeypatch):
+    from collections import deque
+
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from modulus.core.runs import RunStore
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+
+    store = RunStore(tmp_path, "coder")
+
+    class _Dep:
+        name = "coder"
+        run_store = store
+
+        def new_event(self, node):
+            return SimpleNamespace(cancel=threading.Event(), max_cost=None, error=None, response=None)
+
+    handled: list[str] = []
+    done_event = threading.Event()
+
+    chat = TerminalChat(SimpleNamespace(deployment=_Dep()), node="chat")
+
+    def _fake_handle(msg, task=None):
+        handled.append(msg)
+        if len(handled) >= 2:
+            done_event.set()
+        return True
+
+    chat.handle = _fake_handle
+    app = ModulusTerminalApp(chat)
+    app.write_transcript = lambda *a, **kw: None
+    app._refresh_bottom = lambda *a, **kw: None
+    app.post_message = lambda *a, **kw: None
+
+    task = chat.tasks.current
+
+    # Simulate a message being queued right after the drain loop sees an empty
+    # queue, just before finally clears _busy_tasks.
+    class _RacyDeque(deque):
+        def __init__(self):
+            super().__init__()
+            self._injected = False
+
+        def __bool__(self):
+            if not self._injected and len(handled) == 1:
+                self._injected = True
+                self.append("second")
+                return False
+            return len(self) > 0
+
+    task.queued = _RacyDeque()
+    app._dispatch_text("first", task=task)
+
+    assert done_event.wait(timeout=2.0), f"queued message never ran; handled={handled}, queued={list(task.queued)}"
+    assert handled == ["first", "second"]
+    assert list(task.queued) == []
+
+
+def test_idle_enter_runs_queued_message_for_idle_task(tmp_path, monkeypatch):
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from modulus.core.runs import RunStore
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+
+    store = RunStore(tmp_path, "coder")
+
+    class _Dep:
+        name = "coder"
+        run_store = store
+
+        def new_event(self, node):
+            return SimpleNamespace(cancel=threading.Event(), max_cost=None, error=None, response=None)
+
+    handled: list[str] = []
+    done_event = threading.Event()
+
+    chat = TerminalChat(SimpleNamespace(deployment=_Dep()), node="chat")
+
+    def _fake_handle(msg, task=None):
+        handled.append(msg)
+        done_event.set()
+        return True
+
+    chat.handle = _fake_handle
+    app = ModulusTerminalApp(chat)
+    app.write_transcript = lambda *a, **kw: None
+    app._refresh_bottom = lambda *a, **kw: None
+    app.post_message = lambda *a, **kw: None
+
+    task = chat.tasks.current
+    task.queued.append("queued-while-idle")
+    chat._draft = ""
+
+    app._handle_idle_enter()
+
+    assert done_event.wait(timeout=2.0), f"queued message never ran; handled={handled}, queued={list(task.queued)}"
+    assert handled == ["queued-while-idle"]
+    assert list(task.queued) == []
+
+
