@@ -1,0 +1,24 @@
+╭──────────────────────────────────╮
+│ ✻ Modulus Code                   │
+│                                  │
+│ deployment coder  flows code     │
+│ agents coder · claude-sonnet-4-6 │
+│ project /workspace               │
+╰──────────────────────────────────╯
+  /help for commands · ctrl+c pauses a reply · ctrl+d quits
+
+  This chat: $0.18 over 3 replies · 48.2k tokens sent, 3.4k written
+    code                $0.15   82%
+    explore           $0.0325   18%
+  By task:
+    #1 implement feature            $0.14  (2 replies)
+    #2 review diff                $0.0425  (1 reply)
+
+────────────────────────────────────────────────────────────────────────────────
+> █
+────────────────────────────────────────────────────────────────────────────────
+enter sends · shift+enter newline · alt+←/→ switch task · ↓ tasks · /help
+commands · ctrl+d quits
+  tasks:
+    ○ #1 [idle] implement feature [focused]
+    ○ #2 [idle] review diff

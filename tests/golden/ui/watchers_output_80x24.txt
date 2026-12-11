@@ -1,0 +1,24 @@
+╭──────────────────────────────────╮
+│ ✻ Modulus Code                   │
+│                                  │
+│ deployment coder  flows code     │
+│ agents coder · claude-sonnet-4-6 │
+│ project /workspace               │
+╰──────────────────────────────────╯
+  /help for commands · ctrl+c pauses a reply · ctrl+d quits
+
+  Task #1  main task
+    w1  timer (1m 30s left)  check build status
+    w2  notify  pytest -q
+  Task #2  monitor deploy  [agent-started by #1, running]
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+> █
+────────────────────────────────────────────────────────────────────────────────
+enter sends · shift+enter newline · alt+←/→ switch task · ↓ tasks · /help
+commands · ctrl+d quits
+  tasks:
+    ○ #1 [idle] main task [focused]
+    ● #2 [running 20s] monitor deploy

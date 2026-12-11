@@ -1,0 +1,24 @@
+╭──────────────────────────────────╮
+│ ✻ Modulus Code                   │
+│                                  │
+│ deployment coder  flows code     │
+│ agents coder · claude-sonnet-4-6 │
+│ project /workspace               │
+╰──────────────────────────────────╯
+  /help for commands · ctrl+c pauses a reply · ctrl+d quits
+
+
+
+
+
+
+
+
+
+⠋ code is running run_tests tests/test_ui_contract.py  5s
+  15s · turn 2/25 · context 24.0k · ↑ 12.4k sent · ↓ 850 · $0.0412 · ctrl+c to
+stop
+────────────────────────────────────────────────────────────────────────────────
+> █
+────────────────────────────────────────────────────────────────────────────────
+enter queues message · ctrl+o sends now · ctrl+c stops reply

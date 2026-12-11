@@ -66,32 +66,6 @@ def _export_screen_text(app) -> str:
     return c.export_text()
 
 
-@pytest.mark.parametrize("size", [(80, 24), (120, 36), (160, 45)])
-def test_textual_chat_banner_and_idle_chrome_match_baseline(size):
-    w, h = size
-
-    async def _run():
-        chat = _make_demo_chat(w, h)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
-            screen_txt = _export_screen_text(app)
-            assert "Modulus Code" in screen_txt
-            assert "deployment coder" in screen_txt
-            assert "claude-sonnet-4-6" in screen_txt
-            assert "/help for commands" in screen_txt
-            assert ">" in screen_txt
-            assert "enter sends" in screen_txt
-
-            # Type text and verify it appears in the docked input chrome
-            await pilot.press("h", "i")
-            await pilot.pause(0.05)
-            screen_txt2 = _export_screen_text(app)
-            assert "> hi" in screen_txt2
-
-    _run_with_timeout(_run)
-
-
 def test_textual_btw_and_parallel_views():
     async def _run():
         chat = _make_demo_chat(120, 36)

@@ -1,0 +1,24 @@
+╭──────────────────────────────────╮
+│ ✻ Modulus Code                   │
+│                                  │
+│ deployment coder  flows code     │
+│ agents coder · claude-sonnet-4-6 │
+│ project /workspace               │
+╰──────────────────────────────────╯
+  /help for commands · ctrl+c pauses a reply · ctrl+d quits
+
+
+
+
+
+╭────────────────────────────────── Question ──────────────────────────────────╮
+│ Allow running shell command?                                                 │
+│   git push origin main                                                       │
+│   1. Yes, run it                                                             │
+│   2. Always allow for this session                                           │
+│   3. No, skip it                                                             │
+│   4. No, and tell the agent what to do instead                               │
+│                                                                              │
+│ > █                                                                          │
+│ press 1-4 to choose, or type answer · enter submits                          │
+╰──────────────────────────────────────────────────────────────────────────────╯

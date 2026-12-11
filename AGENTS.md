@@ -117,9 +117,10 @@ cd examples/memory && modulus verify      # check a project without running it
   `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,
   `test_terminal_input.py`, `test_terminal_commands.py`, `test_terminal_parallel.py`,
   `test_terminal_tasks.py`, `test_terminal_btw.py`, `test_dashboard.py` (with shared helpers in `tests/tui_helpers.py`),
-  `test_textual_ui.py`, `test_watchdog.py`, `test_critical_fixes.py`,
+  `test_textual_ui.py`, `test_ui_contract.py` (with `tests/golden/ui/`), `test_watchdog.py`, `test_critical_fixes.py`,
   `test_crash.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
   `test_skills.py`, `test_gemini.py`, `test_anthropic.py`, `test_conventions.py`.
+- UI and command-surface contract goldens live in `tests/golden/ui/` (tested by `tests/test_ui_contract.py`). Run `MODULUS_UPDATE_GOLDENS=1 .venv/bin/python -m pytest tests/test_ui_contract.py` to rewrite them after an intentional UI, command, keybinding, route, or tool-schema change. Any golden diff must be deliberate and explained in the commit message.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
 - The `modulus` command on a developer's machine may be installed into a different Python than

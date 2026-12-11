@@ -1,0 +1,40 @@
+╭──────────────────────────────────╮
+│ ✻ Modulus Code                   │
+│                                  │
+│ deployment coder  flows code     │
+│ agents coder · claude-sonnet-4-6 │
+│ project /workspace               │
+╰──────────────────────────────────╯
+  /help for commands · ctrl+c pauses a reply · ctrl+d quits
+
+  /workspace/.modulus/notes
+    release_checklist (project) — Always run scripts/check.sh before tagging
+    no_emojis (feedback) — Keep prose plain with no emojis
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> █
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+enter sends · shift+enter newline · /help commands · ctrl+d quits

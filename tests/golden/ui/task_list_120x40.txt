@@ -1,0 +1,40 @@
+╭──────────────────────────────────╮
+│ ✻ Modulus Code                   │
+│                                  │
+│ deployment coder  flows code     │
+│ agents coder · claude-sonnet-4-6 │
+│ project /workspace               │
+╰──────────────────────────────────╯
+  /help for commands · ctrl+c pauses a reply · ctrl+d quits
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> █
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+enter sends · shift+enter newline · alt+←/→ switch task · ↓ tasks · /help commands · ctrl+d quits
+  tasks:
+    ● #1 [running 42s · Running pytest] implement parser [focused]
+    ✓ #2 [done 18s] fix lint
+    ? #3 [needs approval] deploy staging
+    ● #4 [running 12s · Polling status] watch ci build

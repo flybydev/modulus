@@ -1,0 +1,24 @@
+╭──────────────────────────────────╮
+│ ✻ Modulus Code                   │
+│                                  │
+│ deployment coder  flows code     │
+│ agents coder · claude-sonnet-4-6 │
+│ project /workspace               │
+╰──────────────────────────────────╯
+  /help for commands · ctrl+c pauses a reply · ctrl+d quits
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+> █
+────────────────────────────────────────────────────────────────────────────────
+enter sends · shift+enter newline · /help commands · ctrl+d quits
+╭──────────────────  what port does the editor run on? (0s) ───────────────────╮
+│ Port 8765 by default.                                                        │
+╰─────────────────────────────── esc to dismiss ───────────────────────────────╯
