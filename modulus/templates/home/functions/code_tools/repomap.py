@@ -12,6 +12,7 @@ and size in .modulus/repo_map.json, so a second call only re-reads what changed.
 """
 import ast
 import json
+import math
 import re
 import subprocess
 from pathlib import Path
@@ -29,7 +30,17 @@ MAX_SIGNATURE = 110
 MAX_DEFS_PER_FILE = 40
 # A name defined in more files than this (main, run, setup) says nothing about which file is meant
 MAX_DEFINERS = 4
-BRIEF_TOKENS = 1000
+BRIEF_TOKENS = 1500
+BRIEF_FILES = 50
+BRIEF_NAMES = 6
+# Method and function names so common that mentioning one says nothing about which file is meant
+COMMON_NAMES = {"print", "next", "stop", "clear", "save", "set", "get", "run", "start", "close", "open", "read",
+                "write", "send", "load", "dump", "add", "remove", "delete", "update", "reset", "copy", "keys",
+                "values", "items", "pop", "push", "append", "extend", "insert", "find", "main", "setup", "init",
+                "test", "name", "type", "format", "parse", "build", "call", "apply", "check", "create", "handle",
+                "render", "show", "hide", "wait", "emit", "put", "post", "map", "filter", "sort", "join", "split",
+                "strip", "index", "count", "size", "length", "data", "value", "key", "name", "result", "error",
+                "log", "info", "debug", "warn", "enter", "exit", "step", "done", "put", "cancel", "flush", "kill"}
 
 VENDORED = {"vendor", "vendors", "third_party", "thirdparty", "site-packages", "bower_components", "Pods", "out",
             "coverage", ".gradle", ".cache", ".venv", "venv", "env", ".eggs"}
@@ -194,25 +205,33 @@ def recent_files(root: Path) -> set[str]:
     return changed
 
 
-def build_graph(files: dict[str, dict]) -> tuple[dict[str, set[str]], dict[str, dict[str, int]]]:
-    """(name -> files defining it, file -> {file it mentions names from: how many names})."""
+def _is_test(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return bool(re.search(r"(^|/)(tests?|spec|__tests__)/", path) or name.startswith("test_") or re.search(r"[._]test\.\w+$|\.spec\.\w+$", name))
+
+
+def build_graph(files: dict[str, dict]) -> tuple[dict[str, set[str]], dict[str, dict[str, float]]]:
+    """(name -> files defining it, file -> {file it mentions names from: summed specificity of those names})."""
     definers: dict[str, set[str]] = {}
     for path, info in files.items():
-        for _, _, name in info["defs"]:
-            if len(name) >= 3 and not (name.startswith("__") and name.endswith("__")):
+        for depth, _, name in info["defs"]:
+            if len(name) >= 3 and not (name.startswith("__") and name.endswith("__")) and name not in COMMON_NAMES:
                 definers.setdefault(name, set()).add(path)
-    edges: dict[str, dict[str, int]] = {path: {} for path in files}
+    edges: dict[str, dict[str, float]] = {path: {} for path in files}
+    total = len(files)
     for path, info in files.items():
         for word in info["words"]:
             owners = definers.get(word)
             if owners and len(owners) <= MAX_DEFINERS:
+                # Rare names say more about which file is meant (an inverse-frequency weight, as aider does)
+                weight = math.log(1 + total / len(owners)) * (0.25 if _is_test(path) else 1.0)
                 for owner in owners:
                     if owner != path:
-                        edges[path][owner] = edges[path].get(owner, 0) + 1
+                        edges[path][owner] = edges[path].get(owner, 0.0) + weight
     return definers, edges
 
 
-def rank(files: dict[str, dict], edges: dict[str, dict[str, int]], focus: set[str], recent: set[str]) -> dict[str, float]:
+def rank(files: dict[str, dict], edges: dict[str, dict[str, float]], focus: set[str], recent: set[str]) -> dict[str, float]:
     """PageRank over "mentions names defined in", with the focus files as where the walk restarts, then boosts."""
     paths = list(files)
     if not paths:
@@ -232,7 +251,7 @@ def rank(files: dict[str, dict], edges: dict[str, dict[str, int]], focus: set[st
         share = 0.85 * spare / len(paths)
         score = {p: fresh[p] + share for p in paths}
     top = max(score.values()) or 1.0
-    ranked = {p: score[p] / top for p in paths}
+    ranked = {p: score[p] / top * (0.3 if _is_test(p) else 1.0) for p in paths}
     neighbors: set[str] = set()
     for p in focus:
         neighbors |= set(edges.get(p, {}))
@@ -265,51 +284,74 @@ def _tokens(text: str) -> int:
     return (len(text) + 3) // 4
 
 
-def render(files: dict[str, dict], ranked: dict[str, float], max_tokens: int) -> str:
-    """Files from the highest rank down, each with its symbols, until the token cap; whole files only, except
-    that the last one that fits may lose its tail."""
-    lines: list[str] = []
-    used = 0
-    shown = 0
+def _visible(info: dict) -> list:
+    return [d for d in info["defs"] if not (d[0] > 0 and d[2].startswith("_") and not d[2].startswith("__"))]
+
+
+def _full(path: str, info: dict, methods: bool = True) -> str:
+    defs = [d for d in _visible(info) if methods or d[0] == 0]
+    block = [path + ":" if defs else path]
+    for depth, signature, _ in defs[:MAX_DEFS_PER_FILE]:
+        block.append("  " + "  " * depth + signature)
+    if len(defs) > MAX_DEFS_PER_FILE:
+        block.append(f"  ... {len(defs) - MAX_DEFS_PER_FILE} more")
+    return "\n".join(block)
+
+
+def _compact(path: str, info: dict) -> str:
+    """One line: the path and the names of its top-level classes and functions."""
+    top = [d[2] for d in info["defs"] if d[0] == 0 and not d[2].startswith("_")]
+    if not top:
+        return path
+    more = f", +{len(top) - BRIEF_NAMES}" if len(top) > BRIEF_NAMES else ""
+    return f"{path}: {', '.join(top[:BRIEF_NAMES])}{more}"[:140]
+
+
+def render(files: dict[str, dict], ranked: dict[str, float], max_tokens: int, brief: bool = False) -> str:
+    """Files from the highest rank down within the token cap. Detail goes before files: every file that fits
+    gets a one-line entry, then the best-ranked ones are upgraded to top-level signatures and then to
+    signatures with methods while room is left. A brief stops at BRIEF_FILES and stays one line each."""
     order = sorted(ranked, key=lambda p: (-ranked[p], p))
+    if brief:
+        order = order[:BRIEF_FILES]
+    level = {}
+    text = {}
+    used = 0
     for path in order:
-        defs = [d for d in files[path]["defs"] if not (d[0] > 0 and d[2].startswith("_") and not d[2].startswith("__"))]
-        block = [path + ":" if defs else path]
-        for depth, signature, _ in defs[:MAX_DEFS_PER_FILE]:
-            block.append("  " + "  " * depth + signature)
-        if len(defs) > MAX_DEFS_PER_FILE:
-            block.append(f"  ... {len(defs) - MAX_DEFS_PER_FILE} more")
-        cost = _tokens("\n".join(block) + "\n")
+        line = _compact(path, files[path])
+        cost = _tokens(line + "\n")
         if used + cost > max_tokens:
-            room = max_tokens - used
-            if room < 40:
-                break
-            kept, spent = [], 0
-            for line in block:
-                spent += _tokens(line + "\n")
-                if spent > room:
-                    break
-                kept.append(line)
-            lines.extend(kept)
-            shown += 1
             break
-        lines.extend(block)
+        level[path] = 0
+        text[path] = line
         used += cost
-        shown += 1
-    left = len(order) - shown
+    shown = [p for p in order if p in level]
+    if not brief:
+        for depth_level, methods in ((2, True), (1, False)):
+            for path in shown:
+                if level[path] >= depth_level:
+                    continue
+                block = _full(path, files[path], methods)
+                extra = _tokens(block + "\n") - _tokens(text[path] + "\n")
+                if used + extra <= max_tokens:
+                    text[path], level[path] = block, depth_level
+                    used += extra
+    lines = [text[p] for p in shown]
+    left = len(ranked) - len(shown)
     if left > 0:
-        lines.append(f"[{left} more files not shown: raise max_tokens or pass focus]")
+        lines.append(f"[{left} more files not shown: use repo_map with focus or a larger max_tokens]" if brief
+                     else f"[{left} more files not shown: raise max_tokens or pass focus]")
     return "\n".join(lines)
 
 
-def build_map(max_tokens: int, focus: list[str] | None = None) -> str:
+def build_map(max_tokens: int, focus: list[str] | None = None, brief: bool = False) -> str:
     root = workspace()
     files = analyze(root, candidate_files(root))
     if not files:
         return "No files found."
     definers, edges = build_graph(files)
     ranked = rank(files, edges, resolve_focus(focus or [], files, definers), recent_files(root))
-    return render(files, ranked, max(100, max_tokens))
+    return render(files, ranked, max(100, max_tokens), brief)
 
 
 @function("A ranked outline of the repository: its most important files and their top-level classes, functions and "
@@ -330,8 +372,8 @@ def repo_map_brief() -> str:
     root = workspace()
     if root not in _brief:
         try:
-            body = build_map(BRIEF_TOKENS)
+            body = build_map(BRIEF_TOKENS, brief=True)
         except Exception:
             body = ""
-        _brief[root] = f"## Repository map\nThe most referenced files and their symbols; use repo_map for more.\n{body}" if body and body != "No files found." else ""
+        _brief[root] = f"## Repository map\nThe most referenced files, with their top-level classes and functions; use repo_map for details.\n{body}" if body and body != "No files found." else ""
     return _brief[root]

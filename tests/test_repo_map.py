@@ -162,3 +162,36 @@ def test_environment_grows_by_no_more_than_the_cap(rm, repo):
     assert "## Repository map" in with_map and "## Repository map" not in without
     growth = (len(with_map) - len(without)) // 4
     assert 0 < growth <= rm.BRIEF_TOKENS + 60
+
+
+def test_common_method_names_do_not_outrank_a_specifically_imported_module(rm, repo):
+    noisy = "".join(f"class C{i}:\n    def print(self): pass\n    def next(self): pass\n    def clear(self): pass\n" for i in range(3))
+    make(repo, {"noisy.py": noisy, "core.py": "def specific_central_thing():\n    pass\n",
+                **{f"user{i}.py": f"def use{i}(x):\n    x.print(); x.next(); x.clear()\n    specific_central_thing()\n" for i in range(6)},
+                **{f"other{i}.py": "class K:\n    def print(self): pass\n    def next(self): pass\n    def clear(self): pass\n" for i in range(2)}})
+    out = code("repo_map")()
+    assert out.index("core.py") < out.index("noisy.py")
+
+
+def test_brief_is_breadth_first_within_the_cap(rm, repo):
+    make(repo, {f"pkg{i % 10}/mod{i}.py": f"class Thing{i}:\n    def method(self, a): pass\n\ndef helper_{i}(a):\n    pass\n"
+                for i in range(300)})
+    brief = rm.repo_map_brief()
+    files = [line for line in brief.splitlines() if ".py" in line and not line.startswith("##")]
+    assert len(files) >= 40 and len(brief) // 4 <= rm.BRIEF_TOKENS + 60
+    assert "def " not in brief and "method" not in brief and "use repo_map" in brief
+
+
+def test_detail_drops_before_files(rm, repo):
+    make(repo, {f"m{i}.py": "".join(f"def function_number_{i}_{j}(argument):\n    pass\n" for j in range(20)) for i in range(30)})
+    def shown(out):
+        return sum(1 for line in out.splitlines() if line.startswith("m") and ".py" in line)
+
+    full = code("repo_map")(max_tokens=20000)
+    small = code("repo_map")(max_tokens=300)
+    tight = code("repo_map")(max_tokens=1400)
+    assert shown(full) == 30 and full.count("def ") >= 600
+    # 300 tokens could hold only a few files with signatures; instead many files appear, without signatures
+    assert shown(small) >= 5 and "def " not in small
+    # at 1400 every file is still listed, with fewer signatures than the full map
+    assert shown(tight) == 30 and 0 < tight.count("def ") < full.count("def ")
