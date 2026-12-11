@@ -298,7 +298,8 @@ class Flow:
                         previous = last_output.get(name) if step.params.get("previous_answer", True) else None
                         resume = conversations.get(name) if step.params.get("keep_context") else None
                         reply = self._run_agent(ran, step, input_text, inbox, previous, session_id,
-                                                query, watched, where, cancel, budget, resume)
+                                                query, watched, where, cancel, budget, resume,
+                                                checkpoint.agent(name) if checkpoint is not None and hasattr(checkpoint, "agent") else None)
                         if step.params.get("keep_context") and ran.last_conversation is not None:
                             conversations[name] = ran.last_conversation
                     elif step.is_flow:
@@ -591,7 +592,7 @@ class Flow:
     def _run_agent(self, agent: Agent, step: StepConfig, input_text: str, inbox: list[Arrival],
                    previous: str | None, session_id: str | None, query: str, emit, where,
                    cancel: threading.Event | None = None, budget: Budget | None = None,
-                   resume: Conversation | None = None) -> str:
+                   resume: Conversation | None = None, checkpoint=None) -> str:
         # Carrying on: it has the request and its own work already, so it gets only what's new
         message = self._feedback(inbox) if resume is not None else self._compose(input_text, inbox, previous)
         # Only when someone is watching: it also makes the agent stream its reply
@@ -601,7 +602,8 @@ class Flow:
         agent.parent_budget = budget
         try:
             return agent.message(message, injected_prompt=route_prompt(step.routes) or "", session_id=session_id,
-                                 query=query, save=False, timeout=step.timeout, resume=resume)
+                                 query=query, save=False, timeout=step.timeout, resume=resume,
+                                 checkpoint=checkpoint)
         finally:
             agent.on_event = None
             agent.cancel = None

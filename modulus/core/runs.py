@@ -141,22 +141,27 @@ class RunRecord:
 class Checkpoint:
     """Where one flow of a run saves its progress, and finds it again."""
 
-    def __init__(self, record: RunRecord, key: str):
+    def __init__(self, record: RunRecord, key: str, section: str = "flows"):
         self.record = record
         self.key = key
+        self.section = section
 
     def load(self) -> dict[str, Any] | None:
-        return self.record.data.setdefault("flows", {}).get(self.key)
+        return self.record.data.setdefault(self.section, {}).get(self.key)
 
     def save(self, state: dict[str, Any]) -> None:
         # A snapshot: the flow goes on changing its lists after this
         state = json.loads(json.dumps(state, ensure_ascii=False, default=str))
-        self.record.data.setdefault("flows", {})[self.key] = state
+        self.record.data.setdefault(self.section, {})[self.key] = state
         self.record.save()
 
     def child(self, step: str) -> Checkpoint:
         """The checkpoint of the flow a flow step runs."""
         return Checkpoint(self.record, f"{self.key}/{step}")
+
+    def agent(self, step: str) -> Checkpoint:
+        """Where the agent a step runs saves its progress inside the request (kept apart from the flows')."""
+        return Checkpoint(self.record, f"{self.key}/{step}", "agent_steps")
 
 
 class RunStore:
