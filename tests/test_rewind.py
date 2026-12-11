@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """/rewind and the code snapshots behind it."""
 
+import contextlib
 import io
 import time
 from types import SimpleNamespace
@@ -135,31 +136,57 @@ def _git(cwd, *args):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
-def _worktree_request(repo, tmp_path, name, session, task, edits):
-    """One code-flow request in a temporary worktree: edit there, commit, merge to the origin, drop the worktree."""
-    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
-    from modulus.core.session_bus import with_session_context
+class _Task:
+    """One code-flow request in its own temporary worktree, which can be entered, left and re-entered so
+    two requests can be in flight at once, as two chat tasks are."""
 
-    branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-    wt = tmp_path / name
-    _git(repo, "worktree", "add", "-b", f"flow-{name}", str(wt))
-    tokens = [(ORIGIN_WORKSPACE, ORIGIN_WORKSPACE.set(str(repo))), (ORIGIN_BRANCH, ORIGIN_BRANCH.set(branch)),
-              (WORKSPACE_OVERRIDE, WORKSPACE_OVERRIDE.set(str(wt)))]
-    started = time.time()
-    try:
-        with with_session_context(session, task, str(repo)):
-            _request(repo)
-            for path, old, new in edits:
-                code("read_file")(path)
-                code("edit_file")(path, old, new)
-            _git(wt, "add", "-A")
-            _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", name)
+    def __init__(self, repo, tmp_path, name, session, task):
+        self.repo, self.name, self.session, self.task = repo, name, session, task
+        self.wt = tmp_path / name
+        self.branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        _git(repo, "worktree", "add", "-b", f"flow-{name}", str(self.wt))
+        self.started = 0.0
+
+    @contextlib.contextmanager
+    def active(self):
+        from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+        from modulus.core.session_bus import with_session_context
+
+        tokens = [(ORIGIN_WORKSPACE, ORIGIN_WORKSPACE.set(str(self.repo))), (ORIGIN_BRANCH, ORIGIN_BRANCH.set(self.branch)),
+                  (WORKSPACE_OVERRIDE, WORKSPACE_OVERRIDE.set(str(self.wt)))]
+        try:
+            with with_session_context(self.session, self.task, str(self.repo)):
+                yield
+        finally:
+            for var, token in reversed(tokens):
+                var.reset(token)
+
+    def begin(self):
+        with self.active():
+            self.started = time.time()
+            _request(self.repo)
+
+    def edit(self, path, old, new):
+        with self.active():
+            code("read_file")(path)
+            code("edit_file")(path, old, new)
+
+    def merge(self):
+        with self.active():
+            _git(self.wt, "add", "-A")
+            _git(self.wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", self.name)
             assert "erged" in code("merge_to_origin")()
-    finally:
-        for var, token in reversed(tokens):
-            var.reset(token)
-        _git(repo, "worktree", "remove", "--force", str(wt))
-    return started
+        _git(self.repo, "worktree", "remove", "--force", str(self.wt))
+
+
+def _worktree_request(repo, tmp_path, name, session, task, edits):
+    """A whole request in a worktree: edit there, commit, merge to the origin, drop the worktree."""
+    one = _Task(repo, tmp_path, name, session, task)
+    one.begin()
+    for path, old, new in edits:
+        one.edit(path, old, new)
+    one.merge()
+    return one.started
 
 
 def _two_file_repo(repo):
@@ -168,34 +195,32 @@ def _two_file_repo(repo):
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "other")
 
 
-def test_undo_and_rewind_restore_the_origin_after_a_worktree_merge(repo, tmp_path, monkeypatch):
+def test_undo_and_rewind_restore_the_origin_after_a_worktree_merge(repo, tmp_path):
     import sys
-    session = "s1"
-    _worktree_request(repo, tmp_path, "one", session, 1, [("pkg/calc.py", "a - b", "a + b")])
+
+    from modulus.core.session_bus import with_session_context
+    _worktree_request(repo, tmp_path, "one", "s1", 1, [("pkg/calc.py", "a - b", "a + b")])
     assert "a + b" in (repo / "pkg/calc.py").read_text()
     history = _git(repo, "log", "--oneline")
     module = sys.modules["code_tools.rewind"]
-    from modulus.core.session_bus import with_session_context
-    with with_session_context(session, 1, str(repo)):
+    with with_session_context("s1", 1, str(repo)):
         said = module.restore(0)
     assert "a - b" in (repo / "pkg/calc.py").read_text()
     assert "merged as a commit" in said and "Put back 1 file" in said
     assert _git(repo, "log", "--oneline") == history  # history is never rewritten
 
 
-def test_chat_undo_and_rewind_use_the_real_hook(repo, tmp_path, monkeypatch):
-    session_files = repo / "pkg/calc.py"
-    chat, memory, out = _chat(tmp_path, monkeypatch, hook="functions/undo.put_back")
-    (tmp_path / "functions/undo.py").write_text(
-        "from code_tools.rewind import restore\n\ndef put_back(since):\n    return restore(since)\n")
-    code("baseline")  # puts code_tools on the path
+def test_chat_undo_and_rewind_use_the_deployments_real_hook(repo, tmp_path, monkeypatch):
+    from tests.test_code import HOME_TEMPLATE
+    path = repo / "pkg/calc.py"
+    chat, memory, out = _chat(tmp_path, monkeypatch, hook=f"{HOME_TEMPLATE}/functions/code.undo")
     chat.send("one")
     task = chat._active_task(None)
     _worktree_request(repo, tmp_path, "w1", chat.session_id, task.id, [("pkg/calc.py", "a - b", "a + b")])
     task.requests[-1]["started"] = 0.0
-    assert "a + b" in session_files.read_text()
+    assert "a + b" in path.read_text()
     chat.undo(task=task)
-    assert "a - b" in session_files.read_text()
+    assert "a - b" in path.read_text()
     assert "merged as a commit" in out.getvalue()
     # The person commits the put-back files, then /rewind goes through the same hook
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-am", "undo")
@@ -203,25 +228,69 @@ def test_chat_undo_and_rewind_use_the_real_hook(repo, tmp_path, monkeypatch):
     chat.send("two")
     task.requests[-1]["started"] = 0.0
     chat.rewind(task, len(task.requests) - 1, "code")
-    assert "a - b" in session_files.read_text()
+    assert "a - b" in path.read_text()
 
 
-def test_rewinding_one_task_leaves_the_other_tasks_files(repo, tmp_path):
+def test_two_tasks_in_flight_rewinding_one_leaves_the_other(repo, tmp_path):
     import sys
 
     from modulus.core.session_bus import with_session_context
     _two_file_repo(repo)
-    start_one = _worktree_request(repo, tmp_path, "t1", "s1", 1, [("pkg/calc.py", "a - b", "a + b")])
-    _worktree_request(repo, tmp_path, "t2", "s1", 2, [("pkg/other.py", "v = 1", "v = 2")])
+    one = _Task(repo, tmp_path, "t1", "s1", 1)
+    two = _Task(repo, tmp_path, "t2", "s1", 2)
+    one.begin()
+    two.begin()
+    one.edit("pkg/calc.py", "a - b", "a + b")
+    two.edit("pkg/other.py", "v = 1", "v = 2")
+    one.merge()
+    two.merge()
     module = sys.modules["code_tools.rewind"]
-    # Task 1 rewinds to before its request, which is also before task 2's
+    # Task 1 rewinds to before both requests started
     with with_session_context("s1", 1, str(repo)):
-        module.restore(start_one)
+        module.restore(one.started)
     assert "a - b" in (repo / "pkg/calc.py").read_text()
     assert "v = 2" in (repo / "pkg/other.py").read_text()
     with with_session_context("s1", 2, str(repo)):
         assert "Put back 1 file" in module.restore(0)
     assert "v = 1" in (repo / "pkg/other.py").read_text()
+
+
+def test_undo_in_one_workspace_leaves_another_tasks_changes(repo):
+    from modulus.core.session_bus import with_session_context
+    code("baseline")
+    with with_session_context("s1", 1, str(repo)):
+        started = time.time()
+        _request(repo)
+    with with_session_context("s1", 2, str(repo)):
+        _request(repo)
+        code("write_file")("pkg/two.py", "t = 2\n")
+    with with_session_context("s1", 1, str(repo)):
+        code("write_file")("pkg/one.py", "t = 1\n")
+        code("undo")(started, "s1")
+    assert not (repo / "pkg/one.py").exists()
+    assert (repo / "pkg/two.py").exists()
+
+
+def test_old_snapshots_across_sessions_stay_capped(repo, monkeypatch):
+    import sys
+
+    from modulus.core.session_bus import with_session_context
+    code("baseline")
+    module = sys.modules["code_tools.rewind"]
+    monkeypatch.setattr(module, "MAX_TOTAL_BYTES", 1)
+    legacy = repo / ".modulus/rewind/00000000000000001.000000"
+    legacy.mkdir(parents=True)
+    (legacy / "manifest.json").write_text("{}")
+    for n in range(6):
+        with with_session_context(f"s{n}", 1, str(repo)):
+            module.begin_request(time.time() + n)
+            code("write_file")("pkg/a.py", "y" * 60)
+    module._current.clear()
+    module.prune()
+    left = [p for p in (repo / ".modulus/rewind").glob("*/*/*") if p.is_dir()]
+    assert len(left) < 6
+    assert sum(module._size(p) for p in left) <= 1 + module._size(left[0])
+    assert not legacy.exists()
 
 
 def test_sessions_do_not_rewind_each_other(repo):
