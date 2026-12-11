@@ -837,3 +837,25 @@ def test_modulus_code_subcommand_is_removed():
     help_result = CliRunner().invoke(app, ["--help"])
     assert help_result.exit_code == 0
     assert "\n  code " not in help_result.output
+
+
+def test_home_template_agent_tools_match_defined_blocks():
+    import tomllib
+
+    agents_dir = Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "agents"
+    agent_files = sorted(agents_dir.glob("*.toml"))
+    assert agent_files
+
+    unlisted: list[str] = []
+    missing_block: list[str] = []
+    for path in agent_files:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        defined = set((data.get("tool") or {}).keys())
+        listed = set((data.get("agent") or {}).get("tools") or [])
+        for name in sorted(defined - listed):
+            unlisted.append(f"{path.name}: [tool.{name}] is defined but not listed in [agent].tools")
+        for name in sorted(listed - defined):
+            missing_block.append(f"{path.name}: '{name}' is listed in [agent].tools but has no [tool.{name}] block")
+
+    assert not unlisted, "\n".join(unlisted)
+    assert not missing_block, "\n".join(missing_block)

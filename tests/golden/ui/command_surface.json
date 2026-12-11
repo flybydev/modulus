@@ -206,6 +206,16 @@
       }
     },
     {
+      "description": "List live local Modulus terminal sessions that can receive messages.\n\nShows each session's short ID, deployment, folder, Rex pane (if any), tasks,\nand age, marking the current session. No approval is needed.",
+      "name": "list_sessions",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      }
+    },
+    {
       "description": "List every pane in the current Rex terminal session with its block ID, label, window ID, foreground program, and working directory. Does not read screen contents, so no approval is needed.",
       "name": "list_terminals",
       "parameters": {
@@ -705,6 +715,36 @@
         },
         "required": [
           "block"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Send a message to another live local Modulus session over its Unix socket.\n\nRefuses to message the current session. Asks the person for approval the first\ntime this chat messages a given target session, then remembers for this chat.",
+      "name": "send_to_session",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "description": "Target session ID or unique short ID prefix from list_sessions",
+            "type": "string"
+          },
+          "task": {
+            "default": null,
+            "description": "Optional target task number (default: task 1)",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "text": {
+            "description": "Message text to deliver to the target session",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "text"
         ],
         "type": "object"
       }
