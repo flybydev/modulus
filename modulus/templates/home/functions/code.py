@@ -224,6 +224,9 @@ from code_tools.rex import (
     close_terminal as close_terminal,
 )
 from code_tools.rex import (
+    list_terminals as list_terminals,
+)
+from code_tools.rex import (
     open_terminal as open_terminal,
 )
 from code_tools.rex import (
@@ -234,6 +237,9 @@ from code_tools.rex import (
 )
 from code_tools.rex import (
     wait_terminal as wait_terminal,
+)
+from code_tools.rex import (
+    watch_terminal as watch_terminal,
 )
 from code_tools.shell import (
     _ENV_ARG_FLAGS as _ENV_ARG_FLAGS,

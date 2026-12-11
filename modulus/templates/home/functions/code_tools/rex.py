@@ -4,6 +4,7 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -34,6 +35,63 @@ from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.tool import function
 
 REX_DIRECTIONS = ("right", "left", "above", "below")
+_WATCH_POLL_INTERVAL = 0.5
+
+
+def _pane_program(rex: str, block_id: str) -> str:
+    """Best-effort foreground program name for a Rex pane via `rex block call -b <id> process`."""
+    code, output = _run([rex, "block", "call", "-b", block_id, "process"], timeout=10)
+    if code != 0 or not output.strip():
+        return "unknown"
+    try:
+        data = json.loads(output)
+    except ValueError:
+        return "unknown"
+    if not isinstance(data, dict):
+        return "unknown"
+    fg = data.get("foreground")
+    if isinstance(fg, dict):
+        name = fg.get("name") or fg.get("argv0")
+        if name:
+            return str(name)
+    child = data.get("child")
+    if isinstance(child, dict):
+        name = child.get("name") or child.get("argv0")
+        if name:
+            return str(name)
+    return "unknown"
+
+
+@function("List every pane in the current Rex terminal session with its block ID, label, window ID, and "
+          "foreground program. Does not read screen contents, so no approval is needed.", read_only=True)
+def list_terminals() -> str:
+    rex = _rex_available()
+    if not rex:
+        raise ValueError("Rex terminal is not available in this session")
+    code, output = _run([rex, "block", "list", "--json"], timeout=15)
+    if code != 0:
+        raise ValueError(f"rex block list failed (exit {code}): {output.strip() or 'no output'}")
+    try:
+        data = json.loads(output)
+    except ValueError as e:
+        raise ValueError(f"rex block list returned invalid JSON: {e}") from None
+    blocks = data.get("blocks") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    if not blocks:
+        return "(no Rex panes found)"
+    current = os.environ.get("REX_BLOCK", "").strip()
+    lines = []
+    for blk in blocks:
+        if not isinstance(blk, dict):
+            continue
+        block_id = str(blk.get("block_id") or blk.get("id") or "")
+        if not block_id:
+            continue
+        label = str(blk.get("label") or "")
+        window_id = str(blk.get("window_id") or "")
+        program = _pane_program(rex, block_id)
+        marker = " (this pane)" if current and block_id == current else ""
+        lines.append(f"{block_id}  label={label!r}  window={window_id}  program={program}{marker}")
+    return "\n".join(lines) if lines else "(no Rex panes found)"
 
 def _rex_available() -> str | None:
     """Path to the `rex` CLI when running inside a Rex terminal session, else None."""
@@ -332,3 +390,67 @@ def wait_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
         return f"timed out after {timeout}s waiting for Rex pane {target}\n\n{screen}"
     detail = f": {output.strip()}" if output.strip() else ""
     return f"Rex pane {target} finished (exit {code}){detail}\n\n{screen}"
+
+
+@function("Watch a Rex terminal pane until its screen matches a regex (`until_pattern`) or stops changing for "
+          "`until_idle_seconds`, then return the screen tail. Panes opened in this session watch straight away; "
+          "watching any other pane asks first. Polls for cancellation so Ctrl+C stops it.", read_only=True)
+def watch_terminal(block: Annotated[str, "The block ID or label of the Rex pane"],
+                   until_pattern: Annotated[str, "Regular expression to wait for on the pane's screen"] = "",
+                   until_idle_seconds: Annotated[float, "Stop once the screen has not changed for this many seconds (0 to disable)"] = 0,
+                   timeout: Annotated[int, "Maximum seconds to wait (default 60, max 600)"] = 60) -> str:
+    from modulus.core.resources.agent import Stopped
+
+    rex = _rex_available()
+    if not rex:
+        raise ValueError("Rex terminal is not available in this session")
+    target = block.strip()
+    if not target:
+        raise ValueError("block is required")
+    until_idle_seconds = max(0.0, float(until_idle_seconds))
+    if not until_pattern and until_idle_seconds <= 0:
+        raise ValueError("pass until_pattern or until_idle_seconds > 0")
+    compiled = None
+    if until_pattern:
+        try:
+            compiled = re.compile(until_pattern)
+        except re.error as e:
+            raise ValueError(f"invalid regex {until_pattern!r}: {e}") from None
+    timeout = max(1, min(int(timeout), 600))
+    if target not in _rex_panes:
+        try:
+            answer = ask_person(f"Watch Rex terminal pane `{target}`?", ["yes", "no"])
+        except NoOneToAsk:
+            raise ValueError("watching another Rex terminal pane needs a person's approval")
+        if answer != "yes":
+            raise ValueError("the person declined to watch this Rex terminal pane")
+
+    stopped = _stop_flag()
+    deadline = time.monotonic() + timeout
+    last_text: str | None = None
+    last_change = time.monotonic()
+
+    while True:
+        if stopped is not None and stopped():
+            raise Stopped()
+        code, output = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
+        if code != 0:
+            raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
+        text = output.rstrip()
+        tail = _clip_middle(text) if text else "(no output)"
+        if compiled is not None and compiled.search(text):
+            return f"Rex pane {target} matched /{until_pattern}/\n\n{tail}"
+        now = time.monotonic()
+        if last_text is None or text != last_text:
+            last_text = text
+            last_change = now
+        elif until_idle_seconds > 0 and (now - last_change) >= until_idle_seconds:
+            return f"Rex pane {target} idle for {until_idle_seconds:g}s\n\n{tail}"
+        if now >= deadline:
+            return f"timed out after {timeout}s watching Rex pane {target}\n\n{tail}"
+        # Sleep in short slices so Ctrl+C cancels promptly
+        wake = min(deadline, now + _WATCH_POLL_INTERVAL)
+        while time.monotonic() < wake:
+            if stopped is not None and stopped():
+                raise Stopped()
+            time.sleep(min(0.1, max(0.0, wake - time.monotonic())))

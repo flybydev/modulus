@@ -1149,6 +1149,121 @@ def test_triage_prompt_routes_rex_terminal_requests_to_task():
     assert '"open a terminal and run the dev server" -> {"route": "task"' in prompt
 
 
+def test_list_terminals_lists_panes_with_programs_without_approval(repo, monkeypatch):
+    g = code("list_terminals").__globals__
+    monkeypatch.setenv("REX_BLOCK", "block:self-1")
+    monkeypatch.setattr(g["shutil"], "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
+
+    def fake_run(args, timeout=30):
+        if args[1:4] == ["block", "list", "--json"]:
+            return 0, json.dumps({
+                "blocks": [
+                    {"block_id": "block:self-1", "label": "lead", "window_id": "window:w1"},
+                    {"block_id": "block:other-2", "label": "worker", "window_id": "window:w2"},
+                    {"block_id": "block:err-3", "label": "shell", "window_id": "window:w2"},
+                ]
+            })
+        if args[1:5] == ["block", "call", "-b", "block:self-1"]:
+            return 0, json.dumps({"foreground": {"name": "modulus", "pid": 100}})
+        if args[1:5] == ["block", "call", "-b", "block:other-2"]:
+            return 0, json.dumps({"foreground": {"name": "claude", "pid": 200}})
+        if args[1:5] == ["block", "call", "-b", "block:err-3"]:
+            return 1, "not found"
+        return 1, "unexpected"
+
+    monkeypatch.setitem(g, "_run", fake_run)
+    # Must not ask for approval
+    with asking(lambda q, c: (_ for _ in ()).throw(AssertionError("list_terminals should not ask"))):
+        out = code("list_terminals")()
+
+    lines = out.splitlines()
+    assert len(lines) == 3
+    assert "block:self-1" in lines[0] and "label='lead'" in lines[0] and "window=window:w1" in lines[0]
+    assert "program=modulus" in lines[0] and "(this pane)" in lines[0]
+    assert "block:other-2" in lines[1] and "program=claude" in lines[1] and "(this pane)" not in lines[1]
+    assert "block:err-3" in lines[2] and "program=unknown" in lines[2]
+
+
+def test_environment_includes_rex_block_when_set(repo, monkeypatch):
+    rex_g = code("open_terminal").__globals__
+    monkeypatch.setattr(rex_g["shutil"], "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
+
+    monkeypatch.setenv("REX_BLOCK", "block:self-99")
+    env_with = code("environment")()
+    assert "this pane: block:self-99" in env_with
+    assert "list_terminals" in env_with and "watch_terminal" in env_with
+
+    monkeypatch.delenv("REX_BLOCK", raising=False)
+    monkeypatch.setenv("REX_SERVER", "1")
+    env_without = code("environment")()
+    assert "Terminal: Rex" in env_without
+    assert "this pane:" not in env_without
+
+
+def test_watch_terminal_matches_pattern_idle_approval_and_cancel(repo, monkeypatch):
+    from modulus.core.resources.agent import Stopped
+
+    g = code("watch_terminal").__globals__
+    monkeypatch.setenv("REX_BLOCK", "block:self-1")
+    monkeypatch.setattr(g["shutil"], "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
+    monkeypatch.setitem(g, "_WATCH_POLL_INTERVAL", 0.01)
+    g["_rex_panes"].clear()
+    g["_rex_panes"].add("block:known")
+
+    # Validation
+    with pytest.raises(ValueError, match="until_pattern or until_idle_seconds"):
+        code("watch_terminal")("block:known")
+    with pytest.raises(ValueError, match="invalid regex"):
+        code("watch_terminal")("block:known", until_pattern="[bad")
+
+    # Unknown pane requires approval
+    with asking(lambda q, c: "no"):
+        with pytest.raises(ValueError, match="declined"):
+            code("watch_terminal")("block:other", until_pattern="done")
+
+    # Matches pattern on second capture without asking on known pane
+    screens = iter(["building...\n", "building...\nALL DONE\n"])
+    monkeypatch.setitem(g, "_run", lambda args, timeout=15: (0, next(screens)))
+    with asking(lambda q, c: (_ for _ in ()).throw(AssertionError("known pane should not ask"))):
+        out = code("watch_terminal")("block:known", until_pattern=r"ALL DONE", timeout=5)
+    assert "matched /ALL DONE/" in out and "ALL DONE" in out
+
+    # Stops when idle for until_idle_seconds
+    monkeypatch.setitem(g, "_run", lambda args, timeout=15: (0, "steady output\n"))
+    out = code("watch_terminal")("block:known", until_idle_seconds=0.02, timeout=5)
+    assert "idle for 0.02s" in out and "steady output" in out
+
+    # Polls stop flag so Ctrl+C cancels it
+    monkeypatch.setitem(g, "_stop_flag", lambda: (lambda: True))
+    with pytest.raises(Stopped):
+        code("watch_terminal")("block:known", until_pattern="never", timeout=5)
+
+
+def test_code_template_wires_rex_awareness_and_account_skill_dirs(tmp_path, monkeypatch):
+    from modulus.core.skills import available
+
+    root = Path(__file__).resolve().parent.parent / "modulus/templates/home"
+    prompt = (root / "prompts/code.prompt").read_text()
+    assert "list_terminals" in prompt and "modulus" in prompt and "ask before reading" in prompt
+
+    code_toml = (root / "agents/code.toml").read_text()
+    assert '"list_terminals"' in code_toml and '"watch_terminal"' in code_toml
+    assert "[tool.list_terminals]" in code_toml and "[tool.watch_terminal]" in code_toml
+
+    for name in ("code.toml", "code_ask.toml", "code_quick.toml", "code_worker.toml"):
+        text = (root / "agents" / name).read_text()
+        assert '"~/.agents/skills"' in text and '"~/.claude/skills"' in text
+
+    # ~ in skill_dirs expands to the user's home folder
+    fake_home = tmp_path / "home"
+    rex_skill = fake_home / ".claude" / "skills" / "rex"
+    rex_skill.mkdir(parents=True)
+    (rex_skill / "SKILL.md").write_text("---\nname: rex\ndescription: Rex terminal skill\n---\nUse rex.\n")
+    monkeypatch.setenv("HOME", str(fake_home))
+    found = available(tmp_path, ["~/.agents/skills", "~/.claude/skills"])
+    assert "rex" in found and found["rex"].description == "Rex terminal skill"
+
+
 def test_worktree_permissions_persist_under_origin_workspace(repo, tmp_path, monkeypatch):
     from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
     wt1 = tmp_path / "wt1"

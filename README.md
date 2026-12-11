@@ -225,7 +225,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `write_file` | Creates a file, or replaces one it has read. |
 | `run_command` | A shell command in the workspace, stoppable with Ctrl+C. With `background = true`, it starts something that keeps running, like a dev server, and returns at once. |
 | `read_process`, `stop_process` | What a background command printed since the last look; stopping it and everything it started. Anything left running is stopped when Modulus exits. |
-| `open_terminal`, `send_terminal`, `wait_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, opens a visible pane beside the session (asking permission first) to run a command, sends text or keys to it, waits for it to finish, reads its screen, and closes it. |
+| `list_terminals`, `open_terminal`, `send_terminal`, `wait_terminal`, `watch_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, lists panes in the session (no approval needed), opens a visible pane beside the session (asking permission first) to run a command, sends text or keys to it, waits for it to finish, watches until its screen matches a regex or goes idle, reads its screen, and closes it. |
 | `run_tests` | The repository's tests, compared with before the change. |
 | `merge_to_origin` | Merges an isolated flow worktree branch back into the origin branch, serializing concurrent merges and handling dirty checkouts. |
 | `read_crash_log` | Lists and reads crash logs saved by previous Modulus runs. |

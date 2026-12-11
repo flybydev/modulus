@@ -6,10 +6,10 @@ llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "todo_write", "ask_user", "explore", "delegate", "review", "web_search", "web_fetch", "read_process", "stop_process", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "close_terminal", "read_crash_log", "add_skill", "notes"]
-# Skills: the home project's skills/, and the repository's own (.modulus/skills, .claude/skills)
+tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "todo_write", "ask_user", "explore", "delegate", "review", "web_search", "web_fetch", "read_process", "stop_process", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "watch_terminal", "close_terminal", "read_crash_log", "add_skill", "notes"]
+# Skills: the home project's skills/, account-wide (~/.agents/skills, ~/.claude/skills), and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
-skill_dirs = ["@cwd/.modulus/skills", "@cwd/.claude/skills"]
+skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
 memory = ["session", "notes"]
 max_tool_iterations = 80
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
@@ -156,6 +156,10 @@ function = "functions/code.read_process"
 type = "function"
 function = "functions/code.stop_process"
 
+[tool.list_terminals]
+type = "function"
+function = "functions/code.list_terminals"
+
 [tool.open_terminal]
 type = "function"
 function = "functions/code.open_terminal"
@@ -171,6 +175,10 @@ function = "functions/code.send_terminal"
 [tool.wait_terminal]
 type = "function"
 function = "functions/code.wait_terminal"
+
+[tool.watch_terminal]
+type = "function"
+function = "functions/code.watch_terminal"
 
 [tool.close_terminal]
 type = "function"

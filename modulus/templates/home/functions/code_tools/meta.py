@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import os
 import re
 from datetime import UTC
 from typing import Annotated
@@ -73,9 +74,12 @@ def environment() -> str:
     command = test_command()
     parts.append(f"Test command: {command}" if command else "No test command found (TEST_COMMAND isn't set).")
     if _rex_available():
-        parts.append("Terminal: Rex (you can open a visible pane beside the user with open_terminal, "
-                     "send text or keys with send_terminal, wait for it with wait_terminal, "
-                     "read its output with read_terminal, and close it with close_terminal).")
+        block = os.environ.get("REX_BLOCK", "").strip()
+        where = f" (this pane: {block})" if block else ""
+        parts.append(f"Terminal: Rex{where} (you can list panes with list_terminals, open a visible pane beside "
+                     "the user with open_terminal, send text or keys with send_terminal, wait for a command with "
+                     "wait_terminal, watch for output or idle with watch_terminal, read its output with "
+                     "read_terminal, and close it with close_terminal).")
     for name in GUIDES:
         guide = root / name
         if guide.is_file():
