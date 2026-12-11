@@ -165,6 +165,7 @@ In the chat:
 | `/runs`, `/resume` | Requests that were stopped or failed part way, and carrying one on from where it stopped. |
 | `/task` | Work on several identical tasks in one chat, each with its own conversation, transcript, approvals, and follow-ups. Start one with `/task new [title]` or `/parallel <prompt>`, and switch with `Alt+Left`/`Alt+Right`, `Down` then `Enter`, or `/task <n>`. |
 | `/parallel` | List all tasks (`/parallel`), start a new task immediately (`/parallel <prompt>`), focus one (`/parallel #id`), stop one (`/parallel stop #id`), or dismiss finished ones (`/parallel clear`). |
+| `/watchers` | List background notify watchers, scheduled wake-ups, and agent-started monitor tasks (`/watchers stop <id>` or `/watchers stop all`). |
 | `/btw` | Ask a quick side question without disturbing the main conversation. |
 | `/dashboard` | Open a fullscreen TUI dashboard showing machine telemetry, models/costs, and active tasks. |
 | `/sessions` | List, switch, rename, or delete saved sessions. |

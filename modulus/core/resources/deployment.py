@@ -93,13 +93,15 @@ def request_text(body: Any):
 class Deployment:
     def __init__(self, config: DeploymentConfig, flows: dict[str, Flow],
                  memories: dict[str, dict[str, Memory]] | None = None, root: Path = Path("."),
-                 lock: "threading.Lock | None" = None, runs: dict[str, "Event"] | None = None):
+                 lock: "threading.Lock | None" = None, runs: dict[str, "Event"] | None = None,
+                 vars: dict[str, Any] | None = None):
         self.name = config.name
         self.config = config
         self.flows = flows
         # agent name -> its memories, so they can be inspected through the deployment
         self.memories = memories or {}
         self.root = root
+        self.vars: dict[str, Any] = dict(vars) if vars else {}
         self.consumers: dict[str, list[NodeConfig]] = {}
         for node in config.nodes.values():
             for source in node.inputs:

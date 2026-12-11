@@ -127,7 +127,8 @@ class LiveDeployment:
 
         flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
         self._next_fingerprints = _fingerprint(self.root, paths)
-        return Deployment(config, flows, memories, root=self.root, lock=self.lock, runs=self.runs)  # type: ignore[arg-type]  # SessionLocks
+        return Deployment(config, flows, memories, root=self.root, lock=self.lock, runs=self.runs,  # type: ignore[arg-type]  # SessionLocks
+                          vars=project.vars.values)
 
     def start(self) -> Deployment:
         """Build the first version (`modulus run` pulls models before). Raises ReloadError (or ValueError) if it can't."""

@@ -333,10 +333,18 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             DEFAULT_MAX_AUTO_TURNS_PER_HOUR,
         )
 
-        proj_vars = getattr(getattr(self.deployment, "project", None), "vars", None) or {}
+        raw_vars = getattr(self.deployment, "vars", None)
+        if not isinstance(raw_vars, dict):
+            proj_vars = getattr(getattr(self.deployment, "project", None), "vars", None)
+            if isinstance(proj_vars, dict):
+                raw_vars = proj_vars
+            elif proj_vars is not None and isinstance(getattr(proj_vars, "values", None), dict):
+                raw_vars = proj_vars.values
+            else:
+                raw_vars = {}
 
         def _get(name: str, default: float) -> float:
-            raw = proj_vars.get(name) if isinstance(proj_vars, dict) else None
+            raw = raw_vars.get(name) if isinstance(raw_vars, dict) else None
             if raw is None:
                 raw = os.environ.get(name)
             if raw is None or str(raw).strip() == "":
@@ -540,10 +548,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
         from modulus.core.resources.inbox import is_automatic, with_inbox, with_spawner
 
-        if is_automatic(text) and task.inbox is not None:
-            reason = task.inbox.check_auto_limit()
+        is_auto_turn = is_automatic(text) or task.started_by_task is not None
+        if is_auto_turn:
+            auto_inbox = self._ensure_task_inbox(task)
+            reason = auto_inbox.check_auto_limit()
             if reason is not None:
-                if task.inbox.mark_paused_notified():
+                if auto_inbox.mark_paused_notified():
                     task_console.print(
                         Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
                     )
@@ -551,6 +561,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                     task.status = "idle"
                     task.doing = ""
                 return event
+            rem = auto_inbox.remaining_auto_cost()
+            if rem is not None:
+                event.max_cost = rem if event.max_cost is None else min(event.max_cost, rem)
 
         ask = self._make_task_asker(task)
         drain = lambda: self._drain_task_interjections(task)  # noqa: E731
@@ -588,7 +601,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 task.result = (event.response or "").strip()
                 task.doing = "done"
         self._count(activity, task=task)
-        if is_automatic(text) and task.inbox is not None:
+        if is_auto_turn and task.inbox is not None:
             task.inbox.record_auto_turn(cost=activity.cost)
         waiting = self._any_task_waiting()
         with self._input_lock:

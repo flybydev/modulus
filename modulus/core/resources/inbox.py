@@ -125,6 +125,13 @@ class TaskInbox:
             self._paused_notified = False
             return None
 
+    def remaining_auto_cost(self) -> float | None:
+        """Remaining automatic dollar budget for this task, or None if unlimited."""
+        with self._lock:
+            if self.max_auto_cost <= 0:
+                return None
+            return max(0.0, self.max_auto_cost - self._auto_cost)
+
     def mark_paused_notified(self) -> bool:
         """Return True the first time a pause is reported (False on subsequent calls until reset)."""
         with self._lock:

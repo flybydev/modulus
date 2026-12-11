@@ -384,3 +384,152 @@ def test_watchers_command_lists_and_stops():
     assert set(cancelled) == {"notify", "wakeup"}
     assert len(inbox.list_watchers()) == 0
     assert t2.status == "stopped"
+
+
+def test_auto_limits_reads_deployment_vars():
+    from modulus.core.models.deployment import DeploymentConfig
+    from modulus.core.models.vars import VarsConfig
+    from modulus.core.resources.deployment import Deployment
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+
+    dep = Deployment(
+        DeploymentConfig(name="d"),
+        {},
+        {},
+        vars={"AUTO_MAX_TURNS_PER_HOUR": "12", "AUTO_MAX_COST": "0.75", "MAX_AGENT_TASKS": "2"},
+    )
+    chat = object.__new__(TerminalChat)
+    chat.source = type("_S", (), {"deployment": dep})()
+    assert chat._auto_limits() == (12, 0.75, 2)
+
+    # Also supports fallback to deployment.project.vars as VarsConfig
+    dep2 = type("_D", (), {"project": type("_P", (), {"vars": VarsConfig(values={"AUTO_MAX_COST": "1.25"})})()})()
+    chat.source = type("_S", (), {"deployment": dep2})()
+    turns, cost, tasks = chat._auto_limits()
+    assert turns == 30 and cost == 1.25 and tasks == 4
+
+
+def test_within_turn_auto_cost_cap_stops_overspending():
+    from modulus.core.models.deployment import DeploymentConfig
+    from modulus.core.resources.agent import Agent, Budget
+    from modulus.core.resources.deployment import Deployment
+    from modulus.core.resources.llm.messages import LLMResponse, ToolCall
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.tool import Function
+    from tests.fakes import ScriptedLLM
+
+    # claude-opus-4-6: 100k input tokens costs > $0.05 auto cap on the first call
+    llm = ScriptedLLM(
+        LLMResponse(
+            text="",
+            tool_calls=[ToolCall(id="c1", name="ping", arguments={})],
+            stop_reason="tool_use",
+            input_tokens=100_000,
+            output_tokens=0,
+        ),
+        LLMResponse(text="wrapped up", stop_reason="end_turn", input_tokens=100, output_tokens=0),
+        LLMResponse(
+            text="",
+            tool_calls=[ToolCall(id="c2", name="ping", arguments={})],
+            stop_reason="tool_use",
+            input_tokens=100_000,
+            output_tokens=0,
+        ),
+    )
+    llm.get_model = lambda: "claude-opus-4-6"
+
+    pings: list[int] = []
+
+    def _ping() -> str:
+        pings.append(1)
+        return "pong"
+
+    agent = Agent(
+        name="a",
+        llm=llm,
+        tools={"ping": Function("ping", _ping, "ping")},
+    )
+
+    # Minimal deployment whose push runs the agent with event.max_cost
+    seen_max_costs: list[float | None] = []
+
+    class _Dep(Deployment):
+        def __init__(self) -> None:
+            super().__init__(DeploymentConfig(name="d"), {}, {}, vars={"AUTO_MAX_COST": "0.05"})
+
+        def push(self, node_id, value, session_id, on_event=None, event=None):
+            seen_max_costs.append(event.max_cost)
+            agent.budget = Budget(event.max_cost) if event.max_cost is not None else None
+            out = agent.message(value, session_id=session_id)
+            event.response = out
+
+    import io
+
+    from rich.console import Console
+
+    dep = _Dep()
+    chat = TerminalChat(
+        type("_S", (), {"deployment": dep})(),
+        "t",
+        console=Console(file=io.StringIO(), force_terminal=False),
+        session_id="s1",
+    )
+    chat.tasks.new("first")
+    chat.show_thinking = False
+    chat.session_limit = 100.0  # Person's /budget is generous ($100)
+    chat.request_limit = 100.0
+
+    task = chat.tasks.current
+    t = threading.Thread(target=chat.run_request, args=(task, "[automatic] wake-up: check"))
+    t.start()
+    t.join(timeout=5.0)
+    assert not t.is_alive()
+    assert seen_max_costs == [0.05]
+    # Stopped after the 1st call overspent $0.05 (1 wrap-up call without tools, never ran c2)
+    assert len(pings) == 1
+    assert len(llm.messages) == 2
+    assert task.result == "wrapped up"
+
+
+def test_task_runner_queued_message_formatting():
+    from rich.console import Console
+
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.runtime.terminal.task import TaskManager
+
+    chat = object.__new__(TerminalChat)
+    dep = type("_D", (), {"name": "d", "vars": {}})()
+    chat.source = type("_S", (), {"deployment": dep})()
+    chat.tasks = TaskManager("s1")
+    chat.session_id = "s1"
+    chat._save_session_tasks = lambda *a, **k: None
+    chat._input_lock = threading.RLock()
+    chat._on_inbox_deliver = lambda _t: None
+    chat._in_legacy_loop = False
+    chat._textual_app = None
+    chat.console = Console(record=True, width=120)
+    chat.show_thinking = False
+    chat.reports = False
+    chat._pastes = type("_P", (), {"expand": staticmethod(lambda s: s)})()
+
+    done = threading.Event()
+
+    def _fake_run(task, text):
+        if text.startswith("[agent-started"):
+            with chat._input_lock:
+                task.queued.append("follow up from user")
+                task.queued.append("[automatic] wake-up: tick")
+
+    def _fake_handle(text, task=None):
+        if text == "[automatic] wake-up: tick":
+            done.set()
+        return True
+
+    chat.run_request = _fake_run
+    chat.handle = _fake_handle
+    tid = chat.start_agent_task("watch ci", title="CI", parent_task_id=1)
+    assert done.wait(timeout=3.0)
+    task = chat.tasks.tasks[tid]
+    rendered = [getattr(item, "plain", str(item)) for item in task.transcript]
+    assert any(line.startswith("> follow up from user") for line in rendered)
+    assert any(line.startswith("auto> [automatic] wake-up: tick") for line in rendered)

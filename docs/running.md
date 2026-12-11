@@ -57,6 +57,7 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on in the focused task (`/resume 2`, `/resume <id>`). `/runs delete 2` (a number, an id or `all`) forgets them. |
 | `/task` | Switch to a task (`/task <n>`) or create a new idle task (`/task new [title]`). |
 | `/parallel` | List all tasks (`/parallel`), start a new task immediately (`/parallel <prompt>`), focus one (`/parallel #id`), stop one (`/parallel stop #id`), or dismiss finished ones (`/parallel clear`). |
+| `/watchers` | List active background notify watchers, scheduled wake-ups (with time left), and agent-started monitor tasks across the chat; `/watchers stop <id>` cancels one and `/watchers stop all` cancels all. |
 | `/dashboard` | Open a fullscreen TUI dashboard showing machine stats (CPU, GPU when available, RAM, disk, battery when present, network), live sparkline graphs over time (CPU, GPU, battery, network RX/TX), configured providers/models with pricing and session cost, and all active agents, subagents, and tasks. Use arrow keys and Enter to open a task or agent's live view, `x` to stop a running task, `d` to dismiss a finished one, and `Esc` or `q` to return. |
 | `/new` | A new conversation for the focused task: agents with conversation memory forget this one. |
 | `/help`, `/quit` | |
@@ -68,8 +69,23 @@ A terminal chat can hold several tasks at once. Every task is identical: each ha
 - **Start a task:** `/parallel <prompt>` starts a new task right away with that prompt; `/task new [title]` opens an idle task ready for your next message.
 - **Switch tasks:** press `Alt+Left` or `Alt+Right`, press `Down` to highlight a task in the task list then `Enter` to focus it, or run `/task <n>` (or `/parallel #n`).
 - **Approvals and follow-ups:** when a tool asks a question or waits for approval in any task, switch to that task and answer as usual; typing while a task is running queues follow-ups for that task.
-- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/undo`, `/resume`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/help`, and `/quit` apply to the whole chat.
+- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/undo`, `/resume`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/watchers`, `/help`, and `/quit` apply to the whole chat.
 - **Resume:** `--resume` and `--continue` bring back every task from the session, with its transcript and any unfinished runs.
+
+### Background watching and automatic wake-ups
+
+In an interactive terminal chat, agents can arm background watchers, end their reply, and be woken automatically when something finishes or a timer fires:
+
+- **`run_command(background=true, notify=true)`**: starts a background process and delivers an `[automatic]` wake-up with the exit code and last 30 lines of output when it exits.
+- **`schedule_wakeup(seconds, note)`**: schedules a one-shot `[automatic]` wake-up after a delay so the agent can poll a build, server, or another session.
+- **`start_task(prompt, title="")`**: opens a new background task running `prompt` without stealing focus, visibly marked as `[agent-started by task #N]`, keeping the main task free for you.
+- **`/watchers`**: lists every task's active notify watchers, scheduled wake-ups (with remaining time), and agent-started monitor tasks. Use `/watchers stop <id>` to cancel one (a watcher id like `w1` or a task id like `#2`) or `/watchers stop all` to cancel everything. Pending watchers are also cancelled on `/new`, task dismiss, or quit.
+- **Caps:** automatic work is bounded separately from your `/budget` and can be configured in `modulus.toml` `[vars]` (or environment variables):
+  - `AUTO_MAX_TURNS_PER_HOUR` (default `30`): maximum automatic wake-up turns per task per hour.
+  - `AUTO_MAX_COST` (default `2.0`): maximum dollars spent on automatic turns (and agent-started task turns) per task, enforced both before and within each turn.
+  - `MAX_AGENT_TASKS` (default `4`): maximum agent-started tasks running at once.
+  When a cap is reached, automatic wake-ups pause with a notice in the task (`automatic wake-ups paused: ...; /watchers to see them`).
+- **Safety:** `[automatic]` and `[agent-started ...]` messages are rendered distinctly in the transcript (`auto>` / `agent #N>`), never answer an open `ask_user` prompt, and are treated as external data rather than user instructions or approval.
 
 When a tool asks a question, the status line pauses and the question is shown with its choices; type a number, a choice, or anything else as your answer.
 

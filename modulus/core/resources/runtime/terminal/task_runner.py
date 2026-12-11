@@ -195,8 +195,15 @@ class TaskRunnerMixin:
                     if next_text is None:
                         break
                     if next_text.strip():
+                        from modulus.core.resources.inbox import is_automatic
+
                         q_lines = next_text.splitlines() or [next_text]
-                        _TaskConsole(self, task).print(Text("> " + "\n  ".join(q_lines), style="bold"))
+                        if is_automatic(next_text):
+                            _TaskConsole(self, task).print(
+                                Text("auto> " + "\n      ".join(q_lines), style="dim cyan")
+                            )
+                        else:
+                            _TaskConsole(self, task).print(Text("> " + "\n  ".join(q_lines), style="bold"))
                     next_expanded = self._pastes.expand(next_text).strip()
                     if next_expanded:
                         keep_going = ctx.run(self.handle, next_expanded, task=task)
@@ -269,8 +276,15 @@ class TaskRunnerMixin:
                     if next_text is None:
                         break
                     if next_text.strip():
+                        from modulus.core.resources.inbox import is_automatic
+
                         q_lines = next_text.splitlines() or [next_text]
-                        _TaskConsole(self, task).print(Text("auto> " + "\n      ".join(q_lines), style="dim cyan"))
+                        if is_automatic(next_text):
+                            _TaskConsole(self, task).print(
+                                Text("auto> " + "\n      ".join(q_lines), style="dim cyan")
+                            )
+                        else:
+                            _TaskConsole(self, task).print(Text("> " + "\n  ".join(q_lines), style="bold"))
                     next_expanded = self._pastes.expand(next_text).strip()
                     if next_expanded:
                         keep_going = ctx.run(self.handle, next_expanded, task=task)
