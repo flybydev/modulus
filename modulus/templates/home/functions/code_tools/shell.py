@@ -7,9 +7,11 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from code_tools.state import (
     COMMAND_TIMEOUT,
@@ -539,11 +541,27 @@ def run_command(command: Annotated[str, "The command line"],
                                             "server, a watcher): read its output with read_process, stop it with "
                                             "stop_process"] = False,
                 notify: Annotated[bool, "When background=true, automatically wake this task with the exit code and "
-                                        "last 30 lines when the process exits (interactive terminal only)"] = False) -> str:
+                                        "last 30 lines when the process exits (interactive terminal only)"] = False,
+                notify_on: Annotated[str, "When background=true, regex pattern: each matching new output line "
+                                          "triggers an automatic wake-up while the process keeps running "
+                                          "(interactive terminal only)"] = "",
+                notify_cooldown: Annotated[float, "Minimum seconds between notify_on wake-ups; matches within the "
+                                                  "cooldown are batched into one delivery (default 30)"] = 30.0) -> str:
     if not command.strip():
         raise ValueError("the command is empty")
     if notify and not background:
         raise ValueError("notify=true requires background=true")
+    if notify_on and not background:
+        raise ValueError("notify_on requires background=true")
+    compiled_pattern: re.Pattern[str] | None = None
+    if notify_on:
+        try:
+            compiled_pattern = re.compile(notify_on)
+        except re.error as exc:
+            raise ValueError(f"invalid notify_on regex {notify_on!r}: {exc}") from exc
+    cooldown = float(notify_cooldown)
+    if cooldown < 0:
+        raise ValueError("notify_cooldown must be >= 0")
     rule = denied_by(command)
     if rule:
         raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
@@ -558,7 +576,7 @@ def run_command(command: Annotated[str, "The command line"],
             raise ValueError(refused)
     command = with_coauthor(command)
     if background:
-        return _start_background(command, notify=notify)
+        return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown)
     seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
     try:
         use_sandbox = (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
@@ -601,19 +619,177 @@ def _note_reads(command: str) -> None:
 BACKGROUND_OUTPUT = 200000
 
 
-def _start_background(command: str, notify: bool = False) -> str:
+class _PatternWatcher:
+    """Watches lines from a background process's existing reader thread and batches regex matches."""
+
+    def __init__(
+        self,
+        pid: str,
+        command: str,
+        pattern: re.Pattern[str],
+        cooldown: float,
+        inbox: Any,
+        generation: int,
+        unregister: Callable[[], None],
+    ) -> None:
+        self._pid = pid
+        self._command = command
+        self._pattern = pattern
+        self._cooldown = cooldown
+        self._inbox = inbox
+        self._generation = generation
+        self._unregister = unregister
+        self._lock = threading.Lock()
+        self._pending: list[dict[str, Any]] = []
+        self._last_delivered: float | None = None
+        self._timer: threading.Timer | None = None
+        self._cancelled = False
+        self.match_count = 0
+
+    def label(self) -> str:
+        with self._lock:
+            n = self.match_count
+        noun = "match" if n == 1 else "matches"
+        return f"{self._command} (/{self._pattern.pattern}/, {n} {noun})"
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled = True
+            self._pending.clear()
+            timer = self._timer
+            self._timer = None
+        if timer is not None:
+            timer.cancel()
+        self._unregister()
+
+    def on_line(self, line: str, output: list[str]) -> None:
+        text = line.rstrip("\r\n")
+        to_deliver: list[dict[str, Any]] | None = None
+        with self._lock:
+            if self._cancelled:
+                return
+            for rec in self._pending:
+                if len(rec["after"]) < 2:
+                    rec["after"].append(text)
+            if not self._pattern.search(text):
+                return
+            self.match_count += 1
+            before = [line_item.rstrip("\r\n") for line_item in output[-3:-1]]
+            rec = {"line": text, "before": before, "after": []}
+            now = time.monotonic()
+            if self._last_delivered is None or (now - self._last_delivered) >= self._cooldown:
+                self._last_delivered = now
+                to_deliver = self._pending + [rec]
+                self._pending = []
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
+            else:
+                self._pending.append(rec)
+                if self._timer is None:
+                    delay = max(0.0, self._cooldown - (now - self._last_delivered))
+                    timer = threading.Timer(delay, self._flush_timer)
+                    timer.daemon = True
+                    self._timer = timer
+                    timer.start()
+        if to_deliver is not None:
+            self._deliver(to_deliver)
+
+    def _flush_timer(self) -> None:
+        to_deliver: list[dict[str, Any]] | None = None
+        with self._lock:
+            self._timer = None
+            if self._cancelled or not self._pending:
+                return
+            self._last_delivered = time.monotonic()
+            to_deliver = list(self._pending)
+            self._pending.clear()
+        if to_deliver is not None:
+            self._deliver(to_deliver)
+
+    def on_eof(self) -> None:
+        to_deliver: list[dict[str, Any]] | None = None
+        with self._lock:
+            timer = self._timer
+            self._timer = None
+            if not self._cancelled and self._pending:
+                to_deliver = list(self._pending)
+                self._pending.clear()
+            self._cancelled = True
+        if timer is not None:
+            timer.cancel()
+        self._unregister()
+        if to_deliver is not None:
+            self._deliver(to_deliver)
+
+    def _deliver(self, batch: list[dict[str, Any]]) -> None:
+        blocks: list[str] = []
+        for rec in batch:
+            lines: list[str] = []
+            for ctx in rec["before"]:
+                lines.append(f"  {ctx}")
+            lines.append(f"> {rec['line']}")
+            for ctx in rec["after"]:
+                lines.append(f"  {ctx}")
+            blocks.append("\n".join(lines))
+        body = _clip_middle("\n---\n".join(blocks), 4000)
+        noun = "match" if len(batch) == 1 else "matches"
+        msg = (
+            f"[automatic] background {self._pid} ({self._command}) matched "
+            f"/{self._pattern.pattern}/ ({len(batch)} {noun}):\n{body}"
+        )
+        self._inbox.deliver(msg, generation=self._generation)
+
+
+def _start_background(
+    command: str,
+    notify: bool = False,
+    notify_on: re.Pattern[str] | None = None,
+    notify_cooldown: float = 30.0,
+) -> str:
     import atexit
-    import threading
 
     inbox = None
     unregister = None
     gen = None
     cancel_notify = threading.Event()
-    if notify:
+    unregister_pattern = None
+    pattern_gen = None
+    pattern_watcher_ref: list[_PatternWatcher | None] = [None]
+
+    if notify or notify_on is not None:
         from modulus.core.resources.inbox import require_inbox
 
         inbox = require_inbox()
+
+    if notify:
+        assert inbox is not None
         unregister, gen = inbox.register(cancel_notify.set, kind="notify", label=command)
+
+    if notify_on is not None:
+        assert inbox is not None
+
+        def _cancel_pattern() -> None:
+            pw = pattern_watcher_ref[0]
+            if pw is not None:
+                pw.cancel()
+
+        def _pattern_label() -> str:
+            pw = pattern_watcher_ref[0]
+            if pw is not None:
+                return pw.label()
+            return f"{command} (/{notify_on.pattern}/, 0 matches)"
+
+        try:
+            unregister_pattern, pattern_gen = inbox.register(
+                _cancel_pattern,
+                kind="notify_on",
+                label=_pattern_label,
+            )
+        except Exception:
+            if unregister is not None:
+                unregister()
+            raise
 
     try:
         process = subprocess.Popen(sandboxed(command, workspace()), cwd=workspace(), stdout=subprocess.PIPE,
@@ -623,22 +799,54 @@ def _start_background(command: str, notify: bool = False) -> str:
     except Exception:
         if unregister is not None:
             unregister()
+        if unregister_pattern is not None:
+            unregister_pattern()
         raise
     if not _processes:
         atexit.register(stop_all)
     pid = f"p{len(_processes) + 1}"
+
+    pattern_watcher: _PatternWatcher | None = None
+    if notify_on is not None:
+        assert inbox is not None and unregister_pattern is not None and pattern_gen is not None
+        pattern_watcher = _PatternWatcher(
+            pid=pid,
+            command=command,
+            pattern=notify_on,
+            cooldown=notify_cooldown,
+            inbox=inbox,
+            generation=pattern_gen,
+            unregister=unregister_pattern,
+        )
+        pattern_watcher_ref[0] = pattern_watcher
+
+    def _stop_watchers() -> None:
+        cancel_notify.set()
+        if unregister is not None:
+            unregister()
+        if pattern_watcher is not None:
+            pattern_watcher.cancel()
+
     entry = {"process": process, "output": [], "size": 0, "read": 0, "dropped": 0, "command": command,
-             "started": time.time()}
+             "started": time.time(), "stop_watchers": _stop_watchers}
 
     def read() -> None:
-        for line in process.stdout:
-            entry["output"].append(line)
-            entry["size"] += len(line)
-            while entry["size"] > BACKGROUND_OUTPUT and len(entry["output"]) > 1:
-                gone = entry["output"].pop(0)
-                entry["size"] -= len(gone)
-                entry["dropped"] += 1
-                entry["read"] = max(0, entry["read"] - 1)
+        try:
+            assert process.stdout is not None
+            for line in process.stdout:
+                entry["output"].append(line)
+                entry["size"] += len(line)
+                while entry["size"] > BACKGROUND_OUTPUT and len(entry["output"]) > 1:
+                    gone = entry["output"].pop(0)
+                    entry["size"] -= len(gone)
+                    entry["dropped"] += 1
+                    entry["read"] = max(0, entry["read"] - 1)
+                if pattern_watcher is not None:
+                    pattern_watcher.on_line(line, entry["output"])
+        finally:
+            if pattern_watcher is not None:
+                pattern_watcher.on_eof()
+
     entry["reader"] = threading.Thread(target=read, daemon=True)
     entry["reader"].start()
     _processes[pid] = entry
@@ -665,7 +873,12 @@ def _start_background(command: str, notify: bool = False) -> str:
     time.sleep(0.5)
     first = _new_output(entry)
     status = "running" if process.poll() is None else f"exited with code {process.returncode}"
-    notify_note = " Will notify this task automatically when it exits." if notify else ""
+    notes: list[str] = []
+    if notify:
+        notes.append("Will notify this task automatically when it exits.")
+    if notify_on is not None:
+        notes.append(f"Will notify on /{notify_on.pattern}/ (cooldown {notify_cooldown:g}s).")
+    notify_note = (" " + " ".join(notes)) if notes else ""
     return (f"Started {pid} in the background ({status}): {command}{notify_note}\n"
             f"{_clip_middle(first, 4000) if first else '(no output yet)'}\n"
             f"read_process(\"{pid}\") shows what it prints next; stop_process(\"{pid}\") stops it.")
@@ -778,6 +991,9 @@ def stop_process(id: Annotated[str, "The id run_command gave, like p1"]) -> str:
 
 def _stop(entry: dict) -> int | None:
     import signal
+    stop_watchers = entry.get("stop_watchers")
+    if callable(stop_watchers):
+        stop_watchers()
     process = entry["process"]
     if process.poll() is None:
         for sig in (signal.SIGTERM, signal.SIGKILL):

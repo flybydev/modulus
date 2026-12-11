@@ -77,6 +77,7 @@ A terminal chat can hold several tasks at once. Every task is identical: each ha
 In an interactive terminal chat, agents can arm background watchers, end their reply, and be woken automatically when something finishes or a timer fires:
 
 - **`run_command(background=true, notify=true)`**: starts a background process and delivers an `[automatic]` wake-up with the exit code and last 30 lines of output when it exits.
+- **`run_command(background=true, notify_on="<regex>", notify_cooldown=30)`**: wakes the task with an `[automatic]` message whenever a new output line matches the regex while the process keeps running. Matches within `notify_cooldown` seconds (default `30`) are batched into one delivery with up to 2 lines of context per match. Both `notify=true` and `notify_on` can be set together, and `/watchers` shows the pattern and match count.
 - **`schedule_wakeup(seconds, note)`**: schedules a one-shot `[automatic]` wake-up after a delay so the agent can poll a build, server, or another session.
 - **`start_task(prompt, title="")`**: opens a new background task running `prompt` without stealing focus, visibly marked as `[agent-started by task #N]`, keeping the main task free for you.
 - **`/watchers`**: lists every task's active notify watchers, scheduled wake-ups (with remaining time), and agent-started monitor tasks. Use `/watchers stop <id>` to cancel one (a watcher id like `w1` or a task id like `#2`) or `/watchers stop all` to cancel everything. Pending watchers are also cancelled on `/new`, task dismiss, or quit.

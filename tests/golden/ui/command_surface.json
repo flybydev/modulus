@@ -430,6 +430,16 @@
             "description": "When background=true, automatically wake this task with the exit code and last 30 lines when the process exits (interactive terminal only)",
             "type": "boolean"
           },
+          "notify_cooldown": {
+            "default": 30.0,
+            "description": "Minimum seconds between notify_on wake-ups; matches within the cooldown are batched into one delivery (default 30)",
+            "type": "number"
+          },
+          "notify_on": {
+            "default": "",
+            "description": "When background=true, regex pattern: each matching new output line triggers an automatic wake-up while the process keeps running (interactive terminal only)",
+            "type": "string"
+          },
           "timeout": {
             "default": 120,
             "description": "Seconds before it's stopped (default 120, at most 900)",

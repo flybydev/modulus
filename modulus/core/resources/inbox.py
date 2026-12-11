@@ -74,7 +74,7 @@ def is_agent_started(text: str) -> bool:
 class _WatcherEntry:
     id: str
     kind: str
-    label: str
+    label: str | Callable[[], str]
     created_at: float
     fire_at: float | None
     cancel: Callable[[], None]
@@ -162,7 +162,7 @@ class TaskInbox:
         cancel_fn: Callable[[], None],
         *,
         kind: str = "watcher",
-        label: str = "",
+        label: str | Callable[[], str] = "",
         fire_at: float | None = None,
     ) -> tuple[Callable[[], None], int]:
         """Register a pending wake-up or watcher. Returns ``(unregister, generation)``.
@@ -199,10 +199,11 @@ class TaskInbox:
         rows: list[dict[str, Any]] = []
         for e in entries:
             remaining = max(0.0, e.fire_at - t) if e.fire_at is not None else None
+            lbl = e.label() if callable(e.label) else e.label
             rows.append({
                 "id": e.id,
                 "kind": e.kind,
-                "label": e.label,
+                "label": lbl,
                 "remaining": remaining,
             })
         return rows

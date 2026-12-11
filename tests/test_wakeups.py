@@ -533,3 +533,178 @@ def test_task_runner_queued_message_formatting():
     rendered = [getattr(item, "plain", str(item)) for item in task.transcript]
     assert any(line.startswith("> follow up from user") for line in rendered)
     assert any(line.startswith("auto> [automatic] wake-up: tick") for line in rendered)
+
+
+# ---------------------------------------------------------------------------
+# Phase E: wake on output (run_command notify_on / notify_cooldown)
+# ---------------------------------------------------------------------------
+
+
+def test_notify_on_validation_errors(tmp_path, monkeypatch):
+    from code_tools import shell as shell_mod
+
+    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(shell_mod, "_approved", {"python3"})
+    delivered: list[str] = []
+    inbox = TaskInbox(delivered.append)
+
+    with pytest.raises(ValueError, match="background=true"):
+        shell_mod.run_command("python3 -c 'print(1)'", background=False, notify_on="1")
+
+    with pytest.raises(ValueError, match="notify_cooldown"):
+        shell_mod.run_command("python3 -c 'print(1)'", background=True, notify_on="1", notify_cooldown=-1.0)
+
+    with with_inbox(inbox):
+        before = len(shell_mod._processes)
+        with pytest.raises(ValueError, match="invalid notify_on regex"):
+            shell_mod.run_command("python3 -c 'print(1)'", background=True, notify_on="[unclosed")
+        assert len(shell_mod._processes) == before
+
+    with pytest.raises(NoInbox):
+        shell_mod.run_command("python3 -c 'print(1)'", background=True, notify_on="READY")
+
+
+def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp_path, monkeypatch):
+    from code_tools import shell as shell_mod
+
+    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(shell_mod, "_approved", {Path(sys.executable).name})
+    delivered: list[str] = []
+    woke = threading.Event()
+
+    def _deliver(msg: str) -> None:
+        delivered.append(msg)
+        woke.set()
+
+    inbox = TaskInbox(_deliver)
+    script = (
+        "import sys, time; "
+        "print('booting', flush=True); "
+        "time.sleep(0.05); "
+        "print('SERVER READY on 8080', flush=True); "
+        "time.sleep(30)"
+    )
+    cmd = f'{sys.executable} -c "{script}"'
+
+    with with_inbox(inbox):
+        out = shell_mod.run_command(cmd, background=True, notify_on="READY", notify_cooldown=0.2)
+    pid = out.splitlines()[0].split()[1]
+    try:
+        assert woke.wait(timeout=3.0)
+        assert len(delivered) == 1
+        assert delivered[0].startswith("[automatic]")
+        assert "SERVER READY on 8080" in delivered[0]
+        assert "booting" in delivered[0]  # context line included
+        # Process is still running
+        assert shell_mod._processes[pid]["process"].poll() is None
+
+        # /watchers lists the pattern and match count
+        watchers = inbox.list_watchers()
+        assert len(watchers) == 1
+        assert watchers[0]["kind"] == "notify_on"
+        assert "/READY/" in watchers[0]["label"]
+        assert "1 match" in watchers[0]["label"]
+
+        # stop_process stops the process and unregisters the watcher
+        shell_mod.stop_process(pid)
+        deadline = time.monotonic() + 2.0
+        while inbox.list_watchers() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert inbox.list_watchers() == []
+    finally:
+        shell_mod.stop_all()
+
+
+def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
+    from code_tools import shell as shell_mod
+
+    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(shell_mod, "_approved", {Path(sys.executable).name})
+    delivered: list[str] = []
+    second_delivery = threading.Event()
+
+    def _deliver(msg: str) -> None:
+        delivered.append(msg)
+        if len(delivered) >= 2:
+            second_delivery.set()
+
+    inbox = TaskInbox(_deliver)
+    script = (
+        "import time; "
+        "print('ctx-before-1', flush=True); "
+        "print('ERR first', flush=True); "
+        "time.sleep(0.05); "
+        "print('ctx-mid', flush=True); "
+        "print('ERR second', flush=True); "
+        "print('ERR third', flush=True); "
+        "print('ctx-after', flush=True); "
+        "time.sleep(1.0)"
+    )
+    cmd = f'{sys.executable} -c "{script}"'
+
+    with with_inbox(inbox):
+        shell_mod.run_command(cmd, background=True, notify_on=r"ERR \w+", notify_cooldown=0.3)
+    try:
+        assert second_delivery.wait(timeout=4.0)
+        assert len(delivered) == 2
+        assert "ERR first" in delivered[0]
+        assert "(1 match)" in delivered[0]
+        assert "(2 matches)" in delivered[1]
+        assert "ERR second" in delivered[1]
+        assert "ERR third" in delivered[1]
+        assert "ctx-after" in delivered[1]
+    finally:
+        shell_mod.stop_all()
+
+
+def test_notify_and_notify_on_both_work(tmp_path, monkeypatch):
+    from code_tools import shell as shell_mod
+
+    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(shell_mod, "_approved", {Path(sys.executable).name})
+    delivered: list[str] = []
+    both_done = threading.Event()
+
+    def _deliver(msg: str) -> None:
+        delivered.append(msg)
+        if len(delivered) >= 2:
+            both_done.set()
+
+    inbox = TaskInbox(_deliver)
+    script = "print('ignorable', flush=True); print('PASS suite', flush=True)"
+    cmd = f'{sys.executable} -c "{script}"'
+
+    with with_inbox(inbox):
+        shell_mod.run_command(cmd, background=True, notify=True, notify_on="PASS", notify_cooldown=0.1)
+    try:
+        assert both_done.wait(timeout=3.0)
+        assert any("matched /PASS/" in m and "PASS suite" in m for m in delivered)
+        assert any("exited 0" in m for m in delivered)
+        deadline = time.monotonic() + 2.0
+        while inbox.list_watchers() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert inbox.list_watchers() == []
+    finally:
+        shell_mod.stop_all()
+
+
+def test_notify_on_cancelled_with_task_inbox(tmp_path, monkeypatch):
+    from code_tools import shell as shell_mod
+
+    monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(shell_mod, "_approved", {Path(sys.executable).name})
+    delivered: list[str] = []
+    inbox = TaskInbox(delivered.append)
+    script = "import time; time.sleep(1.0); print('ALERT late', flush=True)"
+    cmd = f'{sys.executable} -c "{script}"'
+
+    with with_inbox(inbox):
+        shell_mod.run_command(cmd, background=True, notify_on="ALERT", notify_cooldown=0.1)
+    try:
+        assert len(inbox.list_watchers()) == 1
+        assert inbox.cancel_all() == 1
+        assert inbox.list_watchers() == []
+        time.sleep(0.4)
+        assert delivered == []
+    finally:
+        shell_mod.stop_all()
