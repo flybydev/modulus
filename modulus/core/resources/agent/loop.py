@@ -203,8 +203,10 @@ class Agent:
                  context: Callable[[], str] | None = None, compact_at: int | None = None,
                  compact_llm: LLM | None = None, turn_context: Callable[[], str] | None = None,
                  skills=None, stall_timeout: float | None = None,
-                 tool_timeout: float | None = None):
+                 tool_timeout: float | None = None, hooks=None):
         self.name = name
+        # Lifecycle hooks (modulus.core.hooks.HookSet): shell commands run around tool calls and replies
+        self.hooks = hooks
         self.llm = llm
         self.prompt = prompt
         self.tools = tools or {}
@@ -396,7 +398,47 @@ class Agent:
             except Exception as e:
                 self.last_memory_events.append(MemoryEvent(memory.name, "save", f"{type(e).__name__}: {e}", True))
 
+    def _run_hooks(self, event: str, payload: dict[str, Any], tool_name: str | None = None):
+        """Run the hooks for `event`, show each run as an event, and return them (None without hooks)."""
+        if self.hooks is None:
+            return None
+        from modulus.core.hooks import HookStopped
+        from modulus.core.session_bus import current_session_context
+        context = current_session_context() or {}
+        full = {"session_id": context.get("session_id"), "task_id": context.get("task_id"), **payload}
+        if tool_name is not None:
+            full["tool_name"] = tool_name
+        try:
+            run = self.hooks.run(event, full, tool_name, self._effective_cancel or self.cancel)
+        except HookStopped:
+            raise Stopped()
+        emit = self.on_event
+        if emit is not None:
+            for outcome in run.outcomes:
+                status = outcome.warning or (outcome.decision or "ok")
+                emit({"event": "hook", "hook": event, "command": outcome.hook.command, "text": status,
+                      "warning": outcome.warning is not None})
+            for note in run.notes:
+                emit({"event": "warning", "text": note})
+        return run
+
     def _run_tool(self, call: ToolCall) -> ToolResult:
+        if self.hooks is None or call.name not in self.tools or call.arguments is None:
+            return self._call_tool(call)
+        payload = {"arguments": call.arguments}
+        before = self._run_hooks("pre_tool", payload, call.name)
+        for outcome in before.outcomes if before else []:
+            if outcome.decision == "block":
+                return ToolResult(call.id, call.name, f"Error: blocked by a hook: {outcome.reason}", is_error=True)
+        result = self._call_tool(call)
+        after = self._run_hooks("post_tool", {**payload, "result": result.content, "is_error": result.is_error},
+                                call.name)
+        extra = [o.stdout.strip() for o in (after.outcomes if after else []) if o.stdout.strip()]
+        if extra:
+            result.content = result.content + "\n\n" + "\n".join(extra)
+        return result
+
+    def _call_tool(self, call: ToolCall) -> ToolResult:
         tool = self.tools.get(call.name)
 
         if tool is None:
@@ -463,6 +505,12 @@ class Agent:
         self._timeout = timeout
         # Memory searches and saves the request as asked (`query`), without the context added to it
         input_text = self._with_turn_context(input_text)
+        if self.hooks is not None:
+            started = self._run_hooks("session_start", {}) if resume is None and not session_id_seen(self, session_id) else None
+            prompted = self._run_hooks("user_prompt", {"prompt": query})
+            extra = [o.stdout.strip() for run in (started, prompted) if run for o in run.outcomes if o.stdout.strip()]
+            if extra:
+                input_text = input_text + "\n\n" + "\n\n".join(extra)
         if resume is not None:
             reply, self.last_answered = self._answer(input_text, resume.system, resume.messages, resume.start)
             return reply
@@ -856,6 +904,7 @@ class Agent:
         stuck = None
         broke = None
         cleared = False
+        stop_continues = 0
         for _ in range(self.max_iter):
             try:
                 response = chat()
@@ -868,6 +917,13 @@ class Agent:
             if not response.tool_calls:
                 if interject():
                     continue
+                if self.hooks is not None and stop_continues < MAX_STOP_CONTINUES:
+                    ended = self._run_hooks("stop", {"reply": response.text})
+                    asked = [o for o in (ended.outcomes if ended else []) if o.decision == "continue"]
+                    if asked:
+                        stop_continues += 1
+                        messages.append(Message(role="user", content=asked[0].reason))
+                        continue
                 return response.text, bool(response.text)
 
             results = []
