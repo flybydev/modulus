@@ -8,6 +8,7 @@ import shutil
 from pathlib import Path
 from typing import Annotated, Literal
 
+from code_tools import rewind
 from code_tools.state import (
     MAX_LINE_CHARS,
     MAX_READ_LINES,
@@ -312,7 +313,9 @@ def edit_file(path: Annotated[str, "File, relative to the workspace"],
     _may_edit(file, creating=False)
     text = _read_exact(file)
     updated, at, count, new = _replace(text, path, old, new, replace_all)
+    rewind.record(file)
     _write_exact(file, updated)
+    rewind.wrote(file)
     _read[file] = file.stat().st_mtime_ns
     what = f"Replaced {count} occurrences in {path}" if replace_all else f"Edited {path}"
     from modulus.core.resources.llm.messages import ToolOutput
@@ -376,7 +379,9 @@ def multi_edit(path: Annotated[str, "File, relative to the workspace"],
         except ValueError as e:
             raise ValueError(f"edit {n} of {len(edits)} didn't apply, so the file wasn't changed: {e}")
         landed.append((at, put))
+    rewind.record(file)
     _write_exact(file, text)
+    rewind.wrote(file)
     _read[file] = file.stat().st_mtime_ns
     from modulus.core.resources.llm.messages import ToolOutput
     return ToolOutput(f"Made {len(edits)} edits to {path}:\n" + "\n...\n".join(_snippet(text, at, put) for at, put in landed),
@@ -394,7 +399,9 @@ def write_file(path: Annotated[str, "File, relative to the workspace"],
     _may_edit(file, creating=not existed)
     before = file.read_text(encoding="utf-8", errors="replace") if existed else ""
     file.parent.mkdir(parents=True, exist_ok=True)
+    rewind.record(file)
     file.write_text(content, encoding="utf-8")
+    rewind.wrote(file)
     _read[file] = file.stat().st_mtime_ns
     from modulus.core.resources.llm.messages import ToolOutput
     return ToolOutput(f"{'Replaced' if existed else 'Created'} {path} ({len(content.splitlines())} lines)",

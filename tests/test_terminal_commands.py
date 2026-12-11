@@ -546,3 +546,12 @@ def test_memory_command_lists_and_forgets_with_confirm(tmp_path, monkeypatch):
 
 
 
+
+
+def test_hook_runs_show_in_the_activity():
+    chat, buf = _chat()
+    activity = Activity(chat.console)
+    activity.on_event({"event": "hook", "hook": "post_tool", "command": "ruff check --quiet .", "text": "ok", "warning": False})
+    activity.on_event({"event": "hook", "hook": "pre_tool", "command": "gate", "text": "timed out", "warning": True})
+    out = buf.getvalue()
+    assert "hook post_tool: ruff check --quiet . (ok)" in out and "hook pre_tool: gate (timed out)" in out

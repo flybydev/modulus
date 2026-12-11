@@ -1,0 +1,148 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Image input: attachments, the saved conversation, the adapters' requests, `images = false`, `--image`."""
+
+from __future__ import annotations
+
+import base64
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from modulus.core.resources.attachments import (
+    ImageError,
+    ImageStore,
+    image_path,
+    load_image,
+    take_images,
+    with_images,
+)
+from modulus.core.resources.llm.messages import Image, Message
+from modulus.core.resources.memory import LocalConversationMemory, Turn
+from tests.test_llm_golden import _capture_request
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"pixels"
+
+
+@pytest.fixture
+def png(tmp_path) -> Path:
+    path = tmp_path / "shot one.png"
+    path.write_bytes(PNG)
+    return path
+
+
+def test_image_path_forms(png):
+    assert image_path(str(png)) == png
+    assert image_path(f"'{png}'") == png
+    assert image_path(f'"{png}"') == png
+    assert image_path(str(png).replace(" ", "\\ ")) == png
+    assert image_path("file://" + str(png).replace(" ", "%20")) == png
+    assert image_path("shot one.png", png.parent) == png
+    assert image_path(str(png.parent / "missing.png")) is None
+    assert image_path("notes.txt") is None
+    assert image_path(f"{png}\nmore") is None
+
+
+def test_load_image_errors(tmp_path):
+    (tmp_path / "a.txt").write_text("x")
+    (tmp_path / "empty.png").write_bytes(b"")
+    for name in ("a.txt", "empty.png", "missing.png"):
+        with pytest.raises(ImageError):
+            load_image(tmp_path / name)
+
+
+def test_store_resolves_placeholders_at_files_and_held_images(png):
+    store = ImageStore()
+    first = store.paste(str(png))
+    assert first.startswith("[image #1")
+    text, images, problems = store.resolve(f"look {first} and @'{png.name}'", png.parent)
+    assert [i.data for i in images] == [PNG, PNG] and not problems
+    assert "[image #2" in text and "@" not in text
+
+    held = store.hold(Image("image/png", b"held", "clip.png"))
+    text, images, _ = store.resolve("what is this?")
+    assert [i.data for i in images] == [b"held"] and held.split(":")[0] in text
+    # Held once: the next request doesn't carry it
+    assert store.resolve("again")[1] == []
+
+
+def test_deleting_a_placeholder_drops_its_image(png):
+    store = ImageStore()
+    placeholder = store.paste(str(png))
+    assert store.resolve("no image here")[1] == []
+    assert len(store.resolve(placeholder)[1]) == 1
+
+
+def test_take_images_hands_them_over_once():
+    image = Image("image/png", PNG, "a.png")
+    assert take_images() == []
+    with with_images([image]):
+        assert take_images() == [image]
+        assert take_images() == []
+    assert take_images() == []
+
+
+def test_conversation_saves_reloads_and_prunes_images(tmp_path):
+    now = time.time()
+    memory = LocalConversationMemory("m", path=str(tmp_path))
+    memory.append("s", "a", Turn("hi", "ok", at=now - 10, images=[Image("image/png", PNG, "a.png")]))
+    memory.append("s", "a", Turn("again", "ok", at=now, images=[Image("image/jpeg", b"\xff\xd8jpg", "b.jpg")]))
+    assert len(list((tmp_path / "images").iterdir())) == 2
+
+    reloaded = LocalConversationMemory("m", path=str(tmp_path))
+    turns = reloaded.history("s", "a")
+    assert [(i.media_type, i.data, i.name) for t in turns for i in t.images] == \
+        [("image/png", PNG, "a.png"), ("image/jpeg", b"\xff\xd8jpg", "b.jpg")]
+
+    assert reloaded.forget_since("s", now - 5) == 1
+    assert [p.suffix for p in (tmp_path / "images").iterdir()] == [".png"]
+
+
+MESSAGES = [Message(role="user", content="what is this?", images=[Image("image/png", PNG, "a.png")])]
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini", "ollama"])
+def test_adapters_send_the_image(provider):
+    request = _capture_request(provider, "", MESSAGES, None)
+    text = json.dumps(request, default=repr)
+    assert base64.b64encode(PNG).decode() in text or repr(PNG) in text or PNG.decode("latin-1") in text
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini", "ollama"])
+def test_images_false_leaves_images_out_and_warns_once(provider, capsys, monkeypatch):
+    from modulus.core.resources.llm.llm import LLM
+
+    monkeypatch.setattr(LLM, "accepts_images", lambda self: False)
+    request = _capture_request(provider, "", MESSAGES, None)
+    assert base64.b64encode(PNG).decode() not in json.dumps(request, default=repr)
+    assert "can't take images" in capsys.readouterr().out
+
+
+def test_images_false_param_and_single_warning(capsys):
+    from modulus.core.resources.llm.ollama_llm import OllamaLLM
+
+    llm = OllamaLLM(None, "qwen3:8b", {"images": False})
+    assert not llm.accepts_images()
+    assert all(not m.images for m in llm.without_unsupported_images(MESSAGES))
+    llm.without_unsupported_images(MESSAGES)
+    assert capsys.readouterr().out.count("warning") == 1
+    assert MESSAGES[0].images
+
+
+def test_headless_image_errors_return_false(tmp_path, monkeypatch, capsys):
+    import importlib
+
+    run_module = importlib.import_module("modulus.cli.commands.run")
+    for path, text in {"modulus.toml": "", "flows/echo.toml": '[step.say]\ntype = "template"\ntemplate = "heard {input}"\n',
+                       "deployments/echo.toml": '[terminal.chat]\ninput = "f"\n[flow.f]\nflow = "echo"\ninput = "chat"\n'}.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+    (tmp_path / "a.txt").write_text("x")
+    monkeypatch.chdir(tmp_path)
+    for bad in ("missing.png", "a.txt"):
+        assert not run_module.headless("echo", "hi", "s", "text", None, images=[bad])
+        assert capsys.readouterr().err.strip()

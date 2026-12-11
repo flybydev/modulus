@@ -37,7 +37,7 @@ input = ["ask", "chat"]       # each request from either runs the flow; the answ
 
 A `web` node is a chat page in the browser, and a `terminal` node is a chat in the terminal `modulus run` runs in. Both are wired the same way (`[terminal.chat]` with `input = "<flow node>"`, and the flow node's `input = "chat"`); only `web` needs a port. Files that say `[chat.<name>]`, from before `web` was called that, still work.
 
-A terminal node's `undo` names a function (`"functions/<file>.<fn>"`) that `/undo` calls with the time the last request started, to take back what it did; the coder's puts changed files back. Agents with conversation memory forget the exchange either way.
+A terminal node's `undo` names a function (`"functions/<file>.<fn>"`) that `/undo` and `/rewind` call with the time the last request started, to take back what it did; the coder's puts changed files back. Agents with conversation memory forget the exchange either way.
 
 Flows can be chained (`text → flow A → flow B → console`), and a deployment with no `api`, `web` or `terminal` node exits once its text has been processed, which makes deployments like `text → flow → file` batch jobs.
 

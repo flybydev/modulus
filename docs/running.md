@@ -53,8 +53,9 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `/sessions` | List recent sessions for this folder, or switch to one (`/sessions 2`, `/sessions <id>`). `/sessions delete 2` (a number, an id or `all`) forgets sessions and their conversation memory; `/sessions rename 2 <name>` names another one. |
 | `/memory` | List persistent notes for the current repository; `/memory forget <name>` deletes a note after confirming. |
 | `/rename` | Name this conversation (`/rename parser fix`): `/sessions` and `--resume` show the name instead of the first message. |
-| `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). |
-| `/paste-image` | Attach the image on the clipboard to your next message. Ctrl+V does the same in the prompt; `@image.png` or a pasted image path also attach. |
+| `/rewind` | Go back to an earlier request of the focused task. Choose the request (newest first), then take back the conversation, the files, or both. The coder keeps the original of each file a request changed (the last 50 requests, in `.modulus/rewind/`) and asks before overwriting a file you changed since. |
+| `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). Repeating `/undo` goes one request further back each time. |
+| `/image` | Attach the clipboard image to your next message, or `/image <path>` to attach a file. Ctrl+V does the same in the prompt; `@image.png` or a pasted image path also attach. |
 | `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on in the focused task (`/resume 2`, `/resume <id>`). `/runs delete 2` (a number, an id or `all`) forgets them. |
 | `/task` | Switch to a task (`/task <n>`) or create a new idle task (`/task new [title]`). |
 | `/parallel` | List all tasks (`/parallel`), start a new task immediately (`/parallel <prompt>`), focus one (`/parallel #id`), stop one (`/parallel stop #id`), or dismiss finished ones (`/parallel clear`). |
@@ -70,7 +71,7 @@ A terminal chat can hold several tasks at once. Every task is identical: each ha
 - **Start a task:** `/parallel <prompt>` starts a new task right away with that prompt; `/task new [title]` opens an idle task ready for your next message.
 - **Switch tasks:** press `Alt+Left` or `Alt+Right`, press `Down` to highlight a task in the task list then `Enter` to focus it, or run `/task <n>` (or `/parallel #n`).
 - **Approvals and follow-ups:** when a tool asks a question or waits for approval in any task, switch to that task and answer as usual; typing while a task is running queues follow-ups for that task.
-- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/undo`, `/resume`, `/paste-image`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/watchers`, `/help`, and `/quit` apply to the whole chat.
+- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/undo`, `/rewind`, `/resume`, `/image`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/watchers`, `/help`, and `/quit` apply to the whole chat.
 - **Resume:** `--resume` and `--continue` bring back every task from the session, with its transcript and any unfinished runs.
 
 ### Background watching and automatic wake-ups

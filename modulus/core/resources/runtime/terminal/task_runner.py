@@ -319,6 +319,22 @@ class TaskRunnerMixin:
         thread.start()
         return task.id
 
+    def hooks_command(self) -> None:
+        """Implement /hooks: every loaded hook, where it came from, and whether it may run."""
+        from modulus.core.hooks import HookSet
+        # Limit: this reads the workspace of the chat's own folder, which can differ from the focused
+        # task's when that task runs in its own worktree.
+        hooks = HookSet.for_project(".")
+        rows = hooks.listing()
+        if not rows:
+            self.console.print(Text("  No hooks. Add [[hook]] tables to hooks.toml or .modulus/hooks.toml.", style="dim"))
+        for row in rows:
+            state = "approved" if row["approved"] else "not approved"
+            match = f" {row['match']}" if row["match"] else ""
+            self.console.print(Text(f"  {row['event']}{match}  {row['command']}  ({row['source']}, {state})"))
+        for problem in hooks.problems():
+            self.console.print(Text(f"  {problem}", style="yellow"))
+
     def watchers_command(self, raw_arg: str) -> None:
         """Implement /watchers, /watchers stop <id>, and /watchers stop all."""
         arg = raw_arg.strip()
@@ -482,6 +498,11 @@ class TaskRunnerMixin:
                 raw_parent = item.get("started_by_task")
                 started_by = int(raw_parent) if isinstance(raw_parent, int) else None
                 started_prompt = str(item.get("started_prompt") or "")
+                saved_requests = [
+                    {"started": float(r["started"]), "text": str(r.get("text") or "")}
+                    for r in item.get("requests") or []
+                    if isinstance(r, dict) and isinstance(r.get("started"), (int, float))
+                ]
                 if isinstance(item.get("watchers"), list) and item["watchers"]:
                     saved_watchers[tid] = item["watchers"]
                 if isinstance(item.get("auto_limits"), dict):
@@ -497,6 +518,8 @@ class TaskRunnerMixin:
                             existing.started_by_task = started_by
                         if started_prompt:
                             existing.started_prompt = started_prompt
+                        if saved_requests and not existing.requests:
+                            existing.requests = saved_requests
                     else:
                         self.tasks.tasks[tid] = Task(
                             id=tid,
@@ -505,6 +528,7 @@ class TaskRunnerMixin:
                             status="idle",
                             started_by_task=started_by,
                             started_prompt=started_prompt,
+                            requests=saved_requests,
                         )
 
         # 2. Scan run_store for records belonging to this session or its -pN tasks

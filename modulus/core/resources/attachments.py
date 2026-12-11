@@ -11,7 +11,6 @@ and the flow engine as plain text. The first agent to `take()` them puts them on
 """
 import contextlib
 import contextvars
-import os
 import re
 import shutil
 import subprocess
@@ -67,12 +66,6 @@ def take_images() -> list[Image]:
     """The images of the current request, once: the agent that gets them sends them with its request."""
     current = _current.get()
     return current.take() if current else []
-
-
-def current_images() -> list[Image]:
-    """The images of the current request, for saving the exchange."""
-    current = _current.get()
-    return list(current.images) if current else []
 
 
 def is_image_name(name: str) -> bool:
@@ -243,7 +236,7 @@ class ImageStore:
         return self.add(load_image(path))
 
     def hold(self, image: Image) -> str:
-        """Attach to the next request even if the person doesn't write the placeholder (/paste-image)."""
+        """Attach to the next request even if the person doesn't write the placeholder (/image)."""
         placeholder = self.add(image)
         with self._lock:
             self._pending.append(self._next - 1)
@@ -285,7 +278,3 @@ class ImageStore:
                 images.append(self._images[number])
         return text, images, problems
 
-
-def option_images(paths: list[str]) -> list[Image]:
-    """Images for `--image PATH`, an ImageError for the first that can't be read."""
-    return [load_image(os.path.expanduser(p)) for p in paths]

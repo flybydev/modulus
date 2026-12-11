@@ -59,6 +59,8 @@ class Task:
     inbox: Any = None
     started_by_task: int | None = None
     started_prompt: str = ""
+    # Earlier requests for /rewind: {"started": time, "text": first line of the request}
+    requests: list[dict[str, Any]] = field(default_factory=list)
     auto_refusals: deque[str] = field(default_factory=lambda: deque(maxlen=20))
 
 

@@ -167,6 +167,15 @@ def verify_agent_skills(resource) -> Iterator[str]:
                    f"~/.modulus/skills/{name}/{SKILL_FILE}){one_of(found)}")
 
 
+def verify_hooks(project: Project) -> list[str]:
+    """A hooks.toml that can't be parsed (bad event, bad regex, no command) is reported when an agent turns hooks on."""
+    if not any((block := agent.get("agent")) is not None and block.params.get("hooks")
+               for agent in project.agents.values()):
+        return []
+    from modulus.core.hooks import HookSet
+    return list(HookSet.for_project(project.root).errors)
+
+
 def verify_skills(project: Project) -> list[str]:
     """Every skill folder Modulus would look in: each SKILL.md has a name, a description, instructions, and no high-risk security findings."""
     from modulus.core.skills import audit_skill, scan, search_path

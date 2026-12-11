@@ -49,6 +49,7 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 | `max_tool_iterations` | Rounds of tool calls before it must answer (default 5). |
 | `max_cost` | The most one request may cost, in dollars, with the agents it hands work to. When it's spent, its tools are switched off and it answers with what it has. |
 | `stall_timeout` | Seconds without progress (streamed tokens, tool calls, or sub-agent events) before the agent aborts with a `StallError`. Pauses automatically while waiting on `ask_user`. |
+| `hooks` | `true` runs the lifecycle hooks (see Lifecycle hooks below) around this agent's requests and tool calls. |
 | `tool_timeout` | Maximum seconds a single tool call may run before returning a timeout error to the model. Pauses automatically while waiting on `ask_user`. |
 | `compact_at` | Once a model call's prompt has this many tokens, older work in the request is shortened: old tool results are cleared first, then the work so far is summarized, keeping the last few rounds as they were. |
 | `compact_llm` | An `[llm.<name>]` block in the file that writes those summaries, so a cheaper model does it. |
@@ -257,6 +258,27 @@ memory = "notes"
 ```
 
 This provides `read_note`, `save_note`, and `delete_note`, with automatic secret scrubbing before notes are written to disk.
+
+## Lifecycle hooks
+
+Hooks are shell commands run at fixed points of a request. Set `hooks = true` on an agent and describe them as `[[hook]]` tables in `hooks.toml` next to `modulus.toml`, and in a repository's `.modulus/hooks.toml`.
+
+```toml
+[[hook]]
+event = "post_tool"            # session_start, user_prompt, pre_tool, post_tool or stop
+match = "edit_file|write_file" # pre_tool and post_tool: a regex that must match the whole tool name
+command = "ruff check --quiet ."
+timeout = 30                   # seconds, default 30
+```
+
+- `session_start` runs before an agent's first request, and `user_prompt` before every request. Their stdout is added to the request as context.
+- `pre_tool` runs before a tool call. Exit code 2, or JSON `{"decision": "block", "reason": "..."}` on stdout, blocks the call and the reason goes back to the model as the tool's error. Any other non-zero exit is a warning.
+- `post_tool` runs after a call, and its stdout is appended to the tool's result, with no extra model turn.
+- `stop` runs when a reply is about to end. JSON `{"decision": "continue", "reason": "..."}` gives the agent another turn with the reason, at most 3 times per request.
+
+A hook gets a JSON object on stdin (event, tool name, arguments, result for `post_tool`, workspace, session id, task id), runs in the workspace in its own process group, and is killed at its timeout or when the request is stopped. It sees only the environment Modulus runs in, and its output is clipped like other tool output.
+
+A repository's `.modulus/hooks.toml` may have come from anywhere, so its hooks run only after the person approves that exact file content (you are asked again when it changes). In automatic turns nobody can be asked, so unapproved workspace hooks do not run, and a warning says so. In the terminal chat, `/hooks` lists the loaded hooks, their source and whether they are approved. The home project's code agent has hooks on.
 
 ## Skills
 

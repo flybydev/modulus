@@ -286,7 +286,7 @@ provider = "anthropic"
 model = "claude-sonnet-5-5"
 ```
 
-Every run is checkpointed after each step, so one that fails can be resumed from the failed step once the cause is fixed (`modulus resume`), without repeating the steps that worked.
+Every run is checkpointed after each step, so one that fails can be resumed from the failed step once the cause is fixed (`modulus resume`), without repeating the steps that worked. An agent step that stopped or crashed carries on from the round of tool calls it reached, with its spending carried over, so nothing is charged twice.
 
 ## Choosing a shape
 

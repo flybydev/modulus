@@ -158,6 +158,7 @@ In the chat:
 
 | Command | |
 | --- | --- |
+| `/rewind` | Go back to an earlier request of the focused task: pick it, then take back the conversation, the files, or both. |
 | `/undo` | Take back the last request: the files it changed are put back as they were before it, files it created are deleted, and the agents forget the exchange. |
 | `/budget 5` | What each reply may cost, in dollars (`/budget session 20` caps the whole chat, `/budget off` removes the cap). |
 | `/cost` | What this chat has cost so far, by agent, with tokens in and out. |
@@ -165,9 +166,10 @@ In the chat:
 | `/runs`, `/resume` | Requests that were stopped or failed part way, and carrying one on from where it stopped. |
 | `/task` | Work on several identical tasks in one chat, each with its own conversation, transcript, approvals, and follow-ups. Start one with `/task new [title]` or `/parallel <prompt>`, and switch with `Alt+Left`/`Alt+Right`, `Down` then `Enter`, or `/task <n>`. |
 | `/parallel` | List all tasks (`/parallel`), start a new task immediately (`/parallel <prompt>`), focus one (`/parallel #id`), stop one (`/parallel stop #id`), or dismiss finished ones (`/parallel clear`). |
+| `/hooks` | List lifecycle hooks (`hooks.toml`, `.modulus/hooks.toml`), their source and whether they are approved; see [docs/agents.md](docs/agents.md#lifecycle-hooks). |
 | `/watchers` | List background notify watchers, scheduled wake-ups, and agent-started monitor tasks (`/watchers stop <id>` or `/watchers stop all`). |
 | `/btw` | Ask a quick side question without disturbing the main conversation. |
-| `/paste-image` | Attach the image on the clipboard to your next message. Ctrl+V does the same in the prompt; `@image.png` or a pasted image path also attach. |
+| `/image` | Attach the clipboard image to your next message, or `/image <path>` to attach a file. Ctrl+V does the same in the prompt; `@image.png` or a pasted image path also attach. |
 | `/dashboard` | Open a fullscreen TUI dashboard showing machine telemetry, models/costs, and active tasks. |
 | `/sessions` | List, switch, rename, or delete saved sessions. |
 | `/compact` | Shorten the conversation history on demand. |
@@ -266,7 +268,7 @@ The coder can read anything in the workspace and change files freely when the wo
 - **Dangerous commands always ask.** Built-in checks catch destructive commands (`rm -rf /`, deleting `.git` or the workspace, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout .`, `find . -delete`, `dd` to `/dev/`, `mkfs`, `curl ... | sh`, fork bombs, and similar). These always force a one-time `yes`/`no` confirmation with a warning, even when the command is allowed in `permissions.toml` or for the session.
 - **The web, carefully.** `web_search` and `web_fetch` ask before reaching out (`web_fetch` once per site), and `web_fetch` never reads addresses on your machine or private network, even through a redirect. `WEB_FETCH = "allow"` stops asking, `"off"` turns it off.
 - **A sandbox, if you want one.** With `SANDBOX = "on"`, commands run inside the operating system's sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), able to write only in the workspace and temporary folders.
-- **Undo.** `/undo` puts back what the last request changed.
+- **Undo and rewind.** `/undo` puts back what the last request changed; `/rewind` goes several requests back (the last 50 are kept) and asks before overwriting a file you changed yourself since.
 
 These are guardrails against mistakes, not a security boundary: tests run whatever code the workspace holds. Work on code you trust, or turn the sandbox on, or run Modulus in a container.
 

@@ -9,17 +9,26 @@ import inspect
 import json
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.invariants import invariant
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import ask_user, can_ask, drain_interjections, pause_on_ask, steer_requested
 from modulus.core.resources.llm.llm import LLM
-from modulus.core.resources.llm.messages import Image, Message, ToolCall, ToolResult
+from modulus.core.resources.llm.messages import (
+    Image,
+    Message,
+    ToolCall,
+    ToolResult,
+    message_from_dict,
+    message_to_dict,
+)
 from modulus.core.resources.llm.prices import cost, money
 from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, Turn, VectorMemory
 from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
@@ -197,6 +206,10 @@ def _check_tool_call_results(messages: list[Message]) -> None:
         )
 
 
+# Tells a retry in this process (the flow budget already holds the spending) from a resume in a new one
+_PROCESS = uuid.uuid4().hex
+
+
 class Agent:
     def __init__(self, name: str, llm: LLM, prompt: str = None, tools: dict[str, Tool] = None,
                  max_iter: int = DEFAULT_MAX_ITER, memories: list[Memory] = None, remember: str = "exchanges",
@@ -204,8 +217,10 @@ class Agent:
                  context: Callable[[], str] | None = None, compact_at: int | None = None,
                  compact_llm: LLM | None = None, turn_context: Callable[[], str] | None = None,
                  skills=None, stall_timeout: float | None = None,
-                 tool_timeout: float | None = None):
+                 tool_timeout: float | None = None, hooks=None):
         self.name = name
+        # Lifecycle hooks (modulus.core.hooks.HookSet): shell commands run around tool calls and replies
+        self.hooks = hooks
         self.llm = llm
         self.prompt = prompt
         self.tools = tools or {}
@@ -269,6 +284,9 @@ class Agent:
         self.last_conversation: Conversation | None = None
         self.last_images: list[Image] = []
         self.budget = Budget()
+        # Where a flow step saves this agent's progress after each round of tool calls (runs.Checkpoint)
+        self._checkpoint: Any = None
+        self._original_input = ""
 
     def fork(self) -> "Agent":
         """
@@ -399,7 +417,47 @@ class Agent:
             except Exception as e:
                 self.last_memory_events.append(MemoryEvent(memory.name, "save", f"{type(e).__name__}: {e}", True))
 
+    def _run_hooks(self, event: str, payload: dict[str, Any], tool_name: str | None = None):
+        """Run the hooks for `event`, show each run as an event, and return them (None without hooks)."""
+        if self.hooks is None:
+            return None
+        from modulus.core.hooks import HookStopped
+        from modulus.core.session_bus import current_session_context
+        context = current_session_context() or {}
+        full = {"session_id": context.get("session_id"), "task_id": context.get("task_id"), **payload}
+        if tool_name is not None:
+            full["tool_name"] = tool_name
+        try:
+            run = self.hooks.run(event, full, tool_name, self._effective_cancel or self.cancel)
+        except HookStopped:
+            raise Stopped()
+        emit = self.on_event
+        if emit is not None:
+            for outcome in run.outcomes:
+                status = outcome.warning or (outcome.decision or "ok")
+                emit({"event": "hook", "hook": event, "command": outcome.hook.command, "text": status,
+                      "warning": outcome.warning is not None})
+            for note in run.notes:
+                emit({"event": "warning", "text": note})
+        return run
+
     def _run_tool(self, call: ToolCall) -> ToolResult:
+        if self.hooks is None or call.name not in self.tools or call.arguments is None:
+            return self._call_tool(call)
+        payload = {"arguments": call.arguments}
+        before = self._run_hooks("pre_tool", payload, call.name)
+        for outcome in before.outcomes if before else []:
+            if outcome.decision == "block":
+                return ToolResult(call.id, call.name, f"Error: blocked by a hook: {outcome.reason}", is_error=True)
+        result = self._call_tool(call)
+        after = self._run_hooks("post_tool", {**payload, "result": result.content, "is_error": result.is_error},
+                                call.name)
+        extra = [o.stdout.strip() for o in (after.outcomes if after else []) if o.stdout.strip()]
+        if extra:
+            result.content = result.content + "\n\n" + "\n".join(extra)
+        return result
+
+    def _call_tool(self, call: ToolCall) -> ToolResult:
         tool = self.tools.get(call.name)
 
         if tool is None:
@@ -431,7 +489,7 @@ class Agent:
 
     def message(self, input_text: str, injected_prompt: str = None, session_id: str | None = None,
                 query: str | None = None, save: bool = True, timeout: float | None = None,
-                resume: Conversation | None = None) -> str:
+                resume: Conversation | None = None, checkpoint: Any = None) -> str:
         """
         Answer `input_text`, calling tools as needed. `query` is the user's request in plain words,
         used to search memory and to save the exchange (defaults to `input_text`); `session_id`
@@ -439,13 +497,20 @@ class Agent:
         the exchange isn't saved to memory (see `save`). With a `timeout` (seconds), raises
         TimeoutError once the model calls have taken that long. With `resume`, it carries on from an
         earlier request's conversation: `input_text` is added to it as the next message, sent with the
-        same system prompt, so the provider's prompt cache still covers everything before it.
+        same system prompt, so the provider's prompt cache still covers everything before it. With a
+        `checkpoint`, it saves its work after each round of tool calls, and a request that was stopped or
+        crashed carries on from the round it reached (its spending included, not charged twice).
         """
         self.busy = True
         self._background_helpers: list[Any] = []
+        self._checkpoint = checkpoint
         try:
-            return self._message(input_text, injected_prompt, session_id, query, save, timeout, resume)
+            reply = self._message(input_text, injected_prompt, session_id, query, save, timeout, resume)
+            if checkpoint is not None:
+                checkpoint.save({"done": True})
+            return reply
         finally:
+            self._checkpoint = None
             from modulus.core.resources.agent.helpers import on_caller_done
             on_caller_done(self._background_helpers, emit=self.on_event, cancel=self.cancel)
             self._background_helpers = []
@@ -455,6 +520,9 @@ class Agent:
                  query: str | None, save: bool, timeout: float | None,
                  resume: Conversation | None = None) -> str:
         query = query if query is not None else input_text
+        saved = self._checkpoint.load() if self._checkpoint is not None else None
+        saved = saved if saved and not saved.get("done") and saved.get("input") == input_text else None
+        self._original_input = input_text
         self.budget = Budget(self.max_cost, self.parent_budget)
         self.last_tool_calls = []
         self.last_memory_events = []
@@ -464,8 +532,18 @@ class Agent:
         self.last_warnings = []
         self._deadline = time.monotonic() + timeout if timeout else None
         self._timeout = timeout
+        if saved is not None:
+            return self._continue(saved)
         # Memory searches and saves the request as asked (`query`), without the context added to it
         input_text = self._with_turn_context(input_text)
+        if self.hooks is not None:
+            from modulus.core.session_bus import current_session_context
+            sid = (current_session_context() or {}).get("session_id")
+            started = self._run_hooks("session_start", {}) if resume is None and self.hooks.first_start(sid) else None
+            prompted = self._run_hooks("user_prompt", {"prompt": query})
+            extra = [o.stdout.strip() for run in (started, prompted) if run for o in run.outcomes if o.stdout.strip()]
+            if extra:
+                input_text = input_text + "\n\n" + "\n\n".join(extra)
         if resume is not None:
             reply, self.last_answered = self._answer(input_text, resume.system, resume.messages, resume.start)
             return reply
@@ -482,6 +560,37 @@ class Agent:
         reply, self.last_answered = self._answer(input_text, self._system_prompt(injected_prompt, notes), history)
         if save:
             self._save(query, reply, session_id, self.last_answered)
+        return reply
+
+    def _provider_key(self) -> str:
+        return type(self.llm).__module__
+
+    def _save_checkpoint(self, input_text: str, messages: list[Message], start: int, system: str | None) -> None:
+        self._checkpoint.save({
+            "done": False, "process": _PROCESS, "input": input_text, "provider": self._provider_key(), "start": start, "system": system,
+            "messages": [message_to_dict(m) for m in messages], "spent": self.budget.spent,
+            "last_turns": self.last_turns, "tool_calls": [vars(c) for c in self.last_tool_calls],
+            "thinking": self.last_thinking,
+        })
+
+    def _continue(self, saved: dict[str, Any]) -> str:
+        """Carry on a request from its checkpoint: its conversation, spending and records as they were."""
+        messages = [message_from_dict(m) for m in saved["messages"]]
+        # Thinking blocks only hold for the provider that made them
+        if saved.get("provider") != self._provider_key():
+            _rebuild(messages)
+        spent = saved.get("spent", 0.0)
+        if saved.get("process") == _PROCESS:
+            # A retry in the same process: the chain above was charged live for these rounds
+            self.budget.spent = spent
+        else:
+            # A new process: the flow's own spending isn't saved, so charge it up the chain too
+            self.budget.charge(spent)
+        self.last_turns = list(saved.get("last_turns", []))
+        self.last_tool_calls = [ToolCallRecord(**c) for c in saved.get("tool_calls", [])]
+        self.last_thinking = list(saved.get("thinking", []))
+        reply, self.last_answered = self._answer(saved["input"], saved.get("system"), messages, saved["start"],
+                                                 continuing=True)
         return reply
 
     def _compact(self, messages: list[Message], start: int, cleared: bool, chat_raw, warn, tokens: int,
@@ -587,13 +696,14 @@ class Agent:
         return self.last_memory_events
 
     def _answer(self, input_text: str, system: str | None, history: list[Message] | None = None,
-                start: int | None = None) -> tuple[str, bool]:
+                start: int | None = None, continuing: bool = False) -> tuple[str, bool]:
         """
         Run the tool loop after any earlier turns. Returns the reply and whether the model actually answered.
         `start` is where the request's own work begins when it carries on from an earlier conversation.
         """
         self.last_images = take_images()
-        messages: list[Message] = [*(history or []), Message(role="user", content=input_text, images=self.last_images)]
+        messages: list[Message] = list(history or []) if continuing else \
+            [*(history or []), Message(role="user", content=input_text, images=self.last_images)]
         start = len(messages) - 1 if start is None else start
         try:
             return self._loop(messages, system, start)
@@ -860,6 +970,7 @@ class Agent:
         stuck = None
         broke = None
         cleared = False
+        stop_continues = 0
         for _ in range(self.max_iter):
             try:
                 response = chat()
@@ -872,6 +983,13 @@ class Agent:
             if not response.tool_calls:
                 if interject():
                     continue
+                if self.hooks is not None and stop_continues < MAX_STOP_CONTINUES:
+                    ended = self._run_hooks("stop", {"reply": response.text})
+                    asked = [o for o in (ended.outcomes if ended else []) if o.decision == "continue"]
+                    if asked:
+                        stop_continues += 1
+                        messages.append(Message(role="user", content=asked[0].reason))
+                        continue
                 return response.text, bool(response.text)
 
             results = []
@@ -986,6 +1104,8 @@ class Agent:
                     messages, start, cleared, chat_raw, warn, response.input_tokens,
                     run_guarded=run_guarded, touch=touch, effective_cancel=effective_cancel,
                 )
+            if self._checkpoint is not None:
+                self._save_checkpoint(self._original_input, messages, start, system)
 
         # Out of tool budget (or going round in circles): tools stay defined (providers require it
         # when history contains tool calls), but we tell the model to stop calling them and ignore

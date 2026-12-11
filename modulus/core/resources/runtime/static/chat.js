@@ -735,6 +735,12 @@ function trackProgress(progress, e) {
       (step.timeline ||= []).push({ kind: "warning", text: e.text });
       (step.warnings ||= []).push(e.text);
     }
+  } else if (e.event === "hook") {
+    const step = [...progress.steps].reverse().find(s => s.step === e.step) || progress.current;
+    if (step && e.warning) {
+      (step.timeline ||= []).push({ kind: "warning", text: `hook ${e.hook}: ${e.text}` });
+      (step.warnings ||= []).push(`hook ${e.hook}: ${e.text}`);
+    }
   } else if (e.event === "retry") {
     const step = progress.current;
     if (step && step.step === e.step) Object.assign(step, { retry: { attempt: e.attempt, error: e.error }, thinking: "", text: "", tool: null });

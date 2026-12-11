@@ -706,12 +706,38 @@ class ModulusTerminalApp(App[bool]):
                 },
             )
 
+    def _wrapped_height(self, parts: list[Any], width: int) -> int:
+        total = 0
+        for part in parts:
+            plain = part.plain if isinstance(part, Text) else str(part)
+            total += len(Text(plain).wrap(self.console, width)) or 1
+        return total
+
+    def _fit_question(self, q: str, tail_lines: list[Any]) -> Any:
+        """The question text, cut to its first and last lines when the dock can't hold it.
+
+        The dock is capped at 85% of the screen, so the options and hint (tail_lines) keep
+        their rows and the question gets what is left. ctrl+o prints the full text.
+        """
+        width = max(10, self.size.width - 4)
+        # Two border rows, then the options, input and hint rows.
+        room = int(self.size.height * 0.85) - 2 - self._wrapped_height(tail_lines, width)
+        body = list(Text(q, style="bold").wrap(self.console, width)) if q else []
+        room = max(room, 3)
+        if len(body) <= room:
+            return Text(q, style="bold")
+        keep = room - 1
+        head = (keep + 1) // 2
+        tail = keep - head
+        hidden = len(body) - keep
+        marker = Text(f"... {hidden} more lines (ctrl+o to view all)", style="dim")
+        parts = [*body[:head], marker, *(body[len(body) - tail :] if tail else [])]
+        return Group(*parts)
+
     def _render_question_panel(self, asked: dict[str, Any]) -> Any:
         q = asked["question"]
         choices = asked.get("choices") or []
-        lines: list[Any] = [Text(q, style="bold")]
-        for i, ch in enumerate(choices, 1):
-            lines.append(Text(f"  {i}. {ch}"))
+        tail_lines: list[Any] = [Text(f"  {i}. {ch}") for i, ch in enumerate(choices, 1)]
         if choices and len(choices) <= 9:
             num_hint = "1" if len(choices) == 1 else f"1-{len(choices)}"
             hint = f"press {num_hint} to choose, or type answer · enter submits"
@@ -719,9 +745,10 @@ class ModulusTerminalApp(App[bool]):
             hint = "type number or answer · enter submits"
         else:
             hint = "type answer · enter submits"
-        lines.append(Text(""))
-        lines.append(Text.assemble(("> ", "bold"), self._question_buf, ("█", "dim")))
-        lines.append(Text(hint, style="dim"))
+        tail_lines.append(Text(""))
+        tail_lines.append(Text.assemble(("> ", "bold"), self._question_buf, ("█", "dim")))
+        tail_lines.append(Text(hint, style="dim"))
+        lines: list[Any] = [self._fit_question(q, tail_lines)] + tail_lines
         with self._question_lock:
             waiting = len(self._question_queue)
         title = f"Question (1 of {waiting + 1})" if waiting else "Question"
@@ -1018,6 +1045,12 @@ class ModulusTerminalApp(App[bool]):
         elif event.key == "escape":
             self._resolve_pending_question("")
             return
+        elif event.key == "ctrl+o":
+            try:
+                log = self.query_one("#transcript", RichLog)
+                log.write(Text(asked["question"]), width=self._transcript_width(), shrink=True)
+            except Exception:
+                pass
         elif event.character and event.is_printable:
             self._question_buf += event.character
             self._refresh_bottom()

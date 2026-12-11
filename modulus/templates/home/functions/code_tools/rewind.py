@@ -1,0 +1,277 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+"""Code snapshots for /undo and /rewind: the original contents of each file a request changes.
+
+Each request gets a folder `.modulus/rewind/<session>/<request time>/` with a manifest and the original
+contents of every file it changed or created. Restoring "since T" puts back every file changed by a
+request that started at or after T, one file at a time, and only files a request touched. A file whose
+contents differ from what modulus last wrote is left alone unless the person agrees to overwrite it.
+"""
+
+import hashlib
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+from code_tools.state import NoOneToAsk, _is_git, _run, ask_person, workspace
+
+KEEP_REQUESTS = 50
+MAX_FILE_BYTES = 5_000_000
+MAX_TOTAL_BYTES = 200_000_000
+# Beyond this many files a shell command isn't scanned for changes (too slow to compare)
+MAX_SCANNED = 5000
+
+_current: dict[Path, Path] = {}
+# The session whose request is running in each workspace
+_sessions: dict[Path, str] = {}
+
+
+def _safe(session: str | None) -> str:
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in (session or "")) or "default"
+
+
+def _store(session: str | None = None) -> Path:
+    if session is None:
+        session = _sessions.get(workspace())
+    return workspace() / ".modulus" / "rewind" / _safe(session)
+
+
+def _hash(file: Path) -> str | None:
+    try:
+        return hashlib.sha256(file.read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def _manifest(folder: Path) -> dict:
+    try:
+        return json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"files": {}}
+
+
+def _save(folder: Path, data: dict) -> None:
+    (folder / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+
+
+def _hide_from_git(root: Path) -> None:
+    """Keep the snapshots out of `git status` (and so out of the checks), without touching the project's .gitignore."""
+    if not _is_git():
+        return
+    code, out = _run(["git", "rev-parse", "--git-path", "info/exclude"], 10)
+    if code != 0 or not out.strip():
+        return
+    path = root / out.strip()
+    try:
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if ".modulus/" not in text.splitlines():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text + ("" if text.endswith("\n") or not text else "\n") + ".modulus/\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def begin_request(at: float, session: str | None = None) -> None:
+    """A new request of `session` starts: later changes are recorded under it, and its old requests are pruned."""
+    root = workspace()
+    _hide_from_git(root)
+    _sessions[root] = _safe(session)
+    folder = _store() / f"{at:020.6f}"
+    folder.mkdir(parents=True, exist_ok=True)
+    _save(folder, {"at": at, "files": {}})
+    _current[root] = folder
+    prune()
+
+
+def _folders(session: str | None = None) -> list[Path]:
+    store = _store(session)
+    return sorted(p for p in store.iterdir() if p.is_dir()) if store.is_dir() else []
+
+
+def _size(folder: Path) -> int:
+    return sum(f.stat().st_size for f in folder.iterdir() if f.is_file())
+
+
+def prune() -> None:
+    """Keep the last KEEP_REQUESTS requests, and drop the oldest while over the size cap."""
+    folders = _folders()
+    current = _current.get(workspace())
+    while len(folders) > KEEP_REQUESTS or (len(folders) > 1 and sum(_size(f) for f in folders) > MAX_TOTAL_BYTES):
+        shutil.rmtree(folders.pop(0), ignore_errors=True)
+    if current is not None and current not in folders:
+        _current.pop(workspace(), None)
+
+
+def _blob(folder: Path, rel: str) -> Path:
+    return folder / hashlib.sha256(rel.encode()).hexdigest()
+
+
+def record(file: Path, original: bytes | None = None, known: bool = False) -> None:
+    """Before a write: keep the file's current contents (or its absence) under the running request."""
+    folder = _current.get(workspace())
+    if folder is None or not folder.is_dir():
+        return
+    rel = file.relative_to(workspace()).as_posix()
+    data = _manifest(folder)
+    if rel in data["files"]:
+        return
+    if not known:
+        try:
+            original = file.read_bytes() if file.is_file() else None
+        except OSError:
+            original = None
+    entry: dict = {"existed": original is not None}
+    if original is not None:
+        if len(original) > MAX_FILE_BYTES:
+            entry["skipped"] = True
+        else:
+            _blob(folder, rel).write_bytes(original)
+    data["files"][rel] = entry
+    _save(folder, data)
+
+
+def wrote(file: Path) -> None:
+    """After a write: remember what modulus left in the file, to notice later changes made elsewhere."""
+    folder = _current.get(workspace())
+    if folder is None or not folder.is_dir():
+        return
+    rel = file.relative_to(workspace()).as_posix()
+    data = _manifest(folder)
+    if rel in data["files"]:
+        data["files"][rel]["wrote"] = _hash(file)
+        _save(folder, data)
+
+
+def _tree() -> dict[str, tuple[int, int]] | None:
+    """(mtime, size) of tracked and untracked files, or None outside git or in a very large tree."""
+    if not _is_git():
+        return None
+    names = _run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], 30)[1].split("\0")
+    names = [n for n in names if n and not n.startswith(".modulus/")]
+    if len(names) > MAX_SCANNED:
+        return None
+    root = workspace()
+    out = {}
+    for n in names:
+        try:
+            st = (root / n).stat()
+        except OSError:
+            continue
+        out[n] = (st.st_mtime_ns, st.st_size)
+    return out
+
+
+def _dirty() -> set[str]:
+    """Paths git reports as changed. -z gives raw names (no quoting); a rename or copy is followed by its source."""
+    parts = _run(["git", "status", "--porcelain", "-z"], 30)[1].split("\0")
+    out: set[str] = set()
+    i = 0
+    while i < len(parts):
+        entry = parts[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        out.add(entry[3:])
+        if entry[0] in "RC" or entry[1] in "RC":
+            if i < len(parts):
+                out.add(parts[i])
+            i += 1
+    return out
+
+
+def before_command() -> tuple[dict, set[str]] | None:
+    # Nothing is recorded outside a request, so don't pay for the scan
+    if _current.get(workspace()) is None:
+        return None
+    tree = _tree()
+    return None if tree is None else (tree, _dirty())
+
+
+def after_command(before: tuple[dict, set[str]] | None) -> None:
+    """Record files a shell command changed: new ones, and changed ones that git still has the old text of."""
+    if before is None or _current.get(workspace()) is None:
+        return
+    tree, dirty = before
+    after = _tree()
+    if after is None:
+        return
+    root = workspace()
+    for name in sorted(set(tree) | set(after)):
+        if tree.get(name) == after.get(name):
+            continue
+        file = root / name
+        if name not in tree:
+            record(file, None, known=True)
+        elif name not in dirty:
+            shown = subprocess.run(["git", "show", f"HEAD:{name}"], cwd=root, capture_output=True)
+            if shown.returncode == 0:
+                record(file, shown.stdout, known=True)
+            else:
+                continue
+        else:
+            continue
+        wrote(file)
+
+
+def covered(since: float, session: str | None = None) -> set[str]:
+    """The files the recorded requests since `since` changed."""
+    out: set[str] = set()
+    for f in _folders(session):
+        if _manifest(f).get("at", 0) >= since:
+            out |= set(_manifest(f)["files"])
+    return out
+
+
+def restore(since: float, session: str | None = None) -> str:
+    """Put back the files changed by `session`'s requests that started at or after `since`. Returns what was done."""
+    folders = [f for f in _folders(session) if _manifest(f).get("at", 0) >= since]
+    if not folders:
+        return ""
+    root = workspace()
+    # Newest first, so the oldest request's original contents are the last written
+    plan: dict[str, tuple[Path, dict]] = {}
+    newest_wrote: dict[str, str | None] = {}
+    for folder in reversed(folders):
+        for rel, entry in _manifest(folder)["files"].items():
+            newest_wrote.setdefault(rel, entry.get("wrote"))
+            plan[rel] = (folder, entry)
+    restored, deleted, skipped = [], [], []
+    for rel in sorted(plan):
+        folder, entry = plan[rel]
+        file = root / rel
+        if entry.get("skipped"):
+            skipped.append(rel)
+            continue
+        wrote_hash = newest_wrote.get(rel)
+        current = _hash(file) if file.exists() else None
+        if wrote_hash is not None and current != wrote_hash:
+            try:
+                answer = ask_person(f"{rel} changed since modulus last wrote it. Overwrite it with the earlier version?",
+                                    ["overwrite", "skip"])
+            except NoOneToAsk:
+                answer = "skip"
+            if answer != "overwrite":
+                skipped.append(rel)
+                continue
+        if entry["existed"]:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(_blob(folder, rel).read_bytes())
+            restored.append(rel)
+        elif file.exists():
+            file.unlink()
+            deleted.append(rel)
+    for folder in folders:
+        shutil.rmtree(folder, ignore_errors=True)
+    if _current.get(root) in folders:
+        _current.pop(root, None)
+    lines = []
+    if restored:
+        lines.append(f"Put back {len(restored)} file(s): {', '.join(restored[:10])}")
+    if deleted:
+        lines.append(f"Deleted {len(deleted)} new file(s): {', '.join(deleted[:10])}")
+    if skipped:
+        lines.append(f"Left {len(skipped)} file(s) alone: {', '.join(skipped[:10])}")
+    return "\n".join(lines) or "The request didn't change any files."
+

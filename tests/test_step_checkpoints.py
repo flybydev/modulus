@@ -1,0 +1,153 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Checkpoints inside a step: a crashed agent request resumes at the round it reached, without paying twice."""
+import json
+import threading
+
+import pytest
+
+from modulus.core.models.flow import FlowConfig, StepConfig
+from modulus.core.resources.agent import Agent, loop
+from modulus.core.resources.flow import Flow
+from modulus.core.resources.llm.messages import (
+    Image,
+    Message,
+    ToolCall,
+    ToolResult,
+    message_from_dict,
+    message_to_dict,
+)
+from modulus.core.resources.tool import Function
+from modulus.core.runs import Checkpoint, RunStore
+from tests.test_cost import PricedLLM, call
+
+
+class Record:
+    def __init__(self):
+        self.data = {}
+
+    def get(self, section, key):
+        return self.data.get(section, {}).get(key)
+
+    def put(self, section, key, state):
+        self.data.setdefault(section, {})[key] = state
+
+
+class Crash(Exception):
+    pass
+
+
+class CrashingLLM(PricedLLM):
+    """Raises on the call after `crash_after` successful ones."""
+
+    def __init__(self, *responses, crash_after):
+        super().__init__(*responses)
+        self.crash_after = crash_after
+        self.calls = 0
+
+    def chat(self, *args, **kwargs):
+        if self.calls == self.crash_after:
+            raise Crash("boom")
+        self.calls += 1
+        return super().chat(*args, **kwargs)
+
+
+def make(llm, ran):
+    def look():
+        ran.append(1)
+        return "seen"
+    return Agent("a", llm, tools={"look": Function("look", look)}, max_iter=10)
+
+
+def test_a_crashed_request_resumes_at_its_turn_and_is_not_charged_twice():
+    checkpoint = Checkpoint(Record(), "flow/a")
+    ran = []
+    first = make(CrashingLLM(call(), call(), "never", crash_after=2), ran)
+    with pytest.raises(Crash):
+        first.message("go", checkpoint=checkpoint)
+    assert len(ran) == 2
+    saved = checkpoint.load()
+    assert saved["spent"] == pytest.approx(1.55 * 2) and not saved["done"]
+
+    second_llm = PricedLLM("finished")
+    second = make(second_llm, ran)
+    assert second.message("go", checkpoint=checkpoint) == "finished"
+    # No tool ran again, the model was called once, and the two earlier calls are counted once
+    assert len(ran) == 2
+    assert len(second_llm.messages) == 1 and len(second_llm.messages[0]) == 5
+    assert second.last_cost == pytest.approx(1.55 * 3)
+    assert len(second.last_tool_calls) == 2
+    assert checkpoint.load() == {"done": True}
+
+
+def test_a_finished_request_runs_again_from_scratch():
+    checkpoint = Checkpoint(Record(), "flow/a")
+    make(PricedLLM(call(), "one"), []).message("go", checkpoint=checkpoint)
+    again = PricedLLM("two")
+    agent = make(again, [])
+    assert agent.message("go", checkpoint=checkpoint) == "two"
+    assert agent.last_cost == pytest.approx(1.55)
+
+
+def test_messages_round_trip_through_json_with_bytes():
+    message = Message(role="user", content="x", tool_calls=[ToolCall("1", "t", {"a": 1}, None, b"\x00\xff")],
+                      tool_results=[ToolResult("1", "t", "ok", False, [Image("image/png", b"\x89PNG")], None)],
+                      raw={"k": [1]})
+    back = message_from_dict(json.loads(json.dumps(message_to_dict(message))))
+    assert back == message
+
+
+def one_step(**options):
+    return FlowConfig("f", steps={"a": StepConfig("a", "a", **options)})
+
+
+class CrashOnce(CrashingLLM):
+    def chat(self, *args, **kwargs):
+        try:
+            return super().chat(*args, **kwargs)
+        except Crash:
+            self.crash_after = -1
+            raise
+
+
+def test_a_retry_in_the_same_process_does_not_charge_the_flow_twice():
+    llm = CrashOnce(call(), call(), "finished", crash_after=2)
+    ran = []
+    flow = Flow(one_step(retries=1, retry_delay=0), {"a": make(llm, ran)})
+    result = flow.run("go", checkpoint=Checkpoint(Record(), "f"))
+    assert result.output == "finished" and len(ran) == 2
+    assert flow.last_budget.spent == pytest.approx(1.55 * 3)
+
+
+def test_a_resumed_run_continues_the_step_and_charges_the_new_flow_once(monkeypatch):
+    record = Record()
+    flow = Flow(one_step(), {"a": make(CrashingLLM(call(), call(), "x", crash_after=2), [])})
+    with pytest.raises(Exception):
+        flow.run("go", checkpoint=Checkpoint(record, "f"))
+    assert record.data["agent_steps"]
+
+    # A new process has a new flow budget that the saved spending has to go back into
+    monkeypatch.setattr(loop, "_PROCESS", "another process")
+    ran = []
+    resumed = Flow(one_step(), {"a": make(PricedLLM("finished"), ran)})
+    assert resumed.run("go", checkpoint=Checkpoint(record, "f")).output == "finished"
+    assert ran == [] and resumed.last_budget.spent == pytest.approx(1.55 * 3)
+
+
+def test_parallel_saves_to_one_record_do_not_race(tmp_path):
+    record = RunStore(tmp_path, "d").create("r", "chat", "go", None)
+    errors = []
+
+    def hammer(n):
+        try:
+            for i in range(150):
+                Checkpoint(record, f"f/s{n}-{i}", "agent_steps").save({"i": i})
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=hammer, args=(n,)) for n in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == [] and len(record.data["agent_steps"]) == 600
