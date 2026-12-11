@@ -1,0 +1,40 @@
+╭─────────────────────────────────╮
+│ ✻ Code                          │
+│                                 │
+│ deployment code  flows code     │
+│ agents code · claude-sonnet-4-6 │
+│ project /workspace              │
+╰─────────────────────────────────╯
+  /help for commands · ctrl+c pauses a reply · ctrl+d quits
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> █
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+enter sends · shift+enter newline · /help commands · ctrl+d quits
+╭───────────────────────────────────────────────  list the numbers (0s) ───────────────────────────────────────────────╮
+│ line 1                                                                                                               │
+│ line 2                                                                                                               │
+│ line 3                                                                                                               │
+│ line 4                                                                                                               │
+│ line 5                                                                                                               │
+│ line 6                                                                                                               │
+│ line 7                                                                                                               │
+│ line 8                                                                                                               │
+│ line 9                                                                                                               │
+│ line 10                                                                                                              │
+│ line 11                                                                                                              │
+│ line 12                                                                                                              │
+│ line 13                                                                                                              │
+│ line 14                                                                                                              │
+│ line 15                                                                                                              │
+│ line 16                                                                                                              │
+│ line 17                                                                                                              │
+│ line 18                                                                                                              │
+│ line 19                                                                                                              │
+│ line 20                                                                                                              │
+╰────────────────────────── lines 1-20 of 40 · wheel or shift+↑/↓ to scroll · esc to dismiss ──────────────────────────╯

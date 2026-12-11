@@ -50,6 +50,7 @@ class Activity:
         self.reports = reports
         # Optional (draft, queued) supplier so the input box stays visible while a reply is running
         self.input_box = input_box
+        self.btw_layout: dict[str, int] | None = None
         # Not on screen (a log file): each step gets the time it started, to follow a long run
         self.timestamps = not console.is_terminal
         self.running: list[Running] = []
@@ -443,6 +444,8 @@ class Activity:
         slash_dismissed = bool(meta.get("slash_dismissed", False))
         history_pos = meta.get("history_pos")
         btw = meta.get("btw")
+        # Where the box sits and how much of it scrolls, for the app's wheel and key handling.
+        self.btw_layout = None
         tasks = meta.get("tasks") or []
         selected_task = meta.get("selected_task")
         focused_task = meta.get("focused_task")
@@ -554,7 +557,11 @@ class Activity:
             opts_full = self.console.options.update(width=self.console.width)
             fixed_chrome_rows = len(self.console.render_lines(Group(*parts), opts_full, pad=False)) if parts else 0
             min_body_rows = 3
-            max_lines = max(2, min(20, self.console.height - fixed_chrome_rows - min_body_rows - 2))
+            # The dock is capped at 85% of the screen (#bottom-dock), so the box must fit in that
+            # or its bottom border and subtitle are clipped.
+            dock_rows = min(self.console.height - min_body_rows, int(self.console.height * 0.85))
+            max_lines = max(2, min(20, dock_rows - fixed_chrome_rows - 2))
+            subtitle = "esc to dismiss"
             if status == "running":
                 title = f"[btw] {q_title} (running)"
                 panel_body: Any = Text("Thinking…", style="dim")
@@ -568,17 +575,20 @@ class Activity:
                     self.console.options.update(width=w_body),
                     pad=False,
                 )
-                if len(wrapped_lines) > max_lines:
-                    omitted = len(wrapped_lines) - (max_lines - 1)
-                    body_renderables: list[Any] = [_segments_to_text(ln) for ln in wrapped_lines[:max_lines - 1]]
-                    body_renderables.append(Text(f"… ({omitted} more lines)", style="dim"))
+                total = len(wrapped_lines)
+                if total > max_lines:
+                    top = max(0, min(int(btw.get("scroll", 0)), total - max_lines))
+                    shown = wrapped_lines[top:top + max_lines]
+                    subtitle = f"lines {top + 1}-{top + len(shown)} of {total} · wheel or shift+↑/↓ to scroll · esc to dismiss"
+                    self.btw_layout = {"total": total, "window": max_lines, "rows": max_lines + 2}
                 else:
-                    body_renderables = [_segments_to_text(ln) for ln in wrapped_lines]
+                    shown = wrapped_lines
+                body_renderables: list[Any] = [_segments_to_text(ln) for ln in shown]
                 panel_body = Group(*body_renderables) if body_renderables else Text("")
             parts.append(Panel(
                 panel_body,
                 title=title,
-                subtitle="esc to dismiss",
+                subtitle=subtitle,
                 border_style=border,
                 padding=(0, 1),
             ))

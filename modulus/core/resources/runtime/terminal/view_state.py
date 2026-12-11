@@ -38,6 +38,15 @@ class TerminalViewState:
             return True
         return False
 
+    def scroll_btw(self, delta: int, total: int, window: int) -> bool:
+        """Move the box's first visible line by delta, within the answer; True if it moved."""
+        if self.btw_panel is None:
+            return False
+        old = int(self.btw_panel.get("scroll", 0))
+        new = max(0, min(old + delta, max(total - window, 0)))
+        self.btw_panel["scroll"] = new
+        return new != old
+
     def dismiss_btw(self) -> bool:
         if self.btw_panel is not None:
             self.btw_panel = None

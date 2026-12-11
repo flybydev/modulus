@@ -234,6 +234,7 @@ class ModulusTerminalApp(App[bool]):
         self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
         self._last_reflow_width: int = 0
         self._transcript_gen: int = 0
+        self._btw_layout: dict[str, int] | None = None
         chat._on_inbox_deliver = self._on_inbox_deliver
 
     @property
@@ -856,20 +857,47 @@ class ModulusTerminalApp(App[bool]):
         except Exception:
             return
         if self._pending_question is not None:
+            self._btw_layout = None
             live_area.update(self._render_question_panel(self._pending_question))
             return
         act = self.chat.tasks.current.activity
         if act is not None:
             act.input_box = self._snapshot_input
             live_area.update(act._render())
+            self._btw_layout = act.btw_layout
         else:
             live_area.update(self._render_idle_bottom())
+            self._btw_layout = self._idle_activity.btw_layout
+
+    def _scroll_btw(self, delta: int) -> bool:
+        """Scroll the /btw box when its answer overflows; True if it handled the event."""
+        layout = self._btw_layout
+        if layout is None:
+            return False
+        with self.chat._input_lock:
+            self.chat._view.scroll_btw(delta, layout["total"], layout["window"])
+        self._refresh_bottom()
+        return True
+
+    def _over_btw(self, event: events.MouseEvent) -> bool:
+        layout = self._btw_layout
+        if layout is None:
+            return False
+        try:
+            region = self.query_one("#live-area", Static).region
+        except Exception:
+            return False
+        # The box is the last thing in the dock, so it fills the bottom rows of the live area.
+        return region.bottom - layout["rows"] <= event.screen_y < region.bottom
 
     def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
         # Forward wheel events that bubble past #bottom-dock / #live-area to #transcript.
         try:
             log = self.query_one("#transcript", RichLog)
             if event.widget is log:
+                return
+            if self._over_btw(event) and self._scroll_btw(-self.scroll_sensitivity_y):
+                event.stop()
                 return
             log.scroll_relative(y=-self.scroll_sensitivity_y, animate=False)
             event.stop()
@@ -881,6 +909,9 @@ class ModulusTerminalApp(App[bool]):
         try:
             log = self.query_one("#transcript", RichLog)
             if event.widget is log:
+                return
+            if self._over_btw(event) and self._scroll_btw(self.scroll_sensitivity_y):
+                event.stop()
                 return
             log.scroll_relative(y=self.scroll_sensitivity_y, animate=False)
             event.stop()
@@ -900,6 +931,12 @@ class ModulusTerminalApp(App[bool]):
         self._refresh_bottom()
 
     def on_key(self, event: events.Key) -> None:
+        # Scroll an overflowing /btw box a line at a time; every other key still goes to the input.
+        if event.key in ("shift+up", "shift+down") and self._btw_layout is not None and self._pending_question is None:
+            event.stop()
+            self._scroll_btw(-1 if event.key == "shift+up" else 1)
+            return
+
         # Scroll transcript with PageUp / PageDown
         if event.key == "pageup":
             event.stop()

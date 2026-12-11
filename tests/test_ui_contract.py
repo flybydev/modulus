@@ -543,6 +543,28 @@ def test_ui_contract_btw_panel(size):
 
 
 @pytest.mark.parametrize("size", SIZES)
+def test_ui_contract_btw_panel_long(size):
+    w, h = size
+
+    async def _run():
+        chat = _make_contract_chat(w, h)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause(0.1)
+            chat._view.open_btw(1, "list the numbers")
+            chat._view.update_btw(1, status="done", answer="\n".join(f"line {i}" for i in range(1, 41)))
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+            _assert_golden(f"btw_panel_long_top_{w}x{h}.txt", _export_screen_text(app))
+            for _ in range(5):
+                await pilot.press("shift+down")
+            await pilot.pause(0.05)
+            _assert_golden(f"btw_panel_long_scrolled_{w}x{h}.txt", _export_screen_text(app))
+
+    _run_with_timeout(_run)
+
+
+@pytest.mark.parametrize("size", SIZES)
 def test_ui_contract_dashboard_screen(size):
     w, h = size
 
