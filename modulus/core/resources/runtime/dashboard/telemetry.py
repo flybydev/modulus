@@ -16,6 +16,13 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
+from modulus.core.resources.runtime.terminal.formatting import (
+    clip as _clip,  # noqa: F401
+)
+from modulus.core.resources.runtime.terminal.formatting import (
+    duration as _fmt_duration,  # noqa: F401
+)
+
 
 def _fmt_bytes(num: float | None) -> str:
     if num is None or num < 0:
@@ -33,22 +40,6 @@ def _fmt_rate(bps: float | None) -> str:
     if bps is None or bps < 0:
         return "—"
     return f"{_fmt_bytes(bps)}/s"
-
-
-def _fmt_duration(seconds: float) -> str:
-    total = int(round(max(0.0, seconds)))
-    if total < 60:
-        return f"{total}s"
-    if total < 3600:
-        return f"{total // 60}m {total % 60}s"
-    return f"{total // 3600}h {total % 3600 // 60}m"
-
-
-def _clip(text: str, width: int) -> str:
-    clean = " ".join(str(text or "").split())
-    if width <= 1:
-        return clean[:width]
-    return clean if len(clean) <= width else clean[: width - 1] + "…"
 
 
 _SPARK_BLOCKS = "▁▂▃▄▅▆▇█"

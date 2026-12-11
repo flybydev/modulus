@@ -67,11 +67,6 @@ def is_automatic(text: str) -> bool:
     return stripped.startswith(AUTOMATIC_PREFIX) or stripped.startswith(SESSION_MESSAGE_PREFIX)
 
 
-def is_agent_started(text: str) -> bool:
-    """True when ``text`` is the initial prompt of an agent-started background task."""
-    return text.lstrip().startswith(AGENT_TASK_PREFIX)
-
-
 @dataclass
 class _WatcherEntry:
     id: str
@@ -475,11 +470,6 @@ def with_inbox(inbox: TaskInbox | None) -> Iterator[None]:
         yield
     finally:
         _inbox.reset(token)
-
-
-def current_spawner() -> TaskSpawner | None:
-    """Return the active chat's task spawner, or None outside an interactive terminal chat."""
-    return _spawner.get()
 
 
 def require_spawner() -> TaskSpawner:

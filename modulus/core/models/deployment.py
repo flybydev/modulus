@@ -11,9 +11,6 @@ NODE_TYPES = ("text", "api", "web", "terminal", "flow", "console", "file")
 NODE_ALIASES = {"chat": "web"}
 INPUT_NODES = {"api", "web", "terminal", "flow", "console", "file"}
 OUTPUT_NODES = {"text", "api", "web", "terminal", "flow", "file"}
-# A file node with an input writes what arrives to its file; one without reads its file when the
-# deployment starts, and sends the text on like a text node (a PDF's or Word file's text, too)
-SOURCE_FILE_NODE = "file"
 # Nodes that serve HTTP: a request is their output, and what reaches their input is the response.
 # A web node is a chat page; a terminal node is a chat in the terminal
 SERVER_NODES = {"api", "web"}
