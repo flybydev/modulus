@@ -59,11 +59,18 @@ class CommandsMixin:
                 from modulus.core.sessions import record_session
                 new_sid = secrets.token_hex(6)
                 out = self._task_console(target)
+                # Cancel watchers and reset auto limits BEFORE mutating session_id so the old
+                # session keeps its original task session_id and clears its persisted watchers.
+                if target is None or target.id == 1:
+                    tasks_to_clear = list(self.tasks.tasks.values())
+                else:
+                    tasks_to_clear = [target]
+                for t in tasks_to_clear:
+                    if t.inbox is not None:
+                        t.inbox.cancel_all()
+                        t.inbox.reset_auto_limits()
                 if target is not None:
                     target.session_id = new_sid
-                    if target.inbox is not None:
-                        target.inbox.cancel_all()
-                        target.inbox.reset_auto_limits()
                 if target is None or target.id == 1:
                     self.session_id = new_sid
                     ws = os.environ.get("MODULUS_CWD") or os.getcwd()

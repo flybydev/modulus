@@ -8,7 +8,7 @@
   /help for commands · ctrl+c pauses a reply · ctrl+d quits
 
   Task #1  main task
-    w1  timer (1m 30s left)  check build status
+    w1  timer (1m 30s left, every 1m 30s, restored)  check build status
     w2  notify  pytest -q
   Task #2  monitor deploy  [agent-started by #1, running]
 
