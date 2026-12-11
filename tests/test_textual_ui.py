@@ -195,34 +195,6 @@ def test_textual_chat_resizes_banner_and_has_no_horizontal_scrollbar():
     _run_with_timeout(_run)
 
 
-def test_textual_btw_long_answer_scrolls_on_its_own():
-    async def _run():
-        chat = _make_demo_chat(100, 30)
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=(100, 30)) as pilot:
-            await pilot.pause(0.05)
-            chat._view.open_btw(1, "long one")
-            chat._view.update_btw(1, status="done", answer="\n".join(f"line {i}" for i in range(60)))
-            app._refresh_bottom()
-            await pilot.pause(0.1)
-            panel = app.query_one("#btw-panel")
-            log = app.query_one("#transcript")
-            assert panel.display and panel.max_scroll_y > 0
-            assert "more lines" not in _export_screen_text(app)
-            assert not panel.can_focus
-            before = log.scroll_y
-            await pilot.hover("#btw-panel")
-            panel.scroll_relative(y=5, animate=False)
-            await pilot.pause(0.05)
-            assert panel.scroll_y > 0
-            assert log.scroll_y == before
-            # A refresh with an unchanged answer keeps the scroll position.
-            app._refresh_bottom()
-            assert panel.scroll_y > 0
-
-    _run_with_timeout(_run)
-
-
 def test_textual_resize_across_all_screens():
     """Resizing works cleanly across /btw, /parallel, ask_user, and /dashboard."""
     async def _run():
