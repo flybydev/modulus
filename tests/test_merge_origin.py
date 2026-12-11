@@ -55,9 +55,57 @@ def test_moved_main_with_broken_merge_is_undone(repo, tmp_path):
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "main edit")
     before = _git(repo, "rev-parse", "HEAD")
     result = _merge(repo, wt)
-    assert "doesn't parse" in result and "unchanged" in result, result
+    assert "doesn't parse" in result and "not touched" in result, result
     assert _git(repo, "rev-parse", "HEAD") == before
     assert _git(repo, "branch", "--list", "flow")
+
+
+def _diverge(repo, tmp_path):
+    wt = _worktree(repo, tmp_path)
+    (wt / "b.txt").write_text("b\n")
+    _git(wt, "add", "-A")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "branch")
+    (repo / "c.txt").write_text("c\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "main moved")
+    return wt
+
+
+def test_moved_main_with_failing_checks_is_not_merged(repo, tmp_path, monkeypatch):
+    wt = _diverge(repo, tmp_path)
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", "false")
+    before = _git(repo, "rev-parse", "HEAD")
+    result = _merge(repo, wt)
+    assert "fails on the merged tree" in result, result
+    assert _git(repo, "rev-parse", "HEAD") == before
+    assert not (repo / "b.txt").exists()
+    assert _git(repo, "branch", "--list", "flow")
+
+
+def test_moved_main_with_failing_tests_is_not_merged(repo, tmp_path, monkeypatch):
+    wt = _diverge(repo, tmp_path)
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
+    monkeypatch.setenv("CODE_TEST_COMMAND", "false")
+    before = _git(repo, "rev-parse", "HEAD")
+    result = _merge(repo, wt)
+    assert "tests fail on the merged tree" in result, result
+    assert _git(repo, "rev-parse", "HEAD") == before
+
+
+def test_fast_forward_skips_the_check(repo, tmp_path):
+    from modulus.core.worktree import merge_flow_branch
+    wt = _worktree(repo, tmp_path)
+    (wt / "b.txt").write_text("b\n")
+    _git(wt, "add", "-A")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "branch")
+
+    def boom(folder, changed):
+        raise AssertionError("verify must not run when main did not move")
+
+    ok, msg = merge_flow_branch(str(repo), _git(repo, "branch", "--show-current"), "flow",
+                                worktree=str(wt), verify=boom)
+    assert ok, msg
+    assert (repo / "b.txt").exists()
 
 
 def test_saved_program_name_matches_the_path_it_is_invoked_by():

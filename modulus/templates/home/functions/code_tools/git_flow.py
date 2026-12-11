@@ -400,10 +400,11 @@ def related_tests(changed: list[str]) -> list[str]:
     return found
 
 
-def _run_tests_in(folder: Path, command: str) -> dict:
+def _run_tests_in(folder: Path, command: str, label: str | None = None) -> dict:
     report = _progress()
     if report is not None:
-        report(f"running the tests: {command}" + ("" if folder == workspace() else " (on the files from before the change)"))
+        report(f"running the tests: {command}" + (label if label is not None else (
+            "" if folder == workspace() else " (on the files from before the change)")))
     # Prepend the folder under test (and its src/ layout, if any) to PYTHONPATH so a worktree
     # or baseline checkout always shadows an editable install in the origin repo's virtualenv.
     py_paths = [str(folder / "src")] if (folder / "src").is_dir() else []
@@ -1084,7 +1085,7 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
             return f"{command} fails on the merged tree:\n{_clip_middle(out.strip(), 3000)}"
     tests = test_command()
     if tests:
-        result = _run_tests_in(root, tests)
+        result = _run_tests_in(root, tests, " (on the merged result)")
         if not result["ok"]:
             return (f"the tests fail on the merged tree ({result['summary']}): "
                     + ", ".join(result["failing"][:20]) + "\n" + result["output"][-2000:])

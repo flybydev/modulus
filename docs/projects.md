@@ -23,6 +23,8 @@ A Modulus project is a folder of TOML files. File names are the names things are
 └── .modulus/               runtime state: memories, run history, eval results, sessions (git-ignored)
 ```
 
+A rule in `permissions.toml` names a program by its last path part, so `check.sh` also covers `scripts/check.sh --fast` and any other `check.sh`; write a path (`scripts/check.sh`) to match only that path.
+
 `modulus init <folder>` creates a project with a working example (a researcher, analyst and verifier in a loop). `modulus new <name>` adds an empty deployment to the current project. `modulus verify` checks everything without running it, and `modulus show` lists what's there.
 
 ## The home project
