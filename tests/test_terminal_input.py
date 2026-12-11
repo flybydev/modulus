@@ -601,6 +601,103 @@ def test_command_menu_esc_dismiss_and_history_arrows():
     assert calls[-2:] == ["auto_up", "auto_down"]
 
 
+def test_history_scrolling_through_slash_commands_and_exit_on_edit():
+    chat, _ = _chat()
+    chat._history = ["first", "/memory", "last"]
+    chat._draft = "wip"
+    chat._cursor = 3
+
+    def _meta():
+        hist_pos = (
+            (chat._history_idx + 1, len(chat._history))
+            if chat._history_idx is not None
+            else None
+        )
+        return {
+            "cursor": chat._cursor,
+            "history_pos": hist_pos,
+            "slash_idx": chat._slash_idx,
+            "slash_dismissed": chat._slash_dismissed,
+        }
+
+    act = Activity(
+        chat.console,
+        input_box=lambda: (chat._draft, list(chat._queued), chat._selected_queued, _meta()),
+    )
+
+    # Up enters history scrolling and moves past "/memory" without getting stuck
+    chat._feed_key("\x1b[A")
+    assert chat._draft == "last"
+    assert chat._history_idx == 2
+
+    chat._feed_key("\x1b[A")
+    assert chat._draft == "/memory"
+    assert chat._history_idx == 1
+    assert "History 2/3" in _render_activity_to_text(act)
+    assert "Inspect or forget memories" not in _render_activity_to_text(act)
+
+    chat._feed_key("\x1b[A")
+    assert chat._draft == "first"
+    assert chat._history_idx == 0
+
+    # Down moves back through "/memory" and past newest entry to the saved draft
+    chat._feed_key("\x1b[B")
+    assert chat._draft == "/memory"
+    assert chat._history_idx == 1
+
+    chat._feed_key("\x1b[B")
+    assert chat._draft == "last"
+    assert chat._history_idx == 2
+
+    chat._feed_key("\x1b[B")
+    assert chat._draft == "wip"
+    assert chat._history_idx is None
+
+    # Editing a recalled entry leaves the history scrolling state
+    chat._feed_key("\x1b[A")  # "last"
+    chat._feed_key("\x1b[A")  # "/memory"
+    assert chat._history_idx == 1
+
+    chat._feed_key("\x7f")  # backspace -> "/memor"
+    assert chat._draft == "/memor"
+    assert chat._history_idx is None
+    assert chat._slash_dismissed is False
+    assert "History " not in _render_activity_to_text(act)
+
+    # Now that we've left history scrolling, Up/Down controls the slash menu again
+    chat._feed_key("\x1b[B")
+    assert chat._history_idx is None
+    assert chat._draft == "/memor"
+
+    # Typing, Delete, Ctrl-U, and paste also leave history scrolling state
+    chat._draft = ""
+    chat._cursor = 0
+    chat._feed_key("\x1b[A")  # "last"
+    assert chat._history_idx == 2
+    chat._feed_key("!")
+    assert chat._draft == "last!"
+    assert chat._history_idx is None
+
+    chat._feed_key("\x1b[A")  # "last"
+    chat._feed_key("\x1b[H")  # Home (cursor move does NOT edit)
+    assert chat._history_idx == 2
+    chat._feed_key("\x1b[3~")  # Delete -> "ast"
+    assert chat._draft == "ast"
+    assert chat._history_idx is None
+
+    chat._feed_key("\x1b[A")  # "last"
+    assert chat._history_idx == 2
+    chat._feed_key("\x15")  # Ctrl-U
+    assert chat._draft == ""
+    assert chat._history_idx is None
+
+    chat._feed_key("\x1b[A")  # "last"
+    assert chat._history_idx == 2
+    chat._feed_key("\x1b[200~hi\x1b[201~")  # bracketed paste
+    assert chat._draft == "lasthi"
+    assert chat._history_idx is None
+
+
 def test_double_esc_clear_and_reset(monkeypatch):
     # Busy mode: scrolling history -> double Esc clears draft and resets history_idx/cursor
     chat, _ = _chat()

@@ -467,7 +467,7 @@ class Activity:
         else:
             parts.append(Text.assemble(prompt_label, (draft, ""), ("█", "dim")))
         parts.append(Rule(style="dim"))
-        if selected is None and not slash_dismissed and draft.startswith("/") and " " not in draft:
+        if history_pos is None and selected is None and not slash_dismissed and draft.startswith("/") and " " not in draft:
             matches = _match_slash_commands(draft)
             if matches:
                 sel_m = slash_idx % len(matches)

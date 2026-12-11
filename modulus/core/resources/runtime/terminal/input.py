@@ -487,6 +487,8 @@ class InputMixin:
                     remainder = self._paste_buf[end + len("\x1b[201~"):]
                     self._draft = self._draft[:self._cursor] + pasted + self._draft[self._cursor:]
                     self._cursor += len(pasted)
+                    self._history_idx = None
+                    self._history_saved = ""
                     self._paste_buf = ""
                     self._in_paste = False
                     self._last_esc_at = 0.0
@@ -518,6 +520,8 @@ class InputMixin:
                         self._cursor = 0
                         self._slash_idx = 0
                         self._slash_dismissed = False
+                        self._history_idx = None
+                        self._history_saved = ""
                         if msg:
                             self._record_history(msg)
                             if self._can_run_while_busy(msg):
@@ -534,6 +538,8 @@ class InputMixin:
                             self._cursor = len(self._draft)
                             self._slash_idx = 0
                             self._slash_dismissed = False
+                            self._history_idx = None
+                            self._history_saved = ""
                     i += 1
                 elif ch in ("\x7f", "\x08"):
                     if self._selected_task is not None:
@@ -543,6 +549,8 @@ class InputMixin:
                         self._cursor -= 1
                         self._slash_idx = 0
                         self._slash_dismissed = False
+                        self._history_idx = None
+                        self._history_saved = ""
                     i += 1
                 elif ch == "\x0f":
                     # Ctrl-O: flush any draft and immediately interject queued messages into the running agent
@@ -556,6 +564,8 @@ class InputMixin:
                     self._cursor = 0
                     self._slash_idx = 0
                     self._slash_dismissed = False
+                    self._history_idx = None
+                    self._history_saved = ""
                     if msg:
                         self._record_history(msg)
                         self._queued.append(msg)
@@ -567,6 +577,8 @@ class InputMixin:
                     self._cursor = 0
                     self._slash_idx = 0
                     self._slash_dismissed = False
+                    self._history_idx = None
+                    self._history_saved = ""
                     i += 1
                 elif ch == "\x01":
                     self._cursor = 0
@@ -595,7 +607,8 @@ class InputMixin:
                             self._selected_task = None
                             dismissed = True
                         elif (
-                            not self._slash_dismissed
+                            self._history_idx is None
+                            and not self._slash_dismissed
                             and self._draft.startswith("/")
                             and " " not in self._draft
                             and _match_slash_commands(self._draft)
@@ -619,7 +632,12 @@ class InputMixin:
                         if seq in ("\x1b[A", "\x1bOA"):
                             if self._selected_task is not None:
                                 self._select_task(-1)
-                            elif self._selected_queued is None and not self._slash_dismissed and _match_slash_commands(self._draft):
+                            elif (
+                                self._history_idx is None
+                                and self._selected_queued is None
+                                and not self._slash_dismissed
+                                and _match_slash_commands(self._draft)
+                            ):
                                 self._slash_idx -= 1
                             elif self._selected_queued is not None or (self._queued and self._history_idx is None):
                                 self._select_queued(-1)
@@ -627,7 +645,12 @@ class InputMixin:
                             else:
                                 self._browse_history(-1)
                         elif seq in ("\x1b[B", "\x1bOB"):
-                            if self._selected_queued is None and not self._slash_dismissed and _match_slash_commands(self._draft):
+                            if (
+                                self._history_idx is None
+                                and self._selected_queued is None
+                                and not self._slash_dismissed
+                                and _match_slash_commands(self._draft)
+                            ):
                                 self._slash_idx += 1
                             elif self._selected_queued is not None:
                                 self._select_queued(1)
@@ -656,6 +679,8 @@ class InputMixin:
                                 self._draft = self._draft[:self._cursor] + self._draft[self._cursor + 1:]
                                 self._slash_idx = 0
                                 self._slash_dismissed = False
+                                self._history_idx = None
+                                self._history_saved = ""
                         elif seq in ("\x1b[1;5A", "\x1b[5A", "\x1b[1;3A"):
                             self._move_selected_queued(-1)
                         elif seq in ("\x1b[1;5B", "\x1b[5B", "\x1b[1;3B"):
@@ -674,6 +699,8 @@ class InputMixin:
                         self._cursor += 1
                         self._slash_idx = 0
                         self._slash_dismissed = False
+                        self._history_idx = None
+                        self._history_saved = ""
                     i += 1
                 else:
                     i += 1

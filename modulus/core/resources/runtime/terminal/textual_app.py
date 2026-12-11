@@ -927,7 +927,8 @@ class ModulusTerminalApp(App[bool]):
             # If slash autocomplete popup is open, accept the highlighted command
             # unless the user already typed a complete shorthand command like /q or /dash.
             if (
-                chat._draft.startswith("/")
+                chat._history_idx is None
+                and chat._draft.startswith("/")
                 and not chat._slash_dismissed
                 and chat._draft.strip().lower() not in ("/q", "/dash")
             ):
@@ -943,6 +944,7 @@ class ModulusTerminalApp(App[bool]):
                 chat._draft = ""
                 chat._cursor = 0
                 chat._history_idx = None
+                chat._history_saved = ""
                 chat._slash_idx = 0
                 chat._slash_dismissed = False
 
