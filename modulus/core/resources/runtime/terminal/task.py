@@ -58,6 +58,7 @@ class Task:
     error: str | None = None
     inbox: Any = None
     started_by_task: int | None = None
+    auto_refusals: deque[str] = field(default_factory=lambda: deque(maxlen=20))
 
 
 class TaskManager:

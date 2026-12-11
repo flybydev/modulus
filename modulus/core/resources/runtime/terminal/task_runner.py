@@ -376,7 +376,8 @@ class TaskRunnerMixin:
             watchers = t.inbox.list_watchers() if t.inbox is not None else []
             paused = t.inbox.check_auto_limit() if t.inbox is not None else None
             is_agent = t.started_by_task is not None
-            if not watchers and not paused and not is_agent:
+            refusals = list(t.auto_refusals)
+            if not watchers and not paused and not is_agent and not refusals:
                 continue
             any_found = True
             header = Text.assemble((f"  Task #{t.id}", "bold " + ACCENT), (f"  {t.title}", "dim"))
@@ -395,6 +396,8 @@ class TaskRunnerMixin:
                         (w["label"] or "(no label)", ""),
                     )
                 )
+            for r in refusals[-5:]:
+                self.console.print(Text(f"    {r}", style="yellow"))
 
         if not any_found:
             self.console.print(Text("  No active watchers, scheduled wake-ups, or agent-started tasks.", style="dim"))

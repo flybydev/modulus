@@ -430,6 +430,42 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         if bus is not None:
             bus.update_tasks(self._session_bus_tasks())
 
+    @staticmethod
+    def _format_unattended_line(question: str) -> str:
+        """Format an unattended refusal or classifier decision as a single concise line."""
+        text = (question or "").strip()
+        if text.startswith("automatic turn "):
+            return text.splitlines()[0]
+        # Extract `$ <command>` when ask_user came from run_command approval.
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("$ "):
+                cmd = stripped[2:].strip()
+                if len(cmd) > 80:
+                    cmd = cmd[:77] + "..."
+                return (
+                    f"automatic turn refused: run `{cmd}` (needs approval); "
+                    "answer it yourself or allow it in permissions.toml"
+                )
+        first = text.splitlines()[0].strip() if text else "question"
+        if len(first) > 90:
+            first = first[:87] + "..."
+        return (
+            f"automatic turn refused: {first} (needs approval); "
+            "answer it yourself or allow it in permissions.toml"
+        )
+
+    def _make_unattended_reporter(self, task: Task, task_console: Any):
+        """Return the single hook for reporting unattended refusals/decisions for a task."""
+
+        def report(question: str) -> None:
+            line = self._format_unattended_line(question)
+            with self._input_lock:
+                task.auto_refusals.append(line)
+            task_console.print(Text(f"  {line}", style="yellow"))
+
+        return report
+
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
         from modulus.core.resources.human import NoOneToAsk
@@ -585,6 +621,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             elif kind == "turn":
                 task.doing = "thinking"
 
+        from contextlib import nullcontext
+
+        from modulus.core.resources.human import unattended
         from modulus.core.resources.inbox import is_automatic, with_inbox, with_spawner
         from modulus.core.session_bus import with_session_context
 
@@ -611,6 +650,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         spawner = self._make_task_spawner(task) if self._on_inbox_deliver is not None else None
         task.steer_now.clear()
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        auto_ctx = unattended(self._make_unattended_reporter(task, task_console)) if is_auto_turn else nullcontext()
         try:
             with (
                 asking(ask),
@@ -618,6 +658,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 with_inbox(inbox),
                 with_spawner(spawner),
                 with_session_context(self.session_id, task.id, ws),
+                auto_ctx,
             ):
                 deployment.push(self.node, text, task.session_id, on_event, event)
         finally:

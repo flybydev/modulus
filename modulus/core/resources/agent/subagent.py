@@ -261,7 +261,9 @@ class AgentTool(Tool):
             reply: str | None = None
             error: str | None = None
             try:
-                with steering(handle.drain_interjections, handle.steer_now):
+                from modulus.core.resources.human import unattended
+
+                with steering(handle.drain_interjections, handle.steer_now), unattended():
                     if self.isolation == "worktree":
                         reply = self._run_in_worktree(agent, task, timeout)
                     else:

@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import json
 import os
 import re
 import shlex
@@ -493,6 +494,76 @@ def _unapproved_keys(command: str) -> list[str] | None:
     return keys
 
 
+def _unattended_approval_policy() -> str:
+    """Return the unattended approval policy: 'deny' (default) or 'classifier'."""
+    raw = (os.environ.get("UNATTENDED_APPROVAL_POLICY") or "").strip().lower()
+    if raw in ("deny", "classifier"):
+        return raw
+    return "deny"
+
+
+# Optional override for tests (a scripted LLM with .chat(messages) -> LLMResponse).
+_CLASSIFIER_LLM: object | None = None
+
+
+def _load_classifier_prompt() -> str:
+    prompt_path = Path(__file__).resolve().parent.parent.parent / "prompts" / "unattended_classifier.prompt"
+    if prompt_path.exists():
+        return prompt_path.read_text(encoding="utf-8").strip()
+    return (
+        "Judge whether a shell command is safe for an unattended automatic turn. "
+        'Reply with JSON: {"decision": "approve"|"refuse", "reason": "<one-line reason>"}.'
+    )
+
+
+def _get_classifier_llm():
+    if _CLASSIFIER_LLM is not None:
+        return _CLASSIFIER_LLM
+    from modulus.core.build import build_llm
+    from modulus.core.project import load_project
+
+    home = Path(os.environ.get("MODULUS_HOME") or (Path.home() / ".modulus"))
+    project = load_project(home)
+    agent_cfg = project.agents.get("code_triage") or next(iter(project.agents.values()), None)
+    if agent_cfg is None or not agent_cfg.llms:
+        return None
+    llm_cfg = next(iter(agent_cfg.llms.values()))
+    provider_cfg = agent_cfg.providers.get(llm_cfg.provider)
+    if provider_cfg is None:
+        return None
+    return build_llm(llm_cfg, provider_cfg)
+
+
+def _classify_unattended_command(command: str) -> tuple[bool, str]:
+    """Ask the cheap-tier classifier model whether an unattended run_command should be approved."""
+    from modulus.core.resources.llm.messages import Message
+
+    llm = _get_classifier_llm()
+    if llm is None:
+        return False, "classifier model unavailable"
+    prompt = _load_classifier_prompt()
+    messages = [
+        Message(role="system", content=prompt),
+        Message(role="user", content=f"Workspace: {workspace()}\nCommand: {command}"),
+    ]
+    try:
+        resp = llm.chat(messages)
+        text = (getattr(resp, "text", None) or "").strip()
+        # Strip optional markdown code fences
+        if text.startswith("```"):
+            text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            return False, "invalid classifier response"
+        decision = str(data.get("decision") or "").strip().lower()
+        reason = " ".join(str(data.get("reason") or "").splitlines()).strip() or "no reason given"
+        if len(reason) > 120:
+            reason = reason[:117] + "..."
+        return (decision == "approve"), reason
+    except Exception as exc:
+        return False, f"classifier error: {exc}"
+
+
 def _approve(command: str) -> str | None:
     """
     Ask the person to approve a command. Returns None when approved, else what to tell the agent. The options
@@ -500,7 +571,28 @@ def _approve(command: str) -> str | None:
     `git add` was allowed, that's `git commit`), so what's saved is what was asked about. Dangerous commands
     always require one-time approval and never offer "don't ask again" or "always allow".
     """
+    from modulus.core.resources.human import is_unattended, report_unattended
+
     danger = dangerous_reason(command)
+    if is_unattended():
+        short_cmd = command if len(command) <= 80 else command[:77] + "..."
+        if danger:
+            report_unattended(f"automatic turn refused: run `{short_cmd}` (dangerous: {danger})")
+            return (
+                f"this command was refused in an unattended automatic turn because it is dangerous ({danger}). "
+                "Report this to the person and do not try to work around it."
+            )
+        if _unattended_approval_policy() == "classifier":
+            approved, reason = _classify_unattended_command(command)
+            if approved:
+                report_unattended(f"automatic turn classifier approved: run `{short_cmd}` ({reason})")
+                return None
+            report_unattended(f"automatic turn classifier refused: run `{short_cmd}` ({reason})")
+            return (
+                f"the unattended classifier refused this command ({reason}). "
+                "Report this to the person and do not try to work around it."
+            )
+
     keys = [] if danger else (_unapproved_keys(command) or [])
     named = ", ".join(f"`{k}`" for k in keys)
     choices = (["yes", f"yes, and don't ask again for {named}", f"yes, and always allow {named} in this workspace", "no"]

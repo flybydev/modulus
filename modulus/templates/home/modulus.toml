@@ -76,6 +76,8 @@ WEB_FETCH = "ask"
 REVIEW_LINES = "60"
 # How many times one request's change may go to the reviewer; after that the tests decide
 REVIEW_ROUNDS = "1"
+# Approval policy for unattended automatic turns: "deny" (refuse without blocking) or "classifier" (cheap-tier model judges run_command)
+UNATTENDED_APPROVAL_POLICY = "deny"
 
 # The questions `modulus`, `modulus flow` (and `modulus run`) ask the first time: providers, keys, a model
 # for each tier, and how hard the models think. The answers go in [vars] above

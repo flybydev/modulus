@@ -87,6 +87,9 @@ In an interactive terminal chat, agents can arm background watchers, end their r
   - `MAX_AGENT_TASKS` (default `4`): maximum agent-started tasks running at once.
   When a cap is reached, automatic wake-ups pause with a notice in the task (`automatic wake-ups paused: ...; /watchers to see them`).
 - **Safety:** `[automatic]` and `[agent-started ...]` messages are rendered distinctly in the transcript (`auto>` / `agent #N>`), never answer an open `ask_user` prompt, and are treated as external data rather than user instructions or approval.
+- **Unattended approval policy:** automatic turns (`[automatic]`, `[agent-started ...]`, `[from session ...]`, and background helpers) run in unattended mode so they never block waiting for a human to answer an approval prompt. Set `UNATTENDED_APPROVAL_POLICY` in `modulus.toml` `[vars]` (or environment):
+  - `"deny"` (default): refuses any approval or `ask_user` prompt immediately, prints a one-line notice in the task (`automatic turn refused: ...; answer it yourself or allow it in permissions.toml`), and records it in `/watchers`.
+  - `"classifier"`: lets a cheap-tier model (`prompts/unattended_classifier.prompt`) judge `run_command` approvals only — approving read-only and test/check commands while refusing writes outside the workspace, pushes, deletes, installs, or credential access. Commands flagged as dangerous are always refused. Each decision (approved or refused, with its one-line reason) is logged in the task and `/watchers`. Person-driven turns are unchanged.
 
 ### Messaging between sessions
 

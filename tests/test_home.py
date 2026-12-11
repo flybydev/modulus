@@ -59,7 +59,8 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
         "functions/code.py", "flows/code.toml", "deployments/code.toml",
         *(f"functions/code_tools/{n}" for n in code_tools),
-        "agents/flow_review.toml", "prompts/flow_review.prompt", "skills/new-skill/SKILL.md", "skills/commit/SKILL.md",
+        "agents/flow_review.toml", "prompts/flow_review.prompt", "prompts/unattended_classifier.prompt",
+        "skills/new-skill/SKILL.md", "skills/commit/SKILL.md",
         *(f"agents/{n}.toml" for n in codes), *(f"prompts/{n}.prompt" for n in codes)}
     assert 'OLLAMA_URL = "http://10.0.0.5:11434"' in (home / "modulus.toml").read_text()
 

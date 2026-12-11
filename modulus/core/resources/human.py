@@ -40,25 +40,52 @@ _asker: contextvars.ContextVar[Asker | None] = contextvars.ContextVar("modulus_a
 _steerer: contextvars.ContextVar[Steerer | None] = contextvars.ContextVar("modulus_steerer", default=None)
 # Objects with pause()/resume() (e.g. StallWatchdog, tool-timeout trackers) suspended while waiting on human input
 _pause_hooks: contextvars.ContextVar[tuple[_PauseHook, ...]] = contextvars.ContextVar("modulus_pause_hooks", default=())
+_unattended: contextvars.ContextVar[bool] = contextvars.ContextVar("modulus_unattended", default=False)
+_unattended_reporter: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar(
+    "modulus_unattended_reporter", default=None
+)
 
 
 class NoOneToAsk(Exception):
     """The request didn't come from anywhere a person can answer (an API call, a text node)."""
 
-    def __init__(self):
-        super().__init__("no one can answer questions here: this request didn't come from a terminal chat")
+    def __init__(self, message: str = "no one can answer questions here: this request didn't come from a terminal chat"):
+        super().__init__(message)
+
+
+class Unattended(NoOneToAsk):
+    """The request is running unattended (automatic wake-up, agent-started task, or background helper)."""
+
+    def __init__(self, question: str = ""):
+        self.question = question
+        super().__init__("the person isn't watching this automatic turn: no approval or question may block here")
+
+
+def is_unattended() -> bool:
+    """True when running inside an unattended automatic turn."""
+    return _unattended.get()
+
+
+def report_unattended(message: str) -> None:
+    """Report an unattended refusal or classifier decision through the active reporter, if any."""
+    reporter = _unattended_reporter.get()
+    if reporter is not None:
+        reporter(message)
 
 
 def can_ask() -> bool:
-    return _asker.get() is not None
+    return not _unattended.get() and _asker.get() is not None
 
 
 def ask_user(question: str, choices: list[str] | None = None) -> str:
     """
     Ask the person running this request, and wait for the answer. With `choices`, the answer is
     one of them, unless they typed something else (an explanation, "no, do X instead"), which
-    comes back as typed. Raises NoOneToAsk when no one is there.
+    comes back as typed. Raises NoOneToAsk when no one is there (or Unattended in automatic turns).
     """
+    if _unattended.get():
+        report_unattended(question)
+        raise Unattended(question)
     asker = _asker.get()
     if asker is None:
         raise NoOneToAsk()
@@ -93,6 +120,19 @@ def asking(asker: Asker | None) -> Iterator[None]:
         yield
     finally:
         _asker.reset(token)
+
+
+@contextmanager
+def unattended(reporter: Callable[[str], None] | None = None) -> Iterator[None]:
+    """Run inside unattended mode so ask_user refuses immediately and reports via `reporter`."""
+    tok_flag = _unattended.set(True)
+    tok_rep = _unattended_reporter.set(reporter) if reporter is not None else None
+    try:
+        yield
+    finally:
+        if tok_rep is not None:
+            _unattended_reporter.reset(tok_rep)
+        _unattended.reset(tok_flag)
 
 
 def drain_interjections() -> list[str]:
