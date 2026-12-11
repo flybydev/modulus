@@ -6,7 +6,7 @@ llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "todo_write", "ask_user", "notify_person", "explore", "delegate", "review", "helper_result", "stop_helper", "message_helper", "web_search", "web_fetch", "read_process", "stop_process", "schedule_wakeup", "start_task", "list_sessions", "send_to_session", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "watch_terminal", "close_terminal", "read_crash_log", "add_skill", "notes"]
+tools = ["read_file", "outline", "repo_map", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "todo_write", "ask_user", "notify_person", "explore", "delegate", "review", "helper_result", "stop_helper", "message_helper", "web_search", "web_fetch", "read_process", "stop_process", "schedule_wakeup", "start_task", "list_sessions", "send_to_session", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "watch_terminal", "close_terminal", "read_crash_log", "add_skill", "notes"]
 # Skills: the home project's skills/, account-wide (~/.agents/skills, ~/.claude/skills), and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
@@ -114,6 +114,10 @@ function = "functions/code.read_file"
 [tool.outline]
 type = "function"
 function = "functions/code.outline"
+
+[tool.repo_map]
+type = "function"
+function = "functions/code.repo_map"
 
 [tool.list_files]
 type = "function"

@@ -480,6 +480,30 @@
       }
     },
     {
+      "description": "A ranked outline of the repository: its most important files and their top-level classes, functions and methods with signatures, within a token cap. Files that many others use come first. Use it to find where code lives before searching. Pass focus (file paths, folders or symbol names) to rank those and the files that use or are used by them higher.",
+      "name": "repo_map",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "focus": {
+            "default": null,
+            "description": "Paths, folders or symbol names to centre the map on",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "max_tokens": {
+            "default": 2000,
+            "description": "Roughly how many tokens the map may take",
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      }
+    },
+    {
       "description": "Have a careful reviewer read the current changes (git diff) against the request and report real problems: bugs, missed requirements, broken conventions. Read-only. Use it before finishing a change of more than a few lines.",
       "name": "review",
       "parameters": {

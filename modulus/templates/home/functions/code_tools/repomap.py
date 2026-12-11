@@ -1,0 +1,337 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+A repository map: a ranked outline of the files that matter and their top-level symbols, within a token
+cap. Python goes through ast (the same definitions outline lists); other languages through regexes that
+look for definition lines; unknown files are listed by name. A file ranks higher the more other files
+mention the names it defines (a small PageRank over the file graph), and files changed recently in git
+or close to what the request names rank higher still. Each file's symbols and words are cached by modification time
+and size in .modulus/repo_map.json, so a second call only re-reads what changed.
+"""
+import ast
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Annotated
+
+from code_tools.files import python_definitions
+from code_tools.state import SKIP_DIRS, _is_git, _run, workspace
+from modulus.core.resources.tool import function
+
+CACHE_VERSION = 1
+MAX_FILE_BYTES = 400_000
+MAX_FILES = 20_000
+RECENT_DAYS = 14
+MAX_SIGNATURE = 110
+MAX_DEFS_PER_FILE = 40
+# A name defined in more files than this (main, run, setup) says nothing about which file is meant
+MAX_DEFINERS = 4
+BRIEF_TOKENS = 1000
+
+VENDORED = {"vendor", "vendors", "third_party", "thirdparty", "site-packages", "bower_components", "Pods", "out",
+            "coverage", ".gradle", ".cache", ".venv", "venv", "env", ".eggs"}
+BINARY = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".docx", ".zip", ".gz", ".tar", ".tgz", ".bz2",
+          ".xz", ".7z", ".jar", ".class", ".pyc", ".pyo", ".so", ".dylib", ".dll", ".exe", ".o", ".a", ".bin",
+          ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4", ".mov", ".wav", ".sqlite", ".db", ".npy", ".npz",
+          ".parquet", ".pkl", ".wasm", ".map", ".lock", ".svg"}
+GENERATED = re.compile(r"(\.min\.(js|css)|\.pb\.go|_pb2(_grpc)?\.pyi?|\.generated\.\w+|\.g\.dart|"
+                       r"(^|/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|go\.sum))$")
+
+JS = [r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\*?\s+(?P<name>\w+)",
+      r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?(?:class|interface|enum)\s+(?P<name>\w+)",
+      r"^\s*(?:export\s+)?type\s+(?P<name>\w+)\s*(?:<[^=]*>)?\s*=",
+      r"^\s*(?:export\s+)?(?:const|let|var)\s+(?P<name>\w+)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:function\b|\([^)]*\)\s*(?::[^=]+)?=>|\w+\s*=>)",
+      r"^\s{2,}(?:(?:public|private|protected|static|async|readonly|override)\s+)*(?P<name>(?!if\b|for\b|while\b|switch\b|catch\b|return\b|function\b)\w+)\s*(?:<[^>]*>)?\([^)]*\)\s*(?::\s*[^{;]+)?\{\s*$"]
+GO = [r"^func\s+(?:\([^)]*\)\s*)?(?P<name>\w+)", r"^type\s+(?P<name>\w+)\s+(?:struct|interface)\b"]
+RUST = [r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(?:fn|struct|enum|trait|mod|type)\s+(?P<name>\w+)",
+        r"^\s*(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(?:[\w:<>, ]+\s+for\s+)?(?P<name>\w+)"]
+JAVA = [r"^\s*(?:(?:public|protected|private|abstract|static|final|sealed)\s+)*(?:class|interface|enum|record|@interface)\s+(?P<name>\w+)",
+        r"^\s+(?:(?:public|protected|private|static|final|abstract|synchronized|default)\s+)+[\w<>\[\],.? ]+?\s+(?P<name>\w+)\s*\([^;]*$"]
+C_KEYWORDS = r"(?:if|for|while|switch|return|else|do|typedef|using|case|goto|sizeof|define|include)"
+C = [r"^(?:class|struct|enum|union|namespace)\s+(?P<name>\w+)",
+     r"^#\s*define\s+(?P<name>\w+)",
+     rf"^(?!{C_KEYWORDS}\b)[A-Za-z_][\w:<>,*&~ ]*?[ *&](?P<name>[A-Za-z_~][\w:]*)\s*\([^;]*$"]
+RUBY = [r"^\s*(?:class|module)\s+(?P<name>[A-Z]\w*(?:::\w+)*)", r"^\s*def\s+(?:self\.)?(?P<name>\w+[?!=]?)"]
+SHELL = [r"^(?:function\s+)?(?P<name>[A-Za-z_][\w-]*)\s*\(\)\s*\{?", r"^function\s+(?P<name>[A-Za-z_][\w-]*)"]
+
+LANGUAGES: dict[str, list[re.Pattern]] = {}
+for suffixes, patterns in (
+    (".js .jsx .mjs .cjs .ts .tsx .mts .cts", JS), (".go", GO), (".rs", RUST), (".java .kt .scala", JAVA),
+    (".c .h .cc .cpp .cxx .hpp .hh .hxx", C), (".rb", RUBY), (".sh .bash .zsh", SHELL),
+):
+    compiled = [re.compile(p) for p in patterns]
+    for suffix in suffixes.split():
+        LANGUAGES[suffix] = compiled
+
+WORD = re.compile(r"[A-Za-z_]\w{2,}")
+
+
+def extract(path: str, text: str) -> list[list]:
+    """The definitions in a file as [depth, signature, name], in order. Unknown kinds of file have none."""
+    suffix = Path(path).suffix.lower()
+    if suffix == ".py":
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, ValueError, RecursionError):
+            return []
+        lines = text.splitlines()
+        return [[depth, lines[node.lineno - 1].strip()[:MAX_SIGNATURE], node.name]
+                for depth, node in python_definitions(tree)]
+    patterns = LANGUAGES.get(suffix)
+    if not patterns:
+        return []
+    found = []
+    for line in text.splitlines():
+        if len(line) > 300 or not line.strip():
+            continue
+        for pattern in patterns:
+            match = pattern.match(line)
+            if match:
+                indent = len(line) - len(line.lstrip())
+                depth = 0 if indent == 0 else 1
+                found.append([depth, line.strip().rstrip("{").strip()[:MAX_SIGNATURE], match.group("name")])
+                break
+    return found
+
+
+def candidate_files(root: Path) -> list[str]:
+    """Tracked and untracked-but-not-ignored files (git ls-files), or a walk that skips the usual build folders."""
+    names: list[str] = []
+    if _is_git():
+        code, out = _run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], 60)
+        if code == 0:
+            names = [n for n in out.split("\0") if n]
+    else:
+        stack = [root]
+        while stack and len(names) < MAX_FILES * 2:
+            folder = stack.pop()
+            try:
+                entries = list(folder.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if entry.name in SKIP_DIRS or entry.name.startswith("."):
+                    continue
+                if entry.is_symlink():
+                    continue
+                if entry.is_dir():
+                    stack.append(entry)
+                else:
+                    names.append(entry.relative_to(root).as_posix())
+    keep = []
+    for name in sorted(set(names)):
+        parts = name.split("/")
+        if (any(part in VENDORED or part in SKIP_DIRS for part in parts[:-1]) or parts[-1] in SKIP_DIRS
+                or Path(name).suffix.lower() in BINARY or GENERATED.search(name) or ".modulus/" in name
+                or name.startswith(".modulus/")):
+            continue
+        keep.append(name)
+    return keep[:MAX_FILES]
+
+
+def _load_cache(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("version") == CACHE_VERSION:
+            return data.get("files", {})
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {}
+
+
+def analyze(root: Path, names: list[str]) -> dict[str, dict]:
+    """Per file: {"defs": [[depth, signature, name]], "words": [identifiers], "mtime", "size"}, from the cache
+    where the file's modification time and size are unchanged."""
+    cache_path = root / ".modulus" / "repo_map.json"
+    cached = _load_cache(cache_path)
+    result: dict[str, dict] = {}
+    changed = len(cached) != len(names)
+    for name in names:
+        try:
+            stat = (root / name).stat()
+        except OSError:
+            continue
+        if stat.st_size > MAX_FILE_BYTES or not (root / name).is_file():
+            continue
+        entry = cached.get(name)
+        if entry and entry["mtime"] == stat.st_mtime_ns and entry["size"] == stat.st_size:
+            result[name] = entry
+            continue
+        changed = True
+        try:
+            text = (root / name).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            text = ""    # binary or unreadable: listed by name only
+        words = sorted(set(WORD.findall(text))) if text and Path(name).suffix.lower() in (LANGUAGES.keys() | {".py"}) else []
+        result[name] = {"mtime": stat.st_mtime_ns, "size": stat.st_size, "defs": extract(name, text), "words": words}
+    if changed or set(cached) != set(result):
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            # Keep the cache out of `git status` and the coder's change detection, without touching the repo's own ignores
+            ignore = cache_path.parent / ".gitignore"
+            if not ignore.exists():
+                ignore.write_text("repo_map.json\n.gitignore\n", encoding="utf-8")
+            cache_path.write_text(json.dumps({"version": CACHE_VERSION, "files": result}), encoding="utf-8")
+        except OSError:
+            pass
+    return result
+
+
+def recent_files(root: Path) -> set[str]:
+    if not _is_git():
+        return set()
+    try:
+        done = subprocess.run(["git", "log", f"--since={RECENT_DAYS}.days", "--name-only", "--pretty=format:"],
+                              cwd=root, capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    changed = {line.strip() for line in done.stdout.splitlines() if line.strip()}
+    status = _run(["git", "status", "--porcelain"], 20)[1]
+    changed |= {line[3:].strip().strip('"') for line in status.splitlines() if len(line) > 3}
+    return changed
+
+
+def build_graph(files: dict[str, dict]) -> tuple[dict[str, set[str]], dict[str, dict[str, int]]]:
+    """(name -> files defining it, file -> {file it mentions names from: how many names})."""
+    definers: dict[str, set[str]] = {}
+    for path, info in files.items():
+        for _, _, name in info["defs"]:
+            if len(name) >= 3 and not (name.startswith("__") and name.endswith("__")):
+                definers.setdefault(name, set()).add(path)
+    edges: dict[str, dict[str, int]] = {path: {} for path in files}
+    for path, info in files.items():
+        for word in info["words"]:
+            owners = definers.get(word)
+            if owners and len(owners) <= MAX_DEFINERS:
+                for owner in owners:
+                    if owner != path:
+                        edges[path][owner] = edges[path].get(owner, 0) + 1
+    return definers, edges
+
+
+def rank(files: dict[str, dict], edges: dict[str, dict[str, int]], focus: set[str], recent: set[str]) -> dict[str, float]:
+    """PageRank over "mentions names defined in", with the focus files as where the walk restarts, then boosts."""
+    paths = list(files)
+    if not paths:
+        return {}
+    teleport = {p: (1.0 / len(focus) if p in focus else 0.0) for p in paths} if focus else {p: 1.0 / len(paths) for p in paths}
+    score = {p: 1.0 / len(paths) for p in paths}
+    out_weight = {p: sum(edges[p].values()) for p in paths}
+    for _ in range(20):
+        fresh = {p: 0.15 * teleport[p] for p in paths}
+        spare = 0.0
+        for p in paths:
+            if out_weight[p]:
+                for target, weight in edges[p].items():
+                    fresh[target] += 0.85 * score[p] * weight / out_weight[p]
+            else:
+                spare += score[p]
+        share = 0.85 * spare / len(paths)
+        score = {p: fresh[p] + share for p in paths}
+    top = max(score.values()) or 1.0
+    ranked = {p: score[p] / top for p in paths}
+    neighbors: set[str] = set()
+    for p in focus:
+        neighbors |= set(edges.get(p, {}))
+    for p in paths:
+        if any(p in edges[f] for f in focus if f in edges) or p in edges and any(f in edges[p] for f in focus):
+            neighbors.add(p)
+    for p in paths:
+        if p in focus:
+            ranked[p] += 3.0
+        elif p in neighbors:
+            ranked[p] += 1.5
+        if p in recent:
+            ranked[p] += 0.25
+    return ranked
+
+
+def resolve_focus(items: list[str], files: dict[str, dict], definers: dict[str, set[str]]) -> set[str]:
+    """Files named by paths (a file, a folder, or a file name) or by symbols they define."""
+    found: set[str] = set()
+    for item in items:
+        item = item.strip().strip("`").removeprefix("./")
+        if not item:
+            continue
+        hits = {p for p in files if p == item or p.startswith(item.rstrip("/") + "/") or p.endswith("/" + item)}
+        found |= hits or definers.get(item, set())
+    return found
+
+
+def _tokens(text: str) -> int:
+    return (len(text) + 3) // 4
+
+
+def render(files: dict[str, dict], ranked: dict[str, float], max_tokens: int) -> str:
+    """Files from the highest rank down, each with its symbols, until the token cap; whole files only, except
+    that the last one that fits may lose its tail."""
+    lines: list[str] = []
+    used = 0
+    shown = 0
+    order = sorted(ranked, key=lambda p: (-ranked[p], p))
+    for path in order:
+        defs = [d for d in files[path]["defs"] if not (d[0] > 0 and d[2].startswith("_") and not d[2].startswith("__"))]
+        block = [path + ":" if defs else path]
+        for depth, signature, _ in defs[:MAX_DEFS_PER_FILE]:
+            block.append("  " + "  " * depth + signature)
+        if len(defs) > MAX_DEFS_PER_FILE:
+            block.append(f"  ... {len(defs) - MAX_DEFS_PER_FILE} more")
+        cost = _tokens("\n".join(block) + "\n")
+        if used + cost > max_tokens:
+            room = max_tokens - used
+            if room < 40:
+                break
+            kept, spent = [], 0
+            for line in block:
+                spent += _tokens(line + "\n")
+                if spent > room:
+                    break
+                kept.append(line)
+            lines.extend(kept)
+            shown += 1
+            break
+        lines.extend(block)
+        used += cost
+        shown += 1
+    left = len(order) - shown
+    if left > 0:
+        lines.append(f"[{left} more files not shown: raise max_tokens or pass focus]")
+    return "\n".join(lines)
+
+
+def build_map(max_tokens: int, focus: list[str] | None = None) -> str:
+    root = workspace()
+    files = analyze(root, candidate_files(root))
+    if not files:
+        return "No files found."
+    definers, edges = build_graph(files)
+    ranked = rank(files, edges, resolve_focus(focus or [], files, definers), recent_files(root))
+    return render(files, ranked, max(100, max_tokens))
+
+
+@function("A ranked outline of the repository: its most important files and their top-level classes, functions and "
+          "methods with signatures, within a token cap. Files that many others use come first. Use it to find where "
+          "code lives before searching. Pass focus (file paths, folders or symbol names) to rank those and the files "
+          "that use or are used by them higher.", read_only=True)
+def repo_map(focus: Annotated[list[str], "Paths, folders or symbol names to centre the map on"] = None,
+             max_tokens: Annotated[int, "Roughly how many tokens the map may take"] = 2000) -> str:
+    return build_map(max_tokens, focus)
+
+
+# The map in the system prompt, built on a session's first request and kept so the prompt (and the
+# provider's cache of it) doesn't change after that
+_brief: dict[Path, str] = {}
+
+
+def repo_map_brief() -> str:
+    root = workspace()
+    if root not in _brief:
+        try:
+            body = build_map(BRIEF_TOKENS)
+        except Exception:
+            body = ""
+        _brief[root] = f"## Repository map\nThe most referenced files and their symbols; use repo_map for more.\n{body}" if body and body != "No files found." else ""
+    return _brief[root]

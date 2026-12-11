@@ -8,6 +8,7 @@ from datetime import UTC
 from typing import Annotated
 
 from code_tools.git_flow import APPROVALS, test_command
+from code_tools.repomap import repo_map_brief
 from code_tools.rex import _rex_available
 from code_tools.state import (
     GUIDE_CHARS,
@@ -90,6 +91,9 @@ def environment() -> str:
             cut = f"\n[... cut at {GUIDE_CHARS} characters: read {name} for the rest]" if len(text) > GUIDE_CHARS else ""
             parts.append(f"## The repository's guide ({name}): follow it\n\n{text[:GUIDE_CHARS]}{cut}")
             break
+    repo = repo_map_brief()
+    if repo:
+        parts.append(repo)
     return "\n\n".join(parts)
 
 

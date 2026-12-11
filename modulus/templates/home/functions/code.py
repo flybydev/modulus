@@ -220,6 +220,9 @@ from code_tools.meta import (
 from code_tools.meta import (
     todo_write as todo_write,
 )
+from code_tools.repomap import (
+    repo_map as repo_map,
+)
 from code_tools.rex import (
     REX_DIRECTIONS as REX_DIRECTIONS,
 )

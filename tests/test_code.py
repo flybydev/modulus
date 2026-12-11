@@ -27,46 +27,11 @@ def code(name):
 
 
 @pytest.fixture(scope="session")
-def _template_repo(tmp_path_factory):
-    """Build the sample git repository once per session and copy it per test."""
-    root = tmp_path_factory.mktemp("coder_repo_template") / "repo"
-    (root / "pkg").mkdir(parents=True)
-    (root / "tests").mkdir()
-    (root / "pkg/__init__.py").write_text("")
-    (root / "pkg/calc.py").write_text("def add(a, b):\n    return a - b\n")
-    (root / "tests/test_calc.py").write_text("from pkg.calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n")
-    (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath = ["."]\n')
-    for args in (
-        ["init", "-q"],
-        ["config", "user.name", "t"],
-        ["config", "user.email", "t@t"],
-        ["add", "-A"],
-        ["commit", "-qm", "init"],
-    ):
-        subprocess.run(["git", *args], cwd=root, check=True)
-    return root
-
-
-@pytest.fixture(scope="session")
 def _template_home(tmp_path_factory):
     """Initialize the home project once per session and copy it per test."""
     home = tmp_path_factory.mktemp("coder_home_template") / "home"
     init_home(home)
     return home
-
-
-@pytest.fixture
-def repo(tmp_path, monkeypatch, _template_repo):
-    """A git repository with a bug its test catches, as the coder's workspace."""
-    root = tmp_path / "repo"
-    shutil.copytree(_template_repo, root)
-    monkeypatch.setenv("CODE_WORKSPACE", str(root))
-    # What the coder remembers for a session (approvals, reads, baselines) starts empty for each test
-    code("stop_all")()
-    for state in ("_approved", "_read", "_baseline", "_results", "_todos", "_edits_allowed", "_sites", "_plans"):
-        code(state).clear()
-    monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
-    return root
 
 
 # ----------------------------

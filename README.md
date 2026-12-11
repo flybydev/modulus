@@ -220,6 +220,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | --- | --- |
 | `read_file` | Reads a file with line numbers, 400 lines at a time unless asked for more. PDFs and Word files are read as text, and images (screenshots, mockups, diagrams) are shown to the model. |
 | `outline` | A file's classes, functions and methods (or headings) with line numbers, without reading it all. |
+| `repo_map` | A ranked outline of the repository's important files and their top-level symbols within a token cap, optionally focused on paths or symbols. A short map is also in the prompt on the first request. Cached in `.modulus/repo_map.json`. |
 | `search` | ripgrep across the workspace: matching lines, or only the files that match, or counts. |
 | `list_files` | Files by glob pattern, skipping what git ignores. |
 | `edit_file`, `multi_edit` | Exact text replacement, one change or several to one file (all or none). A file must be read before it's changed, and read again if something else changed it. |

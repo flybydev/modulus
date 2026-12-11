@@ -1,0 +1,164 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""The coder's repo_map tool: symbol extraction per language, ranking, caps, cache and ignore rules."""
+import importlib
+import os
+import subprocess
+import time
+
+import pytest
+
+from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.build import load_function
+
+
+def code(name):
+    return load_function(f"{HOME_TEMPLATE}/functions/code.{name}")
+
+
+@pytest.fixture
+def rm(repo):
+    code("repo_map")    # loads the functions folder onto sys.path
+    module = importlib.import_module("code_tools.repomap")
+    module._brief.clear()
+    return module
+
+
+def names(found):
+    return [(d, n) for d, _, n in found]
+
+
+@pytest.mark.parametrize("path, source, expected", [
+    ("a.py", "class A:\n    def m(self, x): pass\n\nasync def run(a, b=1):\n    pass\n",
+     [(0, "A"), (1, "m"), (0, "run")]),
+    ("a.js", "export async function load(a) {\n}\nclass Box {\n  render(x) {\n  }\n}\nconst go = (a) => a\nif (x) {\n",
+     [(0, "load"), (0, "Box"), (1, "render"), (0, "go")]),
+    ("a.ts", "export interface Opts { a: number }\nexport type Id = string\nexport const f = async (a: number): Promise<void> => {}\n",
+     [(0, "Opts"), (0, "Id"), (0, "f")]),
+    ("a.go", "package a\nfunc Add(a int) int {\n}\nfunc (s *S) Get() {\n}\ntype S struct {\n}\n",
+     [(0, "Add"), (0, "Get"), (0, "S")]),
+    ("a.rs", "pub struct P;\nimpl P {\n    pub fn new() -> P { P }\n}\npub(crate) async fn go() {}\ntrait T {}\n",
+     [(0, "P"), (0, "P"), (1, "new"), (0, "go"), (0, "T")]),
+    ("A.java", "public class A {\n    public static int f(int x) {\n    }\n    private void g() {}\n}\ninterface I {}\n",
+     [(0, "A"), (1, "f"), (1, "g"), (0, "I")]),
+    ("a.c", "#define MAX 3\nstruct node {\n};\nstatic int add(int a, int b) {\n    if (a) {\n    }\n}\nint x = foo(3);\n",
+     [(0, "MAX"), (0, "node"), (0, "add")]),
+    ("a.rb", "module M\n  class K\n    def go?(a)\n    end\n  end\nend\n", [(0, "M"), (1, "K"), (1, "go?")]),
+    ("a.sh", "build() {\n  echo hi\n}\nfunction deploy {\n}\nfunction ship() {\n}\n", [(0, "build"), (0, "deploy"), (0, "ship")]),
+])
+def test_symbols_per_language(rm, path, source, expected):
+    got = names(rm.extract(path, source))
+    assert got == expected
+
+
+def test_unknown_files_and_bad_python_have_no_symbols(rm):
+    assert rm.extract("notes.txt", "def x(): pass") == []
+    assert rm.extract("bad.py", "def (:\n") == []
+
+
+def test_signatures_come_from_the_source_line(rm):
+    [(depth, signature, name)] = rm.extract("a.py", "def add(a: int, b: int) -> int:\n    return a + b\n")
+    assert signature == "def add(a: int, b: int) -> int:" and name == "add"
+
+
+def make(repo, files):
+    for name, text in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+def test_referenced_files_rank_first(rm, repo):
+    make(repo, {"core.py": "def central_helper():\n    pass\n",
+                "lonely.py": "def unused_thing():\n    pass\n",
+                **{f"user{i}.py": f"from core import central_helper\n\ndef use{i}():\n    central_helper()\n" for i in range(4)}})
+    out = code("repo_map")()
+    assert out.index("core.py") < out.index("lonely.py")
+    assert "def central_helper():" in out
+
+
+def test_focus_boosts_files_and_neighbours_and_symbols(rm, repo):
+    make(repo, {"a.py": "def alpha():\n    beta_fn()\n", "b.py": "def beta_fn():\n    pass\n",
+                "c.py": "def gamma():\n    pass\n", "d.py": "def delta():\n    pass\n"})
+    out = code("repo_map")(focus=["c.py"])
+    assert out.index("c.py") < out.index("d.py") and out.index("c.py") < out.index("b.py")
+    by_symbol = code("repo_map")(focus=["alpha"])
+    assert by_symbol.index("a.py") < by_symbol.index("d.py")
+    assert by_symbol.index("b.py") < by_symbol.index("d.py")    # used by the focus file
+
+
+def test_recent_changes_rank_higher(rm, repo):
+    make(repo, {"old.py": "def old_one():\n    pass\n", "new.py": "def new_one():\n    pass\n"})
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    env = {**os.environ, "GIT_AUTHOR_DATE": "2001-01-01T00:00:00", "GIT_COMMITTER_DATE": "2001-01-01T00:00:00"}
+    subprocess.run(["git", "commit", "-qm", "old", "old.py"], cwd=repo, check=True, env=env)
+    subprocess.run(["git", "commit", "-qm", "new"], cwd=repo, check=True)
+    assert "new.py" in rm.recent_files(repo) and "old.py" not in rm.recent_files(repo)
+    out = code("repo_map")()
+    assert out.index("new.py") < out.index("old.py")
+
+
+def test_token_cap(rm, repo):
+    make(repo, {f"m{i}.py": "".join(f"def function_number_{i}_{j}(argument):\n    pass\n" for j in range(20)) for i in range(30)})
+    small = code("repo_map")(max_tokens=300)
+    assert len(small) // 4 <= 300 + 40 and "more files not shown" in small
+    big = code("repo_map")(max_tokens=20000)
+    assert len(big) > len(small) * 3
+
+
+def test_ignore_rules(rm, repo):
+    make(repo, {"keep.py": "def keep_me():\n    pass\n", "secret_ignored.py": "def hidden():\n    pass\n",
+                "vendor/lib.py": "def vendored():\n    pass\n", "node_modules/x/i.js": "function dep() {}\n",
+                "app.min.js": "function mini() {}\n", "api_pb2.py": "def generated():\n    pass\n",
+                "logo.png": "not really", "huge.py": "x = 1\n" + "# pad\n" * 100_000,
+                "docs/readme.txt": "text"})
+    (repo / ".gitignore").write_text("secret_ignored.py\n")
+    out = code("repo_map")(max_tokens=5000)
+    assert "keep.py" in out and "docs/readme.txt" in out
+    for gone in ("secret_ignored", "vendor/", "node_modules", "app.min.js", "api_pb2", "logo.png", "huge.py"):
+        assert gone not in out
+
+
+def test_cache_is_used_and_invalidated_by_mtime_and_size(rm, repo):
+    make(repo, {"x.py": "def first_name():\n    pass\n"})
+    assert "first_name" in code("repo_map")()
+    assert (repo / ".modulus" / "repo_map.json").is_file()
+    stat = (repo / "x.py").stat()
+    # same size and mtime: the cache wins even though the content differs
+    (repo / "x.py").write_text("def other_name():\n    pass\n")
+    os.utime(repo / "x.py", ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert (repo / "x.py").stat().st_size == stat.st_size
+    assert "first_name" in code("repo_map")()
+    # a changed mtime re-reads it
+    os.utime(repo / "x.py", ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
+    assert "other_name" in code("repo_map")()
+    # a changed size re-reads it
+    (repo / "x.py").write_text("def third_name_longer():\n    pass\n")
+    assert "third_name_longer" in code("repo_map")()
+
+
+def test_large_repo_maps_fast_when_warm(rm, repo):
+    for d in range(40):
+        folder = repo / f"pkg{d}"
+        folder.mkdir()
+        for i in range(50):
+            (folder / f"mod{i}.py").write_text(
+                f"from pkg{(d + 1) % 40}.mod{i} import thing_{(d + 1) % 40}_{i}\n\n\nclass Cls{d}_{i}:\n    def method(self):\n        return thing_{(d + 1) % 40}_{i}()\n\n\n"
+                f"def thing_{d}_{i}():\n    return 1\n")
+    code("repo_map")()    # cold
+    start = time.perf_counter()
+    out = code("repo_map")()
+    assert time.perf_counter() - start < 3
+    assert "pkg" in out
+
+
+def test_environment_grows_by_no_more_than_the_cap(rm, repo):
+    make(repo, {f"m{i}.py": "".join(f"def function_number_{i}_{j}(argument):\n    pass\n" for j in range(20)) for i in range(60)})
+    with_map = code("environment")()
+    rm._brief[repo.resolve()] = ""
+    without = code("environment")()
+    assert "## Repository map" in with_map and "## Repository map" not in without
+    growth = (len(with_map) - len(without)) // 4
+    assert 0 < growth <= rm.BRIEF_TOKENS + 60

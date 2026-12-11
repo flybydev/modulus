@@ -206,6 +206,22 @@ OUTLINE_PATTERNS = re.compile(
     r"|^\[[^\]]+\]\s*$")                                                                      # TOML tables
 
 
+def python_definitions(tree) -> list[tuple[int, object]]:
+    """The classes, functions and methods of a parsed Python module, in order, as (depth, node): what outline and repo_map list."""
+    import ast as python_ast
+
+    found: list[tuple[int, object]] = []
+
+    def walk(nodes, depth: int) -> None:
+        for node in nodes:
+            if isinstance(node, (python_ast.FunctionDef, python_ast.AsyncFunctionDef, python_ast.ClassDef)):
+                found.append((depth, node))
+                if isinstance(node, python_ast.ClassDef):
+                    walk(node.body, depth + 1)
+    walk(tree.body, 0)
+    return found
+
+
 @function("Outline a file: its classes, functions and methods (or headings) with their line numbers, without "
           "reading its body. Use it on a large file to find the part to read with read_file's offset and limit.",
           read_only=True)
@@ -224,13 +240,8 @@ def outline(path: Annotated[str, "File, relative to the workspace"]) -> str:
         except SyntaxError as e:
             raise ValueError(f"{path} doesn't parse as Python: {e}")
 
-        def walk(nodes, depth: int) -> None:
-            for node in nodes:
-                if isinstance(node, (python_ast.FunctionDef, python_ast.AsyncFunctionDef, python_ast.ClassDef)):
-                    found.append(f"{node.lineno:>6}  {'    ' * depth}{lines[node.lineno - 1].strip()[:160]}")
-                    if isinstance(node, python_ast.ClassDef):
-                        walk(node.body, depth + 1)
-        walk(tree.body, 0)
+        found = [f"{node.lineno:>6}  {'    ' * depth}{lines[node.lineno - 1].strip()[:160]}"
+                 for depth, node in python_definitions(tree)]
     else:
         found = [f"{n:>6}  {line.rstrip()[:160]}" for n, line in enumerate(lines, 1) if OUTLINE_PATTERNS.search(line)]
     if not found:
