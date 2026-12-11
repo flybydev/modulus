@@ -180,8 +180,38 @@ class AttachedText(str):
     """Input that came from an attached viewer; the transcript line says so."""
 
 
+try:
+    from textual.drivers.linux_driver import LinuxDriver as _LinuxDriver
+except ImportError:  # Windows has no Linux driver
+    _LinuxDriver = None
+
+
+if _LinuxDriver is not None:
+
+    class CellMouseDriver(_LinuxDriver):
+        """Linux driver that keeps mouse reports in cells.
+
+        Textual turns on pixel mouse reports (SGR 1016) and in-band resizes when a terminal
+        supports them, then converts back by a pixel-to-cell ratio. Where that ratio is off
+        the wheel lands on the wrong widget, so the /btw box could not be hit reliably.
+        Cell reports are exact, and resizes still arrive by SIGWINCH.
+        """
+
+        def _enable_in_band_window_resize(self) -> None:
+            pass
+
+        def _enable_mouse_pixels(self) -> None:
+            pass
+
+
 class ModulusTerminalApp(App[bool]):
     """Full-screen Textual app hosting TerminalChat with identical Rich styling."""
+
+    def get_driver_class(self):
+        driver = super().get_driver_class()
+        if _LinuxDriver is not None and driver is _LinuxDriver:
+            return CellMouseDriver
+        return driver
 
     CSS = """
     Screen {

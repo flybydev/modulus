@@ -66,6 +66,65 @@ def _export_screen_text(app) -> str:
     return c.export_text()
 
 
+def test_textual_btw_wheel_routing():
+    """The wheel scrolls the /btw box over its rows and the transcript elsewhere."""
+    from textual import events
+    from textual.widgets import RichLog, Static
+
+    async def _run():
+        chat = _make_demo_chat(100, 36)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 36)) as pilot:
+            await pilot.pause(0.05)
+            log = app.query_one("#transcript", RichLog)
+            for i in range(120):
+                app.write_transcript(f"output line {i}")
+            await pilot.pause(0.1)
+            log.scroll_to(y=20, animate=False)
+            await pilot.pause(0.05)
+            live = app.query_one("#live-area", Static)
+
+            async def wheel(screen_y: int) -> None:
+                # Dispatch like a terminal wheel report: the screen finds the widget under the cell.
+                app.screen._forward_event(
+                    events.MouseScrollDown(None, 2, screen_y, 0, 1, 0, False, False, False, 2, screen_y)
+                )
+                await pilot.pause(0.1)
+
+            def scroll() -> int:
+                return chat._view.btw_panel["scroll"]
+
+            # Short answer: no layout, so the wheel goes to the transcript even over the box.
+            chat._view.open_btw(1, "short?")
+            chat._view.update_btw(1, status="done", answer="Port 8000.")
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+            assert app._btw_layout is None
+            before = log.scroll_y
+            await wheel(live.region.bottom - 2)
+            assert log.scroll_y > before
+
+            # Long answer: over the box's rows the box scrolls and the transcript stays.
+            chat._view.update_btw(1, status="done", answer="\n".join(f"n {i}" for i in range(40)))
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+            layout = app._btw_layout
+            assert layout is not None
+            before = log.scroll_y
+            await wheel(live.region.bottom - 2)
+            assert scroll() > 0
+            assert log.scroll_y == before
+
+            # Over the transcript (above the box) the transcript scrolls and the box stays.
+            top = live.region.bottom - layout["rows"] - 1
+            box = scroll()
+            await wheel(top)
+            assert log.scroll_y > before
+            assert scroll() == box
+
+    _run_with_timeout(_run)
+
+
 def test_textual_btw_and_parallel_views():
     async def _run():
         chat = _make_demo_chat(120, 36)
