@@ -167,10 +167,12 @@ def verify_agent_skills(resource) -> Iterator[str]:
 def verify_skills(project: Project) -> list[str]:
     """Every skill folder Modulus would look in: each SKILL.md has a name, a description, instructions, and no high-risk security findings."""
     from modulus.core.skills import audit_skill, scan, search_path
+    # Skip account-wide external folders (~/.claude/skills, ~/.agents/skills): they are owned by other tools
+    # and may contain non-skill subfolders that should not fail this project's `modulus verify`.
     extra = [d for name in project.agents
              if (agent := project.agents[name].get("agent")) is not None
              for d in (agent.params.get("skill_dirs") or [])
-             if isinstance(d, str)]
+             if isinstance(d, str) and not d.startswith("~")]
     problems = []
     root = Path(project.root).resolve()
     for folder in search_path(project.root, extra):

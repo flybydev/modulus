@@ -5,9 +5,9 @@ llm = "cheap"
 # Brief workspace context: the lead agent passes the task details, so we don't resend AGENTS.md
 context = "functions/code.environment_brief"
 tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "read_process", "stop_process"]
-# Skills: the home project's skills/, and the repository's own (.modulus/skills, .claude/skills)
+# Skills: the home project's skills/, account-wide (~/.agents/skills, ~/.claude/skills), and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
-skill_dirs = ["@cwd/.modulus/skills", "@cwd/.claude/skills"]
+skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
 max_tool_iterations = 40
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
