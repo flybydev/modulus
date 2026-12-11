@@ -113,9 +113,17 @@ def test_classifier_policy_approves_pytest_and_refuses_push_and_dangerous(tmp_pa
     monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", "classifier")
 
     seen_commands: list[str] = []
+    seen_systems: list[str | None] = []
+    seen_timeouts: list[float | None] = []
 
     class FakeClassifierLLM:
-        def chat(self, messages, tools=None):
+        def chat(self, messages, system=None, tools=None, timeout=None):
+            # Real LLM adapters only accept user/assistant/tool roles and take the prompt via system=
+            assert all(m.role == "user" for m in messages), f"unexpected roles: {[m.role for m in messages]}"
+            assert system and "unattended" in system.lower(), f"missing classifier system prompt: {system!r}"
+            assert timeout is not None and timeout > 0
+            seen_systems.append(system)
+            seen_timeouts.append(timeout)
             user_msg = messages[-1].content or ""
             seen_commands.append(user_msg)
             if "pytest -q" in user_msg:
@@ -129,11 +137,13 @@ def test_classifier_policy_approves_pytest_and_refuses_push_and_dangerous(tmp_pa
         # 1. pytest -q -> approved
         res_pytest = code_shell._approve("pytest -q")
         assert res_pytest is None
+        assert len(seen_systems) == 1
         assert any("classifier approved" in r and "pytest -q" in r and "local test run" in r for r in reported)
 
         # 2. git push -> refused by classifier
         res_push = code_shell._approve("git push origin main")
         assert res_push is not None
+        assert len(seen_systems) == 2
         assert "pushes to remote" in res_push
         assert any("classifier refused" in r and "git push origin main" in r and "pushes to remote" in r for r in reported)
 
@@ -205,10 +215,13 @@ def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path,
     monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
     monkeypatch.chdir(home)
     monkeypatch.setattr(code_shell, "_CLASSIFIER_LLM", None)
+    monkeypatch.setattr(code_shell, "_CLASSIFIER_CACHE", None)
 
     assert code_shell._unattended_approval_policy() == "classifier"
     llm = code_shell._get_classifier_llm()
     assert isinstance(llm, LLM)
+    # Second call returns the cached instance without re-loading the project
+    assert code_shell._get_classifier_llm() is llm
 
     # Builder errors fail closed inside _classify_unattended_command
     monkeypatch.setattr(code_shell, "_get_classifier_llm", lambda: (_ for _ in ()).throw(RuntimeError("boom")))

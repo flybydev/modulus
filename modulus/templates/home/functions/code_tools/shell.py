@@ -502,8 +502,11 @@ def _unattended_approval_policy() -> str:
     return "deny"
 
 
-# Optional override for tests (a scripted LLM with .chat(messages) -> LLMResponse).
+# Optional override for tests (a scripted LLM with .chat(messages, system=..., timeout=...) -> LLMResponse).
 _CLASSIFIER_LLM: object | None = None
+_CLASSIFIER_CACHE: tuple[Path, object] | None = None
+_CLASSIFIER_CACHE_LOCK = threading.Lock()
+_CLASSIFIER_TIMEOUT = 30.0
 
 
 def _load_classifier_prompt() -> str:
@@ -517,21 +520,28 @@ def _load_classifier_prompt() -> str:
 
 
 def _get_classifier_llm():
+    global _CLASSIFIER_CACHE
     if _CLASSIFIER_LLM is not None:
         return _CLASSIFIER_LLM
     from modulus.core.build import build_llms, build_providers
     from modulus.core.project import find_root, load_project
 
-    project = load_project(find_root())
+    root = find_root()
+    with _CLASSIFIER_CACHE_LOCK:
+        if _CLASSIFIER_CACHE is not None and _CLASSIFIER_CACHE[0] == root:
+            return _CLASSIFIER_CACHE[1]
+    project = load_project(root)
     agent_cfg = project.agents.get("code_triage") or next(iter(project.agents.values()), None)
     if agent_cfg is None:
         return None
     providers = build_providers(agent_cfg)
     llms = build_llms(agent_cfg, providers)
     agent_model = agent_cfg.get("agent")
-    if agent_model is not None and agent_model.llm in llms:
-        return llms[agent_model.llm]
-    return next(iter(llms.values()), None)
+    llm = llms[agent_model.llm] if (agent_model is not None and agent_model.llm in llms) else next(iter(llms.values()), None)
+    if llm is not None:
+        with _CLASSIFIER_CACHE_LOCK:
+            _CLASSIFIER_CACHE = (root, llm)
+    return llm
 
 
 def _classify_unattended_command(command: str) -> tuple[bool, str]:
@@ -539,15 +549,12 @@ def _classify_unattended_command(command: str) -> tuple[bool, str]:
     from modulus.core.resources.llm.messages import Message
 
     prompt = _load_classifier_prompt()
-    messages = [
-        Message(role="system", content=prompt),
-        Message(role="user", content=f"Workspace: {workspace()}\nCommand: {command}"),
-    ]
+    messages = [Message(role="user", content=f"Workspace: {workspace()}\nCommand: {command}")]
     try:
         llm = _get_classifier_llm()
         if llm is None:
             return False, "classifier model unavailable"
-        resp = llm.chat(messages)
+        resp = llm.chat(messages, system=prompt, timeout=_CLASSIFIER_TIMEOUT)
         text = (getattr(resp, "text", None) or "").strip()
         # Strip optional markdown code fences
         if text.startswith("```"):
