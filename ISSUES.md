@@ -20,6 +20,24 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 - **The lead calls `merge_to_origin` inside its own step, making flow review advisory only.** In
   the `code` flow, the lead merges its branch into `main` before the `check` and `review` steps
   run, so those steps inspect a change that is already on `main` rather than gating the merge.
+  It broke `main` twice on 2026-12-11. The first time, two clean merges each added `hooks = true`
+  to `code_worker.toml`, leaving a duplicate TOML key. The second time, a `ruff --fix` after the
+  last test run removed re-exports that `shell.py` imports. Both times the full suite failed on
+  `main` before any check step ran, and in the second case the `v0.20.0` tag had already been
+  placed on the broken commit. `merge_to_origin` now checks the merged tree when `main` has moved
+  (`52d3c65`, `8cad078`), which caught neither case.
+
+- **The terminal chat's task list hides tasks waiting for approval.** The list shows five tasks
+  and then "... and N more". When finished tasks fill those rows, a task that needs approval is
+  out of view, and its question shows only when that task is focused. On 2026-12-11, five tasks
+  sat waiting for about 40 minutes. Tasks that need approval should always be listed, ahead of
+  finished ones.
+
+- **Long requests can spend the whole turn budget reading.** Two phases on 2026-12-11
+  (checkpoints and `/rewind`, interactive attach) used all 81 turns exploring the code and
+  ended with a plan but no changes. A rerun given that plan finished the work. The lead could
+  write its plan to the run (or hand off) once reading passes a share of its turns, so a
+  follow-up starts from the plan instead of from nothing.
 
 - **`/budget off` only falls back to the flow `max_cost`, so it cannot remove a flow budget.** In
   `modulus/core/resources/runtime/terminal/commands.py:353` (`budget_command`), `/budget off` sets
@@ -29,11 +47,11 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   `/budget off` should pass an explicit no-limit value (for example `float("inf")`) that overrides
   the flow's `max_cost`.
 
-- **Publishing to PyPI relies on the `pypi` environment's required reviewer.** The environment has
-  no deployment branch or tag policy, and `.github/workflows/publish.yml` also runs on
-  `workflow_dispatch`, which skips the tag and version check. Anyone with write access could
-  dispatch it from a branch. Removing the reviewer without restricting the environment to `v*`
-  tags (which only admins can create) would let them publish.
+- **PyPI publishing has no human approval; it relies on tag rules.** The `pypi` environment has no
+  required reviewer and deploys only from `v*` tags, and the "Release tags" ruleset lets only admins
+  create, move or delete `v*` tags. Keep both: dropping either lets anyone with write access publish
+  (for example through `workflow_dispatch` in `.github/workflows/publish.yml`, which skips the tag
+  and version check when run from a branch).
 - **Run traces leave out cache writes.** Each turn in a trace records `input_tokens`,
   `cached_input_tokens` and `output_tokens`, but not `cache_write_tokens`
   (`modulus/core/resources/agent/loop.py:777`). The turn's `cost` does include cache writes,
@@ -52,15 +70,13 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 - **Shared memory scoping (`modulus/core/build.py:29, 177, 196`).** `_shared_conversations` is a process-global dict not scoped by project root.
 - **Document reading edge cases (`modulus/core/documents.py:52, 77-80`).** `read_pages()` reads files with `path.read_bytes()` without a size limit, and `_pdf_pages()` on macOS does not convert `TimeoutExpired` or `JSONDecodeError` into `DocumentError`.
 - **Tool validation and schema edge cases (`modulus/core/resources/tool.py:132-136, 263-268`).** `_validate()` does not retry `"3.14"` as `float` when `allowed` is `["integer", "number"]`, and `type_to_schema` for `tuple[T1, T2]` only inspects `args[0]`.
-- **`/btw <question>` response is hard to read and unclear how to clear.** The response shows up at the bottom of the screen with only two lines, making it impossible to see the full response, and it's not clear how to dismiss/clear it once asked.
 - **Flow worktrees and branches pile up.** Every run with `isolation = "worktree"` creates a
   `modulus/<flow>-<hex>` branch and a worktree in the system temp folder. Stopped and failed runs
   now keep theirs on purpose so resume can reuse them (`_flow_worktree` in
   `modulus/core/worktree.py`), and a run that is killed never cleans up, but nothing sweeps up later.
-  On 2026-12-09 this repository had 8 such branches and 5 worktrees, 3 of them holding uncommitted
-  work (`oukwfugv`, transcript reflow on resize, is not on main). Merged branches also survive
-  because `merge_flow_branch` deletes with `git branch -d` and ignores the result. That fails while
-  another worktree still has the branch checked out, and the person isn't told. Fix: when a flow
+  Merged branches also survive because `merge_flow_branch` deletes with `git branch -d` and ignores
+  the result. That fails while another worktree still has the branch checked out, and the person
+  isn't told. Fix: when a flow
   starts, sweep up after earlier runs.
   Remove worktrees whose run is no longer alive and that have no uncommitted changes (`git worktree
   prune` for missing folders), and delete `modulus/*` branches with no commits beyond the origin
@@ -69,6 +85,16 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   (or `/runs clean`) that lists leftover branches and worktrees and removes them after
   confirmation. Record the run ID and PID in each worktree, so a sweep can tell a live run from a
   dead one and doesn't delete the worktree of a session that is still running.
+- **`/resume` in a task restored by `--continue` never ends its reply.** Seen on 0.16.2: after
+  `modulus --continue`, `/resume 1` in task #1 resumed an `ask` run that finished about a minute
+  later (its run record is `done` with the answer), but the answer was never printed and the task's
+  spinner kept counting "Working" for over 15 minutes with frozen token counts, while the task list
+  showed the task as done. Ctrl+C clears it. Likely the resume path in a restored task doesn't go
+  through `run_request`'s task state and output handling.
+- **Transcript text selection relies on Textual internals.** `_SelectableRichLog` in
+  `modulus/core/resources/runtime/terminal/textual_app.py` overrides `RichLog._render_line` and uses
+  `_line_cache`, `_start_line` and `Strip._segments`, which a Textual upgrade can change without
+  notice. Pin Textual's version range or keep a test that drag-selects and copies.
 - **Pyright excludes (`pyproject.toml` `[tool.pyright].exclude`).** Type checking (`pyright`, `typeCheckingMode = "basic"`) currently runs on `modulus/core/` (excluding the areas below). Shrink this list over time:
   - `modulus/templates/home/functions`: runtime `code_tools` imports via `sys.path`.
   - `modulus/core/resources/runtime/terminal`: ~306 errors (mixin `self` attribute access across `task_runner.py`, `commands.py`, `input.py`, `btw.py`, `ask.py`).
@@ -92,9 +118,6 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 - **No IDE extensions (VS Code, JetBrains, Cursor).** Claude Code, Gemini CLI, and Codex CLI
   integrate directly into IDEs for inline diffs, active-selection context, and side-by-side review,
   whereas Modulus only offers a terminal TUI and a browser-based flow editor.
-- **No lifecycle hooks for tool calls.** Claude Code supports deterministic user hooks
-  (`PreToolUse`, `PostToolUse`, etc.) to run linters, formatters, or policy checks around tool
-  execution without modifying the agent or flow definitions.
 - **No streaming JSON output in `-p` mode.** Claude Code's `--output-format stream-json` emits
   newline-delimited JSON events as the agent works, whereas Modulus's `--output-format json`
   only outputs the result after the run finishes.
@@ -124,22 +147,5 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   changing the editor, the coder or Flow) are paid for on every turn, though most requests use none
   of them. Move each recipe into its own skill under `.claude/skills/` (or into
   `modulus-contributor`'s reference files), keep a one-line pointer to each in AGENTS.md, and check
-  with `modulus eval evals/coder.toml` that prompt tokens drop and that the coder still loads the
+  with `modulus eval evals/code.toml` that prompt tokens drop and that the coder still loads the
   right skill when a task needs it.
-
-### Verification-first development
-
-V1 to V17 are done: `scripts/check.sh` runs ruff, pyright and the tests (with Hypothesis properties,
-fault injection, crash consistency, replays and golden files), `MODULUS_STRICT` invariants are on in
-tests, `evals/coder.toml` has the behavior evals, and `scripts/mutation.sh` reports surviving mutants
-(the last recorded counts are in its header). AGENTS.md's "How Modulus checks itself" describes them.
-
-- **V16 eval comparison (waiting on the owner).** The coder prompt changes are merged (`v0.12.1`).
-  Run `modulus eval evals/coder.toml --runs 3` before and after them to record pass rate, cost and
-  turns. It costs money, so agents don't run it.
-
-- **V18 (deferred). A formal model of scheduling and resume.** Only if the property and
-  crash-consistency tests keep finding cancellation or resume bugs: write a TLA+ specification of the
-  engine's step states (pending, running, done, failed, cancelled), checkpoint writes, stops and
-  resume in `docs/design/flow.tla`, and check with TLC that no step is lost or run twice across a
-  stop, and that a cancelled run always ends.
