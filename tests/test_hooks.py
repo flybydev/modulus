@@ -163,6 +163,61 @@ def test_workspace_hooks_ask_once_per_content_and_again_after_a_change(home):
     assert hooks.listing()[0]["approved"] is True
 
 
+def test_session_start_runs_once_per_session_across_forks(home):
+    from modulus.core.session_bus import with_session_context
+    out = home / "starts.txt"
+    base, _ = agent_with(hooks_for(home, table("session_start", f"echo s >> {out}")), "a", "b", "c")
+    with with_session_context("sess1", 1, str(home)):
+        base.fork().message("one")
+        base.fork().message("two")
+    assert len(out.read_text().splitlines()) == 1
+    with with_session_context("sess2", 1, str(home)):
+        base.fork().message("three")
+    assert len(out.read_text().splitlines()) == 2
+
+
+def test_hooks_run_in_the_workspace_override_and_read_its_hooks_file(home):
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    other = home / "wt"
+    (other / ".modulus").mkdir(parents=True)
+    (other / ".modulus" / "hooks.toml").write_text(table("user_prompt", "pwd"))
+    hooks = HookSet.for_project(home / "proj")
+    token = WORKSPACE_OVERRIDE.set(str(other))
+    try:
+        with asking(lambda q, c=None: "yes"):
+            run = hooks.run("user_prompt", {})
+    finally:
+        WORKSPACE_OVERRIDE.reset(token)
+    assert run.outcomes[0].stdout.strip() == str(other.resolve())
+
+
+def test_approval_is_keyed_by_origin_so_two_worktrees_ask_once(home):
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+    toml = table("user_prompt", "echo ws-hook")
+    trees = []
+    for name in ("wt1", "wt2"):
+        (home / name / ".modulus").mkdir(parents=True)
+        (home / name / ".modulus" / "hooks.toml").write_text(toml)
+        trees.append(home / name)
+    hooks = HookSet.for_project(home / "proj")
+    questions = []
+
+    def asker(question, choices=None):
+        questions.append(question)
+        return "yes"
+
+    with asking(asker):
+        for tree in trees:
+            t1 = WORKSPACE_OVERRIDE.set(str(tree))
+            t2 = ORIGIN_WORKSPACE.set(str(home / "ws"))
+            try:
+                assert hooks.run("user_prompt", {}).outcomes[0].stdout.strip() == "ws-hook"
+            finally:
+                ORIGIN_WORKSPACE.reset(t2)
+                WORKSPACE_OVERRIDE.reset(t1)
+    assert len(questions) == 1
+
+
 def test_declined_workspace_hooks_do_not_run(home):
     hooks = hooks_for(home, workspace_toml=table("user_prompt", "echo ws-hook"))
     with asking(lambda q, c=None: "no"):
