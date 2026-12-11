@@ -9,7 +9,7 @@ import time
 from typing import Any, Protocol
 
 from modulus.core.resources.llm.prices import price_for
-from modulus.core.resources.runtime.dashboard.telemetry import _clip
+from modulus.core.resources.runtime.terminal.formatting import clip as _clip
 
 
 class DashboardChatProtocol(Protocol):

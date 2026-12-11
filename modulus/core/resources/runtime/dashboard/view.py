@@ -22,11 +22,15 @@ from modulus.core.resources.runtime.dashboard.inspector import (
 )
 from modulus.core.resources.runtime.dashboard.telemetry import (
     _bar,
-    _clip,
     _fmt_bytes,
-    _fmt_duration,
     _fmt_rate,
     _sparkline,
+)
+from modulus.core.resources.runtime.terminal.formatting import (
+    clip as _clip,
+)
+from modulus.core.resources.runtime.terminal.formatting import (
+    duration as _fmt_duration,
 )
 
 

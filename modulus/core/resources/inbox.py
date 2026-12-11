@@ -24,7 +24,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 AUTOMATIC_PREFIX = "[automatic]"
-AGENT_TASK_PREFIX = "[agent-started"
 SESSION_MESSAGE_PREFIX = "[from session "
 MAX_PENDING_WAKEUPS = 20
 DEFAULT_MAX_AUTO_TURNS_PER_HOUR = 30

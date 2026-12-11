@@ -6,7 +6,7 @@
 Fullscreen TUI dashboard for TerminalChat (/dashboard).
 
 Shows live machine stats (CPU, RAM, disk, network), configured providers/models
-with pricing and session token/cost usage, and all parallel tasks, agents, and
+with pricing and session token/cost usage, and all tasks, agents, and
 subagents with live snippets. Arrow keys navigate items and Enter opens that
 item's chat view directly.
 """
@@ -32,9 +32,7 @@ from modulus.core.resources.runtime.dashboard.loop import (
 from modulus.core.resources.runtime.dashboard.telemetry import (
     _bar,
     _battery_stats,
-    _clip,
     _fmt_bytes,
-    _fmt_duration,
     _fmt_rate,
     _gpu_stats,
     _memory_stats,
@@ -50,9 +48,7 @@ __all__ = [
     "_agent_model",
     "_bar",
     "_battery_stats",
-    "_clip",
     "_fmt_bytes",
-    "_fmt_duration",
     "_fmt_rate",
     "_gpu_stats",
     "_iter_deployment_agents",

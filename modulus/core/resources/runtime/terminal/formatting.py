@@ -90,7 +90,7 @@ def duration(seconds: float) -> str:
 
 
 def clip(text: str, width: int) -> str:
-    clean = " ".join(str(text or "").split())
+    clean = " ".join(("" if text is None else str(text)).split())
     if width <= 1:
         return clean[:width]
     return clean if len(clean) <= width else clean[: width - 1] + "…"

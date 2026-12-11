@@ -16,13 +16,6 @@ import sys
 from collections.abc import Sequence
 from typing import Any
 
-from modulus.core.resources.runtime.terminal.formatting import (
-    clip as _clip,  # noqa: F401
-)
-from modulus.core.resources.runtime.terminal.formatting import (
-    duration as _fmt_duration,  # noqa: F401
-)
-
 
 def _fmt_bytes(num: float | None) -> str:
     if num is None or num < 0:
