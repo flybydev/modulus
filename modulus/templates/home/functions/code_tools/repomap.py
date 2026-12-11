@@ -30,15 +30,15 @@ MAX_SIGNATURE = 110
 MAX_DEFS_PER_FILE = 40
 # A name defined in more files than this (main, run, setup) says nothing about which file is meant
 MAX_DEFINERS = 4
-BRIEF_TOKENS = 1500
+BRIEF_TOKENS = 1000
 BRIEF_FILES = 50
-BRIEF_NAMES = 6
+BRIEF_NAMES = 3
 # Method and function names so common that mentioning one says nothing about which file is meant
 COMMON_NAMES = {"print", "next", "stop", "clear", "save", "set", "get", "run", "start", "close", "open", "read",
                 "write", "send", "load", "dump", "add", "remove", "delete", "update", "reset", "copy", "keys",
                 "values", "items", "pop", "push", "append", "extend", "insert", "find", "main", "setup", "init",
-                "test", "name", "type", "format", "parse", "build", "call", "apply", "check", "create", "handle",
-                "render", "show", "hide", "wait", "emit", "put", "post", "map", "filter", "sort", "join", "split",
+                "test", "type", "format", "parse", "build", "call", "apply", "check", "create", "handle",
+                "render", "show", "hide", "wait", "emit", "post", "map", "filter", "sort", "join", "split",
                 "strip", "index", "count", "size", "length", "data", "value", "key", "name", "result", "error",
                 "log", "info", "debug", "warn", "enter", "exit", "step", "done", "put", "cancel", "flush", "kill"}
 BRIEF_COLD_FILES = 3000
@@ -215,19 +215,28 @@ def _is_test(path: str) -> bool:
 
 def build_graph(files: dict[str, dict]) -> tuple[dict[str, set[str]], dict[str, dict[str, float]]]:
     """(name -> files defining it, file -> {file it mentions names from: summed specificity of those names})."""
+    # Only top-level names count as definitions: a method name seen in another file is usually an attribute
+    # or a local variable, not a reference to that class.
     definers: dict[str, set[str]] = {}
     for path, info in files.items():
         for depth, _, name in info["defs"]:
-            if len(name) >= 3 and not (name.startswith("__") and name.endswith("__")) and name not in COMMON_NAMES:
+            if depth == 0 and len(name) >= 3 and not (name.startswith("__") and name.endswith("__")) and name not in COMMON_NAMES:
                 definers.setdefault(name, set()).add(path)
+    users: dict[str, int] = {}
+    for info in files.values():
+        for word in info["words"]:
+            if word in definers:
+                users[word] = users.get(word, 0) + 1
     edges: dict[str, dict[str, float]] = {path: {} for path in files}
     total = len(files)
+    # A name used in a large share of all files is generic whatever its definers
+    max_users = max(10, total // 10)
     for path, info in files.items():
         for word in info["words"]:
             owners = definers.get(word)
-            if owners and len(owners) <= MAX_DEFINERS:
+            if owners and len(owners) <= MAX_DEFINERS and users[word] <= max_users:
                 # Rare names say more about which file is meant (an inverse-frequency weight, as aider does)
-                weight = math.log(1 + total / len(owners)) * (0.25 if _is_test(path) else 1.0)
+                weight = math.log(1 + total / max(len(owners), users[word])) * (0.25 if _is_test(path) else 1.0)
                 for owner in owners:
                     if owner != path:
                         edges[path][owner] = edges[path].get(owner, 0.0) + weight
@@ -307,7 +316,7 @@ def _compact(path: str, info: dict) -> str:
     if not top:
         return path
     more = f", +{len(top) - BRIEF_NAMES}" if len(top) > BRIEF_NAMES else ""
-    return f"{path}: {', '.join(top[:BRIEF_NAMES])}{more}"[:140]
+    return f"{path}: {', '.join(top[:BRIEF_NAMES])}{more}"[:110]
 
 
 def render(files: dict[str, dict], ranked: dict[str, float], max_tokens: int, brief: bool = False) -> str:
@@ -330,15 +339,16 @@ def render(files: dict[str, dict], ranked: dict[str, float], max_tokens: int, br
         used += cost
     shown = [p for p in order if p in level]
     if not brief:
-        for depth_level, methods in ((2, True), (1, False)):
+        # Detail runs down from the top rank: signatures for every file first, then methods, each pass
+        # stopping at the first file that doesn't fit so a lower-ranked file never has more than a higher one.
+        for depth_level, methods in ((1, False), (2, True)):
             for path in shown:
-                if level[path] >= depth_level:
-                    continue
                 block = _full(path, files[path], methods)
                 extra = _tokens(block + "\n") - _tokens(text[path] + "\n")
-                if used + extra <= max_tokens:
-                    text[path], level[path] = block, depth_level
-                    used += extra
+                if used + extra > max_tokens:
+                    break
+                text[path], level[path] = block, depth_level
+                used += extra
     lines = [text[p] for p in shown]
     left = len(ranked) - len(shown)
     if left > 0:

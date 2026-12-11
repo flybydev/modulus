@@ -219,3 +219,27 @@ def test_brief_skips_a_cold_scan_of_a_big_repo(rm, repo, monkeypatch):
     make(repo, {"a.py": "def alpha():\n    pass\n"})
     monkeypatch.setattr(rm, "BRIEF_COLD_FILES", 0)
     assert rm.repo_map_brief() == ""
+
+
+def test_attribute_like_names_used_everywhere_do_not_outrank_a_specific_module(rm, repo):
+    holder = "class Holder:\n    def width(self): pass\n    def file(self): pass\n"
+    make(repo, {"holder.py": holder, "core.py": "def specific_central_thing():\n    pass\n",
+                **{f"user{i}.py": f"def use{i}(width, file):\n    return width, file\n" for i in range(40)},
+                **{f"core_user{i}.py": f"def c{i}():\n    specific_central_thing()\n" for i in range(5)}})
+    out = code("repo_map")()
+    assert out.index("core.py") < out.index("holder.py")
+
+
+def test_detail_never_increases_down_the_ranking(rm, repo):
+    make(repo, {f"m{i}.py": f"class Box{i}:\n    def first_method_{i}(self, a): pass\n    def second_method_{i}(self, a): pass\n" +
+                ("def shared_thing():\n    pass\n" if i == 0 else "x = shared_thing()\n") for i in range(30)})
+    for cap in (400, 700, 1000, 1500, 2500):
+        levels = []
+        for line in code("repo_map")(max_tokens=cap).split("\n"):
+            if line.startswith("m") and ".py" in line:
+                levels.append(0 if line.rstrip().endswith(".py") or ": " in line else 1)
+            elif line.startswith("    ") and levels:
+                levels[-1] = 2
+            elif line.startswith("  ") and levels:
+                levels[-1] = max(levels[-1], 1)
+        assert levels == sorted(levels, reverse=True), (cap, levels)
