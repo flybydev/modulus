@@ -13,6 +13,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+from modulus.core.hooks import MAX_OUTPUT as MAX_OUTPUT
+from modulus.core.hooks import clip_middle as _clip_middle  # noqa: F401  (re-exported to the code_tools modules)
 from modulus.core.resources.human import NoOneToAsk
 from modulus.core.resources.human import ask_user as ask_person
 
