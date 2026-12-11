@@ -566,15 +566,45 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             task.result = None
             task.error = None
 
+        from contextlib import nullcontext
+
+        from modulus.core.resources.human import unattended, unattended_reporter
+        from modulus.core.resources.inbox import is_automatic, with_inbox, with_spawner
+        from modulus.core.session_bus import with_session_context
+
+        is_auto_turn = is_automatic(text) or task.started_by_task is not None
+        if is_auto_turn:
+            auto_inbox = self._ensure_task_inbox(task)
+            reason = auto_inbox.check_auto_limit()
+            if reason is not None:
+                if auto_inbox.mark_paused_notified():
+                    task_console.print(
+                        Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
+                    )
+                with self._input_lock:
+                    task.status = "idle"
+                    task.doing = ""
+                return event
+            rem = auto_inbox.remaining_auto_cost()
+            if rem is not None:
+                event.max_cost = rem if event.max_cost is None else min(event.max_cost, rem)
+
+        reporter = self._make_unattended_reporter(task, task_console)
+        auto_ctx = unattended() if is_auto_turn else nullcontext()
+
         # Legacy synchronous terminal path (non-Textual, focused task on main thread)
         if (
             self._textual_app is None
             and task.id == self.tasks.focused
             and threading.current_thread() is threading.main_thread()
         ):
+            def _legacy_work(activity):
+                with unattended_reporter(reporter), auto_ctx:
+                    return deployment.push(self.node, text, task.session_id, activity.on_event, event)
+
             res = self._watch(
                 event,
-                lambda activity: deployment.push(self.node, text, task.session_id, activity.on_event, event),
+                _legacy_work,
                 task=task,
                 task_console=task_console,
             )
@@ -621,36 +651,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             elif kind == "turn":
                 task.doing = "thinking"
 
-        from contextlib import nullcontext
-
-        from modulus.core.resources.human import unattended
-        from modulus.core.resources.inbox import is_automatic, with_inbox, with_spawner
-        from modulus.core.session_bus import with_session_context
-
-        is_auto_turn = is_automatic(text) or task.started_by_task is not None
-        if is_auto_turn:
-            auto_inbox = self._ensure_task_inbox(task)
-            reason = auto_inbox.check_auto_limit()
-            if reason is not None:
-                if auto_inbox.mark_paused_notified():
-                    task_console.print(
-                        Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
-                    )
-                with self._input_lock:
-                    task.status = "idle"
-                    task.doing = ""
-                return event
-            rem = auto_inbox.remaining_auto_cost()
-            if rem is not None:
-                event.max_cost = rem if event.max_cost is None else min(event.max_cost, rem)
-
         ask = self._make_task_asker(task)
         drain = lambda: self._drain_task_interjections(task)  # noqa: E731
         inbox = self._ensure_task_inbox(task) if self._on_inbox_deliver is not None else None
         spawner = self._make_task_spawner(task) if self._on_inbox_deliver is not None else None
         task.steer_now.clear()
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
-        auto_ctx = unattended(self._make_unattended_reporter(task, task_console)) if is_auto_turn else nullcontext()
         try:
             with (
                 asking(ask),
@@ -658,6 +664,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 with_inbox(inbox),
                 with_spawner(spawner),
                 with_session_context(self.session_id, task.id, ws),
+                unattended_reporter(reporter),
                 auto_ctx,
             ):
                 deployment.push(self.node, text, task.session_id, on_event, event)

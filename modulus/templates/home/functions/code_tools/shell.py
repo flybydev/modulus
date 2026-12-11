@@ -496,7 +496,7 @@ def _unapproved_keys(command: str) -> list[str] | None:
 
 def _unattended_approval_policy() -> str:
     """Return the unattended approval policy: 'deny' (default) or 'classifier'."""
-    raw = (os.environ.get("UNATTENDED_APPROVAL_POLICY") or "").strip().lower()
+    raw = (os.environ.get("UNATTENDED_APPROVAL_POLICY") or _var("UNATTENDED_APPROVAL_POLICY") or "").strip().lower()
     if raw in ("deny", "classifier"):
         return raw
     return "deny"
@@ -519,34 +519,34 @@ def _load_classifier_prompt() -> str:
 def _get_classifier_llm():
     if _CLASSIFIER_LLM is not None:
         return _CLASSIFIER_LLM
-    from modulus.core.build import build_llm
-    from modulus.core.project import load_project
+    from modulus.core.build import build_llms, build_providers
+    from modulus.core.project import find_root, load_project
 
-    home = Path(os.environ.get("MODULUS_HOME") or (Path.home() / ".modulus"))
-    project = load_project(home)
+    project = load_project(find_root())
     agent_cfg = project.agents.get("code_triage") or next(iter(project.agents.values()), None)
-    if agent_cfg is None or not agent_cfg.llms:
+    if agent_cfg is None:
         return None
-    llm_cfg = next(iter(agent_cfg.llms.values()))
-    provider_cfg = agent_cfg.providers.get(llm_cfg.provider)
-    if provider_cfg is None:
-        return None
-    return build_llm(llm_cfg, provider_cfg)
+    providers = build_providers(agent_cfg)
+    llms = build_llms(agent_cfg, providers)
+    agent_model = agent_cfg.get("agent")
+    if agent_model is not None and agent_model.llm in llms:
+        return llms[agent_model.llm]
+    return next(iter(llms.values()), None)
 
 
 def _classify_unattended_command(command: str) -> tuple[bool, str]:
     """Ask the cheap-tier classifier model whether an unattended run_command should be approved."""
     from modulus.core.resources.llm.messages import Message
 
-    llm = _get_classifier_llm()
-    if llm is None:
-        return False, "classifier model unavailable"
     prompt = _load_classifier_prompt()
     messages = [
         Message(role="system", content=prompt),
         Message(role="user", content=f"Workspace: {workspace()}\nCommand: {command}"),
     ]
     try:
+        llm = _get_classifier_llm()
+        if llm is None:
+            return False, "classifier model unavailable"
         resp = llm.chat(messages)
         text = (getattr(resp, "text", None) or "").strip()
         # Strip optional markdown code fences

@@ -123,6 +123,16 @@ def asking(asker: Asker | None) -> Iterator[None]:
 
 
 @contextmanager
+def unattended_reporter(reporter: Callable[[str], None] | None) -> Iterator[None]:
+    """Bind the reporter for unattended refusals without enabling unattended mode itself."""
+    tok_rep = _unattended_reporter.set(reporter)
+    try:
+        yield
+    finally:
+        _unattended_reporter.reset(tok_rep)
+
+
+@contextmanager
 def unattended(reporter: Callable[[str], None] | None = None) -> Iterator[None]:
     """Run inside unattended mode so ask_user refuses immediately and reports via `reporter`."""
     tok_flag = _unattended.set(True)

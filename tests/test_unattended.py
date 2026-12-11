@@ -179,3 +179,95 @@ def test_person_driven_turn_still_asks(tmp_path, monkeypatch):
             assert observed["answer"] == "yes"
 
     asyncio.run(_run())
+
+
+def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path, monkeypatch):
+    """Policy is read from modulus.toml [vars] when env is unset, and _get_classifier_llm uses build_providers/build_llms."""
+    from typer.testing import CliRunner
+
+    from modulus.cli.main import app as cli_app
+    from modulus.core.resources.llm.llm import LLM
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("MODULUS_HOME", str(home))
+    monkeypatch.chdir(tmp_path)
+    res = CliRunner().invoke(cli_app, ["init", "--ollama", "http://127.0.0.1:11434"])
+    assert res.exit_code == 0, res.output
+
+    toml_path = home / "modulus.toml"
+    toml_path.write_text(
+        toml_path.read_text(encoding="utf-8").replace(
+            'UNATTENDED_APPROVAL_POLICY = "deny"',
+            'UNATTENDED_APPROVAL_POLICY = "classifier"',
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
+    monkeypatch.chdir(home)
+    monkeypatch.setattr(code_shell, "_CLASSIFIER_LLM", None)
+
+    assert code_shell._unattended_approval_policy() == "classifier"
+    llm = code_shell._get_classifier_llm()
+    assert isinstance(llm, LLM)
+
+    # Builder errors fail closed inside _classify_unattended_command
+    monkeypatch.setattr(code_shell, "_get_classifier_llm", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    ok, reason = code_shell._classify_unattended_command("pytest -q")
+    assert ok is False
+    assert "boom" in reason
+
+
+def test_background_helper_from_person_turn_reports_refusals(tmp_path, monkeypatch):
+    """A background helper spawned from a person-driven turn inherits the reporter and logs refusals."""
+    import contextvars
+
+    monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+
+    helper_done = threading.Event()
+    helper_result: dict[str, object] = {}
+
+    def reply(text, *args, **kwargs):
+        ctx = contextvars.copy_context()
+
+        def bg():
+            with unattended():
+                helper_result["denied"] = code_shell._approve("git push origin main")
+            helper_done.set()
+
+        t = threading.Thread(target=ctx.run, args=(bg,), daemon=True)
+        t.start()
+        t.join(timeout=5)
+        return "ok"
+
+    chat = make_chat(reply)
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            chat.run_request(chat.tasks.current, "spawn a helper")
+            assert helper_done.wait(timeout=5)
+            assert helper_result["denied"] is not None
+            assert any("git push origin main" in r for r in chat.tasks.current.auto_refusals)
+
+    asyncio.run(_run())
+
+
+def test_legacy_non_textual_path_enforces_unattended(tmp_path, monkeypatch):
+    """Legacy non-Textual run_request path enters unattended mode on [automatic] turns and reports refusals."""
+    monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+
+    observed: dict[str, object] = {}
+
+    def reply(text, *args, **kwargs):
+        observed["is_unattended"] = is_unattended()
+        observed["denied"] = code_shell._approve("git push origin main")
+        return "ok"
+
+    chat = make_chat(reply)
+    assert chat._textual_app is None
+    chat.run_request(chat.tasks.current, "[automatic] build finished")
+    assert observed["is_unattended"] is True
+    assert observed["denied"] is not None
+    assert any("git push origin main" in r for r in chat.tasks.current.auto_refusals)
