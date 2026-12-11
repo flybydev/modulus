@@ -54,7 +54,7 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `/memory` | List persistent notes for the current repository; `/memory forget <name>` deletes a note after confirming. |
 | `/rename` | Name this conversation (`/rename parser fix`): `/sessions` and `--resume` show the name instead of the first message. |
 | `/rewind` | Go back to an earlier request of the focused task. Choose the request (newest first), then take back the conversation, the files, or both. The coder keeps the original of each file a request changed (the last 50 requests, in `.modulus/rewind/`) and asks before overwriting a file you changed since. |
-| `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). |
+| `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). Repeating `/undo` goes one request further back each time. |
 | `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on in the focused task (`/resume 2`, `/resume <id>`). `/runs delete 2` (a number, an id or `all`) forgets them. |
 | `/task` | Switch to a task (`/task <n>`) or create a new idle task (`/task new [title]`). |
 | `/parallel` | List all tasks (`/parallel`), start a new task immediately (`/parallel <prompt>`), focus one (`/parallel #id`), stop one (`/parallel stop #id`), or dismiss finished ones (`/parallel clear`). |

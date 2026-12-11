@@ -82,6 +82,42 @@ class Message:
     raw: dict[str, Any] | None = None
 
 
+def _b64(data: bytes | None) -> str | None:
+    import base64
+    return None if data is None else base64.b64encode(data).decode("ascii")
+
+
+def _unb64(text: str | None) -> bytes | None:
+    import base64
+    return None if text is None else base64.b64decode(text)
+
+
+def message_to_dict(message: Message, keep_raw: bool = True) -> dict[str, Any]:
+    """A message as JSON (bytes are base64), for a checkpoint inside an agent's request."""
+    return {
+        "role": message.role, "content": message.content,
+        "tool_calls": [{"id": c.id, "name": c.name, "arguments": c.arguments, "raw_arguments": c.raw_arguments,
+                        "signature": _b64(c.signature)} for c in message.tool_calls],
+        "tool_results": [{"tool_call_id": r.tool_call_id, "name": r.name, "content": r.content,
+                          "is_error": r.is_error, "diff": r.diff,
+                          "images": [{"media_type": i.media_type, "data": _b64(i.data)} for i in r.images]}
+                         for r in message.tool_results],
+        "raw": message.raw if keep_raw else None,
+    }
+
+
+def message_from_dict(data: dict[str, Any]) -> Message:
+    return Message(
+        role=data["role"], content=data.get("content", ""),
+        tool_calls=[ToolCall(c["id"], c["name"], c["arguments"], c.get("raw_arguments"), _unb64(c.get("signature")))
+                    for c in data.get("tool_calls", [])],
+        tool_results=[ToolResult(r["tool_call_id"], r["name"], r["content"], r.get("is_error", False),
+                                 [Image(i["media_type"], _unb64(i["data"]) or b"") for i in r.get("images", [])],
+                                 r.get("diff"))
+                      for r in data.get("tool_results", [])],
+        raw=data.get("raw"))
+
+
 @dataclass
 class LLMResponse:
     text: str

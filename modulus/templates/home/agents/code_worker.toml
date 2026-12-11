@@ -9,10 +9,13 @@ tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edi
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
 max_tool_iterations = 40
+# Lifecycle hooks: delegated edits get the same post_tool checks as the lead's
+hooks = true
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
 compact_at = 60000
 stall_timeout = 180
+hooks = true
 # The most one request may cost, in dollars, with the agents it hands work to
 max_cost = 0.75
 

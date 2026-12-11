@@ -28,6 +28,8 @@ MAX_SCANNED = 5000
 
 # The running request's folder, by the store it belongs to (one per session and task)
 _current: dict[Path, Path] = {}
+# The session whose request is running in each workspace
+_sessions: dict[Path, str] = {}
 
 
 def _origin() -> Path:
@@ -36,12 +38,20 @@ def _origin() -> Path:
     return Path(ORIGIN_WORKSPACE.get() or workspace()).resolve()
 
 
-def _store() -> Path:
+def _safe(session: str | None) -> str:
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in (session or "")) or "default"
+
+
+def _store(session: str | None = None) -> Path:
+    """The folder for one session and task. The chat's session and task win, since several tasks of one
+    session run at once; `session` (or the one a request began with) is for callers outside a chat."""
     from modulus.core.session_bus import current_session_context
-    ctx = current_session_context() or {}
-    session = str(ctx.get("session_id") or "default")
-    task = str(ctx.get("task_id") or 0)
-    return _origin() / ".modulus" / "rewind" / session / task
+    ctx = current_session_context()
+    if ctx:
+        key = f"{_safe(str(ctx.get('session_id') or ''))}/{ctx.get('task_id') or 0}"
+    else:
+        key = f"{_safe(session or _sessions.get(workspace()))}/0"
+    return _origin() / ".modulus" / "rewind" / key
 
 
 def _hash(file: Path) -> str | None:
@@ -79,10 +89,11 @@ def _hide_from_git(root: Path) -> None:
         pass
 
 
-def begin_request(at: float) -> None:
-    """A new request starts: later changes are recorded under it, and old requests are pruned."""
+def begin_request(at: float, session: str | None = None) -> None:
+    """A new request of `session` starts: later changes are recorded under it, and its old requests are pruned."""
     root = workspace()
     _hide_from_git(root)
+    _sessions[root] = _safe(session)
     folder = _store() / f"{at:020.6f}"
     folder.mkdir(parents=True, exist_ok=True)
     _save(folder, {"at": at, "files": {}})
@@ -90,8 +101,8 @@ def begin_request(at: float) -> None:
     prune()
 
 
-def _folders() -> list[Path]:
-    store = _store()
+def _folders(session: str | None = None) -> list[Path]:
+    store = _store(session)
     return sorted(p for p in store.iterdir() if p.is_dir()) if store.is_dir() else []
 
 
@@ -169,10 +180,27 @@ def _tree() -> dict[str, tuple[int, int]] | None:
 
 
 def _dirty() -> set[str]:
-    return {line[3:].split(" -> ")[-1] for line in _run(["git", "status", "--porcelain"], 30)[1].splitlines()}
+    """Paths git reports as changed. -z gives raw names (no quoting); a rename or copy is followed by its source."""
+    parts = _run(["git", "status", "--porcelain", "-z"], 30)[1].split("\0")
+    out: set[str] = set()
+    i = 0
+    while i < len(parts):
+        entry = parts[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        out.add(entry[3:])
+        if entry[0] in "RC" or entry[1] in "RC":
+            if i < len(parts):
+                out.add(parts[i])
+            i += 1
+    return out
 
 
 def before_command() -> tuple[dict, set[str]] | None:
+    # Nothing is recorded outside a request, so don't pay for the scan
+    if _current.get(_store()) is None:
+        return None
     tree = _tree()
     return None if tree is None else (tree, _dirty())
 
@@ -211,9 +239,18 @@ def _origin_dirty(root: Path) -> set[str] | None:
     return {line[3:].split(" -> ")[-1] for line in done.stdout.splitlines()}
 
 
-def restore(since: float) -> str:
-    """Put back the files changed by requests that started at or after `since`. Returns what was done."""
-    folders = [f for f in _folders() if _manifest(f).get("at", 0) >= since]
+def covered(since: float, session: str | None = None) -> set[str]:
+    """The files the recorded requests since `since` changed."""
+    out: set[str] = set()
+    for f in _folders(session):
+        if _manifest(f).get("at", 0) >= since:
+            out |= set(_manifest(f)["files"])
+    return out
+
+
+def restore(since: float, session: str | None = None) -> str:
+    """Put back the files changed by `session`'s requests that started at or after `since`. Returns what was done."""
+    folders = [f for f in _folders(session) if _manifest(f).get("at", 0) >= since]
     if not folders:
         return ""
     root = _origin()
@@ -257,7 +294,8 @@ def restore(since: float) -> str:
             committed.append(rel)
     for folder in folders:
         shutil.rmtree(folder, ignore_errors=True)
-    _current.pop(_store(), None)
+    if _current.get(_store(session)) in folders:
+        _current.pop(_store(session), None)
     lines = []
     if committed:
         lines.append("The change was merged as a commit. The files are back in your working tree as uncommitted "
