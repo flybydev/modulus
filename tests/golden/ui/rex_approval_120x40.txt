@@ -1,0 +1,40 @@
+╭─────────────────────────────────╮
+│ ✻ Code                          │
+│                                 │
+│ deployment code  flows code     │
+│ agents code · claude-sonnet-4-6 │
+│ project /workspace              │
+╰─────────────────────────────────╯
+  /help for commands · ctrl+c pauses a reply · ctrl+d quits
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+╭────────────────────────────────────────────────────── Question ──────────────────────────────────────────────────────╮
+│ Read Rex terminal pane `block:pane-2`?                                                                               │
+│   1. yes                                                                                                             │
+│   2. no                                                                                                              │
+│                                                                                                                      │
+│ > █                                                                                                                  │
+│ press 1-2 to choose, or type answer · enter submits                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

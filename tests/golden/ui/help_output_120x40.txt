@@ -1,8 +1,8 @@
-│                                  │
-│ deployment coder  flows code     │
-│ agents coder · claude-sonnet-4-6 │
-│ project /workspace               │
-╰──────────────────────────────────╯
+│                                 │
+│ deployment code  flows code     │
+│ agents code · claude-sonnet-4-6 │
+│ project /workspace              │
+╰─────────────────────────────────╯
   /help for commands · ctrl+c pauses a reply · ctrl+d quits
 
   /new       start a new conversation for the focused task (only task 1 updates the folder's last session)

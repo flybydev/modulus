@@ -794,15 +794,81 @@
     }
   ],
   "key_bindings": {
-    "alt+left/right": "switch focused task to previous/next task",
-    "ctrl+c": "stop focused running task, or quit when idle",
-    "ctrl+d": "quit terminal chat",
-    "ctrl+o": "flush draft and steer running agent immediately",
-    "down_then_enter": "select task in task list and focus it",
-    "esc": "dismiss /btw, task selection, slash menu, or double-Esc clears input",
-    "mouse_scroll": "scroll transcript RichLog without triggering input history",
-    "task_list_x_and_d": "x stops a running task; d dismisses a finished/idle task",
-    "text_selection": "drag-select text in transcript and copy to clipboard"
+    "contracts": [
+      {
+        "binding": "alt+left/right",
+        "handler": "ModulusTerminalApp.on_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+      },
+      {
+        "binding": "down_then_enter",
+        "handler": "TerminalChat._feed_key / ModulusTerminalApp.on_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+      },
+      {
+        "binding": "task_list_x_and_d",
+        "handler": "TerminalChat._feed_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+      },
+      {
+        "binding": "esc",
+        "handler": "TerminalChat._feed_key / ModulusTerminalApp.on_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+      },
+      {
+        "binding": "ctrl+c",
+        "handler": "ModulusTerminalApp.on_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+      },
+      {
+        "binding": "ctrl+d",
+        "handler": "ModulusTerminalApp.on_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+      },
+      {
+        "binding": "ctrl+o",
+        "handler": "TerminalChat._feed_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+      },
+      {
+        "binding": "mouse_scroll",
+        "handler": "ModulusTerminalApp.on_mouse_scroll_up / on_mouse_scroll_down",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+      },
+      {
+        "binding": "text_selection",
+        "handler": "_SelectableRichLog.get_selection / selection_updated",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors"
+      }
+    ],
+    "textual_app_bindings": [
+      "ctrl+q",
+      "ctrl+c"
+    ],
+    "textual_key_to_seq": [
+      "alt+enter",
+      "backspace",
+      "ctrl+a",
+      "ctrl+c",
+      "ctrl+d",
+      "ctrl+e",
+      "ctrl+j",
+      "ctrl+k",
+      "ctrl+o",
+      "ctrl+u",
+      "ctrl+w",
+      "delete",
+      "down",
+      "end",
+      "enter",
+      "escape",
+      "home",
+      "left",
+      "right",
+      "shift+enter",
+      "tab",
+      "up"
+    ]
   },
   "route_prefixes": {
     "@ask": "ask",

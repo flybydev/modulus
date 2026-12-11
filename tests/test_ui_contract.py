@@ -26,8 +26,10 @@ from rich.spinner import Spinner
 
 from modulus.cli.commands.init import init_home
 from modulus.core.build import build_flows
+from modulus.core.parser import TomlParser
 from modulus.core.project import load_project
 from modulus.core.resources import inbox as inbox_mod
+from modulus.core.resources.human import asking
 from modulus.core.resources.inbox import TaskInbox
 from modulus.core.resources.memory.notes import NotesMemory
 from modulus.core.resources.runtime import dashboard as dashboard_mod
@@ -38,6 +40,7 @@ from modulus.core.resources.runtime.terminal import task as task_mod
 from modulus.core.resources.runtime.terminal.activity import Activity, Running
 from modulus.core.resources.runtime.terminal.formatting import HELP
 from modulus.core.resources.runtime.terminal.textual_app import (
+    _KEY_TO_SEQ,
     ModulusTerminalApp,
     _SelectableRichLog,
 )
@@ -123,20 +126,57 @@ def _export_screen_text(app) -> str:
     return c.export_text()
 
 
+_HOME_TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home"
+
+
 def _make_contract_chat(width: int, height: int, memories: dict[str, Any] | None = None) -> TerminalChat:
+    code_toml = _HOME_TEMPLATE / "deployments" / "code.toml"
+    deploy_cfg = TomlParser().parse_deployment_text(code_toml.stem, code_toml.read_text(encoding="utf-8"))
     agent = SimpleNamespace(llm=SimpleNamespace(get_model=lambda: "claude-sonnet-4-6"))
-    flow = SimpleNamespace(agent_names=lambda: ["coder"], agents={"coder": agent})
-    node_cfg = SimpleNamespace(params={"title": "Modulus Code"})
+    flow = SimpleNamespace(agent_names=lambda: ["code"], agents={"code": agent})
     deployment = SimpleNamespace(
-        name="coder",
+        name=deploy_cfg.name,
         root=pathlib.Path("/workspace"),
         memories=memories or {},
         flows={"code": flow},
-        config=SimpleNamespace(nodes={"chat": node_cfg}),
+        config=deploy_cfg,
         info=lambda: {"nodes": [{"name": "chat", "flows": ["code"]}]},
     )
     console = Console(width=width, height=height, force_terminal=True)
     return TerminalChat(SimpleNamespace(deployment=deployment), "chat", session_id="sess1", console=console)
+
+
+def _load_home_code_tool_module(module_name: str):
+    import sys
+
+    functions_dir = _HOME_TEMPLATE / "functions"
+    mod_path = functions_dir / "code_tools" / f"{module_name}.py"
+    sys.path.insert(0, str(functions_dir))
+    try:
+        spec = importlib.util.spec_from_file_location(f"_contract_{module_name}", mod_path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        if str(functions_dir) in sys.path:
+            sys.path.remove(str(functions_dir))
+
+
+def _capture_approval_prompt(fn) -> tuple[str, list[str]]:
+    captured: list[tuple[str, list[str]]] = []
+
+    def _asker(question: str, choices: list[str] | None = None) -> str:
+        captured.append((question, list(choices or [])))
+        return "no"
+
+    with asking(_asker):
+        try:
+            fn()
+        except ValueError:
+            pass
+    assert len(captured) == 1, f"expected 1 approval prompt, got {len(captured)}"
+    return captured[0]
 
 
 @pytest.fixture(autouse=True)
@@ -216,8 +256,12 @@ def test_ui_contract_task_list(size):
 
 
 @pytest.mark.parametrize("size", SIZES)
-def test_ui_contract_command_approval(size):
+def test_ui_contract_command_approval(size, monkeypatch):
     w, h = size
+    shell_mod = _load_home_code_tool_module("shell")
+    monkeypatch.setattr(shell_mod, "workspace", lambda: pathlib.Path("/workspace"))
+    monkeypatch.setattr(shell_mod, "_approved", set())
+    question, choices = _capture_approval_prompt(lambda: shell_mod.run_command("git push origin main"))
 
     async def _run():
         chat = _make_contract_chat(w, h)
@@ -225,20 +269,39 @@ def test_ui_contract_command_approval(size):
         async with app.run_test(size=size) as pilot:
             await pilot.pause(0.1)
             chat.tasks.current.questions.append({
-                "question": "Allow running shell command?\n  git push origin main",
-                "choices": [
-                    "Yes, run it",
-                    "Always allow for this session",
-                    "No, skip it",
-                    "No, and tell the agent what to do instead",
-                ],
-                "title": "Command approval",
+                "question": question,
+                "choices": choices,
                 "event": threading.Event(),
                 "answer": None,
             })
             app._refresh_bottom()
             await pilot.pause(0.05)
             _assert_golden(f"command_approval_{w}x{h}.txt", _export_screen_text(app))
+
+    _run_with_timeout(_run)
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_ui_contract_rex_approval(size, monkeypatch):
+    w, h = size
+    rex_mod = _load_home_code_tool_module("rex")
+    monkeypatch.setattr(rex_mod, "_rex_panes", set())
+    question, choices = _capture_approval_prompt(lambda: rex_mod.read_terminal("block:pane-2"))
+
+    async def _run():
+        chat = _make_contract_chat(w, h)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause(0.1)
+            chat.tasks.current.questions.append({
+                "question": question,
+                "choices": choices,
+                "event": threading.Event(),
+                "answer": None,
+            })
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+            _assert_golden(f"rex_approval_{w}x{h}.txt", _export_screen_text(app))
 
     _run_with_timeout(_run)
 
@@ -453,26 +516,8 @@ def test_ui_contract_dashboard_screen(size):
 
 
 def _load_route_prefixes() -> dict[str, str]:
-    import sys
-
-    functions_dir = (
-        pathlib.Path(__file__).resolve().parent.parent
-        / "modulus"
-        / "templates"
-        / "home"
-        / "functions"
-    )
-    git_flow_path = functions_dir / "code_tools" / "git_flow.py"
-    sys.path.insert(0, str(functions_dir))
-    try:
-        spec = importlib.util.spec_from_file_location("_contract_git_flow", git_flow_path)
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return dict(mod.PREFIXES)
-    finally:
-        if str(functions_dir) in sys.path:
-            sys.path.remove(str(functions_dir))
+    mod = _load_home_code_tool_module("git_flow")
+    return dict(mod.PREFIXES)
 
 
 def _build_code_agent_tools(tmp_path: pathlib.Path, monkeypatch) -> list[dict[str, Any]]:
@@ -494,6 +539,166 @@ def _build_code_agent_tools(tmp_path: pathlib.Path, monkeypatch) -> list[dict[st
     return tools
 
 
+_KEY_BINDING_CONTRACTS: list[dict[str, str]] = [
+    {
+        "binding": "alt+left/right",
+        "handler": "ModulusTerminalApp.on_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors",
+    },
+    {
+        "binding": "down_then_enter",
+        "handler": "TerminalChat._feed_key / ModulusTerminalApp.on_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors",
+    },
+    {
+        "binding": "task_list_x_and_d",
+        "handler": "TerminalChat._feed_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors",
+    },
+    {
+        "binding": "esc",
+        "handler": "TerminalChat._feed_key / ModulusTerminalApp.on_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors",
+    },
+    {
+        "binding": "ctrl+c",
+        "handler": "ModulusTerminalApp.on_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors",
+    },
+    {
+        "binding": "ctrl+d",
+        "handler": "ModulusTerminalApp.on_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors",
+    },
+    {
+        "binding": "ctrl+o",
+        "handler": "TerminalChat._feed_key",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors",
+    },
+    {
+        "binding": "mouse_scroll",
+        "handler": "ModulusTerminalApp.on_mouse_scroll_up / on_mouse_scroll_down",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors",
+    },
+    {
+        "binding": "text_selection",
+        "handler": "_SelectableRichLog.get_selection / selection_updated",
+        "test": "tests/test_ui_contract.py::test_key_binding_behaviors",
+    },
+]
+
+
+def test_key_binding_behaviors():
+    """Verify every key-binding contract through Textual pilot."""
+
+    async def _run():
+        chat = _make_contract_chat(80, 24)
+        t1 = chat.tasks.current
+        t1.title = "main task"
+        t2 = chat.tasks.new("second task")
+        t2.status = "running"
+        t2.cancel = threading.Event()
+        t3 = chat.tasks.new("done task")
+        t3.status = "done"
+
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(80, 24)) as pilot:
+            await pilot.pause(0.1)
+
+            # alt+right / alt+left switch focused task
+            assert chat.tasks.current is t1
+            await pilot.press("alt+right")
+            await pilot.pause(0.05)
+            assert chat.tasks.current is t2
+            await pilot.press("alt+left")
+            await pilot.pause(0.05)
+            assert chat.tasks.current is t1
+
+            # down selects in task list (first down -> t1, second down -> t2); enter focuses selected task
+            await pilot.press("down", "down")
+            await pilot.pause(0.05)
+            assert chat._selected_task == t2.id
+            await pilot.press("enter")
+            await pilot.pause(0.05)
+            assert chat.tasks.current is t2
+            assert chat._selected_task is None
+
+            # single esc dismisses task selection; double esc clears draft
+            await pilot.press("down")
+            await pilot.pause(0.05)
+            assert chat._selected_task is not None
+            await pilot.press("escape")
+            await pilot.pause(0.05)
+            assert chat._selected_task is None
+
+            await pilot.press("a", "b")
+            await pilot.pause(0.05)
+            assert chat._draft == "ab"
+            await pilot.press("escape")
+            await pilot.press("escape")
+            await pilot.pause(0.05)
+            assert chat._draft == ""
+
+            # x in task list stops running task; d dismisses done task
+            chat.tasks.focus(t1.id)
+            await pilot.press("down", "down")  # selects t2 (running)
+            await pilot.pause(0.05)
+            await pilot.press("x")
+            await pilot.pause(0.05)
+            assert t2.status == "stopped"
+
+            await pilot.press("down")  # selects t3 (done)
+            await pilot.pause(0.05)
+            await pilot.press("d")
+            await pilot.pause(0.05)
+            assert all(row["id"] != t3.id for row in chat.tasks.snapshot())
+
+            # ctrl+o flushes draft and sets steer_now when busy
+            t1.status = "running"
+            chat._draft = "steer now"
+            chat._cursor = len(chat._draft)
+            await pilot.press("ctrl+o")
+            await pilot.pause(0.05)
+            assert chat._draft == ""
+            assert chat._steer_now.is_set()
+
+            # ctrl+c cancels focused running task's active event
+            t1.event = SimpleNamespace(cancel=threading.Event())
+            app._active_event = t1.event
+            await pilot.press("ctrl+c")
+            await pilot.pause(0.05)
+            assert t1.event.cancel.is_set()
+            app._active_event = None
+            t1.event = None
+
+            # mouse scroll does not trigger input history
+            chat._history = ["old command"]
+            chat._draft = ""
+            log = app.query_one("#transcript", _SelectableRichLog)
+            for idx in range(40):
+                log.write(f"line {idx}")
+            await pilot.pause(0.05)
+            await pilot.mouse_down(log, offset=(2, 2))
+            await pilot.mouse_up(log, offset=(2, 2))
+            assert chat._draft == ""
+            assert chat._history_idx is None
+
+            # text selection hook on _SelectableRichLog
+            from textual.geometry import Offset
+            from textual.selection import Selection
+
+            sel = log.get_selection(Selection.from_offsets(Offset(0, 0), Offset(5, 0)))
+            assert sel is not None
+
+            # ctrl+d exits the app when idle
+            t1.status = "idle"
+            await pilot.press("ctrl+d")
+            await pilot.pause(0.05)
+            assert not app.is_running
+
+    _run_with_timeout(_run)
+
+
 def test_command_surface_contract(tmp_path, monkeypatch):
     # Verify key-binding / interaction hooks exist on the Textual classes.
     assert hasattr(ModulusTerminalApp, "on_key")
@@ -502,18 +707,16 @@ def test_command_surface_contract(tmp_path, monkeypatch):
     assert hasattr(_SelectableRichLog, "get_selection")
     assert hasattr(_SelectableRichLog, "selection_updated")
 
+    app_bindings = [
+        b.key if hasattr(b, "key") else b[0]
+        for b in getattr(ModulusTerminalApp, "BINDINGS", [])
+    ]
     payload = {
         "slash_commands": [{"command": cmd, "help": desc} for cmd, desc in HELP],
         "key_bindings": {
-            "alt+left/right": "switch focused task to previous/next task",
-            "down_then_enter": "select task in task list and focus it",
-            "task_list_x_and_d": "x stops a running task; d dismisses a finished/idle task",
-            "esc": "dismiss /btw, task selection, slash menu, or double-Esc clears input",
-            "ctrl+c": "stop focused running task, or quit when idle",
-            "ctrl+d": "quit terminal chat",
-            "ctrl+o": "flush draft and steer running agent immediately",
-            "mouse_scroll": "scroll transcript RichLog without triggering input history",
-            "text_selection": "drag-select text in transcript and copy to clipboard",
+            "textual_key_to_seq": sorted(_KEY_TO_SEQ.keys()),
+            "textual_app_bindings": app_bindings,
+            "contracts": _KEY_BINDING_CONTRACTS,
         },
         "route_prefixes": _load_route_prefixes(),
         "code_agent_tools": _build_code_agent_tools(tmp_path, monkeypatch),
