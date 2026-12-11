@@ -35,8 +35,9 @@ def pick_session(ask: Callable[[str], str] = input, interactive: bool | None = N
     return answer or None
 
 
-def attach(session: str | None = None, ask: Callable[[str], str] = input, interactive: bool | None = None) -> bool:
-    """Attach read-only to a live session by id or prefix, or pick one."""
+def attach(session: str | None = None, ask: Callable[[str], str] = input, interactive: bool | None = None,
+           read_only: bool = False) -> bool:
+    """Attach to a live session by id or prefix, or pick one; it can type and answer unless read_only."""
     if session is None:
         session = pick_session(ask, interactive)
         if session is None:
@@ -46,12 +47,12 @@ def attach(session: str | None = None, ask: Callable[[str], str] = input, intera
         typer.echo(error)
         return False
     try:
-        conn = AttachConnection(str(entry["session_id"]))
+        conn = AttachConnection(str(entry["session_id"]), interactive=not read_only)
     except OSError as exc:
         typer.echo(f"Could not attach: {exc}")
         return False
     from modulus.core.resources.runtime.terminal.attach_app import AttachApp
 
-    AttachApp(conn).run()
+    AttachApp(conn, read_only=read_only).run()
     conn.close()
     return True

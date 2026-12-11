@@ -1,0 +1,159 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""The attach view (`AttachApp`) and `modulus attach`: interactive and read-only, with UI goldens."""
+from __future__ import annotations
+
+import asyncio
+import os
+import queue
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from modulus.core.resources.runtime.terminal.attach_app import AttachApp
+
+from .test_ui_contract import GOLDEN_DIR, SIZES, _assert_golden, _normalize_text
+
+
+class FakeConn:
+    def __init__(self, snapshot: dict[str, Any]) -> None:
+        self.snapshot = snapshot
+        self.inbox: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self.inputs: list[tuple[int, str]] = []
+        self.answers: list[tuple[str, str]] = []
+        self.closed = False
+
+    def messages(self):
+        while True:
+            msg = self.inbox.get()
+            if msg is None:
+                return
+            yield msg
+
+    def send_input(self, task_id: int, text: str) -> None:
+        self.inputs.append((task_id, text))
+
+    def answer(self, qid: str, text: str) -> None:
+        self.answers.append((qid, text))
+
+    def close(self) -> None:
+        self.closed = True
+        self.inbox.put(None)
+
+
+def _snap(questions: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    return {
+        "session_id": "sess-1", "folder": "/work/demo", "focused": 1,
+        "tasks": [{"id": 1, "status": "running", "title": "fix the bug"}],
+        "transcripts": {"1": ["> fix the bug", "working on it"]},
+        "questions": questions or [],
+    }
+
+
+def _screen(app) -> str:
+    with open(os.devnull, "w", encoding="utf-8") as devnull:
+        c = Console(width=app.size.width, height=app.size.height, record=True, force_terminal=True, file=devnull)
+        c.print(app.screen._compositor)
+    return c.export_text()
+
+
+async def _settle(pilot) -> None:
+    await pilot.pause(0.2)
+
+
+def test_interactive_view_sends_input_and_answers():
+    conn = FakeConn(_snap())
+
+    async def run():
+        app = AttachApp(conn, read_only=False)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.press(*"hello", "enter")
+            await _settle(pilot)
+            assert conn.inputs == [(1, "hello")]
+            conn.inbox.put({"type": "question", "id": "q1", "task_id": 1, "question": "Pick one",
+                            "choices": ["a", "b"]})
+            await pilot.pause(0.5)
+            assert "Pick one" in _screen(app)
+            await pilot.press("2")
+            await _settle(pilot)
+            assert conn.answers == [("q1", "b")]
+            conn.inbox.put({"type": "question_answered", "id": "q1"})
+            await pilot.pause(0.3)
+            assert "Pick one" not in _screen(app)
+
+    asyncio.run(run())
+
+
+def test_read_only_view_ignores_typing():
+    conn = FakeConn(_snap([{"id": "q1", "task_id": 1, "question": "Pick one", "choices": ["a"]}]))
+
+    async def run():
+        app = AttachApp(conn, read_only=True)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.press(*"hi", "enter", "1")
+            await _settle(pilot)
+            assert conn.inputs == [] and conn.answers == []
+            assert "read-only" in _screen(app)
+
+    asyncio.run(run())
+
+
+def test_attach_command_passes_read_only(monkeypatch: pytest.MonkeyPatch):
+    import sys
+
+    from typer.testing import CliRunner
+
+    import modulus.cli.commands  # noqa: F401
+    from modulus.cli import main as cli_main
+
+    attach_cmd = sys.modules["modulus.cli.commands.attach"]
+    from modulus.core import session_bus
+
+    seen: dict[str, Any] = {}
+
+    class Conn(FakeConn):
+        def __init__(self, session_id: str, interactive: bool = True) -> None:
+            super().__init__(_snap())
+            seen["interactive"] = interactive
+
+    class FakeApp:
+        def __init__(self, conn, read_only=False) -> None:
+            seen["read_only"] = read_only
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setattr(attach_cmd, "find_live_session", lambda s: ({"session_id": "sess-1"}, None))
+    monkeypatch.setattr(attach_cmd, "AttachConnection", Conn)
+    monkeypatch.setattr("modulus.core.resources.runtime.terminal.attach_app.AttachApp", FakeApp)
+    assert session_bus.AttachConnection is not None
+    runner = CliRunner()
+    assert runner.invoke(cli_main.app, ["attach", "sess-1", "--read-only"]).exit_code == 0
+    assert seen == {"interactive": False, "read_only": True}
+    assert runner.invoke(cli_main.app, ["attach", "sess-1"]).exit_code == 0
+    assert seen == {"interactive": True, "read_only": False}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("width,height", SIZES)
+@pytest.mark.parametrize("mode", ["read_only", "interactive"])
+def test_attach_view_golden(mode: str, width: int, height: int):
+    questions = [{"id": "q1", "task_id": 1, "question": "Run rm -rf build?", "choices": ["yes", "no"]}]
+
+    async def run():
+        results = []
+        for qs in ([], questions):
+            conn = FakeConn(_snap(qs))
+            app = AttachApp(conn, read_only=mode == "read_only")
+            async with app.run_test(size=(width, height)) as pilot:
+                await pilot.pause(0.3)
+                results.append(_screen(app))
+        return results
+
+    idle, asking = asyncio.run(run())
+    _assert_golden(f"attach_{mode}_idle_{width}x{height}.txt", idle)
+    _assert_golden(f"attach_{mode}_question_{width}x{height}.txt", asking)
+    assert GOLDEN_DIR.exists() and _normalize_text("x")

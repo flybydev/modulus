@@ -1,0 +1,24 @@
+> 1 [running] fix the bug
+
+> fix the bug
+working on it
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+attached (read-only) sess-1  /work/demo  tab: switch task  ctrl+c: detach

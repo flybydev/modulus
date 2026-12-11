@@ -176,6 +176,8 @@ In the chat:
 | `/thinking` | Toggle showing the models' thinking in full (default) or only how long they thought. |
 | `/new` | Start a new conversation for the focused task. |
 
+To follow or drive a running chat from a second terminal on the same machine, run `modulus attach` (pick a session, or pass its id or prefix). You can send requests and answer questions and approvals; ctrl+c detaches and the session keeps going. `modulus attach --read-only` only watches.
+
 The conversation, its tasks, and pending watchers or timers are kept on disk for a week, so `--continue` and `--resume` bring them back, even after a restart. With `-p`, nobody is there to approve commands, so commands that would ask aren't run, and a `@plan` request answers with its plan.
 
 ### First run

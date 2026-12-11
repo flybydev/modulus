@@ -69,9 +69,10 @@ def main(ctx: typer.Context,
 
 
 @app.command()
-def attach(session: str | None = typer.Argument(None, help="Session id or prefix (default: list live sessions and pick)")) -> None:
-    """Watch a live chat session from another terminal (read-only; run it on the machine hosting the session)."""
-    if not commands.attach(session):
+def attach(session: str | None = typer.Argument(None, help="Session id or prefix (default: list live sessions and pick)"),
+           read_only: bool = typer.Option(False, "--read-only", help="Only watch: no typing, no answering")) -> None:
+    """Watch and drive a live chat session from another terminal (run it on the machine hosting the session)."""
+    if not commands.attach(session, read_only=read_only):
         raise typer.Exit(1)
 
 

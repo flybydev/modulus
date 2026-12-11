@@ -24,6 +24,7 @@ Every command works on the project in the current folder when it has a `modulus.
 | `modulus run --setup` | Ask the project's setup questions (`[setup]` in `modulus.toml`) again. |
 | `modulus apply [deployment]` | Update running deployments from the files on disk without restarting them, and start the project's deployments that aren't running yet. With none running, pull the Ollama models the agents use. |
 | `modulus` | The coding agent, on the folder you're in: alias for `modulus run code` in the home project, creating it the first time. Takes `-p` (`--print`), `--output-format`, `--max-cost`, `--continue`, `--resume`, `--setup` and `--profile`. See [Modulus code](../README.md#modulus-code). |
+| `modulus attach [session]` | Open a live terminal chat session running on this machine from another terminal: see its tasks and transcripts, send requests and the chat's session commands (`/new`, `/compact`, `/undo`, `/rewind`, `/budget`, `/watchers`, `/cost`, `/profile`, `/hooks`, `/parallel`), and answer its questions and approvals. The session is picked by id or prefix, or from a list. Tab switches task; ctrl+c detaches and the session keeps running. Input typed here counts as the person's own, so answering an approval from the client approves it. `--read-only` only watches. |
 | `modulus flow` | Modulus Flow, on the home project (`modulus run flow`, creating it the first time). Takes `--setup`, `--open`, `--continue` (`-c`), `--resume` (`-r`), `-p` (`--print`), `--output-format`, `--max-cost`. See [Modulus Flow](../README.md#modulus-flow). |
 
 ## Runs
