@@ -15,10 +15,10 @@
 
 
 
+╭─ [btw] what port does the editor run on? (0s) ───────────────────────────────╮
+│ Port 8765 by default.                                                        │
+╰───────────────────────────────────── scroll with the wheel · esc to dismiss ─╯
 ────────────────────────────────────────────────────────────────────────────────
 > █
 ────────────────────────────────────────────────────────────────────────────────
 enter sends · shift+enter newline · /help commands · ctrl+d quits
-╭──────────────────  what port does the editor run on? (0s) ───────────────────╮
-│ Port 8765 by default.                                                        │
-╰─────────────────────────────── esc to dismiss ───────────────────────────────╯

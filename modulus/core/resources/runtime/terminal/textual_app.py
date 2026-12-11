@@ -18,12 +18,13 @@ from collections import deque
 from typing import Any
 
 from rich.console import Console, Group
+from rich.markup import escape
 from rich.panel import Panel
 from rich.segment import Segment
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
-from textual.containers import Vertical
+from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
 from textual.selection import Selection
 from textual.strip import Strip
@@ -32,7 +33,7 @@ from textual.widgets import RichLog, Static
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
 from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
 from modulus.core.resources.runtime.terminal.activity import Activity
-from modulus.core.resources.runtime.terminal.formatting import ACCENT, _match_slash_commands
+from modulus.core.resources.runtime.terminal.formatting import ACCENT, _match_slash_commands, duration
 
 _KEY_TO_SEQ: dict[str, str] = {
     "escape": "\x1b",
@@ -203,6 +204,22 @@ class ModulusTerminalApp(App[bool]):
         overflow-x: hidden;
         scrollbar-size: 0 0;
     }
+    #btw-panel {
+        display: none;
+        width: 1fr;
+        height: auto;
+        max-height: 50%;
+        background: transparent;
+        border: round ansi_cyan;
+        padding: 0 1;
+        margin: 0;
+        scrollbar-size-vertical: 1;
+    }
+    #btw-answer {
+        width: 1fr;
+        height: auto;
+        background: transparent;
+    }
     #bottom-dock {
         width: 1fr;
         height: auto;
@@ -334,6 +351,11 @@ class ModulusTerminalApp(App[bool]):
         # hijack input history or cursor movement when the user clicks the pane.
         log.can_focus = False
         yield log
+        # The /btw answer scrolls on its own under the mouse wheel. It never takes keyboard
+        # focus, so typing and esc keep going to the input.
+        btw = VerticalScroll(Static("", id="btw-answer"), id="btw-panel")
+        btw.can_focus = False
+        yield btw
         with Vertical(id="bottom-dock"):
             yield Static("", id="live-area")
 
@@ -763,7 +785,8 @@ class ModulusTerminalApp(App[bool]):
                     "slash_idx": chat._slash_idx,
                     "slash_dismissed": chat._slash_dismissed,
                     "history_pos": (chat._history_idx + 1, len(chat._history)) if chat._history_idx is not None else None,
-                    "btw": chat._view.btw_snapshot(),
+                    # The /btw panel is its own scrollable widget here (see _refresh_btw).
+                    "btw": None,
                     "tasks": tasks_snap,
                     "selected_task": chat._selected_task,
                     "focused_task": chat.tasks.focused,
@@ -850,7 +873,42 @@ class ModulusTerminalApp(App[bool]):
                 self._dispatch_text(chat._pastes.expand(imm).strip())
         self._refresh_bottom()
 
+    def _refresh_btw(self) -> None:
+        try:
+            panel = self.query_one("#btw-panel", VerticalScroll)
+            body = self.query_one("#btw-answer", Static)
+        except Exception:
+            return
+        btw = self.chat._view.btw_snapshot()
+        if btw is None:
+            self._btw_shown = None
+            panel.display = False
+            return
+        if btw == getattr(self, "_btw_shown", None):
+            return
+        self._btw_shown = btw
+        status = btw.get("status", "running")
+        question = escape(str(btw.get("question", "")))
+        if status == "running":
+            title = f"[btw] {question} (running)"
+            text = Text("Thinking…", style="dim")
+            color = "ansi_cyan"
+        else:
+            title = f"[btw] {question} ({duration(float(btw.get('elapsed', 0.0)))})"
+            answer = (btw.get("answer") or "").strip() or ("(no output)" if status == "done" else "failed")
+            text = Text(answer)
+            color = "ansi_green" if status == "done" else "ansi_red"
+        # Escape the brackets so the title shows literally instead of parsing as markup.
+        panel.border_title = title.replace("[btw]", "\\[btw]", 1)
+        panel.border_subtitle = "scroll with the wheel · esc to dismiss"
+        panel.styles.border = ("round", color)
+        panel.styles.border_title_color = color
+        body.update(text)
+        panel.scroll_home(animate=False)
+        panel.display = True
+
     def _refresh_bottom(self) -> None:
+        self._refresh_btw()
         try:
             live_area = self.query_one("#live-area", Static)
         except Exception:
