@@ -123,18 +123,6 @@ def get_helper(helper_id: str) -> HelperHandle | None:
         return _helpers.get(helper_id)
 
 
-def reset_helpers() -> None:
-    """Clear registered helpers (for tests)."""
-    global _helper_seq
-    with _helpers_lock:
-        handles = list(_helpers.values())
-        _helpers.clear()
-        _helper_seq = 0
-    for h in handles:
-        h.cancel.set()
-        h.unregister()
-
-
 def helper_result(id: str, wait: float = 0) -> str:
     """Collect a finished background helper's answer, or report that it is still running."""
     handle = get_helper(id)

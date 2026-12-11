@@ -326,14 +326,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
         return _Proxy()
 
-    def _auto_limits(self) -> tuple[int, float, int]:
-        """Return (max_turns_per_hour, max_auto_cost_usd, max_agent_tasks) from [vars] or env."""
-        from modulus.core.resources.inbox import (
-            DEFAULT_MAX_AGENT_TASKS,
-            DEFAULT_MAX_AUTO_COST_USD,
-            DEFAULT_MAX_AUTO_TURNS_PER_HOUR,
-        )
-
+    def _deployment_var(self, name: str) -> str | None:
+        """Read a config variable from deployment/project `[vars]`, falling back to the environment."""
         raw_vars = getattr(self.deployment, "vars", None)
         if not isinstance(raw_vars, dict):
             proj_vars = getattr(getattr(self.deployment, "project", None), "vars", None)
@@ -343,12 +337,22 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 raw_vars = proj_vars.values
             else:
                 raw_vars = {}
+        val = raw_vars.get(name) if isinstance(raw_vars, dict) else None
+        if val is None:
+            val = os.environ.get(name)
+        return None if val is None else str(val)
+
+    def _auto_limits(self) -> tuple[int, float, int]:
+        """Return (max_turns_per_hour, max_auto_cost_usd, max_agent_tasks) from [vars] or env."""
+        from modulus.core.resources.inbox import (
+            DEFAULT_MAX_AGENT_TASKS,
+            DEFAULT_MAX_AUTO_COST_USD,
+            DEFAULT_MAX_AUTO_TURNS_PER_HOUR,
+        )
 
         def _get(name: str, default: float) -> float:
-            raw = raw_vars.get(name) if isinstance(raw_vars, dict) else None
-            if raw is None:
-                raw = os.environ.get(name)
-            if raw is None or str(raw).strip() == "":
+            raw = self._deployment_var(name)
+            if raw is None or raw.strip() == "":
                 return default
             try:
                 return float(raw)
@@ -370,27 +374,11 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 parse_max_per_hour,
             )
 
-            raw_vars = getattr(self.deployment, "vars", None)
-            if not isinstance(raw_vars, dict):
-                proj_vars = getattr(getattr(self.deployment, "project", None), "vars", None)
-                if isinstance(proj_vars, dict):
-                    raw_vars = proj_vars
-                elif proj_vars is not None and isinstance(getattr(proj_vars, "values", None), dict):
-                    raw_vars = proj_vars.values
-                else:
-                    raw_vars = {}
-
-            def _raw(name: str) -> str | None:
-                val = raw_vars.get(name) if isinstance(raw_vars, dict) else None
-                if val is None:
-                    val = os.environ.get(name)
-                return None if val is None else str(val)
-
             self._notifier = Notifier(
                 subtitle=default_subtitle(),
                 reports=self.reports,
-                enabled=parse_enabled(_raw("NOTIFY_PERSON")),
-                max_per_hour=parse_max_per_hour(_raw("NOTIFY_PERSON_MAX_PER_HOUR")),
+                enabled=parse_enabled(self._deployment_var("NOTIFY_PERSON")),
+                max_per_hour=parse_max_per_hour(self._deployment_var("NOTIFY_PERSON_MAX_PER_HOUR")),
             )
         return self._notifier
 

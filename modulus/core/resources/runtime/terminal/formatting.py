@@ -90,8 +90,10 @@ def duration(seconds: float) -> str:
 
 
 def clip(text: str, width: int) -> str:
-    text = " ".join(str(text).split())
-    return text if len(text) <= width else text[:width - 1] + "…"
+    clean = " ".join(str(text or "").split())
+    if width <= 1:
+        return clean[:width]
+    return clean if len(clean) <= width else clean[: width - 1] + "…"
 
 
 _LIVE_INLINE_RE = re.compile(r"\*\*([^\n*]+?)\*\*|`([^\n`]+?)`")
