@@ -20,7 +20,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 AUTOMATIC_PREFIX = "[automatic]"
@@ -80,6 +80,9 @@ class _WatcherEntry:
     created_at: float
     fire_at: float | None
     cancel: Callable[[], None]
+    every: float = 0.0
+    restored: bool = False
+    meta: dict[str, Any] = field(default_factory=dict)
 
 
 class TaskInbox:
@@ -91,11 +94,13 @@ class TaskInbox:
         max_pending: int = MAX_PENDING_WAKEUPS,
         max_turns_per_hour: int = DEFAULT_MAX_AUTO_TURNS_PER_HOUR,
         max_auto_cost: float = DEFAULT_MAX_AUTO_COST_USD,
+        on_change: Callable[[], None] | None = None,
     ) -> None:
         self._deliver = deliver_fn
         self._max_pending = max_pending
         self.max_turns_per_hour = max_turns_per_hour
         self.max_auto_cost = max_auto_cost
+        self._on_change = on_change
         self._lock = threading.Lock()
         self._pending: dict[str, _WatcherEntry] = {}
         self._closed = False
@@ -103,6 +108,14 @@ class TaskInbox:
         self._auto_turn_times: list[float] = []
         self._auto_cost: float = 0.0
         self._paused_notified: bool = False
+
+    def _notify_change(self) -> None:
+        cb = self._on_change
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
 
     @property
     def pending_count(self) -> int:
@@ -151,6 +164,7 @@ class TaskInbox:
             self._auto_turn_times.append(t)
             if cost > 0:
                 self._auto_cost += cost
+        self._notify_change()
 
     def reset_auto_limits(self) -> None:
         """Reset per-task automatic turn and cost counters (e.g. on /new)."""
@@ -158,6 +172,7 @@ class TaskInbox:
             self._auto_turn_times.clear()
             self._auto_cost = 0.0
             self._paused_notified = False
+        self._notify_change()
 
     def register(
         self,
@@ -166,6 +181,9 @@ class TaskInbox:
         kind: str = "watcher",
         label: str | Callable[[], str] = "",
         fire_at: float | None = None,
+        every: float = 0.0,
+        restored: bool = False,
+        meta: dict[str, Any] | None = None,
     ) -> tuple[Callable[[], None], int]:
         """Register a pending wake-up or watcher. Returns ``(unregister, generation)``.
 
@@ -185,13 +203,113 @@ class TaskInbox:
                 created_at=time.monotonic(),
                 fire_at=fire_at,
                 cancel=cancel_fn,
+                every=every,
+                restored=restored,
+                meta=meta if meta is not None else {},
+            )
+        self._notify_change()
+
+        def unregister() -> None:
+            with self._lock:
+                removed = self._pending.pop(wid, None) is not None
+            if removed:
+                self._notify_change()
+
+        return unregister, gen
+
+    def schedule_wakeup(
+        self,
+        seconds: float,
+        note: str,
+        *,
+        every: float = 0.0,
+        restored: bool = False,
+        due_at: float | None = None,
+    ) -> str:
+        """Arm a one-shot or recurring wake-up timer on this inbox. Returns the watcher ID."""
+        delay = float(seconds)
+        if delay <= 0 or delay > 86400:
+            raise ValueError("seconds must be > 0 and at most 86400")
+        interval = float(every or 0.0)
+        if interval < 0 or interval > 86400:
+            raise ValueError("every must be >= 0 and at most 86400")
+        cleaned = note.strip()
+        if not cleaned:
+            raise ValueError("note must not be empty")
+
+        cancelled = threading.Event()
+        timer_ref: list[threading.Timer | None] = [None]
+        wid_ref: list[str] = []
+        unregister_ref: list[Callable[[], None]] = []
+        gen_ref: list[int] = []
+        wall_due = float(due_at) if due_at is not None else (time.time() + delay)
+        meta: dict[str, Any] = {"note": cleaned, "due_at": wall_due, "every": interval}
+
+        def _fire() -> None:
+            if cancelled.is_set():
+                return
+            delivered = self.deliver(f"[automatic] wake-up: {cleaned}", generation=gen_ref[0])
+            if not delivered or interval <= 0 or cancelled.is_set():
+                if unregister_ref:
+                    unregister_ref[0]()
+                return
+            next_mono = time.monotonic() + interval
+            next_wall = time.time() + interval
+            with self._lock:
+                if self._closed or gen_ref[0] != self._generation or cancelled.is_set():
+                    return
+                entry = self._pending.get(wid_ref[0])
+                if entry is None:
+                    return
+                entry.fire_at = next_mono
+                entry.meta["due_at"] = next_wall
+                new_timer = threading.Timer(interval, _fire)
+                new_timer.daemon = True
+                timer_ref[0] = new_timer
+            self._notify_change()
+            new_timer.start()
+
+        timer = threading.Timer(delay, _fire)
+        timer.daemon = True
+        timer_ref[0] = timer
+
+        def _cancel() -> None:
+            cancelled.set()
+            t = timer_ref[0]
+            if t is not None:
+                t.cancel()
+
+        with self._lock:
+            if self._closed:
+                raise ValueError("task inbox is closed")
+            if len(self._pending) >= self._max_pending:
+                raise ValueError(f"too many pending wake-ups for this task (limit {self._max_pending})")
+            wid = _next_watcher_id()
+            gen = self._generation
+            self._pending[wid] = _WatcherEntry(
+                id=wid,
+                kind="wakeup",
+                label=cleaned,
+                created_at=time.monotonic(),
+                fire_at=time.monotonic() + delay,
+                cancel=_cancel,
+                every=interval,
+                restored=restored,
+                meta=meta,
             )
 
         def unregister() -> None:
             with self._lock:
-                self._pending.pop(wid, None)
+                removed = self._pending.pop(wid, None) is not None
+            if removed:
+                self._notify_change()
 
-        return unregister, gen
+        wid_ref.append(wid)
+        unregister_ref.append(unregister)
+        gen_ref.append(gen)
+        self._notify_change()
+        timer.start()
+        return wid
 
     def list_watchers(self, now: float | None = None) -> list[dict[str, Any]]:
         """Return a snapshot of pending watchers and scheduled wake-ups for this task."""
@@ -207,8 +325,84 @@ class TaskInbox:
                 "kind": e.kind,
                 "label": lbl,
                 "remaining": remaining,
+                "every": e.every,
+                "restored": e.restored,
             })
         return rows
+
+    def export_state(
+        self,
+        *,
+        now_wall: float | None = None,
+        now_mono: float | None = None,
+    ) -> dict[str, Any]:
+        """Serialize pending watchers and automatic-work counters for session persistence."""
+        wall = time.time() if now_wall is None else now_wall
+        mono = time.monotonic() if now_mono is None else now_mono
+        cutoff = mono - 3600.0
+        with self._lock:
+            entries = list(self._pending.values())
+            turn_times = [wall - (mono - ts) for ts in self._auto_turn_times if ts > cutoff]
+            auto_cost = round(self._auto_cost, 6)
+        watchers: list[dict[str, Any]] = []
+        for e in entries:
+            lbl = e.label() if callable(e.label) else e.label
+            if e.kind == "wakeup":
+                due = e.meta.get("due_at")
+                if not isinstance(due, (int, float)) and e.fire_at is not None:
+                    due = wall + max(0.0, e.fire_at - mono)
+                if isinstance(due, (int, float)):
+                    item: dict[str, Any] = {
+                        "kind": "wakeup",
+                        "note": str(e.meta.get("note") or lbl),
+                        "due_at": float(due),
+                    }
+                    if e.every > 0:
+                        item["every"] = float(e.every)
+                    watchers.append(item)
+            elif e.kind == "notify":
+                watchers.append({
+                    "kind": "notify",
+                    "pid": str(e.meta.get("pid") or ""),
+                    "command": str(e.meta.get("command") or lbl),
+                })
+            elif e.kind == "notify_on":
+                watchers.append({
+                    "kind": "notify_on",
+                    "pid": str(e.meta.get("pid") or ""),
+                    "command": str(e.meta.get("command") or lbl),
+                    "pattern": str(e.meta.get("pattern") or ""),
+                    "cooldown": float(e.meta.get("cooldown") or 30.0),
+                })
+        return {
+            "watchers": watchers,
+            "auto_turn_times": turn_times,
+            "auto_cost": auto_cost,
+        }
+
+    def restore_auto_limits(
+        self,
+        state: dict[str, Any],
+        *,
+        now_wall: float | None = None,
+        now_mono: float | None = None,
+    ) -> None:
+        """Restore saved automatic-work turn timestamps and dollar cost from a session entry."""
+        if not isinstance(state, dict):
+            return
+        wall = time.time() if now_wall is None else now_wall
+        mono = time.monotonic() if now_mono is None else now_mono
+        cutoff_wall = wall - 3600.0
+        raw_times = state.get("turn_times") or []
+        restored_times: list[float] = []
+        for ts in raw_times:
+            if isinstance(ts, (int, float)) and ts > cutoff_wall:
+                restored_times.append(mono - max(0.0, wall - float(ts)))
+        raw_cost = state.get("cost")
+        restored_cost = float(raw_cost) if isinstance(raw_cost, (int, float)) and raw_cost > 0 else 0.0
+        with self._lock:
+            self._auto_turn_times = restored_times
+            self._auto_cost = restored_cost
 
     def cancel(self, watcher_id: str) -> bool:
         """Cancel one pending watcher or wake-up by its ID (e.g. ``w1``)."""
@@ -220,6 +414,7 @@ class TaskInbox:
             entry.cancel()
         except Exception:
             pass
+        self._notify_change()
         return True
 
     def deliver(self, text: str, generation: int | None = None) -> bool:
@@ -246,6 +441,8 @@ class TaskInbox:
                 e.cancel()
             except Exception:
                 pass
+        if not close and entries:
+            self._notify_change()
         return len(entries)
 
 

@@ -254,6 +254,7 @@ class TaskRunnerMixin:
             task_title = title.strip() or _clip_title(cleaned)
             task = self.tasks.new(task_title)
             task.started_by_task = parent_id
+            task.started_prompt = cleaned
             task.status = "running"
             task.started = time.monotonic()
             task.doing = "starting"
@@ -387,12 +388,19 @@ class TaskRunnerMixin:
                 header.append(f"  [paused: {paused}]", style="yellow")
             self.console.print(header)
             for w in watchers:
-                rem = f" ({duration(w['remaining'])} left)" if w["remaining"] is not None else ""
+                tags: list[str] = []
+                if w["remaining"] is not None:
+                    tags.append(f"{duration(w['remaining'])} left")
+                if w.get("every"):
+                    tags.append(f"every {duration(w['every'])}")
+                if w.get("restored"):
+                    tags.append("restored")
+                meta_str = f" ({', '.join(tags)})" if tags else ""
                 self.console.print(
                     Text.assemble(
                         ("    ", ""),
                         (w["id"], "bold"),
-                        (f"  {w['kind']}{rem}  ", "dim"),
+                        (f"  {w['kind']}{meta_str}  ", "dim"),
                         (w["label"] or "(no label)", ""),
                     )
                 )
@@ -459,6 +467,8 @@ class TaskRunnerMixin:
         legacy = getattr(self, "_in_legacy_loop", False) or os.environ.get("MODULUS_TUI_LEGACY") == "1"
 
         # 1. Restore saved tasks from the session entry (empty for older entries without a task list).
+        saved_watchers: dict[int, list[dict[str, Any]]] = {}
+        saved_auto_limits: dict[int, dict[str, Any]] = {}
         if dep_name:
             for item in session_tasks(dep_name, ws, self.session_id):
                 try:
@@ -469,6 +479,13 @@ class TaskRunnerMixin:
                     continue
                 title = str(item.get("title") or "")
                 sid = str(item.get("session_id") or (self.session_id if tid == 1 else f"{self.session_id}-p{tid}"))
+                raw_parent = item.get("started_by_task")
+                started_by = int(raw_parent) if isinstance(raw_parent, int) else None
+                started_prompt = str(item.get("started_prompt") or "")
+                if isinstance(item.get("watchers"), list) and item["watchers"]:
+                    saved_watchers[tid] = item["watchers"]
+                if isinstance(item.get("auto_limits"), dict):
+                    saved_auto_limits[tid] = item["auto_limits"]
                 with self._input_lock:
                     self.tasks.next_id = max(self.tasks.next_id, tid + 1)
                     existing = self.tasks.tasks.get(tid)
@@ -476,12 +493,18 @@ class TaskRunnerMixin:
                         if title and not existing.title:
                             existing.title = title
                         existing.session_id = sid
+                        if started_by is not None:
+                            existing.started_by_task = started_by
+                        if started_prompt:
+                            existing.started_prompt = started_prompt
                     else:
                         self.tasks.tasks[tid] = Task(
                             id=tid,
                             title=title,
                             session_id=sid,
                             status="idle",
+                            started_by_task=started_by,
+                            started_prompt=started_prompt,
                         )
 
         # 2. Scan run_store for records belonging to this session or its -pN tasks
@@ -630,3 +653,59 @@ class TaskRunnerMixin:
             self.console.print(Text(f"  ⏺ [task #{task.id}] resumed: {clip(prompt_text, 100)}", style="cyan"))
         if resumed:
             self.console.print(Text("  Use /task to switch tasks, or keep chatting normally.", style="dim"))
+
+        # 4. Restore saved automatic-work limits and pending watchers for each task.
+        if not legacy and (saved_watchers or saved_auto_limits):
+            now_wall = time.time()
+            for task in all_tasks:
+                limits = saved_auto_limits.get(task.id)
+                watchers = saved_watchers.get(task.id) or []
+                if not limits and not watchers:
+                    continue
+                inbox = self._ensure_task_inbox(task)
+                if limits:
+                    inbox.restore_auto_limits(limits, now_wall=now_wall)
+                seen_lost_pids: set[str] = set()
+                for w in watchers:
+                    if not isinstance(w, dict):
+                        continue
+                    kind = w.get("kind")
+                    if kind == "wakeup":
+                        note = str(w.get("note") or "").strip()
+                        due_at = w.get("due_at")
+                        every = float(w.get("every") or 0.0)
+                        if not note or not isinstance(due_at, (int, float)):
+                            continue
+                        remaining = float(due_at) - now_wall
+                        if remaining > 0:
+                            inbox.schedule_wakeup(
+                                remaining,
+                                note,
+                                every=every,
+                                restored=True,
+                                due_at=float(due_at),
+                            )
+                        else:
+                            overdue_secs = max(0.0, -remaining)
+                            if overdue_secs >= 60:
+                                overdue_str = f"{int(round(overdue_secs / 60))}m"
+                            else:
+                                overdue_str = f"{max(1, int(round(overdue_secs)))}s"
+                            inbox.deliver(
+                                f"[automatic] wake-up: {note} (overdue by {overdue_str}, modulus was closed)"
+                            )
+                            if every > 0:
+                                inbox.schedule_wakeup(every, note, every=every, restored=True)
+                    elif kind in ("notify", "notify_on"):
+                        pid = str(w.get("pid") or "").strip()
+                        command = str(w.get("command") or "").strip()
+                        if pid and pid in seen_lost_pids:
+                            continue
+                        if pid:
+                            seen_lost_pids.add(pid)
+                        pid_label = pid or "process"
+                        inbox.deliver(
+                            f"[automatic] background {pid_label} ({command}) was running when modulus quit "
+                            "and is gone; restart it if it's still needed"
+                        )
+            self._save_session_tasks()
