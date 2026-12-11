@@ -167,6 +167,7 @@ In the chat:
 | `/parallel` | List all tasks (`/parallel`), start a new task immediately (`/parallel <prompt>`), focus one (`/parallel #id`), stop one (`/parallel stop #id`), or dismiss finished ones (`/parallel clear`). |
 | `/watchers` | List background notify watchers, scheduled wake-ups, and agent-started monitor tasks (`/watchers stop <id>` or `/watchers stop all`). |
 | `/btw` | Ask a quick side question without disturbing the main conversation. |
+| `/paste-image` | Attach the image on the clipboard to your next message. Ctrl+V does the same in the prompt; `@image.png` or a pasted image path also attach. |
 | `/dashboard` | Open a fullscreen TUI dashboard showing machine telemetry, models/costs, and active tasks. |
 | `/sessions` | List, switch, rename, or delete saved sessions. |
 | `/compact` | Shorten the conversation history on demand. |

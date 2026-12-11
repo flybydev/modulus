@@ -82,7 +82,7 @@ first (the code agent is an application of Modulus, not part of it), then used f
   files in the prompt; `!command` to run a shell command from the prompt without a model turn;
   a session picker (`--resume`, `/sessions`) beyond `--continue`'s most recent one; `/compact` to shorten
   the conversation on demand; Shift+Enter multiline input.
-- [ ] **Clipboard image paste** in terminal chat: paste an image from the clipboard into the prompt.
+- [x] **Clipboard image paste** in terminal chat: paste an image from the clipboard into the prompt.
 - [x] **`web_search`:** a search tool, so the agent can look up documentation, error messages and
   changelogs without already having a URL.
 - [ ] **MCP in the workspace:** discover a repository's `.mcp.json` (asking before the first start of a

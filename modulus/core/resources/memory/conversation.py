@@ -97,6 +97,8 @@ class LocalConversationMemory(ConversationMemory):
     def _read_images(self, refs: list[dict[str, Any]]) -> list[Image]:
         """A saved turn's images, from the files it refers to; one that's gone is left out."""
         images = []
+        if self.path is None:
+            return images
         for ref in refs:
             try:
                 data = (self.path / "images" / ref["file"]).read_bytes()

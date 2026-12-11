@@ -1033,6 +1033,7 @@
       "ctrl+k",
       "ctrl+o",
       "ctrl+u",
+      "ctrl+v",
       "ctrl+w",
       "delete",
       "down",
@@ -1130,6 +1131,10 @@
     {
       "command": "/undo",
       "help": "take back the focused task's last request: agents forget it, and files it changed are put back (when the deployment can)"
+    },
+    {
+      "command": "/paste-image",
+      "help": "attach the image on the clipboard to your next message (Ctrl+V does it in the prompt; @image.png or a pasted image path also attach)"
     },
     {
       "command": "/help",
