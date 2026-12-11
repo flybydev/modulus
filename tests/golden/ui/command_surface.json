@@ -582,11 +582,16 @@
       }
     },
     {
-      "description": "Schedule an automatic wake-up for this task after a delay, so you can end your reply now and be woken later to check on something (a build, a session, a server). Only available in an interactive terminal session; cancelled automatically on /new, task dismiss, or quit.",
+      "description": "Schedule an automatic wake-up for this task after a delay, so you can end your reply now and be woken later to check on something (a build, a session, a server). Set `every` (> 0) to repeat on an interval until stopped with /watchers stop <id> or /new. Only available in an interactive terminal session; persists across --continue/--resume.",
       "name": "schedule_wakeup",
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "every": {
+            "default": 0,
+            "description": "Optional repeat interval in seconds (0 for one-shot; at most 86400)",
+            "type": "number"
+          },
           "note": {
             "description": "Short note reminding yourself what to check or do when woken up",
             "type": "string"

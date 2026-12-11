@@ -978,6 +978,7 @@ class ModulusTerminalApp(App[bool]):
         chat = getattr(self, "chat", None)
         if chat is None:
             return
+        chat._save_session_tasks()
         for t in list(chat.tasks.tasks.values()):
             if getattr(t, "inbox", None) is not None:
                 t.inbox.cancel_all(close=True)

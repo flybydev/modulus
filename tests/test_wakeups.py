@@ -729,3 +729,210 @@ def test_background_process_ids_are_monotonic(tmp_path, monkeypatch):
         assert "p3" in shell_mod._processes
     finally:
         shell_mod.stop_all()
+
+
+# ---------------------------------------------------------------------------
+# Phase I: Watchers survive a restart & recurring timers
+# ---------------------------------------------------------------------------
+
+
+def _make_persistent_chat(tmp_path, monkeypatch, session_id: str, delivered: list[tuple[int, str]]):
+    from rich.console import Console
+
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.resources.runtime.terminal.task import TaskManager
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    monkeypatch.delenv("MODULUS_TUI_LEGACY", raising=False)
+    chat = object.__new__(TerminalChat)
+    chat.session_id = session_id
+    chat.tasks = TaskManager(session_id)
+    chat.tasks.new("")
+    chat._input_lock = threading.RLock()
+    chat._in_legacy_loop = False
+    chat._textual_app = None
+    chat._resumed = False
+    chat.console = Console(record=True, width=120)
+    dep = type("_D", (), {"name": "code", "project": type("_P", (), {"vars": {}})()})()
+    chat.source = type("_S", (), {"deployment": dep})()
+    chat._on_inbox_deliver = lambda task: delivered.extend((task.id, m) for m in iter(lambda: task.queued.popleft() if task.queued else None, None))
+    return chat
+
+
+def test_pending_timer_survives_restart_and_shows_restored_in_watchers(tmp_path, monkeypatch):
+    """Quit with a pending timer, --continue, /watchers marks it restored, and it fires at the right time."""
+    delivered_before: list[tuple[int, str]] = []
+    chat1 = _make_persistent_chat(tmp_path, monkeypatch, "sess-timer", delivered_before)
+    task1 = chat1.tasks.tasks[1]
+    inbox1 = chat1._ensure_task_inbox(task1)
+    inbox1.schedule_wakeup(0.35, "check staging build")
+    # Simulate quit: save then cancel inboxes
+    chat1._save_session_tasks()
+    inbox1.cancel_all(close=True)
+    assert delivered_before == []
+
+    # Continue in a fresh TerminalChat with the same session_id
+    delivered_after: list[tuple[int, str]] = []
+    chat2 = _make_persistent_chat(tmp_path, monkeypatch, "sess-timer", delivered_after)
+    chat2._restore_tasks()
+
+    # /watchers shows the restored marker before it fires
+    chat2.watchers_command("")
+    out = chat2.console.export_text()
+    assert "restored" in out
+    assert "check staging build" in out
+
+    # Wait for the re-armed timer to fire
+    deadline = time.monotonic() + 2.0
+    while not delivered_after and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert len(delivered_after) == 1
+    assert delivered_after[0][0] == 1
+    assert "check staging build" in delivered_after[0][1]
+    assert "overdue" not in delivered_after[0][1]
+
+
+def test_overdue_timer_fires_once_on_startup_with_overdue_note(tmp_path, monkeypatch):
+    """A timer that came due while modulus was closed fires once on startup with the overdue notice."""
+    from modulus.core.sessions import record_session
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    past_due = time.time() - 180.0  # 3 minutes ago
+    record_session(
+        "code",
+        str(tmp_path),
+        "sess-overdue",
+        tasks=[
+            {
+                "id": 1,
+                "title": "",
+                "session_id": "sess-overdue",
+                "watchers": [
+                    {
+                        "kind": "wakeup",
+                        "note": "poll CI status",
+                        "due_at": past_due,
+                        "every": 0.0,
+                    }
+                ],
+            }
+        ],
+    )
+
+    delivered: list[tuple[int, str]] = []
+    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-overdue", delivered)
+    chat._restore_tasks()
+
+    assert len(delivered) == 1
+    tid, msg = delivered[0]
+    assert tid == 1
+    assert "poll CI status" in msg
+    assert "(overdue by 3m, modulus was closed)" in msg
+    # One-shot overdue timer should not remain armed
+    assert chat.tasks.tasks[1].inbox.list_watchers() == []
+
+
+def test_lost_notify_watcher_delivers_single_notice_on_restart(tmp_path, monkeypatch):
+    """A background notify watcher that was running when modulus quit delivers one notice on continue."""
+    from modulus.core.sessions import record_session
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    record_session(
+        "code",
+        str(tmp_path),
+        "sess-notify",
+        tasks=[
+            {
+                "id": 1,
+                "title": "",
+                "session_id": "sess-notify",
+                "watchers": [
+                    {
+                        "kind": "notify",
+                        "pid": "p3",
+                        "command": "pytest -q",
+                    },
+                    {
+                        "kind": "notify_on",
+                        "pid": "p3",
+                        "command": "pytest -q",
+                        "pattern": "FAILED",
+                        "cooldown": 30.0,
+                    },
+                ],
+            }
+        ],
+    )
+
+    delivered: list[tuple[int, str]] = []
+    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-notify", delivered)
+    chat._restore_tasks()
+
+    # Deduplicated per pid: one notice for p3
+    assert len(delivered) == 1
+    tid, msg = delivered[0]
+    assert tid == 1
+    assert msg == "[automatic] background p3 (pytest -q) was running when modulus quit and is gone; restart it if it's still needed"
+
+
+def test_recurring_timer_fires_repeatedly_and_stops_on_watchers_stop(tmp_path, monkeypatch):
+    """schedule_wakeup(..., every=...) re-arms after each delivery, shows interval in /watchers, and stops on /watchers stop."""
+    from code_tools import shell as shell_mod
+
+    delivered: list[tuple[int, str]] = []
+    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-recur", delivered)
+    task1 = chat.tasks.tasks[1]
+    inbox1 = chat._ensure_task_inbox(task1)
+
+    with with_inbox(inbox1):
+        res = shell_mod.schedule_wakeup(0.08, "check health", every=0.08)
+    assert "recurring wake-up" in res and "every " in res
+
+    # /watchers displays the recurring interval
+    chat.watchers_command("")
+    out = chat.console.export_text()
+    assert "every " in out
+    assert "check health" in out
+
+    # Wait for at least 2 firings
+    deadline = time.monotonic() + 2.0
+    while len(delivered) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert len(delivered) >= 2
+    assert all("check health" in m for _, m in delivered)
+
+    # Stop via /watchers stop <id>
+    watchers = inbox1.list_watchers()
+    assert len(watchers) == 1
+    wid = watchers[0]["id"]
+    chat.watchers_command(f"stop {wid}")
+    assert inbox1.list_watchers() == []
+
+    count_after_stop = len(delivered)
+    time.sleep(0.25)
+    assert len(delivered) == count_after_stop
+
+
+def test_new_command_clears_persisted_watchers(tmp_path, monkeypatch):
+    """Nothing persists after /new — neither in the new session nor in the old session."""
+    from modulus.core.sessions import session_tasks
+
+    delivered: list[tuple[int, str]] = []
+    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-new", delivered)
+    task1 = chat.tasks.tasks[1]
+    inbox1 = chat._ensure_task_inbox(task1)
+    inbox1.schedule_wakeup(60.0, "should vanish on /new", every=60.0)
+
+    # Verify it was persisted before /new
+    before = session_tasks("code", str(tmp_path), "sess-new")
+    assert before and before[0].get("watchers")
+
+    # Run /new
+    chat.handle("/new", task=task1)
+    assert inbox1.list_watchers() == []
+
+    # Neither the old session nor the new session has persisted watchers
+    old_saved = session_tasks("code", str(tmp_path), "sess-new")
+    assert not any(t.get("watchers") for t in old_saved)
+    new_saved = session_tasks("code", str(tmp_path), chat.session_id)
+    assert not any(t.get("watchers") for t in new_saved)

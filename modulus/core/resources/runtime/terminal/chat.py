@@ -368,6 +368,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 lambda msg, t=task: self._deliver_automatic(t, msg),
                 max_turns_per_hour=max_turns,
                 max_auto_cost=max_cost,
+                on_change=self._save_session_tasks,
             )
         return task.inbox
 
@@ -508,7 +509,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         return ask
 
     def _save_session_tasks(self, snippet: str | None = None) -> None:
-        """Persist the current task list under this chat's session entry."""
+        """Persist the current task list (including pending watchers and auto-work counters)."""
         from modulus.core.sessions import record_session
 
         dep_name = getattr(self.deployment, "name", "")
@@ -516,10 +517,24 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             return
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         with self._input_lock:
-            task_list = [
-                {"id": t.id, "title": t.title, "session_id": t.session_id}
-                for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)
-            ]
+            tasks_snapshot = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
+        task_list: list[dict[str, Any]] = []
+        for t in tasks_snapshot:
+            entry: dict[str, Any] = {"id": t.id, "title": t.title, "session_id": t.session_id}
+            if t.started_by_task is not None:
+                entry["started_by_task"] = t.started_by_task
+            if t.started_prompt:
+                entry["started_prompt"] = t.started_prompt
+            if t.inbox is not None:
+                inbox_state = t.inbox.export_state()
+                if inbox_state.get("watchers"):
+                    entry["watchers"] = inbox_state["watchers"]
+                if inbox_state.get("auto_turn_times") or inbox_state.get("auto_cost"):
+                    entry["auto_limits"] = {
+                        "turn_times": inbox_state.get("auto_turn_times", []),
+                        "cost": inbox_state.get("auto_cost", 0.0),
+                    }
+            task_list.append(entry)
         record_session(dep_name, ws, self.session_id, snippet=snippet, tasks=task_list)
         self._notify_session_bus_tasks()
 

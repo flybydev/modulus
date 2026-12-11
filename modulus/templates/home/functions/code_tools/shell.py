@@ -872,9 +872,13 @@ def _start_background(
 
         inbox = require_inbox()
 
+    notify_meta: dict[str, object] | None = None
+    pattern_meta: dict[str, object] | None = None
+
     if notify:
         assert inbox is not None
-        unregister, gen = inbox.register(cancel_notify.set, kind="notify", label=command)
+        notify_meta = {"pid": "", "command": command}
+        unregister, gen = inbox.register(cancel_notify.set, kind="notify", label=command, meta=notify_meta)
 
     if notify_on is not None:
         assert inbox is not None
@@ -890,11 +894,18 @@ def _start_background(
                 return pw.label()
             return f"{command} (/{notify_on.pattern}/, 0 matches)"
 
+        pattern_meta = {
+            "pid": "",
+            "command": command,
+            "pattern": notify_on.pattern,
+            "cooldown": float(notify_cooldown),
+        }
         try:
             unregister_pattern, pattern_gen = inbox.register(
                 _cancel_pattern,
                 kind="notify_on",
                 label=_pattern_label,
+                meta=pattern_meta,
             )
         except Exception:
             if unregister is not None:
@@ -915,6 +926,12 @@ def _start_background(
     if not _processes:
         atexit.register(stop_all)
     pid = _next_process_id()
+    if notify_meta is not None:
+        notify_meta["pid"] = pid
+    if pattern_meta is not None:
+        pattern_meta["pid"] = pid
+    if inbox is not None and (notify_meta is not None or pattern_meta is not None):
+        inbox._notify_change()
 
     pattern_watcher: _PatternWatcher | None = None
     if notify_on is not None:
@@ -995,50 +1012,23 @@ def _start_background(
 
 
 @function("Schedule an automatic wake-up for this task after a delay, so you can end your reply now and be woken "
-          "later to check on something (a build, a session, a server). Only available in an interactive terminal "
-          "session; cancelled automatically on /new, task dismiss, or quit.")
+          "later to check on something (a build, a session, a server). Set `every` (> 0) to repeat on an interval "
+          "until stopped with /watchers stop <id> or /new. Only available in an interactive terminal session; "
+          "persists across --continue/--resume.")
 def schedule_wakeup(
     seconds: Annotated[float, "Delay in seconds before delivering the wake-up (must be > 0, at most 86400)"],
     note: Annotated[str, "Short note reminding yourself what to check or do when woken up"],
+    every: Annotated[float, "Optional repeat interval in seconds (0 for one-shot; at most 86400)"] = 0,
 ) -> str:
-    import threading
-
     from modulus.core.resources.inbox import require_inbox
 
     delay = float(seconds)
-    if delay <= 0 or delay > 86400:
-        raise ValueError("seconds must be > 0 and at most 86400")
+    interval = float(every or 0)
     cleaned = note.strip()
-    if not cleaned:
-        raise ValueError("note must not be empty")
     inbox = require_inbox()
-    cancelled = threading.Event()
-    unregister_ref: list = []
-
-    def _fire() -> None:
-        try:
-            if cancelled.is_set():
-                return
-            inbox.deliver(f"[automatic] wake-up: {cleaned}", generation=gen)
-        finally:
-            if unregister_ref:
-                unregister_ref[0]()
-
-    timer = threading.Timer(delay, _fire)
-    timer.daemon = True
-
-    def _cancel() -> None:
-        cancelled.set()
-        timer.cancel()
-
-    unregister, gen = inbox.register(
-        _cancel,
-        kind="wakeup",
-        label=cleaned,
-        fire_at=time.monotonic() + delay,
-    )
-    unregister_ref.append(unregister)
-    timer.start()
+    inbox.schedule_wakeup(delay, cleaned, every=interval)
+    if interval > 0:
+        return f"Scheduled recurring wake-up in {delay:g}s (every {interval:g}s): {cleaned}"
     return f"Scheduled wake-up in {delay:g}s: {cleaned}"
 
 
