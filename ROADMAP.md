@@ -90,7 +90,7 @@ first (the code agent is an application of Modulus, not part of it), then used f
   every model call (a `tool_search` tool, or deferred tools).
 - [x] **Lifecycle hooks** (`session_start`, `user_prompt`, `pre_tool`, `post_tool`, `stop`): run a project's formatter, linter or
   type checker after edits and put the diagnostics in the edit's result, without an extra model turn.
-- [ ] **Checkpoints inside a step:** `Agent._answer` saves its messages and spending after each round of
+- [x] **Checkpoints inside a step:** `Agent._answer` saves its messages and spending after each round of
   tool calls, so a long lead step that's stopped or crashes at turn 35 resumes at turn 35, not turn 0
   (today checkpoints are between flow steps).
 - [x] **Parallel `delegate` workers in git worktrees:** `isolation = "worktree"` on an agent tool, so
