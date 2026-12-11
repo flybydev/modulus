@@ -83,7 +83,12 @@ class VLLMLLM(LLM):
             items.append({"role": "system", "content": system})
         for msg in messages:
             if msg.role == "user":
-                items.append({"role": "user", "content": msg.content})
+                if msg.images:
+                    items.append({"role": "user", "content": [{"type": "text", "text": msg.content}] + [
+                        {"type": "image_url", "image_url": {"url": f"data:{i.media_type};base64,{i.base64()}"}}
+                        for i in msg.images]})
+                else:
+                    items.append({"role": "user", "content": msg.content})
             elif msg.role == "assistant":
                 entry: dict[str, Any] = {"role": "assistant", "content": msg.content or None}
                 if msg.tool_calls:
@@ -141,7 +146,7 @@ class VLLMLLM(LLM):
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
             "model": self.model,
-            "messages": self._to_messages(messages, system),
+            "messages": self._to_messages(self.without_unsupported_images(messages), system),
         }
         if tools:
             kwargs["tools"] = self._to_tools(tools)

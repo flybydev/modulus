@@ -50,9 +50,12 @@ class OllamaLLM(LLM):
 
         for msg in messages:
             if msg.role == "user":
-                out.append({"role": "user", "content": msg.content})
+                entry: dict[str, Any] = {"role": "user", "content": msg.content}
+                if msg.images:
+                    entry["images"] = [i.base64() for i in msg.images]
+                out.append(entry)
             elif msg.role == "assistant":
-                entry: dict[str, Any] = {"role": "assistant", "content": msg.content}
+                entry = {"role": "assistant", "content": msg.content}
                 if msg.tool_calls:
                     entry["tool_calls"] = [
                         {"function": {"name": c.name, "arguments": c.arguments or {}}} for c in msg.tool_calls
@@ -79,7 +82,7 @@ class OllamaLLM(LLM):
              tools: list[ToolSpec] | None = None, on_delta=None, timeout=None, cancel=None) -> LLMResponse:
         request = dict(
             model=self.model,
-            messages=self._to_messages(messages, system),
+            messages=self._to_messages(self.without_unsupported_images(messages), system),
             tools=self._to_tools(tools) if tools else None,
             options=self.build_options(),
             keep_alive=self.params.get("keep_alive"),

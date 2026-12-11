@@ -29,7 +29,12 @@ class OpenAILLM(LLM):
         items: list[dict[str, Any]] = []
         for msg in messages:
             if msg.role == "user":
-                items.append({"role": "user", "content": msg.content})
+                if msg.images:
+                    items.append({"role": "user", "content": [{"type": "input_text", "text": msg.content}] + [
+                        {"type": "input_image", "image_url": f"data:{i.media_type};base64,{i.base64()}"}
+                        for i in msg.images]})
+                else:
+                    items.append({"role": "user", "content": msg.content})
             elif msg.role == "assistant":
                 if msg.content:
                     items.append({"role": "assistant", "content": msg.content})
@@ -70,7 +75,7 @@ class OpenAILLM(LLM):
         # Not streamed yet: on_delta is never called (see LLM.chat)
         response = self.provider.get_client().responses.create(
             timeout=timeout if timeout is not None else NOT_GIVEN,
-            input=self._to_input(messages),
+            input=self._to_input(self.without_unsupported_images(messages)),
             model=self.model,
             instructions=system or NOT_GIVEN,
             tools=self._to_tools(tools) if tools else NOT_GIVEN,

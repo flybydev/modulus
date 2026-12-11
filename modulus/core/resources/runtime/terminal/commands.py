@@ -107,6 +107,13 @@ class CommandsMixin:
                     self.print_runs()
             elif command == "/undo":
                 self.undo(task=target)
+            elif command == "/paste-image":
+                from modulus.core.resources import attachments
+                try:
+                    placeholder = self._images.hold(attachments.clipboard_image())
+                    out.print(Text(f"  {placeholder} will go with your next message", style="dim"))
+                except attachments.ImageError as e:
+                    out.print(Text(f"  [modulus] {e}", style="yellow"))
             elif command == "/resume":
                 self.resume(text.split()[1] if len(text.split()) > 1 else None, task=target)
                 return True

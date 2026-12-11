@@ -25,9 +25,10 @@ class ToolCall:
 
 @dataclass
 class Image:
-    """An image a tool returns for the model to look at (a screenshot, a diagram)."""
+    """An image for the model to look at: one a tool returns (a screenshot, a diagram) or a person attached."""
     media_type: str     # image/png, image/jpeg, image/gif or image/webp
     data: bytes
+    name: str = ""      # a file name to show people, when there is one
 
     def base64(self) -> str:
         import base64
@@ -68,7 +69,7 @@ class Message:
     """
     One turn in the conversation.
 
-    - role="user":      `content` is the user's text
+    - role="user":      `content` is the user's text, `images` any images attached to it
     - role="assistant": `content` is the model's text, `tool_calls` any tools it asked for
     - role="tool":      `tool_results` holds the results for the previous assistant turn's calls
     """
@@ -76,6 +77,7 @@ class Message:
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_results: list[ToolResult] = field(default_factory=list)
+    images: list[Image] = field(default_factory=list)
     # An assistant turn exactly as its provider returned it, {"provider": ..., "content": ...}, for the
     # adapter that made it to send back unchanged (Claude needs its thinking blocks back as they were).
     # Dropped when earlier messages are edited (compaction), so the turn is rebuilt from the fields above.

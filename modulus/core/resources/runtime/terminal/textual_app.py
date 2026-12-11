@@ -49,6 +49,7 @@ _KEY_TO_SEQ: dict[str, str] = {
     "alt+enter": "\n",
     "ctrl+j": "\n",
     "ctrl+o": "\x0f",
+    "ctrl+v": "\x16",
     "ctrl+u": "\x15",
     "ctrl+a": "\x01",
     "ctrl+e": "\x05",

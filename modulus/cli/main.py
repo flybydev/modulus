@@ -26,7 +26,9 @@ def main(ctx: typer.Context,
          output_format: str = typer.Option("text", "--output-format", help="With --print: text or json"),
          max_cost: float | None = typer.Option(None, "--max-cost", help="With --print: the most the request may cost, "
                                                "in dollars"),
-         profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml")) -> None:
+         profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
+         image: list[str] | None = typer.Option(None, "--image", help="With --print: attach an image file "
+                                                "(repeatable)")) -> None:
     """Agents, flows and deployments, defined in TOML files. Run `modulus` with no command to open Modulus code."""
     if ctx.invoked_subcommand == "init":
         ctx.obj = project
@@ -44,7 +46,8 @@ def main(ctx: typer.Context,
         root = Path(project).resolve() if project else home()
         root.mkdir(parents=True, exist_ok=True)
         os.chdir(root)
-        if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile):
+        if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile,
+                         images=image or []):
             raise typer.Exit(1)
         return
     if ctx.invoked_subcommand == "flow":
@@ -147,11 +150,12 @@ def run(
     resume: str | None = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
     setup: bool = typer.Option(False, "--setup", help="Ask the project's setup questions ([setup] in modulus.toml) again"),
     profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
+    image: list[str] | None = typer.Option(None, "--image", help="With -p: attach an image file (repeatable)"),
 ) -> None:
     """Run a deployment: serve its API endpoints and chat page, chat in the terminal, and run its text inputs.
     With -p, send it one request and print the answer."""
     if not commands.run(deployment, open_browser, pull, all_, prompt=prompt, output_format=output_format,
-                        max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume, profile=profile):
+                        max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume, profile=profile, images=image or []):
         raise typer.Exit(1)
 
 

@@ -21,6 +21,7 @@ from modulus.cli.pick import choose_deployment
 from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, write_run_file
 from modulus.core.models.deployment import SERVER_NODES
 from modulus.core.project import PROJECT_FILE, load_project, relative_path
+from modulus.core.resources.attachments import ImageError, load_image, with_images
 from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
 from modulus.core.sessions import (
     SESSIONS as SESSIONS,
@@ -216,7 +217,7 @@ def piped_input(wait: float = 0.5) -> str:
 
 
 def headless(name: str, prompt: str, session: str, output_format: str, max_cost: float | None,
-             profile: str | None = None) -> bool:
+             profile: str | None = None, images: list[str] | None = None) -> bool:
     """One request through a deployment without a chat: print the answer (or JSON), True when it worked."""
     # Only the answer goes to stdout, for scripts to read; anything printed on the way goes to stderr
     with contextlib.redirect_stdout(sys.stderr):
@@ -232,7 +233,13 @@ def headless(name: str, prompt: str, session: str, output_format: str, max_cost:
             return False
         event = deployment.new_event(node)
         event.max_cost = max_cost
-        deployment.push(node, prompt, session, None, event)
+        try:
+            attached = [load_image(Path(p)) for p in images or []]
+        except ImageError as e:
+            print(str(e), file=sys.stderr)
+            return False
+        with with_images(attached):
+            deployment.push(node, prompt, session, None, event)
     if output_format == "json":
         print(json.dumps({"response": event.response, "error": event.error, "cost": round(event.cost, 6),
                           "session_id": session, "run_id": event.id, "trace": event.trace}, default=str))
@@ -266,7 +273,8 @@ def setup_if_needed(setup: bool, interactive: bool) -> bool:
 def run(deployment_name: str | None = None, open_browser: bool = True, pull: bool = True,
         everything: bool = False, session_id: str | None = None, prompt: str | None = None,
         output_format: str = "text", max_cost: float | None = None, carry_on: bool = False,
-        setup: bool = False, resume_session: bool | str | None = False, profile: str | None = None) -> bool:
+        setup: bool = False, resume_session: bool | str | None = False, profile: str | None = None,
+        images: list[str] | None = None) -> bool:
     """
     Start a deployment (the named one, or one the user picks; with `everything`, all of them):
     pull the Ollama models its agents need, serve its api and web nodes, open the chat page, run
@@ -306,7 +314,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             piped = piped_input()
             if piped.strip():
                 prompt = f"{prompt}\n\n## Input\n\n{piped}"
-            return headless(name, prompt, session_id, output_format, max_cost, profile=profile)
+            return headless(name, prompt, session_id, output_format, max_cost, profile=profile, images=images)
         deployment_name = name
     if not everything:
         chosen = choose_deployment(project, deployment_name, "run")

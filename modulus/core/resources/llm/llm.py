@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import dataclasses
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -36,6 +37,22 @@ class LLM(ABC):
         `timeout` is how many seconds the request may take. Adapters that can abort a request
         in flight do so once `cancel` is set (the caller then raises Stopped); others ignore it.
         """
+
+    def accepts_images(self) -> bool:
+        """Whether the model can take images; `images = false` in the [llm.*] block says it can't."""
+        return (getattr(self, "params", None) or {}).get("images", True) is not False
+
+    def without_unsupported_images(self, messages: list[Message]) -> list[Message]:
+        """
+        The messages as they are when the model takes images, else copies without the user turns' images,
+        with a one-line warning (once per model). The conversation itself keeps them.
+        """
+        if self.accepts_images() or not any(m.images for m in messages):
+            return messages
+        if not getattr(self, "_warned_images", False):
+            self._warned_images = True
+            print(f"[modulus] warning: model {self.get_model()} can't take images, so attached images are left out")
+        return [dataclasses.replace(m, images=[]) if m.images else m for m in messages]
 
     def context_window(self) -> int | None:
         """How many tokens the model can see at once, when the configuration says (Ollama's num_ctx)."""

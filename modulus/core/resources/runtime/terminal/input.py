@@ -83,6 +83,25 @@ class InputMixin:
             self.console.print(Text("> " + "\n  ".join(lines), style="bold"))
         return self._pastes.expand(text)
 
+    def _store_paste(self, text: str) -> str:
+        """A pasted text as the draft shows it: an image placeholder for a pasted image path, else the paste store's."""
+        from modulus.core.resources.attachments import ImageError
+        try:
+            placeholder = self._images.paste(text, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
+        except ImageError as e:
+            self.console.print(Text(f"  [modulus] {e}", style="yellow"))
+            placeholder = None
+        return placeholder or self._pastes.store(text)
+
+    def _clipboard_placeholder(self) -> str | None:
+        """Attach the clipboard's image and return its placeholder; print why and return None when it can't be."""
+        from modulus.core.resources import attachments
+        try:
+            return self._images.add(attachments.clipboard_image())
+        except attachments.ImageError as e:
+            self.console.print(Text(f"  [modulus] {e}", style="yellow"))
+            return None
+
     def _prompt_session(self):
         """A prompt_toolkit session (it keeps the history between messages), or None if it isn't installed."""
         if getattr(self, "_session", None) is None:
@@ -231,7 +250,14 @@ class InputMixin:
                     @kb.add(Keys.BracketedPaste)
                     def _paste(event):
                         self._last_esc_at = 0.0
-                        event.current_buffer.insert_text(self._pastes.store(event.data))
+                        event.current_buffer.insert_text(self._store_paste(event.data))
+
+                @kb.add("c-v")
+                def _paste_image(event):
+                    self._last_esc_at = 0.0
+                    placeholder = self._clipboard_placeholder()
+                    if placeholder:
+                        event.current_buffer.insert_text(placeholder)
 
                 @kb.add("c-c")
                 def _clear_or_abort(event):
@@ -483,7 +509,7 @@ class InputMixin:
                     end = self._paste_buf.find("\x1b[201~")
                     if end == -1:
                         break
-                    pasted = self._pastes.store(self._paste_buf[:end])
+                    pasted = self._store_paste(self._paste_buf[:end])
                     remainder = self._paste_buf[end + len("\x1b[201~"):]
                     self._draft = self._draft[:self._cursor] + pasted + self._draft[self._cursor:]
                     self._cursor += len(pasted)
@@ -551,6 +577,13 @@ class InputMixin:
                         self._slash_dismissed = False
                         self._history_idx = None
                         self._history_saved = ""
+                    i += 1
+                elif ch == "\x16":
+                    # Ctrl-V: attach the clipboard's image, if it holds one
+                    pasted = self._clipboard_placeholder()
+                    if pasted:
+                        self._draft = self._draft[:self._cursor] + pasted + self._draft[self._cursor:]
+                        self._cursor += len(pasted)
                     i += 1
                 elif ch == "\x0f":
                     # Ctrl-O: flush any draft and immediately interject queued messages into the running agent

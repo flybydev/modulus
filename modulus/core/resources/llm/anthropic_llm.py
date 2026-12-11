@@ -55,7 +55,13 @@ class AnthropicLLM(LLM):
         out: list[dict[str, Any]] = []
         for msg in messages:
             if msg.role == "user":
-                out.append({"role": "user", "content": msg.content})
+                if msg.images:
+                    out.append({"role": "user", "content": [
+                        {"type": "image", "source": {"type": "base64", "media_type": i.media_type,
+                                                     "data": i.base64()}} for i in msg.images
+                    ] + [{"type": "text", "text": msg.content}]})
+                else:
+                    out.append({"role": "user", "content": msg.content})
             elif msg.role == "assistant":
                 if msg.raw and msg.raw.get("provider") == "anthropic":
                     out.append({"role": "assistant", "content": msg.raw["content"]})
@@ -113,7 +119,7 @@ class AnthropicLLM(LLM):
         request: dict[str, Any] = dict(
             model=self.model,
             max_tokens=self.params.get("max_tokens") or DEFAULT_MAX_TOKENS,
-            messages=self._to_messages(messages),
+            messages=self._to_messages(self.without_unsupported_images(messages)),
             # The end of each request becomes a cache entry the next request in the loop reads from
             cache_control={"type": "ephemeral"},
         )

@@ -12,6 +12,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from rich.console import Console
@@ -21,6 +22,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from modulus.core.resources.attachments import ImageStore, with_images
 from modulus.core.resources.human import asking, steering
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal.activity import Activity
@@ -72,6 +74,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         self._draft: str = ""
         self._saved_draft: str = ""
         self._pastes = _PasteStore()
+        self._images = ImageStore()
         self._in_paste = False
         self._paste_buf = ""
         self._immediate_commands: deque[str] = deque()
@@ -619,6 +622,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         from modulus.core.resources.notify import with_notifier
         from modulus.core.session_bus import with_session_context
 
+        text, images, problems = self._images.resolve(text, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
+        for problem in problems:
+            task_console.print(Text(f"  {problem}", style="yellow"))
         is_auto_turn = is_automatic(text) or task.started_by_task is not None
         if is_auto_turn:
             auto_inbox = self._ensure_task_inbox(task)
@@ -649,7 +655,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             and threading.current_thread() is threading.main_thread()
         ):
             def _legacy_work(activity):
-                with with_notifier(self._get_notifier()), unattended_reporter(reporter), auto_ctx:
+                with with_notifier(self._get_notifier()), unattended_reporter(reporter), auto_ctx, with_images(images):
                     return deployment.push(self.node, text, task.session_id, activity.on_event, event)
 
             res = self._watch(
@@ -717,6 +723,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 with_session_context(self.session_id, task.id, ws),
                 unattended_reporter(reporter),
                 auto_ctx,
+                with_images(images),
             ):
                 deployment.push(self.node, text, task.session_id, on_event, event)
         finally:

@@ -809,7 +809,7 @@ def test_default_command_print_mode(monkeypatch):
     """Top-level `modulus --print "..."` runs headless mode without treating the prompt as --project."""
     captured = {}
 
-    def fake_code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, *, profile=None):
+    def fake_code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, *, profile=None, images=()):
         captured["prompt"] = prompt
         captured["output_format"] = output_format
         return True

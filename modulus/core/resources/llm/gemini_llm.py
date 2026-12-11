@@ -59,7 +59,8 @@ class GeminiLLM(LLM):
         out: list[types.Content] = []
         for msg in messages:
             if msg.role == "user":
-                parts = [types.Part(text=msg.content)]
+                parts = [types.Part(inline_data=types.Blob(mime_type=i.media_type, data=i.data))
+                         for i in msg.images] + [types.Part(text=msg.content)]
                 role = "user"
             elif msg.role == "assistant":
                 parts = [types.Part(text=msg.content)] if msg.content else []
@@ -143,7 +144,7 @@ class GeminiLLM(LLM):
 
     def chat(self, messages: list[Message], system: str | None = None,
              tools: list[ToolSpec] | None = None, on_delta=None, timeout=None) -> LLMResponse:
-        request = dict(model=self.model, contents=self._to_contents(messages),
+        request = dict(model=self.model, contents=self._to_contents(self.without_unsupported_images(messages)),
                        config=self.build_config(system, tools, on_delta is not None, timeout))
         response = self._attempts(request, on_delta)
         # A reply cut short to be carried on: ask for the rest, and put the pieces together

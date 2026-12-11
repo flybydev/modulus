@@ -73,6 +73,7 @@ HELP = [
     ("/cost", "what this chat has cost so far, by agent and by task"),
     ("/profile", "list or switch [profile.<name>] from modulus.toml (/profile <name>, or /profile default; refused while a task is running)"),
     ("/undo", "take back the focused task's last request: agents forget it, and files it changed are put back (when the deployment can)"),
+    ("/paste-image", "attach the image on the clipboard to your next message (Ctrl+V does it in the prompt; @image.png or a pasted image path also attach)"),
     ("/help", "this list"),
     ("/quit", "leave (or Ctrl+D)"),
 ]

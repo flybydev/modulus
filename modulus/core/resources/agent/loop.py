@@ -16,9 +16,10 @@ from typing import Any, Optional
 from modulus.core.invariants import invariant
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
+from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import ask_user, can_ask, drain_interjections, pause_on_ask, steer_requested
 from modulus.core.resources.llm.llm import LLM
-from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
+from modulus.core.resources.llm.messages import Image, Message, ToolCall, ToolResult
 from modulus.core.resources.llm.prices import cost, money
 from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, Turn, VectorMemory
 from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
@@ -266,6 +267,7 @@ class Agent:
         self.parent_budget: Budget | None = None
         # The last request's whole conversation, to carry on from (see Conversation)
         self.last_conversation: Conversation | None = None
+        self.last_images: list[Image] = []
         self.budget = Budget()
 
     def fork(self) -> "Agent":
@@ -380,7 +382,8 @@ class Agent:
                     if session_id:
                         chars = getattr(memory, "tool_result_chars", TOOL_RESULT_CHARS)
                         tools = [record.to_dict(chars) for record in self.last_tool_calls]
-                        memory.append(session_id, self.name, Turn(query, reply, tools, time.time()))
+                        memory.append(session_id, self.name,
+                                      Turn(query, reply, tools, time.time(), getattr(self, "last_images", [])))
                         self.last_memory_events.append(MemoryEvent(memory.name, "save", "saved turn"))
                 elif isinstance(memory, VectorMemory) and self.remember == "exchanges" and not memory.read_only:
                     # Failed exchanges ("the gimbal didn't respond") would be recalled later as if
@@ -516,7 +519,7 @@ class Agent:
         if not summary:
             return cleared
         request = messages[start]
-        messages[start] = Message(role="user", content=(
+        messages[start] = Message(role="user", images=request.images, content=(
             f"{request.content}\n\n## Your work on this so far (summarized to keep the conversation short)\n\n{summary}"))
         del messages[start + 1:keep_from]
         _rebuild(messages)
@@ -589,7 +592,8 @@ class Agent:
         Run the tool loop after any earlier turns. Returns the reply and whether the model actually answered.
         `start` is where the request's own work begins when it carries on from an earlier conversation.
         """
-        messages: list[Message] = [*(history or []), Message(role="user", content=input_text)]
+        self.last_images = take_images()
+        messages: list[Message] = [*(history or []), Message(role="user", content=input_text, images=self.last_images)]
         start = len(messages) - 1 if start is None else start
         try:
             return self._loop(messages, system, start)
@@ -1026,7 +1030,7 @@ def _replay(turns: list[Turn]) -> list[Message]:
     """Earlier turns as the messages they were: user, tool calls and their results, reply."""
     messages: list[Message] = []
     for i, turn in enumerate(turns):
-        messages.append(Message(role="user", content=turn.user))
+        messages.append(Message(role="user", content=turn.user, images=list(turn.images)))
         if turn.tools:
             calls = [ToolCall(f"history_{i}_{j}", t["name"], t["arguments"]) for j, t in enumerate(turn.tools)]
             messages.append(Message(role="assistant", tool_calls=calls))

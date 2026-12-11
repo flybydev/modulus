@@ -14,6 +14,8 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
+from modulus.core.resources.llm.messages import Image
+
 
 @dataclass
 class MemoryItem:
@@ -39,6 +41,8 @@ class Turn:
     # {"name", "arguments", "result", "is_error"} per tool call, so the turn can be replayed
     tools: list[dict[str, Any]] = field(default_factory=list)
     at: float = 0.0
+    # Images the person attached to the request
+    images: list[Image] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {"user": self.user, "reply": self.reply, "tools": self.tools, "at": self.at}

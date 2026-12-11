@@ -23,7 +23,10 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from modulus.core.resources.llm.messages import Image
 from modulus.core.resources.memory.memory import ConversationMemory, Turn
+
+_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}
 
 # The history's key in a shared memory, in place of an agent's name
 SHARED = "*"
@@ -84,11 +87,38 @@ class LocalConversationMemory(ConversationMemory):
             data = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return
-        turns = [Turn(t.get("user", ""), t.get("reply", ""), t.get("tools", []), t.get("at", 0.0))
+        turns = [Turn(t.get("user", ""), t.get("reply", ""), t.get("tools", []), t.get("at", 0.0),
+                      self._read_images(t.get("images", [])))
                  for t in data.get("turns", [])]
         if turns and turns[-1].at >= time.time() - self.ttl:
             self._turns[key] = deque(turns, maxlen=self.max_turns)
             self._last_used[key[0]] = turns[-1].at
+
+    def _read_images(self, refs: list[dict[str, Any]]) -> list[Image]:
+        """A saved turn's images, from the files it refers to; one that's gone is left out."""
+        images = []
+        for ref in refs:
+            try:
+                data = (self.path / "images" / ref["file"]).read_bytes()
+            except (OSError, KeyError, TypeError):
+                continue
+            images.append(Image(ref.get("media_type", "image/png"), data, ref.get("name", "")))
+        return images
+
+    def _write_turn(self, turn: Turn) -> dict[str, Any]:
+        """A turn for the session file, its images stored as files beside it and referred to by name."""
+        entry = turn.to_dict()
+        if turn.images and self.path is not None:
+            folder = self.path / "images"
+            folder.mkdir(parents=True, exist_ok=True)
+            refs = []
+            for image in turn.images:
+                file = f"{hashlib.sha256(image.data).hexdigest()[:16]}{_EXTENSIONS.get(image.media_type, '.png')}"
+                if not (folder / file).is_file():
+                    (folder / file).write_bytes(image.data)
+                refs.append({"file": file, "media_type": image.media_type, "name": image.name})
+            entry["images"] = refs
+        return entry
 
     def history(self, session_id: str, agent: str) -> list[Turn]:
         with self.lock:
@@ -117,7 +147,7 @@ class LocalConversationMemory(ConversationMemory):
             if file is not None:
                 file.parent.mkdir(parents=True, exist_ok=True)
                 temporary = file.with_suffix(".tmp")
-                temporary.write_text(json.dumps({"session_id": session_id, "turns": [t.to_dict() for t in self._turns[key]]}),
+                temporary.write_text(json.dumps({"session_id": session_id, "turns": [self._write_turn(t) for t in self._turns[key]]}),
                                      encoding="utf-8")
                 temporary.replace(file)
 
@@ -145,9 +175,26 @@ class LocalConversationMemory(ConversationMemory):
                 self._turns[key] = deque(kept, maxlen=self.max_turns)
                 file = self._file(key)
                 if file is not None and file.is_file():
-                    file.write_text(json.dumps({"session_id": session_id, "turns": [t.to_dict() for t in kept]}),
+                    file.write_text(json.dumps({"session_id": session_id, "turns": [self._write_turn(t) for t in kept]}),
                                     encoding="utf-8")
+            if forgotten:
+                self._prune_images()
             return forgotten
+
+    def _prune_images(self) -> None:
+        """Delete image files no saved turn refers to any more (files are shared by content hash)."""
+        if self.path is None or not (self.path / "images").is_dir():
+            return
+        used = set()
+        for file in self.path.glob("*.json"):
+            try:
+                for turn in json.loads(file.read_text(encoding="utf-8")).get("turns", []):
+                    used.update(ref.get("file") for ref in turn.get("images", []))
+            except (OSError, ValueError, AttributeError):
+                return
+        for image in (self.path / "images").iterdir():
+            if image.name not in used:
+                image.unlink(missing_ok=True)
 
     def compact(self, session_id: str, keep: int = 2) -> int:
         """Collapse older turns for `session_id` into one short summary turn, keeping the last `keep` turns intact."""
@@ -162,6 +209,8 @@ class LocalConversationMemory(ConversationMemory):
                 lines = []
                 for t in older:
                     u = " ".join(t.user.split())[:120]
+                    if t.images:
+                        u += f" [{len(t.images)} image(s), not kept]"
                     a = " ".join(t.reply.split())[:160]
                     lines.append(f"- User: {u}\n  Assistant: {a}")
                 summary = Turn(
@@ -173,7 +222,7 @@ class LocalConversationMemory(ConversationMemory):
                 self._turns[key] = deque(kept, maxlen=self.max_turns)
                 file = self._file(key)
                 if file is not None and file.is_file():
-                    file.write_text(json.dumps({"session_id": session_id, "turns": [t.to_dict() for t in kept]}),
+                    file.write_text(json.dumps({"session_id": session_id, "turns": [self._write_turn(t) for t in kept]}),
                                     encoding="utf-8")
             return compacted
 
