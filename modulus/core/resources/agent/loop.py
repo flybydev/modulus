@@ -9,6 +9,7 @@ import inspect
 import json
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -194,6 +195,10 @@ def _check_tool_call_results(messages: list[Message]) -> None:
             "assistant tool calls do not have exactly one result each before next model call",
             lambda msg=msg, results=results: f"expected={[c.id for c in msg.tool_calls]}, got={[r.tool_call_id for r in results]}",
         )
+
+
+# Tells a retry in this process (the flow budget already holds the spending) from a resume in a new one
+_PROCESS = uuid.uuid4().hex
 
 
 class Agent:
@@ -501,7 +506,7 @@ class Agent:
 
     def _save_checkpoint(self, input_text: str, messages: list[Message], start: int, system: str | None) -> None:
         self._checkpoint.save({
-            "done": False, "input": input_text, "provider": self._provider_key(), "start": start, "system": system,
+            "done": False, "process": _PROCESS, "input": input_text, "provider": self._provider_key(), "start": start, "system": system,
             "messages": [message_to_dict(m) for m in messages], "spent": self.budget.spent,
             "last_turns": self.last_turns, "tool_calls": [vars(c) for c in self.last_tool_calls],
             "thinking": self.last_thinking,
@@ -513,8 +518,13 @@ class Agent:
         # Thinking blocks only hold for the provider that made them
         if saved.get("provider") != self._provider_key():
             _rebuild(messages)
-        # Charged up the chain too: the flow's own spending isn't saved
-        self.budget.charge(saved.get("spent", 0.0))
+        spent = saved.get("spent", 0.0)
+        if saved.get("process") == _PROCESS:
+            # A retry in the same process: the chain above was charged live for these rounds
+            self.budget.spent = spent
+        else:
+            # A new process: the flow's own spending isn't saved, so charge it up the chain too
+            self.budget.charge(spent)
         self.last_turns = list(saved.get("last_turns", []))
         self.last_tool_calls = [ToolCallRecord(**c) for c in saved.get("tool_calls", [])]
         self.last_thinking = list(saved.get("thinking", []))

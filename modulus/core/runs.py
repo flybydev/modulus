@@ -111,6 +111,16 @@ class RunRecord:
             self.data.update(values)
         self.save()
 
+    def get(self, section: str, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            return self.data.setdefault(section, {}).get(key)
+
+    def put(self, section: str, key: str, state: dict[str, Any]) -> None:
+        """Store a checkpoint under the lock: parallel steps save while another thread writes the file."""
+        with self._lock:
+            self.data.setdefault(section, {})[key] = state
+        self.save()
+
     def remove(self) -> None:
         if wt := self.data.get("worktree"):
             from modulus.core.worktree import remove_worktree
@@ -123,6 +133,7 @@ class RunRecord:
             self.remove()
             return
         self.data.pop("flows", None)
+        self.data.pop("agent_steps", None)
         self.set(status="done", output=output, cost=round(cost, 6), trace=trace, error=None, finished=time.time())
 
     def record_outcome(self, cost: float, trace: list[dict[str, Any]]) -> None:
@@ -147,13 +158,12 @@ class Checkpoint:
         self.section = section
 
     def load(self) -> dict[str, Any] | None:
-        return self.record.data.setdefault(self.section, {}).get(self.key)
+        return self.record.get(self.section, self.key)
 
     def save(self, state: dict[str, Any]) -> None:
         # A snapshot: the flow goes on changing its lists after this
         state = json.loads(json.dumps(state, ensure_ascii=False, default=str))
-        self.record.data.setdefault(self.section, {})[self.key] = state
-        self.record.save()
+        self.record.put(self.section, self.key, state)
 
     def child(self, step: str) -> Checkpoint:
         """The checkpoint of the flow a flow step runs."""
