@@ -760,21 +760,36 @@ def _make_persistent_chat(tmp_path, monkeypatch, session_id: str, delivered: lis
 
 
 def test_pending_timer_survives_restart_and_shows_restored_in_watchers(tmp_path, monkeypatch):
-    """Quit with a pending timer, --continue, /watchers marks it restored, and it fires at the right time."""
+    """Quit with a pending timer + auto counters, --continue, /watchers marks it restored, and it fires."""
+    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+
     delivered_before: list[tuple[int, str]] = []
     chat1 = _make_persistent_chat(tmp_path, monkeypatch, "sess-timer", delivered_before)
     task1 = chat1.tasks.tasks[1]
     inbox1 = chat1._ensure_task_inbox(task1)
     inbox1.schedule_wakeup(0.35, "check staging build")
-    # Simulate quit: save then cancel inboxes
-    chat1._save_session_tasks()
-    inbox1.cancel_all(close=True)
+    inbox1.record_auto_turn(cost=0.12)
+    inbox1.record_auto_turn(cost=0.08)
+
+    # Simulate the real Textual quit sequence where _cancel_all_inboxes() is called
+    # twice (_begin_quit + on_unmount): the second call must NOT wipe persisted watchers.
+    fake_app = object.__new__(ModulusTerminalApp)
+    fake_app.chat = chat1
+    fake_app._cancel_all_inboxes()
+    fake_app._cancel_all_inboxes()
     assert delivered_before == []
 
     # Continue in a fresh TerminalChat with the same session_id
     delivered_after: list[tuple[int, str]] = []
     chat2 = _make_persistent_chat(tmp_path, monkeypatch, "sess-timer", delivered_after)
     chat2._restore_tasks()
+
+    # Automatic-work counters survived the restart
+    restored_inbox = chat2.tasks.tasks[1].inbox
+    assert restored_inbox is not None
+    state = restored_inbox.export_state()
+    assert len(state["auto_turn_times"]) == 2
+    assert state["auto_cost"] == pytest.approx(0.20, abs=1e-4)
 
     # /watchers shows the restored marker before it fires
     chat2.watchers_command("")
@@ -922,6 +937,9 @@ def test_new_command_clears_persisted_watchers(tmp_path, monkeypatch):
     task1 = chat.tasks.tasks[1]
     inbox1 = chat._ensure_task_inbox(task1)
     inbox1.schedule_wakeup(60.0, "should vanish on /new", every=60.0)
+    task2 = chat.tasks.new("bg monitor")
+    inbox2 = chat._ensure_task_inbox(task2)
+    inbox2.schedule_wakeup(60.0, "secondary should vanish on /new")
 
     # Verify it was persisted before /new
     before = session_tasks("code", str(tmp_path), "sess-new")
@@ -930,9 +948,12 @@ def test_new_command_clears_persisted_watchers(tmp_path, monkeypatch):
     # Run /new
     chat.handle("/new", task=task1)
     assert inbox1.list_watchers() == []
+    assert inbox2.list_watchers() == []
 
-    # Neither the old session nor the new session has persisted watchers
+    # Neither the old session nor the new session has persisted watchers,
+    # and the old session's task #1 keeps its original session_id.
     old_saved = session_tasks("code", str(tmp_path), "sess-new")
     assert not any(t.get("watchers") for t in old_saved)
+    assert old_saved[0]["session_id"] == "sess-new"
     new_saved = session_tasks("code", str(tmp_path), chat.session_id)
     assert not any(t.get("watchers") for t in new_saved)

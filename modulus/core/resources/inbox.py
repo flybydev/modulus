@@ -104,6 +104,7 @@ class TaskInbox:
         self._lock = threading.Lock()
         self._pending: dict[str, _WatcherEntry] = {}
         self._closed = False
+        self._closed_snapshot: dict[str, Any] | None = None
         self._generation = 0
         self._auto_turn_times: list[float] = []
         self._auto_cost: float = 0.0
@@ -330,20 +331,11 @@ class TaskInbox:
             })
         return rows
 
-    def export_state(
-        self,
-        *,
-        now_wall: float | None = None,
-        now_mono: float | None = None,
-    ) -> dict[str, Any]:
-        """Serialize pending watchers and automatic-work counters for session persistence."""
-        wall = time.time() if now_wall is None else now_wall
-        mono = time.monotonic() if now_mono is None else now_mono
+    def _export_state_locked(self, wall: float, mono: float) -> dict[str, Any]:
         cutoff = mono - 3600.0
-        with self._lock:
-            entries = list(self._pending.values())
-            turn_times = [wall - (mono - ts) for ts in self._auto_turn_times if ts > cutoff]
-            auto_cost = round(self._auto_cost, 6)
+        entries = list(self._pending.values())
+        turn_times = [wall - (mono - ts) for ts in self._auto_turn_times if ts > cutoff]
+        auto_cost = round(self._auto_cost, 6)
         watchers: list[dict[str, Any]] = []
         for e in entries:
             lbl = e.label() if callable(e.label) else e.label
@@ -379,6 +371,20 @@ class TaskInbox:
             "auto_turn_times": turn_times,
             "auto_cost": auto_cost,
         }
+
+    def export_state(
+        self,
+        *,
+        now_wall: float | None = None,
+        now_mono: float | None = None,
+    ) -> dict[str, Any]:
+        """Serialize pending watchers and automatic-work counters for session persistence."""
+        wall = time.time() if now_wall is None else now_wall
+        mono = time.monotonic() if now_mono is None else now_mono
+        with self._lock:
+            if self._closed and self._closed_snapshot is not None:
+                return self._closed_snapshot
+            return self._export_state_locked(wall, mono)
 
     def restore_auto_limits(
         self,
@@ -433,6 +439,8 @@ class TaskInbox:
         with self._lock:
             self._generation += 1
             if close:
+                if not self._closed:
+                    self._closed_snapshot = self._export_state_locked(time.time(), time.monotonic())
                 self._closed = True
             entries = list(self._pending.values())
             self._pending.clear()

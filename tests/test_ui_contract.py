@@ -379,6 +379,8 @@ def test_ui_contract_watchers_output(size):
             label="check build status",
             fire_at=FIXED_NOW + 90.0,
             cancel_fn=lambda: None,
+            every=90.0,
+            restored=True,
         )
         t1.inbox.register(
             kind="notify",

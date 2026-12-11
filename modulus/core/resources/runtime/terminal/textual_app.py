@@ -985,7 +985,6 @@ class ModulusTerminalApp(App[bool]):
 
     async def action_quit(self) -> None:
         """Mark Ctrl+Q as an intentional user quit so session-resume cleanup runs."""
-        self._cancel_all_inboxes()
         self._begin_quit()
 
     def _handle_question_key(self, event: events.Key) -> None:
@@ -1087,7 +1086,6 @@ class ModulusTerminalApp(App[bool]):
             self.open_dashboard()
             return
         if text.lower() in ("/quit", "/exit", "/q"):
-            self._cancel_all_inboxes()
             self._request_quit()
             return
 
