@@ -78,6 +78,10 @@ REVIEW_LINES = "60"
 REVIEW_ROUNDS = "1"
 # Approval policy for unattended automatic turns: "deny" (refuse without blocking) or "classifier" (cheap-tier model judges run_command)
 UNATTENDED_APPROVAL_POLICY = "deny"
+# Desktop/terminal notifications when a watcher or automatic turn needs you ("on" or "off")
+NOTIFY_PERSON = "on"
+# Maximum notify_person calls per hour per chat
+NOTIFY_PERSON_MAX_PER_HOUR = "10"
 
 # The questions `modulus`, `modulus flow` (and `modulus run`) ask the first time: providers, keys, a model
 # for each tier, and how hard the models think. The answers go in [vars] above

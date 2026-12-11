@@ -90,6 +90,10 @@ In an interactive terminal chat, agents can arm background watchers, end their r
 - **Unattended approval policy:** automatic turns (`[automatic]`, `[agent-started ...]`, `[from session ...]`, and background helpers) run in unattended mode so they never block waiting for a human to answer an approval prompt. Set `UNATTENDED_APPROVAL_POLICY` in `modulus.toml` `[vars]` (or environment):
   - `"deny"` (default): refuses any approval or `ask_user` prompt immediately, prints a one-line notice in the task (`automatic turn refused: ...; answer it yourself or allow it in permissions.toml`), and records it in `/watchers`.
   - `"classifier"`: lets a cheap-tier model (`prompts/unattended_classifier.prompt`) judge `run_command` approvals only — approving read-only and test/check commands while refusing writes outside the workspace, pushes, deletes, installs, or credential access. Commands flagged as dangerous are always refused. Each decision (approved or refused, with its one-line reason) is logged in the task and `/watchers`. Person-driven turns are unchanged.
+- **Getting your attention (`notify_person`):** when a watcher or automatic turn has a result you're waiting on or hits a problem that needs you, the agent can call `notify_person(text, urgency="normal"|"high")`. Delivery uses macOS desktop notifications via `osascript` (title `"modulus"`, subtitle set to the session's folder name) when available, plus the terminal's OSC 7501 status/attention signal. Notification text is clipped and scrubbed of secrets. Configure in `modulus.toml` `[vars]` (or environment):
+  - `NOTIFY_PERSON = "on"` (default `"on"`): set to `"off"` to disable notifications.
+  - `NOTIFY_PERSON_MAX_PER_HOUR = "10"` (default `10`): maximum `notify_person` tool calls per hour per chat; calls over the cap are refused clearly.
+  - The chat itself also sends a notification (at most once per task every 10 minutes) when an automatic turn hits an unattended refusal or reaches an automatic cap.
 
 ### Messaging between sessions
 

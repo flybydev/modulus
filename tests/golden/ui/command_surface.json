@@ -293,6 +293,28 @@
       }
     },
     {
+      "description": "Get the person's attention with a desktop/terminal notification, even if they're in another window. Use for results they're waiting on or problems that need them, not for routine progress. Secrets are scrubbed and text is clipped; capped per hour per chat.",
+      "name": "notify_person",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "description": "Short message explaining what finished or what needs attention",
+            "type": "string"
+          },
+          "urgency": {
+            "default": "normal",
+            "description": "'normal' (default) or 'high' when the person's action is needed",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Open a new Rex terminal pane beside the current session and optionally run a shell command in it. Always asks the person for permission first. Returns the new pane's block ID, which you can pass to send_terminal, wait_terminal, read_terminal, and close_terminal. Only works when running inside Rex terminal.",
       "name": "open_terminal",
       "parameters": {

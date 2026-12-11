@@ -86,6 +86,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         self._in_legacy_loop: bool = False
         self._textual_app: Any = None
         self._on_inbox_deliver: Any = None
+        self._notifier: Any = None
 
     @property
     def _in_watch(self) -> bool:
@@ -359,6 +360,40 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         tasks = int(_get("MAX_AGENT_TASKS", DEFAULT_MAX_AGENT_TASKS))
         return turns, cost, tasks
 
+    def _get_notifier(self) -> Any:
+        """Return the per-chat Notifier, configured from [vars] or env."""
+        if self._notifier is None:
+            from modulus.core.resources.notify import (
+                Notifier,
+                default_subtitle,
+                parse_enabled,
+                parse_max_per_hour,
+            )
+
+            raw_vars = getattr(self.deployment, "vars", None)
+            if not isinstance(raw_vars, dict):
+                proj_vars = getattr(getattr(self.deployment, "project", None), "vars", None)
+                if isinstance(proj_vars, dict):
+                    raw_vars = proj_vars
+                elif proj_vars is not None and isinstance(getattr(proj_vars, "values", None), dict):
+                    raw_vars = proj_vars.values
+                else:
+                    raw_vars = {}
+
+            def _raw(name: str) -> str | None:
+                val = raw_vars.get(name) if isinstance(raw_vars, dict) else None
+                if val is None:
+                    val = os.environ.get(name)
+                return None if val is None else str(val)
+
+            self._notifier = Notifier(
+                subtitle=default_subtitle(),
+                reports=self.reports,
+                enabled=parse_enabled(_raw("NOTIFY_PERSON")),
+                max_per_hour=parse_max_per_hour(_raw("NOTIFY_PERSON_MAX_PER_HOUR")),
+            )
+        return self._notifier
+
     def _ensure_task_inbox(self, task: Task) -> Any:
         from modulus.core.resources.inbox import TaskInbox
 
@@ -381,6 +416,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 if task.inbox.mark_paused_notified():
                     _TaskConsole(self, task).print(
                         Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
+                    )
+                    self._get_notifier().notify_auto(
+                        task.id, f"automatic wake-ups paused: {reason}", urgency="high"
                     )
                 return
         hook = None
@@ -414,6 +452,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             if inbox.mark_paused_notified():
                 _TaskConsole(self, task).print(
                     Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
+                )
+                self._get_notifier().notify_auto(
+                    task.id, f"automatic wake-ups paused: {reason}", urgency="high"
                 )
             raise ValueError(f"automatic wake-ups paused: {reason}")
         formatted = format_session_message(sender, text)
@@ -463,6 +504,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             with self._input_lock:
                 task.auto_refusals.append(line)
             task_console.print(Text(f"  {line}", style="yellow"))
+            if not line.startswith("automatic turn classifier approved:"):
+                self._get_notifier().notify_auto(task.id, line, urgency="high")
 
         return report
 
@@ -570,6 +613,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
         from modulus.core.resources.human import unattended, unattended_reporter
         from modulus.core.resources.inbox import is_automatic, with_inbox, with_spawner
+        from modulus.core.resources.notify import with_notifier
         from modulus.core.session_bus import with_session_context
 
         is_auto_turn = is_automatic(text) or task.started_by_task is not None
@@ -580,6 +624,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 if auto_inbox.mark_paused_notified():
                     task_console.print(
                         Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
+                    )
+                    self._get_notifier().notify_auto(
+                        task.id, f"automatic wake-ups paused: {reason}", urgency="high"
                     )
                 with self._input_lock:
                     task.status = "idle"
@@ -599,7 +646,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             and threading.current_thread() is threading.main_thread()
         ):
             def _legacy_work(activity):
-                with unattended_reporter(reporter), auto_ctx:
+                with with_notifier(self._get_notifier()), unattended_reporter(reporter), auto_ctx:
                     return deployment.push(self.node, text, task.session_id, activity.on_event, event)
 
             res = self._watch(
@@ -663,6 +710,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 steering(drain, task.steer_now),
                 with_inbox(inbox),
                 with_spawner(spawner),
+                with_notifier(self._get_notifier()),
                 with_session_context(self.session_id, task.id, ws),
                 unattended_reporter(reporter),
                 auto_ctx,

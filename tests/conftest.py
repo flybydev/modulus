@@ -94,6 +94,25 @@ def strict_invariants(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_os_notifications(monkeypatch):
+    """Tests must never invoke osascript or rex to send real desktop notifications."""
+    from modulus.core.resources import notify
+
+    def _noop_deliver(title, subtitle, text, urgency="normal", *, reports=None):
+        if reports is not None:
+            state = "blocked" if urgency == "high" else "done"
+            kind = "question" if urgency == "high" else None
+            try:
+                reports.status(state, text, kind=kind, force=True)
+            except Exception:
+                pass
+            return "osc"
+        return "fake"
+
+    monkeypatch.setattr(notify, "deliver_notification", _noop_deliver)
+
+
+@pytest.fixture(autouse=True)
 def dump_tracebacks_on_hang():
     """Backstop for any test that hangs: dump all thread stacks after 120s."""
     faulthandler.dump_traceback_later(120)

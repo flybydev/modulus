@@ -16,6 +16,7 @@ from code_tools.state import (
     _plans,
     _run,
     _todos,
+    _var,
     workspace,
 )
 from modulus.core.resources.human import NoOneToAsk
@@ -299,3 +300,47 @@ def add_skill(source: str, skill: str = "", project: bool = False) -> str:
             )
     except Exception as e:
         return f"Failed to add skill from {source}: {e}"
+
+
+_fallback_notifier = None
+
+
+def _get_fallback_notifier():
+    global _fallback_notifier
+    from modulus.core.resources.notify import (
+        Notifier,
+        default_subtitle,
+        parse_enabled,
+        parse_max_per_hour,
+    )
+
+    enabled = parse_enabled(_var("NOTIFY_PERSON", "on"))
+    max_per_hour = parse_max_per_hour(_var("NOTIFY_PERSON_MAX_PER_HOUR", "10"))
+    subtitle = default_subtitle(workspace())
+    if _fallback_notifier is None:
+        _fallback_notifier = Notifier(
+            subtitle=subtitle,
+            enabled=enabled,
+            max_per_hour=max_per_hour,
+        )
+    else:
+        _fallback_notifier.subtitle = subtitle
+        _fallback_notifier.enabled = enabled
+        _fallback_notifier.max_per_hour = max_per_hour
+    return _fallback_notifier
+
+
+@function(
+    "Get the person's attention with a desktop/terminal notification, even if they're in another window. "
+    "Use for results they're waiting on or problems that need them, not for routine progress. "
+    "Secrets are scrubbed and text is clipped; capped per hour per chat."
+)
+def notify_person(
+    text: Annotated[str, "Short message explaining what finished or what needs attention"],
+    urgency: Annotated[str, "'normal' (default) or 'high' when the person's action is needed"] = "normal",
+) -> str:
+    from modulus.core.resources.notify import current_notifier
+
+    notifier = current_notifier() or _get_fallback_notifier()
+    _, message = notifier.notify_from_tool(text, urgency=urgency)
+    return message
