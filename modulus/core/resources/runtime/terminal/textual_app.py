@@ -240,7 +240,6 @@ class ModulusTerminalApp(App[bool]):
     def __init__(self, chat: Any) -> None:
         super().__init__(ansi_color=True)
         self.chat = chat
-        self._btw_shown: dict[str, Any] | None = None
         self._orig_console = chat.console
         self._proxy_console = _TextualConsoleProxy(self, chat.console)
         self._interrupted_at: float = 0.0
@@ -885,16 +884,9 @@ class ModulusTerminalApp(App[bool]):
             self._btw_shown = None
             panel.display = False
             return
-        shown = self._btw_shown
-        if btw == shown:
+        if btw == getattr(self, "_btw_shown", None):
             return
         self._btw_shown = btw
-        # Keep the scroll position while the same answer updates; reset for a new one.
-        restart = (
-            shown is None
-            or shown.get("id") != btw.get("id")
-            or shown.get("status") != btw.get("status")
-        )
         status = btw.get("status", "running")
         question = escape(str(btw.get("question", "")))
         if status == "running":
@@ -912,8 +904,7 @@ class ModulusTerminalApp(App[bool]):
         panel.styles.border = ("round", color)
         panel.styles.border_title_color = color
         body.update(text)
-        if restart:
-            panel.scroll_home(animate=False)
+        panel.scroll_home(animate=False)
         panel.display = True
 
     def _refresh_bottom(self) -> None:
