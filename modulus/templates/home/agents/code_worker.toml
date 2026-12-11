@@ -13,6 +13,7 @@ max_tool_iterations = 40
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
 compact_at = 60000
 stall_timeout = 180
+hooks = true
 # The most one request may cost, in dollars, with the agents it hands work to
 max_cost = 0.75
 

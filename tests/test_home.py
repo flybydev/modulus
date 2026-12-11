@@ -859,3 +859,18 @@ def test_home_template_agent_tools_match_defined_blocks():
 
     assert not unlisted, "\n".join(unlisted)
     assert not missing_block, "\n".join(missing_block)
+
+
+def test_home_agents_that_edit_run_hooks():
+    # The read-only agents (ask, explore, review) deliberately run without hooks.
+    read_only = {"code_ask.toml", "code_explore.toml", "code_review.toml"}
+    import tomllib
+
+    from modulus.cli.commands.init import HOME_TEMPLATE
+    for file in sorted(Path(HOME_TEMPLATE, "agents").glob("code*.toml")):
+        agent = tomllib.loads(file.read_text()).get("agent", {})
+        tools = set(agent.get("tools", []))
+        if file.name in read_only:
+            assert not agent.get("hooks"), f"{file.name} is read-only and should not run hooks"
+        elif tools & {"edit_file", "write_file", "multi_edit", "run_command"}:
+            assert agent.get("hooks") is True, f"{file.name} has edit or command tools but not hooks = true"

@@ -14,7 +14,7 @@ from modulus.core.nodes.text import check_template
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import Project, relative_path
 from modulus.core.resources.flow import edge_targets, starts_of
-from modulus.core.verify.agents import verify_agent_file, verify_agent_tools, verify_skills
+from modulus.core.verify.agents import verify_agent_file, verify_agent_tools, verify_hooks, verify_skills
 from modulus.core.verify.resources import function_problem, one_of, positive_number
 
 
@@ -250,6 +250,7 @@ def verify_project(project: Project) -> list[str]:
     for name in project.agents:
         problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(project.agent_resources(name), name, memory_paths)]
     problems += verify_agent_tools(project)
+    problems += verify_hooks(project)
     problems += verify_skills(project)
     node_types = load_node_types(project.root)
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]

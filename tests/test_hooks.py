@@ -176,6 +176,7 @@ def test_unattended_turns_skip_unapproved_workspace_hooks_and_say_so(home):
     reports = []
     with unattended(reports.append):
         run = hooks.run("user_prompt", {})
+    assert reports
     assert not run.outcomes and any("not approved" in n for n in run.notes)
 
 
@@ -188,28 +189,3 @@ def test_listing_shows_source_and_approval(home):
 def test_bad_hook_tables_are_reported():
     hooks, errors = parse_hooks('[[hook]]\nevent = "nope"\ncommand = "x"\n', "project", "hooks.toml")
     assert not hooks and errors
-
-
-def test_the_coders_run_command_and_edit_tools_go_through_the_hooks(home):
-    pytest.importorskip("modulus")
-    ran = []
-
-    def run_command(command: str) -> str:
-        ran.append(command)
-        return "ran"
-
-    def edit_file(path: str) -> str:
-        return "edited"
-
-    tools = {"run_command": Function("run_command", run_command, "run"),
-             "edit_file": Function("edit_file", edit_file, "edit")}
-    hooks = hooks_for(
-        home,
-        table("pre_tool", "exit 2", match="run_command"),
-        table("post_tool", "echo formatted", match="edit_file|write_file|multi_edit"))
-    agent, llm = agent_with(hooks, tool_call("run_command", command="rm -rf x"), tool_call("edit_file", path="a"),
-                            "done", tools=tools)
-    agent.message("go")
-    assert ran == []
-    assert "blocked by a hook" in str(llm.messages[1][-1])
-    assert "formatted" in str(llm.messages[2][-1])

@@ -1414,3 +1414,29 @@ def test_run_tests_in_shadows_origin_src_layout(repo, tmp_path, monkeypatch):
     run_in = code("_run_tests_in")
     result = run_in(repo, f"{sys.executable} -m pytest tests/test_pkg.py -q -p no:cacheprovider")
     assert result["ok"], result["output"]
+
+
+def _hooked_agent(tmp_path, repo, *tables):
+    from modulus.core.hooks import HookSet
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.tool import Function
+    proj = tmp_path / "hookproj"
+    proj.mkdir()
+    (proj / "hooks.toml").write_text("".join(tables))
+    tools = {n: Function(n, code(n)) for n in ("run_command", "read_file", "edit_file")}
+    hooks = HookSet.for_project(proj, lambda: str(repo))
+    return lambda *replies: (lambda llm: (Agent("a", llm, "p", tools=tools, hooks=hooks), llm))(ScriptedLLM(*replies))
+
+
+def test_hooks_gate_and_follow_the_coders_real_tools(repo, tmp_path):
+    block = '[[hook]]\nevent = "pre_tool"\nmatch = "run_command"\ncommand = "echo no >&2; exit 2"\n'
+    after = '[[hook]]\nevent = "post_tool"\nmatch = "edit_file"\ncommand = "echo lint-diagnostics"\n'
+    make = _hooked_agent(tmp_path, repo, block, after)
+    agent, llm = make(tool_call("run_command", command="touch made-by-command"), tool_call("read_file", path="pkg/calc.py"),
+                      tool_call("edit_file", path="pkg/calc.py", old="a - b", new="a + b"), "done")
+    with asking(lambda q, c=None: "yes"):
+        agent.message("go")
+    assert not (repo / "made-by-command").exists()
+    assert "blocked by a hook" in str(llm.messages[1][-1])
+    assert "return a + b" in (repo / "pkg/calc.py").read_text()
+    assert "Edited pkg/calc.py" in str(llm.messages[3][-1]) and "lint-diagnostics" in str(llm.messages[3][-1])

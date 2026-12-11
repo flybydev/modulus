@@ -322,6 +322,8 @@ class TaskRunnerMixin:
     def hooks_command(self) -> None:
         """Implement /hooks: every loaded hook, where it came from, and whether it may run."""
         from modulus.core.hooks import HookSet
+        # Limit: this reads the workspace of the chat's own folder, which can differ from the focused
+        # task's when that task runs in its own worktree.
         hooks = HookSet.for_project(".")
         rows = hooks.listing()
         if not rows:
