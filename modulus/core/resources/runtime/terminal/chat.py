@@ -472,14 +472,18 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             raise ValueError("shell escapes are not allowed from an attached viewer")
         if text.startswith("/") and text.split()[0].lower() not in self.ATTACH_COMMANDS:
             raise ValueError(f"command not allowed from an attached viewer: {text.split()[0]}")
+        is_command = text.startswith("/")
         with self._input_lock:
             task = self.tasks.tasks.get(task_id)
             if task is None:
                 raise ValueError(f"unknown task #{task_id}")
             busy = task.id in app._busy_tasks or task.status in ("running", "waiting")
-            if busy:
+            if busy and not is_command:
                 task.queued.append(AttachedText(text))
-        if busy:
+            elif not busy:
+                # Claim the task in the same block that saw it idle, so a second dispatch can't slip in.
+                app._busy_tasks.add(task.id)
+        if busy and not is_command:
             hook = self._on_inbox_deliver
             if hook is not None:
                 hook(task)

@@ -808,11 +808,12 @@ def test_attached_question_race_both_orders(short_home: Path, monkeypatch: pytes
                     if order == "attached_first":
                         conn.answer(qid, "a")
                         assert await _wait_for(lambda: answers)
-                        app._resolve_pending_question("b")
+                        assert app._resolve_pending_question("b") is False
                     else:
                         assert app._resolve_pending_question("b") is True
                         conn.answer(qid, "a")
-                        await asyncio.sleep(0.3)
+                        res = next(m for m in conn.messages() if m.get("type") == "answer_result")
+                        assert res["accepted"] is False
                 finally:
                     conn.close()
                 assert await _wait_for(lambda: answers)
@@ -872,5 +873,59 @@ def test_attached_input_allows_only_listed_commands(short_home: Path, monkeypatc
                 assert msg and "not allowed" in msg["error"]
             finally:
                 conn.close()
+
+    asyncio.run(_run())
+
+
+def test_attached_stop_command_acts_on_busy_task(short_home: Path, monkeypatch: pytest.MonkeyPatch):
+    release = threading.Event()
+    started = threading.Event()
+
+    def responder(text: str) -> str:
+        started.set()
+        release.wait(10)
+        return "ok"
+
+    chat = make_chat(responder=responder)
+    _attach_live(chat, short_home, monkeypatch, "live-chat-stop")
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            app._dispatch_text("work")
+            assert await _wait_for(started.is_set)
+            task = chat.tasks.current
+            conn = AttachConnection("live-chat-stop", home=short_home)
+            try:
+                conn.send_input(task.id, f"/parallel stop #{task.id}")
+                assert await _wait_for(lambda: task.status == "stopped")
+            finally:
+                conn.close()
+                release.set()
+            assert not task.queued
+
+    asyncio.run(_run())
+
+
+def test_unscoped_ask_is_reported_under_its_task(short_home: Path, monkeypatch: pytest.MonkeyPatch):
+    chat = make_chat()
+    _attach_live(chat, short_home, monkeypatch, "live-chat-unscoped")
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            asked = {"question": "q?", "choices": None, "answer": None, "done": threading.Event()}
+            app.request_user_answer(asked)
+            assert asked["task_id"] == chat.tasks.current.id
+            conn = AttachConnection("live-chat-unscoped", home=short_home)
+            try:
+                qs = conn.snapshot["questions"]
+                assert [q["task_id"] for q in qs] == [chat.tasks.current.id]
+                conn.answer(asked["id"], "remote")
+                assert await _wait_for(asked["done"].is_set)
+                assert app._resolve_pending_question("local") is False
+            finally:
+                conn.close()
+            assert asked["answer"] == "remote"
 
     asyncio.run(_run())

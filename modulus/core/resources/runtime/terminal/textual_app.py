@@ -517,6 +517,9 @@ class ModulusTerminalApp(App[bool]):
     def request_user_answer(self, asked: dict[str, Any], task_id: int | None = None) -> None:
         """Queue an ask_user prompt on its task (shown in the dock when that task is focused)."""
         tid = task_id if task_id is not None else asked.get("task_id")
+        if tid is None and getattr(self, "chat", None) is not None:
+            tid = self.chat.tasks.current.id
+        asked["task_id"] = tid
         asked.setdefault("id", uuid.uuid4().hex[:8])
         asked.setdefault("answered", False)
         with self._question_lock:
@@ -575,6 +578,7 @@ class ModulusTerminalApp(App[bool]):
                     asked = q[0]
                 if asked.get("answered"):
                     return False
+                was_head = asked in self._task_questions() and self._task_questions()[0] is asked
                 asked["answered"] = True
                 chat = getattr(self, "chat", None)
                 holders = [t.questions for t in chat.tasks.tasks.values()] if chat is not None else []
@@ -583,7 +587,8 @@ class ModulusTerminalApp(App[bool]):
                     if asked in held:
                         held.remove(asked)
                 asked["answer"] = answer
-                self._question_buf = ""
+                if was_head:
+                    self._question_buf = ""
         if confirm_quit is not None:
             if confirm_quit:
                 self._begin_quit()
@@ -605,6 +610,7 @@ class ModulusTerminalApp(App[bool]):
     def cancel_task_questions(self, task_id: int) -> None:
         """Remove any queued questions belonging to task_id and refresh the bottom dock."""
         removed = False
+        cancelled_ids: list[Any] = []
         with self._question_lock:
             q = self._task_questions_for(task_id)
             head = q[0] if q else None
@@ -612,6 +618,7 @@ class ModulusTerminalApp(App[bool]):
             for asked in q:
                 if asked.get("task_id", task_id) == task_id:
                     asked["cancelled"] = True
+                    cancelled_ids.append(asked.get("id"))
                     asked["answer"] = ""
                     done = asked.get("done")
                     if done is not None:
@@ -625,6 +632,8 @@ class ModulusTerminalApp(App[bool]):
                 if task_id == self.chat.tasks.focused and head is not None:
                     self._question_buf = ""
         if removed:
+            for qid in cancelled_ids:
+                self.chat.publish_attach({"type": "question_answered", "id": qid})
             if threading.get_ident() == self._main_thread_id:
                 self._refresh_bottom()
             else:
