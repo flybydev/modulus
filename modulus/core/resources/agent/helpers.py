@@ -17,13 +17,6 @@ _MAX_WAIT = 300.0
 _MAX_INBOX_REPLY = 4000
 
 
-def _clip(text: str, limit: int = _MAX_INBOX_REPLY) -> str:
-    text = text.strip()
-    if len(text) <= limit:
-        return text
-    return text[:limit] + f"\n... (clipped {len(text) - limit} chars)"
-
-
 @dataclass
 class HelperHandle:
     """State for one background AgentTool run."""
@@ -78,10 +71,12 @@ class HelperHandle:
         self.unregister()
 
     def format_inbox_message(self) -> str:
+        from modulus.core.resources.agent.loop import _clip
+
         if self.error:
-            body = f"failed: {_clip(self.error)}"
+            body = f"failed: {_clip(self.error.strip(), _MAX_INBOX_REPLY)}"
         else:
-            body = _clip(self.result or "")
+            body = _clip((self.result or "").strip(), _MAX_INBOX_REPLY)
         return f"[automatic] helper {self.id} ({self.tool_name}) finished: {body}"
 
     def deliver_if_needed(self) -> bool:

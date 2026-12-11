@@ -399,7 +399,7 @@ def _migrate_coder_state(root: Path) -> list[str]:
 
 def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = False) -> None:
     """
-    Create the home project (~/.modulus, or $MODULUS_HOME) with Modulus Code and Modulus Flow,
+    Create the home project (~/.modulus, or $MODULUS_HOME) with Modulus code and Modulus Flow,
     or add their files to one that exists. Files already there are left as they are, unless `update`:
     then template files are replaced with this version's (modulus.toml is still kept).
     """

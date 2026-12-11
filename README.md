@@ -173,7 +173,7 @@ In the chat:
 | `/thinking` | Toggle showing the models' thinking in full (default) or only how long they thought. |
 | `/new` | Start a new conversation for the focused task. |
 
-The conversation and its tasks are kept on disk for a week, so `--continue` and `--resume` bring back every task, even after a restart. With `-p`, nobody is there to approve commands, so commands that would ask aren't run, and a `@plan` request answers with its plan.
+The conversation, its tasks, and pending watchers or timers are kept on disk for a week, so `--continue` and `--resume` bring them back, even after a restart. With `-p`, nobody is there to approve commands, so commands that would ask aren't run, and a `@plan` request answers with its plan.
 
 ### First run
 
@@ -225,7 +225,9 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `edit_file`, `multi_edit` | Exact text replacement, one change or several to one file (all or none). A file must be read before it's changed, and read again if something else changed it. |
 | `write_file` | Creates a file, or replaces one it has read. |
 | `run_command` | A shell command in the workspace, stoppable with Ctrl+C. With `background = true`, it starts something that keeps running, like a dev server, and returns at once. |
-| `read_process`, `stop_process`, `schedule_wakeup`, `start_task` | What a background command printed since the last look; stopping it and everything it started; scheduling an automatic `[automatic]` wake-up after a delay (`run_command` also accepts `background=true, notify=true` to wake the task when the process exits); or opening a separate background task without stealing focus (`start_task`). Automatic wake-ups are capped per task (defaults: 30/hour, $2/task, and 4 concurrent agent-started tasks; configurable via `AUTO_MAX_TURNS_PER_HOUR`, `AUTO_MAX_COST`, `MAX_AGENT_TASKS` in `[vars]` or env). Use `/watchers` to inspect or `/watchers stop <id|all>` to cancel them. |
+| `read_process`, `stop_process`, `schedule_wakeup`, `start_task`, `notify_person` | What a background command printed since the last look; stopping it and everything it started; scheduling an automatic `[automatic]` wake-up after a delay (with optional `every` for recurring timers; `run_command` also accepts `background=true, notify=true` for exit wake-ups and `notify_on="<regex>"` with `notify_cooldown` for live output matches); opening a separate background task without stealing focus (`start_task`); or sending a desktop/terminal notification (`notify_person`). Automatic turns are capped (`AUTO_MAX_TURNS_PER_HOUR`, `AUTO_MAX_COST`, `MAX_AGENT_TASKS`) and governed by `UNATTENDED_APPROVAL_POLICY` (`"deny"` or `"classifier"`). Use `/watchers` to inspect or cancel them; see [Running: background watching](docs/running.md#background-watching-and-automatic-wake-ups). |
+| `list_sessions`, `send_to_session` | Lists live local Modulus sessions and sends a message to another session over a local Unix socket (asking approval the first time per target session). |
+| `helper_result`, `message_helper`, `stop_helper` | Collects the result of, steers, or stops a background `explore`, `delegate`, or `review` helper started with `background=true`. |
 | `list_terminals`, `open_terminal`, `send_terminal`, `wait_terminal`, `watch_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, lists panes in the session (no approval needed), opens a visible pane beside the session (asking permission first) to run a command, sends text or keys to it, waits for it to finish, watches until its screen matches a regex or goes idle, reads its screen, and closes it. |
 | `run_tests` | The repository's tests, compared with before the change. |
 | `merge_to_origin` | Merges an isolated flow worktree branch back into the origin branch, serializing concurrent merges and handling dirty checkouts. |

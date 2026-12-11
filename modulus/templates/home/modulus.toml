@@ -86,7 +86,7 @@ NOTIFY_PERSON_MAX_PER_HOUR = "10"
 # The questions `modulus`, `modulus flow` (and `modulus run`) ask the first time: providers, keys, a model
 # for each tier, and how hard the models think. The answers go in [vars] above
 [setup]
-title = "Modulus Code and Modulus Flow"
+title = "Modulus code and Modulus Flow"
 command = "modulus --setup"
 done = "CODE_SETUP"
 tiers = [

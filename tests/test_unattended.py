@@ -130,7 +130,7 @@ def test_classifier_policy_approves_pytest_and_refuses_push_and_dangerous(tmp_pa
                 return LLMResponse(text=json.dumps({"decision": "approve", "reason": "local test run"}))
             return LLMResponse(text=json.dumps({"decision": "refuse", "reason": "pushes to remote"}))
 
-    monkeypatch.setattr(code_shell, "_CLASSIFIER_LLM", FakeClassifierLLM())
+    monkeypatch.setattr(code_shell, "_get_classifier_llm", lambda: FakeClassifierLLM())
 
     reported: list[str] = []
     with unattended(reported.append):
@@ -214,7 +214,6 @@ def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path,
     )
     monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
     monkeypatch.chdir(home)
-    monkeypatch.setattr(code_shell, "_CLASSIFIER_LLM", None)
     monkeypatch.setattr(code_shell, "_CLASSIFIER_CACHE", None)
 
     assert code_shell._unattended_approval_policy() == "classifier"

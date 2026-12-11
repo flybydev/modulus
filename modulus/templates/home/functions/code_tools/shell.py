@@ -502,8 +502,6 @@ def _unattended_approval_policy() -> str:
     return "deny"
 
 
-# Optional override for tests (a scripted LLM with .chat(messages, system=..., timeout=...) -> LLMResponse).
-_CLASSIFIER_LLM: object | None = None
 _CLASSIFIER_CACHE: tuple[Path, object] | None = None
 _CLASSIFIER_CACHE_LOCK = threading.Lock()
 _CLASSIFIER_TIMEOUT = 30.0
@@ -521,8 +519,6 @@ def _load_classifier_prompt() -> str:
 
 def _get_classifier_llm():
     global _CLASSIFIER_CACHE
-    if _CLASSIFIER_LLM is not None:
-        return _CLASSIFIER_LLM
     from modulus.core.build import build_llms, build_providers
     from modulus.core.project import find_root, load_project
 

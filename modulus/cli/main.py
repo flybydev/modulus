@@ -27,7 +27,7 @@ def main(ctx: typer.Context,
          max_cost: float | None = typer.Option(None, "--max-cost", help="With --print: the most the request may cost, "
                                                "in dollars"),
          profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml")) -> None:
-    """Agents, flows and deployments, defined in TOML files. Run `modulus` with no command to open Modulus Code."""
+    """Agents, flows and deployments, defined in TOML files. Run `modulus` with no command to open Modulus code."""
     if ctx.invoked_subcommand == "init":
         ctx.obj = project
         return
@@ -67,10 +67,10 @@ def main(ctx: typer.Context,
 
 @app.command()
 def init(ctx: typer.Context,
-         directory: str | None = typer.Argument(None, help="Where to create it (default: ~/.modulus, with Modulus Code and Modulus Flow)"),
+         directory: str | None = typer.Argument(None, help="Where to create it (default: ~/.modulus, with Modulus code and Modulus Flow)"),
          ollama: str | None = typer.Option(None, help="The Ollama server Modulus Flow uses, e.g. http://192.168.1.10:11434"),
-         update: bool = typer.Option(False, "--update", help="Bring Modulus Code and Modulus Flow files in ~/.modulus up to date")) -> None:
-    """Create a project: ~/.modulus with Modulus Code and Modulus Flow, or a research example in another folder."""
+         update: bool = typer.Option(False, "--update", help="Bring Modulus code and Modulus Flow files in ~/.modulus up to date")) -> None:
+    """Create a project: ~/.modulus with Modulus code and Modulus Flow, or a research example in another folder."""
     directory = directory or ctx.obj
     commands.init(directory) if directory else commands.init_home(ollama_url=ollama, update=update)
 

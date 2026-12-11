@@ -199,8 +199,8 @@ To try an agent or flow without even Apply, use the editor's [Test pane](editor.
 An eval is a set of requests with checks, run through a deployment, to tell whether a change to a prompt, a model or a flow made it better or worse:
 
 ```toml
-# evals/coder.toml
-deployment = "coder"
+# evals/code.toml
+deployment = "code"
 workspace = "clone"      # each case in a fresh git clone of this repository
 max_cost = 2             # dollars per case
 
@@ -219,7 +219,7 @@ input = "Which function decides whether a shell command may run without asking?"
 expect_contains = ["command_is_safe", ["segment", "each part"]]
 ```
 
-`modulus eval evals/coder.toml` runs each case and prints whether it passed, how long it took, what it cost and how many model turns it used, then compares each case with the last run. A case passes when every check holds:
+`modulus eval evals/code.toml` runs each case and prints whether it passed, how long it took, what it cost and how many model turns it used, then compares each case with the last run. A case passes when every check holds:
 
 - `expect_contains`: strings the answer must contain (ignoring case). A list inside the list is alternatives, any one of which will do.
 - `expect_regex`: a regular expression the answer must match.
@@ -239,4 +239,4 @@ With `workspace = "clone"`, each case runs in a fresh clone of the git repositor
 | `--no-compare` | Don't compare. |
 | `--output-format json` | Everything, answers and diffs included. |
 
-Results are saved to `.modulus/evals/<eval>/`, and each case's run id points into [run history](#run-history) for the full trace. An eval runs real models and costs money; this repository's `evals/coder.toml` costs about $0.20 a run on the default Gemini tiers.
+Results are saved to `.modulus/evals/<eval>/`, and each case's run id points into [run history](#run-history) for the full trace. An eval runs real models and costs money; this repository's `evals/code.toml` costs about $0.20 a run on the default Gemini tiers.
