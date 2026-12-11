@@ -53,7 +53,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     result = runner.invoke(app, ["init", "--ollama", "http://10.0.0.5:11434"])
     assert result.exit_code == 0, result.output
     codes = ["code", "code_ask", "code_explore", "code_quick", "code_review", "code_triage", "code_worker"]
-    code_tools = ["__init__.py", "state.py", "files.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py"]
+    code_tools = ["__init__.py", "state.py", "files.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
         "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/build.toml", "deployments/flow.toml",
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",

@@ -741,6 +741,17 @@ class _PatternWatcher:
         self._inbox.deliver(msg, generation=self._generation)
 
 
+_process_seq = 0
+_process_seq_lock = threading.Lock()
+
+
+def _next_process_id() -> str:
+    global _process_seq
+    with _process_seq_lock:
+        _process_seq += 1
+        return f"p{_process_seq}"
+
+
 def _start_background(
     command: str,
     notify: bool = False,
@@ -804,7 +815,7 @@ def _start_background(
         raise
     if not _processes:
         atexit.register(stop_all)
-    pid = f"p{len(_processes) + 1}"
+    pid = _next_process_id()
 
     pattern_watcher: _PatternWatcher | None = None
     if notify_on is not None:

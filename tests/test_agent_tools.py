@@ -315,3 +315,241 @@ def test_parallel_read_only_tools_inherit_workspace_override(tmp_path):
 
     assert len(seen) == 3
     assert all(ws == str(tmp_path) for _, ws in seen)
+
+
+# ---- Phase F: background helper agents ----
+
+
+def test_background_helper_returns_at_once_and_helper_result_collects():
+    from modulus.core.resources.agent.helpers import helper_result
+    from modulus.core.resources.tool import Function
+
+    gate = threading.Event()
+
+    class BlockingLLM(ScriptedLLM):
+        def chat(self, messages, *args, **kwargs):
+            gate.wait(timeout=5.0)
+            return super().chat(messages, *args, **kwargs)
+
+    worker = Agent("explorer", BlockingLLM("found 42"))
+    explore = AgentTool("explore", "explorer", read_only=True, background=True)
+    explore.agent = worker
+
+    lead = Agent(
+        "lead",
+        ScriptedLLM(
+            tool_call("explore", task="find the answer", background=True),
+            "started helper",
+        ),
+        tools={"explore": explore, "helper_result": Function("helper_result", helper_result)},
+    )
+    reply = lead.message("go")
+    assert reply == "started helper"
+    start_out = lead.last_tool_calls[0].result
+    assert "in background" in start_out
+    # Extract helper id (hN)
+    hid = start_out.split()[2]
+    assert helper_result(hid, wait=0) == f"helper {hid} (explore) is still running"
+    gate.set()
+    collected = helper_result(hid, wait=5.0)
+    assert "found 42" in collected
+
+
+def test_background_helper_message_helper_reaches_running_helper():
+    from modulus.core.resources.agent.helpers import helper_result, message_helper
+    from modulus.core.resources.tool import Function
+
+    step1_done = threading.Event()
+    step2_go = threading.Event()
+    seen_messages: list[list[str]] = []
+
+    def pause_tool() -> str:
+        step1_done.set()
+        step2_go.wait(timeout=5.0)
+        return "paused"
+
+    class RecordingLLM(ScriptedLLM):
+        def chat(self, messages, *args, **kwargs):
+            seen_messages.append([m.content for m in messages if m.role == "user"])
+            return super().chat(messages, *args, **kwargs)
+
+    worker = Agent(
+        "explorer",
+        RecordingLLM(tool_call("pause_tool"), "saw steering"),
+        tools={"pause_tool": Function("pause_tool", pause_tool)},
+    )
+    explore = AgentTool("explore", "explorer", read_only=True, background=True)
+    explore.agent = worker
+
+    lead = Agent(
+        "lead",
+        ScriptedLLM(
+            tool_call("explore", task="initial task", background=True),
+            "launched",
+        ),
+        tools={"explore": explore},
+    )
+    lead.message("go")
+    hid = lead.last_tool_calls[0].result.split()[2]
+    assert step1_done.wait(timeout=5.0)
+    assert "sent message" in message_helper(hid, "also check bar.py")
+    step2_go.set()
+    out = helper_result(hid, wait=5.0)
+    assert "saw steering" in out
+    assert any("also check bar.py" in turn for turn in seen_messages)
+
+
+def test_background_helper_stop_helper_stops_it():
+    from modulus.core.resources.agent.helpers import helper_result, stop_helper
+    from modulus.core.resources.tool import Function
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_tool() -> str:
+        started.set()
+        release.wait(timeout=5.0)
+        return "done"
+
+    worker = Agent(
+        "explorer",
+        ScriptedLLM(tool_call("slow_tool"), "finished"),
+        tools={"slow_tool": Function("slow_tool", slow_tool)},
+    )
+    explore = AgentTool("explore", "explorer", read_only=True, background=True)
+    explore.agent = worker
+
+    lead = Agent(
+        "lead",
+        ScriptedLLM(tool_call("explore", task="long search", background=True), "ok"),
+        tools={"explore": explore},
+    )
+    lead.message("go")
+    hid = lead.last_tool_calls[0].result.split()[2]
+    assert started.wait(timeout=5.0)
+    stop_msg = stop_helper(hid)
+    assert "stopped" in stop_msg
+    release.set()
+    res = helper_result(hid, wait=5.0)
+    assert res == "" or "stopped" in res.lower()
+
+
+def test_background_read_only_helper_outliving_reply_delivers_via_inbox():
+    from modulus.core.resources.inbox import TaskInbox, with_inbox
+
+    gate = threading.Event()
+    delivered: list[str] = []
+    delivered_ev = threading.Event()
+
+    def on_deliver(msg: str) -> None:
+        delivered.append(msg)
+        delivered_ev.set()
+
+    inbox = TaskInbox(on_deliver)
+
+    class BlockingLLM(ScriptedLLM):
+        def chat(self, messages, *args, **kwargs):
+            gate.wait(timeout=5.0)
+            return super().chat(messages, *args, **kwargs)
+
+    worker = Agent("explorer", BlockingLLM("async findings"))
+    explore = AgentTool("explore", "explorer", read_only=True, background=True)
+    explore.agent = worker
+    lead = Agent(
+        "lead",
+        ScriptedLLM(tool_call("explore", task="check later", background=True), "replied early"),
+        tools={"explore": explore},
+    )
+
+    with with_inbox(inbox):
+        assert lead.message("go") == "replied early"
+        # While still running, it shows in /watchers
+        watchers = inbox.list_watchers()
+        assert any("helper" in w["kind"] and "explore" in w["label"] for w in watchers)
+        gate.set()
+        assert delivered_ev.wait(timeout=5.0)
+
+    assert len(delivered) == 1
+    assert "[automatic] helper" in delivered[0]
+    assert "(explore) finished:" in delivered[0]
+    assert "async findings" in delivered[0]
+
+
+def test_background_worktree_delegate_waited_for_and_applied_at_step_end(tmp_path):
+    import subprocess
+
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    from modulus.core.resources.tool import Function
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@e.com"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / "a.txt").write_text("before\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+    def edit_file_in_ws() -> str:
+        ws = WORKSPACE_OVERRIDE.get()
+        assert ws is not None
+        import pathlib
+        import time
+
+        time.sleep(0.15)
+        (pathlib.Path(ws) / "a.txt").write_text("after\n")
+        return "edited"
+
+    worker = Agent(
+        "worker",
+        ScriptedLLM(tool_call("edit_file_in_ws"), "done editing"),
+        tools={"edit_file_in_ws": Function("edit_file_in_ws", edit_file_in_ws)},
+    )
+    delegate = AgentTool("delegate", "worker", isolation="worktree", background=True)
+    delegate.agent = worker
+    lead = Agent(
+        "lead",
+        ScriptedLLM(tool_call("delegate", task="update a.txt", background=True), "lead done"),
+        tools={"delegate": delegate},
+    )
+    events = []
+    lead.on_event = events.append
+
+    token = WORKSPACE_OVERRIDE.set(str(tmp_path))
+    try:
+        assert lead.message("go") == "lead done"
+    finally:
+        WORKSPACE_OVERRIDE.reset(token)
+
+    # The worktree helper was waited for before lead.message returned and its diff applied
+    assert (tmp_path / "a.txt").read_text() == "after\n"
+    assert any(
+        e.get("event") == "tool" and "waiting for helper" in str(e.get("summary", ""))
+        for e in events
+    )
+
+
+def test_background_helper_costs_land_in_caller_budget():
+    from modulus.core.resources.agent.helpers import helper_result
+
+    class PricedLLM(ScriptedLLM):
+        price = {"input": 1_000_000.0, "output": 1_000_000.0}
+
+    worker_llm = PricedLLM(LLMResponse(text="done", input_tokens=1, output_tokens=1))
+    worker = Agent("explorer", worker_llm)
+    explore = AgentTool("explore", "explorer", read_only=True, background=True)
+    explore.agent = worker
+
+    lead_llm = PricedLLM(
+        LLMResponse(
+            text="",
+            tool_calls=[ToolCall(id="1", name="explore", arguments={"task": "t", "background": True})],
+            input_tokens=1,
+            output_tokens=0,
+        ),
+        LLMResponse(text="ok", input_tokens=1, output_tokens=0),
+    )
+    lead = Agent("lead", lead_llm, tools={"explore": explore}, max_cost=10.0)
+    lead.message("go")
+    hid = lead.last_tool_calls[0].result.split()[2]
+    helper_result(hid, wait=5.0)
+    assert lead.budget is not None
+    assert abs(lead.budget.spent - 4.0) < 1e-6

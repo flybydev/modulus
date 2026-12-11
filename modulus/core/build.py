@@ -355,7 +355,8 @@ def build_tools(config_data: dict[str, Any], memories: dict[str, Memory]) -> dic
             from modulus.core.resources.agent import AgentTool
             tools[name] = AgentTool(name, tool_config.params.get("agent"), description=description,
                                     read_only=bool(tool_config.params.get("read_only", False)),
-                                    isolation=tool_config.params.get("isolation") or None)
+                                    isolation=tool_config.params.get("isolation") or None,
+                                    background=bool(tool_config.params.get("background", False)))
         elif tool_config.type in ("vector_lookup", "memory_write"):
             tool_class = VectorLookupTool if tool_config.type == "vector_lookup" else MemoryWriteTool
             tools[name] = tool_class(name, memories[tool_config.params.get("memory")], description=description)  # type: ignore[arg-type]  # VectorMemory

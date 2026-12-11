@@ -2,16 +2,20 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import contextvars
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any
 
 from modulus.core.crash import scrub_secrets, scrub_value
+from modulus.core.resources.agent.helpers import HelperHandle, next_helper_id, register_helper
 from modulus.core.resources.agent.loop import MAX_AGENT_DEPTH, WORKSPACE_OVERRIDE, Agent
 from modulus.core.resources.human import steering
+from modulus.core.resources.inbox import current_inbox
 from modulus.core.resources.tool import Tool, ToolSpec
 from modulus.core.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tree
 
@@ -27,7 +31,8 @@ class AgentTool(Tool):
     """
 
     def __init__(self, name: str, agent_name: str, description: str | None = None,
-                 read_only: bool = False, isolation: str | None = None):
+                 read_only: bool = False, isolation: str | None = None,
+                 background: bool = False):
         super().__init__(name)
         self.agent_name = agent_name
         self.description = description
@@ -36,17 +41,31 @@ class AgentTool(Tool):
         self.read_only = read_only
         # "worktree": each call runs in its own temporary git worktree (in parallel) and appends its diff
         self.isolation = isolation
+        # Opt-in: when true, the model can pass background=true to run this helper on its own thread
+        self.background = background
 
     def spec(self) -> ToolSpec:
         about = self.description or (
             f"Hand a task to the {self.agent_name} agent and get its answer back. It sees nothing of this "
             "conversation, only the task you write, so include what it needs: the goal, the files and facts "
             "involved, constraints, and what to report back.")
+        props: dict[str, Any] = {
+            "task": {"type": "string", "description": (
+                "The complete task: what to do, the context it needs (files, names, decisions made), "
+                "and what its answer should contain")},
+        }
+        if self.background:
+            props["background"] = {
+                "type": "boolean",
+                "default": False,
+                "description": (
+                    "Run in the background and return a helper ID at once (e.g. h1); collect with "
+                    "helper_result, steer with message_helper, or cancel with stop_helper"
+                ),
+            }
         return ToolSpec(name=self.name, description=about, parameters={
             "type": "object",
-            "properties": {"task": {"type": "string", "description": (
-                "The complete task: what to do, the context it needs (files, names, decisions made), "
-                "and what its answer should contain")}},
+            "properties": props,
             "required": ["task"],
             "additionalProperties": False,
         })
@@ -57,7 +76,9 @@ class AgentTool(Tool):
     def call(self, arguments: dict[str, Any], caller: Agent | None = None) -> str:
         from modulus.core.resources.tool import validate_arguments
 
-        task = validate_arguments(arguments, self.spec().parameters)["task"]
+        args = validate_arguments(arguments, self.spec().parameters)
+        task = args["task"]
+        run_bg = bool(args.get("background", False))
         agent = self.agent
         if agent is None:
             raise RuntimeError(f"agent tool '{self.name}': agent '{self.agent_name}' wasn't built")
@@ -68,6 +89,8 @@ class AgentTool(Tool):
             raise ValueError(f"{agent.name} is already working on a task higher up the chain: do this one yourself")
         # A copy of its own: the same agent can take several tasks at once (several searches in one turn)
         agent = agent.fork()
+        if run_bg:
+            return self._start_background(agent, task, depth, caller)
 
         emit = caller.on_event if caller is not None else None
         caller_watchdog = getattr(caller, "_watchdog", None) if caller is not None else None
@@ -108,28 +131,39 @@ class AgentTool(Tool):
         finally:
             elapsed = round(time.monotonic() - started, 3)
             if caller is not None:
-                sub_entry: dict[str, Any] = {
-                    "tool": self.name,
-                    "agent": agent.name,
-                    "task": scrub_secrets(task),
-                    "output": scrub_secrets(reply) if reply is not None else "",
-                    "turns": scrub_value([dict(t) for t in agent.last_turns]),
-                    "tool_calls": scrub_value([
-                        {"name": r.name, "arguments": r.arguments, "result": r.result, "is_error": r.is_error}
-                        for r in agent.last_tool_calls
-                    ]),
-                    "cost": round(agent.last_cost, 6) if agent.last_cost else 0.0,
-                    "elapsed": elapsed,
-                }
-                if agent.last_subagents:
-                    sub_entry["subagents"] = list(agent.last_subagents)
-                if error:
-                    sub_entry["error"] = scrub_secrets(error)
-                with caller._subagents_lock:
-                    caller.last_subagents.append(sub_entry)
+                self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
             if emit:
                 emit({"event": "step_done", **where, "depth": 1, "elapsed": elapsed,
                       "route": None, "next": [], "cost": agent.last_cost or None, **({"error": error} if error else {})})
+
+    def _record_subagent_entry(
+        self,
+        caller: "Agent",
+        agent: "Agent",
+        task: str,
+        reply: str | None,
+        error: str | None,
+        elapsed: float,
+    ) -> None:
+        sub_entry: dict[str, Any] = {
+            "tool": self.name,
+            "agent": agent.name,
+            "task": scrub_secrets(task),
+            "output": scrub_secrets(reply) if reply is not None else "",
+            "turns": scrub_value([dict(t) for t in agent.last_turns]),
+            "tool_calls": scrub_value([
+                {"name": r.name, "arguments": r.arguments, "result": r.result, "is_error": r.is_error}
+                for r in agent.last_tool_calls
+            ]),
+            "cost": round(agent.last_cost, 6) if agent.last_cost else 0.0,
+            "elapsed": elapsed,
+        }
+        if agent.last_subagents:
+            sub_entry["subagents"] = list(agent.last_subagents)
+        if error:
+            sub_entry["error"] = scrub_secrets(error)
+        with caller._subagents_lock:
+            caller.last_subagents.append(sub_entry)
 
     def _run_in_worktree(self, agent: "Agent", task: str, remaining: float | None) -> str:
         """
@@ -183,3 +217,71 @@ class AgentTool(Tool):
         err = (applied.stderr or applied.stdout).decode("utf-8", errors="replace").strip()
         diff_text = diff_bytes.decode("utf-8", errors="replace").strip()
         return f"{reply}\n\n[worktree patch failed to apply: {err}]\n```diff\n{diff_text}\n```"
+
+    def _start_background(self, agent: Agent, task: str, depth: int, caller: Agent | None) -> str:
+        """Start `agent` on its own thread with the caller's context copied, returning a helper ID."""
+        hid = next_helper_id()
+        inbox = current_inbox()
+        handle = HelperHandle(
+            id=hid,
+            tool_name=self.name,
+            agent_name=agent.name,
+            task=task,
+            isolation=self.isolation,
+            inbox=inbox,
+        )
+        if inbox is not None:
+            unreg, gen = inbox.register(
+                handle.stop,
+                kind="helper",
+                label=f"{hid} ({self.name})",
+            )
+            handle.unregister_watcher = unreg
+            handle.inbox_gen = gen
+        register_helper(handle)
+        if caller is not None:
+            caller._background_helpers.append(handle)
+
+        agent.depth = depth
+        if caller is not None:
+            agent.chain = (*caller.chain, caller.name)
+            agent.parent_budget = caller.budget
+        agent.cancel = handle.cancel
+
+        timeout = None
+        if caller is not None and caller._deadline is not None:
+            remaining = caller._deadline - time.monotonic()
+            if remaining <= 0:
+                handle.stop()
+                raise TimeoutError(f"out of time before starting {self.name}")
+            timeout = remaining
+
+        def _run_bg() -> None:
+            started = time.monotonic()
+            reply: str | None = None
+            error: str | None = None
+            try:
+                with steering(handle.drain_interjections, handle.steer_now):
+                    if self.isolation == "worktree":
+                        reply = self._run_in_worktree(agent, task, timeout)
+                    else:
+                        reply = agent.message(task, save=False, timeout=timeout)
+                handle.result = reply
+            except BaseException as exc:
+                error = f"{type(exc).__name__}: {scrub_secrets(str(exc))}"
+                handle.error = error
+            finally:
+                elapsed = round(time.monotonic() - started, 3)
+                if caller is not None:
+                    self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
+                handle.done.set()
+                handle.deliver_if_needed()
+
+        ctx = contextvars.copy_context()
+        thread = threading.Thread(target=ctx.run, args=(_run_bg,), name=f"modulus-helper-{hid}", daemon=True)
+        handle.thread = thread
+        thread.start()
+        return (
+            f"started helper {hid} ({self.name}) in background; "
+            f"use helper_result('{hid}') to collect its answer"
+        )

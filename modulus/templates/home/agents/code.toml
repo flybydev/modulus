@@ -6,7 +6,7 @@ llm = "mid"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "todo_write", "ask_user", "explore", "delegate", "review", "web_search", "web_fetch", "read_process", "stop_process", "schedule_wakeup", "start_task", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "watch_terminal", "close_terminal", "read_crash_log", "add_skill", "notes"]
+tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "todo_write", "ask_user", "explore", "delegate", "review", "helper_result", "stop_helper", "message_helper", "web_search", "web_fetch", "read_process", "stop_process", "schedule_wakeup", "start_task", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "watch_terminal", "close_terminal", "read_crash_log", "add_skill", "notes"]
 # Skills: the home project's skills/, account-wide (~/.agents/skills, ~/.claude/skills), and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
@@ -78,6 +78,7 @@ type = "agent"
 agent = "code_explore"
 # Several searches asked for in one turn run at the same time
 read_only = true
+background = true
 description = "Hand a search to a fast, cheap agent: find where something is or how it works across many files, and get a short report with file:line references. Read-only. Several explore calls in one turn run at the same time, so split a broad survey into separate questions. Use it to keep your own context for decisions; read files yourself when you already know which."
 
 [tool.delegate]
@@ -85,12 +86,26 @@ type = "agent"
 agent = "code_worker"
 # Each call runs in its own temporary git worktree (in parallel when several are asked in one turn) and applies its changes back
 isolation = "worktree"
+background = true
 description = "Hand a well-defined change to a cheaper agent that edits files in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and their changes are applied back to the workspace automatically (conflicts are reported with the patch). The lead's check runs the full test suite afterwards, so workers shouldn't count on running ignored-folder tools like .venv. Say exactly what to change and where."
 
 [tool.review]
 type = "agent"
 agent = "code_review"
+background = true
 description = "Have a careful reviewer read the current changes (git diff) against the request and report real problems: bugs, missed requirements, broken conventions. Read-only. Use it before finishing a change of more than a few lines."
+
+[tool.helper_result]
+type = "function"
+function = "functions/code.helper_result"
+
+[tool.stop_helper]
+type = "function"
+function = "functions/code.stop_helper"
+
+[tool.message_helper]
+type = "function"
+function = "functions/code.message_helper"
 
 [tool.read_file]
 type = "function"

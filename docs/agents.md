@@ -227,6 +227,8 @@ The other agent starts from the task alone, with its own model, prompt and tools
 
 Set `isolation = "worktree"` on an agent tool to run each call in a detached temporary git worktree snapshotted from the current working tree (including uncommitted edits and untracked files). When the sub-agent finishes, its diff is applied back to the workspace automatically behind a lock; if a patch conflicts, the conflict and diff are returned in the tool result so the caller can resolve it.
 
+Set `background = true` on an agent tool to expose a `background` parameter to the model. When called with `background=true`, the helper runs on its own thread with the caller's context copied (workspace, budget, asking, inbox) and returns a helper ID immediately (`h1`, `h2`, ...). Use `helper_result(id, wait=...)` to collect the answer, `message_helper(id, text)` to steer a running helper, and `stop_helper(id)` to cancel it. Read-only helpers that outlive the caller's reply deliver their answer later through the task inbox (counting toward automatic caps and shown in `/watchers`); outstanding worktree helpers are waited for before the caller's step finishes so their changes apply to the workspace cleanly.
+
 ### Vector memory tools
 
 `vector_lookup` (search a memory) and `memory_write` (save to one) give the model direct access to a vector memory. See [Memory](memory.md#tools).

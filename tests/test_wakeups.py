@@ -708,3 +708,24 @@ def test_notify_on_cancelled_with_task_inbox(tmp_path, monkeypatch):
         assert delivered == []
     finally:
         shell_mod.stop_all()
+
+
+def test_background_process_ids_are_monotonic(tmp_path, monkeypatch):
+    """Stopping an earlier background process must not cause the next ID to collide with a running one."""
+    from code_tools import shell as shell_mod
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(shell_mod, "_approved", {"python3"})
+    monkeypatch.setattr(shell_mod, "_process_seq", 0)
+    try:
+        out1 = shell_mod.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
+        out2 = shell_mod.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
+        assert out1.startswith("Started p1 ")
+        assert out2.startswith("Started p2 ")
+        shell_mod.stop_process("p1")
+        out3 = shell_mod.run_command("python3 -c 'import time; time.sleep(5)'", background=True)
+        assert out3.startswith("Started p3 ")
+        assert "p2" in shell_mod._processes
+        assert "p3" in shell_mod._processes
+    finally:
+        shell_mod.stop_all()

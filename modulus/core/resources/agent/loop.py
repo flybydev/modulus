@@ -253,7 +253,7 @@ class Agent:
         # Called with {"event": "tool", ...} as tools run, so a chat can show what's happening
         self.on_event: Callable[[dict[str, Any]], None] | None = None
         # Set while a request runs; once it's set, the agent stops at the next model call, tool or token
-        self.cancel = None
+        self.cancel: threading.Event | None = None
         # How many agents up the chain handed this one its task (0: a flow step runs it), and their names,
         # so an agent tool can't hand a task to an agent that's waiting on it (a loop)
         self.depth = 0
@@ -439,9 +439,13 @@ class Agent:
         same system prompt, so the provider's prompt cache still covers everything before it.
         """
         self.busy = True
+        self._background_helpers: list[Any] = []
         try:
             return self._message(input_text, injected_prompt, session_id, query, save, timeout, resume)
         finally:
+            from modulus.core.resources.agent.helpers import on_caller_done
+            on_caller_done(self._background_helpers, emit=self.on_event, cancel=self.cancel)
+            self._background_helpers = []
             self.busy = False
 
     def _message(self, input_text: str, injected_prompt: str | None, session_id: str | None,

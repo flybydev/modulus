@@ -117,6 +117,9 @@ def verify_agent_tools(project: Project) -> list[str]:
             isolation = tool.params.get("isolation")
             if isolation not in (None, "", "worktree"):
                 problems.append(f"{where} has unknown isolation '{isolation}': use 'worktree' or omit it")
+            bg = tool.params.get("background")
+            if bg is not None and not isinstance(bg, bool):
+                problems.append(f"{where} 'background' must be true or false")
 
     def chain(start: str) -> list[str] | None:
         """A path of agent tools from start back to start, if there is one."""
