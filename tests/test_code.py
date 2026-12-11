@@ -1164,9 +1164,16 @@ def test_list_terminals_lists_panes_with_programs_without_approval(repo, monkeyp
                 ]
             })
         if args[1:5] == ["block", "call", "-b", "block:self-1"]:
-            return 0, json.dumps({"foreground": {"name": "modulus", "pid": 100}})
+            return 0, json.dumps({
+                "foreground": {
+                    "name": "Python",
+                    "script": "/opt/homebrew/bin/modulus",
+                    "cwd": "/Users/micky/Documents/modulus",
+                    "pid": 100,
+                }
+            })
         if args[1:5] == ["block", "call", "-b", "block:other-2"]:
-            return 0, json.dumps({"foreground": {"name": "claude", "pid": 200}})
+            return 0, json.dumps({"foreground": {"name": "claude", "cwd": "/tmp/other", "pid": 200}})
         if args[1:5] == ["block", "call", "-b", "block:err-3"]:
             return 1, "not found"
         return 1, "unexpected"
@@ -1179,8 +1186,8 @@ def test_list_terminals_lists_panes_with_programs_without_approval(repo, monkeyp
     lines = out.splitlines()
     assert len(lines) == 3
     assert "block:self-1" in lines[0] and "label='lead'" in lines[0] and "window=window:w1" in lines[0]
-    assert "program=modulus" in lines[0] and "(this pane)" in lines[0]
-    assert "block:other-2" in lines[1] and "program=claude" in lines[1] and "(this pane)" not in lines[1]
+    assert "program=modulus" in lines[0] and "cwd=/Users/micky/Documents/modulus" in lines[0] and "(this pane)" in lines[0]
+    assert "block:other-2" in lines[1] and "program=claude" in lines[1] and "cwd=/tmp/other" in lines[1] and "(this pane)" not in lines[1]
     assert "block:err-3" in lines[2] and "program=unknown" in lines[2]
 
 

@@ -56,6 +56,7 @@ class Task:
     doing: str = ""
     result: str | None = None
     error: str | None = None
+    inbox: Any = None
 
 
 class TaskManager:
@@ -171,6 +172,8 @@ class TaskManager:
             if task.status in ("running", "waiting"):
                 return False
             del self.tasks[task_id]
+            if task.inbox is not None:
+                task.inbox.cancel_all(close=True)
             if self.focused == task_id:
                 ids = sorted(self.tasks)
                 below = [i for i in ids if i < task_id]

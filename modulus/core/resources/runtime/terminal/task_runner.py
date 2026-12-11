@@ -412,8 +412,12 @@ class TaskRunnerMixin:
                 p_ctx: Any,
             ):
                 def _run() -> None:
+                    from modulus.core.resources.inbox import with_inbox
+
+                    p_inbox = self._ensure_task_inbox(p_task) if self._on_inbox_deliver is not None else None
+
                     def _invoke() -> None:
-                        with asking(p_ask), steering(p_drain, p_task.steer_now):
+                        with asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox):
                             deployment.resume(rec_id, p_act.on_event, p_event)
 
                     try:

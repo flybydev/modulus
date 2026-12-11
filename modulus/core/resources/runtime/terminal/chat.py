@@ -85,6 +85,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         self._last_esc_at: float = 0.0
         self._in_legacy_loop: bool = False
         self._textual_app: Any = None
+        self._on_inbox_deliver: Any = None
 
     @property
     def _in_watch(self) -> bool:
@@ -324,6 +325,23 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
         return _Proxy()
 
+    def _ensure_task_inbox(self, task: Task) -> Any:
+        from modulus.core.resources.inbox import TaskInbox
+
+        if task.inbox is None:
+            task.inbox = TaskInbox(lambda msg, t=task: self._deliver_automatic(t, msg))
+        return task.inbox
+
+    def _deliver_automatic(self, task: Task, text: str) -> None:
+        hook = None
+        with self._input_lock:
+            if task.id not in self.tasks.tasks:
+                return
+            task.queued.append(text)
+            hook = self._on_inbox_deliver
+        if hook is not None:
+            hook(task)
+
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
         from modulus.core.resources.human import NoOneToAsk
@@ -478,11 +496,14 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             elif kind == "turn":
                 task.doing = "thinking"
 
+        from modulus.core.resources.inbox import with_inbox
+
         ask = self._make_task_asker(task)
         drain = lambda: self._drain_task_interjections(task)  # noqa: E731
+        inbox = self._ensure_task_inbox(task) if self._on_inbox_deliver is not None else None
         task.steer_now.clear()
         try:
-            with asking(ask), steering(drain, task.steer_now):
+            with asking(ask), steering(drain, task.steer_now), with_inbox(inbox):
                 deployment.push(self.node, text, task.session_id, on_event, event)
         finally:
             task.activity = None

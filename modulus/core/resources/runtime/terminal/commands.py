@@ -61,6 +61,8 @@ class CommandsMixin:
                 out = self._task_console(target)
                 if target is not None:
                     target.session_id = new_sid
+                    if target.inbox is not None:
+                        target.inbox.cancel_all()
                 if target is None or target.id == 1:
                     self.session_id = new_sid
                     ws = os.environ.get("MODULUS_CWD") or os.getcwd()

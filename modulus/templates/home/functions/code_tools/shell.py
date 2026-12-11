@@ -537,9 +537,13 @@ def run_command(command: Annotated[str, "The command line"],
                 = COMMAND_TIMEOUT,
                 background: Annotated[bool, "Start it and return at once, for something that keeps running (a dev "
                                             "server, a watcher): read its output with read_process, stop it with "
-                                            "stop_process"] = False) -> str:
+                                            "stop_process"] = False,
+                notify: Annotated[bool, "When background=true, automatically wake this task with the exit code and "
+                                        "last 30 lines when the process exits (interactive terminal only)"] = False) -> str:
     if not command.strip():
         raise ValueError("the command is empty")
+    if notify and not background:
+        raise ValueError("notify=true requires background=true")
     rule = denied_by(command)
     if rule:
         raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
@@ -554,7 +558,7 @@ def run_command(command: Annotated[str, "The command line"],
             raise ValueError(refused)
     command = with_coauthor(command)
     if background:
-        return _start_background(command)
+        return _start_background(command, notify=notify)
     seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
     try:
         use_sandbox = (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
@@ -597,14 +601,29 @@ def _note_reads(command: str) -> None:
 BACKGROUND_OUTPUT = 200000
 
 
-def _start_background(command: str) -> str:
+def _start_background(command: str, notify: bool = False) -> str:
     import atexit
     import threading
 
-    process = subprocess.Popen(sandboxed(command, workspace()), cwd=workspace(), stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace",
-                               start_new_session=True,
-                               env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1"})
+    inbox = None
+    unregister = None
+    gen = None
+    cancel_notify = threading.Event()
+    if notify:
+        from modulus.core.resources.inbox import require_inbox
+
+        inbox = require_inbox()
+        unregister, gen = inbox.register(cancel_notify.set)
+
+    try:
+        process = subprocess.Popen(sandboxed(command, workspace()), cwd=workspace(), stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace",
+                                   start_new_session=True,
+                                   env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1"})
+    except Exception:
+        if unregister is not None:
+            unregister()
+        raise
     if not _processes:
         atexit.register(stop_all)
     pid = f"p{len(_processes) + 1}"
@@ -623,12 +642,76 @@ def _start_background(command: str) -> str:
     entry["reader"] = threading.Thread(target=read, daemon=True)
     entry["reader"].start()
     _processes[pid] = entry
+
+    if notify and inbox is not None and unregister is not None:
+        def _watch_exit() -> None:
+            try:
+                while process.poll() is None:
+                    if cancel_notify.wait(0.1):
+                        return
+                entry["reader"].join(timeout=1.0)
+                if cancel_notify.is_set():
+                    return
+                code = process.returncode
+                tail = "".join(entry["output"][-30:]).rstrip()
+                tail_text = _clip_middle(tail, 4000) if tail else "(no output)"
+                msg = f"[automatic] background {pid} ({command}) exited {code}; last 30 lines:\n{tail_text}"
+                inbox.deliver(msg, generation=gen)
+            finally:
+                unregister()
+
+        threading.Thread(target=_watch_exit, daemon=True).start()
+
     time.sleep(0.5)
     first = _new_output(entry)
     status = "running" if process.poll() is None else f"exited with code {process.returncode}"
-    return (f"Started {pid} in the background ({status}): {command}\n"
+    notify_note = " Will notify this task automatically when it exits." if notify else ""
+    return (f"Started {pid} in the background ({status}): {command}{notify_note}\n"
             f"{_clip_middle(first, 4000) if first else '(no output yet)'}\n"
             f"read_process(\"{pid}\") shows what it prints next; stop_process(\"{pid}\") stops it.")
+
+
+@function("Schedule an automatic wake-up for this task after a delay, so you can end your reply now and be woken "
+          "later to check on something (a build, a session, a server). Only available in an interactive terminal "
+          "session; cancelled automatically on /new, task dismiss, or quit.")
+def schedule_wakeup(
+    seconds: Annotated[float, "Delay in seconds before delivering the wake-up (must be > 0, at most 86400)"],
+    note: Annotated[str, "Short note reminding yourself what to check or do when woken up"],
+) -> str:
+    import threading
+
+    from modulus.core.resources.inbox import require_inbox
+
+    delay = float(seconds)
+    if delay <= 0 or delay > 86400:
+        raise ValueError("seconds must be > 0 and at most 86400")
+    cleaned = note.strip()
+    if not cleaned:
+        raise ValueError("note must not be empty")
+    inbox = require_inbox()
+    cancelled = threading.Event()
+    unregister_ref: list = []
+
+    def _fire() -> None:
+        try:
+            if cancelled.is_set():
+                return
+            inbox.deliver(f"[automatic] wake-up: {cleaned}", generation=gen)
+        finally:
+            if unregister_ref:
+                unregister_ref[0]()
+
+    timer = threading.Timer(delay, _fire)
+    timer.daemon = True
+
+    def _cancel() -> None:
+        cancelled.set()
+        timer.cancel()
+
+    unregister, gen = inbox.register(_cancel)
+    unregister_ref.append(unregister)
+    timer.start()
+    return f"Scheduled wake-up in {delay:g}s: {cleaned}"
 
 
 def _new_output(entry: dict) -> str:

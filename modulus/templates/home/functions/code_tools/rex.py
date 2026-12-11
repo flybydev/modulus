@@ -38,32 +38,41 @@ REX_DIRECTIONS = ("right", "left", "above", "below")
 _WATCH_POLL_INTERVAL = 0.5
 
 
-def _pane_program(rex: str, block_id: str) -> str:
-    """Best-effort foreground program name for a Rex pane via `rex block call -b <id> process`."""
+def _pane_info(rex: str, block_id: str) -> tuple[str, str]:
+    """Best-effort (program, cwd) for a Rex pane via `rex block call -b <id> process`."""
     code, output = _run([rex, "block", "call", "-b", block_id, "process"], timeout=10)
     if code != 0 or not output.strip():
-        return "unknown"
+        return "unknown", ""
     try:
         data = json.loads(output)
     except ValueError:
-        return "unknown"
+        return "unknown", ""
     if not isinstance(data, dict):
-        return "unknown"
-    fg = data.get("foreground")
-    if isinstance(fg, dict):
-        name = fg.get("name") or fg.get("argv0")
-        if name:
-            return str(name)
-    child = data.get("child")
-    if isinstance(child, dict):
-        name = child.get("name") or child.get("argv0")
-        if name:
-            return str(name)
-    return "unknown"
+        return "unknown", ""
+    program = ""
+    cwd = ""
+    for key in ("foreground", "child"):
+        entry = data.get(key)
+        if not isinstance(entry, dict):
+            continue
+        if not program:
+            script = entry.get("script")
+            if isinstance(script, str) and script.strip():
+                program = os.path.basename(script.strip())
+            else:
+                name = entry.get("name") or entry.get("argv0")
+                if name:
+                    program = str(name)
+        if not cwd:
+            raw_cwd = entry.get("cwd")
+            if isinstance(raw_cwd, str) and raw_cwd.strip():
+                cwd = raw_cwd.strip()
+    return program or "unknown", cwd
 
 
-@function("List every pane in the current Rex terminal session with its block ID, label, window ID, and "
-          "foreground program. Does not read screen contents, so no approval is needed.", read_only=True)
+@function("List every pane in the current Rex terminal session with its block ID, label, window ID, "
+          "foreground program, and working directory. Does not read screen contents, so no approval is needed.",
+          read_only=True)
 def list_terminals() -> str:
     rex = _rex_available()
     if not rex:
@@ -88,9 +97,10 @@ def list_terminals() -> str:
             continue
         label = str(blk.get("label") or "")
         window_id = str(blk.get("window_id") or "")
-        program = _pane_program(rex, block_id)
+        program, cwd = _pane_info(rex, block_id)
+        cwd_part = f"  cwd={cwd}" if cwd else ""
         marker = " (this pane)" if current and block_id == current else ""
-        lines.append(f"{block_id}  label={label!r}  window={window_id}  program={program}{marker}")
+        lines.append(f"{block_id}  label={label!r}  window={window_id}  program={program}{cwd_part}{marker}")
     return "\n".join(lines) if lines else "(no Rex panes found)"
 
 def _rex_available() -> str | None:

@@ -227,6 +227,7 @@ class ModulusTerminalApp(App[bool]):
         self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
         self._last_reflow_width: int = 0
         self._transcript_gen: int = 0
+        chat._on_inbox_deliver = self._on_inbox_deliver
 
     @property
     def _worker_busy(self) -> bool:
@@ -340,6 +341,8 @@ class ModulusTerminalApp(App[bool]):
         self.set_interval(0.08, self._tick)
 
     def on_unmount(self) -> None:
+        self._cancel_all_inboxes()
+        self.chat._on_inbox_deliver = None
         self.chat.console = self._orig_console
         self.chat._textual_app = None
 
@@ -597,6 +600,7 @@ class ModulusTerminalApp(App[bool]):
                 if t.event is not None:
                     t.event.cancel.set()
         self._cancel_all_questions()
+        self._cancel_all_inboxes()
         self.exit(True)
 
     def _focus_task_on_main(self, task_id: int) -> bool:
@@ -881,8 +885,50 @@ class ModulusTerminalApp(App[bool]):
         self._interrupted_at = now
         self.write_transcript(Text("  Press Ctrl+C again to quit", style="dim"))
 
+    @staticmethod
+    def _format_queued_transcript(text: str) -> Text:
+        from modulus.core.resources.inbox import is_automatic
+
+        lines = text.splitlines() or [text]
+        if is_automatic(text):
+            return Text("auto> " + "\n      ".join(lines), style="dim cyan")
+        return Text("> " + "\n  ".join(lines), style="bold")
+
+    def _on_inbox_deliver(self, task: Any) -> None:
+        """Dispatch a queued automatic wake-up if ``task`` is idle and has no open question."""
+        from modulus.core.resources.runtime.terminal.task import _TaskConsole
+
+        next_text: str | None = None
+        with self.chat._input_lock:
+            if self._user_quit:
+                return
+            if task.id not in self.chat.tasks.tasks:
+                return
+            if task.id in self._busy_tasks or task.questions:
+                return
+            if task.queued:
+                next_text = task.queued.popleft()
+        try:
+            self.post_message(self._RefreshBottom())
+        except Exception:
+            pass
+        if next_text is not None:
+            if next_text.strip():
+                _TaskConsole(self.chat, task).print(self._format_queued_transcript(next_text))
+            expanded = self.chat._pastes.expand(next_text).strip()
+            self._dispatch_text(expanded, task=task)
+
+    def _cancel_all_inboxes(self) -> None:
+        chat = getattr(self, "chat", None)
+        if chat is None:
+            return
+        for t in list(chat.tasks.tasks.values()):
+            if getattr(t, "inbox", None) is not None:
+                t.inbox.cancel_all(close=True)
+
     async def action_quit(self) -> None:
         """Mark Ctrl+Q as an intentional user quit so session-resume cleanup runs."""
+        self._cancel_all_inboxes()
         self._begin_quit()
 
     def _handle_question_key(self, event: events.Key) -> None:
@@ -961,8 +1007,7 @@ class ModulusTerminalApp(App[bool]):
                     queued_text = target.queued.popleft()
             if queued_text is not None:
                 if queued_text.strip():
-                    q_lines = queued_text.splitlines() or [queued_text]
-                    self.write_transcript(Text("> " + "\n  ".join(q_lines), style="bold"))
+                    self.write_transcript(self._format_queued_transcript(queued_text))
                 expanded_q = chat._pastes.expand(queued_text).strip()
                 self._refresh_bottom()
                 self._dispatch_text(expanded_q, task=target)
@@ -985,6 +1030,7 @@ class ModulusTerminalApp(App[bool]):
             self.open_dashboard()
             return
         if text.lower() in ("/quit", "/exit", "/q"):
+            self._cancel_all_inboxes()
             self._request_quit()
             return
 
@@ -1012,14 +1058,13 @@ class ModulusTerminalApp(App[bool]):
                 # Drain any messages queued on this task while its turn was running
                 while True:
                     with self.chat._input_lock:
-                        if target.status == "stopped":
+                        if target.status == "stopped" or target.questions:
                             break
                         next_text = target.queued.popleft() if target.queued else None
                     if next_text is None:
                         break
                     if next_text.strip():
-                        q_lines = next_text.splitlines() or [next_text]
-                        _TaskConsole(self.chat, target).print(Text("> " + "\n  ".join(q_lines), style="bold"))
+                        _TaskConsole(self.chat, target).print(self._format_queued_transcript(next_text))
                     expanded = self.chat._pastes.expand(next_text).strip()
                     if not _invoke_handle(expanded):
                         self._user_quit = True
@@ -1031,7 +1076,7 @@ class ModulusTerminalApp(App[bool]):
                     self._busy_tasks.discard(target.id)
                     if target.status == "running":
                         target.status = "idle"
-                    if not self._user_quit and target.status != "stopped" and target.queued:
+                    if not self._user_quit and target.status != "stopped" and not target.questions and target.queued:
                         next_queued = target.queued.popleft()
                 try:
                     self.post_message(self._RefreshBottom())
@@ -1039,8 +1084,7 @@ class ModulusTerminalApp(App[bool]):
                     pass
                 if next_queued is not None:
                     if next_queued.strip():
-                        q_lines = next_queued.splitlines() or [next_queued]
-                        _TaskConsole(self.chat, target).print(Text("> " + "\n  ".join(q_lines), style="bold"))
+                        _TaskConsole(self.chat, target).print(self._format_queued_transcript(next_queued))
                     expanded = self.chat._pastes.expand(next_queued).strip()
                     self._dispatch_text(expanded, task=target)
 
