@@ -282,6 +282,41 @@ def test_ui_contract_command_approval(size, monkeypatch):
 
 
 @pytest.mark.parametrize("size", SIZES)
+def test_ui_contract_long_command_approval(size, monkeypatch):
+    w, h = size
+    shell_mod = _load_home_code_tool_module("shell")
+    monkeypatch.setattr(shell_mod, "workspace", lambda: pathlib.Path("/workspace"))
+    monkeypatch.setattr(shell_mod, "_approved", set())
+    body = "\n".join(f"line {i:02d} of the generated script" for i in range(1, 61))
+    command = f"python3 - <<'EOF'\n{body}\nEOF"
+    question, choices = _capture_approval_prompt(lambda: shell_mod.run_command(command))
+
+    async def _run():
+        chat = _make_contract_chat(w, h)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause(0.1)
+            chat.tasks.current.questions.append({
+                "question": question,
+                "choices": choices,
+                "event": threading.Event(),
+                "answer": None,
+            })
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+            screen = _export_screen_text(app)
+            assert "press 1-" in screen and "1. " in screen
+            assert "more lines (ctrl+o to view all)" in screen
+            _assert_golden(f"long_command_approval_{w}x{h}.txt", screen)
+            await pilot.press("ctrl+o")
+            await pilot.pause(0.05)
+            log_text = "\n".join(strip.text for strip in app.query_one("#transcript").lines)
+            assert "line 30 of the generated script" in log_text
+
+    _run_with_timeout(_run)
+
+
+@pytest.mark.parametrize("size", SIZES)
 def test_ui_contract_rex_approval(size, monkeypatch):
     w, h = size
     rex_mod = _load_home_code_tool_module("rex")
