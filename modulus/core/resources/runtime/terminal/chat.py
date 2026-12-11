@@ -406,7 +406,16 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             task = self.tasks.tasks.get(target_id)
         if task is None:
             raise ValueError(f"unknown task #{target_id}")
-        self._ensure_task_inbox(task)
+        inbox = self._ensure_task_inbox(task)
+        if inbox._closed:
+            raise ValueError("session is closing")
+        reason = inbox.check_auto_limit()
+        if reason is not None:
+            if inbox.mark_paused_notified():
+                _TaskConsole(self, task).print(
+                    Text(f"  automatic wake-ups paused: {reason}; /watchers to see them", style="yellow")
+                )
+            raise ValueError(f"automatic wake-ups paused: {reason}")
         formatted = format_session_message(sender, text)
         self._deliver_automatic(task, formatted)
         return target_id
@@ -414,6 +423,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
     def _session_bus_tasks(self) -> list[dict[str, Any]]:
         with self._input_lock:
             return [{"id": t.id, "title": t.title} for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)]
+
+    def _notify_session_bus_tasks(self) -> None:
+        app = getattr(self, "_textual_app", None)
+        bus = getattr(app, "_session_bus", None) if app is not None else None
+        if bus is not None:
+            bus.update_tasks(self._session_bus_tasks())
 
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
@@ -470,6 +485,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)
             ]
         record_session(dep_name, ws, self.session_id, snippet=snippet, tasks=task_list)
+        self._notify_session_bus_tasks()
 
     def run_request(self, task: Task, text: str):
         """Run one request for any task (focused or background) through the unified path."""

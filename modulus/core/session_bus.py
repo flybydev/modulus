@@ -15,6 +15,7 @@ from __future__ import annotations
 import errno
 import json
 import os
+import re
 import socket
 import threading
 import time
@@ -37,7 +38,8 @@ def format_session_message(from_info: dict[str, Any] | None, text: str) -> str:
     """Prefix a received inter-session message so it is clearly marked as external data."""
     sender = from_info if isinstance(from_info, dict) else {}
     raw_session = sender.get("session")
-    short_id = str(raw_session).strip()[:8] if raw_session else "unknown"
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "", str(raw_session))[:8] if raw_session else ""
+    short_id = cleaned or "unknown"
     raw_task = sender.get("task")
     if isinstance(raw_task, int) and not isinstance(raw_task, bool) and raw_task > 0:
         prefix = f"[from session {short_id} task #{raw_task}]"
@@ -340,11 +342,24 @@ def send_session_message(
         "text": text,
     }
     raw = (json.dumps(payload) + "\n").encode("utf-8")
+    if len(raw) - 1 > MAX_MESSAGE_BYTES:
+        return {"ok": False, "error": f"message exceeds {MAX_MESSAGE_BYTES} byte limit"}
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
         s.connect(str(sock_path))
-        s.sendall(raw)
+        try:
+            s.sendall(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            reply_raw, err = _read_json_line(s, max_bytes=MAX_MESSAGE_BYTES)
+            if err is None and reply_raw is not None:
+                try:
+                    data = json.loads(reply_raw.decode("utf-8"))
+                    if isinstance(data, dict):
+                        return data
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    pass
+            return {"ok": False, "error": "connection closed by peer"}
         try:
             s.shutdown(socket.SHUT_WR)
         except OSError:

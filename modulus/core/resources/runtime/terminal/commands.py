@@ -68,6 +68,9 @@ class CommandsMixin:
                     self.session_id = new_sid
                     ws = os.environ.get("MODULUS_CWD") or os.getcwd()
                     record_session(self.deployment.name, ws, self.session_id)
+                    app = getattr(self, "_textual_app", None)
+                    if app is not None and hasattr(app, "_restart_session_bus"):
+                        app._restart_session_bus()
                     out.print(Text("  New conversation", style="dim"))
                 else:
                     out.print(Text(f"  New conversation for task #{target.id}", style="dim"))
@@ -407,6 +410,8 @@ class CommandsMixin:
         clean = " ".join(name.split())[:60]
         if target is not None:
             target.title = clean
+        if hasattr(self, "_notify_session_bus_tasks"):
+            self._notify_session_bus_tasks()
         if target is None or target.id == 1:
             ws = os.environ.get("MODULUS_CWD") or os.getcwd()
             record_session(self.deployment.name, ws, self.session_id)

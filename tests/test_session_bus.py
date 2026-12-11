@@ -327,3 +327,124 @@ def test_session_message_waits_while_question_is_open(
             assert bus_ran.is_set()
 
     asyncio.run(_run())
+
+
+def test_session_message_waits_for_running_background_task(short_home, monkeypatch):
+    """A session message to a running background task must queue, not start a concurrent turn."""
+    home = short_home
+    monkeypatch.setenv("MODULUS_HOME", str(home))
+    ran: list[str] = []
+
+    def reply(text, *args, **kwargs):
+        ran.append(text)
+        return "ok"
+
+    chat = make_chat(reply)
+    chat.session_id = "live-chat-bg"
+    t2 = chat.tasks.new("bg work")
+    t2.status = "running"
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            res = send_session_message(
+                "live-chat-bg",
+                "queued while running",
+                to_task=t2.id,
+                from_info={"session": "peer-2222", "task": 1},
+                home=home,
+            )
+            assert res == {"ok": True, "task": t2.id}
+            await asyncio.sleep(0.2)
+            assert ran == []
+            assert len(t2.queued) == 1
+
+    asyncio.run(_run())
+
+
+def test_registry_updates_task_titles_and_new_rotates_bus(short_home, monkeypatch):
+    """list_live_sessions() reflects /rename title updates and /new rotates the socket to the new session_id."""
+    home = short_home
+    monkeypatch.setenv("MODULUS_HOME", str(home))
+    chat = make_chat(lambda text, *a, **kw: "ok")
+    chat.session_id = "live-chat-titles"
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            chat.rename_command("my renamed task")
+            live = list_live_sessions(home=home)
+            assert len(live) == 1
+            assert live[0]["tasks"][0]["title"] == "my renamed task"
+
+            old_sid = chat.session_id
+            chat.handle("/new")
+            new_sid = chat.session_id
+            assert new_sid != old_sid
+            live_after = list_live_sessions(home=home)
+            assert [s["session_id"] for s in live_after] == [new_sid]
+
+    asyncio.run(_run())
+
+
+def test_session_message_respects_automatic_cap(short_home, monkeypatch):
+    """Once automatic turns are capped, session messages return an error instead of ok=True."""
+    home = short_home
+    monkeypatch.setenv("MODULUS_HOME", str(home))
+    chat = make_chat(lambda text, *a, **kw: "ok")
+    chat.session_id = "live-chat-cap"
+    t1 = chat.tasks.tasks.get(1)
+    assert t1 is not None
+    inbox = chat._ensure_task_inbox(t1)
+    inbox.max_turns_per_hour = 1
+    inbox.record_auto_turn(0.0)
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            res = send_session_message(
+                "live-chat-cap",
+                "should be capped",
+                to_task=1,
+                from_info={"session": "peer-3333", "task": 1},
+                home=home,
+            )
+            assert res["ok"] is False
+            assert "paused" in res["error"].lower()
+
+    asyncio.run(_run())
+
+
+def test_no_socket_in_legacy_loop_or_api_deployment(short_home, monkeypatch):
+    """Legacy TerminalChat.loop() and non-interactive deployments must not create session bus sockets."""
+    home = short_home
+    monkeypatch.setenv("MODULUS_HOME", str(home))
+
+    chat = make_chat(lambda text, *a, **kw: "ok")
+    chat.session_id = "legacy-chat"
+    monkeypatch.setattr(chat, "read", lambda: None)
+    chat._loop()
+    assert list_live_sessions(home=home) == []
+    assert not (live_dir(home) / "legacy-chat.sock").exists()
+
+
+def test_oversized_large_payload_and_sender_sanitization(short_home, monkeypatch):
+    """A 512 KB payload returns a clear size-limit error (not Broken pipe) and sender IDs are sanitized."""
+    home = short_home
+    monkeypatch.setenv("MODULUS_HOME", str(home))
+    assert format_session_message({"session": "ab]\n[cd1234", "task": 2}, "hi") == "[from session abcd1234 task #2] hi"
+
+    server = SessionBusServer(
+        session_id="big-test",
+        deployment="code",
+        folder=str(home),
+        on_message=lambda to_task, sender, text: 1,
+        home=home,
+    )
+    server.start()
+    try:
+        res = send_session_message("big-test", "x" * (512 * 1024), home=home)
+        assert res["ok"] is False
+        assert "byte limit" in res["error"].lower()
+    finally:
+        server.stop()

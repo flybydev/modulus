@@ -376,6 +376,10 @@ class ModulusTerminalApp(App[bool]):
         if bus is not None:
             bus.stop()
 
+    def _restart_session_bus(self) -> None:
+        self._stop_session_bus()
+        self._start_session_bus()
+
     def on_resize(self, event: events.Resize) -> None:
         if event.size.width != self._last_reflow_width:
             self._last_reflow_width = event.size.width
@@ -924,24 +928,43 @@ class ModulusTerminalApp(App[bool]):
             return Text("auto> " + "\n      ".join(lines), style="dim cyan")
         return Text("> " + "\n  ".join(lines), style="bold")
 
+    class _InboxDeliver(Message):
+        def __init__(self, task: Any) -> None:
+            super().__init__()
+            self.task = task
+
     def _on_inbox_deliver(self, task: Any) -> None:
+        """Marshal inbox delivery onto the Textual main thread."""
+        msg = self._InboxDeliver(task)
+        if getattr(self, "is_running", False):
+            try:
+                self.post_message(msg)
+                return
+            except Exception:
+                return
+        self.on_modulus_terminal_app__inbox_deliver(msg)
+
+    def on_modulus_terminal_app__inbox_deliver(self, message: _InboxDeliver) -> None:
         """Dispatch a queued automatic wake-up if ``task`` is idle and has no open question."""
         from modulus.core.resources.runtime.terminal.task import _TaskConsole
 
+        task = message.task
         next_text: str | None = None
         with self.chat._input_lock:
-            if self._user_quit:
+            if self._user_quit or getattr(self, "_quit_confirm", None) is not None:
                 return
             if task.id not in self.chat.tasks.tasks:
                 return
-            if task.id in self._busy_tasks or task.questions:
+            if (
+                task.id in self._busy_tasks
+                or task.status in ("running", "waiting")
+                or (task.thread is not None and task.thread.is_alive())
+                or task.questions
+            ):
                 return
             if task.queued:
                 next_text = task.queued.popleft()
-        try:
-            self.post_message(self._RefreshBottom())
-        except Exception:
-            pass
+        self._refresh_bottom()
         if next_text is not None:
             if next_text.strip():
                 _TaskConsole(self.chat, task).print(self._format_queued_transcript(next_text))
