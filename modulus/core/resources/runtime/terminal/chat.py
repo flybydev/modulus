@@ -454,6 +454,39 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         self._deliver_automatic(task, formatted)
         return target_id
 
+    ATTACH_COMMANDS = frozenset({"/new", "/compact", "/undo", "/rewind", "/budget", "/watchers",
+                                 "/cost", "/profile", "/hooks", "/parallel"})
+
+    def deliver_attached_input(self, task_id: int, text: str) -> None:
+        """Input typed in an attached viewer: the person's own input (not session data), marked as attached.
+
+        Only plain text and an allow-list of commands are accepted; stop is `/parallel stop #id`.
+        """
+        from modulus.core.resources.runtime.terminal.textual_app import AttachedText
+
+        app = self._textual_app
+        text = text.strip()
+        if app is None or not text:
+            raise ValueError("nothing to deliver")
+        if text.startswith("!"):
+            raise ValueError("shell escapes are not allowed from an attached viewer")
+        if text.startswith("/") and text.split()[0].lower() not in self.ATTACH_COMMANDS:
+            raise ValueError(f"command not allowed from an attached viewer: {text.split()[0]}")
+        with self._input_lock:
+            task = self.tasks.tasks.get(task_id)
+            if task is None:
+                raise ValueError(f"unknown task #{task_id}")
+            busy = task.id in app._busy_tasks or task.status in ("running", "waiting")
+            if busy:
+                task.queued.append(AttachedText(text))
+        if busy:
+            hook = self._on_inbox_deliver
+            if hook is not None:
+                hook(task)
+            return
+        _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
+        app._dispatch_text(text, task=task)
+
     def _session_bus_tasks(self) -> list[dict[str, Any]]:
         with self._input_lock:
             return [{"id": t.id, "title": t.title} for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)]
@@ -481,7 +514,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             focused = self.tasks.focused
             items = {t.id: list(t.transcript[-200:]) for t in self.tasks.tasks.values()}
         transcripts = {str(k): [self.render_ansi(i, width) for i in v] for k, v in items.items()}
-        return {"tasks": self._attach_tasks(), "focused": focused,
+        app = self._textual_app
+        questions = app.pending_question_infos() if app is not None else []
+        return {"tasks": self._attach_tasks(), "focused": focused, "questions": questions,
                 "transcript": transcripts.get(str(focused), []), "transcripts": transcripts}
 
     def publish_attach(self, message: dict[str, Any]) -> None:

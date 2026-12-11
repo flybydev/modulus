@@ -760,3 +760,117 @@ def test_chat_attach_snapshot_renders_transcript():
     assert snap["focused"] == task.id
     assert snap["transcript"] == ["a line"]
     assert snap["tasks"][0]["id"] == task.id
+
+
+def _attach_live(chat, home, monkeypatch, sid):
+    monkeypatch.setenv("MODULUS_HOME", str(home))
+    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
+    chat.session_id = sid
+
+
+def _wait_for(pred, tries=100):
+    async def _w():
+        for _ in range(tries):
+            if pred():
+                return True
+            await asyncio.sleep(0.05)
+        return False
+    return _w()
+
+
+def test_attached_question_race_both_orders(short_home: Path, monkeypatch: pytest.MonkeyPatch):
+    from modulus.core.resources.human import ask_user
+
+    answers: list[str] = []
+    opened = threading.Event()
+
+    def responder(text: str) -> str:
+        opened.set()
+        answers.append(ask_user("Pick", ["a", "b"]))
+        return "done"
+
+    chat = make_chat(responder=responder)
+    _attach_live(chat, short_home, monkeypatch, "live-chat-race")
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            for order in ("attached_first", "local_first"):
+                answers.clear()
+                opened.clear()
+                app._dispatch_text("go")
+                assert await _wait_for(lambda: chat.tasks.current.questions)
+                conn = AttachConnection("live-chat-race", home=short_home)
+                try:
+                    qs = conn.snapshot["questions"]
+                    assert len(qs) == 1
+                    qid = qs[0]["id"]
+                    if order == "attached_first":
+                        conn.answer(qid, "a")
+                        assert await _wait_for(lambda: answers)
+                        app._resolve_pending_question("b")
+                    else:
+                        assert app._resolve_pending_question("b") is True
+                        conn.answer(qid, "a")
+                        await asyncio.sleep(0.3)
+                finally:
+                    conn.close()
+                assert await _wait_for(lambda: answers)
+                assert answers == ["a" if order == "attached_first" else "b"]
+                assert not chat.tasks.current.questions
+                assert await _wait_for(lambda: chat.tasks.current.status != "running")
+
+    asyncio.run(_run())
+
+
+def test_attached_input_is_own_input_with_marker(short_home: Path, monkeypatch: pytest.MonkeyPatch):
+    seen: list[str] = []
+    chat = make_chat(responder=lambda t: (seen.append(t), "ok")[1])
+    _attach_live(chat, short_home, monkeypatch, "live-chat-input")
+    calls: list[object] = []
+    monkeypatch.setattr(chat, "deliver_session_message",
+                        lambda *a, **k: calls.append(a), raising=False)
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            conn = AttachConnection("live-chat-input", home=short_home)
+            try:
+                conn.send_input(1, "hello from afar")
+                assert await _wait_for(lambda: seen)
+            finally:
+                conn.close()
+            assert seen == ["hello from afar"]
+            assert not is_automatic(seen[0])
+            lines = [str(o) for o in chat.tasks.current.transcript]
+            assert any("> hello from afar" in ln and "[attached]" in ln for ln in lines)
+            assert calls == []
+
+    asyncio.run(_run())
+
+
+def test_attached_input_allows_only_listed_commands(short_home: Path, monkeypatch: pytest.MonkeyPatch):
+    chat = make_chat()
+    _attach_live(chat, short_home, monkeypatch, "live-chat-cmds")
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            for bad in ("/quit", "/exit", "!ls", "/model x"):
+                with pytest.raises(ValueError):
+                    chat.deliver_attached_input(1, bad)
+            with pytest.raises(ValueError):
+                chat.deliver_attached_input(99, "hi")
+            conn = AttachConnection("live-chat-cmds", home=short_home)
+            try:
+                conn.send_input(1, "/quit")
+                msg = None
+                for m in conn.messages():
+                    if m.get("type") == "error":
+                        msg = m
+                        break
+                assert msg and "not allowed" in msg["error"]
+            finally:
+                conn.close()
+
+    asyncio.run(_run())

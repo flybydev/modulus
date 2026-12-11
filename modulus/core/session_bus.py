@@ -184,6 +184,7 @@ class _AttachClient:
         self.queue: queue.Queue[Any] = queue.Queue(maxsize=size)
         self.dropped = False
         self.done = threading.Event()
+        self.gone = threading.Event()
 
 
 class SessionBusServer:
@@ -201,7 +202,11 @@ class SessionBusServer:
         max_bytes: int = MAX_MESSAGE_BYTES,
         snapshot: Callable[[], dict[str, Any]] | None = None,
         attach_queue_size: int = ATTACH_QUEUE_SIZE,
+        on_input: Callable[[int, str], None] | None = None,
+        on_answer: Callable[[str, str], bool] | None = None,
     ) -> None:
+        self._on_input = on_input
+        self._on_answer = on_answer
         self._snapshot = snapshot
         self._attach_queue_size = attach_queue_size
         self._clients: list[_AttachClient] = []
@@ -315,7 +320,58 @@ class SessionBusServer:
         with self._clients_lock:
             return len(self._clients)
 
-    def _serve_attach(self, conn: socket.socket) -> None:
+    def _read_client(self, conn: socket.socket, client: _AttachClient) -> None:
+        """Interactive attach: handle `input` and `answer` lines from the viewer until it leaves."""
+        buf = b""
+        while not self._stop.is_set() and not client.done.is_set():
+            try:
+                readable, _, _ = select.select([conn], [], [], 0.25)
+                if not readable:
+                    continue
+                chunk = conn.recv(65536)
+            except (OSError, ValueError):
+                break
+            if not chunk:
+                break
+            buf += chunk
+            if len(buf) > self.max_bytes * 2:
+                break
+            while b"\n" in buf:
+                line, _, buf = buf.partition(b"\n")
+                reply = self._handle_attach_request(line)
+                if reply is not None:
+                    with contextlib.suppress(queue.Full):
+                        client.queue.put_nowait((json.dumps(reply) + "\n").encode("utf-8"))
+        client.gone.set()
+
+    def _handle_attach_request(self, line: bytes) -> dict[str, Any] | None:
+        try:
+            req = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return {"type": "error", "error": "invalid JSON"}
+        if not isinstance(req, dict):
+            return {"type": "error", "error": "request must be a JSON object"}
+        kind = req.get("type")
+        text = req.get("text")
+        if not isinstance(text, str):
+            return {"type": "error", "error": "text must be a string"}
+        try:
+            if kind == "input":
+                task = req.get("task")
+                if not isinstance(task, int) or isinstance(task, bool) or self._on_input is None:
+                    return {"type": "error", "error": "invalid input request"}
+                self._on_input(task, text)
+                return None
+            if kind == "answer":
+                qid = req.get("id")
+                if not isinstance(qid, str) or self._on_answer is None:
+                    return {"type": "error", "error": "invalid answer request"}
+                return {"type": "answer_result", "id": qid, "accepted": bool(self._on_answer(qid, text))}
+        except Exception as exc:
+            return {"type": "error", "error": str(exc)}
+        return {"type": "error", "error": f"unknown request type: {kind!r}"}
+
+    def _serve_attach(self, conn: socket.socket, interactive: bool = False) -> None:
         client = _AttachClient(self._attach_queue_size)
         # Subscribe before the snapshot so nothing between the two is lost
         with self._clients_lock:
@@ -333,6 +389,9 @@ class SessionBusServer:
             if not self._send(conn, (json.dumps(snap, default=str) + "\n").encode("utf-8")):
                 return
             conn.settimeout(_CLIENT_TIMEOUT_SECONDS)
+            if interactive:
+                threading.Thread(target=self._read_client, args=(conn, client), daemon=True,
+                                 name=f"attach-read-{self.session_id[:8]}").start()
             while True:
                 if client.dropped:
                     self._send(conn, self._closed("dropped: this client could not keep up"))
@@ -341,7 +400,7 @@ class SessionBusServer:
                     item = client.queue.get(timeout=0.25)
                 except queue.Empty:
                     # A detached client is noticed here, so idle ones don't linger
-                    if self._peer_gone(conn):
+                    if client.gone.is_set() if interactive else self._peer_gone(conn):
                         return
                     if self._stop.is_set():
                         self._send(conn, self._closed("the session ended"))
@@ -442,7 +501,7 @@ class SessionBusServer:
                 _send_json_line(conn, {"ok": False, "error": "request must be a JSON object"})
                 return
             if req.get("attach") is True:
-                self._serve_attach(conn)
+                self._serve_attach(conn, interactive=req.get("interactive") is True)
                 return
             to_task = req.get("to_task")
             if to_task is not None and (not isinstance(to_task, int) or isinstance(to_task, bool) or to_task < 1):
@@ -591,13 +650,16 @@ def find_live_session(prefix: str, home: Path | None = None) -> tuple[dict[str, 
 class AttachConnection:
     """A read-only client of a live session: ``snapshot`` first, then ``messages()`` until it closes."""
 
-    def __init__(self, session_id: str, home: Path | None = None, timeout: float = _CLIENT_TIMEOUT_SECONDS) -> None:
+    def __init__(self, session_id: str, home: Path | None = None, timeout: float = _CLIENT_TIMEOUT_SECONDS,
+                 interactive: bool = True) -> None:
         sock_path = _resolve_socket_path(session_id, home=home)
+        self._send_lock = threading.Lock()
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.settimeout(timeout)
         try:
             self._sock.connect(str(sock_path))
-            self._sock.sendall(b'{"attach": true}\n')
+            hello = {"attach": True, "interactive": interactive}
+            self._sock.sendall((json.dumps(hello) + "\n").encode("utf-8"))
             self._buf = b""
             first = self._read_line()
         except OSError:
@@ -636,6 +698,18 @@ class AttachConnection:
             yield msg
             if msg.get("type") == "closed":
                 return
+
+    def _send(self, payload: dict[str, Any]) -> None:
+        with self._send_lock:
+            self._sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+
+    def send_input(self, task_id: int, text: str) -> None:
+        """Type `text` into a task as the person's own input (plain text or an allowed command)."""
+        self._send({"type": "input", "task": task_id, "text": text})
+
+    def answer(self, question_id: str, text: str) -> None:
+        """Answer a pending question; an `answer_result` message says whether this answer won."""
+        self._send({"type": "answer", "id": question_id, "text": text})
 
     def close(self) -> None:
         with contextlib.suppress(OSError):

@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import threading
 import time
+import uuid
 from collections import deque
 from typing import Any
 
@@ -173,6 +174,10 @@ class _TextualConsoleProxy:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._base, name)
+
+
+class AttachedText(str):
+    """Input that came from an attached viewer; the transcript line says so."""
 
 
 class ModulusTerminalApp(App[bool]):
@@ -365,6 +370,8 @@ class ModulusTerminalApp(App[bool]):
             on_message=self.chat.deliver_session_message,
             tasks=self.chat._session_bus_tasks(),
             snapshot=self.chat.attach_snapshot,
+            on_input=self.chat.deliver_attached_input,
+            on_answer=self.answer_question,
         )
         try:
             server.start()
@@ -510,12 +517,17 @@ class ModulusTerminalApp(App[bool]):
     def request_user_answer(self, asked: dict[str, Any], task_id: int | None = None) -> None:
         """Queue an ask_user prompt on its task (shown in the dock when that task is focused)."""
         tid = task_id if task_id is not None else asked.get("task_id")
+        asked.setdefault("id", uuid.uuid4().hex[:8])
+        asked.setdefault("answered", False)
         with self._question_lock:
             q = self._task_questions_for(tid)
             if tid is None or tid == self.chat.tasks.focused:
                 if not q:
                     self._question_buf = ""
             q.append(asked)
+        chat = getattr(self, "chat", None)
+        if chat is not None:
+            chat.publish_attach({"type": "question", **self._question_info(asked, tid)})
         if threading.get_ident() == self._main_thread_id:
             self._refresh_bottom()
         else:
@@ -524,19 +536,52 @@ class ModulusTerminalApp(App[bool]):
             except Exception:
                 pass
 
-    def _resolve_pending_question(self, answer: str) -> None:
-        """Answer the focused task's current question and advance to its next queued question."""
+    @staticmethod
+    def _question_info(asked: dict[str, Any], task_id: int | None) -> dict[str, Any]:
+        return {"id": asked.get("id"), "task_id": task_id, "question": asked.get("question", ""),
+                "choices": asked.get("choices")}
+
+    def pending_question_infos(self) -> list[dict[str, Any]]:
+        """Unanswered questions of every task, for the attach snapshot."""
+        with self._question_lock:
+            tasks = list(self.chat.tasks.tasks.values())
+            return [self._question_info(a, t.id) for t in tasks for a in t.questions if not a.get("answered")]
+
+    def answer_question(self, question_id: str, text: str) -> bool:
+        """Answer a specific question by id (from an attached viewer). False if it was already answered."""
+        with self._question_lock:
+            found = next((a for t in self.chat.tasks.tasks.values() for a in t.questions
+                          if a.get("id") == question_id), None)
+        if found is None:
+            return False
+        return self._resolve_pending_question(text, asked=found)
+
+    def _resolve_pending_question(self, answer: str, asked: dict[str, Any] | None = None) -> bool:
+        """Answer a question (default: the focused task's current one); whoever gets there first wins.
+
+        Returns False when the question was already answered, so two answerers can't collide.
+        """
         confirm_quit: bool | None = None
         with self._question_lock:
-            if getattr(self, "_quit_confirm", None) is not None:
+            if asked is None and getattr(self, "_quit_confirm", None) is not None:
                 self._quit_confirm = None
                 self._question_buf = ""
                 confirm_quit = answer.strip().lower() in ("yes", "y")
             else:
-                q = self._task_questions()
-                if not q:
-                    return
-                asked = q.popleft()
+                if asked is None:
+                    q = self._task_questions()
+                    if not q:
+                        return False
+                    asked = q[0]
+                if asked.get("answered"):
+                    return False
+                asked["answered"] = True
+                chat = getattr(self, "chat", None)
+                holders = [t.questions for t in chat.tasks.tasks.values()] if chat is not None else []
+                holders.append(self._task_questions_for(asked.get("task_id")))
+                for held in holders:
+                    if asked in held:
+                        held.remove(asked)
                 asked["answer"] = answer
                 self._question_buf = ""
         if confirm_quit is not None:
@@ -544,9 +589,18 @@ class ModulusTerminalApp(App[bool]):
                 self._begin_quit()
             else:
                 self._refresh_bottom()
-            return
+            return True
         asked["done"].set()
-        self._refresh_bottom()
+        if getattr(self, "chat", None) is not None:
+            self.chat.publish_attach({"type": "question_answered", "id": asked.get("id")})
+        if threading.get_ident() == self._main_thread_id:
+            self._refresh_bottom()
+        else:
+            try:
+                self.post_message(self._RefreshBottom())
+            except Exception:
+                pass
+        return True
 
     def cancel_task_questions(self, task_id: int) -> None:
         """Remove any queued questions belonging to task_id and refresh the bottom dock."""
@@ -958,7 +1012,10 @@ class ModulusTerminalApp(App[bool]):
         lines = text.splitlines() or [text]
         if is_automatic(text):
             return Text("auto> " + "\n      ".join(lines), style="dim cyan")
-        return Text("> " + "\n  ".join(lines), style="bold")
+        line = Text("> " + "\n  ".join(lines), style="bold")
+        if isinstance(text, AttachedText):
+            line.append("  [attached]", style="dim")
+        return line
 
     class _InboxDeliver(Message):
         def __init__(self, task: Any) -> None:
