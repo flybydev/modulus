@@ -367,38 +367,55 @@ def test_ui_contract_help_output(size):
 
 @pytest.mark.parametrize("size", SIZES)
 def test_ui_contract_watchers_output(size):
+    from modulus.core.resources.inbox import with_inbox, with_spawner
+
     w, h = size
+    shell_mod = _load_home_code_tool_module("shell")
 
     async def _run():
         chat = _make_contract_chat(w, h)
+        chat._save_session_tasks = lambda: None  # type: ignore[method-assign]
+        stop_worker = threading.Event()
+        chat.run_request = lambda _task, _prompt: stop_worker.wait(5.0)  # type: ignore[method-assign]
         t1 = chat.tasks.current
         t1.title = "main task"
         t1.inbox = TaskInbox(lambda _item: None)
-        t1.inbox.register(
-            kind="timer",
-            label="check build status",
-            fire_at=FIXED_NOW + 90.0,
-            cancel_fn=lambda: None,
-            every=90.0,
-            restored=True,
-        )
-        t1.inbox.register(
-            kind="notify",
-            label="pytest -q",
-            fire_at=None,
-            cancel_fn=lambda: None,
-        )
-        t2 = chat.tasks.new("monitor deploy")
-        t2.status = "running"
-        t2.started = FIXED_NOW - 20.0
-        t2.started_by_task = 1
+        started_pids: list[str] = []
+        try:
+            with (
+                with_inbox(t1.inbox),
+                with_spawner(chat._make_task_spawner(t1)),
+                asking(lambda *_args, **_kwargs: "yes"),
+            ):
+                shell_mod.schedule_wakeup(90, "check build status", every=90)
+                started = shell_mod.run_command(
+                    "sleep 30",
+                    background=True,
+                    notify=True,
+                    notify_on="ERROR",
+                )
+                first_line = started.splitlines()[0]
+                if " (" in first_line:
+                    started_pids.append(first_line.split()[1])
+                shell_mod.start_task("watch deploy", title="monitor deploy")
 
-        app = ModulusTerminalApp(chat)
-        async with app.run_test(size=size) as pilot:
-            await pilot.pause(0.1)
-            chat.handle("/watchers")
-            await pilot.pause(0.05)
-            _assert_golden(f"watchers_output_{w}x{h}.txt", _export_screen_text(app))
+            t2 = chat.tasks.tasks[2]
+            t2.started = FIXED_NOW - 20.0
+
+            app = ModulusTerminalApp(chat)
+            async with app.run_test(size=size) as pilot:
+                await pilot.pause(0.1)
+                chat.handle("/watchers")
+                await pilot.pause(0.05)
+                _assert_golden(f"watchers_output_{w}x{h}.txt", _export_screen_text(app))
+        finally:
+            stop_worker.set()
+            t1.inbox.cancel_all(close=True)
+            for pid in started_pids:
+                try:
+                    shell_mod.stop_process(pid)
+                except ValueError:
+                    pass
 
     _run_with_timeout(_run)
 
