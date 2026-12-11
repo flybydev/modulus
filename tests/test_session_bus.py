@@ -29,7 +29,9 @@ from modulus.core.resources.runtime.terminal.chat import TerminalChat
 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 from modulus.core.session_bus import (
     MAX_MESSAGE_BYTES,
+    AttachConnection,
     SessionBusServer,
+    find_live_session,
     format_session_message,
     list_live_sessions,
     live_dir,
@@ -653,3 +655,108 @@ def test_sessions_command_marks_live_sessions(short_home, monkeypatch):
     dead_line = next(line for line in printed if "dead-mark-2" in line)
     assert "[live]" in live_line
     assert "[live]" not in dead_line
+
+
+# --- attach stream (read-only mirror) ---
+
+
+def _attach_server(home: Path, **kw) -> SessionBusServer:
+    server = SessionBusServer(
+        session_id="att-1234", deployment="code", folder=str(home), on_message=lambda *a: 1,
+        tasks=[{"id": 1, "title": "main"}], home=home,
+        snapshot=lambda: {"tasks": [{"id": 1, "title": "main", "status": "idle"}], "focused": 1,
+                          "transcript": ["hello"]}, **kw)
+    server.start()
+    return server
+
+
+def test_attach_snapshot_and_live_events_for_several_clients(short_home: Path):
+    server = _attach_server(short_home)
+    try:
+        a = AttachConnection("att-1234", home=short_home)
+        b = AttachConnection("att-1234", home=short_home)
+        assert a.snapshot["session_id"] == "att-1234"
+        assert a.snapshot["folder"] == str(short_home)
+        assert a.snapshot["transcript"] == ["hello"]
+        assert a.snapshot["tasks"][0]["status"] == "idle"
+        assert _wait_until(lambda: server.attached == 2)
+        server.publish({"type": "event", "task": 1, "event": {"event": "reply", "text": "hi"}})
+        assert next(a.messages())["event"] == {"event": "reply", "text": "hi"}
+        assert next(b.messages())["task"] == 1
+        # detaching one client leaves the session and the other client alone
+        a.close()
+        assert _wait_until(lambda: server.attached == 1)
+        server.publish({"type": "tasks", "tasks": []})
+        assert next(b.messages())["type"] == "tasks"
+        b.close()
+    finally:
+        server.stop()
+
+
+def test_attach_socket_is_owner_only_and_oversize_is_refused(short_home: Path):
+    server = _attach_server(short_home)
+    try:
+        path = live_dir(short_home) / "att-1234.sock"
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(str(path))
+        s.sendall(b'{"attach": true, "pad": "' + b"x" * (MAX_MESSAGE_BYTES + 10) + b'"}\n')
+        reply = b""
+        try:
+            while b"\n" not in reply:
+                chunk = s.recv(4096)
+                if not chunk:
+                    break
+                reply += chunk
+        except OSError:
+            pass
+        s.close()
+        assert b'"snapshot"' not in reply
+        assert server.attached == 0
+    finally:
+        server.stop()
+
+
+def test_slow_client_is_dropped_without_blocking_publish(short_home: Path):
+    server = _attach_server(short_home, attach_queue_size=4)
+    try:
+        conn = AttachConnection("att-1234", home=short_home)  # never reads
+        assert _wait_until(lambda: server.attached == 1)
+        start = time.monotonic()
+        for i in range(2000):
+            server.publish({"type": "line", "task": 1, "ansi": "x" * 5000})
+        assert time.monotonic() - start < 2.0
+        assert _wait_until(lambda: server.attached == 0)
+        conn.close()
+    finally:
+        server.stop()
+
+
+def test_session_end_closes_clients_with_message(short_home: Path):
+    server = _attach_server(short_home)
+    conn = AttachConnection("att-1234", home=short_home)
+    assert _wait_until(lambda: server.attached == 1)
+    server.stop()
+    last = list(conn.messages())[-1]
+    assert last["type"] == "closed" and "ended" in last["message"]
+    conn.close()
+
+
+def test_find_live_session_by_prefix(short_home: Path):
+    server = _attach_server(short_home)
+    try:
+        entry, _ = find_live_session("att-", home=short_home)
+        assert entry is not None and entry["session_id"] == "att-1234"
+        assert find_live_session("zzz", home=short_home)[0] is None
+    finally:
+        server.stop()
+
+
+def test_chat_attach_snapshot_renders_transcript():
+    chat = make_chat()
+    task = chat.tasks.current
+    task.transcript.append("a line")
+    snap = chat.attach_snapshot()
+    assert snap["focused"] == task.id
+    assert snap["transcript"] == ["a line"]
+    assert snap["tasks"][0]["id"] == task.id

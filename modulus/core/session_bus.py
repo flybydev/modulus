@@ -8,6 +8,12 @@ Each interactive terminal chat listens on ``<MODULUS_HOME>/.modulus/live/<sessio
 (folder 0700, socket 0600) and writes a small ``<session_id>.json`` registry entry next to it.
 Other local sessions can discover live chats and send one-line JSON messages without typing
 into a terminal pane.
+
+A client can also attach (``{"attach": true}``): it gets one snapshot line (session id, folder, tasks,
+the focused task's recent transcript as ANSI text), then a live stream of JSON lines: ``event``
+messages carry the same progress events the terminal chat, chat page and traces use, ``tasks``
+messages the task list. Each client has a bounded queue, so one that can't keep up is dropped
+instead of slowing the session. Attaching is read-only and detaching never affects the session.
 """
 
 from __future__ import annotations
@@ -17,7 +23,9 @@ import contextvars
 import errno
 import json
 import os
+import queue
 import re
+import select
 import socket
 import stat
 import threading
@@ -30,6 +38,10 @@ MAX_MESSAGE_BYTES = 32 * 1024
 _MAX_UNIX_PATH_BYTES = 100  # macOS sun_path limit is 104 bytes including NUL
 _ACCEPT_POLL_SECONDS = 0.2
 _CLIENT_TIMEOUT_SECONDS = 5.0
+# What the attach stream sends: a line above this is skipped, and a client reads up to it
+MAX_STREAM_BYTES = 1024 * 1024
+ATTACH_QUEUE_SIZE = 512
+_CLOSE = object()
 
 _session_context: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "modulus_session_context",
@@ -167,6 +179,13 @@ def _send_json_line(conn: socket.socket, payload: dict[str, Any]) -> None:
         pass
 
 
+class _AttachClient:
+    def __init__(self, size: int) -> None:
+        self.queue: queue.Queue[Any] = queue.Queue(maxsize=size)
+        self.dropped = False
+        self.done = threading.Event()
+
+
 class SessionBusServer:
     """Unix-socket listener and registry entry for one interactive terminal chat."""
 
@@ -180,7 +199,13 @@ class SessionBusServer:
         tasks: list[dict[str, Any]] | None = None,
         home: Path | None = None,
         max_bytes: int = MAX_MESSAGE_BYTES,
+        snapshot: Callable[[], dict[str, Any]] | None = None,
+        attach_queue_size: int = ATTACH_QUEUE_SIZE,
     ) -> None:
+        self._snapshot = snapshot
+        self._attach_queue_size = attach_queue_size
+        self._clients: list[_AttachClient] = []
+        self._clients_lock = threading.Lock()
         self.session_id = session_id
         self.deployment = deployment
         self.folder = folder
@@ -264,7 +289,108 @@ class SessionBusServer:
         )
         self._thread.start()
 
+    def publish(self, message: dict[str, Any]) -> None:
+        """Send a message to every attached client. Never blocks: a client whose queue is full is dropped."""
+        with self._clients_lock:
+            clients = list(self._clients)
+        if not clients:
+            return
+        try:
+            raw = (json.dumps(message, default=str) + "\n").encode("utf-8")
+        except (TypeError, ValueError):
+            return
+        if len(raw) > MAX_STREAM_BYTES:
+            return
+        for client in clients:
+            try:
+                client.queue.put_nowait(raw)
+            except queue.Full:
+                client.dropped = True
+                with self._clients_lock:
+                    if client in self._clients:
+                        self._clients.remove(client)
+
+    @property
+    def attached(self) -> int:
+        with self._clients_lock:
+            return len(self._clients)
+
+    def _serve_attach(self, conn: socket.socket) -> None:
+        client = _AttachClient(self._attach_queue_size)
+        # Subscribe before the snapshot so nothing between the two is lost
+        with self._clients_lock:
+            self._clients.append(client)
+        try:
+            snap: dict[str, Any] = {}
+            if self._snapshot is not None:
+                try:
+                    snap = self._snapshot()
+                except Exception as exc:
+                    _send_json_line(conn, {"ok": False, "error": f"snapshot failed: {exc}"})
+                    return
+            snap = {"ok": True, "type": "snapshot", "session_id": self.session_id, "folder": self.folder,
+                    "deployment": self.deployment, **snap}
+            if not self._send(conn, (json.dumps(snap, default=str) + "\n").encode("utf-8")):
+                return
+            conn.settimeout(_CLIENT_TIMEOUT_SECONDS)
+            while True:
+                if client.dropped:
+                    self._send(conn, self._closed("dropped: this client could not keep up"))
+                    return
+                try:
+                    item = client.queue.get(timeout=0.25)
+                except queue.Empty:
+                    # A detached client is noticed here, so idle ones don't linger
+                    if self._peer_gone(conn):
+                        return
+                    if self._stop.is_set():
+                        self._send(conn, self._closed("the session ended"))
+                        return
+                    continue
+                if item is _CLOSE:
+                    self._send(conn, self._closed("the session ended"))
+                    return
+                if not self._send(conn, item):
+                    return
+        finally:
+            with self._clients_lock:
+                if client in self._clients:
+                    self._clients.remove(client)
+            client.done.set()
+
+    @staticmethod
+    def _peer_gone(conn: socket.socket) -> bool:
+        try:
+            readable, _, _ = select.select([conn], [], [], 0)
+            if not readable:
+                return False
+            # Attach is read-only: anything the client sends is ignored, EOF means it left
+            return conn.recv(4096) == b""
+        except (OSError, ValueError):
+            return True
+
+    @staticmethod
+    def _closed(message: str) -> bytes:
+        return (json.dumps({"type": "closed", "message": message}) + "\n").encode("utf-8")
+
+    @staticmethod
+    def _send(conn: socket.socket, raw: bytes) -> bool:
+        try:
+            conn.sendall(raw)
+            return True
+        except OSError:
+            return False
+
     def stop(self) -> None:
+        with self._clients_lock:
+            clients = list(self._clients)
+        for client in clients:
+            try:
+                client.queue.put_nowait(_CLOSE)
+            except queue.Full:
+                client.dropped = True
+        for client in clients:
+            client.done.wait(timeout=1.0)
         self._stop.set()
         sock = self._sock
         self._sock = None
@@ -314,6 +440,9 @@ class SessionBusServer:
                 return
             if not isinstance(req, dict):
                 _send_json_line(conn, {"ok": False, "error": "request must be a JSON object"})
+                return
+            if req.get("attach") is True:
+                self._serve_attach(conn)
                 return
             to_task = req.get("to_task")
             if to_task is not None and (not isinstance(to_task, int) or isinstance(to_task, bool) or to_task < 1):
@@ -444,3 +573,72 @@ def send_session_message(
             s.close()
         except OSError:
             pass
+
+
+def find_live_session(prefix: str, home: Path | None = None) -> tuple[dict[str, Any] | None, str]:
+    """Resolve a session id or unique prefix to a live registry entry, or explain why not."""
+    matches = [e for e in list_live_sessions(home) if str(e.get("session_id", "")).startswith(prefix)]
+    exact = [e for e in matches if e.get("session_id") == prefix]
+    if exact:
+        return exact[0], ""
+    if not matches:
+        return None, f"No live session matches '{prefix}'."
+    if len(matches) > 1:
+        return None, f"'{prefix}' matches {len(matches)} sessions; give more of the id."
+    return matches[0], ""
+
+
+class AttachConnection:
+    """A read-only client of a live session: ``snapshot`` first, then ``messages()`` until it closes."""
+
+    def __init__(self, session_id: str, home: Path | None = None, timeout: float = _CLIENT_TIMEOUT_SECONDS) -> None:
+        sock_path = _resolve_socket_path(session_id, home=home)
+        self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._sock.settimeout(timeout)
+        try:
+            self._sock.connect(str(sock_path))
+            self._sock.sendall(b'{"attach": true}\n')
+            self._buf = b""
+            first = self._read_line()
+        except OSError:
+            self.close()
+            raise
+        if first is None or not first.get("ok"):
+            self.close()
+            raise OSError((first or {}).get("error", "the session closed the connection"))
+        self.snapshot: dict[str, Any] = first
+        self._sock.settimeout(None)
+
+    def _read_line(self) -> dict[str, Any] | None:
+        while b"\n" not in self._buf:
+            if len(self._buf) > MAX_STREAM_BYTES:
+                return None
+            chunk = self._sock.recv(65536)
+            if not chunk:
+                return None
+            self._buf += chunk
+        line, _, self._buf = self._buf.partition(b"\n")
+        try:
+            data = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return {"type": "bad"}
+        return data if isinstance(data, dict) else {"type": "bad"}
+
+    def messages(self) -> Iterator[dict[str, Any]]:
+        """Yield stream messages; ends when the session closes or this client is closed."""
+        while True:
+            try:
+                msg = self._read_line()
+            except OSError:
+                return
+            if msg is None:
+                return
+            yield msg
+            if msg.get("type") == "closed":
+                return
+
+    def close(self) -> None:
+        with contextlib.suppress(OSError):
+            self._sock.shutdown(socket.SHUT_RDWR)
+        with contextlib.suppress(OSError):
+            self._sock.close()
