@@ -195,3 +195,27 @@ def test_detail_drops_before_files(rm, repo):
     assert shown(small) >= 5 and "def " not in small
     # at 1400 every file is still listed, with fewer signatures than the full map
     assert shown(tight) == 30 and 0 < tight.count("def ") < full.count("def ")
+
+
+def test_warm_call_does_not_rewrite_the_cache_when_files_are_skipped(rm, repo):
+    make(repo, {"a.py": "def alpha():\n    pass\n"})
+    (repo / "big.py").write_text("x = 1\n" + "# pad\n" * 100_000)
+    code("repo_map")()
+    cache = repo / ".modulus" / "repo_map.json"
+    before = cache.stat().st_mtime_ns
+    code("repo_map")()
+    assert cache.stat().st_mtime_ns == before
+
+
+def test_existing_modulus_gitignore_gets_the_cache_line(rm, repo):
+    (repo / ".modulus").mkdir()
+    (repo / ".modulus" / ".gitignore").write_text("permissions")
+    make(repo, {"a.py": "def alpha():\n    pass\n"})
+    code("repo_map")()
+    assert "repo_map.json" in (repo / ".modulus" / ".gitignore").read_text().splitlines()
+
+
+def test_brief_skips_a_cold_scan_of_a_big_repo(rm, repo, monkeypatch):
+    make(repo, {"a.py": "def alpha():\n    pass\n"})
+    monkeypatch.setattr(rm, "BRIEF_COLD_FILES", 0)
+    assert rm.repo_map_brief() == ""

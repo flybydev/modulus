@@ -76,7 +76,7 @@ SAFE_COMMANDS = {
     "modulus": lambda a: a[:1] and a[0] in ("verify", "show", "plan", "--help"),
 }
 
-RISKY_TOKENS = {">", ">>", "<", "<<", "&", "(", ")", ">|", "&>", "<(", ">("}
+RISKY_TOKENS = {">", ">>", "<", "<<", "<<<", "<>", "&", "(", ")", ">|", "&>", "<(", ">("}
 SEPARATORS = {"&&", "||", ";", "|", ";;"}
 
 
@@ -184,11 +184,103 @@ def save_rule(pattern: str) -> Path:
     return file
 
 
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)(\w+))")
+
+
+def _strip_heredocs(command: str) -> str | None:
+    """
+    The command without its here-documents: `<<WORD` and the body up to the closing WORD line are removed,
+    since the body is the program's input, not commands. None when one can't be read safely (no closing
+    line, or an unquoted WORD whose body would run `$(...)` or backticks).
+    """
+    out: list[str] = []
+    pending: list[tuple[str, bool, bool]] = []
+    quote = ""
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote:
+            out.append(c)
+            if c == "\\" and quote == '"' and i + 1 < n:
+                out.append(command[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(command[i:i + 2])
+            i += 2
+            continue
+        if c in "'\"":
+            quote = c
+        elif command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        elif command.startswith("<<", i):
+            m = _HEREDOC.match(command, i)
+            if not m:
+                return None
+            word = m.group(2) or m.group(3) or m.group(5)
+            pending.append((word, bool(m.group(1)), bool(m.group(2) or m.group(3) or m.group(4))))
+            out.append(" ")
+            i = m.end()
+            continue
+        elif c == "\n" and pending:
+            out.append(c)
+            i += 1
+            for word, tabs, quoted in pending:
+                body: list[str] = []
+                while True:
+                    if i >= n:
+                        return None
+                    end = command.find("\n", i)
+                    end = n if end == -1 else end
+                    line = command[i:end]
+                    i = end + 1
+                    if (line.lstrip("\t") if tabs else line) == word:
+                        break
+                    body.append(line)
+                if not quoted and any("$(" in line or "`" in line for line in body):
+                    return None
+            pending = []
+            continue
+        out.append(c)
+        i += 1
+    return None if pending else "".join(out)
+
+
+def _prepare(command: str) -> str | None:
+    """The command as it is checked: here-documents removed and the harmless 2>&1 and 2>/dev/null dropped."""
+    stripped = _strip_heredocs(command)
+    if stripped is None:
+        return None
+    return stripped.replace("2>&1", " ").replace("2>/dev/null", " ")
+
+
+def _redirect_target_ok(target: str, writing: bool) -> bool:
+    """A redirect target that is /dev/null or a plain path inside the workspace (never .git or .modulus)."""
+    if target == "/dev/null":
+        return True
+    if not target or any(c in target for c in "$`*?[~{\\") or target.startswith("-"):
+        return False
+    try:
+        root = workspace().resolve()
+        resolved = (root / target).resolve()
+        inside = resolved.relative_to(root)
+    except (OSError, ValueError):
+        return False
+    return not (writing and {".git", ".modulus"} & set(inside.parts))
+
+
 def _segments(command: str) -> list[list[str]] | None:
     """
     The command's parts between &&, ||, ;, | and line breaks, as tokens (None when it can't be split, or has
-    redirects). A line break outside quotes ends a command for the shell, so it ends a part here too; inside
-    quotes (a commit message's body) it's text.
+    a redirect to or from anywhere but /dev/null or a file in the workspace). A line break outside quotes ends
+    a command for the shell, so it ends a part here too; inside quotes (a commit message's body) it's text.
+    A part that only sets a variable to a literal value is dropped, and `$NAME` as a program becomes the value.
     """
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
@@ -198,10 +290,20 @@ def _segments(command: str) -> list[list[str]] | None:
     except ValueError:
         return None
     segments: list[list[str]] = [[]]
-    for token in tokens:
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
         # Punctuation runs together into one token: ";\n", "&&\n\n"
         if "\n" in token and (token.replace("\n", "") in SEPARATORS or not token.replace("\n", "")):
             segments.append([])
+            continue
+        if token in (">", ">>", "<"):
+            if i >= len(tokens) or not _redirect_target_ok(tokens[i], token != "<"):
+                return None
+            i += 1
+            if segments[-1] and segments[-1][-1].isdigit():
+                segments[-1].pop()
             continue
         if token in RISKY_TOKENS:
             return None
@@ -209,7 +311,30 @@ def _segments(command: str) -> list[list[str]] | None:
             segments.append([])
         else:
             segments[-1].append(token)
-    return [s for s in segments if s]
+    segments = [s for s in segments if s]
+    variables: dict[str, str] = {}
+    result: list[list[str]] = []
+    for seg in segments:
+        if all(ASSIGNMENT.match(t) for t in seg):
+            found: dict[str, str] = {}
+            for t in seg:
+                name, _, value = t.partition("=")
+                if name in SAFE_ENV:
+                    continue
+                # Only a literal path, and never a variable the environment already has (PATH, ...)
+                if name in os.environ or not re.fullmatch(r"[\w./+-]+", value):
+                    found = {}
+                    result.append(seg)    # kept as it is: it asks
+                    break
+                found[name] = value
+            else:
+                variables.update(found)
+            continue
+        head = re.fullmatch(r"\$(\w+)|\$\{(\w+)\}", seg[0])
+        if head and (head.group(1) or head.group(2)) in variables:
+            seg = [variables[head.group(1) or head.group(2)], *seg[1:]]
+        result.append(seg)
+    return result
 
 
 def denied_by(command: str) -> str | None:
@@ -217,7 +342,7 @@ def denied_by(command: str) -> str | None:
     _, deny = _rules()
     if not deny:
         return None
-    parts = [" ".join(seg) for seg in (_segments(command.replace("2>&1", " ")) or [])] + [command]
+    parts = [" ".join(seg) for seg in (_segments(_prepare(command) or "") or [])] + [command]
     return next((rule for rule in deny for part in parts if _matches(part, rule)), None)
 
 
@@ -435,6 +560,8 @@ def dangerous_reason(command: str, _depth: int = 0) -> str | None:
     """
     if _depth > 4:
         return None
+    # A here-document's body is the program's input; when it can't be read, the whole text is checked
+    command = _strip_heredocs(command) or command
     if _FORK_BOMB.search(command):
         return "looks like a fork bomb"
     if _RAW_DEVICE_WRITE.search(command):
@@ -458,8 +585,8 @@ def command_is_safe(command: str) -> bool:
     """True when every program in the command is one that runs without asking, with no redirects or substitution."""
     if dangerous_reason(command):
         return False
-    cleaned = command.replace("2>&1", " ").replace("2>/dev/null", " ")
-    if "`" in cleaned or "$(" in cleaned:
+    cleaned = _prepare(command)
+    if cleaned is None or "`" in cleaned or "$(" in cleaned:
         return False
     segments = _segments(cleaned)
     if segments is None:
@@ -474,8 +601,8 @@ def _unapproved_keys(command: str) -> list[str] | None:
     &&, ||, ; and |) that isn't allowed already. None when the command can't be split into such parts
     (redirects, substitution), so only this once can be approved.
     """
-    cleaned = command.replace("2>&1", " ").replace("2>/dev/null", " ")
-    if "`" in cleaned or "$(" in cleaned:
+    cleaned = _prepare(command)
+    if cleaned is None or "`" in cleaned or "$(" in cleaned:
         return None
     segments = _segments(cleaned)
     if not segments:
