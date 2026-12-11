@@ -1,5 +1,3 @@
-[title]); Alt+Left/Right or Down+Enter also switch
-  /parallel  list all tasks (/parallel), start a new task (/parallel <prompt>),
 focus one (/parallel #id), /parallel stop #id, /parallel clear
   /watchers  list notify watchers, scheduled wake-ups, and agent-started tasks
 (/watchers stop <id|all>)
@@ -13,6 +11,8 @@ session 20 (for this chat), /budget off
   /cost      what this chat has cost so far, by agent and by task
   /profile   list or switch [profile.<name>] from modulus.toml (/profile
 <name>, or /profile default; refused while a task is running)
+  /rewind    go back to an earlier request of the focused task: choose it, then
+take back the conversation, the files, or both
   /undo      take back the focused task's last request: agents forget it, and
 files it changed are put back (when the deployment can)
   /help      this list

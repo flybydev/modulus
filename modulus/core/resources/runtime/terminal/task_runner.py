@@ -482,6 +482,11 @@ class TaskRunnerMixin:
                 raw_parent = item.get("started_by_task")
                 started_by = int(raw_parent) if isinstance(raw_parent, int) else None
                 started_prompt = str(item.get("started_prompt") or "")
+                saved_requests = [
+                    {"started": float(r["started"]), "text": str(r.get("text") or "")}
+                    for r in item.get("requests") or []
+                    if isinstance(r, dict) and isinstance(r.get("started"), (int, float))
+                ]
                 if isinstance(item.get("watchers"), list) and item["watchers"]:
                     saved_watchers[tid] = item["watchers"]
                 if isinstance(item.get("auto_limits"), dict):
@@ -497,6 +502,8 @@ class TaskRunnerMixin:
                             existing.started_by_task = started_by
                         if started_prompt:
                             existing.started_prompt = started_prompt
+                        if saved_requests and not existing.requests:
+                            existing.requests = saved_requests
                     else:
                         self.tasks.tasks[tid] = Task(
                             id=tid,
@@ -505,6 +512,7 @@ class TaskRunnerMixin:
                             status="idle",
                             started_by_task=started_by,
                             started_prompt=started_prompt,
+                            requests=saved_requests,
                         )
 
         # 2. Scan run_store for records belonging to this session or its -pN tasks

@@ -105,6 +105,8 @@ class CommandsMixin:
                     self.delete_runs(text.split()[2:])
                 else:
                     self.print_runs()
+            elif command == "/rewind":
+                self.rewind_picker(task=target)
             elif command == "/undo":
                 self.undo(task=target)
             elif command == "/resume":
@@ -221,43 +223,90 @@ class CommandsMixin:
             self.console.print(Text(f"  {problem}", style="yellow"))
 
     def undo(self, task: Any = None) -> None:
+        """Take back the last request: its turns leave the memories and its file changes are put back."""
+        target = self._active_task(task)
+        requests = target.requests if target is not None else []
+        if not requests:
+            last = target.last if target is not None else self.last
+            if last is None and (target is None or target.id == 1):
+                last = self.last
+            if last is None:
+                self._task_console(target).print(Text("  Nothing to undo yet", style="dim"))
+                return
+            requests.append({"started": last.started, "text": "", "at": last.started})
+        self.rewind(target, len(requests) - 1, "both")
+
+    def rewind(self, task: Any, request_index: int, mode: str = "both") -> None:
         """
-        Take back the last request: its turns leave the conversation memories, and the terminal node's
-        `undo` function (a deployment's own, like code's, which puts changed files back) runs.
+        Go back to before the request at `request_index` of the task's list (and every later one).
+        mode is "both", "conversation" (agents forget the requests) or "code" (the terminal node's
+        `undo` function puts changed files back).
         """
         target = self._active_task(task)
         out = self._task_console(target)
-        last = target.last if target is not None else self.last
-        if last is None and (target is None or target.id == 1):
-            last = self.last
-        if last is None:
-            out.print(Text("  Nothing to undo yet", style="dim"))
+        requests = target.requests if target is not None else []
+        if not 0 <= request_index < len(requests):
+            out.print(Text("  Nothing to rewind to", style="dim"))
             return
         sid = target.session_id if target is not None else self.session_id
         deployment = self.deployment
-        since = last.started
-        node = deployment.config.nodes.get(self.node)
-        hook = node.params.get("undo") if node is not None else None
-        if hook:
-            from modulus.core.build import load_function
-            try:
-                said = load_function(str(hook))(since)
-                if said:
-                    out.print(Text("  " + str(said).replace("\n", "\n  ")))
-            except Exception as e:
-                out.print(Text(f"  Files weren't put back: {e}", style="yellow"))
-        forgotten = 0
-        seen = set()
-        for memories in deployment.memories.values():
-            for memory in memories.values():
-                if id(memory) not in seen and hasattr(memory, "forget_since"):
-                    seen.add(id(memory))
-                    forgotten += memory.forget_since(sid, since)
-        out.print(Text(f"  Forgot the last request ({forgotten} saved turn{'s' if forgotten != 1 else ''})", style="dim"))
-        if target is not None:
-            target.last = None
-        if target is None or target.id == 1:
-            self.last = None
+        since = float(requests[request_index]["started"])
+        if mode in ("both", "code"):
+            node = deployment.config.nodes.get(self.node)
+            hook = node.params.get("undo") if node is not None else None
+            if hook:
+                from modulus.core.build import load_function
+                try:
+                    said = load_function(str(hook))(since)
+                    if said:
+                        out.print(Text("  " + str(said).replace("\n", "\n  ")))
+                except Exception as e:
+                    out.print(Text(f"  Files weren't put back: {e}", style="yellow"))
+            elif mode == "code":
+                out.print(Text("  This deployment can't put files back", style="yellow"))
+        if mode in ("both", "conversation"):
+            forgotten = 0
+            seen = set()
+            for memories in deployment.memories.values():
+                for memory in memories.values():
+                    if id(memory) not in seen and hasattr(memory, "forget_since"):
+                        seen.add(id(memory))
+                        forgotten += memory.forget_since(sid, since)
+            n = len(requests) - request_index
+            what = "the last request" if n == 1 else f"{n} requests"
+            out.print(Text(f"  Forgot {what} ({forgotten} saved turn{'s' if forgotten != 1 else ''})", style="dim"))
+            del requests[request_index:]
+            if target is not None:
+                target.last = None
+            if target is None or target.id == 1:
+                self.last = None
+            self._save_session_tasks()
+
+    def rewind_picker(self, task: Any = None) -> None:
+        """/rewind: choose an earlier request, then what to take back."""
+        target = self._active_task(task)
+        out = self._task_console(target)
+        requests = target.requests if target is not None else []
+        if not requests:
+            out.print(Text("  Nothing to rewind yet", style="dim"))
+            return
+        labels = []
+        for r in reversed(requests):
+            first = (r.get("text") or "").strip().splitlines()[0:1]
+            when = time.strftime("%H:%M:%S", time.localtime(float(r["started"])))
+            labels.append(f"{when}  {(first[0] if first else '(request)')[:70]}")
+        modes = {"both": "both", "conversation only": "conversation", "code only": "code"}
+        try:
+            picked = self._choose(labels, allow_other=False)
+            if picked is None:
+                return
+            mode = self._choose(list(modes), allow_other=False)
+        except KeyboardInterrupt:
+            out.print(Text("  Rewind cancelled", style="dim"))
+            return
+        if mode not in modes:
+            return
+        self.rewind(target, len(requests) - 1 - labels.index(picked), modes[mode])
 
     def run_shell(self, command: str, timeout: float = 120.0, task: Any = None) -> None:
         """Run a shell command directly in the workspace without a model turn (!command)."""

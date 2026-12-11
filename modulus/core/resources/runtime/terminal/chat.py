@@ -565,6 +565,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                         "turn_times": inbox_state.get("auto_turn_times", []),
                         "cost": inbox_state.get("auto_cost", 0.0),
                     }
+            if t.requests:
+                entry["requests"] = t.requests[-50:]
             task_list.append(entry)
         record_session(dep_name, ws, self.session_id, snippet=snippet, tasks=task_list)
         self._notify_session_bus_tasks()
@@ -604,6 +606,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         with self._input_lock:
             if not task.title:
                 task.title = _clip_title(text)
+            task.requests.append({"started": event.started, "text": text.strip()[:200]})
+            del task.requests[:-50]
             task.status = "running"
             task.event = event
             task.started = time.monotonic()

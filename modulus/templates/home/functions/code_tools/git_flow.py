@@ -14,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
+from code_tools import rewind
 from code_tools.state import (
     TEST_TIMEOUT,
     _baseline,
@@ -624,6 +625,7 @@ def baseline(text: str, ctx) -> str:
     if stopped():
         return json.dumps({"route": route, "tests_before_the_change": "cancelled"})
     _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked(), "at": time.time()}
+    rewind.begin_request(_baseline[root]["at"])
     if not stopped():
         static = _run_static_checks()
         _baseline[root]["check_findings"] = static["findings"]
@@ -872,33 +874,14 @@ def changes_since_baseline() -> tuple[str | None, list[str], int]:
 def undo(since: float) -> str:
     """
     /undo in the terminal chat: put the files back as they were before the last request, if it was one
-    that could change them (from the baseline's snapshot), and delete files it created.
+    that could change them, and delete files it created. Only the files those requests changed are
+    touched (see rewind.py); `since` may reach back several requests.
     """
-    root = workspace()
-    before = _baseline.get(root)
-    if not before or before.get("at", 0) < since:
+    said = rewind.restore(since)
+    if not said:
         return "The last request didn't change files (it was a question), so there's nothing to put back."
-    snapshot = before.get("snapshot")
-    if not snapshot:
-        raise ValueError("this workspace isn't a git repository, so the files from before can't be put back")
-    changed = [f for f in _run(["git", "diff", "--name-only", snapshot], 30)[1].splitlines() if f]
-    new_files = sorted(set(_untracked()) - set(before.get("untracked", [])))
-    if not changed and not new_files:
-        _baseline.pop(root, None)
-        return "No files changed since the last request started."
-    code, out = _run(["git", "restore", f"--source={snapshot}", "--worktree", "--", "."], 60)
-    if code != 0:
-        raise ValueError(f"git restore failed: {out.strip()[:300]}")
-    for name in new_files:
-        try:
-            (root / name).unlink()
-        except OSError:
-            pass
-    _baseline.pop(root, None)
-    lines = [f"Put back {len(changed)} file(s)" + (f": {', '.join(changed[:10])}" if changed else "")]
-    if new_files:
-        lines.append(f"Deleted {len(new_files)} new file(s): {', '.join(new_files[:10])}")
-    return "\n".join(lines)
+    _baseline.pop(workspace(), None)
+    return said
 
 
 def _review_diff(diff_command: str, new_files: list[str]) -> str:

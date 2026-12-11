@@ -354,7 +354,7 @@ class InputMixin:
             return False
         parts = msg.split()
         cmd = parts[0].lower()
-        if cmd in ("/new", "/compact", "/undo", "/resume", "/quit", "/exit", "/q"):
+        if cmd in ("/new", "/compact", "/undo", "/rewind", "/resume", "/quit", "/exit", "/q"):
             return False
         if cmd == "/sessions":
             return len(parts) == 1

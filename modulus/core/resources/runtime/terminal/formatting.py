@@ -72,6 +72,7 @@ HELP = [
     ("/budget", "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"),
     ("/cost", "what this chat has cost so far, by agent and by task"),
     ("/profile", "list or switch [profile.<name>] from modulus.toml (/profile <name>, or /profile default; refused while a task is running)"),
+    ("/rewind", "go back to an earlier request of the focused task: choose it, then take back the conversation, the files, or both"),
     ("/undo", "take back the focused task's last request: agents forget it, and files it changed are put back (when the deployment can)"),
     ("/help", "this list"),
     ("/quit", "leave (or Ctrl+D)"),

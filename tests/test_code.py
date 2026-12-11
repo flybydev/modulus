@@ -720,9 +720,12 @@ def test_undo_puts_back_the_files_the_last_task_changed(repo):
     (repo / "notes.txt").write_text("mine, not committed\n")
     started = time.time()
     code("baseline")("fix it", SimpleNamespace(outputs={"route": '{"route": "task"}'}))
-    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
-    (repo / "pkg/new.py").write_text("x = 1\n")
-    (repo / "tests/test_calc.py").unlink()
+    # Only files changed through the tools are recorded, so the changes go through them
+    code("read_file")("pkg/calc.py")
+    code("edit_file")("pkg/calc.py", "a - b", "a + b")
+    code("write_file")("pkg/new.py", "x = 1\n")
+    with asking(lambda question, choices: choices[0]):
+        code("run_command")("rm tests/test_calc.py")
     said = code("undo")(started)
     assert "Put back 2 file(s)" in said and "pkg/new.py" in said
     assert "a - b" in (repo / "pkg/calc.py").read_text() and (repo / "tests/test_calc.py").is_file()

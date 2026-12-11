@@ -1,5 +1,3 @@
-│                                 │
-│ deployment code  flows code     │
 │ agents code · claude-sonnet-4-6 │
 │ project /workspace              │
 ╰─────────────────────────────────╯
@@ -29,6 +27,8 @@ stop #id, /parallel clear
   /cost      what this chat has cost so far, by agent and by task
   /profile   list or switch [profile.<name>] from modulus.toml (/profile <name>, or /profile default; refused while a
 task is running)
+  /rewind    go back to an earlier request of the focused task: choose it, then take back the conversation, the files,
+or both
   /undo      take back the focused task's last request: agents forget it, and files it changed are put back (when the
 deployment can)
   /help      this list

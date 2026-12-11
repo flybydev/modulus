@@ -158,6 +158,7 @@ In the chat:
 
 | Command | |
 | --- | --- |
+| `/rewind` | Go back to an earlier request of the focused task: pick it, then take back the conversation, the files, or both. |
 | `/undo` | Take back the last request: the files it changed are put back as they were before it, files it created are deleted, and the agents forget the exchange. |
 | `/budget 5` | What each reply may cost, in dollars (`/budget session 20` caps the whole chat, `/budget off` removes the cap). |
 | `/cost` | What this chat has cost so far, by agent, with tokens in and out. |
@@ -265,7 +266,7 @@ The coder can read anything in the workspace and change files freely when the wo
 - **Dangerous commands always ask.** Built-in checks catch destructive commands (`rm -rf /`, deleting `.git` or the workspace, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout .`, `find . -delete`, `dd` to `/dev/`, `mkfs`, `curl ... | sh`, fork bombs, and similar). These always force a one-time `yes`/`no` confirmation with a warning, even when the command is allowed in `permissions.toml` or for the session.
 - **The web, carefully.** `web_search` and `web_fetch` ask before reaching out (`web_fetch` once per site), and `web_fetch` never reads addresses on your machine or private network, even through a redirect. `WEB_FETCH = "allow"` stops asking, `"off"` turns it off.
 - **A sandbox, if you want one.** With `SANDBOX = "on"`, commands run inside the operating system's sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), able to write only in the workspace and temporary folders.
-- **Undo.** `/undo` puts back what the last request changed.
+- **Undo and rewind.** `/undo` puts back what the last request changed; `/rewind` goes several requests back (the last 50 are kept) and asks before overwriting a file you changed yourself since.
 
 These are guardrails against mistakes, not a security boundary: tests run whatever code the workspace holds. Work on code you trust, or turn the sandbox on, or run Modulus in a container.
 

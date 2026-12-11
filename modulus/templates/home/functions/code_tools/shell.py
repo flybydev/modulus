@@ -14,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any
 
+from code_tools import rewind
 from code_tools.state import (
     COMMAND_TIMEOUT,
     GIT_READ,
@@ -673,11 +674,14 @@ def run_command(command: Annotated[str, "The command line"],
     if background:
         return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown)
     seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
+    scanned = rewind.before_command()
     try:
         use_sandbox = (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
         code, output = run_process(command, workspace(), seconds, _stop_flag(), sandbox=use_sandbox)
     except TimeoutError as e:
+        rewind.after_command(scanned)
         raise ValueError(f"stopped after {seconds}s without finishing. Output so far:\n{_clip_middle(str(e), 4000)}")
+    rewind.after_command(scanned)
     output = output.rstrip()
     if code == 0:
         _note_reads(command)
