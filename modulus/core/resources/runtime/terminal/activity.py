@@ -256,6 +256,10 @@ class Activity:
     def _on_warning(self, e):
         self._print(e.get("depth", 0) + 1, ("⚠ " + str(e.get("text")), "yellow"))
 
+    def _on_hook(self, e):
+        line = f"hook {e.get('hook')}: {clip(str(e.get('command', '')), 60)} ({e.get('text')})"
+        self._print(e.get("depth", 0) + 1, line, style="yellow" if e.get("warning") else "dim")
+
     def _on_retry(self, e):
         self._print(e.get("depth", 0) + 1, (f"↻ {clip(e.get('error', ''), 100)}: trying again "
                                             f"(attempt {e.get('attempt')}, in {e.get('delay', 0):g}s)", "yellow"))
