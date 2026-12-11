@@ -882,7 +882,10 @@ def undo(since: float, session_id: str | None = None) -> str:
     # Changes the tools can't see (a worktree merged back, say) are put back from the baseline's snapshot
     before = _baseline.get(workspace())
     extra: list[str] = []
-    if before and before.get("snapshot") and before.get("at", 0) >= since and _is_git():
+    # Shell changes can't be told apart from another task's, so this is skipped while another task of the
+    # workspace has recorded work since the baseline (its files are only ever put back by its own /undo)
+    if (before and before.get("snapshot") and before.get("at", 0) >= since and _is_git()
+            and not rewind.others_since(before["at"])):
         names = _run(["git", "diff", "--name-only", "-z", before["snapshot"]], 60)[1].split("\0")
         for name in sorted(n for n in names if n and n not in seen and not n.startswith(".modulus/")):
             if _run(["git", "checkout", before["snapshot"], "--", name], 60)[0] == 0:

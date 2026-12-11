@@ -114,10 +114,44 @@ def prune() -> None:
     """Keep the last KEEP_REQUESTS requests, and drop the oldest while over the size cap."""
     folders = _folders()
     current = _current.get(_store())
-    while len(folders) > KEEP_REQUESTS or (len(folders) > 1 and sum(_size(f) for f in folders) > MAX_TOTAL_BYTES):
+    while len(folders) > KEEP_REQUESTS:
         shutil.rmtree(folders.pop(0), ignore_errors=True)
     if current is not None and current not in folders:
         _current.pop(_store(), None)
+    _prune_tree()
+
+
+def _prune_tree() -> None:
+    """Hold the whole store to the caps, oldest request first across every session and task, and drop
+    folders of the older layouts (a request folder directly under the store or under a session)."""
+    base = _origin() / ".modulus" / "rewind"
+    if not base.is_dir():
+        return
+    live = set(_current.values())
+    requests: list[Path] = []
+    for first in (p for p in base.iterdir() if p.is_dir()):
+        if (first / "manifest.json").exists():
+            shutil.rmtree(first, ignore_errors=True)
+            continue
+        for second in (p for p in first.iterdir() if p.is_dir()):
+            if (second / "manifest.json").exists():
+                shutil.rmtree(second, ignore_errors=True)
+                continue
+            requests.extend(p for p in second.iterdir() if p.is_dir())
+    requests.sort(key=lambda p: p.name)
+    total = sum(_size(f) for f in requests)
+    while len(requests) > 1 and total > MAX_TOTAL_BYTES:
+        oldest = requests.pop(0)
+        if oldest in live:
+            continue
+        total -= _size(oldest)
+        shutil.rmtree(oldest, ignore_errors=True)
+    for first in base.iterdir():
+        for second in (first.iterdir() if first.is_dir() else []):
+            if second.is_dir() and not any(second.iterdir()):
+                second.rmdir()
+        if first.is_dir() and not any(first.iterdir()):
+            first.rmdir()
 
 
 def _blob(folder: Path, rel: str) -> Path:
@@ -237,6 +271,16 @@ def _origin_dirty(root: Path) -> set[str] | None:
     if done.returncode != 0:
         return None
     return {line[3:].split(" -> ")[-1] for line in done.stdout.splitlines()}
+
+
+def others_since(at: float) -> bool:
+    """Whether another session or task has a request recorded at or after `at`."""
+    mine = _store()
+    base = _origin() / ".modulus" / "rewind"
+    for store in base.glob("*/*"):
+        if store != mine and any(_manifest(f).get("at", 0) >= at for f in store.iterdir() if f.is_dir()):
+            return True
+    return False
 
 
 def covered(since: float, session: str | None = None) -> set[str]:
