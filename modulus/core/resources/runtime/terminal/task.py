@@ -276,6 +276,10 @@ class _TaskConsole:
                 del transcript[:-TRANSCRIPT_MAX_ITEMS]
             is_focused = self._task.id == self._chat.tasks.focused
             gen = app._transcript_gen if (is_focused and app is not None) else None
+        bus = self._chat._attach_bus() if hasattr(self._chat, "_attach_bus") else None
+        if bus is not None and bus.attached:
+            self._chat.publish_attach({"type": "line", "task": self._task.id,
+                                       "ansi": self._chat.render_ansi(renderable, self._chat.console.width)})
         if not is_focused:
             return
         if app is not None:

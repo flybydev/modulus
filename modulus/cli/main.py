@@ -39,7 +39,7 @@ def main(ctx: typer.Context,
     if ctx.invoked_subcommand == "skill":
         ctx.obj = project
         return
-    if ctx.invoked_subcommand == "code":
+    if ctx.invoked_subcommand in ("code", "attach"):
         return
     if ctx.invoked_subcommand is None:
         # `modulus` with no subcommand is an alias for `modulus run code` in the home project
@@ -66,6 +66,13 @@ def main(ctx: typer.Context,
         typer.echo(f"No Modulus project{where}. Run `modulus init` to create {home()}, or `modulus init <folder>`.")
         raise typer.Exit(1)
     os.chdir(root)
+
+
+@app.command()
+def attach(session: str | None = typer.Argument(None, help="Session id or prefix (default: list live sessions and pick)")) -> None:
+    """Watch a live chat session from another terminal (read-only; run it on the machine hosting the session)."""
+    if not commands.attach(session):
+        raise typer.Exit(1)
 
 
 @app.command()

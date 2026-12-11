@@ -273,11 +273,15 @@ class CommandsMixin:
             hook = node.params.get("undo") if node is not None else None
             if hook:
                 from modulus.core.build import load_function
+                from modulus.core.session_bus import with_session_context
                 try:
                     fn = load_function(str(hook))
                     import inspect
                     takes_session = len(inspect.signature(fn).parameters) >= 2
-                    said = fn(since, sid) if takes_session else fn(since)
+                    # The hook finds this task's snapshots by the session and task the request ran under
+                    with with_session_context(self.session_id, target.id if target is not None else 1,
+                                              os.environ.get("MODULUS_CWD") or os.getcwd()):
+                        said = fn(since, sid) if takes_session else fn(since)
                     if said:
                         out.print(Text("  " + str(said).replace("\n", "\n  ")))
                 except Exception as e:
