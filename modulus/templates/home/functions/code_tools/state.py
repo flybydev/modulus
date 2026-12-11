@@ -35,6 +35,8 @@ TEST_WORDS = {"test", "tests", "lint", "typecheck", "check", "build", "vet", "fm
 
 # Commands the person said not to ask about again, for as long as modulus runs
 _approved: set = set()
+# Target sessions the person approved messaging, keyed by (sender_session_id, target_session_id)
+_approved_sessions: set[tuple[str, str]] = set()
 # Sites the person let web_fetch read, for as long as modulus runs
 _sites: set = set()
 # Commands running in the background: id -> {"process", "output", "read", "command", "started"}

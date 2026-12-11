@@ -586,6 +586,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 task.doing = "thinking"
 
         from modulus.core.resources.inbox import is_automatic, with_inbox, with_spawner
+        from modulus.core.session_bus import with_session_context
 
         is_auto_turn = is_automatic(text) or task.started_by_task is not None
         if is_auto_turn:
@@ -609,8 +610,15 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         inbox = self._ensure_task_inbox(task) if self._on_inbox_deliver is not None else None
         spawner = self._make_task_spawner(task) if self._on_inbox_deliver is not None else None
         task.steer_now.clear()
+        ws = os.environ.get("MODULUS_CWD") or os.getcwd()
         try:
-            with asking(ask), steering(drain, task.steer_now), with_inbox(inbox), with_spawner(spawner):
+            with (
+                asking(ask),
+                steering(drain, task.steer_now),
+                with_inbox(inbox),
+                with_spawner(spawner),
+                with_session_context(self.session_id, task.id, ws),
+            ):
                 deployment.push(self.node, text, task.session_id, on_event, event)
         finally:
             task.activity = None

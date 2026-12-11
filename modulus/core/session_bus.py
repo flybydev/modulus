@@ -12,20 +12,67 @@ into a terminal pane.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import errno
 import json
 import os
 import re
 import socket
+import stat
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 MAX_MESSAGE_BYTES = 32 * 1024
+_MAX_UNIX_PATH_BYTES = 100  # macOS sun_path limit is 104 bytes including NUL
 _ACCEPT_POLL_SECONDS = 0.2
 _CLIENT_TIMEOUT_SECONDS = 5.0
+
+_session_context: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
+    "modulus_session_context",
+    default=None,
+)
+
+
+def current_session_context() -> dict[str, Any] | None:
+    """Return the active chat's session metadata (session_id, task_id, folder), or None."""
+    return _session_context.get()
+
+
+@contextlib.contextmanager
+def with_session_context(session_id: str, task_id: int, folder: str) -> Iterator[None]:
+    """Bind the active chat's session metadata for tools running in this task."""
+    token = _session_context.set({"session_id": session_id, "task_id": task_id, "folder": folder})
+    try:
+        yield
+    finally:
+        _session_context.reset(token)
+
+
+def _short_socket_dir() -> Path:
+    """Return a short per-user directory for AF_UNIX sockets when live_dir() is too long."""
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    return Path("/tmp") / f"modulus-{uid}"
+
+
+def _ensure_secure_dir(path: Path) -> None:
+    """Create ``path`` with 0700 permissions and verify it is a real directory owned by this user."""
+    uid = os.getuid() if hasattr(os, "getuid") else None
+    try:
+        os.mkdir(path, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        raise OSError(f"refusing to use symlink socket directory: {path}")
+    if not stat.S_ISDIR(st.st_mode):
+        raise OSError(f"socket directory path is not a directory: {path}")
+    if uid is not None and st.st_uid != uid:
+        raise OSError(f"socket directory not owned by current user: {path}")
+    os.chmod(path, 0o700)
 
 
 def live_dir(home: Path | None = None) -> Path:
@@ -140,7 +187,9 @@ class SessionBusServer:
         self.on_message = on_message
         self._tasks: list[dict[str, Any]] = list(tasks or [])
         self._dir = live_dir(home)
-        self.socket_path = self._dir / f"{session_id}.sock"
+        default_sock = self._dir / f"{session_id}.sock"
+        self._use_short_dir = len(str(default_sock).encode("utf-8")) > _MAX_UNIX_PATH_BYTES
+        self.socket_path = (_short_socket_dir() / f"{session_id}.sock") if self._use_short_dir else default_sock
         self.registry_path = self._dir / f"{session_id}.json"
         self.max_bytes = max_bytes
         self.started_at = time.time()
@@ -187,6 +236,8 @@ class SessionBusServer:
     def start(self) -> None:
         self._dir.mkdir(parents=True, exist_ok=True)
         os.chmod(self._dir, 0o700)
+        if self._use_short_dir:
+            _ensure_secure_dir(self.socket_path.parent)
         _unlink_quiet(self.socket_path)
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
@@ -323,6 +374,22 @@ def list_live_sessions(home: Path | None = None) -> list[dict[str, Any]]:
     return live
 
 
+def _resolve_socket_path(session_id: str, home: Path | None = None) -> Path:
+    """Resolve a live session's socket path from its registry entry, falling back to live_dir()."""
+    base = live_dir(home)
+    reg_path = base / f"{session_id}.json"
+    if reg_path.exists():
+        try:
+            entry = json.loads(reg_path.read_text(encoding="utf-8"))
+            if isinstance(entry, dict):
+                sock = entry.get("socket")
+                if isinstance(sock, str) and sock.strip():
+                    return Path(sock)
+        except (OSError, ValueError):
+            pass
+    return base / f"{session_id}.sock"
+
+
 def send_session_message(
     session_id: str,
     text: str,
@@ -333,7 +400,7 @@ def send_session_message(
     timeout: float = _CLIENT_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Send a JSON-line message to a live session's Unix socket and return the JSON response."""
-    sock_path = live_dir(home) / f"{session_id}.sock"
+    sock_path = _resolve_socket_path(session_id, home=home)
     if not sock_path.exists():
         return {"ok": False, "error": f"session '{session_id}' is not running"}
     payload = {

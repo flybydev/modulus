@@ -367,8 +367,11 @@ class ModulusTerminalApp(App[bool]):
         try:
             server.start()
             self._session_bus = server
-        except OSError:
+        except OSError as exc:
             self._session_bus = None
+            self.chat.console.print(
+                Text(f"[modulus] warning: session messaging unavailable: {exc}", style="yellow")
+            )
 
     def _stop_session_bus(self) -> None:
         bus = getattr(self, "_session_bus", None)

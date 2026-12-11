@@ -349,13 +349,22 @@ class CommandsMixin:
             self.session_id = chosen
             self._restore_tasks()
             record_session(self.deployment.name, ws, chosen)
+            app = getattr(self, "_textual_app", None)
+            if app is not None and hasattr(app, "_restart_session_bus"):
+                app._restart_session_bus()
             self.console.print(Text(f"  Switched to session {chosen}", style="dim"))
             return
+        from modulus.core.session_bus import list_live_sessions
+
+        live_ids = {str(s.get("session_id") or "") for s in list_live_sessions()}
         for i, e in enumerate(entries[:10], 1):
+            live_mark = " [live]" if e["id"] in live_ids else ""
             mark = " (current)" if e["id"] == self.session_id else ""
             when = f"  {e['updated']}" if e.get("updated") else ""
             snip = f"  {session_label(e)}" if session_label(e) else ""
-            self.console.print(Text(f"  {i}. {e['id']}{when}{snip}{mark}", style="bold" if mark else "dim"))
+            self.console.print(
+                Text(f"  {i}. {e['id']}{when}{snip}{live_mark}{mark}", style="bold" if mark else "dim")
+            )
 
     def _manage_sessions(self, args: list, entries: list, ws: str) -> None:
         """/sessions delete <number, id or all> and /sessions rename <number or id> <name>."""
@@ -388,6 +397,9 @@ class CommandsMixin:
             from modulus.core.sessions import record_session
             self.session_id = secrets.token_hex(6)
             record_session(name, ws, self.session_id)
+            app = getattr(self, "_textual_app", None)
+            if app is not None and hasattr(app, "_restart_session_bus"):
+                app._restart_session_bus()
             self.console.print(Text("  That was this conversation: started a new one", style="dim"))
 
     def _clear_memories(self, session_id: str) -> None:

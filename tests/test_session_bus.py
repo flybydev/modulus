@@ -448,3 +448,208 @@ def test_oversized_large_payload_and_sender_sanitization(short_home, monkeypatch
         assert "byte limit" in res["error"].lower()
     finally:
         server.stop()
+
+
+def test_long_home_path_falls_back_to_short_socket_dir(tmp_path):
+    """When MODULUS_HOME makes the socket path exceed AF_UNIX limits, fall back to /tmp/modulus-<uid>/."""
+    long_home = tmp_path / ("a" * 50) / ("b" * 50)
+    long_home.mkdir(parents=True)
+    received: list[tuple[int | None, dict | None, str]] = []
+
+    def on_msg(to_task, sender, text):
+        received.append((to_task, sender, text))
+        return 1
+
+    sid = "longpath-test-1234"
+    server = SessionBusServer(
+        session_id=sid,
+        deployment="code",
+        folder=str(tmp_path),
+        on_message=on_msg,
+        home=long_home,
+    )
+    assert server._use_short_dir is True
+    assert str(server.socket_path).startswith(f"/tmp/modulus-{os.getuid()}/")
+    server.start()
+    try:
+        assert stat.S_IMODE(os.lstat(server.socket_path.parent).st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(server.socket_path).st_mode) == 0o600
+        assert server.registry_path.parent == live_dir(long_home)
+        live = list_live_sessions(home=long_home)
+        assert [s["session_id"] for s in live] == [sid]
+        assert live[0]["socket"] == str(server.socket_path)
+        res = send_session_message(sid, "via short dir", home=long_home)
+        assert res == {"ok": True, "task": 1}
+        assert received == [(None, {}, "via short dir")]
+    finally:
+        server.stop()
+    assert not server.socket_path.exists()
+    assert not server.registry_path.exists()
+
+
+def test_start_session_bus_prints_warning_on_oserror(short_home, monkeypatch):
+    """If SessionBusServer.start() fails with OSError, _start_session_bus prints a warning."""
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    printed: list[str] = []
+
+    chat = make_chat(lambda text, *a, **kw: "ok")
+    chat.session_id = "warn-chat-1"
+    orig_print = chat.console.print
+    chat.console.print = lambda obj, *a, **kw: (printed.append(str(obj)), orig_print(obj, *a, **kw))
+
+    def boom(self):
+        raise OSError("bind failed")
+
+    monkeypatch.setattr(SessionBusServer, "start", boom)
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            assert app._session_bus is None
+            for obj in chat.tasks.current.transcript:
+                printed.append(str(obj))
+
+    asyncio.run(_run())
+    assert any("[modulus] warning: session messaging unavailable: bind failed" in line for line in printed)
+
+
+def test_sessions_switch_rotates_bus_and_dismiss_syncs_tasks(short_home, monkeypatch):
+    """/sessions <n> restarts the bus for the switched session, and dismissing a task updates the registry."""
+    from modulus.core.sessions import record_session
+
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    ws = str(short_home)
+    monkeypatch.setenv("MODULUS_CWD", ws)
+    chat = make_chat(lambda text, *a, **kw: "ok")
+    chat.session_id = "sess-a111"
+    record_session(chat.deployment.name, ws, "sess-a111", snippet="first")
+    record_session(chat.deployment.name, ws, "sess-b222", snippet="second")
+    t2 = chat.tasks.new("extra task")
+    t2.status = "done"
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            # Dismiss task 2 via _dismiss_selected_task and check registry tasks updated
+            chat._selected_task = t2.id
+            chat._dismiss_selected_task()
+            live = list_live_sessions(home=short_home)
+            assert [t["id"] for t in live[0]["tasks"]] == [1]
+
+            # Switch to sess-b222 via /sessions
+            chat.handle("/sessions sess-b222")
+            assert chat.session_id == "sess-b222"
+            live_after = list_live_sessions(home=short_home)
+            assert [s["session_id"] for s in live_after] == ["sess-b222"]
+
+    asyncio.run(_run())
+
+
+def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monkeypatch):
+    """Two chats exchange a message through list_sessions and send_to_session; approval is asked once."""
+    import sys
+
+    from modulus.core.resources.human import asking
+    from modulus.core.session_bus import with_session_context
+
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    monkeypatch.setenv("MODULUS_CWD", str(short_home))
+
+    funcs_dir = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
+    if funcs_dir not in sys.path:
+        sys.path.insert(0, funcs_dir)
+    from code_tools import state as code_state
+    from code_tools.sessions import list_sessions, send_to_session
+
+    code_state._approved_sessions.clear()
+
+    received_b: list[str] = []
+    got_second = threading.Event()
+
+    def reply_b(text, *args, **kwargs):
+        received_b.append(text)
+        if len(received_b) >= 2:
+            got_second.set()
+        return "ack"
+
+    chat_a = make_chat(lambda text, *a, **kw: "ok")
+    chat_a.session_id = "aaaa11112222"
+    chat_b = make_chat(reply_b)
+    chat_b.session_id = "bbbb33334444"
+
+    questions_asked: list[str] = []
+
+    def fake_ask(q, choices=None):
+        questions_asked.append(q)
+        return "yes"
+
+    async def _run():
+        app_a = ModulusTerminalApp(chat_a)
+        app_b = ModulusTerminalApp(chat_b)
+        async with app_a.run_test(size=(100, 30)):
+            async with app_b.run_test(size=(100, 30)):
+                with with_session_context(chat_a.session_id, 1, str(short_home)):
+                    listing = list_sessions()
+                    assert "aaaa1111 (this session)" in listing
+                    assert "bbbb3333" in listing
+
+                    # Refuses to message itself
+                    self_err = send_to_session("aaaa", "hi self")
+                    assert "Error:" in self_err and "itself" in self_err
+
+                    # Unknown prefix
+                    unk_err = send_to_session("zzzz", "hi nobody")
+                    assert "Error:" in unk_err and "no live session" in unk_err
+
+                    # First send asks for approval once
+                    with asking(fake_ask):
+                        r1 = send_to_session("bbbb", "first ping")
+                        assert "Sent message to session bbbb3333 task #1" in r1
+                        assert len(questions_asked) == 1
+                        assert "Send a message to session bbbb3333 in" in questions_asked[0]
+
+                        # Second send to same target does NOT ask again
+                        r2 = send_to_session("bbbb", "second ping")
+                        assert "Sent message to session bbbb3333 task #1" in r2
+                        assert len(questions_asked) == 1
+
+                for _ in range(100):
+                    if got_second.is_set():
+                        break
+                    await asyncio.sleep(0.05)
+
+                assert got_second.is_set()
+                assert any("[from session aaaa1111 task #1] first ping" in m for m in received_b)
+                assert any("[from session aaaa1111 task #1] second ping" in m for m in received_b)
+
+    asyncio.run(_run())
+
+
+def test_sessions_command_marks_live_sessions(short_home, monkeypatch):
+    """/sessions marks currently running sessions with [live]."""
+    from modulus.core.sessions import record_session
+
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    ws = str(short_home)
+    monkeypatch.setenv("MODULUS_CWD", ws)
+    printed: list[str] = []
+
+    chat = make_chat(lambda text, *a, **kw: "ok")
+    chat.session_id = "live-mark-1"
+    record_session(chat.deployment.name, ws, "live-mark-1", snippet="active")
+    record_session(chat.deployment.name, ws, "dead-mark-2", snippet="stopped")
+    orig_print = chat.console.print
+    chat.console.print = lambda obj, *a, **kw: (printed.append(str(obj)), orig_print(obj, *a, **kw))
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            chat.handle("/sessions")
+            for obj in chat.tasks.current.transcript:
+                printed.append(str(obj))
+
+    asyncio.run(_run())
+    live_line = next(line for line in printed if "live-mark-1" in line)
+    dead_line = next(line for line in printed if "dead-mark-2" in line)
+    assert "[live]" in live_line
+    assert "[live]" not in dead_line

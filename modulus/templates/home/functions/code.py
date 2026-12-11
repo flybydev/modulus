@@ -250,6 +250,12 @@ from code_tools.rex import (
 from code_tools.rex import (
     watch_terminal as watch_terminal,
 )
+from code_tools.sessions import (
+    list_sessions as list_sessions,
+)
+from code_tools.sessions import (
+    send_to_session as send_to_session,
+)
 from code_tools.shell import (
     _ENV_ARG_FLAGS as _ENV_ARG_FLAGS,
 )

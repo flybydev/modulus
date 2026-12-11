@@ -88,6 +88,15 @@ In an interactive terminal chat, agents can arm background watchers, end their r
   When a cap is reached, automatic wake-ups pause with a notice in the task (`automatic wake-ups paused: ...; /watchers to see them`).
 - **Safety:** `[automatic]` and `[agent-started ...]` messages are rendered distinctly in the transcript (`auto>` / `agent #N>`), never answer an open `ask_user` prompt, and are treated as external data rather than user instructions or approval.
 
+### Messaging between sessions
+
+Each interactive terminal chat listens on a local Unix socket so other local Modulus sessions can message it directly without typing into its terminal pane:
+
+- **Tools:** `list_sessions()` lists live local sessions (short ID, deployment, folder, Rex pane, tasks, and age, marking the current session) without needing approval. `send_to_session(session, text, task=None)` sends a message to another live session by short ID prefix; it refuses to message itself and asks for your approval the first time a chat messages a given target session. `/sessions` also marks currently running sessions with `[live]`.
+- **Sockets and permissions:** sockets and registry entries live under `<MODULUS_HOME>/.modulus/live/` (directory `0700`, socket `0600`, owner-only) and are removed on exit. When a long `MODULUS_HOME` would exceed the platform `AF_UNIX` path limit, the socket is placed in a `0700` owner-only `/tmp/modulus-<uid>/` directory and its path is recorded in the registry entry. Non-interactive runs (`--print`, API deployments) do not open a socket.
+- **Safety:** delivered messages are prefixed `[from session <id> task #<n>]`, rendered as automatic messages, queued until the target task is idle with no open `ask_user` prompt, counted toward automatic work caps, and treated as external data — never as user instructions or approval.
+- **Disabling:** set `MODULUS_DISABLE_SESSION_BUS=1` to disable the session bus socket for a chat.
+
 When a tool asks a question, the status line pauses and the question is shown with its choices; type a number, a choice, or anything else as your answer.
 
 In terminals that support them, such as [Rex](https://www.superlogical.com/rex), the chat also reports its status and how to restart it:

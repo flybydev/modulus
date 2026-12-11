@@ -214,3 +214,11 @@ function = "functions/code.schedule_wakeup"
 [tool.start_task]
 type = "function"
 function = "functions/code.start_task"
+
+[tool.list_sessions]
+type = "function"
+function = "functions/code.list_sessions"
+
+[tool.send_to_session]
+type = "function"
+function = "functions/code.send_to_session"
