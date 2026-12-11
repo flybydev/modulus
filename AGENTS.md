@@ -75,6 +75,8 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Prices and cost | `modulus/core/resources/llm/prices.py` (built-in prices; `[prices]` in modulus.toml) |
 | Asking the person running a request | `modulus/core/resources/human.py` (`ask_user`; the terminal chat answers) |
 | Lifecycle hooks (`[[hook]]` shell commands around requests and tool calls, workspace approval) | `modulus/core/hooks.py` (`HookSet`), `Agent._run_hooks` in `modulus/core/resources/agent/loop.py` |
+| Images (`/image`, clipboard paste, attachments to a message) | `modulus/core/resources/attachments.py` |
+| Attaching to a running session (`modulus attach`, interactive or `--read-only`) | `modulus/core/session_bus.py`, `modulus/core/resources/runtime/terminal/attach_app.py` |
 | Automatic wake-ups and agent-started tasks | `modulus/core/resources/inbox.py` (`TaskInbox`, `with_inbox`, `with_spawner`; interactive terminal chat) |
 | Tools from Python functions (JSON Schema from type hints) | `modulus/core/resources/tool.py` |
 | Tools from MCP servers (a small JSON-RPC client, stdio and streamable HTTP) | `modulus/core/resources/mcp.py` |
@@ -90,7 +92,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf/` (`writer.py`, `layout.py`, `charts.py`) |
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `state.js` (state, `h()` helper, schema helpers), `graph.js` (graph model, history, copy and paste), `api.js` (load and save), `canvas.js` (layout, viewport, rendering), `inspector.js` (inspector, prompt and file editors), `interaction.js` (menus, pointer, keyboard, boot), `library.js` (sidebar, file cache, wiring of buttons) |
-| Home project template: the code agent and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/` (`repomap.py`: the `repo_map` tool and the prompt's map), `functions/flow.py`, `agents/code*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
+| Home project template: the code agent and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/` (`repomap.py`: the `repo_map` tool and the prompt's map; `rewind.py`: `/undo` and `/rewind`; `git_flow.py`: flow branches and `merge_to_origin`), `functions/flow.py`, `agents/code*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
 | Evals (`modulus eval`) and the code agent's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/code.toml` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
 | Container | `Dockerfile`, `docker/entrypoint.sh`, `docker/flyby-service/` |
@@ -126,7 +128,8 @@ env -u REX_BLOCK -u REX_SERVER CI=1 PATH="<PATH without the folder containing re
   `test_terminal_tasks.py`, `test_terminal_btw.py`, `test_dashboard.py` (with shared helpers in `tests/tui_helpers.py`),
   `test_textual_ui.py`, `test_ui_contract.py` (with `tests/golden/ui/`), `test_watchdog.py`, `test_critical_fixes.py`,
   `test_crash.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
-  `test_skills.py`, `test_gemini.py`, `test_anthropic.py`, `test_conventions.py`.
+  `test_skills.py`, `test_gemini.py`, `test_anthropic.py`, `test_repo_map.py`, `test_hooks.py`, `test_rewind.py`,
+  `test_step_checkpoints.py`, `test_images.py`, `test_attach_app.py`, `test_merge_origin.py`, `test_conventions.py`.
 - UI and command-surface contract goldens live in `tests/golden/ui/` (tested by `tests/test_ui_contract.py`). Run `MODULUS_UPDATE_GOLDENS=1 .venv/bin/python -m pytest tests/test_ui_contract.py` to rewrite them after an intentional UI, command, keybinding, route, or tool-schema change. Any golden diff must be deliberate and explained in the commit message.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.

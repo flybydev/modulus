@@ -22,7 +22,6 @@ SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cach
 # call, so whole large files fill the context fast. Searching first and reading the part that matters is cheaper
 MAX_READ_LINES = 400
 MAX_LINE_CHARS = 2000
-MAX_OUTPUT = 10000
 COMMAND_TIMEOUT = 120
 TEST_TIMEOUT = 900
 GUIDES = ("AGENTS.md", "CLAUDE.md")
@@ -231,14 +230,6 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
 
 def _is_git() -> bool:
     return _run(["git", "rev-parse", "--is-inside-work-tree"], 10)[1].strip() == "true"
-
-
-def _clip_middle(text: str, limit: int = MAX_OUTPUT) -> str:
-    """Long output with its middle cut: commands put what matters at the start and the end."""
-    if len(text) <= limit:
-        return text
-    head, tail = limit // 4, limit - limit // 4
-    return f"{text[:head]}\n[... {len(text) - limit} characters cut ...]\n{text[-tail:]}"
 
 
 def _tree_state() -> str:

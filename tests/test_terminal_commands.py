@@ -555,3 +555,37 @@ def test_hook_runs_show_in_the_activity():
     activity.on_event({"event": "hook", "hook": "pre_tool", "command": "gate", "text": "timed out", "warning": True})
     out = buf.getvalue()
     assert "hook post_tool: ruff check --quiet . (ok)" in out and "hook pre_tool: gate (timed out)" in out
+
+
+def test_image_command_holds_a_file_or_the_clipboard_for_the_next_message(tmp_path, monkeypatch):
+    from modulus.core.resources import attachments
+    from modulus.core.resources.llm.messages import Image
+    shot = tmp_path / "shot.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\npixels")
+    (tmp_path / "notes.txt").write_text("hi")
+    monkeypatch.chdir(tmp_path)
+    chat, buf = _chat()
+
+    assert chat.handle(f"/image {shot}") is True
+    assert "will go with your next message" in buf.getvalue()
+    text, images, _ = chat._images.resolve("what is this?")
+    assert [i.data for i in images] == [shot.read_bytes()]
+
+    buf.truncate(0)
+    buf.seek(0)
+    assert chat.handle("/image notes.txt") is True
+    assert "notes.txt is not an image file" in buf.getvalue()
+    assert chat._images.resolve("again")[1] == []
+
+    monkeypatch.setattr(attachments, "clipboard_image", lambda: Image("image/png", b"clip", "clipboard.png"))
+    assert chat.handle("/image") is True
+    assert [i.data for i in chat._images.resolve("and this?")[1]] == [b"clip"]
+
+    def empty():
+        raise attachments.ImageError(attachments.NO_CLIPBOARD_IMAGE)
+
+    monkeypatch.setattr(attachments, "clipboard_image", empty)
+    buf.truncate(0)
+    buf.seek(0)
+    assert chat.handle("/image") is True
+    assert "no image on the clipboard" in buf.getvalue()

@@ -146,3 +146,51 @@ def test_headless_image_errors_return_false(tmp_path, monkeypatch, capsys):
     for bad in ("missing.png", "a.txt"):
         assert not run_module.headless("echo", "hi", "s", "text", None, images=[bad])
         assert capsys.readouterr().err.strip()
+
+
+def _fake_clipboard(monkeypatch, types: str, data: bytes, tools=("wl-paste",)):
+    """Stand in for wl-paste: `types` is what --list-types prints, `data` what reading a type returns."""
+    from modulus.core.resources import attachments
+    calls = []
+
+    def run(command):
+        calls.append(command)
+        return types.encode() if "--list-types" in command else data
+
+    monkeypatch.setattr(attachments, "_run", run)
+    monkeypatch.setattr(attachments.sys, "platform", "linux")
+    monkeypatch.setattr(attachments.shutil, "which", lambda tool: f"/usr/bin/{tool}" if tool in tools else None)
+    return calls
+
+
+def test_clipboard_image_reads_the_best_type(monkeypatch):
+    from modulus.core.resources import attachments
+    calls = _fake_clipboard(monkeypatch, "text/plain\nimage/png\n", PNG)
+    image = attachments.clipboard_image()
+    assert image.data == PNG and image.media_type == "image/png"
+    assert ["wl-paste", "--type", "image/png"] in calls
+
+
+def test_clipboard_image_says_why_it_can_not_paste(monkeypatch):
+    from modulus.core.resources import attachments
+    _fake_clipboard(monkeypatch, "text/plain\n", b"")
+    with pytest.raises(ImageError, match="no image on the clipboard"):
+        attachments.clipboard_image()
+    _fake_clipboard(monkeypatch, "", b"", tools=())
+    with pytest.raises(ImageError, match="wl-clipboard"):
+        attachments.clipboard_image()
+
+
+def test_clipboard_image_on_a_mac_reads_the_file_osascript_writes(monkeypatch):
+    from modulus.core.resources import attachments
+
+    def run(command):
+        Path(command[2].split('POSIX file "')[1].split('"')[0]).write_bytes(PNG)
+        return b""
+
+    monkeypatch.setattr(attachments, "_run", run)
+    monkeypatch.setattr(attachments.sys, "platform", "darwin")
+    assert attachments.clipboard_image().data == PNG
+    monkeypatch.setattr(attachments, "_run", lambda command: None)
+    with pytest.raises(ImageError):
+        attachments.clipboard_image()

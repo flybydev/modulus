@@ -112,6 +112,7 @@ class CommandsMixin:
                 self.undo(task=target)
             elif command == "/image":
                 from modulus.core.resources import attachments
+                out = self._task_console(target)
                 arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
                 try:
                     if arg:

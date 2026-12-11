@@ -119,7 +119,7 @@ class HookRun:
 
 
 def clip_middle(text: str, limit: int = MAX_OUTPUT) -> str:
-    """Keep the start and the end of long output, like the coder's tool output."""
+    """Long output with its middle cut: commands put what matters at the start and the end."""
     if len(text) <= limit:
         return text
     head = limit // 4
