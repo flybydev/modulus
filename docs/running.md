@@ -106,6 +106,12 @@ Each interactive terminal chat listens on a local Unix socket so other local Mod
 - **Safety:** delivered messages are prefixed `[from session <id> task #<n>]`, rendered as automatic messages, queued until the target task is idle with no open `ask_user` prompt, counted toward automatic work caps, and treated as external data — never as user instructions or approval.
 - **Disabling:** set `MODULUS_DISABLE_SESSION_BUS=1` to disable the session bus socket for a chat.
 
+### Attaching to a running session
+
+`modulus attach` lists live sessions and lets you pick one; `modulus attach <session id or prefix>` attaches directly. The view is read-only in this version: it shows the task list and the selected task's transcript updating live, `tab` / `shift+tab` (or the arrow keys) switch tasks, and `ctrl+c` or `ctrl+d` detach. Detaching never affects the session. Several clients can attach at once; a client that can't keep up is dropped rather than slowing the session, and when the session ends attached clients are told and closed.
+
+It uses the same owner-only socket as the session bus (messages from a client are limited to 32 KB), so there is no network listener. To watch a session on another machine, run `modulus attach` on that machine, for example `ssh host modulus attach` (add `-t`) or in a Rex pane connected to it.
+
 When a tool asks a question, the status line pauses and the question is shown with its choices; type a number, a choice, or anything else as your answer.
 
 In terminals that support them, such as [Rex](https://www.superlogical.com/rex), the chat also reports its status and how to restart it:

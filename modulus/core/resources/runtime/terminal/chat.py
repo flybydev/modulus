@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import codecs
+import io
 import os
 import queue
 import secrets
@@ -454,6 +455,41 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         with self._input_lock:
             return [{"id": t.id, "title": t.title} for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)]
 
+    def _attach_bus(self) -> Any:
+        app = getattr(self, "_textual_app", None)
+        return getattr(app, "_session_bus", None) if app is not None else None
+
+    def _attach_tasks(self) -> list[dict[str, Any]]:
+        with self._input_lock:
+            return [{"id": t.id, "title": t.title, "status": t.status, "doing": t.doing}
+                    for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)]
+
+    @staticmethod
+    def render_ansi(renderable: Any, width: int) -> str:
+        """A transcript item as ANSI text, for attached viewers."""
+        buf = io.StringIO()
+        Console(file=buf, force_terminal=True, color_system="truecolor", width=max(width, 20)).print(renderable)
+        return buf.getvalue().rstrip("\n")
+
+    def attach_snapshot(self) -> dict[str, Any]:
+        """What an attaching client starts from: the task list and the focused task's recent transcript."""
+        width = self.console.width
+        with self._input_lock:
+            focused = self.tasks.focused
+            items = {t.id: list(t.transcript[-200:]) for t in self.tasks.tasks.values()}
+        transcripts = {str(k): [self.render_ansi(i, width) for i in v] for k, v in items.items()}
+        return {"tasks": self._attach_tasks(), "focused": focused,
+                "transcript": transcripts.get(str(focused), []), "transcripts": transcripts}
+
+    def publish_attach(self, message: dict[str, Any]) -> None:
+        bus = self._attach_bus()
+        if bus is not None and bus.attached:
+            bus.publish(message)
+            tasks = self._attach_tasks()
+            if tasks != getattr(self, "_last_attach_tasks", None):
+                self._last_attach_tasks = tasks
+                bus.publish({"type": "tasks", "tasks": tasks})
+
     def _notify_session_bus_tasks(self) -> None:
         app = getattr(self, "_textual_app", None)
         bus = getattr(app, "_session_bus", None) if app is not None else None
@@ -692,6 +728,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
         def on_event(ev: dict[str, Any]) -> None:
             activity.on_event(ev)
+            self.publish_attach({"type": "event", "task": task.id, "event": ev})
             kind = ev.get("event")
             if kind == "tool":
                 name = ev.get("name") or ev.get("tool") or "tool"

@@ -363,6 +363,7 @@ class ModulusTerminalApp(App[bool]):
             folder=folder,
             on_message=self.chat.deliver_session_message,
             tasks=self.chat._session_bus_tasks(),
+            snapshot=self.chat.attach_snapshot,
         )
         try:
             server.start()
