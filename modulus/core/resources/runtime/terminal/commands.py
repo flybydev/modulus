@@ -116,7 +116,7 @@ class CommandsMixin:
                 arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
                 try:
                     if arg:
-                        path = attachments.image_path(arg, Path.cwd())
+                        path = attachments.image_path(arg, Path(os.environ.get("MODULUS_CWD") or os.getcwd()))
                         if path is None:
                             raise attachments.ImageError(f"{arg} is not an image file")
                         placeholder = self._images.hold(attachments.load_image(path))

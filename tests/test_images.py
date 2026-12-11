@@ -148,6 +148,22 @@ def test_headless_image_errors_return_false(tmp_path, monkeypatch, capsys):
         assert capsys.readouterr().err.strip()
 
 
+def test_headless_relative_image_resolves_against_modulus_cwd(tmp_path, monkeypatch):
+    import importlib
+
+    run_module = importlib.import_module("modulus.cli.commands.run")
+    project, work = tmp_path / "project", tmp_path / "work"
+    for path, text in {"modulus.toml": "", "flows/echo.toml": '[step.say]\ntype = "template"\ntemplate = "heard {input}"\n',
+                       "deployments/echo.toml": '[terminal.chat]\ninput = "f"\n[flow.f]\nflow = "echo"\ninput = "chat"\n'}.items():
+        (project / path).parent.mkdir(parents=True, exist_ok=True)
+        (project / path).write_text(text)
+    work.mkdir()
+    (work / "square.png").write_bytes(PNG)
+    monkeypatch.setenv("MODULUS_CWD", str(work))
+    monkeypatch.chdir(project)
+    assert run_module.headless("echo", "hi", "s", "text", None, images=["square.png"])
+
+
 def _fake_clipboard(monkeypatch, types: str, data: bytes, tools=("wl-paste",)):
     """Stand in for wl-paste: `types` is what --list-types prints, `data` what reading a type returns."""
     from modulus.core.resources import attachments

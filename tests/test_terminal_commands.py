@@ -557,6 +557,37 @@ def test_hook_runs_show_in_the_activity():
     assert "hook post_tool: ruff check --quiet . (ok)" in out and "hook pre_tool: gate (timed out)" in out
 
 
+def test_relative_image_paths_resolve_against_the_folder_modulus_started_in(tmp_path, monkeypatch):
+    work, elsewhere = tmp_path / "work", tmp_path / "project"
+    work.mkdir()
+    elsewhere.mkdir()
+    (work / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\npixels")
+    monkeypatch.setenv("MODULUS_CWD", str(work))
+    monkeypatch.chdir(elsewhere)
+    chat, buf = _chat()
+
+    assert chat.handle("/image shot.png") is True
+    assert "will go with your next message" in buf.getvalue()
+    assert len(chat._images.resolve("what is this?")[1]) == 1
+
+
+def test_at_and_pasted_image_paths_use_the_start_folder(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    from modulus.core.resources.attachments import ImageStore
+    work, elsewhere = tmp_path / "work", tmp_path / "project"
+    work.mkdir()
+    elsewhere.mkdir()
+    (work / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\npixels")
+    monkeypatch.setenv("MODULUS_CWD", str(work))
+    monkeypatch.chdir(elsewhere)
+    base = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
+    store = ImageStore()
+    assert store.paste("shot.png", base) is not None
+    assert len(store.resolve("look at @shot.png", base)[1]) == 1
+
+
 def test_image_command_holds_a_file_or_the_clipboard_for_the_next_message(tmp_path, monkeypatch):
     from modulus.core.resources import attachments
     from modulus.core.resources.llm.messages import Image

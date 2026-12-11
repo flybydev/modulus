@@ -234,7 +234,9 @@ def headless(name: str, prompt: str, session: str, output_format: str, max_cost:
         event = deployment.new_event(node)
         event.max_cost = max_cost
         try:
-            attached = [load_image(Path(p)) for p in images or []]
+            # Relative paths mean the folder the person ran modulus from, not the project's.
+            start = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
+            attached = [load_image(start / Path(p).expanduser()) for p in images or []]
         except ImageError as e:
             print(str(e), file=sys.stderr)
             return False
