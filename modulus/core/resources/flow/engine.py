@@ -299,7 +299,7 @@ class Flow:
                         resume = conversations.get(name) if step.params.get("keep_context") else None
                         reply = self._run_agent(ran, step, input_text, inbox, previous, session_id,
                                                 query, watched, where, cancel, budget, resume,
-                                                checkpoint.agent(name) if checkpoint is not None and hasattr(checkpoint, "agent") else None)
+                                                checkpoint.agent(name) if checkpoint is not None else None)
                         if step.params.get("keep_context") and ran.last_conversation is not None:
                             conversations[name] = ran.last_conversation
                     elif step.is_flow:

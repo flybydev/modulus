@@ -4,10 +4,13 @@
 
 """Checkpoints inside a step: a crashed agent request resumes at the round it reached, without paying twice."""
 import json
+import threading
 
 import pytest
 
-from modulus.core.resources.agent import Agent
+from modulus.core.models.flow import FlowConfig, StepConfig
+from modulus.core.resources.agent import Agent, loop
+from modulus.core.resources.flow import Flow
 from modulus.core.resources.llm.messages import (
     Image,
     Message,
@@ -17,7 +20,7 @@ from modulus.core.resources.llm.messages import (
     message_to_dict,
 )
 from modulus.core.resources.tool import Function
-from modulus.core.runs import Checkpoint
+from modulus.core.runs import Checkpoint, RunStore
 from tests.test_cost import PricedLLM, call
 
 
@@ -25,8 +28,11 @@ class Record:
     def __init__(self):
         self.data = {}
 
-    def save(self):
-        pass
+    def get(self, section, key):
+        return self.data.get(section, {}).get(key)
+
+    def put(self, section, key, state):
+        self.data.setdefault(section, {})[key] = state
 
 
 class Crash(Exception):
@@ -91,3 +97,57 @@ def test_messages_round_trip_through_json_with_bytes():
                       raw={"k": [1]})
     back = message_from_dict(json.loads(json.dumps(message_to_dict(message))))
     assert back == message
+
+
+def one_step(**options):
+    return FlowConfig("f", steps={"a": StepConfig("a", "a", **options)})
+
+
+class CrashOnce(CrashingLLM):
+    def chat(self, *args, **kwargs):
+        try:
+            return super().chat(*args, **kwargs)
+        except Crash:
+            self.crash_after = -1
+            raise
+
+
+def test_a_retry_in_the_same_process_does_not_charge_the_flow_twice():
+    llm = CrashOnce(call(), call(), "finished", crash_after=2)
+    ran = []
+    flow = Flow(one_step(retries=1, retry_delay=0), {"a": make(llm, ran)})
+    result = flow.run("go", checkpoint=Checkpoint(Record(), "f"))
+    assert result.output == "finished" and len(ran) == 2
+    assert flow.last_budget.spent == pytest.approx(1.55 * 3)
+
+
+def test_a_resumed_run_continues_the_step_and_charges_the_new_flow_once(monkeypatch):
+    record = Record()
+    flow = Flow(one_step(), {"a": make(CrashingLLM(call(), call(), "x", crash_after=2), [])})
+    with pytest.raises(Exception):
+        flow.run("go", checkpoint=Checkpoint(record, "f"))
+    assert record.data["agent_steps"]
+
+    # A new process has a new flow budget that the saved spending has to go back into
+    monkeypatch.setattr(loop, "_PROCESS", "another process")
+    ran = []
+    resumed = Flow(one_step(), {"a": make(PricedLLM("finished"), ran)})
+    assert resumed.run("go", checkpoint=Checkpoint(record, "f")).output == "finished"
+    assert ran == [] and resumed.last_budget.spent == pytest.approx(1.55 * 3)
+
+
+def test_parallel_saves_to_one_record_do_not_race(tmp_path):
+    record = RunStore(tmp_path, "d").create("r", "chat", "go", None)
+    errors = []
+
+    def hammer(n):
+        try:
+            for i in range(150):
+                Checkpoint(record, f"f/s{n}-{i}", "agent_steps").save({"i": i})
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=hammer, args=(n,)) for n in range(4)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert errors == [] and len(record.data["agent_steps"]) == 600
