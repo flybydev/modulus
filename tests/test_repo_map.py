@@ -164,6 +164,39 @@ def test_environment_grows_by_no_more_than_the_cap(rm, repo):
     assert 0 < growth <= rm.BRIEF_TOKENS + 60
 
 
+def test_common_method_names_do_not_outrank_a_specifically_imported_module(rm, repo):
+    noisy = "".join(f"class C{i}:\n    def print(self): pass\n    def next(self): pass\n    def clear(self): pass\n" for i in range(3))
+    make(repo, {"noisy.py": noisy, "core.py": "def specific_central_thing():\n    pass\n",
+                **{f"user{i}.py": f"def use{i}(x):\n    x.print(); x.next(); x.clear()\n    specific_central_thing()\n" for i in range(6)},
+                **{f"other{i}.py": "class K:\n    def print(self): pass\n    def next(self): pass\n    def clear(self): pass\n" for i in range(2)}})
+    out = code("repo_map")()
+    assert out.index("core.py") < out.index("noisy.py")
+
+
+def test_brief_is_breadth_first_within_the_cap(rm, repo):
+    make(repo, {f"pkg{i % 10}/mod{i}.py": f"class Thing{i}:\n    def method(self, a): pass\n\ndef helper_{i}(a):\n    pass\n"
+                for i in range(300)})
+    brief = rm.repo_map_brief()
+    files = [line for line in brief.splitlines() if ".py" in line and not line.startswith("##")]
+    assert len(files) >= 40 and len(brief) // 4 <= rm.BRIEF_TOKENS + 60
+    assert "def " not in brief and "method" not in brief and "use repo_map" in brief
+
+
+def test_detail_drops_before_files(rm, repo):
+    make(repo, {f"m{i}.py": "".join(f"def function_number_{i}_{j}(argument):\n    pass\n" for j in range(20)) for i in range(30)})
+    def shown(out):
+        return sum(1 for line in out.splitlines() if line.startswith("m") and ".py" in line)
+
+    full = code("repo_map")(max_tokens=20000)
+    small = code("repo_map")(max_tokens=300)
+    tight = code("repo_map")(max_tokens=1400)
+    assert shown(full) == 30 and full.count("def ") >= 600
+    # 300 tokens could hold only a few files with signatures; instead many files appear, without signatures
+    assert shown(small) >= 5 and "def " not in small
+    # at 1400 every file is still listed, with fewer signatures than the full map
+    assert shown(tight) == 30 and 0 < tight.count("def ") < full.count("def ")
+
+
 def test_warm_call_does_not_rewrite_the_cache_when_files_are_skipped(rm, repo):
     make(repo, {"a.py": "def alpha():\n    pass\n"})
     (repo / "big.py").write_text("x = 1\n" + "# pad\n" * 100_000)
@@ -186,3 +219,27 @@ def test_brief_skips_a_cold_scan_of_a_big_repo(rm, repo, monkeypatch):
     make(repo, {"a.py": "def alpha():\n    pass\n"})
     monkeypatch.setattr(rm, "BRIEF_COLD_FILES", 0)
     assert rm.repo_map_brief() == ""
+
+
+def test_attribute_like_names_used_everywhere_do_not_outrank_a_specific_module(rm, repo):
+    holder = "class Holder:\n    def width(self): pass\n    def file(self): pass\n"
+    make(repo, {"holder.py": holder, "core.py": "def specific_central_thing():\n    pass\n",
+                **{f"user{i}.py": f"def use{i}(width, file):\n    return width, file\n" for i in range(40)},
+                **{f"core_user{i}.py": f"def c{i}():\n    specific_central_thing()\n" for i in range(5)}})
+    out = code("repo_map")()
+    assert out.index("core.py") < out.index("holder.py")
+
+
+def test_detail_never_increases_down_the_ranking(rm, repo):
+    make(repo, {f"m{i}.py": f"class Box{i}:\n    def first_method_{i}(self, a): pass\n    def second_method_{i}(self, a): pass\n" +
+                ("def shared_thing():\n    pass\n" if i == 0 else "x = shared_thing()\n") for i in range(30)})
+    for cap in (400, 700, 1000, 1500, 2500):
+        levels = []
+        for line in code("repo_map")(max_tokens=cap).split("\n"):
+            if line.startswith("m") and ".py" in line:
+                levels.append(0 if line.rstrip().endswith(".py") or ": " in line else 1)
+            elif line.startswith("    ") and levels:
+                levels[-1] = 2
+            elif line.startswith("  ") and levels:
+                levels[-1] = max(levels[-1], 1)
+        assert levels == sorted(levels, reverse=True), (cap, levels)

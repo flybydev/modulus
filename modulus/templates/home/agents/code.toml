@@ -19,6 +19,8 @@ compact_llm = "compact"
 compact_at = 60000
 # Warn after 3 minutes with no progress, abort after 6 minutes so a hung call never stalls forever
 stall_timeout = 180
+# Lifecycle hooks: hooks.toml and the repository's .modulus/hooks.toml (asks before running the latter)
+hooks = true
 
 # The provider and model come from modulus.toml's [vars] (PROVIDER_MID, MODEL_MID), set by
 # `modulus` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;

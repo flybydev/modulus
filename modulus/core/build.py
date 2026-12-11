@@ -433,8 +433,15 @@ def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str
         skills=_skill_set(agent_config.params),
         stall_timeout=agent_config.params.get("stall_timeout"),
         tool_timeout=agent_config.params.get("tool_timeout"),
+        hooks=_hook_set() if agent_config.params.get("hooks") else None,
     )
     return agent, memories
+
+
+def _hook_set():
+    """The project's hooks.toml (the build runs in the project folder) plus the workspace's own, once approved."""
+    from modulus.core.hooks import HookSet
+    return HookSet.for_project(".")
 
 
 def build_flows(project, flow_names: Iterable[str], reuse_memories: dict[str, dict[str, Memory]] | None = None):

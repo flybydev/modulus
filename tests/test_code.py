@@ -74,7 +74,7 @@ def test_finding_files_and_text(repo):
 @pytest.mark.parametrize("command, safe", [
     ("git diff --stat", True), ("ls -la | head -3", True), ("python -m pytest -q", True),
     ("PYTHONPATH=. pytest -q", True), ("uv run pytest -q", True), ("git log --oneline -5 && git status", True),
-    ("rm -rf pkg", False), ("echo hi > f", False), ("python script.py", False), ("git commit -m x", False),
+    ("rm -rf pkg", False), ("echo hi > /etc/f", False), ("python script.py", False), ("git commit -m x", False),
     ("git push", False), ("find . -delete", False), ("cat $(ls)", False), ("sed -i '' s/a/b/ f", False),
     ("LD_PRELOAD=x ls", False), ("npm install", False), ("npm test", True),
 ])
@@ -579,6 +579,95 @@ def test_permission_rules_allow_and_deny_commands_and_always_allow_saves_one(rep
     saved = (home / "permissions.toml").read_text()
     assert 'deny = ["git push --force*"]' in saved and '"touch"' in saved
     assert safe("touch other.txt")
+
+
+HEREDOC_RUN = "python3 - <<'E'\nprint('hi')\nrm -rf /\nE"
+
+
+def _allow(repo, tmp_path, monkeypatch, allow='["python3 *", "cat *"]', deny="[]"):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.chdir(home)
+    (home / "permissions.toml").write_text(f"allow = {allow}\ndeny = {deny}\n")
+
+
+@pytest.mark.parametrize("command", [
+    HEREDOC_RUN,
+    "python3 - <<E\nprint(1)\nE",
+    'python3 - <<"E"\nprint(1)\nE',
+    "python3 - <<-E\nprint(1)\n\tE",
+    "python3 - > out.txt <<'E'\nprint(1)\nE",
+    "python3 script.py > out.txt 2>&1",
+    "python3 script.py >> pkg/out.txt 2>/dev/null",
+    "python3 script.py > /dev/null",
+    "python3 script.py < pkg/calc.py",
+])
+def test_heredocs_and_redirects_inside_the_workspace_follow_the_program(repo, tmp_path, monkeypatch, command):
+    _allow(repo, tmp_path, monkeypatch)
+    assert code("command_is_safe")(command)
+
+
+@pytest.mark.parametrize("command", [
+    "python3 - <<'E'\nprint(1)\nE\nrm x",             # a command after the body
+    "python3 - <<'E'\nprint(1)",                      # never closed
+    "python3 - <<E\n$(touch x)\nE",                   # unquoted: the body would run it
+    "echo \"<<E\"\nrm x\nE",                          # inside quotes it isn't a here-document
+    "ruby - <<'E'\nputs 1\nE",                        # program not allowed
+    "python3 s.py > /etc/passwd",
+    "python3 s.py > ../outside.txt",
+    "python3 s.py > $HOME/x",
+    "python3 s.py > .git/config",
+    "python3 s.py < /etc/passwd",
+    "python3 s.py <<< hi",
+    "python3 'unclosed",
+])
+def test_heredocs_and_redirects_elsewhere_still_ask(repo, tmp_path, monkeypatch, command):
+    _allow(repo, tmp_path, monkeypatch)
+    assert not code("command_is_safe")(command)
+
+
+@pytest.mark.parametrize("command", [
+    "bash <<'E'\nrm -rf ~\nE",
+    "sh <<E\nrm -rf ~\nE",
+])
+def test_heredoc_fed_to_a_shell_with_a_dangerous_body_still_asks(repo, tmp_path, monkeypatch, command):
+    _allow(repo, tmp_path, monkeypatch, allow='["bash *", "bash", "sh *", "sh"]')
+    assert code("dangerous_reason")(command)
+    assert not code("command_is_safe")(command)
+
+
+@pytest.mark.parametrize("name", ["IFS", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PS4", "SHELLOPTS",
+                                  "BASHOPTS", "GLOBIGNORE"])
+def test_shell_behavior_variable_assignments_are_kept(repo, tmp_path, monkeypatch, name):
+    _allow(repo, tmp_path, monkeypatch)
+    monkeypatch.delenv(name, raising=False)
+    assert not code("command_is_safe")(f"{name}=x; python3 s.py")
+
+
+def test_deny_rules_and_dangerous_commands_beat_heredoc_and_redirect_allowance(repo, tmp_path, monkeypatch):
+    _allow(repo, tmp_path, monkeypatch, allow='["python3 *", "rm *"]', deny='["python3 evil*"]')
+    with pytest.raises(ValueError, match="forbids this command"):
+        code("run_command")("python3 evil.py > out.txt")
+    with pytest.raises(ValueError, match="forbids this command"):
+        code("run_command")("python3 evil.py <<'E'\nx\nE")
+    assert not code("command_is_safe")("rm -rf / > out.txt")
+    asked = []
+    with asking(lambda q, c: asked.append(q) or "no"):
+        with pytest.raises(ValueError):
+            code("run_command")("rm -rf / > out.txt")
+    assert asked
+
+
+def test_a_variable_holding_a_literal_path_resolves_to_its_program(repo, tmp_path, monkeypatch):
+    _allow(repo, tmp_path, monkeypatch, allow="[]")
+    safe = code("command_is_safe")
+    assert safe("PY=/usr/bin/python3; $PY -m pytest -q")
+    assert safe("PY=.venv/bin/python && ${PY} -m pytest")
+    assert not safe("PY=/usr/bin/python3; $PY -c 'print(1)'")
+    assert not safe("PY=/usr/bin/curl; $PY -m pytest evil")
+    assert not safe("PY='$(touch x)'; $PY -m pytest")
+    assert not safe("PATH=/tmp/evil; git status")
+    assert not safe("X=1; $UNSET -m pytest")
 
 
 def test_a_background_command_keeps_running_until_stopped(repo):

@@ -118,6 +118,8 @@ class CommandsMixin:
             elif command == "/watchers":
                 arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
                 self.watchers_command(arg)
+            elif command == "/hooks":
+                self.hooks_command()
             elif command == "/task":
                 arg = text.split(None, 1)[1].strip() if len(text.split(None, 1)) > 1 else ""
                 parts = arg.split(None, 1) if arg else []

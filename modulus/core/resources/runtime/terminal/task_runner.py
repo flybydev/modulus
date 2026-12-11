@@ -319,6 +319,20 @@ class TaskRunnerMixin:
         thread.start()
         return task.id
 
+    def hooks_command(self) -> None:
+        """Implement /hooks: every loaded hook, where it came from, and whether it may run."""
+        from modulus.core.hooks import HookSet
+        hooks = HookSet.for_project(".")
+        rows = hooks.listing()
+        if not rows:
+            self.console.print(Text("  No hooks. Add [[hook]] tables to hooks.toml or .modulus/hooks.toml.", style="dim"))
+        for row in rows:
+            state = "approved" if row["approved"] else "not approved"
+            match = f" {row['match']}" if row["match"] else ""
+            self.console.print(Text(f"  {row['event']}{match}  {row['command']}  ({row['source']}, {state})"))
+        for problem in hooks.problems():
+            self.console.print(Text(f"  {problem}", style="yellow"))
+
     def watchers_command(self, raw_arg: str) -> None:
         """Implement /watchers, /watchers stop <id>, and /watchers stop all."""
         arg = raw_arg.strip()
