@@ -817,7 +817,7 @@ class ModulusTerminalApp(App[bool]):
         chrome = self._idle_activity._render_input_chrome(box)
         # Replace the busy hint line ("enter queues message...") with the idle hint
         has_tasks = bool(meta.get("tasks"))
-        idle_hint = (
+        idle_hint = getattr(self, "_idle_hint", None) or (
             "enter sends · shift+enter newline · alt+←/→ switch task · ↓ tasks · /help commands · ctrl+d quits"
             if has_tasks
             else "enter sends · shift+enter newline · /help commands · ctrl+d quits"

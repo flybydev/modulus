@@ -17,7 +17,8 @@ import threading
 from collections import deque
 from typing import Any
 
-from rich.console import Console
+from rich.console import Console, Group
+from rich.panel import Panel
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
@@ -60,6 +61,8 @@ class AttachApp(App[None]):
     _fit_question = ModulusTerminalApp._fit_question
     _render_question_panel = ModulusTerminalApp._render_question_panel
     _render_idle_bottom = ModulusTerminalApp._render_idle_bottom
+    # Attach accepts only some commands and ctrl+d detaches, so the chat's hint would mislead
+    _idle_hint = "enter sends · shift+enter newline · tab switch task · ctrl+c detaches"
 
     def __init__(self, conn: AttachConnection, read_only: bool = False) -> None:
         super().__init__()
@@ -90,8 +93,7 @@ class AttachApp(App[None]):
         yield Static("", id="tasks")
         yield _SelectableRichLog(id="transcript", wrap=True, markup=False, highlight=False, max_lines=MAX_LINES)
         yield Static("", id="status")
-        if not self.read_only:
-            yield Static("", id="live-area")
+        yield Static("", id="live-area")
 
     def on_mount(self) -> None:
         self._refresh_tasks()
@@ -163,13 +165,20 @@ class AttachApp(App[None]):
         return deque(self._focused_questions()[1:])
 
     def _refresh_bottom(self) -> None:
-        if self.read_only:
-            return
         try:
             live = self.query_one("#live-area", Static)
         except Exception:
             return
         asked = self._pending_question
+        if self.read_only:
+            if asked is None:
+                live.update("")
+            else:
+                lines = [Text(str(asked.get("question", "")))]
+                lines += [Text(f"  {i}. {ch}") for i, ch in enumerate(asked.get("choices") or [], 1)]
+                lines.append(Text("waiting for an answer in the session (read-only)", style="dim"))
+                live.update(Panel(Group(*lines), title="Question", padding=(0, 1)))
+            return
         live.update(self._render_question_panel(asked) if asked is not None else self._render_idle_bottom())
 
     def _answer(self, asked: dict[str, Any], text: str) -> None:

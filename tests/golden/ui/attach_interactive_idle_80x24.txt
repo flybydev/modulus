@@ -21,4 +21,4 @@ attached sess-1  /work/demo  tab: switch task  ctrl+c: detach
 ────────────────────────────────────────────────────────────────────────────────
 > █
 ────────────────────────────────────────────────────────────────────────────────
-enter sends · shift+enter newline · /help commands · ctrl+d quits
+enter sends · shift+enter newline · tab switch task · ctrl+c detaches
