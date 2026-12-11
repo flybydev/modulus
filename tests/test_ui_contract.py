@@ -285,6 +285,9 @@ def test_ui_contract_command_approval(size, monkeypatch):
 def test_ui_contract_rex_approval(size, monkeypatch):
     w, h = size
     rex_mod = _load_home_code_tool_module("rex")
+    monkeypatch.setenv("REX_BLOCK", "block:anchor")
+    monkeypatch.setattr(rex_mod.shutil, "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
+    monkeypatch.setattr(rex_mod, "_run", lambda args, timeout=30: (0, ""))
     monkeypatch.setattr(rex_mod, "_rex_panes", set())
     question, choices = _capture_approval_prompt(lambda: rex_mod.read_terminal("block:pane-2"))
 

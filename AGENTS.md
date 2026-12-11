@@ -104,6 +104,12 @@ scripts/check.sh                          # lint and full test suite (~87s, offl
 cd examples/memory && modulus verify      # check a project without running it
 ```
 
+Before tagging a release, also run the full suite in a CI-like environment without Rex on `PATH` or in the environment, to catch machine-dependent tests:
+
+```bash
+env -u REX_BLOCK -u REX_SERVER CI=1 PATH="<PATH without the folder containing rex>" .venv/bin/python -m pytest -q
+```
+
 - Tests never call a real model or network service (enforced by `tests/conftest.py::no_network`). They use fakes: a scripted LLM and a
   bag-of-words embedder in `tests/fakes.py`, fault-injecting fakes and bounded-execution helpers in
   `tests/faults.py`, fake Gemini and Anthropic clients (and a local
