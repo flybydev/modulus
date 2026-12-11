@@ -88,6 +88,10 @@ SAFE_ENV = {"PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "CI", "
             "TZ", "LANG", "LC_ALL", "NODE_ENV", "RUST_BACKTRACE", "GOFLAGS", "PYTEST_ADDOPTS"}
 
 
+SHELL_BEHAVIOR_VARS = {"IFS", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PS4", "SHELLOPTS", "BASHOPTS",
+                       "GLOBIGNORE"}
+
+
 def _program(tokens: list[str]) -> tuple[str | None, list[str]]:
     """The program a command segment runs and its arguments, after any VAR=value settings (None: risky ones)."""
     while tokens and ASSIGNMENT.match(tokens[0]):
@@ -321,6 +325,11 @@ def _segments(command: str) -> list[list[str]] | None:
                 name, _, value = t.partition("=")
                 if name in SAFE_ENV:
                     continue
+                # Shell-only variables change how later commands run, so they are never dropped
+                if name in SHELL_BEHAVIOR_VARS:
+                    found = {}
+                    result.append(seg)
+                    break
                 # Only a literal path, and never a variable the environment already has (PATH, ...)
                 if name in os.environ or not re.fullmatch(r"[\w./+-]+", value):
                     found = {}
@@ -561,7 +570,10 @@ def dangerous_reason(command: str, _depth: int = 0) -> str | None:
     if _depth > 4:
         return None
     # A here-document's body is the program's input; when it can't be read, the whole text is checked
-    command = _strip_heredocs(command) or command
+    # A shell reading its commands from the body runs it, so then the original text is scanned
+    stripped = _strip_heredocs(command)
+    if stripped and not re.search(r"\b(?:ba|z|da|k|c|tc)?sh\b[^\n]*<<", command):
+        command = stripped
     if _FORK_BOMB.search(command):
         return "looks like a fork bomb"
     if _RAW_DEVICE_WRITE.search(command):

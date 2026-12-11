@@ -626,6 +626,24 @@ def test_heredocs_and_redirects_elsewhere_still_ask(repo, tmp_path, monkeypatch,
     assert not code("command_is_safe")(command)
 
 
+@pytest.mark.parametrize("command", [
+    "bash <<'E'\nrm -rf ~\nE",
+    "sh <<E\nrm -rf ~\nE",
+])
+def test_heredoc_fed_to_a_shell_with_a_dangerous_body_still_asks(repo, tmp_path, monkeypatch, command):
+    _allow(repo, tmp_path, monkeypatch, allow='["bash *", "bash", "sh *", "sh"]')
+    assert code("dangerous_reason")(command)
+    assert not code("command_is_safe")(command)
+
+
+@pytest.mark.parametrize("name", ["IFS", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PS4", "SHELLOPTS",
+                                  "BASHOPTS", "GLOBIGNORE"])
+def test_shell_behavior_variable_assignments_are_kept(repo, tmp_path, monkeypatch, name):
+    _allow(repo, tmp_path, monkeypatch)
+    monkeypatch.delenv(name, raising=False)
+    assert not code("command_is_safe")(f"{name}=x; python3 s.py")
+
+
 def test_deny_rules_and_dangerous_commands_beat_heredoc_and_redirect_allowance(repo, tmp_path, monkeypatch):
     _allow(repo, tmp_path, monkeypatch, allow='["python3 *", "rm *"]', deny='["python3 evil*"]')
     with pytest.raises(ValueError, match="forbids this command"):
