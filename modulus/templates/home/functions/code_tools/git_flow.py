@@ -1056,6 +1056,41 @@ def check(text: str, ctx) -> str:
                           + (ctx.outputs.get("quick") or "")[:1500])
     return json.dumps(report)
 
+def _verify_merged(folder: str, changed: list[str]) -> str | None:
+    """
+    Why the merged tree in `folder` is broken, or None. Parses the changed TOML and JSON files first (a
+    duplicate key is a parse error), then runs the static checks and the tests.
+    """
+    import tomllib
+    root = Path(folder)
+    for name in changed:
+        path = root / name
+        if not path.is_file() or path.suffix not in (".toml", ".json"):
+            continue
+        try:
+            if path.suffix == ".toml":
+                tomllib.loads(path.read_text(encoding="utf-8"))
+            else:
+                json.loads(path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return f"{name} doesn't parse after the merge: {exc}"
+    commands, _ = check_commands()
+    for command in commands:
+        try:
+            code, out = run_process(command, root, 120, None)
+        except TimeoutError:
+            return f"{command} didn't finish in 120s on the merged tree"
+        if code != 0:
+            return f"{command} fails on the merged tree:\n{_clip_middle(out.strip(), 3000)}"
+    tests = test_command()
+    if tests:
+        result = _run_tests_in(root, tests)
+        if not result["ok"]:
+            return (f"the tests fail on the merged tree ({result['summary']}): "
+                    + ", ".join(result["failing"][:20]) + "\n" + result["output"][-2000:])
+    return None
+
+
 def merge_to_origin() -> str:
     """
     Merge the current isolated flow branch into the user's origin branch and delete the flow branch.
@@ -1072,10 +1107,18 @@ def merge_to_origin() -> str:
     if not _is_git():
         return "Workspace is not a git repository."
     branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
-    if not branch or branch == orig_br:
-        return f"Current branch ({branch or 'detached HEAD'}) is not a separate flow branch."
+    if branch == orig_br:
+        return f"Current branch ({branch}) is not a separate flow branch."
     status = _run(["git", "status", "--porcelain"], 30)[1].strip()
     if status:
         return "Uncommitted changes remain in the flow worktree; commit them before calling merge_to_origin."
-    ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(workspace()))
+    if not branch:
+        # A detached HEAD (after merging main in, or a review round) holds commits no branch points at:
+        # give them a branch so they're merged and never lost.
+        sha = _run(["git", "rev-parse", "--short", "HEAD"], 10)[1].strip()
+        branch = f"modulus/detached-{sha}"
+        code, out = _run(["git", "checkout", "-b", branch], 30)
+        if code != 0:
+            return f"Could not put the detached HEAD on a branch: {out.strip()}"
+    ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(workspace()), verify=_verify_merged)
     return msg if ok else f"Merge failed: {msg}"

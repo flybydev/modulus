@@ -88,6 +88,7 @@ def merge_flow_branch(
     branch: str,
     worktree: str | None = None,
     delete_branch: bool = True,
+    verify=None,
 ) -> tuple[bool, str]:
     """
     Safely merge an isolated flow branch back into `origin_branch` in `origin_workspace`.
@@ -96,7 +97,9 @@ def merge_flow_branch(
     .git/index.lock. If `origin_workspace` has uncommitted changes, temporarily stashes them
     around the merge and restores them afterwards; if the stash pop or merge conflicts, rolls
     back cleanly and leaves `branch` intact for manual resolution. When `delete_branch` is True,
-    deletes `branch` after a successful merge.
+    deletes `branch` after a successful merge. When `verify(origin_workspace, changed_files)` is given
+    and the origin branch moved since `branch` forked from it, it runs on the merged tree; if it
+    returns a problem, the merge is undone and `branch` is kept.
     """
     with _git_merge_lock(origin_workspace):
         cur = subprocess.run(
@@ -158,6 +161,32 @@ def merge_flow_branch(
                 f"Merge conflict merging {branch} into {origin_branch}: {err}. "
                 f"Aborted merge and kept branch {branch}.",
             )
+
+        if verify is not None and pre_merge_head:
+            base = subprocess.run(
+                ["git", "-C", origin_workspace, "merge-base", pre_merge_head, branch],
+                capture_output=True, text=True,
+            ).stdout.strip()
+            if base != pre_merge_head:
+                changed = subprocess.run(
+                    ["git", "-C", origin_workspace, "diff", "--name-only", pre_merge_head, "HEAD"],
+                    capture_output=True, text=True,
+                ).stdout.split("\n")
+                try:
+                    problem = verify(origin_workspace, [c for c in changed if c])
+                except Exception as exc:
+                    problem = f"the check of the merged result couldn't run: {exc}"
+                if problem:
+                    subprocess.run(["git", "-C", origin_workspace, "reset", "--hard", pre_merge_head],
+                                   capture_output=True)
+                    if stashed:
+                        subprocess.run(["git", "-C", origin_workspace, "stash", "pop"], capture_output=True)
+                    return (
+                        False,
+                        f"{origin_branch} moved since {branch} was checked, and the merged result fails: "
+                        f"{problem}\nUndid the merge so {origin_branch} is unchanged. Kept branch {branch}: "
+                        f"merge {origin_branch} into it, fix the problem, and call merge_to_origin again.",
+                    )
 
         if stashed:
             pop = subprocess.run(

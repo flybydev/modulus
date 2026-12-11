@@ -127,7 +127,9 @@ def _approval_key(program: str, args: list[str]) -> str:
 #   allow = ["npm install", "make *"]          deny = ["git push --force*"]
 #   [workspace."/path/to/repo"]  allow = [...]
 # A pattern without * matches the command and the command followed by more arguments ("npm install"
-# covers "npm install left-pad"); * matches anything. Deny wins over allow and over SAFE_COMMANDS.
+# covers "npm install left-pad"); * matches anything. A program is matched by its last path part, so
+# "check.sh" covers "scripts/check.sh --fast" too; write a path in the pattern to match only that path.
+# Deny wins over allow and over SAFE_COMMANDS.
 PERMISSIONS = "permissions.toml"
 
 
@@ -166,6 +168,12 @@ def _rules() -> tuple[list[str], list[str]]:
 def _matches(command: str, pattern: str) -> bool:
     import fnmatch
     command, pattern = " ".join(command.split()), " ".join(pattern.split())
+    # A saved rule names the program by its last path part (`check.sh`), so it also covers the program
+    # as invoked (`scripts/check.sh`, `./check.sh`), as _approval_key and _program do. A pattern that
+    # itself names a path matches as written.
+    head, _, rest = command.partition(" ")
+    if "/" in head and "/" not in pattern.split(" ")[0]:
+        command = os.path.basename(head) + (" " + rest if rest else "")
     if "*" in pattern or "?" in pattern:
         return fnmatch.fnmatchcase(command, pattern)
     return command == pattern or command.startswith(pattern + " ")
