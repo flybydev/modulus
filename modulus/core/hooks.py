@@ -241,6 +241,19 @@ def run_hook(hook: Hook, payload: dict[str, Any], workspace: str, cancel: Any = 
     return Outcome(hook, proc.returncode, clip_middle(out or ""), clip_middle(err or ""))
 
 
+def _default_workspace() -> str:
+    # The code flow edits in a temporary worktree, which is where hooks must run
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    return WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
+
+
+def _approval_key(workspace: str) -> str:
+    """Approvals belong to the origin repository, since each request's worktree has a new path."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    origin = ORIGIN_WORKSPACE.get() or workspace
+    return str(Path(origin).resolve() / WORKSPACE_FILE)
+
+
 class HookSet:
     """The hooks in force for one agent: the project's, plus whatever the workspace brings, once approved."""
 
@@ -248,8 +261,9 @@ class HookSet:
                  errors: list[str] | None = None):
         self.project = list(project or [])
         # A function returning the workspace folder now (it differs per request and per worktree)
-        self._workspace = workspace or (lambda: os.environ.get("MODULUS_CWD") or os.getcwd())
+        self._workspace = workspace or _default_workspace
         self.errors = list(errors or [])
+        self._started: set[str | None] = set()
         self._lock = threading.Lock()
         self._denied: set[tuple[str, str]] = set()
         self._noted: set[tuple[str, str]] = set()
@@ -265,6 +279,14 @@ class HookSet:
             except OSError as e:
                 errors = [f"{file}: {e}"]
         return cls(hooks, workspace, errors)
+
+    def first_start(self, session_id: str | None) -> bool:
+        """True once per chat session (once per HookSet without a session id), whichever fork asks."""
+        with self._lock:
+            if session_id in self._started:
+                return False
+            self._started.add(session_id)
+            return True
 
     def workspace(self) -> str:
         return str(self._workspace())
@@ -287,7 +309,7 @@ class HookSet:
         rows = [{"event": h.event, "match": h.match, "command": h.command, "source": "project",
                  "file": h.file, "approved": True} for h in self.project]
         hooks, _, digest = self._load_workspace()
-        approved = digest is not None and _read_approvals().get(str(self._workspace_file())) == digest
+        approved = digest is not None and _read_approvals().get(_approval_key(self.workspace())) == digest
         rows += [{"event": h.event, "match": h.match, "command": h.command, "source": "workspace",
                   "file": h.file, "approved": approved} for h in hooks]
         return rows
@@ -299,7 +321,7 @@ class HookSet:
         hooks, _, digest = self._load_workspace()
         if not hooks or digest is None:
             return []
-        path = str(self._workspace_file())
+        path = _approval_key(self.workspace())
         with self._lock:
             if _read_approvals().get(path) == digest:
                 return hooks
