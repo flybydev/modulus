@@ -31,10 +31,10 @@ working on it
 
 
 
-
-
-
-
-
-
 attached (read-only) sess-1  /work/demo  tab: switch task  ctrl+c: detach
+╭────────────────────────────────────────────────────── Question ──────────────────────────────────────────────────────╮
+│ Run rm -rf build?                                                                                                    │
+│   1. yes                                                                                                             │
+│   2. no                                                                                                              │
+│ waiting for an answer in the session (read-only)                                                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

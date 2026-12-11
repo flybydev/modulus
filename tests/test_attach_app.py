@@ -15,7 +15,7 @@ from rich.console import Console
 
 from modulus.core.resources.runtime.terminal.attach_app import AttachApp
 
-from .test_ui_contract import GOLDEN_DIR, SIZES, _assert_golden, _normalize_text
+from .test_ui_contract import SIZES, _assert_golden
 
 
 class FakeConn:
@@ -87,6 +87,30 @@ def test_interactive_view_sends_input_and_answers():
     asyncio.run(run())
 
 
+def test_question_on_another_task_shows_only_after_switching():
+    snap = _snap()
+    snap["tasks"].append({"id": 2, "status": "running", "title": "other"})
+    conn = FakeConn(snap)
+
+    async def run():
+        app = AttachApp(conn, read_only=False)
+        async with app.run_test(size=(100, 30)) as pilot:
+            conn.inbox.put({"type": "question", "id": "q2", "task_id": 2, "question": "Task two asks"})
+            await pilot.pause(0.4)
+            assert "Task two asks" not in _screen(app)
+            await pilot.press(*"hey", "enter")
+            await _settle(pilot)
+            assert conn.inputs == [(1, "hey")] and conn.answers == []
+            await pilot.press("tab")
+            await pilot.pause(0.3)
+            assert "Task two asks" in _screen(app)
+            await pilot.press(*"ok", "enter")
+            await _settle(pilot)
+            assert conn.answers == [("q2", "ok")]
+
+    asyncio.run(run())
+
+
 def test_read_only_view_ignores_typing():
     conn = FakeConn(_snap([{"id": "q1", "task_id": 1, "question": "Pick one", "choices": ["a"]}]))
 
@@ -110,7 +134,6 @@ def test_attach_command_passes_read_only(monkeypatch: pytest.MonkeyPatch):
     from modulus.cli import main as cli_main
 
     attach_cmd = sys.modules["modulus.cli.commands.attach"]
-    from modulus.core import session_bus
 
     seen: dict[str, Any] = {}
 
@@ -129,7 +152,6 @@ def test_attach_command_passes_read_only(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(attach_cmd, "find_live_session", lambda s: ({"session_id": "sess-1"}, None))
     monkeypatch.setattr(attach_cmd, "AttachConnection", Conn)
     monkeypatch.setattr("modulus.core.resources.runtime.terminal.attach_app.AttachApp", FakeApp)
-    assert session_bus.AttachConnection is not None
     runner = CliRunner()
     assert runner.invoke(cli_main.app, ["attach", "sess-1", "--read-only"]).exit_code == 0
     assert seen == {"interactive": False, "read_only": True}
@@ -156,4 +178,70 @@ def test_attach_view_golden(mode: str, width: int, height: int):
     idle, asking = asyncio.run(run())
     _assert_golden(f"attach_{mode}_idle_{width}x{height}.txt", idle)
     _assert_golden(f"attach_{mode}_question_{width}x{height}.txt", asking)
-    assert GOLDEN_DIR.exists() and _normalize_text("x")
+
+
+@pytest.mark.slow
+def test_live_session_attach_answer_detach_keeps_running(tmp_path):
+    import subprocess
+    import sys
+    import tempfile
+    import time
+    from pathlib import Path
+
+    from modulus.core.session_bus import AttachConnection
+
+    def wait(pred, timeout=20.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            got = pred()
+            if got:
+                return got
+            time.sleep(0.1)
+        return None
+
+    def connect(home):
+        try:
+            return AttachConnection("live-attach-sub", home=home)
+        except OSError:
+            return None
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="mlive-") as d:
+        home = Path(d)
+        work = home / "work"
+        work.mkdir()
+        env = {**os.environ, "MODULUS_HOME": str(home)}
+        env.pop("MODULUS_DISABLE_SESSION_BUS", None)
+        proc = subprocess.Popen([sys.executable, "-m", "tests.live_attach_session", str(work)], env=env,
+                                cwd=Path(__file__).resolve().parent.parent)
+        try:
+            assert wait(lambda: (work / "ready").exists()), "session did not start"
+            conn = wait(lambda: connect(home))
+            assert conn is not None
+            conn.send_input(1, "build")
+            conn.close()
+            asked = None
+            while asked is None:
+                c = wait(lambda: connect(home))
+                assert c is not None
+                qs = c.snapshot["questions"]
+                c.close()
+                if qs:
+                    asked = qs[0]
+                else:
+                    time.sleep(0.1)
+            assert "Approve build?" in asked["question"]
+            conn = connect(home)
+            assert conn is not None
+            conn.answer(asked["id"], "yes")
+            assert wait(lambda: (work / "answers").exists() and (work / "answers").read_text() == "build=yes\n")
+            conn.close()
+            assert proc.poll() is None
+            again = connect(home)
+            assert again is not None
+            again.close()
+        finally:
+            (work / "stop").write_text("1", encoding="utf-8")
+            try:
+                proc.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                proc.kill()
