@@ -30,6 +30,7 @@ MAX_DEFS_PER_FILE = 40
 # A name defined in more files than this (main, run, setup) says nothing about which file is meant
 MAX_DEFINERS = 4
 BRIEF_TOKENS = 1000
+BRIEF_COLD_FILES = 3000
 
 VENDORED = {"vendor", "vendors", "third_party", "thirdparty", "site-packages", "bower_components", "Pods", "out",
             "coverage", ".gradle", ".cache", ".venv", "venv", "env", ".eggs"}
@@ -148,7 +149,7 @@ def analyze(root: Path, names: list[str]) -> dict[str, dict]:
     cache_path = root / ".modulus" / "repo_map.json"
     cached = _load_cache(cache_path)
     result: dict[str, dict] = {}
-    changed = len(cached) != len(names)
+    changed = False
     for name in names:
         try:
             stat = (root / name).stat()
@@ -172,8 +173,10 @@ def analyze(root: Path, names: list[str]) -> dict[str, dict]:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             # Keep the cache out of `git status` and the coder's change detection, without touching the repo's own ignores
             ignore = cache_path.parent / ".gitignore"
-            if not ignore.exists():
-                ignore.write_text("repo_map.json\n.gitignore\n", encoding="utf-8")
+            lines = ignore.read_text(encoding="utf-8").splitlines() if ignore.exists() else []
+            wanted = [line for line in ("repo_map.json", ".gitignore") if line not in lines] if lines else ["repo_map.json", ".gitignore"]
+            if wanted:
+                ignore.write_text("".join(f"{line}\n" for line in [*lines, *wanted]), encoding="utf-8")
             cache_path.write_text(json.dumps({"version": CACHE_VERSION, "files": result}), encoding="utf-8")
         except OSError:
             pass
@@ -330,7 +333,9 @@ def repo_map_brief() -> str:
     root = workspace()
     if root not in _brief:
         try:
-            body = build_map(BRIEF_TOKENS)
+            # A cold scan of a big repository would stall the first request: the tool still has the full map
+            cold = not (root / ".modulus" / "repo_map.json").is_file()
+            body = "" if cold and len(candidate_files(root)) > BRIEF_COLD_FILES else build_map(BRIEF_TOKENS)
         except Exception:
             body = ""
         _brief[root] = f"## Repository map\nThe most referenced files and their symbols; use repo_map for more.\n{body}" if body and body != "No files found." else ""
