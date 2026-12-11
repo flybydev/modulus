@@ -74,6 +74,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Agent loop, agent tools, budgets, compaction | `modulus/core/resources/agent/` (`budget.py`, `loop.py`, `subagent.py`) |
 | Prices and cost | `modulus/core/resources/llm/prices.py` (built-in prices; `[prices]` in modulus.toml) |
 | Asking the person running a request | `modulus/core/resources/human.py` (`ask_user`; the terminal chat answers) |
+| Lifecycle hooks (`[[hook]]` shell commands around requests and tool calls, workspace approval) | `modulus/core/hooks.py` (`HookSet`), `Agent._run_hooks` in `modulus/core/resources/agent/loop.py` |
 | Automatic wake-ups and agent-started tasks | `modulus/core/resources/inbox.py` (`TaskInbox`, `with_inbox`, `with_spawner`; interactive terminal chat) |
 | Tools from Python functions (JSON Schema from type hints) | `modulus/core/resources/tool.py` |
 | Tools from MCP servers (a small JSON-RPC client, stdio and streamable HTTP) | `modulus/core/resources/mcp.py` |

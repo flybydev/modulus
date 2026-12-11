@@ -88,7 +88,7 @@ first (the code agent is an application of Modulus, not part of it), then used f
 - [ ] **MCP in the workspace:** discover a repository's `.mcp.json` (asking before the first start of a
   stdio server), and load the schemas of large MCP servers on demand instead of sending every one with
   every model call (a `tool_search` tool, or deferred tools).
-- [ ] **Lifecycle hooks** (`post_edit`, `pre_command`, `on_stop`): run a project's formatter, linter or
+- [x] **Lifecycle hooks** (`session_start`, `user_prompt`, `pre_tool`, `post_tool`, `stop`): run a project's formatter, linter or
   type checker after edits and put the diagnostics in the edit's result, without an extra model turn.
 - [ ] **Checkpoints inside a step:** `Agent._answer` saves its messages and spending after each round of
   tool calls, so a long lead step that's stopped or crashes at turn 35 resumes at turn 35, not turn 0

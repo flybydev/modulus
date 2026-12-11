@@ -66,6 +66,7 @@ HELP = [
     ("/task", "switch to a task (/task <n>) or create a new idle task (/task new [title]); Alt+Left/Right or Down+Enter also switch"),
     ("/parallel", "list all tasks (/parallel), start a new task (/parallel <prompt>), focus one (/parallel #id), /parallel stop #id, /parallel clear"),
     ("/watchers", "list notify watchers, scheduled wake-ups, and agent-started tasks (/watchers stop <id|all>)"),
+    ("/hooks", "list lifecycle hooks (hooks.toml and .modulus/hooks.toml), their source and whether they are approved"),
     ("/dashboard", "open the fullscreen TUI dashboard (machine stats, models/costs, and navigable tasks/agents)"),
     ("/btw", "ask a quick side question in the background without interrupting or adding to this conversation"),
     ("/thinking", "show the models' thinking in full, or just how long they thought"),

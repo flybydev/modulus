@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.invariants import invariant
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
@@ -207,6 +208,7 @@ class Agent:
         self.name = name
         # Lifecycle hooks (modulus.core.hooks.HookSet): shell commands run around tool calls and replies
         self.hooks = hooks
+        self._hook_started = False
         self.llm = llm
         self.prompt = prompt
         self.tools = tools or {}
@@ -506,7 +508,8 @@ class Agent:
         # Memory searches and saves the request as asked (`query`), without the context added to it
         input_text = self._with_turn_context(input_text)
         if self.hooks is not None:
-            started = self._run_hooks("session_start", {}) if resume is None and not session_id_seen(self, session_id) else None
+            started = self._run_hooks("session_start", {}) if resume is None and not self._hook_started else None
+            self._hook_started = True
             prompted = self._run_hooks("user_prompt", {"prompt": query})
             extra = [o.stdout.strip() for run in (started, prompted) if run for o in run.outcomes if o.stdout.strip()]
             if extra:
