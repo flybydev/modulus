@@ -25,6 +25,7 @@ from typing import Any
 
 AUTOMATIC_PREFIX = "[automatic]"
 AGENT_TASK_PREFIX = "[agent-started"
+SESSION_MESSAGE_PREFIX = "[from session "
 MAX_PENDING_WAKEUPS = 20
 DEFAULT_MAX_AUTO_TURNS_PER_HOUR = 30
 DEFAULT_MAX_AUTO_COST_USD = 2.0
@@ -61,8 +62,9 @@ class NoTaskSpawner(Exception):
 
 
 def is_automatic(text: str) -> bool:
-    """True when ``text`` is an automatic wake-up/watcher message rather than user input."""
-    return text.lstrip().startswith(AUTOMATIC_PREFIX)
+    """True when ``text`` is an automatic wake-up/watcher or inter-session message rather than user input."""
+    stripped = text.lstrip()
+    return stripped.startswith(AUTOMATIC_PREFIX) or stripped.startswith(SESSION_MESSAGE_PREFIX)
 
 
 def is_agent_started(text: str) -> bool:

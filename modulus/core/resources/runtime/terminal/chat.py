@@ -392,6 +392,29 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         if hook is not None:
             hook(task)
 
+    def deliver_session_message(
+        self,
+        to_task: int | None,
+        sender: dict[str, Any] | None,
+        text: str,
+    ) -> int:
+        """Queue a message received over the local session bus into `to_task` (default task 1)."""
+        from modulus.core.session_bus import format_session_message
+
+        target_id = 1 if to_task is None else to_task
+        with self._input_lock:
+            task = self.tasks.tasks.get(target_id)
+        if task is None:
+            raise ValueError(f"unknown task #{target_id}")
+        self._ensure_task_inbox(task)
+        formatted = format_session_message(sender, text)
+        self._deliver_automatic(task, formatted)
+        return target_id
+
+    def _session_bus_tasks(self) -> list[dict[str, Any]]:
+        with self._input_lock:
+            return [{"id": t.id, "title": t.title} for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)]
+
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
         from modulus.core.resources.human import NoOneToAsk

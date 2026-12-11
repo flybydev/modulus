@@ -10,6 +10,7 @@ running in Textual's alternate screen with smooth scrolling and resize handling.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections import deque
@@ -337,14 +338,43 @@ class ModulusTerminalApp(App[bool]):
         self._last_reflow_width = self.size.width
         self.chat.banner()
         self.chat._restore_tasks()
+        self._start_session_bus()
         self._refresh_bottom()
         self.set_interval(0.08, self._tick)
 
     def on_unmount(self) -> None:
+        self._stop_session_bus()
         self._cancel_all_inboxes()
         self.chat._on_inbox_deliver = None
         self.chat.console = self._orig_console
         self.chat._textual_app = None
+
+    def _start_session_bus(self) -> None:
+        self._session_bus = None
+        if os.environ.get("MODULUS_DISABLE_SESSION_BUS"):
+            return
+        from modulus.core.session_bus import SessionBusServer
+
+        deployment_name = self.chat.deployment.name if self.chat.deployment else ""
+        folder = os.environ.get("MODULUS_CWD") or os.getcwd()
+        server = SessionBusServer(
+            session_id=self.chat.session_id,
+            deployment=deployment_name,
+            folder=folder,
+            on_message=self.chat.deliver_session_message,
+            tasks=self.chat._session_bus_tasks(),
+        )
+        try:
+            server.start()
+            self._session_bus = server
+        except OSError:
+            self._session_bus = None
+
+    def _stop_session_bus(self) -> None:
+        bus = getattr(self, "_session_bus", None)
+        self._session_bus = None
+        if bus is not None:
+            bus.stop()
 
     def on_resize(self, event: events.Resize) -> None:
         if event.size.width != self._last_reflow_width:

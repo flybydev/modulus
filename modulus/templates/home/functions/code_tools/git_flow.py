@@ -545,8 +545,12 @@ def route_rules(text: str) -> str:
     anything else goes to the triage agent. JSON: {"route": "ask" | "quick" | "task" | "triage", "how": ...}.
     """
     stripped = text.strip()
-    if stripped.startswith("[automatic]") or stripped.startswith("[agent-started"):
-        return json.dumps({"route": "task", "how": "automatic or agent-started message"})
+    if (
+        stripped.startswith("[automatic]")
+        or stripped.startswith("[agent-started")
+        or stripped.startswith("[from session ")
+    ):
+        return json.dumps({"route": "task", "how": "automatic, agent-started, or inter-session message"})
     first = stripped.split(maxsplit=1)[0].lower() if stripped else ""
     if first in PREFIXES:
         return json.dumps({"route": PREFIXES[first], "how": f"the request starts with {first}"})

@@ -1,0 +1,329 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Tests for the local Unix-socket session bus (Phase G1)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import stat
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Iterator
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from rich.console import Console
+
+from modulus.core.resources.inbox import is_automatic
+from modulus.core.resources.runtime.terminal.chat import TerminalChat
+from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+from modulus.core.session_bus import (
+    MAX_MESSAGE_BYTES,
+    SessionBusServer,
+    format_session_message,
+    list_live_sessions,
+    live_dir,
+    send_session_message,
+)
+
+
+def make_chat(responder=None) -> TerminalChat:
+    agent = SimpleNamespace(llm=SimpleNamespace(get_model=lambda: "fake-model"))
+    flow = SimpleNamespace(agent_names=lambda: ["lead"], agents={"lead": agent})
+    node_cfg = SimpleNamespace(params={"title": "Test Chat"})
+
+    def _push(node_name, text, session_id=None, on_event=None, cancel=None):
+        reply = responder(text) if responder is not None else "ok"
+        if on_event is not None:
+            on_event({"event": "reply", "text": reply})
+        return reply
+
+    deployment = SimpleNamespace(
+        name="code",
+        root=Path.cwd(),
+        memories={},
+        flows={"code": flow},
+        config=SimpleNamespace(nodes={"chat": node_cfg}),
+        info=lambda: {"nodes": [{"name": "chat", "flows": ["code"]}]},
+        push=_push,
+    )
+    console = Console(file=StringIO(), width=100, force_terminal=False)
+    return TerminalChat(SimpleNamespace(deployment=deployment), "chat", session_id="sess1", console=console)
+
+
+def _wait_until(predicate, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return bool(predicate())
+
+
+@pytest.fixture
+def short_home() -> Iterator[Path]:
+    """Short temp directory so AF_UNIX socket paths stay under macOS's 104-byte limit."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="mbus-") as d:
+        yield Path(d)
+
+
+def test_session_bus_permissions_listing_and_cleanup(short_home: Path):
+    home = short_home
+    received: list[tuple[int | None, dict[str, Any] | None, str]] = []
+
+    def on_msg(to_task, sender, text):
+        received.append((to_task, sender, text))
+        return 1 if to_task is None else to_task
+
+    server = SessionBusServer(
+        session_id="sess-abcd1234",
+        deployment="code",
+        folder=str(home),
+        on_message=on_msg,
+        tasks=[{"id": 1, "title": "main"}],
+        home=home,
+    )
+    server.start()
+    try:
+        ldir = live_dir(home)
+        assert stat.S_IMODE(ldir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(server.socket_path.stat().st_mode) == 0o600
+        assert server.registry_path.exists()
+
+        sessions = list_live_sessions(home)
+        assert len(sessions) == 1
+        assert sessions[0]["session_id"] == "sess-abcd1234"
+        assert sessions[0]["deployment"] == "code"
+        assert sessions[0]["pid"] == os.getpid()
+        assert sessions[0]["tasks"] == [{"id": 1, "title": "main"}]
+
+        res = send_session_message(
+            "sess-abcd1234",
+            "hello from peer",
+            from_info={"session": "peer-9999", "task": 2, "folder": "/tmp/peer"},
+            home=home,
+        )
+        assert res == {"ok": True, "task": 1}
+        assert len(received) == 1
+        assert received[0][0] is None
+        assert received[0][2] == "hello from peer"
+    finally:
+        server.stop()
+
+    assert not server.socket_path.exists()
+    assert not server.registry_path.exists()
+    assert list_live_sessions(home) == []
+
+
+def test_session_bus_rejects_bad_task_and_oversized_messages(short_home: Path):
+    home = short_home
+
+    def on_msg(to_task, sender, text):
+        target = 1 if to_task is None else to_task
+        if target != 1:
+            raise ValueError(f"unknown task #{target}")
+        return target
+
+    server = SessionBusServer(
+        session_id="sess-reject",
+        deployment="code",
+        folder=str(home),
+        on_message=on_msg,
+        home=home,
+    )
+    server.start()
+    try:
+        res_bad = send_session_message("sess-reject", "hi", to_task=99, home=home)
+        assert res_bad["ok"] is False
+        assert "unknown task #99" in res_bad["error"]
+
+        big_text = "x" * (MAX_MESSAGE_BYTES + 1024)
+        res_big = send_session_message("sess-reject", big_text, home=home)
+        assert res_big["ok"] is False
+        assert "too large" in res_big["error"] or "exceeds" in res_big["error"]
+
+        # Also test sending oversized raw bytes directly over the socket
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(2.0)
+            conn.connect(str(server.socket_path))
+            conn.sendall(b"a" * (MAX_MESSAGE_BYTES + 50) + b"\n")
+            reply = json.loads(conn.recv(4096).decode("utf-8").strip())
+            assert reply["ok"] is False
+            assert "too large" in reply["error"] or "exceeds" in reply["error"]
+    finally:
+        server.stop()
+
+
+def test_session_bus_cleans_stale_entries_on_list(tmp_path: Path):
+    home = tmp_path / "home"
+    ldir = live_dir(home)
+    ldir.mkdir(parents=True, exist_ok=True)
+    os.chmod(ldir, 0o700)
+
+    # 1. Dead PID entry
+    dead_meta = ldir / "dead-sess.json"
+    dead_sock = ldir / "dead-sess.sock"
+    dead_meta.write_text(json.dumps({"session_id": "dead-sess", "pid": 999999999}))
+    dead_sock.touch()
+
+    # 2. Live PID (ours) but socket refuses connection (plain file / unbound)
+    refuse_meta = ldir / "refuse-sess.json"
+    refuse_sock = ldir / "refuse-sess.sock"
+    refuse_meta.write_text(json.dumps({"session_id": "refuse-sess", "pid": os.getpid()}))
+    refuse_sock.touch()
+
+    assert list_live_sessions(home) == []
+    assert not dead_meta.exists()
+    assert not dead_sock.exists()
+    assert not refuse_meta.exists()
+    assert not refuse_sock.exists()
+
+
+def test_session_message_prefix_is_automatic_and_routes_to_lead():
+    msg = format_session_message({"session": "abcdef123456", "task": 2}, "build finished")
+    assert msg.startswith("[from session abcdef12 task #2]")
+    assert is_automatic(msg)
+
+    functions_dir = str(Path(__file__).resolve().parents[1] / "modulus" / "templates" / "home" / "functions")
+    if functions_dir not in sys.path:
+        sys.path.insert(0, functions_dir)
+    from code_tools.git_flow import route_rules
+
+    routed = json.loads(route_rules(msg))
+    assert routed["route"] == "task"
+
+
+def test_textual_chat_delivers_session_message_to_right_task_and_cleans_up(
+    short_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    home = short_home
+    monkeypatch.setenv("MODULUS_HOME", str(home))
+    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
+
+    seen_inputs: list[str] = []
+    done = threading.Event()
+
+    def responder(text: str) -> str:
+        seen_inputs.append(text)
+        if "hello task 2" in text:
+            done.set()
+        return f"ack: {text}"
+
+    chat = make_chat(responder=responder)
+    chat.session_id = "live-chat-1234"
+    t2 = chat.tasks.new()
+    t2.title = "worker"
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            sessions = list_live_sessions(home)
+            assert any(s["session_id"] == "live-chat-1234" for s in sessions)
+
+            # Bad task number is rejected
+            res_bad = send_session_message("live-chat-1234", "nope", to_task=77, home=home)
+            assert res_bad["ok"] is False
+            assert "unknown task #77" in res_bad["error"]
+
+            # Valid message to task 2 lands and runs when idle
+            res = send_session_message(
+                "live-chat-1234",
+                "hello task 2",
+                to_task=t2.id,
+                from_info={"session": "peer-5678", "task": 1},
+                home=home,
+            )
+            assert res == {"ok": True, "task": t2.id}
+
+            for _ in range(100):
+                if done.is_set():
+                    break
+                await asyncio.sleep(0.05)
+
+            assert done.is_set()
+            assert any("[from session peer-567 task #1]" in s and "hello task 2" in s for s in seen_inputs)
+
+        # After unmount / quit, socket and registry entry are removed
+        assert list_live_sessions(home) == []
+        assert not (live_dir(home) / "live-chat-1234.sock").exists()
+        assert not (live_dir(home) / "live-chat-1234.json").exists()
+
+    asyncio.run(_run())
+
+
+def test_session_message_waits_while_question_is_open(
+    short_home: Path, monkeypatch: pytest.MonkeyPatch
+):
+    home = short_home
+    monkeypatch.setenv("MODULUS_HOME", str(home))
+    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
+
+    from modulus.core.resources.human import ask_user
+
+    question_opened = threading.Event()
+    question_answer: list[str] = []
+    bus_ran = threading.Event()
+    seen_inputs: list[str] = []
+
+    def responder(text: str) -> str:
+        seen_inputs.append(text)
+        if text == "ask me":
+            question_opened.set()
+            ans = ask_user("Pick one", ["yes", "no"])
+            question_answer.append(ans)
+            return f"got {ans}"
+        if "from peer" in text:
+            bus_ran.set()
+        return f"ack: {text}"
+
+    chat = make_chat(responder=responder)
+    chat.session_id = "live-chat-ask"
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            # Start a turn that opens a question
+            app._dispatch_text("ask me")
+            for _ in range(100):
+                if question_opened.is_set() and chat.tasks.current.questions:
+                    break
+                await asyncio.sleep(0.05)
+            assert chat.tasks.current.questions
+
+            # Send a session message while the question is open
+            res = send_session_message(
+                "live-chat-ask",
+                "from peer",
+                to_task=1,
+                from_info={"session": "peer-1111", "task": 1},
+                home=home,
+            )
+            assert res == {"ok": True, "task": 1}
+
+            # Give the tick loop time to run — the message must NOT answer the question or run yet
+            await asyncio.sleep(0.25)
+            assert chat.tasks.current.questions
+            assert question_answer == []
+            assert not bus_ran.is_set()
+
+            # Answer the question via the UI
+            await pilot.press("1", "enter")
+            for _ in range(100):
+                if bus_ran.is_set():
+                    break
+                await asyncio.sleep(0.05)
+
+            assert question_answer == ["yes"]
+            assert bus_ran.is_set()
+
+    asyncio.run(_run())
