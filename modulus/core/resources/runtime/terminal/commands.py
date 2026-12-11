@@ -250,7 +250,7 @@ class CommandsMixin:
         if not 0 <= request_index < len(requests):
             out.print(Text("  Nothing to rewind to", style="dim"))
             return
-        sid = target.session_id if target is not None else self.session_id
+        sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
         deployment = self.deployment
         since = float(requests[request_index]["started"])
         if mode in ("both", "code"):
@@ -259,13 +259,22 @@ class CommandsMixin:
             if hook:
                 from modulus.core.build import load_function
                 try:
-                    said = load_function(str(hook))(since)
+                    fn = load_function(str(hook))
+                    import inspect
+                    takes_session = len(inspect.signature(fn).parameters) >= 2
+                    said = fn(since, sid) if takes_session else fn(since)
                     if said:
                         out.print(Text("  " + str(said).replace("\n", "\n  ")))
                 except Exception as e:
                     out.print(Text(f"  Files weren't put back: {e}", style="yellow"))
             elif mode == "code":
                 out.print(Text("  This deployment can't put files back", style="yellow"))
+            if mode == "code":
+                # The files are back but the requests stay listed; remember it so a later "both" isn't confusing
+                for r in requests[request_index:]:
+                    r["code_rewound"] = True
+                self._save_session_tasks()
+                return
         if mode in ("both", "conversation"):
             forgotten = 0
             seen = set()
@@ -275,6 +284,10 @@ class CommandsMixin:
                         seen.add(id(memory))
                         forgotten += memory.forget_since(sid, since)
             n = len(requests) - request_index
+            if mode == "conversation":
+                pass
+            elif all(r.get("code_rewound") for r in requests[request_index:]):
+                out.print(Text("  The files of these requests were already put back", style="dim"))
             what = "the last request" if n == 1 else f"{n} requests"
             out.print(Text(f"  Forgot {what} ({forgotten} saved turn{'s' if forgotten != 1 else ''})", style="dim"))
             del requests[request_index:]
@@ -293,22 +306,24 @@ class CommandsMixin:
             out.print(Text("  Nothing to rewind yet", style="dim"))
             return
         labels = []
-        for r in reversed(requests):
+        for number, r in zip(range(len(requests), 0, -1), reversed(requests)):
             first = (r.get("text") or "").strip().splitlines()[0:1]
             when = time.strftime("%H:%M:%S", time.localtime(float(r["started"])))
-            labels.append(f"{when}  {(first[0] if first else '(request)')[:70]}")
+            # The number keeps two requests with the same text apart
+            labels.append(f"{number}. {when}  {(first[0] if first else '(request)')[:70]}")
         modes = {"both": "both", "conversation only": "conversation", "code only": "code"}
         try:
             picked = self._choose(labels, allow_other=False)
             if picked is None:
                 return
+            picked_index = labels.index(picked)
             mode = self._choose(list(modes), allow_other=False)
         except KeyboardInterrupt:
             out.print(Text("  Rewind cancelled", style="dim"))
             return
         if mode not in modes:
             return
-        self.rewind(target, len(requests) - 1 - labels.index(picked), modes[mode])
+        self.rewind(target, len(requests) - 1 - picked_index, modes[mode])
 
     def run_shell(self, command: str, timeout: float = 120.0, task: Any = None) -> None:
         """Run a shell command directly in the workspace without a model turn (!command)."""

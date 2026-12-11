@@ -625,7 +625,7 @@ def baseline(text: str, ctx) -> str:
     if stopped():
         return json.dumps({"route": route, "tests_before_the_change": "cancelled"})
     _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked(), "at": time.time()}
-    rewind.begin_request(_baseline[root]["at"])
+    rewind.begin_request(_baseline[root]["at"], getattr(ctx, "session_id", None))
     if not stopped():
         static = _run_static_checks()
         _baseline[root]["check_findings"] = static["findings"]
@@ -871,13 +871,24 @@ def changes_since_baseline() -> tuple[str | None, list[str], int]:
     return f"git diff {snapshot}", new_files, lines
 
 
-def undo(since: float) -> str:
+def undo(since: float, session_id: str | None = None) -> str:
     """
     /undo in the terminal chat: put the files back as they were before the last request, if it was one
     that could change them, and delete files it created. Only the files those requests changed are
     touched (see rewind.py); `since` may reach back several requests.
     """
-    said = rewind.restore(since)
+    seen = rewind.covered(since, session_id)
+    said = rewind.restore(since, session_id)
+    # Changes the tools can't see (a worktree merged back, say) are put back from the baseline's snapshot
+    before = _baseline.get(workspace())
+    extra: list[str] = []
+    if before and before.get("snapshot") and before.get("at", 0) >= since and _is_git():
+        names = _run(["git", "diff", "--name-only", "-z", before["snapshot"]], 60)[1].split("\0")
+        for name in sorted(n for n in names if n and n not in seen and not n.startswith(".modulus/")):
+            if _run(["git", "checkout", before["snapshot"], "--", name], 60)[0] == 0:
+                extra.append(name)
+    if extra:
+        said = (said + "\n" if said else "") + f"Put back {len(extra)} file(s) changed outside the tools: {', '.join(extra[:10])}"
     if not said:
         return "The last request didn't change files (it was a question), so there's nothing to put back."
     _baseline.pop(workspace(), None)

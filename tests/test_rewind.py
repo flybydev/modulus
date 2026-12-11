@@ -128,3 +128,57 @@ def test_only_the_last_requests_are_kept(repo):
     kept = module._folders()
     assert len(kept) == module.KEEP_REQUESTS
     assert module._manifest(kept[0])["at"] == base + 5
+
+
+def test_sessions_do_not_rewind_each_other(repo):
+    import sys
+    code("baseline")
+    module = sys.modules["code_tools.rewind"]
+    module.begin_request(time.time(), "alpha")
+    code("write_file")("pkg/a.py", "a = 1\n")
+    module.begin_request(time.time(), "beta")
+    code("write_file")("pkg/b.py", "b = 1\n")
+    said = code("undo")(0.0, "alpha")
+    assert "Deleted 1 new file" in said, said
+    assert not (repo / "pkg/a.py").exists(), said
+    assert (repo / "pkg/b.py").exists(), said
+
+
+def test_a_dirty_file_with_a_space_keeps_its_uncommitted_edit(repo):
+    (repo / "a b.txt").write_text("committed\n")
+    import subprocess
+    subprocess.run(["git", "add", "a b.txt"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=P", "-c", "user.email=p@x.org", "commit", "-qm", "spaced"], cwd=repo, check=True)
+    (repo / "a b.txt").write_text("my uncommitted edit\n")
+    started = _request(repo)
+    code("run_command")("echo changed > 'a b.txt'")
+    assert (repo / "a b.txt").read_text() == "changed\n"
+    code("undo")(started)
+    assert (repo / "a b.txt").read_text() == "my uncommitted edit\n"
+
+
+def test_picker_chooses_by_position_and_mode(tmp_path, monkeypatch):
+    chat, memory, out = _chat(tmp_path, monkeypatch)
+    for text in ("same", "same", "same"):
+        chat.send(text)
+    task = chat._active_task(None)
+    answers = iter([1, "conversation only"])
+
+    def choose(choices, read_key=None, write=None, allow_other=True):
+        answer = next(answers)
+        return choices[answer] if isinstance(answer, int) else answer
+    chat._choose = choose
+    chat.rewind_picker(task)
+    # Newest first: index 1 is the middle request, so one earlier request stays
+    assert len(task.requests) == 1 and len(_users(chat, memory)) == 1
+    assert "put back" not in out.getvalue()
+
+
+def test_code_only_rewind_is_remembered_in_the_list(tmp_path, monkeypatch):
+    chat, memory, out = _chat(tmp_path, monkeypatch)
+    chat.send("one")
+    task = chat._active_task(None)
+    chat.rewind(task, 0, "code")
+    assert task.requests[0]["code_rewound"] is True
+    chat.rewind(task, 0, "both")
+    assert "already put back" in out.getvalue()
