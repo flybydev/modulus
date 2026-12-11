@@ -128,3 +128,97 @@ def test_only_the_last_requests_are_kept(repo):
     kept = module._folders()
     assert len(kept) == module.KEEP_REQUESTS
     assert module._manifest(kept[0])["at"] == base + 5
+
+
+def _git(cwd, *args):
+    import subprocess
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _worktree_request(repo, tmp_path, name, session, task, edits):
+    """One code-flow request in a temporary worktree: edit there, commit, merge to the origin, drop the worktree."""
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+    from modulus.core.session_bus import with_session_context
+
+    branch = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    wt = tmp_path / name
+    _git(repo, "worktree", "add", "-b", f"flow-{name}", str(wt))
+    tokens = [(ORIGIN_WORKSPACE, ORIGIN_WORKSPACE.set(str(repo))), (ORIGIN_BRANCH, ORIGIN_BRANCH.set(branch)),
+              (WORKSPACE_OVERRIDE, WORKSPACE_OVERRIDE.set(str(wt)))]
+    started = time.time()
+    try:
+        with with_session_context(session, task, str(repo)):
+            _request(repo)
+            for path, old, new in edits:
+                code("read_file")(path)
+                code("edit_file")(path, old, new)
+            _git(wt, "add", "-A")
+            _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", name)
+            assert "erged" in code("merge_to_origin")()
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+        _git(repo, "worktree", "remove", "--force", str(wt))
+    return started
+
+
+def _two_file_repo(repo):
+    (repo / "pkg/other.py").write_text("v = 1\n")
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "other")
+
+
+def test_undo_and_rewind_restore_the_origin_after_a_worktree_merge(repo, tmp_path, monkeypatch):
+    import sys
+    session = "s1"
+    _worktree_request(repo, tmp_path, "one", session, 1, [("pkg/calc.py", "a - b", "a + b")])
+    assert "a + b" in (repo / "pkg/calc.py").read_text()
+    history = _git(repo, "log", "--oneline")
+    module = sys.modules["code_tools.rewind"]
+    from modulus.core.session_bus import with_session_context
+    with with_session_context(session, 1, str(repo)):
+        said = module.restore(0)
+    assert "a - b" in (repo / "pkg/calc.py").read_text()
+    assert "merged as a commit" in said and "Put back 1 file" in said
+    assert _git(repo, "log", "--oneline") == history  # history is never rewritten
+
+
+def test_chat_undo_and_rewind_use_the_real_hook(repo, tmp_path, monkeypatch):
+    session_files = repo / "pkg/calc.py"
+    chat, memory, out = _chat(tmp_path, monkeypatch, hook="functions/undo.put_back")
+    (tmp_path / "functions/undo.py").write_text(
+        "from code_tools.rewind import restore\n\ndef put_back(since):\n    return restore(since)\n")
+    code("baseline")  # puts code_tools on the path
+    chat.send("one")
+    task = chat._active_task(None)
+    _worktree_request(repo, tmp_path, "w1", chat.session_id, task.id, [("pkg/calc.py", "a - b", "a + b")])
+    task.requests[-1]["started"] = 0.0
+    assert "a + b" in session_files.read_text()
+    chat.undo(task=task)
+    assert "a - b" in session_files.read_text()
+    assert "merged as a commit" in out.getvalue()
+    # The person commits the put-back files, then /rewind goes through the same hook
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-am", "undo")
+    _worktree_request(repo, tmp_path, "w2", chat.session_id, task.id, [("pkg/calc.py", "a - b", "a * b")])
+    chat.send("two")
+    task.requests[-1]["started"] = 0.0
+    chat.rewind(task, len(task.requests) - 1, "code")
+    assert "a - b" in session_files.read_text()
+
+
+def test_rewinding_one_task_leaves_the_other_tasks_files(repo, tmp_path):
+    import sys
+
+    from modulus.core.session_bus import with_session_context
+    _two_file_repo(repo)
+    start_one = _worktree_request(repo, tmp_path, "t1", "s1", 1, [("pkg/calc.py", "a - b", "a + b")])
+    _worktree_request(repo, tmp_path, "t2", "s1", 2, [("pkg/other.py", "v = 1", "v = 2")])
+    module = sys.modules["code_tools.rewind"]
+    # Task 1 rewinds to before its request, which is also before task 2's
+    with with_session_context("s1", 1, str(repo)):
+        module.restore(start_one)
+    assert "a - b" in (repo / "pkg/calc.py").read_text()
+    assert "v = 2" in (repo / "pkg/other.py").read_text()
+    with with_session_context("s1", 2, str(repo)):
+        assert "Put back 1 file" in module.restore(0)
+    assert "v = 1" in (repo / "pkg/other.py").read_text()

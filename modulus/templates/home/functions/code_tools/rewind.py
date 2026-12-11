@@ -3,15 +3,17 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """Code snapshots for /undo and /rewind: the original contents of each file a request changes.
 
-Each request gets a folder `.modulus/rewind/<session>/<request time>/` with a manifest and the original
-contents of every file it changed or created. Restoring "since T" puts back every file changed by a
-request that started at or after T, one file at a time, and only files a request touched. A file whose
-contents differ from what modulus last wrote is left alone unless the person agrees to overwrite it.
+Snapshots live in the origin checkout (`ORIGIN_WORKSPACE` when the request runs in a temporary worktree), not
+in the worktree, so they outlive it. Each request gets a folder `.modulus/rewind/<session>/<task>/<request time>/`
+with a manifest and the original contents of every file it changed or created, named relative to the repository
+root. Restoring "since T" puts back, in the origin, every file changed by a request of the same session and task
+that started at or after T, one file at a time, and only files a request touched. Other tasks' requests are never
+read. A file whose contents differ from what modulus last wrote is left alone unless the person agrees to
+overwrite it. Git history is never rewritten.
 """
 
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -24,12 +26,22 @@ MAX_TOTAL_BYTES = 200_000_000
 # Beyond this many files a shell command isn't scanned for changes (too slow to compare)
 MAX_SCANNED = 5000
 
+# The running request's folder, by the store it belongs to (one per session and task)
 _current: dict[Path, Path] = {}
 
 
+def _origin() -> Path:
+    """The checkout the person works in: where snapshots are kept and files are put back."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    return Path(ORIGIN_WORKSPACE.get() or workspace()).resolve()
+
+
 def _store() -> Path:
-    session = os.environ.get("MODULUS_SESSION_ID") or "default"
-    return workspace() / ".modulus" / "rewind" / session
+    from modulus.core.session_bus import current_session_context
+    ctx = current_session_context() or {}
+    session = str(ctx.get("session_id") or "default")
+    task = str(ctx.get("task_id") or 0)
+    return _origin() / ".modulus" / "rewind" / session / task
 
 
 def _hash(file: Path) -> str | None:
@@ -74,7 +86,7 @@ def begin_request(at: float) -> None:
     folder = _store() / f"{at:020.6f}"
     folder.mkdir(parents=True, exist_ok=True)
     _save(folder, {"at": at, "files": {}})
-    _current[root] = folder
+    _current[_store()] = folder
     prune()
 
 
@@ -90,11 +102,11 @@ def _size(folder: Path) -> int:
 def prune() -> None:
     """Keep the last KEEP_REQUESTS requests, and drop the oldest while over the size cap."""
     folders = _folders()
-    current = _current.get(workspace())
+    current = _current.get(_store())
     while len(folders) > KEEP_REQUESTS or (len(folders) > 1 and sum(_size(f) for f in folders) > MAX_TOTAL_BYTES):
         shutil.rmtree(folders.pop(0), ignore_errors=True)
     if current is not None and current not in folders:
-        _current.pop(workspace(), None)
+        _current.pop(_store(), None)
 
 
 def _blob(folder: Path, rel: str) -> Path:
@@ -103,7 +115,7 @@ def _blob(folder: Path, rel: str) -> Path:
 
 def record(file: Path, original: bytes | None = None, known: bool = False) -> None:
     """Before a write: keep the file's current contents (or its absence) under the running request."""
-    folder = _current.get(workspace())
+    folder = _current.get(_store())
     if folder is None or not folder.is_dir():
         return
     rel = file.relative_to(workspace()).as_posix()
@@ -127,7 +139,7 @@ def record(file: Path, original: bytes | None = None, known: bool = False) -> No
 
 def wrote(file: Path) -> None:
     """After a write: remember what modulus left in the file, to notice later changes made elsewhere."""
-    folder = _current.get(workspace())
+    folder = _current.get(_store())
     if folder is None or not folder.is_dir():
         return
     rel = file.relative_to(workspace()).as_posix()
@@ -167,7 +179,7 @@ def before_command() -> tuple[dict, set[str]] | None:
 
 def after_command(before: tuple[dict, set[str]] | None) -> None:
     """Record files a shell command changed: new ones, and changed ones that git still has the old text of."""
-    if before is None or _current.get(workspace()) is None:
+    if before is None or _current.get(_store()) is None:
         return
     tree, dirty = before
     after = _tree()
@@ -191,12 +203,22 @@ def after_command(before: tuple[dict, set[str]] | None) -> None:
         wrote(file)
 
 
+def _origin_dirty(root: Path) -> set[str] | None:
+    """Paths git reports as changed in the origin, or None when it isn't a git checkout."""
+    done = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    return {line[3:].split(" -> ")[-1] for line in done.stdout.splitlines()}
+
+
 def restore(since: float) -> str:
     """Put back the files changed by requests that started at or after `since`. Returns what was done."""
     folders = [f for f in _folders() if _manifest(f).get("at", 0) >= since]
     if not folders:
         return ""
-    root = workspace()
+    root = _origin()
+    dirty_now = _origin_dirty(root)
+    committed: list[str] = []
     # Newest first, so the oldest request's original contents are the last written
     plan: dict[str, tuple[Path, dict]] = {}
     newest_wrote: dict[str, str | None] = {}
@@ -229,10 +251,17 @@ def restore(since: float) -> str:
         elif file.exists():
             file.unlink()
             deleted.append(rel)
+        else:
+            continue
+        if dirty_now is not None and rel not in dirty_now:
+            committed.append(rel)
     for folder in folders:
         shutil.rmtree(folder, ignore_errors=True)
-    _current.pop(root, None)
+    _current.pop(_store(), None)
     lines = []
+    if committed:
+        lines.append("The change was merged as a commit. The files are back in your working tree as uncommitted "
+                     "changes; git history is untouched, so commit them or discard them as you like.")
     if restored:
         lines.append(f"Put back {len(restored)} file(s): {', '.join(restored[:10])}")
     if deleted:
