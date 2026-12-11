@@ -99,6 +99,19 @@ def test_messages_round_trip_through_json_with_bytes():
     assert back == message
 
 
+def test_an_attached_image_survives_a_crash_and_resume():
+    from modulus.core.resources.attachments import with_images
+    checkpoint = Checkpoint(Record(), "flow/a")
+    image = Image("image/png", b"\x89PNG-attached")
+    with with_images([image]), pytest.raises(Crash):
+        make(CrashingLLM(call(), call(), "never", crash_after=2), []).message("go", checkpoint=checkpoint)
+
+    # The resumed request has no attachments of its own: the image has to come from the checkpoint
+    llm = PricedLLM("finished")
+    assert make(llm, []).message("go", checkpoint=checkpoint) == "finished"
+    assert llm.messages[0][0].images == [image]
+
+
 def one_step(**options):
     return FlowConfig("f", steps={"a": StepConfig("a", "a", **options)})
 

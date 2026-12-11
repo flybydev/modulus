@@ -104,6 +104,7 @@ def message_to_dict(message: Message, keep_raw: bool = True) -> dict[str, Any]:
                           "is_error": r.is_error, "diff": r.diff,
                           "images": [{"media_type": i.media_type, "data": _b64(i.data)} for i in r.images]}
                          for r in message.tool_results],
+        "images": [{"media_type": i.media_type, "data": _b64(i.data)} for i in message.images],
         "raw": message.raw if keep_raw else None,
     }
 
@@ -117,6 +118,7 @@ def message_from_dict(data: dict[str, Any]) -> Message:
                                  [Image(i["media_type"], _unb64(i["data"]) or b"") for i in r.get("images", [])],
                                  r.get("diff"))
                       for r in data.get("tool_results", [])],
+        images=[Image(i["media_type"], _unb64(i["data"]) or b"") for i in data.get("images", [])],
         raw=data.get("raw"))
 
 
