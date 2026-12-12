@@ -296,13 +296,13 @@ model = "qwen3:8b"
 """
 
 
-def test_init_creates_a_valid_project(tmp_path, monkeypatch):
-    from modulus.cli.commands.init import init
+def test_example_creates_a_valid_project(tmp_path, monkeypatch):
+    from modulus.cli.commands.init import create_example
     from modulus.cli.commands.verify import verify_project
     from modulus.core.project import load_project
 
     monkeypatch.chdir(tmp_path)
-    init(".")
+    create_example(".")
     project = load_project(".")
     assert verify_project(project) == []
     assert set(project.agents) == {"researcher", "analyst", "verifier"}
@@ -412,11 +412,11 @@ def test_a_flow_without_steps_is_an_error_not_an_empty_answer():
 
 
 def test_run_refuses_a_deployment_with_problems(tmp_path, monkeypatch, capsys):
-    from modulus.cli.commands.init import init
+    from modulus.cli.commands.init import create_example
     from modulus.cli.commands.run import run
 
     monkeypatch.chdir(tmp_path)
-    init(".")
+    create_example(".")
     (tmp_path / "flows/research.toml").write_text('[flow]\ndescription = ""\n')
     (tmp_path / "flows/unused.toml").write_text('[step.a]\nagent = "ghost"\n')   # not in the deployment: ignored
     assert run(open_browser=False, pull=False) is False

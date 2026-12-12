@@ -9,13 +9,14 @@ from .config import config
 from .destroy import destroy
 from .eval import eval_command
 from .flow import flow
-from .init import init, init_home
+from .init import create_example, init_home
 from .new import new_deployment
 from .plan import plan
 from .run import run
 from .runs import replay, resume, runs
 from .show import show
 from .skill import skill_add, skill_list, skill_remove, skill_update, skill_verify
+from .update import update
 from .verify import verify
 
 __all__ = [
@@ -26,7 +27,7 @@ __all__ = [
     "destroy",
     "eval_command",
     "flow",
-    "init",
+    "create_example",
     "init_home",
     "new_deployment",
     "plan",
@@ -40,5 +41,6 @@ __all__ = [
     "skill_remove",
     "skill_update",
     "skill_verify",
+    "update",
     "verify",
 ]

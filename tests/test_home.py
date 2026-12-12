@@ -4,7 +4,7 @@
 
 """
 The home project (~/.modulus), choosing a deployment, terminal nodes and the terminal chat, and
-Modulus Flow that `modulus init` installs.
+Modulus Flow that the first run installs.
 """
 import io
 import json
@@ -47,10 +47,14 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     monkeypatch.setenv(HOME_ENV, str(home))
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
+    # The first command that needs the home project creates it
     result = runner.invoke(app, ["verify"])
-    assert result.exit_code == 1 and "modulus init" in result.output
+    assert result.exit_code == 0 and (home / "modulus.toml").is_file(), result.output
+    import shutil
+    monkeypatch.chdir(tmp_path)
+    shutil.rmtree(home)
 
-    result = runner.invoke(app, ["init", "--ollama", "http://10.0.0.5:11434"])
+    result = runner.invoke(app, ["update", "--ollama", "http://10.0.0.5:11434"])
     assert result.exit_code == 0, result.output
     codes = ["code", "code_ask", "code_explore", "code_quick", "code_review", "code_triage", "code_worker"]
     code_tools = ["__init__.py", "state.py", "files.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "repomap.py", "rewind.py"]
@@ -67,15 +71,22 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     # From anywhere, verify checks the home project
     result = runner.invoke(app, ["verify"])
     assert result.exit_code == 0 and "9 agents, 2 flows, 2 deployments" in result.output
-    assert "already set up" in runner.invoke(app, ["init"]).output
 
-    # --update brings Flow's own files up to date, and keeps modulus.toml
+    # update brings Flow's own files up to date, and keeps modulus.toml
     (home / "prompts/flow.prompt").write_text("old")
     (home / "functions/web.py").unlink()
-    result = runner.invoke(app, ["init", "--update"])
+    result = runner.invoke(app, ["update"])
     assert "~ prompts/flow.prompt" in result.output and "+ functions/web.py" in result.output
     assert (home / "prompts/flow.prompt").read_text() != "old"
     assert 'OLLAMA_URL = "http://10.0.0.5:11434"' in (home / "modulus.toml").read_text()
+
+
+def test_init_points_to_update(tmp_path, monkeypatch):
+    monkeypatch.setenv(HOME_ENV, str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(app, ["init", "--update"])
+    assert "modulus update" in result.output and "Usage" not in result.output
+    assert not (tmp_path / "home").exists()
 
 
 def test_provider_settings_can_come_from_vars(tmp_path):
@@ -689,7 +700,7 @@ def test_init_home_migrates_legacy_builder_files(tmp_path):
 
 
 def test_code_prompts_include_verification_rules_and_update(tmp_path):
-    """Coder prompts load with the V16 verification rules and survive init --update."""
+    """Coder prompts load with the V16 verification rules and survive modulus update."""
     init_home(tmp_path, quiet=True)
     # Simulate an older home directory with stale prompt files, then update it
     prompts_dir = tmp_path / "prompts"

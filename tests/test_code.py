@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-The coder that `modulus init` installs: its tools (functions/code.py), its routing, and its flow, with
+The coder that the first run installs: its tools (functions/code.py), its routing, and its flow, with
 scripted models in place of real ones.
 """
 import json

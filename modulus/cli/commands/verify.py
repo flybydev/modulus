@@ -85,7 +85,7 @@ from modulus.core.verify import (
 
 def verify(online: bool = False) -> bool:
     if not os.path.isfile(PROJECT_FILE):
-        print(f"No {PROJECT_FILE} in this directory. Run `modulus init` first.")
+        print(f"No {PROJECT_FILE} in this directory. Run `modulus example <folder>` to create a project.")
         return False
     project = load_project(".")
     problems = verify_project(project)

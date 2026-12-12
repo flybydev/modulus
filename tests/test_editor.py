@@ -8,7 +8,7 @@ behind the library sidebar.
 """
 from pathlib import Path
 
-from modulus.cli.commands.init import init
+from modulus.cli.commands.init import create_example
 from modulus.editor.document import read_blocks, write_blocks
 from modulus.editor.server import Project
 
@@ -54,7 +54,7 @@ def test_deployment_nodes_of_every_type_are_blocks():
 
 def test_create_rename_and_delete_keep_references_in_step(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    init(".")
+    create_example(".")
     project = Project(tmp_path)
 
     assert project.create("agent", "writer") is None
@@ -81,7 +81,7 @@ def test_create_rename_and_delete_keep_references_in_step(tmp_path, monkeypatch)
 
 def test_doc_reports_problems_in_its_own_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    init(".")
+    create_example(".")
     (tmp_path / "flows/research.toml").write_text('[step.a]\nagent = "ghost"\n')
     doc = Project(tmp_path).doc("flow", "research")
     assert doc["issues"] == ["Step 'a' uses agent 'ghost', which doesn't exist yet (agents/ghost.toml): "
@@ -91,7 +91,7 @@ def test_doc_reports_problems_in_its_own_file(tmp_path, monkeypatch):
 
 def test_prompt_files_can_be_read_and_written_but_project_files_cannot(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    init(".")
+    create_example(".")
     project = Project(tmp_path)
 
     prompt = project.read_text_file("prompts/researcher.prompt")
@@ -105,7 +105,7 @@ def test_prompt_files_can_be_read_and_written_but_project_files_cannot(tmp_path,
 
 def test_a_duplicated_agent_gets_its_own_prompt_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    init(".")
+    create_example(".")
     project = Project(tmp_path)
 
     assert project.create("agent", "researcher2", copy="researcher") is None

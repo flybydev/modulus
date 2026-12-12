@@ -201,7 +201,7 @@ def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path,
     home = tmp_path / "home"
     monkeypatch.setenv("MODULUS_HOME", str(home))
     monkeypatch.chdir(tmp_path)
-    res = CliRunner().invoke(cli_app, ["init", "--ollama", "http://127.0.0.1:11434"])
+    res = CliRunner().invoke(cli_app, ["update", "--ollama", "http://127.0.0.1:11434"])
     assert res.exit_code == 0, res.output
 
     toml_path = home / "modulus.toml"

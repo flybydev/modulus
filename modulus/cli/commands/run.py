@@ -294,7 +294,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     with a [setup] table asks its questions the first time (or with `setup`).
     """
     if not Path(PROJECT_FILE).is_file():
-        print(f"No {PROJECT_FILE} in this directory. Run `modulus init` first.")
+        print(f"No {PROJECT_FILE} in this directory. Run `modulus example <folder>` to create a project.")
         return False
     with contextlib.redirect_stdout(sys.stderr) if prompt is not None else contextlib.nullcontext():
         if not setup_if_needed(setup, interactive=prompt is None):

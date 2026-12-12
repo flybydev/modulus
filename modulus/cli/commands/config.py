@@ -26,7 +26,7 @@ def config(port: int = 4815, open_browser: bool = True, host: str = "127.0.0.1",
     With `everything`, or a project without deployments, the sidebar shows every file.
     """
     if not Path(PROJECT_FILE).exists():
-        print(f"No {PROJECT_FILE} in this directory. Run `modulus init` first.")
+        print(f"No {PROJECT_FILE} in this directory. Run `modulus example <folder>` to create a project.")
         return
     focus = None
     project = load_project(".")

@@ -24,7 +24,7 @@ prompts/  functions/  nodes/<type>/   prompt files, Python tools, the project's 
 File names are the names things are referred to by. Paths inside the files are relative to the
 project folder, and the CLI changes into that folder before doing anything (`modulus/cli/main.py`),
 after saving the folder it started in as `MODULUS_CWD`. Without a `modulus.toml` in the current
-folder, commands use the home project, `~/.modulus` (or `$MODULUS_HOME`), which `modulus init`
+folder, commands use the home project, `~/.modulus` (or `$MODULUS_HOME`), which the first command that needs it
 creates from `modulus/templates/home/`: the code agent (`modulus run code`, a coding agent for the
 repository it's started in) and Modulus Flow (`modulus run flow`). Both are ordinary Modulus
 applications built from the features below, and the best worked example of them.
@@ -216,7 +216,7 @@ the home project (`tests/test_home.py` checks this). When the code agent needs s
 add a general feature any project can use (an agent setting, a node hook, a `modulus run` option),
 then use it from the template.
 
-They live in `modulus/templates/home/`, and `modulus init --update` copies them into a home project
+They live in `modulus/templates/home/`, and `modulus update` (`cli/commands/update.py`, `sync_home_files`) copies them into a home project
 (adding new `[vars]` to its modulus.toml without touching the user's values). The code agent's tools,
 permissions and test comparison are in `functions/code.py`; its routing is `flows/code.toml` plus
 `route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/code*.prompt`. Test changes

@@ -140,10 +140,11 @@ def _write(path: str, text: str) -> None:
         f.write(text)
 
 
-def init(directory: str):
+def create_example(directory: str):
+    """Create the research example project (`modulus example <folder>`)."""
     os.makedirs(directory, exist_ok=True)
     if os.path.isfile(os.path.join(directory, "modulus.toml")):
-        print("Modulus is already initialized")
+        print("There's already a Modulus project there")
         return
 
     files = {
@@ -163,7 +164,7 @@ def init(directory: str):
     print("  modulus run      serve deployments/default.toml (needs OPENAI_API_KEY)")
 
 
-# The files `modulus init` puts in ~/.modulus: Modulus Flow and code
+# The files the home project is created with, and `modulus update` refreshes: Modulus Flow and code
 HOME_TEMPLATE = Path(__file__).resolve().parents[2] / "templates" / "home"
 
 
@@ -447,16 +448,21 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
         project = _fill_gcp_project(root / "modulus.toml")
         if project:
             print(f"  Using Google Cloud project {project} (GCP_PROJECT in modulus.toml)")
-    if ollama_url and "modulus.toml" in added:
+    if ollama_url and (root / "modulus.toml").is_file():
+        import re
         project_file = root / "modulus.toml"
-        project_file.write_text(project_file.read_text(encoding="utf-8").replace(
-            'OLLAMA_URL = "http://localhost:11434"', f'OLLAMA_URL = "{ollama_url}"'), encoding="utf-8")
+        text = project_file.read_text(encoding="utf-8")
+        new_text = re.sub(r'^OLLAMA_URL\s*=.*$', lambda _: f'OLLAMA_URL = "{ollama_url}"', text, flags=re.MULTILINE)
+        if new_text != text:
+            project_file.write_text(new_text, encoding="utf-8")
+            if not ("modulus.toml" in added or any(u.startswith("modulus.toml") for u in updated)):
+                updated.append("modulus.toml (OLLAMA_URL)")
 
     if quiet:
         print(f"{'Added code to' if existed else 'Created'} {root}")
         return
     if existed and not added and not updated and not removed:
-        print(f"{root} is already set up" + (" and up to date" if update else " (--update brings Modulus Flow up to date)"))
+        print(f"{root} is already set up" + (" and up to date" if update else " (`modulus update` brings Modulus Flow up to date)"))
         return
     print(f"{'Updated Modulus Flow in' if existed else 'Created'} {root}")
     for path in added:

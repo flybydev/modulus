@@ -109,7 +109,7 @@ Providers: Anthropic (Claude), OpenAI, Google Gemini (with an AI Studio key, or 
 
 **Build with it.** `modulus flow` opens a chat with Modulus Flow. Describe an application ("a science trivia quiz I can chat with") and it writes the agents, flows and deployment into `~/.modulus`, tries them, and fixes what's wrong. Then `modulus run` runs what it made, and `modulus config` opens it as node graphs.
 
-**Start from an example.** `modulus init research` creates a project in `research/` with the researcher, analyst and verifier loop above, and a deployment that serves it:
+**Start from an example.** `modulus example research` creates a project in `research/` with the researcher, analyst and verifier loop above, and a deployment that serves it:
 
 ```bash
 cd research
@@ -316,7 +316,7 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 
 ### Making it yours
 
-The code agent is files in `~/.modulus`: `agents/code*.toml`, `flows/code.toml`, `deployments/code.toml`, `functions/code.py` (its tools and the flow steps that run without a model) and `prompts/code*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a step to the flow; `modulus config code` opens it all as node graphs. `modulus init --update` brings the files up to date with a newer Modulus, keeping your `modulus.toml`.
+The code agent is files in `~/.modulus`: `agents/code*.toml`, `flows/code.toml`, `deployments/code.toml`, `functions/code.py` (its tools and the flow steps that run without a model) and `prompts/code*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a step to the flow; `modulus config code` opens it all as node graphs. `modulus update` brings the files up to date with a newer Modulus, keeping your `modulus.toml`.
 
 To judge a change, run the eval before and after: `modulus eval evals/code.toml --runs 3` prints pass rate, time and cost per task, compared with the last run.
 

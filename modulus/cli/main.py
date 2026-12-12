@@ -30,13 +30,12 @@ def main(ctx: typer.Context,
          image: list[str] | None = typer.Option(None, "--image", help="With --print: attach an image file "
                                                 "(repeatable)")) -> None:
     """Agents, flows and deployments, defined in TOML files. Run `modulus` with no command to open Modulus code."""
-    if ctx.invoked_subcommand == "init":
-        ctx.obj = project
+    if ctx.invoked_subcommand in ("init", "example"):
         return
     # The folder the command was started in, before moving to the project: tools like code's
     # work on it ("the repository you ran `modulus run code` in")
     os.environ["MODULUS_CWD"] = os.getcwd()
-    if ctx.invoked_subcommand == "skill":
+    if ctx.invoked_subcommand in ("skill", "update"):
         ctx.obj = project
         return
     if ctx.invoked_subcommand in ("code", "attach"):
@@ -58,13 +57,13 @@ def main(ctx: typer.Context,
         return
     # Paths in the project's files are relative to it, so every command runs from there
     root = find_root(project)
-    if ctx.invoked_subcommand == "eval" and root == home():
-        # An eval of one of the home project's applications can run before the home project exists
+    if not (root / PROJECT_FILE).is_file():
+        if root != home():
+            typer.echo(f"No Modulus project at {root}. Run `modulus example <folder>` to create one.")
+            raise typer.Exit(1)
+        # The home project is created the first time a command needs it
         root.mkdir(parents=True, exist_ok=True)
-    elif not (root / PROJECT_FILE).is_file():
-        where = "" if root == home() else f" at {root}"
-        typer.echo(f"No Modulus project{where}. Run `modulus init` to create {home()}, or `modulus init <folder>`.")
-        raise typer.Exit(1)
+        commands.init_home(root, quiet=True)
     os.chdir(root)
 
 
@@ -76,14 +75,26 @@ def attach(session: str | None = typer.Argument(None, help="Session id or prefix
         raise typer.Exit(1)
 
 
+@app.command(hidden=True, context_settings={"allow_extra_args": True, "ignore_unknown_options": True})
+def init() -> None:
+    """Removed: see `modulus update`."""
+    typer.echo("`modulus init` is gone: the home project is created the first time you use Modulus. "
+               "Run `modulus update` to bring it up to date, or `modulus example <folder>` for an example project.")
+    raise typer.Exit(1)
+
+
 @app.command()
-def init(ctx: typer.Context,
-         directory: str | None = typer.Argument(None, help="Where to create it (default: ~/.modulus, with Modulus code and Modulus Flow)"),
-         ollama: str | None = typer.Option(None, help="The Ollama server Modulus Flow uses, e.g. http://192.168.1.10:11434"),
-         update: bool = typer.Option(False, "--update", help="Bring Modulus code and Modulus Flow files in ~/.modulus up to date")) -> None:
-    """Create a project: ~/.modulus with Modulus code and Modulus Flow, or a research example in another folder."""
-    directory = directory or ctx.obj
-    commands.init(directory) if directory else commands.init_home(ollama_url=ollama, update=update)
+def update(ctx: typer.Context,
+           ollama: str | None = typer.Option(None, help="The Ollama server Modulus Flow uses, e.g. http://192.168.1.10:11434")) -> None:
+    """Bring the home project (~/.modulus: Modulus code and Modulus Flow) up to date, keeping your modulus.toml settings."""
+    commands.update(Path(ctx.obj).resolve() if ctx.obj else None, ollama_url=ollama)
+
+
+@app.command()
+def example(directory: str = typer.Argument(..., help="Where to create it")) -> None:
+    """Create a project in a folder with a working example: a researcher, analyst and verifier in a loop."""
+    commands.create_example(directory)
+
 
 @app.command()
 def new(name: str = typer.Argument(..., help="The new deployment's name"),
