@@ -5,7 +5,7 @@
 from typing import Any
 
 from modulus.core.resources.llm.llm import LLM
-from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall
+from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall, split_system
 from modulus.core.resources.provider.anthropic_provider import AnthropicProvider
 from modulus.core.resources.tool import ToolSpec
 
@@ -22,8 +22,11 @@ class AnthropicLLM(LLM):
     """
     Claude through the Messages API.
 
-    - Prompt caching is on: each request marks its end as cacheable, so the next request in a tool
-      loop reads everything before it from the cache.
+    - Prompt caching is on (the 5-minute cache). The request is ordered tools (sorted by name), the
+      system prompt's unchanging part, a cache breakpoint, the system prompt's per-request part, then
+      the conversation, so a later request reads the tools and unchanging text from the cache even when
+      the per-request part differs. Each request also marks its own end as cacheable, so the next
+      request in a tool loop reads everything before it.
     - Thinking is adaptive. When someone watches (on_delta), the reply streams with a summary of the
       thinking; `thinking = "off"` sends no thinking setting (for models that don't take adaptive).
       `effort` ("low" ... "max") sets how hard it thinks.
@@ -32,6 +35,9 @@ class AnthropicLLM(LLM):
     - On models that support it, a refusal is retried server-side on the model Anthropic recommends for
       that kind of refusal (`fallbacks = "default"`, the default; `fallbacks = "off"` turns it off).
     """
+
+    # The agent hands over the system prompt with its two parts marked (SYSTEM_BOUNDARY)
+    caches_system_prefix = True
 
     def __init__(self, provider: AnthropicProvider, model: str, params: dict = {}):
         super().__init__(provider, model, params)
@@ -107,7 +113,9 @@ class AnthropicLLM(LLM):
 
     @staticmethod
     def _to_tools(tools: list[ToolSpec]) -> list[dict[str, Any]]:
-        return [{"name": t.name, "description": t.description, "input_schema": t.parameters} for t in tools]
+        # A fixed order, so the tool definitions are the same bytes on every request
+        return [{"name": t.name, "description": t.description, "input_schema": t.parameters}
+                for t in sorted(tools, key=lambda t: t.name)]
 
     def _fallbacks(self) -> bool:
         setting = self.params.get("fallbacks", "default")
@@ -124,7 +132,11 @@ class AnthropicLLM(LLM):
             cache_control={"type": "ephemeral"},
         )
         if system:
-            request["system"] = system
+            static, dynamic = split_system(system)
+            blocks = [{"type": "text", "text": static, "cache_control": {"type": "ephemeral"}}] if static else []
+            if dynamic:
+                blocks.append({"type": "text", "text": dynamic})
+            request["system"] = blocks
         if tools:
             request["tools"] = self._to_tools(tools)
         if timeout is not None:

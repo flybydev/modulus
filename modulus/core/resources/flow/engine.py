@@ -100,6 +100,8 @@ def token_totals(turns: list[dict[str, Any]], llm) -> dict[str, Any] | None:
     context = llm.context_window() if hasattr(llm, "context_window") else None
     return {"input": sum(t["input_tokens"] for t in counted),
             "output": sum(t.get("output_tokens") or 0 for t in counted),
+            "cached_input": sum(t.get("cached_input_tokens") or 0 for t in counted),
+            "cache_write": sum(t.get("cache_write_tokens") or 0 for t in counted),
             "context_used": max(t["input_tokens"] for t in counted), "context": context}
 
 

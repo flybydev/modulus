@@ -122,6 +122,24 @@ def message_from_dict(data: dict[str, Any]) -> Message:
         raw=data.get("raw"))
 
 
+# Separates the system prompt's text that stays the same between requests (before it) from what changes
+# per request (after it). Providers with prompt caching put a cache breakpoint here; for the others
+# `join_system` turns it into a blank line.
+SYSTEM_BOUNDARY = "\n\n\x1e\n\n"
+
+
+def split_system(system: str | None) -> tuple[str, str]:
+    """(the part that stays the same, the part that changes per request) of a system prompt."""
+    if not system:
+        return "", ""
+    static, found, dynamic = system.partition(SYSTEM_BOUNDARY)
+    return (static, dynamic) if found else (system, "")
+
+
+def join_system(system: str | None) -> str | None:
+    return system.replace(SYSTEM_BOUNDARY, "\n\n") if system else system
+
+
 @dataclass
 class LLMResponse:
     text: str

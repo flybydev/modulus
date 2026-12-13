@@ -22,10 +22,12 @@ from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import ask_user, can_ask, drain_interjections, pause_on_ask, steer_requested
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import (
+    SYSTEM_BOUNDARY,
     Image,
     Message,
     ToolCall,
     ToolResult,
+    join_system,
     message_from_dict,
     message_to_dict,
 )
@@ -329,8 +331,18 @@ class Agent:
         date = f"Today is {datetime.date.today():%A, %-d %B %Y (%Y-%m-%d)}." if self.today else None
         context = self._context(self.context, "context")
         skills = self._context(self.skills.prompt, "skills") if self.skills is not None else None
-        parts = [p for p in (self.prompt, injected_prompt, context, skills, memory_context, date) if p]
-        return "\n\n".join(parts) if parts else None
+        # What never changes first, then what can change per request, with a boundary between them so a
+        # provider with prompt caching can cache the first part across requests (see SYSTEM_BOUNDARY)
+        static = "\n\n".join(p for p in (self.prompt, skills) if p)
+        dynamic = "\n\n".join(p for p in (injected_prompt, context, memory_context, date) if p)
+        if static and dynamic:
+            return static + SYSTEM_BOUNDARY + dynamic
+        return static or dynamic or None
+
+    @staticmethod
+    def _system_for(llm, system: str | None) -> str | None:
+        """The system prompt as this model takes it: with the boundary where it caches, else joined."""
+        return system if getattr(llm, "caches_system_prefix", False) else join_system(system)
 
     def _with_turn_context(self, text: str) -> str:
         """The new message, with what the turn_context function says about right now after it."""
@@ -866,7 +878,7 @@ class Agent:
                 if effective_cancel is not None and _accepts(llm.chat, "cancel"):
                     call["cancel"] = effective_cancel
                 try:
-                    response = run_guarded(lambda: llm.chat(messages, system=system, tools=tool_specs or None, **call))
+                    response = run_guarded(lambda: llm.chat(messages, system=self._system_for(llm, system), tools=tool_specs or None, **call))
                     break
                 except (Stopped, StallError, _SteerNow):
                     raise
@@ -921,14 +933,15 @@ class Agent:
                 self.budget.charge(dollars)
             turn.update(elapsed=round(time.monotonic() - started, 3), input_tokens=response.input_tokens,
                         output_tokens=response.output_tokens, cached_input_tokens=response.cached_input_tokens,
-                        cost=dollars)
+                        cache_write_tokens=response.cache_write_tokens, cost=dollars)
             # What the model wrote next to its tool calls ("the test fails because..."): its reasoning, for
             # models that don't think out loud. A final answer is the step's output instead.
             if response.tool_calls and response.text.strip():
                 turn["text"] = response.text.strip()
             emit({"event": "turn_done", "turn": turn["turn"], "max": max_turns, "elapsed": turn["elapsed"],
                   "input_tokens": response.input_tokens, "output_tokens": response.output_tokens, "context": context,
-                  "cached_input_tokens": response.cached_input_tokens, "cost": dollars,
+                  "cached_input_tokens": response.cached_input_tokens,
+                  "cache_write_tokens": response.cache_write_tokens, "cost": dollars,
                   "text": turn["text"] or None, "tools": [c.name for c in response.tool_calls]})
             full = not any("of the model's context" in w for w in self.last_warnings)
             if full and context and response.input_tokens and response.input_tokens >= CONTEXT_WARNING * context:
@@ -949,7 +962,7 @@ class Agent:
                     call["timeout"] = remaining
             if effective_cancel is not None and _accepts(self.llm.chat, "cancel"):
                 call["cancel"] = effective_cancel
-            response = run_guarded(lambda: self.llm.chat(history, system=system, tools=tool_specs or None, **call))
+            response = run_guarded(lambda: self.llm.chat(history, system=self._system_for(self.llm, system), tools=tool_specs or None, **call))
             touch("processing")
             dollars = cost(getattr(self.llm, "price", None), response.input_tokens, response.output_tokens,
                            response.cached_input_tokens, response.cache_write_tokens)
