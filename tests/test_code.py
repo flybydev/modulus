@@ -537,14 +537,12 @@ def test_edits_keep_windows_line_endings(repo):
 
 def test_the_system_prompt_holds_what_rarely_changes_and_each_request_gets_the_workspace_now(repo):
     (repo / "AGENTS.md").write_text("Run the tests with pytest.\n")
-    before = code("environment")() + code("workspace_guide")()
+    before = code("environment")()
     assert "Run the tests with pytest." in before and "Test command:" in before
-    # What is the same for a workspace is kept apart from the part that names it
-    assert str(repo) not in code("workspace_guide")()
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
     code("todo_write")(["[>] Fix add"])
     # Changing files and the todo list leaves the system prompt as it was
-    assert code("environment")() + code("workspace_guide")() == before
+    assert code("environment")() == before
     now = code("now")()
     assert "M pkg/calc.py" in now and "Fix add" in now and "Recent commits:" in now
 
@@ -1012,7 +1010,7 @@ def test_question_agents_get_a_pointer_to_the_guide_not_the_guide(repo):
     (repo / "AGENTS.md").write_text("# Guide\n" + "Long conventions. " * 500)
     brief = code("environment_brief")()
     assert "The repository's guide is AGENTS.md" in brief and "Long conventions" not in brief
-    assert "Long conventions" in code("workspace_guide")()
+    assert "Long conventions" in code("environment")()
 
 
 def test_a_chained_command_asks_about_each_part_that_needs_approval(repo):

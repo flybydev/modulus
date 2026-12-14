@@ -216,8 +216,7 @@ class Agent:
     def __init__(self, name: str, llm: LLM, prompt: str = None, tools: dict[str, Tool] = None,
                  max_iter: int = DEFAULT_MAX_ITER, memories: list[Memory] = None, remember: str = "exchanges",
                  today: bool = True, max_cost: float | None = None,
-                 context: Callable[[], str] | None = None, workspace_context: Callable[[], str] | None = None,
-                 compact_at: int | None = None,
+                 context: Callable[[], str] | None = None, compact_at: int | None = None,
                  compact_llm: LLM | None = None, turn_context: Callable[[], str] | None = None,
                  skills=None, stall_timeout: float | None = None,
                  tool_timeout: float | None = None, hooks=None, deferred_tools: list[str] | None = None):
@@ -237,7 +236,6 @@ class Agent:
         # A function whose text joins the system prompt on every request (`context` in the agent's file):
         # what it should know about where it works right now, like a repository's branch and guide
         self.context = context
-        self.workspace_context = workspace_context
         # A function whose text is added to each new message instead (`turn_context`): what changes between
         # requests, like uncommitted files. In the system prompt it would change the start of every request,
         # and the provider's prompt cache of the conversation would be lost each time
@@ -340,15 +338,14 @@ class Agent:
         # The date only, not the time, so the prompt (and a provider's prompt cache) changes once a day
         date = f"Today is {datetime.date.today():%A, %-d %B %Y (%Y-%m-%d)}." if self.today else None
         context = self._context(self.context, "context")
-        stable = self._context(self.workspace_context, "workspace_context")
         skills = self._context(self.skills.prompt, "skills") if self.skills is not None else None
         # What never changes first, then what can change per request, with a boundary between them so a
         # provider with prompt caching can cache the first part across requests (see SYSTEM_BOUNDARY)
         static = "\n\n".join(p for p in (self.prompt, skills) if p)
         dynamic = "\n\n".join(p for p in (injected_prompt, context, memory_context, date) if p)
-        # What stays the same for a workspace between requests sits between the two, with its own boundary
-        parts = [p for p in (static, stable, dynamic) if p]
-        return SYSTEM_BOUNDARY.join(parts) or None
+        if static and dynamic:
+            return static + SYSTEM_BOUNDARY + dynamic
+        return static or dynamic or None
 
     @staticmethod
     def _system_for(llm, system: str | None) -> str | None:

@@ -66,7 +66,7 @@ def ask_user(question: Annotated[str, "The question, with the context needed to 
 def environment() -> str:
     """
     What the coding agents should know about where they work that rarely changes, for their system
-    prompt: the workspace and the test command (the guide is in workspace_guide()). What changes from one request
+    prompt: the workspace, the test command and the repository's guide. What changes from one request
     to the next is in now() instead, so the system prompt (and the provider's cache of it) stays the same.
     """
     root = workspace()
@@ -82,17 +82,6 @@ def environment() -> str:
                      "the user with open_terminal, send text or keys with send_terminal, wait for a command with "
                      "wait_terminal, watch for output or idle with watch_terminal, read its output with "
                      "read_terminal, and close it with close_terminal).")
-    return "\n\n".join(parts)
-
-
-def workspace_guide() -> str:
-    """
-    What stays the same for a repository between requests: its guide and the repo map brief. It is the
-    agent's `workspace_context`, cached apart from environment(). The workspace path must not appear
-    here: each request can run in a different worktree of the same repository.
-    """
-    root = workspace()
-    parts = []
     for name in GUIDES:
         guide = root / name
         if guide.is_file():

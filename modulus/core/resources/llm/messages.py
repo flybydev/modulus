@@ -123,15 +123,17 @@ def message_from_dict(data: dict[str, Any]) -> Message:
 
 
 # Separates the system prompt's text that stays the same between requests (before it) from what changes
-# per request (after it). It can appear twice: unchanging text, then text that stays the same for one
-# workspace, then text that changes per request. Providers with prompt caching put a cache breakpoint at
-# each; for the others `join_system` turns it into a blank line.
+# per request (after it). Providers with prompt caching put a cache breakpoint here; for the others
+# `join_system` turns it into a blank line.
 SYSTEM_BOUNDARY = "\n\n\x1e\n\n"
 
 
-def split_system(system: str | None) -> list[str]:
-    """The parts of a system prompt between its boundaries; every part but the last is cacheable."""
-    return system.split(SYSTEM_BOUNDARY) if system else []
+def split_system(system: str | None) -> tuple[str, str]:
+    """(the part that stays the same, the part that changes per request) of a system prompt."""
+    if not system:
+        return "", ""
+    static, found, dynamic = system.partition(SYSTEM_BOUNDARY)
+    return (static, dynamic) if found else (system, "")
 
 
 def join_system(system: str | None) -> str | None:

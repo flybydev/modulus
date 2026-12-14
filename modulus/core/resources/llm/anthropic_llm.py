@@ -22,9 +22,7 @@ class AnthropicLLM(LLM):
     """
     Claude through the Messages API.
 
-    - Prompt caching is on (the 5-minute cache; `cache_ttl = "1h"` keeps the unchanging part for an hour).
-      The system prompt can have a middle part that stays the same for a workspace, with its own
-      breakpoint. The request is ordered tools (sorted by name), the
+    - Prompt caching is on (the 5-minute cache). The request is ordered tools (sorted by name), the
       system prompt's unchanging part, a cache breakpoint, the system prompt's per-request part, then
       the conversation, so a later request reads the tools and unchanging text from the cache even when
       the per-request part differs. Each request also marks its own end as cacheable, so the next
@@ -119,12 +117,6 @@ class AnthropicLLM(LLM):
         return [{"name": t.name, "description": t.description, "input_schema": t.parameters}
                 for t in sorted(tools, key=lambda t: t.name)]
 
-    def _cache_ttl(self) -> str:
-        ttl = self.params.get("cache_ttl", "5m")
-        if ttl not in ("5m", "1h"):
-            raise ValueError(f"cache_ttl = {ttl!r} is not valid: use \"5m\" or \"1h\"")
-        return ttl
-
     def _fallbacks(self) -> bool:
         setting = self.params.get("fallbacks", "default")
         return setting not in ("off", False) and self.model in FALLBACK_MODELS and \
@@ -140,17 +132,10 @@ class AnthropicLLM(LLM):
             cache_control={"type": "ephemeral"},
         )
         if system:
-            parts = split_system(system)
-            blocks = []
-            for i, text in enumerate(parts):
-                block: dict[str, Any] = {"type": "text", "text": text}
-                # A lone part is cached whole; otherwise the last (per-request) part is left out
-                if i < len(parts) - 1 or len(parts) == 1:
-                    block["cache_control"] = {"type": "ephemeral"}
-                    # The longer lifetime goes on the first breakpoint, as the API requires
-                    if i == 0 and self._cache_ttl() == "1h":
-                        block["cache_control"]["ttl"] = "1h"
-                blocks.append(block)
+            static, dynamic = split_system(system)
+            blocks = [{"type": "text", "text": static, "cache_control": {"type": "ephemeral"}}] if static else []
+            if dynamic:
+                blocks.append({"type": "text", "text": dynamic})
             request["system"] = blocks
         if tools:
             request["tools"] = self._to_tools(tools)

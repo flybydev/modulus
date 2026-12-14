@@ -90,7 +90,7 @@ type = "vllm"
 base_url = "http://localhost:8000/v1"  # optional, this is the default
 ```
 
-**Anthropic** requests use prompt caching (each request in a tool loop reads the ones before it from the cache; the system prompt is cached in up to three parts, the agent's own prompt, then what stays the same for a workspace (`workspace_context`), then what changes per request, and `cache_ttl = "1h"` on the LLM keeps the first part for an hour instead of five minutes), adaptive thinking (streamed as a summary when a chat is watching; `thinking = "off"` for models that don't take it), `effort` (`"low"` to `"max"`), and on the current Opus and Sonnet models, server-side fallbacks: a request the model declines is retried on the model Anthropic recommends for that kind of refusal (`fallbacks = "off"` turns it off). Sampling parameters (`temperature`, `top_p`, `top_k`) aren't sent: the API rejects them.
+**Anthropic** requests use prompt caching (each request in a tool loop reads the ones before it from the cache), adaptive thinking (streamed as a summary when a chat is watching; `thinking = "off"` for models that don't take it), `effort` (`"low"` to `"max"`), and on the current Opus and Sonnet models, server-side fallbacks: a request the model declines is retried on the model Anthropic recommends for that kind of refusal (`fallbacks = "off"` turns it off). Sampling parameters (`temperature`, `top_p`, `top_k`) aren't sent: the API rejects them.
 
 **Gemini** (both types) also accepts `top_k`, `seed`, `stop`, `thinking_level` and `thinking_budget`. A reply that stalls mid-stream is retried after 15 seconds (`stall_timeout`), and a reply cut short is carried on.
 
