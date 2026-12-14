@@ -1015,6 +1015,13 @@ def test_question_agents_get_a_pointer_to_the_guide_not_the_guide(repo):
     assert "Long conventions" in code("workspace_guide")()
 
 
+def test_the_quick_agents_system_prompt_holds_the_workspace_guide(code_flow, repo):
+    _, agents = code_flow
+    (repo / "AGENTS.md").write_text("# Guide\nBump the version before merging.\n")
+    system = agents["code_quick"]._system_prompt(None)
+    assert "Bump the version before merging." in system
+
+
 def test_a_chained_command_asks_about_each_part_that_needs_approval(repo):
     asked = []
 
