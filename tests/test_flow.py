@@ -967,6 +967,6 @@ def test_flow_token_totals():
         ],
         FakeLLM(),
     )
-    assert totals == {"input": 500, "output": 50, "context_used": 250, "context": 8192}
+    assert totals == {"input": 500, "output": 50, "cached_input": 0, "cache_write": 0, "context_used": 250, "context": 8192}
     totals_no_ctx = token_totals([{"input_tokens": 10, "output_tokens": 5}], object())
-    assert totals_no_ctx == {"input": 10, "output": 5, "context_used": 10, "context": None}
+    assert totals_no_ctx == {"input": 10, "output": 5, "cached_input": 0, "cache_write": 0, "context_used": 10, "context": None}

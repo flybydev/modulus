@@ -49,7 +49,8 @@ def test_requests_cache_think_and_fall_back_on_current_models():
     llm = AnthropicLLM(FakeProvider(messages), "claude-opus-5-5", {"effort": "high"})
     llm.chat([Message(role="user", content="hello")], system="be brief")
     request = messages.requests[0]
-    assert request["cache_control"] == {"type": "ephemeral"} and request["system"] == "be brief"
+    assert request["cache_control"] == {"type": "ephemeral"}
+    assert request["system"] == [{"type": "text", "text": "be brief", "cache_control": {"type": "ephemeral"}}]
     assert request["thinking"] == {"type": "adaptive"} and request["output_config"] == {"effort": "high"}
     assert request["fallbacks"] == "default" and request["betas"] == ["server-side-fallback-2026-07-01"]
     assert request["max_tokens"] == 16000

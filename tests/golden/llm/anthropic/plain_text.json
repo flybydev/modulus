@@ -23,7 +23,15 @@
     }
   ],
   "model": "claude-sonnet-4-6",
-  "system": "You are helpful.",
+  "system": [
+    {
+      "cache_control": {
+        "type": "ephemeral"
+      },
+      "text": "You are helpful.",
+      "type": "text"
+    }
+  ],
   "thinking": {
     "type": "adaptive"
   }

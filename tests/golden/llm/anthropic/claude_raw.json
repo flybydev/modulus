@@ -28,7 +28,15 @@
     }
   ],
   "model": "claude-sonnet-4-6",
-  "system": "Think carefully.",
+  "system": [
+    {
+      "cache_control": {
+        "type": "ephemeral"
+      },
+      "text": "Think carefully.",
+      "type": "text"
+    }
+  ],
   "thinking": {
     "type": "adaptive"
   }

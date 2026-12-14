@@ -48,7 +48,15 @@
     }
   ],
   "model": "claude-sonnet-4-6",
-  "system": "Batch independent reads.",
+  "system": [
+    {
+      "cache_control": {
+        "type": "ephemeral"
+      },
+      "text": "Batch independent reads.",
+      "type": "text"
+    }
+  ],
   "thinking": {
     "type": "adaptive"
   },

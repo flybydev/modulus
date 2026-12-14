@@ -34,7 +34,15 @@
     }
   ],
   "model": "claude-sonnet-4-6",
-  "system": "Handle tool errors.",
+  "system": [
+    {
+      "cache_control": {
+        "type": "ephemeral"
+      },
+      "text": "Handle tool errors.",
+      "type": "text"
+    }
+  ],
   "thinking": {
     "type": "adaptive"
   },

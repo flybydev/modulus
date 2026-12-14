@@ -38,7 +38,15 @@
     }
   ],
   "model": "claude-sonnet-4-6",
-  "system": "Use tools when needed.",
+  "system": [
+    {
+      "cache_control": {
+        "type": "ephemeral"
+      },
+      "text": "Use tools when needed.",
+      "type": "text"
+    }
+  ],
   "thinking": {
     "type": "adaptive"
   },

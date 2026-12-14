@@ -544,7 +544,7 @@ def test_agents_report_turns_tool_calls_tokens_and_warnings():
     entry = result.trace[0]
     assert [t["turn"] for t in entry["turns"]] == [1, 2, 3, 4]
     assert entry["turns"][0]["text"] == "Let me look at the file." and entry["turns"][0]["calls"] == [0]
-    assert entry["tokens"] == {"input": 1000 + 4000 + 7000 + 10000, "output": 200, "context_used": 10000, "context": 8192}
+    assert entry["tokens"] == {"input": 1000 + 4000 + 7000 + 10000, "output": 200, "cached_input": 0, "cache_write": 0, "context_used": 10000, "context": 8192}
     assert len(entry["warnings"]) == 2
 
 

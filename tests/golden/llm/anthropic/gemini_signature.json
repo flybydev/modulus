@@ -34,7 +34,15 @@
     }
   ],
   "model": "claude-sonnet-4-6",
-  "system": "Use tools with thought signatures.",
+  "system": [
+    {
+      "cache_control": {
+        "type": "ephemeral"
+      },
+      "text": "Use tools with thought signatures.",
+      "type": "text"
+    }
+  ],
   "thinking": {
     "type": "adaptive"
   },
