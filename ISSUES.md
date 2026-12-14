@@ -142,10 +142,4 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   on each release, which costs turns and sometimes goes wrong (a missed tag, a tag that doesn't
   match `pyproject.toml`). Add `.claude/skills/release/SKILL.md` with the steps and a script that
   checks the version and the tag agree, and have AGENTS.md point to it.
-- **AGENTS.md's recipes go into every request.** The coder puts the repository's guide in its system
-  prompt, so the specialized recipes (adding a provider, a node type, a config key or a CLI command,
-  changing the editor, the coder or Flow) are paid for on every turn, though most requests use none
-  of them. Move each recipe into its own skill under `.claude/skills/` (or into
-  `modulus-contributor`'s reference files), keep a one-line pointer to each in AGENTS.md, and check
-  with `modulus eval evals/code.toml` that prompt tokens drop and that the coder still loads the
-  right skill when a task needs it.
+

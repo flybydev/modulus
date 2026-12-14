@@ -433,6 +433,7 @@ def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str
         skills=_skill_set(agent_config.params),
         stall_timeout=agent_config.params.get("stall_timeout"),
         tool_timeout=agent_config.params.get("tool_timeout"),
+        deferred_tools=agent_config.params.get("deferred_tools"),
         hooks=_hook_set() if agent_config.params.get("hooks") else None,
     )
     return agent, memories

@@ -3,7 +3,7 @@ name: modulus-contributor
 description: Make a change to the Modulus codebase the way the project expects - code, tests, docs and checks. Use when adding or changing a Modulus feature, provider, node type, CLI command, config key, editor field, or the code agent or flow templates.
 ---
 
-You're changing Modulus itself. AGENTS.md is the full guide; this is the working checklist. Read the AGENTS.md section for the kind of change you're making ("Recipes") before you start, and the "Where things live" table to find the files.
+You're changing Modulus itself. AGENTS.md is the full guide; this is the working checklist. Read the section of `recipes.md` (next to this file) for the kind of change you're making before you start, and the "Where things live" table to find the files.
 
 ## Before changing anything
 

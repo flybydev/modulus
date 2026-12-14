@@ -219,7 +219,7 @@ class Agent:
                  context: Callable[[], str] | None = None, compact_at: int | None = None,
                  compact_llm: LLM | None = None, turn_context: Callable[[], str] | None = None,
                  skills=None, stall_timeout: float | None = None,
-                 tool_timeout: float | None = None, hooks=None):
+                 tool_timeout: float | None = None, hooks=None, deferred_tools: list[str] | None = None):
         self.name = name
         # Lifecycle hooks (modulus.core.hooks.HookSet): shell commands run around tool calls and replies
         self.hooks = hooks
@@ -246,6 +246,13 @@ class Agent:
         if skills is not None:
             from modulus.core.skills import TOOL_NAME, load_skill_tool
             self.tools = {**self.tools, TOOL_NAME: load_skill_tool(skills)}
+        # Tools not sent with every call: the model loads the ones it needs with load_tools (see deferred.py)
+        self.deferred = [name for name in (deferred_tools or []) if name in self.tools and name != "load_tools"]
+        self._loaded: list[str] = []
+        self._tool_specs: list[ToolSpec] = []
+        if self.deferred:
+            from modulus.core.resources.agent.deferred import LoadTools
+            self.tools = {**self.tools, "load_tools": LoadTools({n: self.tools[n] for n in self.deferred})}
         # Once a model call's prompt has this many tokens, older work in the request is shortened (see _compact),
         # summarized by compact_llm when it has one (a cheaper model), else by its own
         self.compact_at = compact_at
@@ -305,6 +312,7 @@ class Agent:
         twin.on_event, twin.cancel, twin.parent_budget = None, None, None
         twin._watchdog, twin._effective_cancel = None, None
         twin.depth, twin.chain, twin.busy = 0, (), False
+        twin._loaded, twin._tool_specs = [], []
         twin.budget = Budget()
         return twin
 
@@ -469,8 +477,18 @@ class Agent:
             result.content = result.content + "\n\n" + "\n".join(extra)
         return result
 
+    def load_tools(self, names: list[str]) -> None:
+        """Send these deferred tools with the model's next calls, after the ones already sent."""
+        for name in names:
+            if name in self.deferred and name not in self._loaded:
+                self._loaded.append(name)
+                self._tool_specs.append(self.tools[name].spec())
+
     def _call_tool(self, call: ToolCall) -> ToolResult:
         tool = self.tools.get(call.name)
+        if tool is not None and call.name in self.deferred and call.name not in self._loaded:
+            content = f"Error: tool '{call.name}' isn't loaded yet. Call load_tools with names=[\"{call.name}\"] first, then use it."
+            return ToolResult(call.id, call.name, content, is_error=True)
 
         if tool is None:
             content = f"Error: unknown tool '{call.name}'. Available tools: {', '.join(self.tools) or 'none'}"
@@ -723,7 +741,8 @@ class Agent:
             self.last_conversation = Conversation(messages, start, system)
 
     def _loop(self, messages: list[Message], system: str | None, start: int) -> tuple[str, bool]:
-        tool_specs = [tool.spec() for tool in self.tools.values()]
+        tool_specs = [tool.spec() for name, tool in self.tools.items() if name not in self.deferred]
+        self._loaded, self._tool_specs = [], tool_specs
         emit = self.on_event or (lambda event: None)
         context = self.llm.context_window() if hasattr(self.llm, "context_window") else None
         max_turns = self.max_iter + 1

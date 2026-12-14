@@ -32,6 +32,16 @@ def verify_agent(resource, config) -> Iterator[str]:
         if config.get("tool", {}).get(tool) is None:
             yield f"Agent references non-existent tool '{tool}': add a [tool.{tool}] block, or take it out of tools"
 
+    deferred = resource.params.get("deferred_tools")
+    if deferred is not None:
+        if not isinstance(deferred, list) or not all(isinstance(name, str) for name in deferred):
+            yield "Agent has invalid 'deferred_tools': expected a list of tool names"
+        else:
+            for name in deferred:
+                if name not in resource.tools:
+                    yield (f"Agent's deferred_tools names '{name}', which isn't in its tools: "
+                           f"add it to tools, or take it out of deferred_tools")
+
     conversations = 0
     for memory in resource.memory:
         memory_config = config.get("memory", {}).get(memory)
