@@ -4,8 +4,6 @@ prompt = "@file:prompts/code_quick.prompt"
 llm = "cheap"
 # Brief workspace context: reads AGENTS.md only when a change needs it, saving ~4k tokens per turn
 context = "functions/code.environment_brief"
-# The repository's guide, cached apart from the per-request context, so its release rules reach this agent too
-workspace_context = "functions/code.workspace_guide"
 turn_context = "functions/code.now"
 tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "merge_to_origin", "ask_user", "read_crash_log", "notes"]
 # Skills: the home project's skills/, account-wide (~/.agents/skills, ~/.claude/skills), and the repository's own (.modulus/skills, .claude/skills)
