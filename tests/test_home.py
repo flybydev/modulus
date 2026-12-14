@@ -8,6 +8,7 @@ Modulus Flow that the first run installs.
 """
 import io
 import json
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,25 @@ def test_provider_settings_can_come_from_vars(tmp_path):
     (tmp_path / "other").mkdir()
     problems = project_problems(tmp_path / "other", {"agents/x.toml": agent})
     assert any("has no OLLAMA_URL" in p for p in problems), problems
+
+
+def test_quick_agent_uses_its_own_tier_defaulting_to_cheap():
+    home = Path(__file__).parent.parent / "modulus" / "templates" / "home"
+    project = load_project(home)
+    for name in ("PROVIDER", "MODEL", "PROVIDER_BASE_URL"):
+        assert project.vars.values[f"{name}_QUICK"] == f"@var:{name}_CHEAP"
+    assert project.vars.values["EFFORT_QUICK"] == "@var:EFFORT_CHEAP"
+    quick = tomllib.loads((home / "agents" / "code_quick.toml").read_text(encoding="utf-8"))
+    assert quick["provider"]["main"]["type"] == "@var:PROVIDER_QUICK"
+    assert quick["provider"]["main"]["base_url"] == "@var:PROVIDER_BASE_URL_QUICK"
+    assert quick["llm"]["cheap"]["model"] == "@var:MODEL_QUICK"
+    assert quick["llm"]["cheap"]["effort"] == "@var:EFFORT_QUICK"
+    assert project.resolve("@var:MODEL_QUICK") == project.resolve("@var:MODEL_CHEAP")
+
+    # Setting the QUICK var moves the quick agent without moving the cheap tier
+    project.vars.values["MODEL_QUICK"] = "claude-haiku-5-5"
+    assert project.resolve("@var:MODEL_QUICK") == "claude-haiku-5-5"
+    assert project.resolve("@var:MODEL_CHEAP") != "claude-haiku-5-5"
 
 
 # ----------------------------

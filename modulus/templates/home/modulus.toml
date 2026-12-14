@@ -26,6 +26,8 @@ PROVIDER = "vertex"
 PROVIDER_CHEAP = "@var:PROVIDER"
 PROVIDER_MID = "@var:PROVIDER"
 PROVIDER_STRONG = "@var:PROVIDER"
+# The quick agent makes small code changes, so a profile can keep it on a stronger model than routing and questions
+PROVIDER_QUICK = "@var:PROVIDER_CHEAP"
 # Where each provider's key is: "@env:NAME" (an environment variable), "@file:path" (a file holding
 # only the key) or "@file:path#NAME" (NAME in a .env file). Only where it is, never the key itself.
 # Empty: the provider's usual environment variable (ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY),
@@ -43,6 +45,7 @@ PROVIDER_BASE_URL = ""
 PROVIDER_BASE_URL_CHEAP = "@var:PROVIDER_BASE_URL"
 PROVIDER_BASE_URL_MID = "@var:PROVIDER_BASE_URL"
 PROVIDER_BASE_URL_STRONG = "@var:PROVIDER_BASE_URL"
+PROVIDER_BASE_URL_QUICK = "@var:PROVIDER_BASE_URL_CHEAP"
 # Three tiers of model. The code agent's reviewer and Modulus Flow use MODEL_STRONG, where careful judgment
 # matters most; the code agent's lead agent uses MODEL_MID; routing, searching, answers, small changes,
 # commits, and delegated worker tasks use MODEL_CHEAP. Agents Modulus Flow
@@ -50,6 +53,7 @@ PROVIDER_BASE_URL_STRONG = "@var:PROVIDER_BASE_URL"
 MODEL_CHEAP = "gemini-4-hydrogen"
 MODEL_MID = "gemini-4-hydrogen"
 MODEL_STRONG = "gemini-4-carbon"
+MODEL_QUICK = "@var:MODEL_CHEAP"
 # How hard each tier thinks before acting: "low", "medium" or "high" (empty: the model's default).
 # Lower is usually faster and cheaper, higher more careful. Measured in December 2026 on one coding
 # step: gemini-4-carbon took about 6s at its default or low and 8s at medium, gemini-4-hydrogen about
@@ -57,6 +61,7 @@ MODEL_STRONG = "gemini-4-carbon"
 EFFORT_STRONG = ""
 EFFORT_MID = "low"
 EFFORT_CHEAP = "low"
+EFFORT_QUICK = "@var:EFFORT_CHEAP"
 # The command that runs the tests of the repository the code agent works on (empty: found from its files)
 TEST_COMMAND = ""
 # Static-check commands run before tests on changed files (empty: detected from the repository's config

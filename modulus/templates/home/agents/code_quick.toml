@@ -17,20 +17,20 @@ compact_at = 60000
 stall_timeout = 180
 hooks = true
 
-# The provider and model come from modulus.toml's [vars] (PROVIDER_CHEAP, MODEL_CHEAP), set by
+# The provider and model come from modulus.toml's [vars] (PROVIDER_QUICK, MODEL_QUICK), set by
 # `modulus` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
 # Vertex AI signs in with `gcloud auth application-default login`.
 [provider.main]
-type = "@var:PROVIDER_CHEAP"
+type = "@var:PROVIDER_QUICK"
 project = "@var:GCP_PROJECT"
 location = "@var:GCP_LOCATION"
-base_url = "@var:PROVIDER_BASE_URL_CHEAP"
+base_url = "@var:PROVIDER_BASE_URL_QUICK"
 
 [llm.cheap]
 provider = "main"
-model = "@var:MODEL_CHEAP"
-# How hard it thinks before acting: low, medium, high (EFFORT_CHEAP in modulus.toml)
-effort = "@var:EFFORT_CHEAP"
+model = "@var:MODEL_QUICK"
+# How hard it thinks before acting: low, medium, high (EFFORT_QUICK in modulus.toml)
+effort = "@var:EFFORT_QUICK"
 max_tokens = 16384
 
 # One conversation shared by the coding agents (code, code_quick, code_ask), so a follow-up
