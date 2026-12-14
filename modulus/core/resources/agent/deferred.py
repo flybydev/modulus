@@ -49,6 +49,7 @@ class LoadTools(Tool):
         if unknown:
             raise ValueError(f"unknown tools: {', '.join(unknown)}. Tools you can load: {', '.join(self.deferred)}")
         agent = running_agent()
-        if agent is not None:
-            agent.load_tools(names)
+        if agent is None:
+            raise RuntimeError("load_tools can only be used while an agent is running a request")
+        agent.load_tools(names)
         return "Loaded: " + ", ".join(names)

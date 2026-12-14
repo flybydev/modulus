@@ -50,6 +50,7 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 | `max_cost` | The most one request may cost, in dollars, with the agents it hands work to. When it's spent, its tools are switched off and it answers with what it has. |
 | `stall_timeout` | Seconds without progress (streamed tokens, tool calls, or sub-agent events) before the agent aborts with a `StallError`. Pauses automatically while waiting on `ask_user`. |
 | `hooks` | `true` runs the lifecycle hooks (see Lifecycle hooks below) around this agent's requests and tool calls. |
+| `deferred_tools` | Names of tools (each must be in `tools`) that are not sent with every call. The agent gets a `load_tools(names)` tool instead, whose description lists each deferred tool with a one-line purpose. A loaded tool stays available for the rest of the request, and is sent after the always-sent tools so the cached prompt prefix holds until a load happens. Using a deferred tool before loading it returns an error naming `load_tools`. |
 | `tool_timeout` | Maximum seconds a single tool call may run before returning a timeout error to the model. Pauses automatically while waiting on `ask_user`. |
 | `compact_at` | Once a model call's prompt has this many tokens, older work in the request is shortened: old tool results are cleared first, then the work so far is summarized, keeping the last few rounds as they were. |
 | `compact_llm` | An `[llm.<name>]` block in the file that writes those summaries, so a cheaper model does it. |

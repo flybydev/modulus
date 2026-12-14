@@ -75,3 +75,21 @@ def test_verify_catches_unknown_deferred_names(tmp_path):
     bad = AGENT.replace('llm = "m"', 'llm = "m"\ntools = ["t"]\ndeferred_tools = ["ghost"]') + tool
     problems = project_problems(tmp_path / "bad", {"agents/a.toml": bad})
     assert any("deferred_tools" in p and "ghost" in p for p in problems)
+
+
+def test_a_kept_conversation_keeps_the_tools_it_loaded():
+    from modulus.core.resources.llm.messages import Message, ToolCall
+    a, llm = agent("done")
+    earlier = Message(role="assistant", content="", tool_calls=[ToolCall(id="1", name="load_tools", arguments={"names": ["later"]})])
+    from modulus.core.resources.llm.messages import ToolResult
+    result = Message(role="tool", tool_results=[ToolResult("1", "load_tools", "Loaded: later")])
+    a._loop([Message(role="user", content="first"), earlier, result, Message(role="user", content="more")], None, 3)
+    assert llm.tool_names[0] == ["now", "load_tools", "later"]
+
+
+def test_load_tools_without_a_running_agent_is_an_error():
+    import pytest
+
+    from modulus.core.resources.agent.deferred import LoadTools
+    with pytest.raises(RuntimeError):
+        LoadTools({"later": Echo("later")}).run({"names": ["later"]})

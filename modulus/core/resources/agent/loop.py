@@ -743,6 +743,11 @@ class Agent:
     def _loop(self, messages: list[Message], system: str | None, start: int) -> tuple[str, bool]:
         tool_specs = [tool.spec() for name, tool in self.tools.items() if name not in self.deferred]
         self._loaded, self._tool_specs = [], tool_specs
+        # A kept conversation already loaded some tools in earlier rounds: send them again.
+        for message in messages:
+            for call in message.tool_calls:
+                if call.name == "load_tools" and isinstance(call.arguments.get("names"), list):
+                    self.load_tools([n for n in call.arguments["names"] if isinstance(n, str)])
         emit = self.on_event or (lambda event: None)
         context = self.llm.context_window() if hasattr(self.llm, "context_window") else None
         max_turns = self.max_iter + 1
