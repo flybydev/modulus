@@ -142,4 +142,3 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   on each release, which costs turns and sometimes goes wrong (a missed tag, a tag that doesn't
   match `pyproject.toml`). Add `.claude/skills/release/SKILL.md` with the steps and a script that
   checks the version and the tag agree, and have AGENTS.md point to it.
-

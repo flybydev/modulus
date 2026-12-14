@@ -426,6 +426,8 @@ def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str
         today=bool(agent_config.params.get("today", True)),
         max_cost=agent_config.params.get("max_cost"),
         context=load_function(agent_config.params["context"]) if agent_config.params.get("context") else None,
+        workspace_context=(load_function(agent_config.params["workspace_context"])
+                           if agent_config.params.get("workspace_context") else None),
         turn_context=(load_function(agent_config.params["turn_context"])
                       if agent_config.params.get("turn_context") else None),
         compact_at=agent_config.params.get("compact_at"),

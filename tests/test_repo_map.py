@@ -156,9 +156,9 @@ def test_large_repo_maps_fast_when_warm(rm, repo):
 
 def test_environment_grows_by_no_more_than_the_cap(rm, repo):
     make(repo, {f"m{i}.py": "".join(f"def function_number_{i}_{j}(argument):\n    pass\n" for j in range(20)) for i in range(60)})
-    with_map = code("environment")()
+    with_map = code("workspace_guide")()
     rm._brief[repo.resolve()] = ""
-    without = code("environment")()
+    without = code("workspace_guide")()
     assert "## Repository map" in with_map and "## Repository map" not in without
     growth = (len(with_map) - len(without)) // 4
     assert 0 < growth <= rm.BRIEF_TOKENS + 60

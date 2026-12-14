@@ -170,3 +170,25 @@ def test_verify_anthropic_provider_checks_key_and_ant_auth_login(monkeypatch):
 
     monkeypatch.setattr(setup, "anthropic_signed_in", lambda: True)
     assert list(verify_provider(resources, {})) == []
+
+
+def _system_blocks(params, *parts):
+    from modulus.core.resources.llm.messages import SYSTEM_BOUNDARY
+    messages = FakeMessages(reply(block("text", text="hi")))
+    AnthropicLLM(FakeProvider(messages), "claude-opus-5-5", params).chat(
+        [Message(role="user", content="hello")], system=SYSTEM_BOUNDARY.join(parts))
+    return messages.requests[0]["system"]
+
+
+def test_system_prompt_has_a_breakpoint_after_each_stable_part_and_ttl_reaches_it():
+    blocks = _system_blocks({}, "rules", "guide", "path A")
+    assert [b.get("cache_control") for b in blocks] == [{"type": "ephemeral"}, {"type": "ephemeral"}, None]
+    blocks = _system_blocks({"cache_ttl": "1h"}, "rules", "guide", "path A")
+    assert blocks[0]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert blocks[1]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_requests_from_two_worktrees_share_the_prefix_through_the_second_breakpoint():
+    one = _system_blocks({}, "rules", "guide", "Workspace: /tmp/wt-1")
+    two = _system_blocks({}, "rules", "guide", "Workspace: /tmp/wt-2")
+    assert json.dumps(one[:2]) == json.dumps(two[:2]) and one[2] != two[2]

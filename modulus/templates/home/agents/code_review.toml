@@ -4,6 +4,7 @@ prompt = "@file:prompts/code_review.prompt"
 llm = "strong"
 # The workspace, its git status and its AGENTS.md, in the prompt on every request
 context = "functions/code.environment"
+workspace_context = "functions/code.workspace_guide"
 tools = ["read_file", "outline", "list_files", "search", "run_command", "run_tests"]
 max_tool_iterations = 6
 # Once a request's prompt reaches this many tokens, older tool results in it are cleared, then the work

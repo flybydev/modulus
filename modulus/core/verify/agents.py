@@ -53,7 +53,7 @@ def verify_agent(resource, config) -> Iterator[str]:
     if conversations > 1:
         yield "Agent has more than one conversation memory; use one"
 
-    for key in ("context", "turn_context"):
+    for key in ("context", "workspace_context", "turn_context"):
         context = resource.params.get(key)
         if context is not None:
             problem = "it should be \"functions/<file>.<function>\"" if not isinstance(context, str) or "." not in context \
