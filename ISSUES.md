@@ -8,6 +8,10 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Warnings
 
+- **`test_pick_session_reprompts_on_invalid_input` is flaky in the full suite.** It failed once in a full
+  `scripts/check.sh` run during cost iteration 5 and passed when rerun, alone and in the full suite. Find the
+  shared state or timing it depends on.
+
 - **After the lead stops at `max_cost`, `flows/code.toml` still runs two more `lead` and `check` rounds that can do nothing.** When `lead` hits the flow's `max_cost` in round 1, `check` fails and routes back to `lead` until `max_rounds = 3` is exhausted, even though the budget is already spent and `lead` immediately stops on each extra round.
 
 - **`scripts/check.sh` doesn't find the main checkout's `.venv` in a flow worktree.** Worktrees
@@ -26,6 +30,18 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   `main` before any check step ran, and in the second case the `v0.20.0` tag had already been
   placed on the broken commit. `merge_to_origin` now checks the merged tree when `main` has moved
   (`52d3c65`, `8cad078`), which caught neither case.
+
+- **`--profile` doesn't apply to a session restored with `--continue`.** After
+  `modulus --continue --profile claude`, `/profile` reports "Active profile: claude", but requests
+  in the restored session still call the `[vars]` models (seen on 2026-12-11: a request used
+  `gemini-4-neon` and failed on an expired gcloud login). Running `/profile claude` inside the
+  session fixes it, so the startup path sets the active name without rebuilding the agents.
+
+- **`max_changed_lines` in evals only counts uncommitted changes.** `_changed_lines` in
+  `modulus/core/evals.py` diffs against `HEAD`. The code agent now commits and merges its own work,
+  so after a run the count is 0 and the limit always passes. Count against the case's
+  "eval setup" commit (or the clone's starting commit when there is no setup). Checks that diff
+  against `HEAD` in an eval have the same problem.
 
 - **The terminal chat's task list hides tasks waiting for approval.** The list shows five tasks
   and then "... and N more". When finished tasks fill those rows, a task that needs approval is
@@ -106,6 +122,15 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   - `tests`: ~290 errors (fakes, mocks, and dynamic fixtures).
 
 ## Missing features
+
+- **The token counter jumps instead of climbing.** The status line's "↑ sent" and "↓ written" totals
+  update only when a model call finishes, because they come from the provider's usage report
+  (`turn_done` in `modulus/core/resources/agent/loop.py`, read by
+  `modulus/core/resources/runtime/terminal/activity.py`). Replies do stream (`on_delta`), but the
+  counter ignores the stream, so it sits still and then jumps by 1k, 10k or more. "Sent" is a whole
+  prompt sent at once, so it can only be shown earlier (the request's size is known when it goes
+  out), not climb. "Written" could climb live from the streamed text, estimated at about four
+  characters per token, then corrected to the provider's exact number when the call ends.
 
 - **`/sessions delete all` has no confirmation.** Deleting sessions also clears their conversation
   memory, so a mistyped command cannot be taken back.
