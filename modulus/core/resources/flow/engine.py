@@ -32,12 +32,14 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from modulus.core.crash import scrub_value
 from modulus.core.invariants import invariant
+from modulus.core.locks import step_lock
 from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.reply import current_reply_to
@@ -299,45 +301,54 @@ class Flow:
                 entry.update(flow=step.flow, trace=[])
 
             reply, failure, attempts = None, None, 0
-            while True:
-                attempts += 1
-                try:
-                    if ran is not None:
-                        # In a loop an agent sees its previous answer, unless each round is a new piece of work;
-                        # with keep_context it carries on with its whole conversation from the last round
-                        previous = last_output.get(name) if step.params.get("previous_answer", True) else None
-                        resume = conversations.get(name) if step.params.get("keep_context") else None
-                        reply = self._run_agent(ran, step, input_text, inbox, previous, session_id,
-                                                query, watched, where, cancel, budget, resume,
-                                                checkpoint.agent(name) if checkpoint is not None else None)
-                        if step.params.get("keep_context") and ran.last_conversation is not None:
-                            conversations[name] = ran.last_conversation
-                    elif step.is_flow:
-                        reply = self._run_subflow(step, input_text, inbox, last_output, session_id, query,
-                                                  watched, cancel, depth, entry,
-                                                  checkpoint.child(name) if checkpoint is not None else None,
-                                                  budget)
-                    else:
-                        reply = self._run_node(step, input_text, inbox, last_output, session_id, emit_one, where, cancel)
-                    break
-                except Stopped:
-                    failure = Stopped()
-                    break
-                except Waiting as w:
-                    failure = w
-                    break
-                except Exception as e:
-                    failure = e
-                    if attempts > step.retries or not getattr(e, "retry", True):
-                        break
-                    delay = step.retry_delay * (2 ** (attempts - 1))
-                    emit_one({"event": "retry", **where, "attempt": attempts + 1, "error": error_text(e), "delay": delay})
-                    if cancel is not None and cancel.wait(delay):
-                        failure = Stopped()
-                        break
-                    if cancel is None:
-                        time.sleep(delay)
-                    failure = None
+            lock_cm = (
+                step_lock(checkpoint.record.store, step.lock, checkpoint.record.id, step.lock_ttl, name)
+                if step.lock and checkpoint is not None
+                else nullcontext()
+            )
+            try:
+                with lock_cm:
+                    while True:
+                        attempts += 1
+                        try:
+                            if ran is not None:
+                                # In a loop an agent sees its previous answer, unless each round is a new piece of work;
+                                # with keep_context it carries on with its whole conversation from the last round
+                                previous = last_output.get(name) if step.params.get("previous_answer", True) else None
+                                resume = conversations.get(name) if step.params.get("keep_context") else None
+                                reply = self._run_agent(ran, step, input_text, inbox, previous, session_id,
+                                                        query, watched, where, cancel, budget, resume,
+                                                        checkpoint.agent(name) if checkpoint is not None else None)
+                                if step.params.get("keep_context") and ran.last_conversation is not None:
+                                    conversations[name] = ran.last_conversation
+                            elif step.is_flow:
+                                reply = self._run_subflow(step, input_text, inbox, last_output, session_id, query,
+                                                          watched, cancel, depth, entry,
+                                                          checkpoint.child(name) if checkpoint is not None else None,
+                                                          budget)
+                            else:
+                                reply = self._run_node(step, input_text, inbox, last_output, session_id, emit_one, where, cancel)
+                            break
+                        except Stopped:
+                            failure = Stopped()
+                            break
+                        except Waiting as w:
+                            failure = w
+                            break
+                        except Exception as e:
+                            failure = e
+                            if attempts > step.retries or not getattr(e, "retry", True):
+                                break
+                            delay = step.retry_delay * (2 ** (attempts - 1))
+                            emit_one({"event": "retry", **where, "attempt": attempts + 1, "error": error_text(e), "delay": delay})
+                            if cancel is not None and cancel.wait(delay):
+                                failure = Stopped()
+                                break
+                            if cancel is None:
+                                time.sleep(delay)
+                            failure = None
+            except Waiting as w:
+                failure = w
             if attempts > 1:
                 entry["attempts"] = attempts
             if ran is not None:

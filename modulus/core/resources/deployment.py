@@ -22,12 +22,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modulus.core import leases, locks
 from modulus.core.models.deployment import REPLY_NODES, SERVER_NODES, DeploymentConfig, NodeConfig
 from modulus.core.nodes import NodeType, NodeTypes, SinkContext, SourceContext, load_node_types
 from modulus.core.reply import with_reply_to
 from modulus.core.resources.flow import Flow, FlowError, plain_text
 from modulus.core.resources.human import Waiting, waiting
 from modulus.core.resources.memory import Memory
+from modulus.core.state import LocalStateStore, StateStore
 
 
 @dataclass
@@ -98,13 +100,16 @@ class Deployment:
     def __init__(self, config: DeploymentConfig, flows: dict[str, Flow],
                  memories: dict[str, dict[str, Memory]] | None = None, root: Path = Path("."),
                  lock: "threading.Lock | None" = None, runs: dict[str, "Event"] | None = None,
-                 vars: dict[str, Any] | None = None, node_types: NodeTypes | None = None):
+                 vars: dict[str, Any] | None = None, node_types: NodeTypes | None = None,
+                 state: StateStore | None = None):
         self.name = config.name
         self.config = config
         self.flows = flows
         # agent name -> its memories, so they can be inspected through the deployment
         self.memories = memories or {}
         self.root = root
+        self.state: StateStore = state if state is not None else LocalStateStore(self.root / ".modulus")
+        self.sweep_every: float = float(config.params.get("sweep_every", 30))
         self.vars: dict[str, Any] = dict(vars) if vars else {}
         self.node_types: NodeTypes = node_types if node_types is not None else load_node_types(self.root)
         self.consumers: dict[str, list[NodeConfig]] = {}
@@ -121,6 +126,9 @@ class Deployment:
         self._file_lock = threading.Lock()
         self._routes_lock = threading.Lock()
         self._source_routes_cache: dict[str, list[tuple[str, str, Callable[..., Any]]]] = {}
+        self._sweeper_lock = threading.Lock()
+        self._sweeper_stop: threading.Event | None = None
+        self._sweeper_thread: threading.Thread | None = None
 
     def nodes_of(self, *types: str) -> list[NodeConfig]:
         return [n for n in self.config.nodes.values() if n.type in types]
@@ -260,7 +268,7 @@ class Deployment:
     @property
     def run_store(self):
         from modulus.core.runs import RunStore
-        return RunStore(self.root, self.name, self.config.params.get("keep_runs"))
+        return RunStore(self.root, self.name, self.config.params.get("keep_runs"), store=self.state)
 
     def resume(self, run_id: str, on_event=None, event: Event | None = None) -> Event:
         """
@@ -278,7 +286,8 @@ class Deployment:
                          reply_to=reply_to)
 
     def push(self, origin: str, text: str, session_id: str | None = None, on_event=None,
-             event: Event | None = None, reply_to: Any = None) -> Event:
+             event: Event | None = None, reply_to: Any = None,
+             _preacquired_leases: dict[str, Any] | None = None) -> Event:
         """
         Send a value from node `origin` through the deployment. Failures don't raise: they end the
         event with `error` set, and the trace of what ran before. So does stopping it (see stop).
@@ -311,7 +320,10 @@ class Deployment:
             self.runs[event.id] = event
         try:
             # Wait for the requests ahead, but give up waiting if this one is stopped meanwhile
-            lock = self.locks.get(None if self.config.params.get("one_at_a_time") else session_id)
+            lock_key = None if self.config.params.get("one_at_a_time") else (
+                session_id if session_id is not None else (event.id if event.reply_to is not None else None)
+            )
+            lock = self.locks.get(lock_key)
             while not lock.acquire(timeout=0.2):
                 if event.cancel.is_set():
                     event.error = {"message": "Stopped before it started", "flow": None, "step": None, "stopped": True}
@@ -329,7 +341,11 @@ class Deployment:
             waiting_info: Waiting | None = None
             try:
                 event.waiting = False
-                with with_reply_to(event.reply_to), waiting(waiter):
+                with (
+                    with_reply_to(event.reply_to),
+                    waiting(waiter),
+                    locks.lock_context(on_release=self._on_lock_release, preacquired=_preacquired_leases),
+                ):
                     self._deliver_from(origin, text, event, depth=0)
             except Waiting as w:
                 waiting_info = w
@@ -342,39 +358,57 @@ class Deployment:
                 event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": None}
             finally:
                 lock.release()
+                if _preacquired_leases:
+                    for leftover in list(_preacquired_leases.values()):
+                        leftover.release()
+                    _preacquired_leases.clear()
                 if event.record is not None:
                     if waiting_info is not None:
                         step = waiting_info.step or event.step
                         event.record.record_outcome(event.cost, event.trace)
-                        event.record.set(
-                            status="waiting",
-                            step=step,
-                            wait={
-                                "key": waiting_info.wait_key,
-                                "question": waiting_info.question,
-                                "choices": waiting_info.choices,
-                                "step": step,
-                                "when": time.time(),
-                            },
-                        )
-                        if ask_sink is not None:
-                            nt = self._node_type(ask_sink)
-                            fn = getattr(nt.module(), "ask", None) if nt is not None else None
-                            if nt is not None and callable(fn):
-                                try:
-                                    fn(
-                                        event.reply_to,
-                                        waiting_info.question,
-                                        waiting_info.choices,
-                                        waiting_info.wait_key,
-                                        self._node_config(ask_sink, nt),
-                                        self._sink_context(ask_sink),
-                                    )
-                                except Exception as e:
-                                    print(f"[modulus] warning: sink '{ask_sink.name}' ask() failed: {e}", file=sys.stderr)
-                                    event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": step}
-                                    event.record.set(status="failed", error=event.error["message"], step=step, wait=None)
-                                    waiting_info = None
+                        if waiting_info.kind == "lock":
+                            event.record.set(
+                                status="waiting",
+                                step=step,
+                                wait={
+                                    "kind": "lock",
+                                    "lock": waiting_info.lock,
+                                    "step": step,
+                                    "when": time.time(),
+                                },
+                            )
+                            if waiting_info.lock and leases.holder(self.state, locks.lease_name(waiting_info.lock)) is None:
+                                self._on_lock_release(waiting_info.lock)
+                        else:
+                            event.record.set(
+                                status="waiting",
+                                step=step,
+                                wait={
+                                    "key": waiting_info.wait_key,
+                                    "question": waiting_info.question,
+                                    "choices": waiting_info.choices,
+                                    "step": step,
+                                    "when": time.time(),
+                                },
+                            )
+                            if ask_sink is not None:
+                                nt = self._node_type(ask_sink)
+                                fn = getattr(nt.module(), "ask", None) if nt is not None else None
+                                if nt is not None and callable(fn):
+                                    try:
+                                        fn(
+                                            event.reply_to,
+                                            waiting_info.question,
+                                            waiting_info.choices,
+                                            waiting_info.wait_key,
+                                            self._node_config(ask_sink, nt),
+                                            self._sink_context(ask_sink),
+                                        )
+                                    except Exception as e:
+                                        print(f"[modulus] warning: sink '{ask_sink.name}' ask() failed: {e}", file=sys.stderr)
+                                        event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": step}
+                                        event.record.set(status="failed", error=event.error["message"], step=step, wait=None)
+                                        waiting_info = None
                     elif event.error is None:
                         # Done: nothing to resume, kept as history (see modulus.core.runs)
                         event.record.finish(event.response, event.cost, event.trace,
@@ -411,6 +445,106 @@ class Deployment:
             daemon=True,
         ).start()
         return record.id
+
+    def _on_lock_release(self, _lock_name: str) -> None:
+        try:
+            self.sweep()
+        except Exception as e:
+            print(f"[modulus] warning: sweep after lock release failed: {e}", file=sys.stderr)
+
+    def sweep(self) -> list[str]:
+        """
+        Resume, in queue order, runs waiting for a named lock that is now free (including one left
+        by a holder whose lease expired). Safe to call from several processes at once: leases and
+        CAS transitions on run records decide who resumes what.
+        """
+        resumed: list[str] = []
+        for lock_name in locks.list_queues(self.state):
+            while True:
+                queue = locks.peek_queue(self.state, lock_name)
+                if not queue:
+                    break
+                run_id = queue[0]
+                record = self.run_store.get(run_id)
+                if record is None:
+                    locks.dequeue(self.state, lock_name, run_id)
+                    continue
+                if record.status == "running":
+                    break
+                wait = record.data.get("wait")
+                if (
+                    record.status != "waiting"
+                    or not isinstance(wait, dict)
+                    or wait.get("kind") != "lock"
+                    or wait.get("lock") != lock_name
+                ):
+                    locks.dequeue(self.state, lock_name, run_id)
+                    continue
+                lease = leases.acquire(self.state, locks.lease_name(lock_name), run_id, ttl=30.0)
+                if lease is None:
+                    break
+                claimed = self.run_store.claim_lock_wait(run_id, lock_name)
+                if claimed is None:
+                    lease.release()
+                    locks.dequeue(self.state, lock_name, run_id)
+                    continue
+                locks.dequeue(self.state, lock_name, run_id)
+                node = claimed.data["node"]
+                text = claimed.data.get("text", "")
+                session_id = claimed.data.get("session_id")
+                reply_to = claimed.data.get("reply_to")
+                event = Event(node, reply_to=reply_to)
+                event.id = claimed.id
+                event.record = claimed
+                threading.Thread(
+                    target=self.push,
+                    args=(node, text, session_id),
+                    kwargs={
+                        "event": event,
+                        "reply_to": reply_to,
+                        "_preacquired_leases": {lock_name: lease},
+                    },
+                    daemon=True,
+                ).start()
+                resumed.append(claimed.id)
+                break
+        return resumed
+
+    def start_sweeper(self) -> None:
+        """Run sweep() once now, then every `sweep_every` seconds on a daemon thread."""
+        with self._sweeper_lock:
+            if self._sweeper_thread is not None and self._sweeper_thread.is_alive():
+                return
+            stop = threading.Event()
+            self._sweeper_stop = stop
+            try:
+                self.sweep()
+            except Exception as e:
+                print(f"[modulus] warning: initial sweep failed: {e}", file=sys.stderr)
+
+            def _loop() -> None:
+                interval = max(0.05, self.sweep_every)
+                while not stop.wait(interval):
+                    try:
+                        self.sweep()
+                    except Exception as e:
+                        print(f"[modulus] warning: sweep failed: {e}", file=sys.stderr)
+
+            t = threading.Thread(target=_loop, name=f"modulus-sweep-{self.name}", daemon=True)
+            self._sweeper_thread = t
+            t.start()
+
+    def stop_sweeper(self) -> None:
+        """Stop the background sweeper thread if running."""
+        with self._sweeper_lock:
+            stop = self._sweeper_stop
+            t = self._sweeper_thread
+            self._sweeper_stop = None
+            self._sweeper_thread = None
+        if stop is not None:
+            stop.set()
+        if t is not None and t.is_alive():
+            t.join(timeout=2.0)
 
     def active_runs(self) -> list[Event]:
         """Snapshot of currently active or waiting runs."""

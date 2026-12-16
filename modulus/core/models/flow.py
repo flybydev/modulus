@@ -92,6 +92,8 @@ class StepConfig:
     retry_delay: float = 1.0
     timeout: float | None = None
     on_error: str | None = None
+    lock: str | None = None
+    lock_ttl: float = 600.0
 
     def __post_init__(self):
         self.next = [EdgeConfig(e) if isinstance(e, str) else e for e in self.next]

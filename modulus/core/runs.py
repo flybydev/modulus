@@ -272,8 +272,46 @@ class RunStore:
             return RunRecord(name, data, self.store)
         raise KeyError(wait_key)
 
+    def claim_lock_wait(self, run_id: str, lock_name: str) -> RunRecord | None:
+        """
+        Atomically claim a run waiting on `lock_name`: mark it running and clear its wait.
+        Returns the updated RunRecord, or None if the run is no longer waiting on that lock or
+        another process claimed it first.
+        """
+        name = f"{self.prefix}{run_id}.json"
+        entry = self.store.get(name)
+        if entry is None:
+            return None
+        try:
+            data = json.loads(entry.data.decode("utf-8"))
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        wait = data.get("wait")
+        if (
+            data.get("status") != "waiting"
+            or not isinstance(wait, dict)
+            or wait.get("kind") != "lock"
+            or wait.get("lock") != lock_name
+        ):
+            return None
+        data["status"] = "running"
+        data["pid"] = os.getpid()
+        data["error"] = None
+        data["updated"] = time.time()
+        data.pop("wait", None)
+        payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+        try:
+            self.store.put(name, payload, if_generation=entry.generation)
+        except Conflict:
+            return None
+        return RunRecord(name, data, self.store)
+
     def stop_waiting(self, run_id: str | None = None) -> builtins.list[str]:
         """Mark waiting run(s) as stopped ("paused") and clear their wait. Returns stopped run IDs."""
+        from modulus.core import locks
+
         stopped: builtins.list[str] = []
         for name in self.store.list(self.prefix):
             rest = name[len(self.prefix):]
@@ -291,6 +329,8 @@ class RunStore:
                 continue
             if not isinstance(data, dict) or data.get("status") != "waiting":
                 continue
+            wait = data.get("wait")
+            lock_name = wait.get("lock") if isinstance(wait, dict) and wait.get("kind") == "lock" else None
             data["status"] = "paused"
             data["error"] = "Stopped"
             data["updated"] = time.time()
@@ -300,7 +340,10 @@ class RunStore:
                 self.store.put(name, payload, if_generation=entry.generation)
             except Conflict:
                 continue
-            stopped.append(data.get("id", rid))
+            stopped_id = data.get("id", rid)
+            if isinstance(lock_name, str) and lock_name:
+                locks.dequeue(self.store, lock_name, stopped_id)
+            stopped.append(stopped_id)
         return stopped
 
     def lookup(self, wanted: str, records: builtins.list[RunRecord] | None = None) -> RunRecord | None:

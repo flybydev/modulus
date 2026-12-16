@@ -139,6 +139,10 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
                 yield f"{where} sends errors to step '{step.on_error}', which doesn't exist"
         if step.timeout is not None and step.timeout <= 0:
             yield f"{where} has timeout {step.timeout:g}; leave it out for no limit"
+        if step.lock is not None and not NAME_PATTERN.match(step.lock):
+            yield f"{where} has invalid lock '{step.lock}': use letters, digits, '-' and '_' only"
+        if step.lock_ttl <= 0:
+            yield f"{where} has invalid lock_ttl {step.lock_ttl:g}: expected a positive number of seconds"
 
     for name in flow.start:
         if name not in flow.steps:

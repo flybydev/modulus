@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -79,7 +80,15 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
     live = _Fixed(source) if isinstance(source, Deployment) else source
     # The same dict `modulus run` adds to, so deployments it starts later show up here too
     hub = hub if hub is not None else {live.deployment.name: live}
-    app = FastAPI(title=f"modulus: {live.deployment.name}")
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        live.deployment.start_sweeper()
+        try:
+            yield
+        finally:
+            live.deployment.stop_sweeper()
+
+    app = FastAPI(title=f"modulus: {live.deployment.name}", lifespan=lifespan)
 
     def find(path: str, *types: str) -> NodeConfig | None:
         path = "/" + path.strip("/")

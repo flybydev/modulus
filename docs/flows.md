@@ -58,6 +58,7 @@ The first step gets the request as it is. Every other step gets the request and 
 | `keep_context = true` | Carry on its whole conversation across rounds (what it read, the tools it called), sent only what came back since, with the same system prompt so a provider's prompt cache still covers the rest. The coder's lead and Flow work this way. |
 | `input = "{request}"` | On a flow step: what the inner flow gets, as a template. |
 | `timeout`, `retries`, `retry_delay`, `on_error` | See [when a step fails](#when-a-step-fails). |
+| `lock`, `lock_ttl` | Run the step in one run at a time across the deployment. See [locked steps](#locked-steps). |
 
 When a loop runs an agent several times, only its final answer is saved to its memory.
 
@@ -110,6 +111,20 @@ next = ["analyst"]
 Without `on_error`, a failed step fails the request: an API node responds with HTTP 500 and `{"error", "flow", "step"}`, and the chat page shows the error with the trace. With `on_error`, the step it names gets `Step 'fetch' failed: ...` (an agent sees it under `## Error from fetch`) and the flow carries on. Errors that retrying can't fix, like an HTTP 404 or a missing file, aren't retried. A failed run can be resumed from the failed step once the cause is fixed (see [Running](running.md#pausing-and-resuming)).
 
 For model failures inside an agent step, a [fallback LLM](agents.md#fallbacks) is usually better than step retries: it retries the one model call, not the whole step and its tool calls.
+
+## Locked steps
+
+A step with `lock = "<name>"` runs in one run at a time across the deployment, in the order runs reach it:
+
+```toml
+[step.release]
+type = "function"
+function = "functions/steps.release"
+lock = "release"
+lock_ttl = 600   # seconds before a dead holder's lease expires (default 600)
+```
+
+While the step runs (including its retries), it holds and renews a lease (`lock-<name>`) in the deployment's state store, releasing it when the step finishes, fails, or is stopped. A run that reaches the step while the lock is held joins a FIFO queue in the state store, switches to status `"waiting"` without holding a thread, and is resumed from its checkpoint when the holder releases or when the deployment's sweep finds the lock free. Lock names may use letters, digits, `-` and `_`.
 
 ## Flows inside flows, and routers
 

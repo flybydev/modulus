@@ -153,6 +153,8 @@ class Runner:
                 result["problems"] = [str(e)]
                 return result
             self.servers.append((name, server))
+        else:
+            live.deployment.start_sweeper()
         self.lives[name] = live
         result.update(ok=True, port=port)
         return result
@@ -165,6 +167,8 @@ class Runner:
     def stop(self) -> None:
         for _, server in self.servers:
             server.stop()
+        for live in self.lives.values():
+            live.deployment.stop_sweeper()
         for name, _ in self.servers:
             remove_run_file(Path("."), name)
 

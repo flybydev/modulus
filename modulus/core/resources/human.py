@@ -71,15 +71,20 @@ class Unattended(NoOneToAsk):
 
 class Waiting(Exception):
     """
-    The run asked a question through a sink and stopped to wait for the answer without holding a thread.
+    The run stopped to wait for an external event (a question answered through a sink, or a named
+    step lock) without holding a thread.
     """
 
-    def __init__(self, wait_key: str, question: str, choices: list[str] | None = None, step: str | None = None):
+    def __init__(self, wait_key: str, question: str, choices: list[str] | None = None,
+                 step: str | None = None, kind: str = "question", lock: str | None = None):
         self.wait_key = wait_key
         self.question = question
         self.choices = choices
         self.step = step
-        super().__init__(f"waiting for answer to {question!r}")
+        self.kind = kind
+        self.lock = lock
+        msg = f"waiting for lock {lock!r}" if kind == "lock" else f"waiting for answer to {question!r}"
+        super().__init__(msg)
 
 
 def is_unattended() -> bool:

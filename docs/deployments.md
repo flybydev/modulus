@@ -62,6 +62,7 @@ Requests in different conversations run at the same time, so two people chatting
 | `port`, `host` | Where `api` and `web` nodes are served (`host` defaults to `0.0.0.0`). Two deployments can't share a port. |
 | `one_at_a_time` | `true` makes every request wait for the one before, for function tools that keep state of their own. |
 | `keep_runs` | Finished runs kept as history (default 200; `0` keeps none). See [Running: run history](running.md#run-history). |
+| `sweep_every` | Seconds between background sweeps that resume runs waiting on a free step lock (default 30). |
 
 ## Documents
 

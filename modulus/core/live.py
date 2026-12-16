@@ -30,6 +30,7 @@ from modulus.core.nodes import PROJECT_NODES_DIR
 from modulus.core.process import is_pid_alive as _alive
 from modulus.core.project import load_project, relative_path
 from modulus.core.resources.deployment import Deployment, SessionLocks
+from modulus.core.state import open_state
 
 RUN_DIR = Path(".modulus") / "run"
 RELOAD_ROUTE = "/_modulus/reload"
@@ -127,7 +128,7 @@ class LiveDeployment:
         flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
         self._next_fingerprints = _fingerprint(self.root, paths)
         return Deployment(config, flows, memories, root=self.root, lock=self.lock, runs=self.runs,  # type: ignore[arg-type]  # SessionLocks
-                          vars=project.vars.values)
+                          vars=project.vars.values, state=open_state(self.root, {"state": project.vars.state}))
 
     def start(self) -> Deployment:
         """Build the first version (`modulus run` pulls models before). Raises ReloadError (or ValueError) if it can't."""
