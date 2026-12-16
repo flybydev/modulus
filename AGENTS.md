@@ -88,6 +88,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard/` (`telemetry.py`, `inspector.py`, `view.py`, `loop.py`) |
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
 | Crash log recording, secret scrubbing, and crash handlers | `modulus/core/crash.py` |
+| Durable state behind one interface with compare-and-swap (`[state]` in modulus.toml: local, memory) and leases | `modulus/core/state.py`, `modulus/core/leases.py` |
 | Live reload, pause and resume, run history (`modulus runs`, `replay`) | `modulus/core/live.py`, `modulus/core/runs.py`, `modulus/cli/commands/runs.py` |
 | Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf/` (`writer.py`, `layout.py`, `charts.py`) |
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
@@ -129,7 +130,7 @@ env -u REX_BLOCK -u REX_SERVER CI=1 PATH="<PATH without the folder containing re
   `test_textual_ui.py`, `test_ui_contract.py` (with `tests/golden/ui/`), `test_watchdog.py`, `test_critical_fixes.py`,
   `test_crash.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
   `test_skills.py`, `test_gemini.py`, `test_anthropic.py`, `test_anthropic_vertex.py`, `test_repo_map.py`, `test_hooks.py`, `test_rewind.py`,
-  `test_step_checkpoints.py`, `test_images.py`, `test_attach_app.py`, `test_merge_origin.py`, `test_conventions.py`.
+  `test_step_checkpoints.py`, `test_state.py`, `test_images.py`, `test_attach_app.py`, `test_merge_origin.py`, `test_conventions.py`.
 - UI and command-surface contract goldens live in `tests/golden/ui/` (tested by `tests/test_ui_contract.py`). Run `MODULUS_UPDATE_GOLDENS=1 .venv/bin/python -m pytest tests/test_ui_contract.py` to rewrite them after an intentional UI, command, keybinding, route, or tool-schema change. Any golden diff must be deliberate and explained in the commit message.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.

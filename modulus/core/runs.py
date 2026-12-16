@@ -24,7 +24,6 @@ from __future__ import annotations
 import builtins
 import json
 import os
-import tempfile
 import threading
 import time
 from pathlib import Path
@@ -32,6 +31,7 @@ from typing import Any
 
 from modulus.core.invariants import invariant
 from modulus.core.process import is_pid_alive as _alive
+from modulus.core.state import LocalStateStore, StateStore
 
 RUNS_DIR = Path(".modulus") / "runs"
 # Statuses: "running" (in this or another process), "paused" (stopped), "failed" (a step failed), "done"
@@ -48,19 +48,36 @@ KEEP_RUNS = 50
 KEEP_DAYS = 14
 # Finished runs kept per deployment, unless its keep_runs says otherwise
 KEEP_FINISHED = 200
+# The newest record format this version of Modulus understands
+FORMAT = 1
 
 
 class RunRecord:
     """One run's file."""
 
-    def __init__(self, path: Path, data: dict[str, Any]):
-        self.path = path
+    def __init__(self, path: Path | str, data: dict[str, Any], store: StateStore | None = None):
+        # Without a store, `path` is a file and its folder becomes a local store; else it names the record in the store
+        if store is None:
+            path = Path(path)
+            store, path = LocalStateStore(path.parent), path.name
+        self.store = store
+        self.name = str(path)
         self.data = data
         self._lock = threading.Lock()
 
     @property
+    def path(self) -> Path:
+        """The record's file, for a local store."""
+        return Path(getattr(self.store, "root", ".")) / self.name
+
+    @property
     def id(self) -> str:
         return self.data["id"]
+
+    @property
+    def format(self) -> int:
+        fmt = self.data.get("format", 1)
+        return fmt if isinstance(fmt, int) and not isinstance(fmt, bool) else 1
 
     @property
     def status(self) -> str:
@@ -73,28 +90,9 @@ class RunRecord:
     def save(self) -> None:
         with self._lock:
             self.data["updated"] = time.time()
+            self.data["format"] = self.format
             payload = json.dumps(self.data, ensure_ascii=False, default=str)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_path: str | None = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    dir=self.path.parent,
-                    prefix=f".{self.path.stem}.",
-                    suffix=".tmp",
-                    delete=False,
-                ) as tmp:
-                    tmp_path = tmp.name
-                    tmp.write(payload)
-                os.replace(tmp_path, self.path)
-                tmp_path = None
-            finally:
-                if tmp_path is not None:
-                    try:
-                        os.unlink(tmp_path)
-                    except OSError:
-                        pass
+            self.store.put(self.name, payload.encode("utf-8"))
 
     def set(self, **values) -> None:
         with self._lock:
@@ -125,7 +123,7 @@ class RunRecord:
         if wt := self.data.get("worktree"):
             from modulus.core.worktree import remove_worktree
             remove_worktree(wt)
-        self.path.unlink(missing_ok=True)
+        self.store.delete(self.name)
 
     def finish(self, output: str | None, cost: float, trace: list[dict[str, Any]], keep: bool = True) -> None:
         """Done: kept as history with its answer, cost and trace (the checkpoints aren't needed any more), or removed."""
@@ -177,16 +175,18 @@ class Checkpoint:
 class RunStore:
     """A deployment's runs."""
 
-    def __init__(self, root: Path, deployment: str, keep_finished: int | None = None):
-        self.folder = Path(root) / RUNS_DIR / deployment
+    def __init__(self, root: Path, deployment: str, keep_finished: int | None = None, store: StateStore | None = None):
+        self.folder = Path(root) / ".modulus" / "runs" / deployment
+        self.store = store if store is not None else LocalStateStore(Path(root) / ".modulus")
+        self.prefix = f"runs/{deployment}/"
         self.keep_finished = KEEP_FINISHED if keep_finished is None else keep_finished
 
     def create(self, run_id: str, node: str, text: str, session_id: str | None) -> RunRecord:
         now = time.time()
         self.prune(now)
-        record = RunRecord(self.folder / f"{run_id}.json", {
+        record = RunRecord(f"{self.prefix}{run_id}.json", {
             "id": run_id, "node": node, "text": text, "session_id": session_id, "status": "running",
-            "pid": os.getpid(), "started": now, "updated": now, "flows": {}})
+            "pid": os.getpid(), "started": now, "updated": now, "flows": {}, "format": FORMAT}, self.store)
         record.save()
         return record
 
@@ -202,23 +202,30 @@ class RunStore:
             record.remove()
 
     def get(self, run_id: str) -> RunRecord | None:
-        path = self.folder / f"{run_id}.json"
+        name = f"{self.prefix}{run_id}.json"
         try:
-            return RunRecord(path, json.loads(path.read_text(encoding="utf-8")))
+            entry = self.store.get(name)
+            data = json.loads(entry.data.decode("utf-8")) if entry else None
         except (OSError, ValueError):
             return None
+        if not isinstance(data, dict) or "id" not in data:
+            return None
+        return RunRecord(name, data, self.store)
 
     def list(self) -> list[RunRecord]:
         """Every run with a file, newest first."""
         records = []
-        for path in self.folder.glob("*.json") if self.folder.is_dir() else []:
-            record = self.get(path.stem)
+        for name in self.store.list(self.prefix):
+            rest = name[len(self.prefix):]
+            if "/" in rest or not rest.endswith(".json"):
+                continue
+            record = self.get(rest[:-len(".json")])
             if record is not None:
                 records.append(record)
         return sorted(records, key=lambda r: r.data.get("started", 0), reverse=True)
 
     def resumable(self) -> builtins.list[RunRecord]:
-        return [r for r in self.list() if r.status in RESUMABLE]
+        return [r for r in self.list() if r.status in RESUMABLE and r.format <= FORMAT]
 
     def lookup(self, wanted: str, records: builtins.list[RunRecord] | None = None) -> RunRecord | None:
         """Any run by id, the start of one, or its number in `records` (every run, newest first, by default)."""
@@ -234,4 +241,10 @@ class RunStore:
             return runs[0] if runs else None
         if wanted.isdigit() and 1 <= int(wanted) <= len(runs) and len(wanted) < 4:
             return runs[int(wanted) - 1]
-        return next((r for r in runs if r.id.startswith(wanted)), None)
+        found = next((r for r in runs if r.id.startswith(wanted)), None)
+        if found is None:
+            newer = next((r for r in self.list() if r.format > FORMAT and r.id.startswith(wanted)), None)
+            if newer is not None:
+                raise ValueError(f"Run {newer.id} was saved by a newer Modulus (record format {newer.format}, "
+                                 f"this version understands up to {FORMAT}): upgrade Modulus to resume it")
+        return found

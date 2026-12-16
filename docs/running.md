@@ -178,6 +178,8 @@ Unfinished runs are kept for 14 days (the newest 50 per deployment). A node with
 
 A run that finishes keeps its file as history, with its answer, what it cost and the whole trace: each step's time, model turns, tool calls, route and output. The newest 200 per deployment are kept (`keep_runs` under `[deployment]`; `0` keeps none).
 
+Run files live at `.modulus/runs/<deployment>/<id>.json`. Each file records a `format` number. A run saved by a newer Modulus is left out of the resumable list, and resuming it by id fails with a message saying so.
+
 ```bash
 modulus runs --all                 # every kept run, newest first (--failed: only failed ones)
 modulus runs 4b4cf7d2              # one run: the request, each step with its time, cost and tool calls, the answer
