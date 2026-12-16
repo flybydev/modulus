@@ -301,6 +301,29 @@ def verify_project(project: Project) -> list[str]:
     if not isinstance(backend, str) or backend not in BACKENDS:
         problems.append(f"modulus.toml: [state] backend {backend!r} is unknown; available backends: "
                         f"{', '.join(sorted(BACKENDS))}")
+    if project.vars.budget:
+        budget = project.vars.budget
+        for key in budget:
+            if key not in ("monthly", "warn_at"):
+                problems.append(
+                    f"modulus.toml: [budget] has unknown key '{key}'; allowed keys are monthly and warn_at"
+                )
+        if "monthly" not in budget:
+            problems.append(
+                "modulus.toml: [budget] is missing 'monthly'; set monthly to a positive number of dollars (e.g. monthly = 50.0)"
+            )
+        else:
+            monthly = budget["monthly"]
+            if not isinstance(monthly, (int, float)) or isinstance(monthly, bool) or monthly <= 0:
+                problems.append(
+                    "modulus.toml: [budget] monthly must be a positive number of dollars (e.g. monthly = 50.0)"
+                )
+        if "warn_at" in budget:
+            warn_at = budget["warn_at"]
+            if not isinstance(warn_at, (int, float)) or isinstance(warn_at, bool) or not (0 < warn_at < 1):
+                problems.append(
+                    "modulus.toml: [budget] warn_at must be a fraction between 0 and 1 (e.g. warn_at = 0.8)"
+                )
     memory_paths: dict[str, str] = {}
     for name in project.agents:
         problems += [f"{relative_path('agent', name)}: {p}" for p in verify_agent_file(project.agent_resources(name), name, memory_paths)]

@@ -446,13 +446,17 @@ class TomlParser:
 
         doc = parse(text).unwrap()
         for section in doc:
-            if section not in ("vars", "prices", "setup", "profile", "state"):
-                _warn_unknown(section, ("vars", "prices", "setup", "profile", "state"), path)
+            if section not in ("vars", "prices", "setup", "profile", "state", "budget"):
+                _warn_unknown(section, ("vars", "prices", "setup", "profile", "state", "budget"), path)
         config = self.parse_vars_block(doc.get("vars", {}))
         state = doc.get("state", {})
         if not isinstance(state, dict):
             raise ValueError('[state] must be a table like backend = "local"')
         config.state = dict(state)
+        budget = doc.get("budget", {})
+        if not isinstance(budget, dict):
+            raise ValueError("[budget] must be a table like monthly = 50.0")
+        config.budget = dict(budget)
         for model, price in doc.get("prices", {}).items():
             numbers = isinstance(price, dict) and all(
                 isinstance(v, (int, float)) and not isinstance(v, bool) for v in price.values())

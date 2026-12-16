@@ -68,6 +68,13 @@ def main(ctx: typer.Context,
 
 
 @app.command()
+def budget() -> None:
+    """Show this month's spend, budget cap, and runs waiting on the budget."""
+    if not commands.budget():
+        raise typer.Exit(1)
+
+
+@app.command()
 def attach(session: str | None = typer.Argument(None, help="Session id or prefix (default: list live sessions and pick)"),
            read_only: bool = typer.Option(False, "--read-only", help="Only watch: no typing, no answering")) -> None:
     """Watch and drive a live chat session from another terminal (run it on the machine hosting the session)."""

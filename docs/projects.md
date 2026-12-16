@@ -164,6 +164,18 @@ Costs are worked out from each model's price per million tokens. Claude's prices
 
 See [Agents: what it costs](agents.md#what-it-costs).
 
+## Monthly budget
+
+A project can cap its total monthly spend across all runs under `[budget]` in `modulus.toml`:
+
+```toml
+[budget]
+monthly = 50.0   # dollars per UTC month
+warn_at = 0.8    # fraction between 0 and 1 (default: 0.8)
+```
+
+Each flow step charges its model cost to the month's ledger (`budget/<YYYY-MM>.json` in the project's state store) when the step finishes. Before each step starts, a deployment run reads `[budget]` from `modulus.toml` so a raised cap takes effect without a restart. When spend reaches `monthly`, runs pause with status `"waiting"` (kind `"budget"`) and resume on the next `Deployment.sweep()` once the cap is raised or a new month begins. Run `modulus budget` to see the current month's spend, cap, and waiting runs.
+
 ## Runtime state
 
 `.modulus/` holds what a project accumulates as it runs, and should be git-ignored:

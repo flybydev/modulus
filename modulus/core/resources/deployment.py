@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from modulus.core import leases, locks
+from modulus.core import budget, leases, locks
 from modulus.core.models.deployment import REPLY_NODES, SERVER_NODES, DeploymentConfig, NodeConfig
 from modulus.core.nodes import NodeType, NodeTypes, SinkContext, SourceContext, load_node_types
 from modulus.core.reply import with_reply_to
@@ -256,6 +256,18 @@ class Deployment:
         except Exception as e:
             print(f"[modulus] warning: sink '{node.name}' {method_name}() failed: {e}", file=sys.stderr)
 
+    def _notify_sinks(self, sinks: list[NodeConfig], reply_to: Any, text: str) -> None:
+        notified = False
+        for sink in sinks:
+            nt = self._node_type(sink)
+            if nt is None or nt.kind != "sink":
+                continue
+            if callable(getattr(nt.module(), "notify", None)):
+                self._call_sink(sink, "notify", reply_to, text)
+                notified = True
+        if not notified:
+            print(f"[modulus] warning: {text}", file=sys.stderr)
+
     def handle(self, origin: str, body: Any, on_event=None, event: Event | None = None) -> Event:
         """A request arrived at api/web node `origin`: push it through and return the event with its response."""
         text, session_id = request_text(body)
@@ -345,6 +357,12 @@ class Deployment:
                     with_reply_to(event.reply_to),
                     waiting(waiter),
                     locks.lock_context(on_release=self._on_lock_release, preacquired=_preacquired_leases),
+                    budget.budget_context(
+                        self.root,
+                        self.state,
+                        event.id,
+                        on_warn=lambda text: self._notify_sinks(sinks, event.reply_to, text),
+                    ),
                 ):
                     self._deliver_from(origin, text, event, depth=0)
             except Waiting as w:
@@ -379,6 +397,23 @@ class Deployment:
                             )
                             if waiting_info.lock and leases.holder(self.state, locks.lease_name(waiting_info.lock)) is None:
                                 self._on_lock_release(waiting_info.lock)
+                        elif waiting_info.kind == "budget":
+                            event.record.set(
+                                status="waiting",
+                                step=step,
+                                wait={
+                                    "kind": "budget",
+                                    "step": step,
+                                    "when": time.time(),
+                                },
+                            )
+                            cfg = budget.load_budget_config(self.root)
+                            cap_str = f" (${cfg.monthly:.2f})" if cfg is not None else ""
+                            msg = (
+                                f"Monthly budget{cap_str} is spent; this run is waiting. "
+                                f"Raise [budget] monthly in modulus.toml to resume."
+                            )
+                            self._notify_sinks(sinks, event.reply_to, msg)
                         else:
                             event.record.set(
                                 status="waiting",
@@ -508,6 +543,33 @@ class Deployment:
                 ).start()
                 resumed.append(claimed.id)
                 break
+        cfg = budget.load_budget_config(self.root)
+        if cfg is None or budget.get_spend(self.state) < cfg.monthly:
+            for record in self.run_store.list():
+                wait = record.data.get("wait")
+                if (
+                    record.status != "waiting"
+                    or not isinstance(wait, dict)
+                    or wait.get("kind") != "budget"
+                ):
+                    continue
+                claimed = self.run_store.claim_budget_wait(record.id)
+                if claimed is None:
+                    continue
+                node = claimed.data["node"]
+                text = claimed.data.get("text", "")
+                session_id = claimed.data.get("session_id")
+                reply_to = claimed.data.get("reply_to")
+                event = Event(node, reply_to=reply_to)
+                event.id = claimed.id
+                event.record = claimed
+                threading.Thread(
+                    target=self.push,
+                    args=(node, text, session_id),
+                    kwargs={"event": event, "reply_to": reply_to},
+                    daemon=True,
+                ).start()
+                resumed.append(claimed.id)
         return resumed
 
     def start_sweeper(self) -> None:

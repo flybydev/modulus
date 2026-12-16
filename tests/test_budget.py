@@ -1,0 +1,227 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+A monthly budget for a project: `[budget] monthly` (dollars) and `warn_at` (a fraction) in
+modulus.toml. What runs spend goes into a ledger in the state store, by month. Before each flow step
+the deployment checks the month's spend; over the cap, the run waits (status "waiting", kind "budget")
+instead of spending more, and its sink is told once. A sweep resumes those runs when the cap allows
+(a raised cap, or a new month). Acceptance tests with a priced scripted model ($1.55 a call).
+"""
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from modulus.core.build import build_flows
+from modulus.core.project import load_project
+from modulus.core.resources.deployment import Deployment
+from modulus.core.runs import RunStore
+from tests.test_cost import PricedLLM
+
+SOURCE_TOML = """
+[node]
+name = "inbox"
+kind = "source"
+version = "0.1.0"
+description = "Starts runs over HTTP"
+"""
+
+SOURCE_PY = """
+def routes(config, ctx):
+    def post(request):
+        body = request.json()
+        return {"accepted": ctx.start_run(body["text"], reply_to={"chat": body["text"]})}
+
+    return [("POST", "/messages", post)]
+"""
+
+SINK_TOML = """
+[node]
+name = "outbox"
+kind = "sink"
+version = "0.1.0"
+description = "Writes what it gets to outbox.jsonl"
+"""
+
+SINK_PY = """
+import json
+
+
+def _write(ctx, entry):
+    with open(ctx.path("outbox.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\\n")
+
+
+def send(reply_to, message, config, ctx):
+    _write(ctx, {"kind": "send", "reply_to": reply_to, "message": message})
+
+
+def notify(reply_to, text, config, ctx):
+    _write(ctx, {"kind": "notify", "reply_to": reply_to, "text": text})
+"""
+
+AGENT_TOML = """
+[agent]
+llm = "m"
+
+[provider.local]
+type = "ollama"
+
+[llm.m]
+provider = "local"
+model = "scripted"
+"""
+
+FLOW_TOML = """
+[flow]
+start = "helper"
+
+[step.helper]
+agent = "helper"
+"""
+
+DEPLOYMENT_TOML = """
+[deployment]
+port = 8768
+
+[node.inbox]
+type = "inbox"
+
+[flow.work]
+input = "inbox"
+
+[node.outbox]
+type = "outbox"
+input = "work"
+"""
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.lstrip("\n"))
+
+
+def _project(root: Path, budget: str) -> Path:
+    _write(root, {
+        "modulus.toml": "[vars]\n" + budget,
+        "nodes/inbox/node.toml": SOURCE_TOML, "nodes/inbox/node.py": SOURCE_PY,
+        "nodes/outbox/node.toml": SINK_TOML, "nodes/outbox/node.py": SINK_PY,
+        "agents/helper.toml": AGENT_TOML,
+        "flows/work.toml": FLOW_TOML,
+        "deployments/main.toml": DEPLOYMENT_TOML,
+    })
+    return root
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return _project(tmp_path, "\n[budget]\nmonthly = 2.0\nwarn_at = 0.5\n")
+
+
+def _serve(root: Path, replies: int = 10):
+    from fastapi.testclient import TestClient
+
+    from modulus.core.resources.runtime import build_app
+    project = load_project(root)
+    config = project.deployment("main")
+    flows, agents, memories = build_flows(project, project.deployment_flows(config))
+    agents["helper"].llm = PricedLLM(*[f"answer {i}" for i in range(replies)])
+    deployment = Deployment(config, flows, memories, root=root, vars=project.vars.values)
+    return deployment, agents["helper"].llm, TestClient(build_app(deployment))
+
+
+def _outbox(root: Path) -> list[dict]:
+    path = root / "outbox.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def _wait_for(check, timeout=15.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.05)
+    raise AssertionError("timed out waiting")
+
+
+def _run(client, root, text) -> str:
+    run_id = client.post("/hooks/inbox/messages", json={"text": text}).json()["accepted"]
+    _wait_for(lambda: RunStore(root, "main").get(run_id).status in ("done", "waiting", "failed"))
+    return run_id
+
+
+def test_runs_stop_starting_steps_once_the_month_is_over_budget(project):
+    deployment, llm, client = _serve(project)
+    first = _run(client, project, "one")      # $0 spent before it: runs, $1.55 after
+    second = _run(client, project, "two")     # $1.55 < $2.00 before it: runs, $3.10 after
+    third = _run(client, project, "three")    # $3.10 >= $2.00 before it: waits
+    store = RunStore(project, "main")
+    assert [store.get(r).status for r in (first, second, third)] == ["done", "done", "waiting"]
+    assert len(llm.messages) == 2
+    told = [e for e in _outbox(project) if e["kind"] == "notify" and e["reply_to"] == {"chat": "three"}]
+    assert len(told) == 1 and "budget" in told[0]["text"].lower()
+
+
+def test_crossing_warn_at_warns_once(project):
+    deployment, llm, client = _serve(project)
+    _run(client, project, "one")   # $1.55 crosses 0.5 * $2.00
+    _run(client, project, "two")
+    warnings = [e for e in _outbox(project) if e["kind"] == "notify" and "budget" in e["text"].lower()]
+    assert len(warnings) == 1 and warnings[0]["reply_to"] == {"chat": "one"}
+
+
+def test_a_raised_cap_lets_waiting_runs_carry_on_at_the_next_sweep(project):
+    deployment, llm, client = _serve(project)
+    _run(client, project, "one")
+    _run(client, project, "two")
+    third = _run(client, project, "three")
+    assert RunStore(project, "main").get(third).status == "waiting"
+    (project / "modulus.toml").write_text("[vars]\n\n[budget]\nmonthly = 10.0\nwarn_at = 0.5\n")
+    deployment.sweep()
+    _wait_for(lambda: RunStore(project, "main").get(third).status == "done")
+    assert any(e["kind"] == "send" and e["reply_to"] == {"chat": "three"} for e in _outbox(project))
+
+
+def test_the_ledger_is_shared_by_deployments_of_the_project(project):
+    first, _, first_client = _serve(project)
+    _run(first_client, project, "one")
+    _run(first_client, project, "two")
+    # Another process serving the same project sees what the first one spent
+    second, second_llm, second_client = _serve(project)
+    third = _run(second_client, project, "three")
+    assert RunStore(project, "main").get(third).status == "waiting"
+    assert second_llm.messages == []
+
+
+def test_modulus_budget_shows_the_months_spend_and_cap(project):
+    from typer.testing import CliRunner
+
+    from modulus.cli.main import app
+    deployment, llm, client = _serve(project)
+    _run(client, project, "one")
+    result = CliRunner().invoke(app, ["budget"])
+    assert result.exit_code == 0, result.output
+    assert "$1.55" in result.output and "$2.00" in result.output
+
+
+def test_without_a_budget_nothing_waits(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = _project(tmp_path, "")
+    deployment, llm, client = _serve(root)
+    runs = [_run(client, root, f"r{i}") for i in range(3)]
+    assert [RunStore(root, "main").get(r).status for r in runs] == ["done"] * 3
+
+
+def test_a_bad_budget_is_reported_by_verify(tmp_path, monkeypatch):
+    from modulus.core.verify import verify_project
+    monkeypatch.chdir(tmp_path)
+    root = _project(tmp_path, '\n[budget]\nmonthly = "lots"\n')
+    problems = verify_project(load_project(root))
+    assert any("[budget]" in p and "monthly" in p for p in problems), problems
