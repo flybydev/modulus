@@ -248,7 +248,7 @@ def verify_project(project: Project) -> list[str]:
     """Every problem in the project, each starting with the file it's in."""
     problems = [f"{path}: {error}" for path, error in project.errors.items()]
     backend = project.vars.state.get("backend", "local")
-    if backend not in BACKENDS:
+    if not isinstance(backend, str) or backend not in BACKENDS:
         problems.append(f"modulus.toml: [state] backend {backend!r} is unknown; available backends: "
                         f"{', '.join(sorted(BACKENDS))}")
     memory_paths: dict[str, str] = {}

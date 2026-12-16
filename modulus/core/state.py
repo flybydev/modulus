@@ -207,7 +207,7 @@ def open_state(project_root: str | Path, config: dict[str, Any]) -> StateStore:
     """The store modulus.toml's [state] table names (the project's .modulus folder by default)."""
     table = config.get("state") or {}
     backend = table.get("backend", "local")
-    if backend not in BACKENDS:
+    if not isinstance(backend, str) or backend not in BACKENDS:
         raise ValueError(f"modulus.toml [state] backend {backend!r} is unknown: available backends are "
                          f"{', '.join(sorted(BACKENDS))}")
     return BACKENDS[backend](Path(project_root), table)

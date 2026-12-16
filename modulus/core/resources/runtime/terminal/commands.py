@@ -676,7 +676,12 @@ class CommandsMixin:
         """Carry on with a paused, failed or cut-off run, from the step it was on."""
         target = self._active_task(task)
         out = self._task_console(target)
-        record = self.deployment.run_store.find(which)
+        try:
+            record = self.deployment.run_store.find(which)
+        except ValueError as e:
+            out.print(Text(f"  {e}", style="yellow"))
+            out.print()
+            return None
         if record is None:
             out.print(Text(f"  No unfinished run {which!r}: /runs lists them" if which else "  No unfinished runs",
                            style="yellow"))

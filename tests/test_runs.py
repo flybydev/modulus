@@ -149,6 +149,37 @@ def test_a_deployment_keeps_paused_and_failed_runs_and_resumes_them(tmp_path):
         deployment.resume(failed.id)
 
 
+def _newer_format_run(tmp_path):
+    store = RunStore(tmp_path, "d")
+    record = store.create("f1", "chat", "go", None)
+    record.set(status="paused", format=10_000)
+    return store
+
+
+def test_resuming_a_run_from_a_newer_modulus_fails_with_a_sentence(tmp_path):
+    store = _newer_format_run(tmp_path)
+    assert store.resumable() == []
+    with pytest.raises(ValueError, match="newer Modulus"):
+        store.find("f1")
+
+
+def test_terminal_resume_reports_a_run_from_a_newer_modulus(tmp_path):
+    class Source:
+        pass
+    Source.deployment = SimpleNamespace(run_store=_newer_format_run(tmp_path))
+    out = io.StringIO()
+    chat = TerminalChat(Source(), "chat", console=Console(file=out, width=100, color_system=None))
+    chat.handle("/resume f1")
+    assert "newer Modulus" in out.getvalue()
+
+
+def test_a_non_string_state_backend_is_reported_not_a_crash(tmp_path):
+    from modulus.core.project import load_project
+    from modulus.core.verify.flows import verify_project
+    (tmp_path / "modulus.toml").write_text('[state]\nbackend = ["x"]\n')
+    assert any("[state] backend" in p for p in verify_project(load_project(tmp_path)))
+
+
 def test_a_run_whose_process_ended_can_be_resumed(tmp_path):
     record = RunStore(tmp_path, "d").create("abc", "chat", "go", None)
     assert record.status == "running"
