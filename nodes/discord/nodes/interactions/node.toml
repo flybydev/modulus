@@ -1,0 +1,37 @@
+[node]
+name = "interactions"
+kind = "source"
+version = "0.1.0"
+description = "Receive Discord slash commands, message commands, buttons and modals over HTTP interactions."
+label = "Discord Interactions"
+entry = "node.py:routes"
+
+[[field]]
+key = "commands"
+kind = "dict"
+default = {}
+hint = "Map of slash command name to run text template (uses {user} and {description})."
+
+[[field]]
+key = "message_command"
+kind = "string"
+default = ""
+hint = "Name of the message context-menu command, or empty to disable."
+
+[[field]]
+key = "guild_id"
+kind = "string"
+default = ""
+hint = "Discord server (guild) ID for instant command registration; empty for global commands."
+
+[[field]]
+key = "channels"
+kind = "list"
+default = []
+hint = "Channel IDs where commands are accepted; empty allows any channel."
+
+[[field]]
+key = "status_commands"
+kind = "bool"
+default = true
+hint = "Enable /status and /cancel commands."

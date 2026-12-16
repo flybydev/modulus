@@ -1,0 +1,17 @@
+[pack]
+name = "discord"
+version = "0.1.0"
+description = "Discord slash commands, buttons and thread replies, over HTTP interactions."
+modulus = ">=0.20"
+
+[dependencies]
+python = ["cryptography>=42", "httpx>=0.27"]
+
+[env]
+DISCORD_APPLICATION_ID = "Discord application ID"
+DISCORD_PUBLIC_KEY = "Public key, to verify interaction signatures"
+DISCORD_BOT_TOKEN = "Bot token, to post messages and register commands (secret)"
+DISCORD_API_URL = "Optional: the API's address (tests point it at a local stand-in)"
+
+[permissions]
+network = ["discord.com"]

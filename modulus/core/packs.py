@@ -433,17 +433,38 @@ def read_project_packs(project_root: Path) -> dict[str, str]:
     return {str(k): str(v) for k, v in raw.items()}
 
 
+_REQ_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?\s*(.*)$")
+
+
+def _requirement_satisfied(req: str) -> bool:
+    match = _REQ_RE.match(req)
+    if not match:
+        return False
+    name, constraint = match.group(1), match.group(2).strip()
+    try:
+        installed = importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    if not constraint:
+        return True
+    try:
+        return matches_range(installed, constraint)
+    except ValueError:
+        return False
+
+
 def _install_python_deps(requirements: list[str]) -> None:
-    if not requirements:
+    missing = [req for req in requirements if not _requirement_satisfied(req)]
+    if not missing:
         return
     proc = subprocess.run(
-        [sys.executable, "-m", "pip", "install", *requirements],
+        [sys.executable, "-m", "pip", "install", *missing],
         capture_output=True,
         text=True,
     )
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout).strip()
-        raise PackError(f"Failed to install Python dependencies ({', '.join(requirements)}): {detail}")
+        raise PackError(f"Failed to install Python dependencies ({', '.join(missing)}): {detail}")
 
 
 def _check_modulus_compat(manifest: PackManifest) -> None:

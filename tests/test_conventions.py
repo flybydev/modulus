@@ -201,7 +201,10 @@ def test_license_header():
         if rel in LICENSE_ALLOWLIST:
             continue
         is_py = rel.endswith(".py") and (
-            rel.startswith("modulus/") or rel.startswith("tests/") or rel.startswith("scripts/")
+            rel.startswith("modulus/")
+            or rel.startswith("tests/")
+            or rel.startswith("scripts/")
+            or rel.startswith("nodes/")
         )
         is_js = rel.endswith(".js") and (
             rel.startswith("modulus/editor/static/")

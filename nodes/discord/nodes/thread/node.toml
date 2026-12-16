@@ -1,0 +1,26 @@
+[node]
+name = "thread"
+kind = "sink"
+version = "0.1.0"
+description = "Post progress, questions with buttons, notices and answers into a run's Discord thread."
+label = "Discord Thread"
+entry = "node.py:send"
+
+[[field]]
+key = "progress"
+kind = "enum"
+options = ["none", "milestones", "all"]
+default = "milestones"
+hint = "How much progress to post in the thread: none, milestones (top-level steps), or all (also tool calls)."
+
+[[field]]
+key = "mention_on_question"
+kind = "bool"
+default = true
+hint = "Mention the person who started the run when asking a question."
+
+[[field]]
+key = "mention_on_done"
+kind = "bool"
+default = true
+hint = "Mention the person who started the run in the final answer."
