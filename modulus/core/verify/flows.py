@@ -95,6 +95,9 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
         elif (node_type := node_types.get(step.type)) is None:
             yield (f"{where} has type '{step.type}', which isn't a node type "
                    f"(available: agent, flow, {', '.join(sorted(node_types.types))})")
+        elif node_type.kind != "step":
+            yield (f"{where} uses node type '{step.type}' (kind '{node_type.kind}'), "
+                   f"which is for deployments, not flow steps")
         else:
             yield from (f"{where} ({step.type}) {p}" for p in node_type.check(step.params))
         if step.next and step.routes:
@@ -159,15 +162,27 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
             yield f"Step '{name}' is never reached from the start"
 
 
-def verify_deployment(deployment, project: Project) -> Iterator[str]:
+def verify_deployment(deployment, project: Project, node_types=None) -> Iterator[str]:
     nodes = deployment.nodes
     if not nodes:
         yield "The deployment has no nodes yet"
         return
+    node_types = node_types if node_types is not None else load_node_types(project.root)
 
-    servers = [n for n in nodes.values() if n.type in SERVER_NODES]
+    def node_kind(n) -> str | None:
+        if n.type != "node":
+            return None
+        nt = node_types.get(n.node_type)
+        return nt.kind if nt is not None else None
+
+    def has_output(n) -> bool:
+        if n.type == "node":
+            return node_kind(n) == "source"
+        return n.type in OUTPUT_NODES and not (n.type == "file" and n.inputs)
+
+    servers = [n for n in nodes.values() if n.type in SERVER_NODES or node_kind(n) == "source"]
     if servers and deployment.port is None:
-        yield "Set a port under [deployment] to serve its api and web nodes"
+        yield "Set a port under [deployment] to serve its api, web, and source nodes"
     if not isinstance(deployment.params.get("one_at_a_time", False), bool):
         yield "[deployment] has invalid 'one_at_a_time': expected true or false"
     keep = deployment.params.get("keep_runs")
@@ -181,13 +196,44 @@ def verify_deployment(deployment, project: Project) -> Iterator[str]:
     consumers: dict[str, list[str]] = {}
     for node in nodes.values():
         where = f"{node.type}.{node.name}"
+        if node.type == "node":
+            if not node.node_type:
+                yield f"{where} has no 'type': set type = \"<node_type>\""
+                continue
+            nt = node_types.get(node.node_type)
+            if nt is None:
+                yield (f"{where} has type '{node.node_type}', which isn't a node type "
+                       f"(available: {', '.join(sorted(node_types.types))})")
+                continue
+            if nt.kind == "step":
+                yield (f"{where} uses node type '{node.node_type}' (kind 'step'), "
+                       f"which is for flow steps; deployment nodes must be a source or sink")
+                continue
+            params = {k: v for k, v in node.params.items() if k != "type"}
+            yield from (f"{where} ({node.node_type}) {p}" for p in nt.check(params))
+            if nt.kind == "source":
+                if node.inputs:
+                    yield f"{where} doesn't take an input"
+            elif nt.kind == "sink":
+                if not node.inputs:
+                    yield f"{where} isn't connected: set its input"
+                for source in node.inputs:
+                    if source not in nodes:
+                        yield f"{where} takes its input from '{source}', which isn't a node in this deployment"
+                    elif not has_output(nodes[source]):
+                        what = "writes to its file and has no output" if nodes[source].type == "file" else "has no output"
+                        yield f"{where} takes its input from {nodes[source].type}.{source}, which {what}"
+                    else:
+                        consumers.setdefault(source, []).append(node.name)
+            continue
+
         if node.type in INPUT_NODES:
             if not node.inputs and node.type != "file":
                 yield f"{where} isn't connected: set its input"
             for source in node.inputs:
                 if source not in nodes:
                     yield f"{where} takes its input from '{source}', which isn't a node in this deployment"
-                elif nodes[source].type not in OUTPUT_NODES or (nodes[source].type == "file" and nodes[source].inputs):
+                elif not has_output(nodes[source]):
                     what = "writes to its file and has no output" if nodes[source].type == "file" else "has no output"
                     yield f"{where} takes its input from {nodes[source].type}.{source}, which {what}"
                 else:
@@ -259,13 +305,27 @@ def verify_project(project: Project) -> list[str]:
     problems += verify_skills(project)
     node_types = load_node_types(project.root)
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
+    for nt in node_types.types.values():
+        if nt.kind in ("source", "sink"):
+            required = "routes" if nt.kind == "source" else "send"
+            try:
+                if not nt.has_callable(required):
+                    problems.append(
+                        f"nodes/{nt.name}/node.py: {nt.kind} node type '{nt.name}' has no {required}() function"
+                    )
+            except Exception as e:
+                problems.append(f"nodes/{nt.name}/node.py: {e}")
     for name, flow in project.flows.items():
         problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project, node_types)]
     ports: dict[int, str] = {}
     for name, deployment in project.deployments.items():
-        problems += [f"{relative_path('deployment', name)}: {p}" for p in verify_deployment(deployment, project)]
+        problems += [f"{relative_path('deployment', name)}: {p}" for p in verify_deployment(deployment, project, node_types)]
         # `modulus run` starts every deployment, so two can't share a port
-        if deployment.port is not None and any(n.type in SERVER_NODES for n in deployment.nodes.values()):
+        serves_http = any(
+            n.type in SERVER_NODES or (n.type == "node" and (nt := node_types.get(n.node_type)) is not None and nt.kind == "source")
+            for n in deployment.nodes.values()
+        )
+        if deployment.port is not None and serves_http:
             other = ports.setdefault(deployment.port, name)
             if other != name:
                 problems.append(f"{relative_path('deployment', name)}: port {deployment.port} is also used by "

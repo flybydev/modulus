@@ -181,12 +181,16 @@ class RunStore:
         self.prefix = f"runs/{deployment}/"
         self.keep_finished = KEEP_FINISHED if keep_finished is None else keep_finished
 
-    def create(self, run_id: str, node: str, text: str, session_id: str | None) -> RunRecord:
+    def create(self, run_id: str, node: str, text: str, session_id: str | None,
+               reply_to: Any = None) -> RunRecord:
         now = time.time()
         self.prune(now)
-        record = RunRecord(f"{self.prefix}{run_id}.json", {
+        data: dict[str, Any] = {
             "id": run_id, "node": node, "text": text, "session_id": session_id, "status": "running",
-            "pid": os.getpid(), "started": now, "updated": now, "flows": {}, "format": FORMAT}, self.store)
+            "pid": os.getpid(), "started": now, "updated": now, "flows": {}, "format": FORMAT,
+            "reply_to": reply_to,
+        }
+        record = RunRecord(f"{self.prefix}{run_id}.json", data, self.store)
         record.save()
         return record
 

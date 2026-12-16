@@ -40,6 +40,7 @@ from modulus.core.crash import scrub_value
 from modulus.core.invariants import invariant
 from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
+from modulus.core.reply import current_reply_to
 from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
 from modulus.core.resources.flow.graph import (
     back_edges,
@@ -663,7 +664,8 @@ class Flow:
         if template is not None:
             ctx = NodeContext(flow=self.name, step=step.name, request=input_text,
                               inputs=[(a.source, a.text) for a in inbox], outputs=dict(outputs),
-                              session_id=session_id, root=self.root, vars=self.vars, input=self._node_input(inbox))
+                              session_id=session_id, root=self.root, vars=self.vars, input=self._node_input(inbox),
+                              reply_to=current_reply_to())
             text = ctx.render(str(template))
         else:
             text = self._compose(input_text, inbox, outputs.get(step.name))
@@ -717,7 +719,7 @@ class Flow:
             flow=self.name, step=step.name, request=input_text,
             inputs=[(a.source, a.text) for a in inbox], outputs=dict(outputs), session_id=session_id,
             root=self.root, vars=self.vars, timeout=step.timeout, emit=lambda event: emit({**event, **where}),
-            input=self._node_input(inbox), cancel=cancel,
+            input=self._node_input(inbox), cancel=cancel, reply_to=current_reply_to(),
         )
         if step.timeout is None:
             return node_type.run(ctx.input, step.params, ctx)

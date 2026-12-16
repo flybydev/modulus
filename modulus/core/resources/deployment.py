@@ -23,6 +23,8 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.models.deployment import REPLY_NODES, SERVER_NODES, DeploymentConfig, NodeConfig
+from modulus.core.nodes import NodeType, NodeTypes, SinkContext, SourceContext, load_node_types
+from modulus.core.reply import with_reply_to
 from modulus.core.resources.flow import Flow, FlowError, plain_text
 from modulus.core.resources.memory import Memory
 
@@ -53,6 +55,7 @@ class Event:
     cost: float = 0.0
     waiting: bool = True            # queued behind another request
     record: Any = None              # its run file, to pause and resume it (modulus.core.runs)
+    reply_to: Any = None            # where a source node's answers go (JSON-serializable, or None)
 
     def describe(self) -> dict[str, Any]:
         return {"id": self.id, "node": self.origin, "query": (self.query or "")[:200], "started": self.started,
@@ -94,7 +97,7 @@ class Deployment:
     def __init__(self, config: DeploymentConfig, flows: dict[str, Flow],
                  memories: dict[str, dict[str, Memory]] | None = None, root: Path = Path("."),
                  lock: "threading.Lock | None" = None, runs: dict[str, "Event"] | None = None,
-                 vars: dict[str, Any] | None = None):
+                 vars: dict[str, Any] | None = None, node_types: NodeTypes | None = None):
         self.name = config.name
         self.config = config
         self.flows = flows
@@ -102,6 +105,7 @@ class Deployment:
         self.memories = memories or {}
         self.root = root
         self.vars: dict[str, Any] = dict(vars) if vars else {}
+        self.node_types: NodeTypes = node_types if node_types is not None else load_node_types(self.root)
         self.consumers: dict[str, list[NodeConfig]] = {}
         for node in config.nodes.values():
             for source in node.inputs:
@@ -114,13 +118,124 @@ class Deployment:
         self.runs: dict[str, Event] = runs if runs is not None else {}
         self._runs_lock = threading.Lock()
         self._file_lock = threading.Lock()
+        self._routes_lock = threading.Lock()
+        self._source_routes_cache: dict[str, list[tuple[str, str, Callable[..., Any]]]] = {}
 
     def nodes_of(self, *types: str) -> list[NodeConfig]:
         return [n for n in self.config.nodes.values() if n.type in types]
 
+    def _node_type(self, node: NodeConfig) -> NodeType | None:
+        if node.type != "node":
+            return None
+        return self.node_types.get(node.node_type)
+
+    def source_nodes(self) -> list[NodeConfig]:
+        return [n for n in self.nodes_of("node") if (nt := self._node_type(n)) is not None and nt.kind == "source"]
+
+    def sink_nodes(self) -> list[NodeConfig]:
+        return [n for n in self.nodes_of("node") if (nt := self._node_type(n)) is not None and nt.kind == "sink"]
+
     @property
     def serves_http(self) -> bool:
-        return bool(self.nodes_of(*SERVER_NODES))
+        return bool(self.nodes_of(*SERVER_NODES)) or bool(self.source_nodes())
+
+    def _node_config(self, node: NodeConfig, nt: NodeType) -> dict[str, Any]:
+        params = {k: v for k, v in node.params.items() if k != "type"}
+        return nt.resolve_config(params, self.vars)
+
+    def _sink_context(self, node: NodeConfig) -> SinkContext:
+        return SinkContext(root=self.root, vars=self.vars,
+                           _log=lambda text: print(f"[{node.name}] {text}", flush=True))
+
+    def _source_context(self, node: NodeConfig) -> SourceContext:
+        def start_run(text: str, reply_to: Any = None, session_id: str | None = None) -> str:
+            event = Event(node.name, reply_to=reply_to)
+            try:
+                event.record = self.run_store.create(event.id, node.name, text, session_id, reply_to=reply_to)
+            except OSError as e:
+                print(f"[modulus] deployment {self.name}: runs can't be saved, so they can't be resumed: {e}",
+                      file=sys.stderr)
+            threading.Thread(
+                target=self.push,
+                args=(node.name, text, session_id),
+                kwargs={"event": event, "reply_to": reply_to},
+                daemon=True,
+            ).start()
+            return event.id
+
+        def runs() -> list[dict[str, Any]]:
+            active = {e.id: e for e in self.active_runs()}
+            result: list[dict[str, Any]] = []
+            for record in self.run_store.list():
+                data = dict(record.data)
+                live = active.get(record.id)
+                if live is not None and live.step is not None:
+                    data["step"] = live.step
+                result.append({
+                    "id": record.id,
+                    "status": data.get("status"),
+                    "step": data.get("step"),
+                    "reply_to": data.get("reply_to"),
+                    "node": data.get("node"),
+                    "started": data.get("started"),
+                    "updated": data.get("updated"),
+                    "error": data.get("error"),
+                })
+            return result
+
+        return SourceContext(
+            root=self.root,
+            vars=self.vars,
+            _start_run=start_run,
+            _runs=runs,
+            _stop=self.stop,
+            _log=lambda text: print(f"[{node.name}] {text}", flush=True),
+        )
+
+    def source_routes(self, node_name: str) -> list[tuple[str, str, Callable[..., Any]]] | None:
+        """HTTP routes declared by source node `node_name`, or None if no such source node exists."""
+        node = self.config.nodes.get(node_name)
+        if node is None:
+            return None
+        nt = self._node_type(node)
+        if nt is None or nt.kind != "source":
+            return None
+        with self._routes_lock:
+            cached = self._source_routes_cache.get(node_name)
+            if cached is None:
+                raw = nt.module().routes(self._node_config(node, nt), self._source_context(node))
+                cached = [(str(m).upper(), str(p) if str(p).startswith("/") else "/" + str(p), h)
+                          for m, p, h in raw]
+                self._source_routes_cache[node_name] = cached
+            return cached
+
+    def _downstream_sinks(self, origin: str) -> list[NodeConfig]:
+        """All sink nodes reachable from `origin` in the deployment graph."""
+        sinks: list[NodeConfig] = []
+        seen: set[str] = {origin}
+        queue = list(self.consumers.get(origin, []))
+        while queue:
+            node = queue.pop(0)
+            if node.name in seen:
+                continue
+            seen.add(node.name)
+            nt = self._node_type(node)
+            if nt is not None and nt.kind == "sink":
+                sinks.append(node)
+            queue.extend(self.consumers.get(node.name, []))
+        return sinks
+
+    def _call_sink(self, node: NodeConfig, method_name: str, *args: Any) -> None:
+        nt = self._node_type(node)
+        if nt is None or nt.kind != "sink":
+            return
+        fn = getattr(nt.module(), method_name, None)
+        if not callable(fn):
+            return
+        try:
+            fn(*args, self._node_config(node, nt), self._sink_context(node))
+        except Exception as e:
+            print(f"[modulus] warning: sink '{node.name}' {method_name}() failed: {e}", file=sys.stderr)
 
     def handle(self, origin: str, body: Any, on_event=None, event: Event | None = None) -> Event:
         """A request arrived at api/web node `origin`: push it through and return the event with its response."""
@@ -144,26 +259,31 @@ class Deployment:
         record = self.run_store.find(run_id)
         if record is None:
             raise ValueError(f"There's no paused run {run_id!r} in deployment {self.name}")
-        event = event or Event(record.data["node"])
-        event.id, event.origin, event.record = record.id, record.data["node"], record
+        reply_to = record.data.get("reply_to")
+        event = event or Event(record.data["node"], reply_to=reply_to)
+        event.id, event.origin, event.record, event.reply_to = record.id, record.data["node"], record, reply_to
         record.set(status="running", pid=os.getpid(), error=None)
-        return self.push(record.data["node"], record.data["text"], record.data.get("session_id"), on_event, event)
+        return self.push(record.data["node"], record.data["text"], record.data.get("session_id"), on_event, event,
+                         reply_to=reply_to)
 
     def push(self, origin: str, text: str, session_id: str | None = None, on_event=None,
-             event: Event | None = None) -> Event:
+             event: Event | None = None, reply_to: Any = None) -> Event:
         """
         Send a value from node `origin` through the deployment. Failures don't raise: they end the
         event with `error` set, and the trace of what ran before. So does stopping it (see stop).
         The run is checkpointed as it goes, so a stopped or failed one can be resumed (see resume).
         """
-        event = event or Event(origin)
+        event = event or Event(origin, reply_to=reply_to)
+        if reply_to is not None:
+            event.reply_to = reply_to
         event.session_id, event.query = session_id, text
         if event.record is None:
             try:
-                event.record = self.run_store.create(event.id, origin, text, session_id)
+                event.record = self.run_store.create(event.id, origin, text, session_id, reply_to=event.reply_to)
             except OSError as e:   # a read-only project still runs, without pausing
                 print(f"[modulus] deployment {self.name}: runs can't be saved, so they can't be resumed: {e}", file=sys.stderr)
         watcher = on_event
+        sinks = self._downstream_sinks(origin)
 
         def track(progress: dict[str, Any]) -> None:
             if progress.get("event") == "step":
@@ -172,6 +292,8 @@ class Deployment:
                     event.record.data["step"] = event.step
             if watcher:
                 watcher(progress)
+            for sink in sinks:
+                self._call_sink(sink, "progress", event.reply_to, progress)
         event.on_event = track
 
         with self._runs_lock:
@@ -182,10 +304,13 @@ class Deployment:
             while not lock.acquire(timeout=0.2):
                 if event.cancel.is_set():
                     event.error = {"message": "Stopped before it started", "flow": None, "step": None, "stopped": True}
+                    for sink in sinks:
+                        self._call_sink(sink, "failed", event.reply_to, event.error["message"])
                     return event
             try:
                 event.waiting = False
-                self._deliver_from(origin, text, event, depth=0)
+                with with_reply_to(event.reply_to):
+                    self._deliver_from(origin, text, event, depth=0)
             except FlowError as e:
                 print(f"[modulus] deployment {self.name}: {e}", file=sys.stderr)
                 event.error = {"message": str(e), "flow": e.flow, "step": e.step, "stopped": e.stopped}
@@ -205,6 +330,9 @@ class Deployment:
                         event.record.record_outcome(event.cost, event.trace)
                         event.record.set(status="paused" if event.error.get("stopped") else "failed",
                                          error=event.error["message"], step=event.error.get("step") or event.step)
+                if event.error is not None:
+                    for sink in sinks:
+                        self._call_sink(sink, "failed", event.reply_to, event.error["message"])
         finally:
             with self._runs_lock:
                 self.runs.pop(event.id, None)
@@ -269,6 +397,10 @@ class Deployment:
                 with path.open("a" if node.params.get("append") else "w", encoding="utf-8") as f:
                     f.write(value + ("\n" if node.params.get("append") else ""))
             print(f"[modulus] {node.name}: wrote {path}")
+            return
+
+        if node.type == "node":
+            self._call_sink(node, "send", event.reply_to, value)
             return
 
         if node.type == "flow":

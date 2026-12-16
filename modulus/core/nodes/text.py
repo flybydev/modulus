@@ -26,7 +26,7 @@ from collections.abc import Callable
 from typing import Any
 
 PLACEHOLDER = re.compile(r"\{\{|\}\}|\{([A-Za-z_][\w.\-]*)(?:\|([a-z0-9]+))?\}")
-ROOTS = ("input", "request", "from", "vars", "env", "session_id")
+ROOTS = ("input", "request", "from", "vars", "env", "session_id", "reply_to")
 FILTERS = ("url", "json")
 _MISSING = object()
 
@@ -134,6 +134,18 @@ def lookup_in(values: dict[str, Any], env: dict[str, str], vars: dict[str, Any])
             return vars.get(rest, "")
         if root == "env":
             return env.get(rest, "")
+        if root == "reply_to":
+            data = values.get("reply_to")
+            if data is None:
+                return ""
+            if not rest:
+                return data
+            if not isinstance(data, (dict, list)):
+                return ""
+            try:
+                return json_path(data, rest)
+            except (ValueError, KeyError, TemplateError):
+                return ""
         if root == "from":
             step, _, rest = rest.partition(".")
             text = values.get("from", {}).get(step, "")

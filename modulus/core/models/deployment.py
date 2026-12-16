@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 # Node sections of a deployment file, and which of them take an input / produce an output
-NODE_TYPES = ("text", "api", "web", "terminal", "flow", "console", "file")
+NODE_TYPES = ("text", "api", "web", "terminal", "flow", "console", "file", "node")
 # Earlier names of node types, still read: [chat.x] is a web node
 NODE_ALIASES = {"chat": "web"}
 INPUT_NODES = {"api", "web", "terminal", "flow", "console", "file"}
@@ -41,6 +41,11 @@ class NodeConfig:
     def flow(self) -> str:
         """Flow a flow node runs (defaults to the node's name)."""
         return str(self.params.get("flow") or self.name)
+
+    @property
+    def node_type(self) -> str:
+        """Node type name of a [node.<name>] block."""
+        return str(self.params.get("type") or "")
 
 
 @dataclass

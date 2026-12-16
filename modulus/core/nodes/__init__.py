@@ -3,20 +3,31 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Node types: the steps a flow can run besides agents. A step picks one with `type`:
+Node types: reusable building blocks for flows and deployments. Each node type declares a `kind` in
+node.toml's `[node]` table:
 
-    [step.weather]
-    type = "http"
-    url = "https://api.example.com/weather?city={input|url}"
-    next = ["analyst"]
+- `"step"` (default): a step a flow can run besides agents, picked with `type = "<name>"` in
+  `[step.<name>]`. Its entry point is `run(input, config, ctx)`.
+- `"source"`: a deployment input node (`[node.<name>]` with `type = "<name>"`) that serves HTTP
+  routes under `/hooks/<node_name><path>` and starts runs in the background. Its entry point is
+  `routes(config, ctx) -> list[(method, path, handler)]`.
+- `"sink"`: a deployment output node (`[node.<name>]` with `type = "<name>"` and `input = ...`)
+  that receives each run's answers, progress events, or failures. Its entry point is
+  `send(reply_to, message, config, ctx)`, with optional `progress(reply_to, event, config, ctx)`
+  and `failed(reply_to, error, config, ctx)`.
 
 A node type is a folder with two files:
 
     node.toml   what it is, and the settings it takes:
-                    [node]  name, version, description, label, entry ("node.py:run"), requires
+                    [node]  name, kind ("step" | "source" | "sink"), version, description, label,
+                            entry ("node.py:run"), requires
                     [[field]]  key, kind, required, default, options, placeholder, hint, template
-    node.py     def run(input: str, config: dict, ctx: NodeContext) -> str | anything JSON can encode
-                def check(config: dict) -> list of problems     (optional, used by modulus verify)
+    node.py     step:   def run(input: str, config: dict, ctx: NodeContext) -> str | JSON
+                source: def routes(config: dict, ctx: SourceContext) -> list[(method, path, handler)]
+                sink:   def send(reply_to, message: str, config: dict, ctx: SinkContext)
+                        def progress(reply_to, event: dict, config: dict, ctx: SinkContext)  (optional)
+                        def failed(reply_to, error: str, config: dict, ctx: SinkContext)     (optional)
+                all:    def check(config: dict) -> list of problems     (optional, used by modulus verify)
 
 Field kinds are the editor's: string, text, number, bool, enum, list, dict. `template = true` marks
 a field whose text is filled in with {placeholders} (see modulus.core.nodes.text) before run().
@@ -30,6 +41,7 @@ a folder to drop into nodes/, with `version` and `requires` (pip packages) in it
 """
 import importlib.util
 import inspect
+import json
 import os
 import re
 import threading
@@ -46,6 +58,7 @@ from modulus.core.nodes.text import TemplateError, check_template, lookup_in, re
 BUILTIN_DIR = Path(__file__).parent / "builtin"
 PROJECT_NODES_DIR = "nodes"
 MANIFEST = "node.toml"
+NODE_KINDS = ("step", "source", "sink")
 FIELD_KINDS = ("string", "text", "number", "bool", "enum", "list", "dict")
 # Step settings every type shares, which a node type's fields can't reuse
 STEP_KEYS = {"type", "agent", "next", "routes", "retries", "retry_delay", "timeout", "on_error"}
@@ -81,6 +94,7 @@ class NodeContext:
     # The step's settings as written in the flow (with @var: and @env: filled in, but not {placeholders}):
     # a node can tell a value the project chose from one built from the request
     written: dict[str, Any] = field(default_factory=dict)
+    reply_to: Any = None
 
     def stopped(self) -> bool:
         """Whether the request was stopped. A node that loops or waits should check it and return early."""
@@ -89,7 +103,7 @@ class NodeContext:
     def render(self, template: str) -> str:
         """Fill in {input}, {from.step}, {vars.X}, ... (see modulus.core.nodes.text)."""
         values = {"input": self.input, "request": self.request, "session_id": self.session_id or "",
-                  "from": self.outputs}
+                  "from": self.outputs, "reply_to": self.reply_to}
         return render(template, lookup_in(values, dict(os.environ), self.vars))
 
     def path(self, relative: str) -> Path:
@@ -106,9 +120,84 @@ class NodeContext:
 
 
 @dataclass
+class HttpResponse:
+    """Custom HTTP response returned by a source node's route handler."""
+    status: int
+    body: Any = ""
+    headers: dict[str, str] | None = None
+
+
+@dataclass
+class HttpRequest:
+    """HTTP request passed to a source node's route handler."""
+    method: str
+    path: str
+    headers: dict[str, str]
+    query: dict[str, str]
+    body: bytes
+
+    def json(self) -> Any:
+        return json.loads(self.body.decode("utf-8"))
+
+
+def _safe_path(root: Path, relative: str) -> Path:
+    resolved_root = root.resolve()
+    path = (resolved_root / relative).resolve()
+    if path != resolved_root and resolved_root not in path.parents:
+        raise NodeError(f"'{relative}' is outside the project", retry=False)
+    return path
+
+
+@dataclass
+class SourceContext:
+    """What a source node's routes() and handlers can see and do."""
+    root: Path
+    vars: dict[str, Any] = field(default_factory=dict)
+    _start_run: Callable[[str, Any, str | None], str] = field(default=lambda text, reply_to, session_id: "")
+    _runs: Callable[[], list[dict[str, Any]]] = field(default=list)
+    _stop: Callable[[str], Any] = field(default=lambda run_id: None)
+    _log: Callable[[str], None] = field(default=lambda text: None)
+
+    def start_run(self, text: str, reply_to: Any = None, session_id: str | None = None) -> str:
+        """Create a run record with reply_to and run it in the background, returning its run_id at once."""
+        return self._start_run(text, reply_to, session_id)
+
+    def runs(self) -> list[dict[str, Any]]:
+        """Recent runs of this deployment as dicts with at least id, status, step and reply_to."""
+        return self._runs()
+
+    def stop(self, run_id: str) -> Any:
+        """Stop an active run by ID."""
+        return self._stop(run_id)
+
+    def path(self, relative: str) -> Path:
+        """A path inside the project. Raises NodeError for one outside it."""
+        return _safe_path(self.root, relative)
+
+    def log(self, text: str) -> None:
+        self._log(text)
+
+
+@dataclass
+class SinkContext:
+    """What a sink node's send(), progress(), and failed() can see and do."""
+    root: Path
+    vars: dict[str, Any] = field(default_factory=dict)
+    _log: Callable[[str], None] = field(default=lambda text: None)
+
+    def path(self, relative: str) -> Path:
+        """A path inside the project. Raises NodeError for one outside it."""
+        return _safe_path(self.root, relative)
+
+    def log(self, text: str) -> None:
+        self._log(text)
+
+
+@dataclass
 class NodeType:
     name: str
     folder: Path
+    kind: str = "step"
     version: str = "0.0.0"
     label: str = ""
     description: str = ""
@@ -138,6 +227,14 @@ class NodeType:
 
     def defaults(self) -> dict[str, Any]:
         return {f["key"]: f["default"] for f in self.fields if "default" in f}
+
+    def resolve_config(self, config: dict[str, Any], vars: dict[str, Any]) -> dict[str, Any]:
+        """Merge defaults with config and resolve @env: and @var: references."""
+        return {k: _resolve(v, vars) for k, v in {**self.defaults(), **config}.items()}
+
+    def has_callable(self, name: str) -> bool:
+        """Whether this node type's module defines a callable with the given name."""
+        return callable(getattr(self.module(), name, None))
 
     def check(self, config: dict[str, Any]) -> Iterable[str]:
         """Problems with a step's settings for this type: the manifest's rules, then the node's own check()."""
@@ -256,12 +353,15 @@ def read_manifest(folder: Path, builtin: bool = False) -> NodeType:
         if f.get("kind", "string") not in FIELD_KINDS:
             raise ValueError(f"field '{f['key']}' has kind '{f.get('kind')}'; use one of {', '.join(FIELD_KINDS)}")
         f.setdefault("kind", "string")
+    kind = str(node.get("kind") or "step")
+    if kind not in NODE_KINDS:
+        raise ValueError(f"[node] kind is '{kind}'; use one of {', '.join(NODE_KINDS)}")
     entry = str(node.get("entry", "node.py:run"))
     if not (folder / entry.split(":", 1)[0]).is_file():
         raise ValueError(f"no {entry.split(':', 1)[0]} next to {MANIFEST}")
     return NodeType(
-        name=name, folder=folder, version=str(node.get("version", "0.0.0")), label=str(node.get("label", "")),
-        description=str(node.get("description", "")), entry=entry,
+        name=name, folder=folder, kind=kind, version=str(node.get("version", "0.0.0")),
+        label=str(node.get("label", "")), description=str(node.get("description", "")), entry=entry,
         requires=[str(r) for r in node.get("requires", [])], fields=fields, builtin=builtin,
     )
 
@@ -311,5 +411,6 @@ def load_node_types(root: Path = Path(".")) -> NodeTypes:
     return result
 
 
-__all__ = ["NodeContext", "NodeError", "NodeType", "NodeTypes", "TemplateError", "builtin_types", "load_node_types",
+__all__ = ["HttpRequest", "HttpResponse", "NODE_KINDS", "NodeContext", "NodeError", "NodeType", "NodeTypes",
+           "SinkContext", "SourceContext", "TemplateError", "builtin_types", "load_node_types",
            "read_manifest", "PROJECT_NODES_DIR", "STEP_KEYS"]

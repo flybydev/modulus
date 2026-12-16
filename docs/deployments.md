@@ -34,6 +34,7 @@ input = ["ask", "chat"]       # each request from either runs the flow; the answ
 | `text` (`text`) | its text, once, when the deployment starts | |
 | `console` | | prints what arrives |
 | `file` (`path`, `append`) | without an input: its file's text, once, when the deployment starts (a PDF's or Word file's too) | writes what arrives to the file |
+| `node` (`type`, plus the node type's fields) | `source` node types: starts background runs from HTTP routes under `/hooks/<name>` | `sink` node types: delivers replies, progress, and failures using the run's `reply_to` |
 
 A `web` node is a chat page in the browser, and a `terminal` node is a chat in the terminal `modulus run` runs in. Both are wired the same way (`[terminal.chat]` with `input = "<flow node>"`, and the flow node's `input = "chat"`); only `web` needs a port. Files that say `[chat.<name>]`, from before `web` was called that, still work.
 
@@ -65,3 +66,10 @@ Requests in different conversations run at the same time, so two people chatting
 ## Documents
 
 A `file` node without an input reads its file when the deployment starts and sends the text on, so a deployment can process a document as a batch job. For other ways of working with documents, see [Agents: working with documents](agents.md#working-with-documents).
+
+## Source and sink nodes
+
+A project can define its own deployment node types under `nodes/<type>/` with `kind = "source"` or `kind = "sink"` in `node.toml`, and wire them in a deployment with `[node.<name>]` and `type = "<type>"`.
+
+- **Source nodes** (`kind = "source"`) define `routes(config, ctx)` in `node.py`, returning `(method, path, handler)` tuples mounted at `/hooks/<node_name><path>`. Each handler receives an `HttpRequest` and returns an `HttpResponse` (or a dict/str/bytes). `ctx.start_run(text, reply_to=..., session_id=...)` starts a run in the background and returns its `run_id` immediately; `ctx.runs()` lists recent runs and `ctx.stop(run_id)` stops an active run.
+- **Sink nodes** (`kind = "sink"`) define `send(reply_to, message, config, ctx)` and optionally `progress(reply_to, event, config, ctx)` and `failed(reply_to, error, config, ctx)`. The `reply_to` value passed to `start_run` is persisted on the run record (so `resume()` preserves it) and is available to flow steps via `ctx.reply_to` and `{{reply_to.*}}` templates.

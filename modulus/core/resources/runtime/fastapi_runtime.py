@@ -15,7 +15,7 @@ from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
@@ -283,6 +283,48 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
         return FileResponse(path, headers={"Cache-Control": "no-cache"})
 
     add_memory_routes(app, lambda: live.deployment.memories, token=token)
+
+    def _to_response(result: Any) -> Response:
+        from modulus.core.nodes import HttpResponse
+        if isinstance(result, HttpResponse):
+            headers = result.headers or {}
+            if isinstance(result.body, (dict, list)):
+                return JSONResponse(result.body, status_code=result.status, headers=headers)
+            if isinstance(result.body, bytes):
+                return Response(result.body, status_code=result.status, headers=headers)
+            return PlainTextResponse(str(result.body), status_code=result.status, headers=headers)
+        if isinstance(result, (dict, list)):
+            return JSONResponse(result, status_code=200)
+        if isinstance(result, bytes):
+            return Response(result, status_code=200)
+        if result is None:
+            return Response(status_code=204)
+        return PlainTextResponse(str(result), status_code=200)
+
+    HOOK_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+
+    @app.api_route("/hooks/{node_name}", methods=HOOK_METHODS, include_in_schema=False)
+    @app.api_route("/hooks/{node_name}/{rest:path}", methods=HOOK_METHODS, include_in_schema=False)
+    async def hook_route(node_name: str, request: Request, rest: str = ""):
+        from modulus.core.nodes import HttpRequest
+        deployment = live.deployment
+        routes = deployment.source_routes(node_name)
+        if routes is None:
+            raise HTTPException(404, f"No source node '{node_name}' in deployment {deployment.name}")
+        target = "/" + rest.lstrip("/") if rest else "/"
+        method = request.method.upper()
+        handler = next((h for m, p, h in routes if m == method and p == target), None)
+        if handler is None:
+            raise HTTPException(404, f"No route {method} {target} on source node '{node_name}'")
+        http_req = HttpRequest(
+            method=method,
+            path=target,
+            headers={k.lower(): v for k, v in request.headers.items()},
+            query=dict(request.query_params),
+            body=await request.body(),
+        )
+        result = await run_in_threadpool(handler, http_req)
+        return _to_response(result)
 
     # Last, so the routes above come first: api and web nodes, by path
     @app.api_route("/{path:path}", methods=["GET", "POST"], include_in_schema=False)
