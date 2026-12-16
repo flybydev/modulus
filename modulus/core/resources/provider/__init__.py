@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from .anthropic_provider import AnthropicProvider
+from .anthropic_provider import AnthropicProvider, AnthropicVertexProvider
 from .gemini_provider import GeminiProvider, VertexProvider
 from .ollama_provider import OllamaProvider
 from .openai_provider import OpenAIProvider
@@ -11,6 +11,7 @@ from .vllm_provider import VLLMProvider
 
 __all__ = [
     "AnthropicProvider",
+    "AnthropicVertexProvider",
     "GeminiProvider",
     "OllamaProvider",
     "OpenAIProvider",

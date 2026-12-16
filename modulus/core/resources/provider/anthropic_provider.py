@@ -36,3 +36,24 @@ class AnthropicProvider(Provider):
 
     def get_client(self):
         return self.shared_client()
+
+
+class AnthropicVertexProvider(AnthropicProvider):
+    """Claude on Google Cloud's Vertex AI: signs in with Application Default Credentials."""
+
+    def connect(self):
+        Provider.connect(self)
+        kwargs = {
+            "project_id": self.params.get("project") or None,
+            "region": self.params.get("region") or "global",
+            "max_retries": int(self.params.get("max_retries", 4)),
+        }
+        for key in ("base_url", "access_token"):
+            if self.params.get(key):
+                kwargs[key] = self.params[key]
+        self._client = anthropic.AnthropicVertex(**kwargs)
+
+    @property
+    def first_party(self) -> bool:
+        # Vertex has no server-side fallbacks
+        return False

@@ -100,6 +100,13 @@ def verify_provider(resources, config) -> Iterator[str]:
                 if str(resource.params.get("project", "")).startswith("@var:") else ""
             yield (f"Provider '{resource_name}' of type 'vertex' needs a Google Cloud project: set project{via}, "
                    f"or GOOGLE_CLOUD_PROJECT in the environment")
+        elif resource.type == "anthropic-vertex" and not resource.api_key \
+                and not _setting(resource.params.get("project"), config) \
+                and not os.environ.get("GOOGLE_CLOUD_PROJECT") and not os.environ.get("ANTHROPIC_VERTEX_PROJECT_ID"):
+            via = f" ({resource.params['project'][len('@var:'):]} in modulus.toml)" \
+                if str(resource.params.get("project", "")).startswith("@var:") else ""
+            yield (f"Provider '{resource_name}' of type 'anthropic-vertex' needs a Google Cloud project: set project{via}, "
+                   f"or GOOGLE_CLOUD_PROJECT / ANTHROPIC_VERTEX_PROJECT_ID in the environment")
         elif resource.type == "anthropic":
             import sys
 

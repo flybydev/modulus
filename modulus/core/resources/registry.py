@@ -20,6 +20,7 @@ from modulus.core.resources.embedding import (
 from modulus.core.resources.llm import LLM, VLLMLLM, AnthropicLLM, GeminiLLM, OllamaLLM, OpenAILLM
 from modulus.core.resources.provider import (
     AnthropicProvider,
+    AnthropicVertexProvider,
     GeminiProvider,
     OllamaProvider,
     OpenAIProvider,
@@ -44,6 +45,7 @@ BACKENDS = {
     "anthropic": Backend(AnthropicProvider, AnthropicLLM, None, requires_api_key=False, key_env=("ANTHROPIC_API_KEY",)),
     "ollama": Backend(OllamaProvider, OllamaLLM, OllamaEmbeddingModel, requires_api_key=False),
     "gemini": Backend(GeminiProvider, GeminiLLM, GeminiEmbeddingModel, key_env=("GEMINI_API_KEY", "GOOGLE_API_KEY")),
+    "anthropic-vertex": Backend(AnthropicVertexProvider, AnthropicLLM, None, requires_api_key=False),
     "vertex": Backend(VertexProvider, GeminiLLM, GeminiEmbeddingModel, requires_api_key=False),
     "vllm": Backend(VLLMProvider, VLLMLLM, VLLMEmbeddingModel, requires_api_key=False, key_env=("VLLM_API_KEY",)),
 }

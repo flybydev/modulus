@@ -111,10 +111,11 @@ const KIND_DEFS = {
       provider: {
         desc: "API access for models",
         fields: [
-          { key: "type", kind: "enum", options: ["openai", "anthropic", "ollama", "gemini", "vertex", "vllm"], dropdown: true, required: true },
+          { key: "type", kind: "enum", options: ["openai", "anthropic", "anthropic-vertex", "ollama", "gemini", "vertex", "vllm"], dropdown: true, required: true },
           { key: "api_key", kind: "string", placeholder: "@env:OPENAI_API_KEY", hint: "Use @env:NAME or @var:NAME to keep secrets out of the file" },
           { key: "base_url", kind: "string", placeholder: "http://localhost:11434", show: v => v.type === "ollama" || v.type === "vllm" },
-          { key: "project", kind: "string", placeholder: "my-gcp-project", show: v => v.type === "vertex", hint: "Signs in with Application Default Credentials; defaults to GOOGLE_CLOUD_PROJECT" },
+          { key: "project", kind: "string", placeholder: "my-gcp-project", show: v => v.type === "vertex" || v.type === "anthropic-vertex", hint: "Signs in with Application Default Credentials; defaults to GOOGLE_CLOUD_PROJECT" },
+          { key: "region", kind: "string", placeholder: "global", show: v => v.type === "anthropic-vertex", hint: "Defaults to global" },
           { key: "location", kind: "string", placeholder: "global", show: v => v.type === "vertex", hint: "Defaults to GOOGLE_CLOUD_LOCATION" },
         ],
         defaults: () => ({ type: "openai", api_key: "@env:OPENAI_API_KEY" }),
