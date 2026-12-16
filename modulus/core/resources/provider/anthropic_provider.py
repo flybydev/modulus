@@ -51,7 +51,8 @@ class AnthropicVertexProvider(AnthropicProvider):
         for key in ("base_url", "access_token"):
             if self.params.get(key):
                 kwargs[key] = self.params[key]
-        self._client = anthropic.AnthropicVertex(**kwargs)
+        # Looked up on the module at call time; the SDK's stubs don't export it from the top level
+        self._client = anthropic.AnthropicVertex(**kwargs)  # pyright: ignore[reportPrivateImportUsage]
 
     @property
     def first_party(self) -> bool:
