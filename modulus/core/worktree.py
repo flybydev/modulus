@@ -158,7 +158,7 @@ def merge_flow_branch(
                     False,
                     f"{origin_branch} moved since {branch} was checked, and the merged result fails: "
                     f"{problem}\n{origin_branch} was not touched. Kept branch {branch}: merge "
-                    f"{origin_branch} into it, fix the problem, and call merge_to_origin again.",
+                    f"{origin_branch} into it, fix the problem, and report again.",
                 )
 
         status = subprocess.run(

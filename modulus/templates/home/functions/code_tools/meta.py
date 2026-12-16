@@ -178,8 +178,7 @@ def now() -> str:
                      + (f"{len(status)} changed or new file(s) not committed:" if status else "No uncommitted changes."))
         if orig_br and orig_ws and orig_br != branch:
             parts.append(f"Origin branch: {orig_br} (in {orig_ws}). "
-                         f"When your changes are tested and ready, commit them on {branch} and call merge_to_origin "
-                         f"to merge {branch} into {orig_br} and delete {branch} (or delete it once an experiment/test is done).")
+                         f"Leave your changes on {branch}: the flow merges {branch} into {orig_br} once the checks and review pass.")
         if status:
             parts.append("\n".join(status[:30]) + (f"\n[... {len(status) - 30} more]" if len(status) > 30 else ""))
         log = _run(["git", "log", "--oneline", "-8"], 10)[1].strip()

@@ -21,16 +21,6 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   checks already look there (`code_tools/git_flow.py`); the script should too, for example through
   `git rev-parse --git-common-dir`.
 
-- **The lead calls `merge_to_origin` inside its own step, making flow review advisory only.** In
-  the `code` flow, the lead merges its branch into `main` before the `check` and `review` steps
-  run, so those steps inspect a change that is already on `main` rather than gating the merge.
-  It broke `main` twice on 2026-12-11. The first time, two clean merges each added `hooks = true`
-  to `code_worker.toml`, leaving a duplicate TOML key. The second time, a `ruff --fix` after the
-  last test run removed re-exports that `shell.py` imports. Both times the full suite failed on
-  `main` before any check step ran, and in the second case the `v0.20.0` tag had already been
-  placed on the broken commit. `merge_to_origin` now checks the merged tree when `main` has moved
-  (`52d3c65`, `8cad078`), which caught neither case.
-
 - **`--profile` doesn't apply to a session restored with `--continue`.** After
   `modulus --continue --profile claude`, `/profile` reports "Active profile: claude", but requests
   in the restored session still call the `[vars]` models (seen on 2026-12-11: a request used

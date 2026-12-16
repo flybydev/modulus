@@ -158,10 +158,16 @@ from code_tools.git_flow import (
     failures as failures,
 )
 from code_tools.git_flow import (
+    give_up as give_up,
+)
+from code_tools.git_flow import (
     is_doc_file as is_doc_file,
 )
 from code_tools.git_flow import (
     is_test_file as is_test_file,
+)
+from code_tools.git_flow import (
+    merge as merge,
 )
 from code_tools.git_flow import (
     merge_to_origin as merge_to_origin,

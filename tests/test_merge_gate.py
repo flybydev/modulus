@@ -1,0 +1,237 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+The code flow merges a change into the origin branch only after it passed the checks and (when it
+needs one) the review, in its own step, never from inside an agent. Whatever lands on the origin
+branch was checked in exactly that tree, and on the merged result when the origin branch moved.
+
+These are acceptance tests for the merge gate: the flow runs with worktree isolation against a real
+git repository, with scripted models.
+"""
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.build import build_flows
+from modulus.core.project import load_project
+from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+from tests.fakes import LLMResponse, ScriptedLLM, tool_call
+
+BIG = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(20))
+FAILING_TEST = "def test_broken():\n    assert False\n"
+
+
+class Scripted(ScriptedLLM):
+    """A ScriptedLLM whose responses may be callables, run when their turn comes (for side effects)."""
+
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        self.systems.append(system or "")
+        self.messages.append(list(messages))
+        response = self.responses.pop(0) if self.responses else "ok"
+        if callable(response):
+            response = response()
+        return response if isinstance(response, LLMResponse) else LLMResponse(text=response)
+
+
+def _git(cwd, *args) -> str:
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _on_origin(repo: Path, path: str) -> str | None:
+    """The file's content at the origin branch's tip, or None when it isn't there."""
+    out = subprocess.run(["git", "show", f"HEAD:{path}"], cwd=repo, capture_output=True, text=True)
+    return out.stdout if out.returncode == 0 else None
+
+
+def _flow_branches(repo: Path) -> list[str]:
+    return [b for b in _git(repo, "branch", "--format=%(refname:short)").splitlines() if b.startswith("modulus/")]
+
+
+def _commit_on_origin(repo: Path, path: str, content: str, message: str) -> None:
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_text(content)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", message)
+
+
+@pytest.fixture
+def gated(tmp_path, repo, monkeypatch, _template_home):
+    """The home project's code flow, isolated in a worktree of `repo`, with scripted models."""
+    home = tmp_path / "home"
+    shutil.copytree(_template_home, home)
+    monkeypatch.chdir(home)
+    # The flow's worktree is made from the folder modulus was started in
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+    flows, agents, _ = build_flows(load_project(home), ["code"])
+
+    def script(**replies):
+        for name, responses in replies.items():
+            agents[name].llm = Scripted(*responses)
+        return flows["code"]
+    return script, agents
+
+
+@pytest.fixture(scope="session")
+def _template_home(tmp_path_factory):
+    from modulus.cli.commands.init import init_home
+    home = tmp_path_factory.mktemp("gate_home_template") / "home"
+    init_home(home)
+    return home
+
+
+# ----------------------------
+# No agent can merge
+# ----------------------------
+
+def test_no_agent_in_the_home_project_has_the_merge_tool(_template_home):
+    project = load_project(_template_home)
+    holders = [name for name, cfg in project.agents.items()
+               if "merge_to_origin" in cfg["agent"].tools]
+    assert holders == [], f"agents that can still merge by themselves: {holders}"
+
+
+def test_nothing_tells_an_agent_to_merge_by_itself():
+    home = Path(HOME_TEMPLATE)
+    texts = [p for p in (home / "prompts").rglob("*") if p.is_file()]
+    texts += [home / "functions" / "code_tools" / "meta.py"]
+    offenders = [str(p.relative_to(home)) for p in texts if "call merge_to_origin" in p.read_text(encoding="utf-8")]
+    assert offenders == []
+
+
+# ----------------------------
+# What reaches the origin branch
+# ----------------------------
+
+def test_an_approved_change_lands_on_the_origin_branch(gated, repo):
+    script, _ = gated
+    flow = script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py"],
+                  code_review=["No problems found\n\nROUTE: approved"])
+    result = flow.run("@task add twenty functions", session_id="s")
+    assert result.output.startswith("Added pkg/more.py")
+    assert _on_origin(repo, "pkg/more.py") == BIG
+    # The origin checkout's files follow its branch, and no flow branch is left behind
+    assert _git(repo, "status", "--porcelain") == ""
+    assert _flow_branches(repo) == []
+
+
+def test_the_merged_commit_is_named_after_the_request(gated, repo):
+    script, _ = gated
+    flow = script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py"],
+                  code_review=["No problems found\n\nROUTE: approved"])
+    flow.run("@task add twenty functions", session_id="s")
+    subjects = _git(repo, "log", "--format=%s", "-5").splitlines()
+    assert any("add twenty functions" in s for s in subjects), subjects
+    assert not any("uncommitted work from run" in s for s in subjects), subjects
+
+
+def test_nothing_is_merged_while_the_reviewer_is_reading(gated, repo):
+    script, _ = gated
+    seen_by_reviewer = []
+
+    def revise():
+        seen_by_reviewer.append(_on_origin(repo, "pkg/more.py"))
+        return "f0 must return 100 (pkg/more.py:2)\n\nROUTE: revise"
+
+    flow = script(
+        code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py",
+              tool_call("read_file", path="pkg/more.py"),
+              tool_call("edit_file", path="pkg/more.py", old="return 0\n", new="return 100\n"), "Fixed f0"],
+        code_review=[revise, "No problems found\n\nROUTE: approved"])
+    result = flow.run("@task add twenty functions", session_id="s")
+    assert seen_by_reviewer == [None], "the change was on the origin branch before its review finished"
+    assert result.output.startswith("Fixed f0")
+    assert "return 100" in (_on_origin(repo, "pkg/more.py") or "")
+
+
+def test_a_change_whose_tests_keep_failing_never_reaches_the_origin_branch(gated, repo):
+    script, _ = gated
+    before = _git(repo, "rev-parse", "HEAD")
+    flow = script(code=[tool_call("write_file", path="tests/test_x.py", content=FAILING_TEST), "Added a test",
+                        "Tried again", "Tried once more", "Still failing"])
+    result = flow.run("@task add a test", session_id="s")
+    assert _git(repo, "rev-parse", "HEAD") == before
+    # The work is kept on a branch the report names, not thrown away
+    branches = _flow_branches(repo)
+    assert len(branches) == 1 and branches[0] in result.output
+    assert _git(repo, "show", f"{branches[0]}:tests/test_x.py") == FAILING_TEST.strip()
+
+
+def test_a_change_made_after_the_check_is_checked_before_it_is_merged(gated, repo):
+    script, _ = gated
+
+    def approve_after_breaking_a_test():
+        # The reviewer can run commands: here something it ran left a failing test behind
+        worktree = Path(WORKSPACE_OVERRIDE.get())
+        (worktree / "tests" / "test_sneaky.py").write_text(FAILING_TEST)
+        return "No problems found\n\nROUTE: approved"
+
+    flow = script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py",
+                        "Nothing more to do", "Nothing more to do", "Nothing more to do"],
+                  code_review=[approve_after_breaking_a_test])
+    flow.run("@task add twenty functions", session_id="s")
+    assert _on_origin(repo, "tests/test_sneaky.py") is None
+
+
+def test_a_docs_only_change_is_merged_without_review(gated, repo):
+    script, agents = gated
+    flow = script(code=[tool_call("write_file", path="README.md", content="# Calc\n"), "Wrote a README"],
+                  code_review=[])
+    result = flow.run("@task write a readme", session_id="s")
+    assert result.output.startswith("Wrote a README")
+    assert _on_origin(repo, "README.md") == "# Calc\n"
+    assert agents["code_review"].llm.messages == []
+
+
+def test_a_question_changes_nothing_and_leaves_no_branch(gated, repo):
+    script, _ = gated
+    before = _git(repo, "rev-parse", "HEAD")
+    flow = script(code_triage=['{"route": "ask", "confidence": 0.95, "reason": "question"}'],
+                  code_ask=["It's in pkg/calc.py:1"])
+    assert flow.run("where is add?", session_id="s").output == "It's in pkg/calc.py:1"
+    assert _git(repo, "rev-parse", "HEAD") == before
+    assert _flow_branches(repo) == []
+
+
+# ----------------------------
+# When the origin branch moved during the run
+# ----------------------------
+
+def test_a_merge_that_breaks_the_moved_origin_branch_goes_back_to_the_lead(gated, repo):
+    script, agents = gated
+    guard = ("from pathlib import Path\n\n\n"
+             "def test_no_more_module():\n"
+             "    assert not (Path(__file__).parent.parent / 'pkg' / 'more.py').exists()\n")
+
+    def finish_while_origin_moves():
+        # Someone else lands a change on the origin branch that passes there, and passes on the flow's
+        # branch, but fails once both are merged
+        _commit_on_origin(repo, "tests/test_guard.py", guard, "Add a guard test")
+        return "Added pkg/more.py"
+
+    flow = script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 1\n"),
+                        finish_while_origin_moves, "I can't fix that", "I can't fix that", "I can't fix that"])
+    flow.run("@task add g", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") is None
+    assert _on_origin(repo, "tests/test_guard.py") == guard
+    told = "\n".join(str(m[-1].content) for m in agents["code"].llm.messages[2:])
+    assert "test_no_more_module" in told, "the lead wasn't told why the merge was refused"
+
+
+def test_failures_the_origin_branch_already_had_dont_block_a_merge(gated, repo):
+    # The sample repository's tests/test_calc.py already fails on the origin branch (add subtracts)
+    script, _ = gated
+
+    def finish_while_origin_moves():
+        _commit_on_origin(repo, "NOTES.md", "notes\n", "Add notes")
+        return "Added pkg/more.py"
+
+    flow = script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 1\n"),
+                        finish_while_origin_moves])
+    flow.run("@task add g", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n"
+    assert _on_origin(repo, "NOTES.md") == "notes\n"

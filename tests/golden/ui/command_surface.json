@@ -263,16 +263,6 @@
       }
     },
     {
-      "description": "Merge the current isolated flow branch into the user's origin branch and delete the flow branch.\nSerializes merges across concurrent sessions and /parallel tasks, and safely stashes/restores\nuncommitted changes in the origin checkout. Commit your tested changes on the flow branch first.",
-      "name": "merge_to_origin",
-      "parameters": {
-        "additionalProperties": false,
-        "properties": {},
-        "required": [],
-        "type": "object"
-      }
-    },
-    {
       "description": "Send a follow-up message to a running background helper agent (e.g. 'h1'). It is steered into the helper like an interjection on its next turn.",
       "name": "message_helper",
       "parameters": {

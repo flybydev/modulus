@@ -200,11 +200,13 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
                                          (snapshot) │                  └─▶ lead (tests broke)
                                                     └─▶ lead ◀──────────────┐
                                                          │                  │ new test failures,
-                                                         ▼                  │ or the reviewer's
-                                                       check ──▶ review ────┘ findings
-                                                         │
-                                                         ▼
-                                                       answer
+                                                         ▼                  │ review findings,
+                                                       check ──▶ review ────┤ or merge failure
+                                                         │         │        │
+                                                         └──▶ merge ────────┘
+                                                               │
+                                                               ▼
+                                                             answer
 ```
 
 1. **Routing.** A prefix settles the route without a model. Otherwise the triage agent, on the cheap tier, answers with a route and a confidence; an unclear or unsure answer goes to the lead. A routing mistake costs a little money rather than a wrong answer.
@@ -215,7 +217,8 @@ request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────
    - `review`: a second opinion on the change so far.
 4. **The check.** After a change, the changed modules' own tests run first (`tests/test_<module>.py`, for pytest), so a change that breaks them goes back in seconds; then the whole suite. Only failures the change caused count: when something fails, the same tests run on the snapshot from before the change, in a temporary git worktree, to tell new failures from old ones. Failures are read from pytest, go test, cargo test, Jest and Vitest output. New failures send the lead back, up to three times. A change to documentation only (Markdown, text, images, LICENSE and the like) skips the tests and the review: nothing there can break them.
 5. **The review.** A change of 60 lines or more, test files and documentation not counted, is read by a reviewer agent on the strong tier, which gets the diff with its task (so it doesn't spend turns finding it) and either approves it or sends it back with what's wrong. Any change that weakens tests (removing assertions or tests, adding skip/xfail markers, or collecting fewer tests than at the baseline) is also sent to the reviewer regardless of size. That happens once per request; after a revision, the tests decide.
-6. **Sent back, it carries on.** The lead keeps its whole conversation across rounds, with everything it already read, so a fix after a failed check doesn't start from scratch, and the provider's prompt cache still covers what came before.
+6. **The merge.** Once the check and review pass, the flow's `merge` step commits uncommitted work on the flow branch and merges it into the origin branch (re-checking first if anything changed since `check`, and verifying the merged tree if the origin branch moved). If the merge is refused, it sends the reason back to the lead to fix.
+7. **Sent back, it carries on.** The lead keeps its whole conversation across rounds, with everything it already read, so a fix after a failed check doesn't start from scratch, and the provider's prompt cache still covers what came before.
 
 The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prompt; lighter agents (`code_ask`, `code_quick`, `code_explore`, `code_worker`) get a pointer to it and read it only when needed. The state of the files (branch, uncommitted changes, recent commits, the todo list) comes after each request instead, so the system prompt stays the same from one request to the next and providers that cache prompts can reuse it.
 
@@ -236,7 +239,6 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `helper_result`, `message_helper`, `stop_helper` | Collects the result of, steers, or stops a background `explore`, `delegate`, or `review` helper started with `background=true`. |
 | `list_terminals`, `open_terminal`, `send_terminal`, `wait_terminal`, `watch_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, lists panes in the session (no approval needed), opens a visible pane beside the session (asking permission first) to run a command, sends text or keys to it, waits for it to finish, watches until its screen matches a regex or goes idle, reads its screen, and closes it. |
 | `run_tests` | The repository's tests, compared with before the change. |
-| `merge_to_origin` | Merges an isolated flow worktree branch back into the origin branch, serializing concurrent merges and handling dirty checkouts. |
 | `read_crash_log` | Lists and reads crash logs saved by previous Modulus runs. |
 | `todo_write` | The task's todo list, shown with each request. |
 | `ask_user` | A question for you, with choices when there are clear options. |

@@ -955,20 +955,26 @@ def check(text: str, ctx) -> str:
     state = _tree_state()
     changed = _run(["git", "status", "--porcelain"], 30)[1].splitlines() if state else []
     if state and before.get("state") == state:
+        _baseline.setdefault(root, {})["checked_state"] = state
         return json.dumps({"passed": True, "summary": "no files changed", "changed": [], "verdict": "done"})
     files = changed_files_since_baseline()
     if state and before.get("state") and not files:
         # HEAD or index changed (e.g. a git commit) without changing any working-tree file contents
+        _baseline.setdefault(root, {})["checked_state"] = state
         return json.dumps({"passed": True, "summary": "no files changed since baseline", "changed": changed[:50], "verdict": "done"})
     if files and all(is_doc_file(f) for f in files):
         # Documentation only: no test can fail because of it, and a reviewer on the strong tier would cost
         # more than the change did
+        if state:
+            _baseline.setdefault(root, {})["checked_state"] = state
         return json.dumps({"passed": True, "summary": f"only documentation changed ({', '.join(files[:10])}): tests "
                                                       f"and review skipped", "changed": changed[:50], "verdict": "done"})
+    branch = _run(["git", "branch", "--show-current"], 10)[1].strip() if _is_git() else ""
     static = _run_static_checks(changed_files=files)
     check_notes = static["notes"]
     new_check = sorted(set(static["findings"]) - set(before.get("check_findings", [])))
     if new_check:
+        _baseline.setdefault(root, {}).pop("checked_state", None)
         summary = f"{len(new_check)} new static check finding(s)"
         if check_notes:
             summary += f" ({'; '.join(check_notes)})"
@@ -979,6 +985,7 @@ def check(text: str, ctx) -> str:
             "new_failures": new_check,
             "changed": changed[:50],
             "output": static["output"],
+            "branch": branch,
             "verdict": "fix",
         }
         if ctx is not None and ctx.step == "check_quick":
@@ -990,6 +997,8 @@ def check(text: str, ctx) -> str:
     if result is None:
         result = _test_run()
     if result["command"] is None:
+        if state:
+            _baseline.setdefault(root, {})["checked_state"] = state
         summary = result["summary"]
         if check_notes:
             summary += f"; {'; '.join(check_notes)}"
@@ -1009,7 +1018,11 @@ def check(text: str, ctx) -> str:
     if check_notes:
         summary += f"; {'; '.join(check_notes)}"
     report = {"passed": passed, "command": result["command"], "summary": summary, "new_failures": new,
-              "changed": changed[:50], "output": "" if passed else result["output"]}
+              "changed": changed[:50], "branch": branch, "output": "" if passed else result["output"]}
+    if passed and state:
+        _baseline.setdefault(root, {})["checked_state"] = state
+    elif not passed:
+        _baseline.setdefault(root, {}).pop("checked_state", None)
     report["verdict"] = "done" if passed else "fix"
     if passed and ctx is not None and ctx.step == "check":
         diff, new_files, lines = changes_since_baseline()
@@ -1060,9 +1073,13 @@ def check(text: str, ctx) -> str:
 def _verify_merged(folder: str, changed: list[str]) -> str | None:
     """
     Why the merged tree in `folder` is broken, or None. Parses the changed TOML and JSON files first (a
-    duplicate key is a parse error), then runs the static checks and the tests.
+    duplicate key is a parse error), then runs the static checks and the tests, counting only failures
+    that the origin branch's tip (HEAD^1 in `folder`) doesn't already have.
     """
+    import subprocess
+    import tempfile
     import tomllib
+
     root = Path(folder)
     for name in changed:
         path = root / name
@@ -1075,21 +1092,191 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
                 json.loads(path.read_text(encoding="utf-8"))
         except Exception as exc:
             return f"{name} doesn't parse after the merge: {exc}"
-    commands, _ = check_commands()
-    for command in commands:
-        try:
-            code, out = run_process(command, root, 120, None)
-        except TimeoutError:
-            return f"{command} didn't finish in 120s on the merged tree"
+
+    origin_scratch: list[Path] = []
+
+    def _origin_tree() -> Path | None:
+        if origin_scratch:
+            return origin_scratch[0]
+        head1 = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD^1"],
+            capture_output=True, text=True,
+        )
+        if head1.returncode != 0 or not head1.stdout.strip():
+            return None
+        tmp = Path(tempfile.mkdtemp(prefix="modulus-origin-base-"))
+        add = subprocess.run(
+            ["git", "-C", str(root), "worktree", "add", "--detach", "--quiet", str(tmp), head1.stdout.strip()],
+            capture_output=True, text=True,
+        )
+        if add.returncode != 0:
+            shutil.rmtree(tmp, ignore_errors=True)
+            return None
+        origin_scratch.append(tmp)
+        return tmp
+
+    try:
+        commands, _ = check_commands()
+        for command in commands:
+            try:
+                code, out = run_process(command, root, 120, None)
+            except TimeoutError:
+                return f"{command} didn't finish in 120s on the merged tree"
+            if code != 0:
+                findings = _parse_check_findings(out)
+                if findings:
+                    origin_dir = _origin_tree()
+                    if origin_dir is not None:
+                        try:
+                            _, orig_out = run_process(command, origin_dir, 120, None)
+                        except TimeoutError:
+                            orig_out = ""
+                        new_findings = sorted(set(findings) - set(_parse_check_findings(orig_out)))
+                        if not new_findings:
+                            continue
+                return f"{command} fails on the merged tree:\n{_clip_middle(out.strip(), 3000)}"
+        tests = test_command()
+        if tests:
+            result = _run_tests_in(root, tests, " (on the merged result)")
+            if not result["ok"]:
+                new_failing = result["failing"]
+                if result["failing"]:
+                    origin_dir = _origin_tree()
+                    if origin_dir is not None:
+                        origin_result = _run_tests_in(origin_dir, tests, " (on the origin branch)")
+                        new_failing = sorted(set(result["failing"]) - set(origin_result["failing"]))
+                        if not new_failing:
+                            return None
+                return (f"the tests fail on the merged tree ({result['summary']}): "
+                        + ", ".join(new_failing[:20]) + "\n" + result["output"][-2000:])
+        return None
+    finally:
+        for tmp in origin_scratch:
+            subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(tmp)],
+                           capture_output=True, text=True)
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _commit_subject(request: str) -> str:
+    """One-line commit subject (<= 72 chars) from the request, without a leading @route prefix."""
+    text = (request or "").strip()
+    parts = text.split(maxsplit=1)
+    if parts and parts[0].lower() in PREFIXES:
+        text = parts[1].strip() if len(parts) > 1 else ""
+    subject = " ".join(text.splitlines()).strip()
+    if len(subject) > 72:
+        subject = subject[:69].rstrip() + "..."
+    return subject or "Apply changes"
+
+
+def merge(text: str, ctx) -> str:
+    """
+    Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
+    origin branch. Returns JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer".
+    """
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+    from modulus.core.resources.flow import merge_flow_branch
+
+    if ctx is not None and ctx.step == "merge_quick":
+        answer = ctx.outputs.get("quick") or ""
+    elif ctx is not None:
+        answer = ctx.outputs.get("lead") or ctx.outputs.get("quick") or ""
+    else:
+        answer = text or ""
+
+    orig_ws = ORIGIN_WORKSPACE.get()
+    orig_br = ORIGIN_BRANCH.get()
+    if not orig_ws or not orig_br or not _is_git():
+        return json.dumps({"verdict": "nothing", "answer": answer})
+
+    root = workspace()
+    status = _run(["git", "status", "--porcelain"], 30)[1].strip()
+    ahead_out = _run(["git", "rev-list", "--count", f"{orig_br}..HEAD"], 10)[1].strip()
+    has_commits = ahead_out.isdigit() and int(ahead_out) > 0
+    if not status and not has_commits:
+        return json.dumps({"verdict": "nothing", "answer": answer})
+
+    state = _tree_state()
+    checked_state = _baseline.get(root, {}).get("checked_state")
+    if state and checked_state != state:
+        return json.dumps({"verdict": "recheck", "answer": answer})
+
+    branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
+    if status:
+        subject = _commit_subject(getattr(ctx, "request", "") if ctx is not None else "")
+        message = f"{subject}\n\n{answer}" if answer else subject
+        _run(["git", "add", "-A"], 60)
+        identity: list[str] = []
+        if _run(["git", "config", "user.name"], 10)[0] != 0:
+            identity += ["-c", "user.name=modulus"]
+        if _run(["git", "config", "user.email"], 10)[0] != 0:
+            identity += ["-c", "user.email=modulus@localhost"]
+        code, out = _run(["git", *identity, "commit", "-m", message], 60)
         if code != 0:
-            return f"{command} fails on the merged tree:\n{_clip_middle(out.strip(), 3000)}"
-    tests = test_command()
-    if tests:
-        result = _run_tests_in(root, tests, " (on the merged result)")
-        if not result["ok"]:
-            return (f"the tests fail on the merged tree ({result['summary']}): "
-                    + ", ".join(result["failing"][:20]) + "\n" + result["output"][-2000:])
-    return None
+            return json.dumps({
+                "verdict": "fix",
+                "answer": answer,
+                "command": "git commit",
+                "summary": f"Could not commit changes: {out.strip()}",
+                "new_failures": [],
+                "branch": branch,
+                "reason": out.strip(),
+            })
+
+    if not branch:
+        sha = _run(["git", "rev-parse", "--short", "HEAD"], 10)[1].strip()
+        branch = f"modulus/detached-{sha}"
+        code, out = _run(["git", "checkout", "-b", branch], 30)
+        if code != 0:
+            return json.dumps({
+                "verdict": "fix",
+                "answer": answer,
+                "command": "git checkout",
+                "summary": f"Could not put detached HEAD on a branch: {out.strip()}",
+                "new_failures": [],
+                "branch": branch,
+                "reason": out.strip(),
+            })
+    if branch == orig_br:
+        return json.dumps({"verdict": "nothing", "answer": answer})
+
+    ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged)
+    if not ok:
+        return json.dumps({
+            "verdict": "fix",
+            "answer": answer,
+            "command": "merge",
+            "summary": msg,
+            "new_failures": [],
+            "branch": branch,
+            "reason": msg,
+        })
+    merged_line = f"Merged {branch} into {orig_br}."
+    merged_answer = f"{answer}\n\n{merged_line}" if answer else merged_line
+    return json.dumps({"verdict": "merged", "answer": merged_answer})
+
+
+def give_up(text: str, ctx) -> str:
+    """Flow step: summarize why the flow stopped at max_rounds and name the branch keeping the work."""
+    lead = (ctx.outputs.get("lead") or "") if ctx is not None else ""
+    branch = _run(["git", "branch", "--show-current"], 10)[1].strip() if _is_git() else ""
+    details = ""
+    try:
+        data = json.loads(text) if text else {}
+    except Exception:
+        data = {}
+    if isinstance(data, dict) and (data.get("summary") or data.get("command")):
+        cmd = data.get("command") or "check"
+        summary = data.get("summary") or ""
+        details = f"The checks still fail after 3 rounds of fixing (`{cmd}`): {summary}"
+        new_failures = data.get("new_failures")
+        if new_failures:
+            details += f"\n\nNew failures: {new_failures}"
+    else:
+        details = "The flow reached its round limit before the changes could be checked and merged."
+    where = f"on branch `{branch}`" if branch else "in the workspace"
+    parts = [p for p in [lead, "---", details, f"The changes were kept {where} (`git diff` shows them). Tell me how to proceed."] if p]
+    return "\n\n".join(parts)
 
 
 def merge_to_origin() -> str:
