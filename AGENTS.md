@@ -122,7 +122,7 @@ env -u REX_BLOCK -u REX_SERVER CI=1 PATH="<PATH without the folder containing re
   temporary git repository for the code agent in `tests/test_code.py`, and a temporary folder for run
   checkpoints (`tests/conftest.py`). Follow that pattern. Live model runs cost money: do them only
   when asked, against a copy of a repository, not the working tree.
-- One test file per area: `test_flow.py`, `test_flow_properties.py`, `test_faults.py`, `test_resume_properties.py`, `test_replays.py` (with `tests/replay.py` and `tests/replays/`), `test_llm_golden.py` (with `tests/golden/`), `test_nodes.py`, `test_sources_sinks.py`, `test_subflows.py`, `test_editor.py`,
+- One test file per area: `test_flow.py`, `test_flow_properties.py`, `test_faults.py`, `test_resume_properties.py`, `test_replays.py` (with `tests/replay.py` and `tests/replays/`), `test_llm_golden.py` (with `tests/golden/`), `test_nodes.py`, `test_sources_sinks.py`, `test_waiting.py`, `test_subflows.py`, `test_editor.py`,
   `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and Flow),
   `test_code.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`, `test_wakeups.py`,
   `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,

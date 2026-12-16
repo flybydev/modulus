@@ -145,6 +145,9 @@ chat page and the API, they get "no one to ask".
   `POST /_modulus/deployments/<name>/answer/<run id>`.
 - **Approval step:** `type = "approval"` pauses the flow until a person approves, rejects or edits
   the text; routes `approved` / `rejected`. With run checkpoints, a request can wait for hours.
+- **Reminders and expiry for waiting runs:** unanswered durable `ask_user` waits stay in status
+  `"waiting"` indefinitely today; reminders and expiry need the scheduled sweep that comes with the
+  serverless runtime.
 
 **Touches:** `human.py`, `fastapi_runtime.py`, `chat.js`, a built-in node.
 

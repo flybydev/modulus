@@ -19,7 +19,7 @@ from modulus.core.invariants import invariant
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 from modulus.core.resources.attachments import take_images
-from modulus.core.resources.human import ask_user, can_ask, drain_interjections, pause_on_ask, steer_requested
+from modulus.core.resources.human import Waiting, ask_user, can_ask, drain_interjections, pause_on_ask, steer_requested
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import (
     SYSTEM_BOUNDARY,
@@ -505,7 +505,7 @@ class Agent:
             result = tool.call(call.arguments, caller=self) if isinstance(tool, AgentTool) else tool.call(call.arguments)
             return ToolResult(call.id, call.name, str(result), images=list(getattr(result, "images", None) or []),
                               diff=getattr(result, "diff", None))
-        except Stopped:
+        except (Stopped, Waiting):
             raise
         except ToolArgumentError as e:
             return ToolResult(call.id, call.name, f"Error: invalid arguments: {e}", is_error=True)
@@ -595,13 +595,20 @@ class Agent:
     def _provider_key(self) -> str:
         return type(self.llm).__module__
 
-    def _save_checkpoint(self, input_text: str, messages: list[Message], start: int, system: str | None) -> None:
-        self._checkpoint.save({
+    def _save_checkpoint(self, input_text: str, messages: list[Message], start: int, system: str | None,
+                         pending_wait: dict[str, Any] | None = None) -> None:
+        if self._checkpoint is None:
+            return
+        state: dict[str, Any] = {
             "done": False, "process": _PROCESS, "input": input_text, "provider": self._provider_key(), "start": start, "system": system,
             "messages": [message_to_dict(m) for m in messages], "spent": self.budget.spent,
+            "flow_budget": self.budget.parent.id if self.budget.parent is not None else None,
             "last_turns": self.last_turns, "tool_calls": [vars(c) for c in self.last_tool_calls],
             "thinking": self.last_thinking,
-        })
+        }
+        if pending_wait is not None:
+            state["pending_wait"] = pending_wait
+        self._checkpoint.save(state)
 
     def _continue(self, saved: dict[str, Any]) -> str:
         """Carry on a request from its checkpoint: its conversation, spending and records as they were."""
@@ -610,15 +617,75 @@ class Agent:
         if saved.get("provider") != self._provider_key():
             _rebuild(messages)
         spent = saved.get("spent", 0.0)
-        if saved.get("process") == _PROCESS:
-            # A retry in the same process: the chain above was charged live for these rounds
-            self.budget.spent = spent
-        else:
-            # A new process: the flow's own spending isn't saved, so charge it up the chain too
-            self.budget.charge(spent)
+        if spent:
+            same_flow_budget = (
+                saved.get("process") == _PROCESS
+                and saved.get("flow_budget") is not None
+                and self.budget.parent is not None
+                and saved.get("flow_budget") == self.budget.parent.id
+            )
+            if same_flow_budget:
+                # A retry in the same flow.run(): the chain above was charged live for these rounds
+                self.budget.spent = spent
+            else:
+                # A resumed run (same or new process): this flow.run()'s budget started at 0
+                self.budget.charge(spent)
         self.last_turns = list(saved.get("last_turns", []))
         self.last_tool_calls = [ToolCallRecord(**c) for c in saved.get("tool_calls", [])]
         self.last_thinking = list(saved.get("thinking", []))
+        pw = saved.get("pending_wait")
+        if isinstance(pw, dict):
+            wait_key = pw.get("wait_key", "")
+            answers = self._checkpoint.record.data.get("wait_answers", {}) if self._checkpoint is not None else {}
+            answer = answers.get(wait_key, "")
+            results: list[ToolResult] = []
+            args_by_id: dict[str, Any] = {}
+            for r in pw.get("completed_results", []):
+                results.append(ToolResult(r["id"], r["name"], r["content"], r.get("is_error", False)))
+                args_by_id[r["id"]] = r.get("arguments", {})
+            call_id = pw["call_id"]
+            call_name = pw["call_name"]
+            call_args = pw.get("call_arguments", {})
+            results.append(ToolResult(call_id, call_name, answer))
+            args_by_id[call_id] = call_args
+            remaining = list(pw.get("remaining_calls", []))
+            for idx, rc in enumerate(remaining):
+                rc_call = ToolCall(rc["id"], rc["name"], rc.get("arguments", {}))
+                try:
+                    rc_result = self._run_tool(rc_call)
+                except Waiting as w:
+                    self._save_checkpoint(
+                        saved["input"], messages, saved["start"], saved.get("system"),
+                        pending_wait={
+                            "call_id": rc_call.id,
+                            "call_name": rc_call.name,
+                            "call_arguments": rc_call.arguments,
+                            "wait_key": w.wait_key,
+                            "completed_results": [
+                                {
+                                    "id": res.tool_call_id,
+                                    "name": res.name,
+                                    "arguments": args_by_id.get(res.tool_call_id, {}),
+                                    "content": res.content,
+                                    "is_error": res.is_error,
+                                }
+                                for res in results
+                            ],
+                            "remaining_calls": remaining[idx + 1:],
+                        },
+                    )
+                    raise
+                results.append(rc_result)
+                args_by_id[rc_call.id] = rc_call.arguments
+            for r in results:
+                if self.last_turns:
+                    self.last_turns[-1].setdefault("calls", []).append(len(self.last_tool_calls))
+                self.last_tool_calls.append(ToolCallRecord(r.name, args_by_id.get(r.tool_call_id, {}), r.content, r.is_error))
+            messages.append(Message(
+                role="tool",
+                content="\n".join(r.content for r in results),
+                tool_results=results,
+            ))
         reply, self.last_answered = self._answer(saved["input"], saved.get("system"), messages, saved["start"],
                                                  continuing=True)
         return reply
@@ -1086,9 +1153,34 @@ class Agent:
                     time.sleep(poll)
                 check()
                 ran = []
-                for c, s in zip(response.tool_calls, slots):
+                args_by_id = {tc.id: tc.arguments for tc in response.tool_calls}
+                for idx, (c, s) in enumerate(zip(response.tool_calls, slots)):
                     if s["done"].is_set():
                         if s["error"] is not None:
+                            if isinstance(s["error"], Waiting):
+                                self._save_checkpoint(
+                                    self._original_input, messages, start, system,
+                                    pending_wait={
+                                        "call_id": c.id,
+                                        "call_name": c.name,
+                                        "call_arguments": c.arguments,
+                                        "wait_key": s["error"].wait_key,
+                                        "completed_results": [
+                                            {
+                                                "id": r.tool_call_id,
+                                                "name": r.name,
+                                                "arguments": args_by_id.get(r.tool_call_id, {}),
+                                                "content": r.content,
+                                                "is_error": r.is_error,
+                                            }
+                                            for r in ran
+                                        ],
+                                        "remaining_calls": [
+                                            {"id": rem.id, "name": rem.name, "arguments": rem.arguments}
+                                            for rem in response.tool_calls[idx + 1:]
+                                        ],
+                                    },
+                                )
                             raise s["error"]
                         ran.append(s["result"])
                     else:
@@ -1109,7 +1201,34 @@ class Agent:
                     touch(f"tool:{call.name}")
                     emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, arguments)})
                     started = time.monotonic()
-                    result = run_guarded(self._run_tool, call, timeout_limit=tool_timeout, tool_call=call)
+                    try:
+                        result = run_guarded(self._run_tool, call, timeout_limit=tool_timeout, tool_call=call)
+                    except Waiting as w:
+                        args_by_id = {tc.id: tc.arguments for tc in response.tool_calls}
+                        self._save_checkpoint(
+                            self._original_input, messages, start, system,
+                            pending_wait={
+                                "call_id": call.id,
+                                "call_name": call.name,
+                                "call_arguments": call.arguments,
+                                "wait_key": w.wait_key,
+                                "completed_results": [
+                                    {
+                                        "id": r.tool_call_id,
+                                        "name": r.name,
+                                        "arguments": args_by_id.get(r.tool_call_id, {}),
+                                        "content": r.content,
+                                        "is_error": r.is_error,
+                                    }
+                                    for r in results
+                                ],
+                                "remaining_calls": [
+                                    {"id": rem.id, "name": rem.name, "arguments": rem.arguments}
+                                    for rem in response.tool_calls[i + 1:]
+                                ],
+                            },
+                        )
+                        raise
                     touch("processing")
                 results.append(result)
                 emit({"event": "tool_done", "name": call.name, "is_error": result.is_error,

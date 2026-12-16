@@ -50,6 +50,7 @@ from modulus.core.resources.flow.graph import (
     take_edges,
 )
 from modulus.core.resources.flow.routing import pick_route, route_prompt
+from modulus.core.resources.human import Waiting
 from modulus.core.worktree import _flow_worktree
 
 MAX_STEP_RUNS = 200
@@ -226,9 +227,15 @@ class Flow:
             saved = checkpoint.load()
             if saved and saved.get("done"):
                 # It finished before the run stopped: its answer, without running it again
+                prior_cost = sum(float(entry.get("cost") or 0.0) for entry in saved.get("trace", []))
+                if prior_cost:
+                    budget.charge(prior_cost)
                 return FlowResult(saved.get("output", ""), saved.get("trace", []))
             if saved:
                 pending, last_output, runs, loop_counts, results, trace, final, gave_up = self._restore(saved)
+                prior_cost = sum(float(entry.get("cost") or 0.0) for entry in trace)
+                if prior_cost:
+                    budget.charge(prior_cost)
                 emit({"event": "resumed", "flow": self.name, "done": len(trace), "pending": list(pending)})
 
         def deliver(name: str, targets: list[str], text: str, entry: dict[str, Any], error: bool = False) -> list[str]:
@@ -316,6 +323,9 @@ class Flow:
                 except Stopped:
                     failure = Stopped()
                     break
+                except Waiting as w:
+                    failure = w
+                    break
                 except Exception as e:
                     failure = e
                     if attempts > step.retries or not getattr(e, "retry", True):
@@ -368,6 +378,10 @@ class Flow:
             if done.get("shared_agent") is not None and ran is not None:
                 done["shared_agent"].adopt(ran)
             reply, failure = done["reply"], done["failure"]
+            if isinstance(failure, Waiting):
+                if failure.step is None:
+                    failure.step = name
+                raise failure
             runs[name] = runs.get(name, 0) + 1
             in_batch.discard(name)
             trace.append(entry)

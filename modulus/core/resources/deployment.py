@@ -26,6 +26,7 @@ from modulus.core.models.deployment import REPLY_NODES, SERVER_NODES, Deployment
 from modulus.core.nodes import NodeType, NodeTypes, SinkContext, SourceContext, load_node_types
 from modulus.core.reply import with_reply_to
 from modulus.core.resources.flow import Flow, FlowError, plain_text
+from modulus.core.resources.human import Waiting, waiting
 from modulus.core.resources.memory import Memory
 
 
@@ -187,6 +188,7 @@ class Deployment:
             root=self.root,
             vars=self.vars,
             _start_run=start_run,
+            _resume_waiting=self.resume_waiting,
             _runs=runs,
             _stop=self.stop,
             _log=lambda text: print(f"[{node.name}] {text}", flush=True),
@@ -225,6 +227,14 @@ class Deployment:
             if node.type not in REPLY_NODES:
                 queue.extend(self.consumers.get(node.name, []))
         return sinks
+
+    def _asking_sink(self, origin: str) -> NodeConfig | None:
+        """First downstream sink reachable from `origin` whose module defines a callable ask()."""
+        for sink in self._downstream_sinks(origin):
+            nt = self._node_type(sink)
+            if nt is not None and callable(getattr(nt.module(), "ask", None)):
+                return sink
+        return None
 
     def _call_sink(self, node: NodeConfig, method_name: str, *args: Any) -> None:
         nt = self._node_type(node)
@@ -308,10 +318,21 @@ class Deployment:
                     for sink in sinks:
                         self._call_sink(sink, "failed", event.reply_to, event.error["message"])
                     return event
+            waiter = None
+            ask_sink: NodeConfig | None = None
+            if event.reply_to is not None and event.record is not None:
+                ask_sink = self._asking_sink(origin)
+                if ask_sink is not None:
+                    def _waiter(question: str, choices: list[str] | None) -> str:
+                        return secrets.token_urlsafe(24)
+                    waiter = _waiter
+            waiting_info: Waiting | None = None
             try:
                 event.waiting = False
-                with with_reply_to(event.reply_to):
+                with with_reply_to(event.reply_to), waiting(waiter):
                     self._deliver_from(origin, text, event, depth=0)
+            except Waiting as w:
+                waiting_info = w
             except FlowError as e:
                 print(f"[modulus] deployment {self.name}: {e}", file=sys.stderr)
                 event.error = {"message": str(e), "flow": e.flow, "step": e.step, "stopped": e.stopped}
@@ -322,7 +343,39 @@ class Deployment:
             finally:
                 lock.release()
                 if event.record is not None:
-                    if event.error is None:
+                    if waiting_info is not None:
+                        step = waiting_info.step or event.step
+                        event.record.record_outcome(event.cost, event.trace)
+                        event.record.set(
+                            status="waiting",
+                            step=step,
+                            wait={
+                                "key": waiting_info.wait_key,
+                                "question": waiting_info.question,
+                                "choices": waiting_info.choices,
+                                "step": step,
+                                "when": time.time(),
+                            },
+                        )
+                        if ask_sink is not None:
+                            nt = self._node_type(ask_sink)
+                            fn = getattr(nt.module(), "ask", None) if nt is not None else None
+                            if nt is not None and callable(fn):
+                                try:
+                                    fn(
+                                        event.reply_to,
+                                        waiting_info.question,
+                                        waiting_info.choices,
+                                        waiting_info.wait_key,
+                                        self._node_config(ask_sink, nt),
+                                        self._sink_context(ask_sink),
+                                    )
+                                except Exception as e:
+                                    print(f"[modulus] warning: sink '{ask_sink.name}' ask() failed: {e}", file=sys.stderr)
+                                    event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": step}
+                                    event.record.set(status="failed", error=event.error["message"], step=step, wait=None)
+                                    waiting_info = None
+                    elif event.error is None:
                         # Done: nothing to resume, kept as history (see modulus.core.runs)
                         event.record.finish(event.response, event.cost, event.trace,
                                             keep=self.config.params.get("keep_runs") != 0)
@@ -331,13 +384,33 @@ class Deployment:
                         event.record.record_outcome(event.cost, event.trace)
                         event.record.set(status="paused" if event.error.get("stopped") else "failed",
                                          error=event.error["message"], step=event.error.get("step") or event.step)
-                if event.error is not None:
+                if waiting_info is None and event.error is not None:
                     for sink in sinks:
                         self._call_sink(sink, "failed", event.reply_to, event.error["message"])
         finally:
             with self._runs_lock:
                 self.runs.pop(event.id, None)
         return event
+
+    def resume_waiting(self, wait_key: str, answer: str) -> str:
+        """Deliver `answer` to a waiting run by `wait_key`, resume it in the background, and return its run_id."""
+        if self.run_store is None:
+            raise KeyError(wait_key)
+        record = self.run_store.claim_wait(wait_key, answer)
+        node = record.data["node"]
+        text = record.data.get("text", "")
+        session_id = record.data.get("session_id")
+        reply_to = record.data.get("reply_to")
+        event = Event(node, reply_to=reply_to)
+        event.id = record.id
+        event.record = record
+        threading.Thread(
+            target=self.push,
+            args=(node, text, session_id),
+            kwargs={"event": event, "reply_to": reply_to},
+            daemon=True,
+        ).start()
+        return record.id
 
     def active_runs(self) -> list[Event]:
         """Snapshot of currently active or waiting runs."""
@@ -347,9 +420,15 @@ class Deployment:
     def stop(self, run_id: str | None = None) -> list[str]:
         """Stop one request (or all of them). Returns the ids that were asked to stop."""
         targets = [e for e in self.active_runs() if run_id in (None, e.id)]
+        stopped: list[str] = []
         for event in targets:
             event.cancel.set()
-        return [e.id for e in targets]
+            stopped.append(event.id)
+        if self.run_store is not None:
+            for rid in self.run_store.stop_waiting(run_id):
+                if rid not in stopped:
+                    stopped.append(rid)
+        return stopped
 
     def run_text_nodes(self) -> None:
         """Send each text node's text through once, and each file node without an input its file's text."""

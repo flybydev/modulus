@@ -121,3 +121,11 @@ input = "hooks"
 type = "outbox"
 input = "worker"
 ```
+
+### Asking from a deployment
+
+Tools can call `modulus.core.resources.human.ask_user(question, choices)` during a source-triggered run without holding a thread while waiting for an answer. Define `ask(reply_to, question, choices, wait_key, config, ctx)` on a downstream sink node and call `ctx.resume_waiting(wait_key, answer)` from a source route when the reply arrives:
+
+- When `ask_user` is called (and no live asker such as the terminal chat is active), the deployment generates a random `wait_key`, calls the sink's `ask(...)`, records the wait on the run record, checkpoints the agent's pending tool call, and stops the run with status `"waiting"`.
+- When the person answers later (even after a process restart), the source calls `ctx.resume_waiting(wait_key, answer)`. It atomically claims the waiting run via compare-and-swap, clears the wait, and resumes the run in the background with `answer` as the pending `ask_user` tool result. Unknown or already-answered keys raise `KeyError`.
+- Waiting runs appear in `ctx.runs()` with status `"waiting"` and can be cancelled with `ctx.stop(run_id)`. Without a downstream sink defining `ask()`, `ask_user` raises `NoOneToAsk`.

@@ -154,6 +154,9 @@ class SourceContext:
     root: Path
     vars: dict[str, Any] = field(default_factory=dict)
     _start_run: Callable[[str, Any, str | None], str] = field(default=lambda text, reply_to, session_id: "")
+    _resume_waiting: Callable[[str, str], str] = field(
+        default=lambda wait_key, answer: (_ for _ in ()).throw(KeyError(wait_key))
+    )
     _runs: Callable[[], list[dict[str, Any]]] = field(default=list)
     _stop: Callable[[str], Any] = field(default=lambda run_id: None)
     _log: Callable[[str], None] = field(default=lambda text: None)
@@ -161,6 +164,10 @@ class SourceContext:
     def start_run(self, text: str, reply_to: Any = None, session_id: str | None = None) -> str:
         """Create a run record with reply_to and run it in the background, returning its run_id at once."""
         return self._start_run(text, reply_to, session_id)
+
+    def resume_waiting(self, wait_key: str, answer: str) -> str:
+        """Deliver `answer` to the run waiting on `wait_key`, resume it in the background, and return its run_id."""
+        return self._resume_waiting(wait_key, answer)
 
     def runs(self) -> list[dict[str, Any]]:
         """Recent runs of this deployment as dicts with at least id, status, step and reply_to."""

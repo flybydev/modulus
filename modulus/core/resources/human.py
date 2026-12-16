@@ -7,8 +7,13 @@ Asking the person who sent a request a question while it runs, and waiting for t
 approve a command, or to settle something only they know.
 
 The runtime that took the request (the terminal chat) sets an asker for it with `asking(...)`;
-tools call `ask_user(...)`. A request that came from somewhere no one is watching (an API call, a
-text node) has no asker, and ask_user raises NoOneToAsk, which an agent sees as a tool error.
+tools call `ask_user(...)`. In a deployment whose runs come from a source node, if a downstream sink
+defines `ask(reply_to, question, choices, wait_key, config, ctx)` and no live asker is set, the
+deployment installs a durable waiter with `waiting(...)`: `ask_user(...)` sends the question through
+the sink and raises `Waiting`, checkpointing the agent's pending tool call so the run stops with
+status `"waiting"` without holding a thread. When an answer arrives later via
+`SourceContext.resume_waiting(wait_key, answer)`, the run resumes from that tool call. A request
+with neither a live asker nor an asking sink raises `NoOneToAsk`, which an agent sees as a tool error.
 
     from modulus.core.resources.human import ask_user
 
@@ -29,6 +34,8 @@ from typing import Protocol
 
 # (question, choices or None) -> the answer: one of the choices, or what the person typed instead
 Asker = Callable[[str, list[str] | None], str]
+# (question, choices or None) -> wait_key: sends the question through a sink and returns the key to resume with
+Waiter = Callable[[str, list[str] | None], str]
 Steerer = tuple[Callable[[], list[str]], threading.Event | None]
 
 class _PauseHook(Protocol):
@@ -37,6 +44,7 @@ class _PauseHook(Protocol):
 
 
 _asker: contextvars.ContextVar[Asker | None] = contextvars.ContextVar("modulus_asker", default=None)
+_waiter: contextvars.ContextVar[Waiter | None] = contextvars.ContextVar("modulus_waiter", default=None)
 _steerer: contextvars.ContextVar[Steerer | None] = contextvars.ContextVar("modulus_steerer", default=None)
 # Objects with pause()/resume() (e.g. StallWatchdog, tool-timeout trackers) suspended while waiting on human input
 _pause_hooks: contextvars.ContextVar[tuple[_PauseHook, ...]] = contextvars.ContextVar("modulus_pause_hooks", default=())
@@ -61,6 +69,19 @@ class Unattended(NoOneToAsk):
         super().__init__("the person isn't watching this automatic turn: no approval or question may block here")
 
 
+class Waiting(Exception):
+    """
+    The run asked a question through a sink and stopped to wait for the answer without holding a thread.
+    """
+
+    def __init__(self, wait_key: str, question: str, choices: list[str] | None = None, step: str | None = None):
+        self.wait_key = wait_key
+        self.question = question
+        self.choices = choices
+        self.step = step
+        super().__init__(f"waiting for answer to {question!r}")
+
+
 def is_unattended() -> bool:
     """True when running inside an unattended automatic turn."""
     return _unattended.get()
@@ -74,29 +95,37 @@ def report_unattended(message: str) -> None:
 
 
 def can_ask() -> bool:
-    return not _unattended.get() and _asker.get() is not None
+    return not _unattended.get() and (_asker.get() is not None or _waiter.get() is not None)
 
 
 def ask_user(question: str, choices: list[str] | None = None) -> str:
     """
     Ask the person running this request, and wait for the answer. With `choices`, the answer is
     one of them, unless they typed something else (an explanation, "no, do X instead"), which
-    comes back as typed. Raises NoOneToAsk when no one is there (or Unattended in automatic turns).
+    comes back as typed. When no live asker is set but a durable waiter is (a deployment run with
+    a sink that defines ask()), sends the question and raises Waiting so the run checkpoints and
+    stops until the answer arrives. Raises NoOneToAsk when no one is there (or Unattended in
+    automatic turns).
     """
     if _unattended.get():
         report_unattended(question)
         raise Unattended(question)
     asker = _asker.get()
-    if asker is None:
-        raise NoOneToAsk()
-    hooks = _pause_hooks.get()
-    for hook in hooks:
-        hook.pause()
-    try:
-        return asker(question, list(choices) if choices else None)
-    finally:
-        for hook in reversed(hooks):
-            hook.resume()
+    if asker is not None:
+        hooks = _pause_hooks.get()
+        for hook in hooks:
+            hook.pause()
+        try:
+            return asker(question, list(choices) if choices else None)
+        finally:
+            for hook in reversed(hooks):
+                hook.resume()
+    waiter = _waiter.get()
+    if waiter is not None:
+        norm_choices = list(choices) if choices else None
+        wait_key = waiter(question, norm_choices)
+        raise Waiting(wait_key, question, norm_choices)
+    raise NoOneToAsk()
 
 
 @contextmanager
@@ -120,6 +149,16 @@ def asking(asker: Asker | None) -> Iterator[None]:
         yield
     finally:
         _asker.reset(token)
+
+
+@contextmanager
+def waiting(waiter: Waiter | None) -> Iterator[None]:
+    """Let `ask_user` become durable through `waiter` when no live asker is set."""
+    token = _waiter.set(waiter)
+    try:
+        yield
+    finally:
+        _waiter.reset(token)
 
 
 @contextmanager

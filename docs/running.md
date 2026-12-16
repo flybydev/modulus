@@ -180,6 +180,8 @@ A run that finishes keeps its file as history, with its answer, what it cost and
 
 Run files live at `.modulus/runs/<deployment>/<id>.json`. Each file records a `format` number. A run saved by a newer Modulus is left out of the resumable list, and resuming it by id fails with a message saying so.
 
+Runs that paused to wait for a person's answer through a deployment sink have status `"waiting"`. They appear in `modulus runs` with their question and in `modulus runs <id>`, but are excluded from `modulus resume` because resuming them requires the answer to be delivered by the source (`SourceContext.resume_waiting`).
+
 ```bash
 modulus runs --all                 # every kept run, newest first (--failed: only failed ones)
 modulus runs 4b4cf7d2              # one run: the request, each step with its time, cost and tool calls, the answer

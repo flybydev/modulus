@@ -31,13 +31,15 @@ from typing import Any
 
 from modulus.core.invariants import invariant
 from modulus.core.process import is_pid_alive as _alive
-from modulus.core.state import LocalStateStore, StateStore
+from modulus.core.state import Conflict, LocalStateStore, StateStore
 
 RUNS_DIR = Path(".modulus") / "runs"
-# Statuses: "running" (in this or another process), "paused" (stopped), "failed" (a step failed), "done"
+# Statuses: "running" (in this or another process), "waiting" (asked a question via a sink),
+# "paused" (stopped), "failed" (a step failed), "done"
 RESUMABLE = ("paused", "failed", "interrupted")
 ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
-    "running": {"paused", "failed", "done", "interrupted"},
+    "running": {"paused", "failed", "done", "interrupted", "waiting"},
+    "waiting": {"running", "paused", "failed"},
     "paused": {"running"},
     "interrupted": {"running"},
     "failed": {"running"},
@@ -132,6 +134,8 @@ class RunRecord:
             return
         self.data.pop("flows", None)
         self.data.pop("agent_steps", None)
+        self.data.pop("wait", None)
+        self.data.pop("wait_answers", None)
         self.set(status="done", output=output, cost=round(cost, 6), trace=trace, error=None, finished=time.time())
 
     def record_outcome(self, cost: float, trace: list[dict[str, Any]]) -> None:
@@ -144,7 +148,8 @@ class RunRecord:
     def describe(self) -> dict[str, Any]:
         return {"id": self.id, "status": self.status, "node": self.data.get("node"), "text": self.data.get("text", ""),
                 "started": self.data.get("started"), "updated": self.data.get("updated"),
-                "step": self.data.get("step"), "error": self.data.get("error"), "cost": self.data.get("cost")}
+                "step": self.data.get("step"), "error": self.data.get("error"), "cost": self.data.get("cost"),
+                "wait": self.data.get("wait")}
 
 
 class Checkpoint:
@@ -230,6 +235,73 @@ class RunStore:
 
     def resumable(self) -> builtins.list[RunRecord]:
         return [r for r in self.list() if r.status in RESUMABLE and r.format <= FORMAT]
+
+    def claim_wait(self, wait_key: str, answer: str) -> RunRecord:
+        """
+        Atomically claim a waiting run by its wait_key using StateStore compare-and-swap.
+        Records the answer, clears the wait, transitions status to "running", and returns the record.
+        Raises KeyError if no waiting run has that key or another caller claimed it first.
+        """
+        for name in self.store.list(self.prefix):
+            rest = name[len(self.prefix):]
+            if "/" in rest or not rest.endswith(".json"):
+                continue
+            entry = self.store.get(name)
+            if entry is None:
+                continue
+            try:
+                data = json.loads(entry.data.decode("utf-8"))
+            except ValueError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            wait = data.get("wait")
+            if data.get("status") != "waiting" or not isinstance(wait, dict) or wait.get("key") != wait_key:
+                continue
+            data["status"] = "running"
+            data["pid"] = os.getpid()
+            data["error"] = None
+            data["updated"] = time.time()
+            data.pop("wait", None)
+            data.setdefault("wait_answers", {})[wait_key] = answer
+            payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+            try:
+                self.store.put(name, payload, if_generation=entry.generation)
+            except Conflict:
+                raise KeyError(wait_key) from None
+            return RunRecord(name, data, self.store)
+        raise KeyError(wait_key)
+
+    def stop_waiting(self, run_id: str | None = None) -> builtins.list[str]:
+        """Mark waiting run(s) as stopped ("paused") and clear their wait. Returns stopped run IDs."""
+        stopped: builtins.list[str] = []
+        for name in self.store.list(self.prefix):
+            rest = name[len(self.prefix):]
+            if "/" in rest or not rest.endswith(".json"):
+                continue
+            rid = rest[:-len(".json")]
+            if run_id is not None and rid != run_id:
+                continue
+            entry = self.store.get(name)
+            if entry is None:
+                continue
+            try:
+                data = json.loads(entry.data.decode("utf-8"))
+            except ValueError:
+                continue
+            if not isinstance(data, dict) or data.get("status") != "waiting":
+                continue
+            data["status"] = "paused"
+            data["error"] = "Stopped"
+            data["updated"] = time.time()
+            data.pop("wait", None)
+            payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+            try:
+                self.store.put(name, payload, if_generation=entry.generation)
+            except Conflict:
+                continue
+            stopped.append(data.get("id", rid))
+        return stopped
 
     def lookup(self, wanted: str, records: builtins.list[RunRecord] | None = None) -> RunRecord | None:
         """Any run by id, the start of one, or its number in `records` (every run, newest first, by default)."""

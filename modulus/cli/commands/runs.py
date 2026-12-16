@@ -24,7 +24,7 @@ from modulus.core.resources.llm.prices import money
 from modulus.core.runs import RESUMABLE, RunRecord, RunStore
 
 STATUS_COLORS = {"done": Fore.GREEN, "failed": Fore.RED, "paused": Fore.YELLOW, "interrupted": Fore.YELLOW,
-                 "running": Fore.CYAN}
+                 "running": Fore.CYAN, "waiting": Fore.MAGENTA}
 
 
 def _store(project, name: str) -> RunStore:
@@ -42,7 +42,7 @@ def _listed(store: RunStore, all_: bool, failed: bool) -> list[RunRecord]:
     records = store.list()
     if failed:
         return [r for r in records if r.status == "failed"]
-    return records if all_ else [r for r in records if r.status in RESUMABLE]
+    return records if all_ else [r for r in records if r.status in RESUMABLE or r.status == "waiting"]
 
 
 def _find(project, wanted: str, deployment: str | None = None) -> tuple[str, RunRecord] | None:
@@ -246,8 +246,13 @@ def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = 
             step = f" at {info['step']}" if info.get("step") and info["status"] != "done" else ""
             color = STATUS_COLORS.get(info["status"], "")
             cost = f"  {money(info['cost'])}" if info.get("cost") else ""
+            wait = info.get("wait")
+            if info["status"] == "waiting" and isinstance(wait, dict) and wait.get("question"):
+                snippet = f"? {wait['question']}"
+            else:
+                snippet = info["text"]
             print(f"  {n}. {record.id[:8]}  {color}{info['status']}{Style.RESET_ALL}{step}  {when}{cost}  "
-                  f"{Style.DIM}{' '.join(info['text'].split())[:70]}{Style.RESET_ALL}")
+                  f"{Style.DIM}{' '.join(snippet.split())[:70]}{Style.RESET_ALL}")
     what = "failed runs" if failed else "runs" if all_ else "unfinished runs"
     if not found:
         print(f"No {what}" + (f" in {deployment}" if deployment else "")
@@ -304,6 +309,11 @@ def show_run(deployment: str, record: RunRecord, output_format: str = "text") ->
             print(f"{indent}  {Fore.RED}error: {step['error']}{Style.RESET_ALL}")
         elif step.get("output"):
             print(f"{indent}  {Style.DIM}{' '.join(str(step['output']).split())[:160]}{Style.RESET_ALL}")
+    if isinstance(data.get("wait"), dict) and data["wait"].get("question"):
+        wait = data["wait"]
+        print(f"\n{Style.BRIGHT}Waiting{Style.RESET_ALL}\n{wait['question']}")
+        if wait.get("choices"):
+            print(f"{Style.DIM}Choices: {', '.join(wait['choices'])}{Style.RESET_ALL}")
     if data.get("error"):
         print(f"\n{Fore.RED}{data['error']}{Style.RESET_ALL}")
     if data.get("output") is not None:

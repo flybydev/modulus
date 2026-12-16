@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import threading
+import uuid
 from typing import Optional
 
 from modulus.core.invariants import invariant
@@ -16,6 +17,7 @@ class Budget:
     """
 
     def __init__(self, limit: float | None = None, parent: Optional["Budget"] = None):
+        self.id = uuid.uuid4().hex
         self.limit = limit
         self.parent = parent
         self.spent = 0.0
