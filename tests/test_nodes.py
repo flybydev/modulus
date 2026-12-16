@@ -632,3 +632,30 @@ routes = [{ label = "more", to = "next", contains = "first" }, { label = "done",
 '''
     Flow(TomlParser().parse_flow_text("f", text), team, load_node_types()).run("doc")
     assert "Your previous answer" not in last_input(team["reader"])
+
+
+def test_downstream_sinks_stops_at_reply_nodes(tmp_path):
+    """A sink behind a reply node (api/web/terminal) must not receive progress/failed from another branch."""
+    (tmp_path / "nodes" / "sink_b").mkdir(parents=True)
+    (tmp_path / "nodes" / "sink_b" / "node.toml").write_text('[node]\nname = "sink_b"\nkind = "sink"\n')
+    (tmp_path / "nodes" / "sink_b" / "node.py").write_text(
+        "CALLS = []\n"
+        "def send(reply_to, message, config, ctx): CALLS.append(('send', message))\n"
+        "def progress(reply_to, event, config, ctx): CALLS.append(('progress', event))\n"
+        "def failed(reply_to, error, config, ctx): CALLS.append(('failed', error))\n"
+    )
+    team = {"a": Agent("a", ScriptedLLM(["ok"]))}
+    flow_a = Flow(FlowConfig("fa", steps={"a": step("a")}), team)
+    flow_b = Flow(FlowConfig("fb", steps={"a": step("a")}), team)
+    config = DeploymentConfig("d", 8080, nodes={
+        "src": NodeConfig("src", "text", [], {"text": "hi"}),
+        "fa": NodeConfig("fa", "flow", ["src"], {"flow": "fa"}),
+        "api": NodeConfig("api", "api", ["fa"], {"path": "/ask"}),
+        "fb": NodeConfig("fb", "flow", ["api"], {"flow": "fb"}),
+        "sb": NodeConfig("sb", "node", ["fb"], {"type": "sink_b"}),
+    })
+    dep = Deployment(config, {"fa": flow_a, "fb": flow_b}, root=tmp_path)
+    assert [s.name for s in dep._downstream_sinks("src")] == []
+    assert [s.name for s in dep._downstream_sinks("api")] == ["sb"]
+    dep.push("src", "hi")
+    assert dep.node_types.get("sink_b").module().CALLS == []

@@ -114,24 +114,12 @@ first (the code agent is an application of Modulus, not part of it), then used f
 
 ### Deployment nodes that pull and push data
 
-**Why.** Deployments only start work from a request, a chat message or a text node read once. Many
-useful applications run on their own: every 15 minutes, when a page changes, when a message arrives.
+**Built:** Deployments support project-defined `source` and `sink` node types (`[node] kind = "source" | "sink"` in `nodes/<type>/node.toml`), wired with `[node.<name>]` and `type = "<type>"`. Source nodes mount HTTP routes under `/hooks/<node_name><path>` and start background runs with a persisted `reply_to` handle (`SourceContext.start_run`, `runs`, `stop`); sink nodes receive final answers, progress events, and failures (`send`, `progress`, `failed`).
 
-| Node | Kind | What it does |
-| --- | --- | --- |
-| `schedule` | source | Fires on an interval or cron (`every = "15m"` or `cron = "0 * * * *"`), with fixed `text`. |
-| `fetch` | source | Polls a URL; emits when the content changes, or every time. |
-| `webhook` | sink | POSTs what arrives to a URL (Slack, Discord, an internal service), templated. |
-| `mqtt` / `grpc` | source and sink | Subscribe to telemetry or events, publish commands. Optional extras, not core dependencies. |
-
-Deployment nodes could use the node manifest format with `[node] kind = "source" | "sink"` and a
-`start(config, emit)` / `receive(text, config)` entry point, so the repository below can carry both.
-
-**Touches:** `deployment.py` (a scheduler thread, new nodes), `models/deployment.py`, `verify.py`,
-`kinds.js`, `docs/deployments.md`.
-
-**Done when:** a deployment can run `fetch weather → analyst → post to Slack` every 15 minutes with
-no chat or API involved.
+**Still missing:**
+- Built-in `schedule` and `fetch` source node types (polling/cron) and a built-in `webhook` sink node type.
+- Optional `mqtt` / `grpc` source and sink node types.
+- Editor support: the visual editor does not display or edit `[node.<name>]` deployment nodes yet.
 
 ### Structured outputs and control over what each step sees
 

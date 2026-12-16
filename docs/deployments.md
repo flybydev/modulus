@@ -72,4 +72,52 @@ A `file` node without an input reads its file when the deployment starts and sen
 A project can define its own deployment node types under `nodes/<type>/` with `kind = "source"` or `kind = "sink"` in `node.toml`, and wire them in a deployment with `[node.<name>]` and `type = "<type>"`.
 
 - **Source nodes** (`kind = "source"`) define `routes(config, ctx)` in `node.py`, returning `(method, path, handler)` tuples mounted at `/hooks/<node_name><path>`. Each handler receives an `HttpRequest` and returns an `HttpResponse` (or a dict/str/bytes). `ctx.start_run(text, reply_to=..., session_id=...)` starts a run in the background and returns its `run_id` immediately; `ctx.runs()` lists recent runs and `ctx.stop(run_id)` stops an active run.
-- **Sink nodes** (`kind = "sink"`) define `send(reply_to, message, config, ctx)` and optionally `progress(reply_to, event, config, ctx)` and `failed(reply_to, error, config, ctx)`. The `reply_to` value passed to `start_run` is persisted on the run record (so `resume()` preserves it) and is available to flow steps via `ctx.reply_to` and `{{reply_to.*}}` templates.
+- **Sink nodes** (`kind = "sink"`) define `send(reply_to, message, config, ctx)` and optionally `progress(reply_to, event, config, ctx)` and `failed(reply_to, error, config, ctx)`. The `reply_to` value passed to `start_run` is persisted on the run record (so `resume()` preserves it) and is available to flow steps via `ctx.reply_to` and `{reply_to.<key>}` templates.
+
+```toml
+# nodes/inbox/node.toml
+[node]
+name = "inbox"
+kind = "source"
+```
+
+```python
+# nodes/inbox/node.py
+from modulus.core.nodes import HttpResponse
+
+def routes(config, ctx):
+    def handle(req):
+        data = req.json()
+        run_id = ctx.start_run(data["text"], reply_to={"channel": data["channel"]})
+        return HttpResponse(202, {"run_id": run_id})
+    return [("POST", "/events", handle)]
+```
+
+```toml
+# nodes/outbox/node.toml
+[node]
+name = "outbox"
+kind = "sink"
+```
+
+```python
+# nodes/outbox/node.py
+def send(reply_to, message, config, ctx):
+    ctx.log(f"-> {reply_to['channel']}: {message}")
+```
+
+```toml
+# deployments/default.toml
+[deployment]
+port = 8080
+
+[node.hooks]
+type = "inbox"
+
+[flow.worker]
+input = "hooks"
+
+[node.reply]
+type = "outbox"
+input = "worker"
+```

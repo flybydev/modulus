@@ -288,6 +288,8 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
         from modulus.core.nodes import HttpResponse
         if isinstance(result, HttpResponse):
             headers = result.headers or {}
+            if result.body is None:
+                return Response(status_code=result.status, headers=headers)
             if isinstance(result.body, (dict, list)):
                 return JSONResponse(result.body, status_code=result.status, headers=headers)
             if isinstance(result.body, bytes):

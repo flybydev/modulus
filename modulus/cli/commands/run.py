@@ -109,7 +109,14 @@ class Runner:
         if problems:
             result["problems"] = problems
             return result
-        port = config.port if any(n.type in SERVER_NODES for n in config.nodes.values()) else None
+        from modulus.core.nodes import load_node_types
+        node_types = load_node_types(project.root)
+        serves_http = any(
+            n.type in SERVER_NODES
+            or (n.type == "node" and (nt := node_types.get(n.node_type)) is not None and nt.kind == "source")
+            for n in config.nodes.values()
+        )
+        port = config.port if serves_http else None
         if port is not None:
             other = self.ports().get(int(port))
             if other:

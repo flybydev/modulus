@@ -26,7 +26,6 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.build import build_flows
-from modulus.core.models.deployment import SERVER_NODES
 from modulus.core.nodes import PROJECT_NODES_DIR
 from modulus.core.process import is_pid_alive as _alive
 from modulus.core.project import load_project, relative_path
@@ -165,9 +164,9 @@ class LiveDeployment:
             if (new.config.port, new.config.host) != (old.port, old.host):
                 notes.append(f"The port or host changed; it stays {old.host}:{old.port} until modulus run restarts")
                 new.config.port, new.config.host = old.port, old.host
-            had_server = any(n.type in SERVER_NODES for n in old.nodes.values())
+            had_server = self.deployment.serves_http
             if not had_server and new.serves_http:
-                notes.append("New api or web nodes need a restart: this modulus run isn't serving HTTP")
+                notes.append("New api, web, or source nodes need a restart: this modulus run isn't serving HTTP")
             self.deployment = new
             self.fingerprints = self._next_fingerprints
             self.version += 1

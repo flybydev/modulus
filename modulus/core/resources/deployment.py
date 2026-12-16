@@ -222,7 +222,8 @@ class Deployment:
             nt = self._node_type(node)
             if nt is not None and nt.kind == "sink":
                 sinks.append(node)
-            queue.extend(self.consumers.get(node.name, []))
+            if node.type not in REPLY_NODES:
+                queue.extend(self.consumers.get(node.name, []))
         return sinks
 
     def _call_sink(self, node: NodeConfig, method_name: str, *args: Any) -> None:
