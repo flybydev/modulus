@@ -303,6 +303,8 @@ def verify_project(project: Project) -> list[str]:
     problems += verify_agent_tools(project)
     problems += verify_hooks(project)
     problems += verify_skills(project)
+    from modulus.core.packs import verify_packs
+    problems += verify_packs(project.root)
     node_types = load_node_types(project.root)
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
     for nt in node_types.types.values():

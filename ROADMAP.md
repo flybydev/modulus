@@ -151,22 +151,19 @@ chat page and the API, they get "no one to ask".
 
 **Touches:** `human.py`, `fastapi_runtime.py`, `chat.js`, a built-in node.
 
-### A repository of nodes and flows
+### Packs and registry
 
-**Why.** People will write the same nodes (Slack, Notion, a database query) and flows (research loops,
-triage). Sharing them should be a download, not a copy-paste. A node type is already a self-contained
-folder with a versioned manifest listing its pip `requires`, and flows and agents are single files
-that refer to each other by name.
+**Done:** versioned packs (`pack.toml`, `nodes/<type>/`, `functions/`, `prompts/`, `skills/`), local
+folder registry (`index.toml`, `MODULUS_REGISTRY` / `[pack_settings].registry`), `modulus install` /
+`modulus remove`, vendoring into `packs/<name>/`, `modulus.lock` SHA-256 pinning, `<pack>.<type>`
+node naming, and `modulus verify` checks (`modulus/core/packs.py`, `modulus/cli/commands/packs.py`).
 
-- **Commands:** `modulus add node <name>[@version]` downloads a folder into `nodes/<name>/` and offers
-  to install its `requires`; `modulus add flow <name>` downloads a flow with the agents, prompts and
-  node types it uses, refusing to overwrite files that differ; `modulus search <text>`.
-- **Index:** a static JSON index (a Git repository or a bucket) of `{name, kind, version, description,
-  url, sha256}`; packages are tarballs. `modulus.lock` records what was added, from where, with hashes.
-- **Trust:** nodes are code. Show the source and `requires` before installing.
-- **Editor:** a "Browse" tab in the library, with Add buttons.
+**Still to come:**
 
-**Touches:** new `cli/commands/add.py`, `core/nodes/__init__.py` (engine version checks), `library.js`.
+- **Hosted registry:** git and HTTPS registry backends (the `Registry` interface in `packs.py` is
+  already shaped for them) and a default hosted registry.
+- **Publishing and discovery:** `modulus publish` and `modulus search <text>`.
+- **Editor:** a "Browse" tab in the library, with Install buttons.
 
 ### Skills: what's left
 

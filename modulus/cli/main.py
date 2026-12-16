@@ -111,6 +111,20 @@ def verify(online: bool = typer.Option(False, help="Also check that Ollama serve
     if not commands.verify(online):
         raise typer.Exit(1)
 
+
+@app.command()
+def install(pack: str | None = typer.Argument(None, help="Pack name, optionally with @version (default: install all from modulus.lock)")) -> None:
+    """Install a pack into packs/<name>/, or restore all packs pinned in modulus.lock."""
+    if not commands.install(pack):
+        raise typer.Exit(1)
+
+
+@app.command()
+def remove(name: str = typer.Argument(..., help="Pack name to remove")) -> None:
+    """Remove an installed pack from packs/<name>/, modulus.toml and modulus.lock."""
+    if not commands.remove(name):
+        raise typer.Exit(1)
+
 @app.command()
 def plan() -> None:
     """[Experimental] Show planned changes to project resources (state tracking is not yet implemented)."""

@@ -10,7 +10,9 @@ Every command works on the project in the current folder when it has a `modulus.
 | `modulus example <folder>` | Create a project in a folder, with a working example: a researcher, analyst and verifier in a loop, served on port 8080. |
 | `modulus new <name>` | Add an empty deployment to the project (`--description` for its one-line summary). |
 | `modulus config [deployment]` | Edit a deployment, its flows and agents as node graphs in the browser. `--all` shows every file; `--port`, `--no-open`, `--host`, `--allow-host`. See [the editor](editor.md). |
-| `modulus verify` | Check every agent, flow, deployment and skill, with one sentence per problem naming the file and the fix. `--online` also checks that Ollama servers are reachable and their models pulled. |
+| `modulus verify` | Check every agent, flow, deployment, pack and skill, with one sentence per problem naming the file and the fix. `--online` also checks that Ollama servers are reachable and their models pulled. |
+| `modulus install [pack]` | Install a pack (`<name>` or `<name>@<version>`) from the configured registry into `packs/<name>/`, updating `[packs]` in `modulus.toml` and `modulus.lock`. With no pack name, restore every pack pinned in `modulus.lock`. See [Packs](packs.md). |
+| `modulus remove <name>` | Remove an installed pack from `packs/<name>/`, `[packs]` in `modulus.toml`, and `modulus.lock`. |
 | `modulus show` | List the project's agents, flows and deployments. |
 
 ## Running
@@ -49,6 +51,7 @@ Every command works on the project in the current folder when it has a `modulus.
 | Variable | |
 | --- | --- |
 | `MODULUS_HOME` | The home project's folder (default `~/.modulus`). |
+| `MODULUS_REGISTRY` | Pack registry location (overrides `[pack_settings].registry` in `modulus.toml`). |
 | `CODE_WORKSPACE` | The folder the code agent works on, instead of the one it was started in. |
 | `CODE_TEST_COMMAND` | The code agent's test command, over `TEST_COMMAND` in `modulus.toml`. |
 | `MODULUS_TERMINAL_STATUS` | `0` stops the terminal chat from reporting its status to terminals like Rex. |

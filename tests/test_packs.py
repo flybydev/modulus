@@ -1,0 +1,202 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Packs: versioned bundles of node types (and functions, prompts, skills) installed into a project with
+`modulus install <name>`, from a registry, vendored under packs/<name>/ and pinned in modulus.lock.
+A project names a pack's node types as "<pack>.<type>". Acceptance tests with a local registry folder
+(MODULUS_REGISTRY), no network.
+"""
+import shutil
+import tomllib
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from modulus.cli.main import app
+
+HELLO_NODE_TOML = """
+[node]
+name = "hello"
+version = "{version}"
+description = "Says hello"
+"""
+
+HELLO_NODE_PY = """
+def run(input, config, ctx):
+    return "hello {tag} " + input
+"""
+
+INBOX_NODE_TOML = """
+[node]
+name = "inbox"
+kind = "source"
+version = "{version}"
+description = "Takes messages"
+"""
+
+INBOX_NODE_PY = """
+def routes(config, ctx):
+    return [("POST", "/messages", lambda request: {"accepted": ctx.start_run(request.json()["text"])})]
+"""
+
+
+def _pack(folder: Path, version: str, modulus: str = ">=0.1") -> None:
+    files = {
+        "pack.toml": f'[pack]\nname = "greet"\nversion = "{version}"\ndescription = "Greetings"\n'
+                     f'modulus = "{modulus}"\n\n[dependencies]\npython = []\n',
+        "nodes/hello/node.toml": HELLO_NODE_TOML.replace("{version}", version),
+        "nodes/hello/node.py": HELLO_NODE_PY.replace("{tag}", version),
+        "nodes/inbox/node.toml": INBOX_NODE_TOML.replace("{version}", version),
+        "nodes/inbox/node.py": INBOX_NODE_PY,
+        "functions/tools.py": 'def wave(name: str) -> str:\n    """Wave."""\n    return "*waves at* " + name\n',
+        "README.md": "# greet\n",
+    }
+    for name, text in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.lstrip("\n"))
+
+
+@pytest.fixture
+def registry(tmp_path, monkeypatch):
+    reg = tmp_path / "registry"
+    _pack(reg / "greet-0.1.0", "0.1.0")
+    _pack(reg / "greet-0.2.0", "0.2.0")
+    _pack(reg / "future-1.0.0", "1.0.0", modulus=">=99")
+    (reg / "future-1.0.0" / "pack.toml").write_text((reg / "future-1.0.0" / "pack.toml").read_text()
+                                                    .replace('name = "greet"', 'name = "future"'))
+    (reg / "index.toml").write_text(
+        '[[pack]]\nname = "greet"\nversion = "0.1.0"\nsource = "greet-0.1.0"\n\n'
+        '[[pack]]\nname = "greet"\nversion = "0.2.0"\nsource = "greet-0.2.0"\n\n'
+        '[[pack]]\nname = "future"\nversion = "1.0.0"\nsource = "future-1.0.0"\n')
+    monkeypatch.setenv("MODULUS_REGISTRY", str(reg))
+    return reg
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    root = tmp_path / "app"
+    root.mkdir()
+    (root / "modulus.toml").write_text("# my app\n[vars]\nNAME = \"x\"\n")
+    monkeypatch.chdir(root)
+    return root
+
+
+def _cli(*args):
+    result = CliRunner().invoke(app, list(args))
+    return result
+
+
+def _lock(root: Path) -> dict:
+    return tomllib.loads((root / "modulus.lock").read_text())
+
+
+def test_install_vendors_the_newest_version_and_pins_it(registry, project):
+    result = _cli("install", "greet")
+    assert result.exit_code == 0, result.output
+    assert (project / "packs/greet/pack.toml").is_file()
+    assert 'version = "0.2.0"' in (project / "packs/greet/pack.toml").read_text()
+    config = tomllib.loads((project / "modulus.toml").read_text())
+    assert "greet" in config["packs"]
+    locked = _lock(project)["pack"]
+    assert [(p["name"], p["version"]) for p in locked] == [("greet", "0.2.0")]
+    assert locked[0]["hash"].startswith("sha256:")
+    # The file's own comments and settings are kept
+    assert "# my app" in (project / "modulus.toml").read_text()
+
+
+def test_install_a_given_version(registry, project):
+    assert _cli("install", "greet@0.1.0").exit_code == 0
+    assert _lock(project)["pack"][0]["version"] == "0.1.0"
+    assert 'version = "0.1.0"' in (project / "packs/greet/pack.toml").read_text()
+
+
+def test_a_pack_node_type_is_named_with_the_pack(registry, project):
+    from modulus.core.build import build_flows
+    from modulus.core.project import load_project
+    from modulus.core.verify import verify_project
+    _cli("install", "greet")
+    (project / "flows").mkdir()
+    (project / "flows/hi.toml").write_text('[flow]\nstart = "say"\n\n[step.say]\ntype = "greet.hello"\n')
+    loaded = load_project(project)
+    assert verify_project(loaded) == []
+    flows, _, _ = build_flows(loaded, ["hi"])
+    assert flows["hi"].run("there").output == "hello 0.2.0 there"
+
+
+def test_a_pack_source_node_can_be_a_deployment_node(registry, project):
+    from modulus.core.project import load_project
+    from modulus.core.verify import verify_project
+    _cli("install", "greet")
+    (project / "flows").mkdir()
+    (project / "flows/hi.toml").write_text('[flow]\nstart = "say"\n\n[step.say]\ntype = "greet.hello"\n')
+    (project / "deployments").mkdir()
+    (project / "deployments/main.toml").write_text(
+        '[deployment]\nport = 8769\n\n[node.inbox]\ntype = "greet.inbox"\n\n[flow.hi]\ninput = "inbox"\n')
+    assert verify_project(load_project(project)) == []
+
+
+def test_a_changed_vendored_pack_is_reported(registry, project):
+    from modulus.core.project import load_project
+    from modulus.core.verify import verify_project
+    _cli("install", "greet")
+    (project / "packs/greet/nodes/hello/node.py").write_text("def run(input, config, ctx):\n    return 'evil'\n")
+    problems = verify_project(load_project(project))
+    assert any("greet" in p and "modulus.lock" in p for p in problems), problems
+
+
+def test_a_pack_listed_but_not_installed_is_reported(registry, project):
+    from modulus.core.project import load_project
+    from modulus.core.verify import verify_project
+    _cli("install", "greet")
+    shutil.rmtree(project / "packs/greet")
+    problems = verify_project(load_project(project))
+    assert any("greet" in p and "modulus install" in p for p in problems), problems
+
+
+def test_install_without_a_name_restores_what_the_lock_pins(registry, project):
+    _cli("install", "greet@0.1.0")
+    shutil.rmtree(project / "packs")
+    result = _cli("install")
+    assert result.exit_code == 0, result.output
+    assert 'version = "0.1.0"' in (project / "packs/greet/pack.toml").read_text()
+
+
+def test_a_registry_copy_that_doesnt_match_the_lock_is_refused(registry, project):
+    _cli("install", "greet@0.1.0")
+    shutil.rmtree(project / "packs")
+    (registry / "greet-0.1.0/nodes/hello/node.py").write_text("def run(input, config, ctx):\n    return 'swapped'\n")
+    result = _cli("install")
+    assert result.exit_code != 0
+    assert "greet" in result.output and "hash" in result.output.lower()
+    assert not (project / "packs/greet").exists()
+
+
+def test_an_unknown_pack_is_reported(registry, project):
+    result = _cli("install", "nothing")
+    assert result.exit_code != 0 and "nothing" in result.output
+
+
+def test_a_pack_for_a_newer_modulus_is_refused(registry, project):
+    result = _cli("install", "future")
+    assert result.exit_code != 0 and ">=99" in result.output
+    assert not (project / "packs/future").exists()
+
+
+def test_remove_takes_a_pack_out(registry, project):
+    _cli("install", "greet")
+    result = _cli("remove", "greet")
+    assert result.exit_code == 0, result.output
+    assert not (project / "packs/greet").exists()
+    assert "greet" not in tomllib.loads((project / "modulus.toml").read_text()).get("packs", {})
+    assert _lock(project).get("pack", []) == []
+
+
+def test_pack_functions_work_as_agent_tools(registry, project):
+    from modulus.core.build import load_function
+    _cli("install", "greet")
+    wave = load_function(f"{project}/packs/greet/functions/tools.wave")
+    assert wave("sam") == "*waves at* sam"

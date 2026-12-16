@@ -343,3 +343,60 @@ def write_blocks(text: str, blocks: list[dict[str, Any]], renames: list[dict[str
             _update(lines, block, b["values"], kind)
 
     return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def update_table(text: str, section: str, values: dict[str, Any]) -> str:
+    """
+    Update a single top-level [section] table in a TOML file while keeping all other sections,
+    comments, and formatting intact. If `values` is empty, the table is removed if present.
+    """
+    lines = text.splitlines()
+    kinds, headers = _scan(lines)
+    header_lines = sorted(headers)
+    target_idx = next((idx for idx, h in enumerate(header_lines) if headers[h] == [section]), None)
+
+    if target_idx is not None:
+        h = header_lines[target_idx]
+        boundary = header_lines[target_idx + 1] if target_idx + 1 < len(header_lines) else len(lines)
+        end = boundary
+        while end > h + 1:
+            if kinds[end - 1] == "blank":
+                end -= 1
+                continue
+            if kinds[end - 1] == "comment":
+                group = end
+                while group - 1 > h and kinds[group - 1] == "comment":
+                    group -= 1
+                if kinds[group - 1] == "blank":
+                    end = group
+                    continue
+            break
+        if not values:
+            del lines[h:end]
+            _collapse_blanks(lines, h)
+        else:
+            doc = tomlkit.parse("\n".join(lines[h:end]))
+            table = doc[section]
+            current = table.unwrap()
+            changed = False
+            for key in list(current):
+                if key not in values:
+                    del table[key]
+                    changed = True
+            for key, value in values.items():
+                if key not in current or current[key] != _plain(value):
+                    table[key] = to_item(value)
+                    changed = True
+            if changed:
+                lines[h:end] = tomlkit.dumps(doc).rstrip("\n").split("\n")
+    elif values:
+        body = tomlkit.document()
+        for key, value in values.items():
+            body[key] = to_item(value)
+        body_text = tomlkit.dumps(body).rstrip("\n")
+        new_lines = [header_text([section])] + (body_text.split("\n") if body_text else [])
+        if lines and lines[-1].strip():
+            new_lines.insert(0, "")
+        lines.extend(new_lines)
+
+    return "\n".join(lines).rstrip("\n") + "\n"

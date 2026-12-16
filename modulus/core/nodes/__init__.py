@@ -36,8 +36,9 @@ links to its file.
 Values like "@env:NAME" and "@var:NAME" are resolved first, as everywhere else in a project.
 
 Modulus ships its own node types in this package's builtin/ folder, in the same format, and a
-project can add more in nodes/<name>/. The format is also what a node repository would hand out:
-a folder to drop into nodes/, with `version` and `requires` (pip packages) in its manifest.
+project can add more in nodes/<name>/. Installed packs under packs/<pack>/nodes/<type>/ provide
+node types named "<pack>.<type>" (e.g. `type = "greet.hello"` in flow steps or deployment
+`[node.<name>]` blocks), while built-in and project node types keep their bare names.
 """
 import importlib.util
 import inspect
@@ -218,7 +219,8 @@ class NodeType:
         """node.py, loaded on first use."""
         if self._module is None:
             filename = self.entry.split(":", 1)[0]
-            spec = importlib.util.spec_from_file_location(f"modulus_node_{self.name}", self.folder / filename)
+            mod_name = f"modulus_node_{self.name.replace('.', '_')}"
+            spec = importlib.util.spec_from_file_location(mod_name, self.folder / filename)
             assert spec is not None and spec.loader is not None
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
@@ -399,22 +401,41 @@ def builtin_types() -> dict[str, NodeType]:
 
 
 def load_node_types(root: Path = Path(".")) -> NodeTypes:
-    """The built-in node types plus the project's nodes/<name>/ folders."""
+    """The built-in node types, the project's nodes/<name>/ folders, and installed packs' node types."""
     result = NodeTypes(builtin_types())
     folder = Path(root) / PROJECT_NODES_DIR
-    if not folder.is_dir():
-        return result
-    for sub in sorted(folder.iterdir()):
-        if not sub.is_dir() or sub.name.startswith((".", "_")):
-            continue
-        where = f"{PROJECT_NODES_DIR}/{sub.name}"
-        if sub.name in result.types:
-            result.errors[where] = f"'{sub.name}' is a built-in node type; give this one another name"
-            continue
-        try:
-            result.types[sub.name] = read_manifest(sub)
-        except ValueError as e:
-            result.errors[where] = str(e)
+    if folder.is_dir():
+        for sub in sorted(folder.iterdir()):
+            if not sub.is_dir() or sub.name.startswith((".", "_")):
+                continue
+            where = f"{PROJECT_NODES_DIR}/{sub.name}"
+            if sub.name in result.types:
+                result.errors[where] = f"'{sub.name}' is a built-in node type; give this one another name"
+                continue
+            try:
+                result.types[sub.name] = read_manifest(sub)
+            except ValueError as e:
+                result.errors[where] = str(e)
+
+    packs_dir = Path(root) / "packs"
+    if packs_dir.is_dir():
+        for pack in sorted(packs_dir.iterdir()):
+            if not pack.is_dir() or pack.name.startswith((".", "_")):
+                continue
+            pack_nodes = pack / PROJECT_NODES_DIR
+            if not pack_nodes.is_dir():
+                continue
+            for sub in sorted(pack_nodes.iterdir()):
+                if not sub.is_dir() or sub.name.startswith((".", "_")):
+                    continue
+                where = f"packs/{pack.name}/{PROJECT_NODES_DIR}/{sub.name}"
+                try:
+                    nt = read_manifest(sub)
+                    qualified = f"{pack.name}.{nt.name}"
+                    nt.name = qualified
+                    result.types[qualified] = nt
+                except ValueError as e:
+                    result.errors[where] = str(e)
     return result
 
 
