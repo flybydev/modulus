@@ -4,6 +4,7 @@
 
 from .apply import apply
 from .attach import attach
+from .budget import budget
 from .code import code
 from .config import config
 from .destroy import destroy
@@ -23,6 +24,7 @@ from .verify import verify
 __all__ = [
     "apply",
     "attach",
+    "budget",
     "code",
     "config",
     "destroy",

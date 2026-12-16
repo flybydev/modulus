@@ -308,6 +308,41 @@ class RunStore:
             return None
         return RunRecord(name, data, self.store)
 
+    def claim_budget_wait(self, run_id: str) -> RunRecord | None:
+        """
+        Atomically claim a run waiting on the monthly budget: mark it running and clear its wait.
+        Returns the updated RunRecord, or None if the run is no longer waiting on the budget or
+        another process claimed it first.
+        """
+        name = f"{self.prefix}{run_id}.json"
+        entry = self.store.get(name)
+        if entry is None:
+            return None
+        try:
+            data = json.loads(entry.data.decode("utf-8"))
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        wait = data.get("wait")
+        if (
+            data.get("status") != "waiting"
+            or not isinstance(wait, dict)
+            or wait.get("kind") != "budget"
+        ):
+            return None
+        data["status"] = "running"
+        data["pid"] = os.getpid()
+        data["error"] = None
+        data["updated"] = time.time()
+        data.pop("wait", None)
+        payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
+        try:
+            self.store.put(name, payload, if_generation=entry.generation)
+        except Conflict:
+            return None
+        return RunRecord(name, data, self.store)
+
     def stop_waiting(self, run_id: str | None = None) -> builtins.list[str]:
         """Mark waiting run(s) as stopped ("paused") and clear their wait. Returns stopped run IDs."""
         from modulus.core import locks

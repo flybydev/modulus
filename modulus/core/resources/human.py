@@ -83,7 +83,12 @@ class Waiting(Exception):
         self.step = step
         self.kind = kind
         self.lock = lock
-        msg = f"waiting for lock {lock!r}" if kind == "lock" else f"waiting for answer to {question!r}"
+        if kind == "lock":
+            msg = f"waiting for lock {lock!r}"
+        elif kind == "budget":
+            msg = "waiting for monthly budget"
+        else:
+            msg = f"waiting for answer to {question!r}"
         super().__init__(msg)
 
 

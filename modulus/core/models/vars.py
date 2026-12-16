@@ -16,3 +16,5 @@ class VarsConfig:
     profiles: dict[str, dict[str, str]] = field(default_factory=dict)
     # [state]: where durable state lives (backend = "local" or "memory")
     state: dict[str, Any] = field(default_factory=dict)
+    # [budget]: monthly spend cap (monthly = dollars, warn_at = fraction between 0 and 1)
+    budget: dict[str, Any] = field(default_factory=dict)

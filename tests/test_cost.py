@@ -163,3 +163,61 @@ def test_budget_zero_charge_and_boundary():
     assert parent.exceeded() is None
     parent.charge(0.5)
     assert parent.exceeded() is parent
+
+
+def test_monthly_budget_record_charge_idempotent_and_high_water_mark(tmp_path):
+    from modulus.core.budget import BudgetConfig, get_spend, record_charge
+    from modulus.core.state import open_state
+
+    store = open_state(tmp_path, {"backend": "memory"})
+    cfg = BudgetConfig(monthly=1.0, warn_at=0.8)
+
+    # First charge for step round 1: under warn_at
+    spent, warned = record_charge(store, "run1:main:step1:1", 0.50, config=cfg, month="2026-12")
+    assert spent == 0.50 and warned is False
+
+    # Re-submitting the same or smaller amount is idempotent
+    spent, warned = record_charge(store, "run1:main:step1:1", 0.50, config=cfg, month="2026-12")
+    assert spent == 0.50 and warned is False
+    spent, warned = record_charge(store, "run1:main:step1:1", 0.40, config=cfg, month="2026-12")
+    assert spent == 0.50 and warned is False
+
+    # Resumed step round 1 incurs additional spend: high-water mark updates and crosses warn_at
+    spent, warned = record_charge(store, "run1:main:step1:1", 0.85, config=cfg, month="2026-12")
+    assert spent == 0.85 and warned is True
+    assert get_spend(store, month="2026-12") == 0.85
+
+    # Further increase doesn't warn a second time in the same month
+    spent, warned = record_charge(store, "run1:main:step1:1", 0.95, config=cfg, month="2026-12")
+    assert spent == 0.95 and warned is False
+
+
+def test_monthly_budget_subflow_scope_charges_each_invocation(tmp_path):
+    from modulus.core.budget import budget_context, budget_scope, charge_step_budget, get_spend
+    from modulus.core.state import open_state
+
+    (tmp_path / "modulus.toml").write_text("[budget]\nmonthly = 10.0\n", encoding="utf-8")
+    store = open_state(tmp_path, {"backend": "memory"})
+
+    with budget_context(tmp_path, store, "run1"):
+        with budget_scope("call_a#1"):
+            charge_step_budget("sub", "work", 1, 0.30)
+        with budget_scope("call_b#1"):
+            charge_step_budget("sub", "work", 1, 0.30)
+        with budget_scope("call_a#2"):
+            charge_step_budget("sub", "work", 1, 0.30)
+        # Re-running the exact same scope and round is still idempotent
+        with budget_scope("call_a#2"):
+            charge_step_budget("sub", "work", 1, 0.30)
+
+    assert get_spend(store) == 0.90
+
+
+def test_monthly_budget_notify_falls_back_to_stderr_without_sink(tmp_path, capsys):
+    from modulus.core.models.deployment import DeploymentConfig
+    from modulus.core.resources.deployment import Deployment
+
+    dep = Deployment(DeploymentConfig(name="d", nodes={}), flows={}, root=tmp_path)
+    dep._notify_sinks([], None, "Monthly budget is spent.")
+    err = capsys.readouterr().err
+    assert "[modulus] warning: Monthly budget is spent." in err

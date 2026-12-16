@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from modulus.core.budget import budget_scope, charge_step_budget, check_step_budget
 from modulus.core.crash import scrub_value
 from modulus.core.invariants import invariant
 from modulus.core.locks import step_lock
@@ -307,6 +308,7 @@ class Flow:
                 else nullcontext()
             )
             try:
+                check_step_budget(name)
                 with lock_cm:
                     while True:
                         attempts += 1
@@ -322,10 +324,11 @@ class Flow:
                                 if step.params.get("keep_context") and ran.last_conversation is not None:
                                     conversations[name] = ran.last_conversation
                             elif step.is_flow:
-                                reply = self._run_subflow(step, input_text, inbox, last_output, session_id, query,
-                                                          watched, cancel, depth, entry,
-                                                          checkpoint.child(name) if checkpoint is not None else None,
-                                                          budget)
+                                with budget_scope(f"{name}#{entry['round']}"):
+                                    reply = self._run_subflow(step, input_text, inbox, last_output, session_id, query,
+                                                              watched, cancel, depth, entry,
+                                                              checkpoint.child(name) if checkpoint is not None else None,
+                                                              budget)
                             else:
                                 reply = self._run_node(step, input_text, inbox, last_output, session_id, emit_one, where, cancel)
                             break
@@ -366,6 +369,7 @@ class Flow:
                 entry["tokens"] = token_totals(ran.last_turns, ran.llm)
                 if ran.last_cost:
                     entry["cost"] = round(ran.last_cost, 6)
+                    charge_step_budget(self.name, name, entry["round"], ran.last_cost)
             entry["elapsed"] = round(time.monotonic() - started, 3)
             return {"name": name, "step": step, "agent": ran, "shared_agent": agent if ran is not None else None,
                     "where": where, "entry": entry, "reply": reply, "failure": failure}
