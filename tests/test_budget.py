@@ -225,3 +225,54 @@ def test_a_bad_budget_is_reported_by_verify(tmp_path, monkeypatch):
     root = _project(tmp_path, '\n[budget]\nmonthly = "lots"\n')
     problems = verify_project(load_project(root))
     assert any("[budget]" in p and "monthly" in p for p in problems), problems
+
+
+def test_runtime_warns_once_for_unpriced_model_with_max_cost(capsys):
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.llm import prices
+    from tests.fakes import ScriptedLLM
+
+    prices._warned_unpriced.discard("scripted")
+    llm = ScriptedLLM(["ok", "ok"])
+    agent = Agent("a", llm, max_cost=1.0)
+    agent.message("first")
+    agent.message("second")
+    out = capsys.readouterr().out
+    expected = "[modulus] warning: scripted has no price, so budgets count its calls as free: add it to [prices]"
+    assert out.count(expected) == 1
+
+
+def test_runtime_does_not_warn_without_budget_or_max_cost(capsys):
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.llm import prices
+    from tests.fakes import ScriptedLLM
+
+    prices._warned_unpriced.discard("scripted")
+    llm = ScriptedLLM(["ok"])
+    Agent("a", llm).message("hi")
+    assert "has no price" not in capsys.readouterr().out
+
+
+def test_verify_skips_unresolved_var_and_accepts_llm_prices(tmp_path):
+    from modulus.core.verify import verify_project
+
+    (tmp_path / "modulus.toml").write_text("[vars]\n\n[budget]\nmonthly = 10.0\n")
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "a.toml").write_text(
+        '[agent]\nllm = "m"\n\n[provider.local]\ntype = "ollama"\n\n'
+        '[llm.m]\nprovider = "local"\nmodel = "@var:MISSING_MODEL"\n'
+    )
+    (tmp_path / "agents" / "b.toml").write_text(
+        '[agent]\nllm = "m"\n\n[provider.local]\ntype = "ollama"\n\n'
+        '[llm.m]\nprovider = "local"\nmodel = "custom-local"\nprice_input = 0.0\nprice_output = 0.0\n'
+    )
+    problems = verify_project(load_project(tmp_path))
+    assert not any("has no price" in p for p in problems), problems
+
+
+def test_pack_sections_produce_no_stdout_or_stderr_warning(tmp_path, capsys):
+    (tmp_path / "modulus.toml").write_text('[vars]\n\n[packs]\nhelper = "^0.1"\n\n[pack_settings]\nregistry = "/x"\n')
+    load_project(tmp_path)
+    captured = capsys.readouterr()
+    assert "unknown section" not in captured.out
+    assert "unknown section" not in captured.err

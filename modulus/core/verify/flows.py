@@ -14,9 +14,10 @@ from modulus.core.nodes.text import check_template
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import Project, relative_path
 from modulus.core.resources.flow import edge_targets, starts_of
+from modulus.core.resources.llm.prices import price_for
 from modulus.core.state import BACKENDS
 from modulus.core.verify.agents import verify_agent_file, verify_agent_tools, verify_hooks, verify_skills
-from modulus.core.verify.resources import function_problem, one_of, positive_number
+from modulus.core.verify.resources import function_problem, one_of, positive_number, unresolved
 
 
 def verify_condition(condition, where: str) -> Iterator[str]:
@@ -309,6 +310,35 @@ def verify_deployment(deployment, project: Project, node_types=None) -> Iterator
             yield f"flow.{node.name} feeds back into itself; to repeat agents, use a loop inside the flow"
 
 
+def _budgeted_agents(project: Project) -> set[str]:
+    """Agents whose calls count toward a [budget] or a flow's max_cost."""
+    if project.vars.budget:
+        return set(project.agents)
+    flows_to_walk = [name for name, flow in project.flows.items() if flow.params.get("max_cost") is not None]
+    seen_flows: set[str] = set()
+    agents: set[str] = set()
+    while flows_to_walk:
+        fname = flows_to_walk.pop()
+        if fname in seen_flows or fname not in project.flows:
+            continue
+        seen_flows.add(fname)
+        for step in project.flows[fname].steps.values():
+            if step.agent and step.agent in project.agents:
+                agents.add(step.agent)
+            if step.flow and step.flow not in seen_flows:
+                flows_to_walk.append(step.flow)
+    # Also include sub-agents invoked via agent tools from those agents
+    queue = list(agents)
+    while queue:
+        aname = queue.pop()
+        for tool in project.agents[aname].get("tool", {}).values():
+            target = tool.params.get("agent") if tool.type == "agent" else None
+            if isinstance(target, str) and target in project.agents and target not in agents:
+                agents.add(target)
+                queue.append(target)
+    return agents
+
+
 def verify_project(project: Project) -> list[str]:
     """Every problem in the project, each starting with the file it's in."""
     problems = [f"{path}: {error}" for path, error in project.errors.items()]
@@ -362,6 +392,20 @@ def verify_project(project: Project) -> list[str]:
                 problems.append(f"nodes/{nt.name}/node.py: {e}")
     for name, flow in project.flows.items():
         problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project, node_types)]
+    for name in sorted(_budgeted_agents(project)):
+        blocks = project.agents[name]
+        where = relative_path("agent", name)
+        seen_models: set[str] = set()
+        for llm_cfg in blocks.get("llm", {}).values():
+            model = llm_cfg.model
+            if not model or unresolved(model) or model in seen_models:
+                continue
+            if price_for(model, llm_cfg.params, project.vars.prices) is None:
+                seen_models.add(model)
+                problems.append(
+                    f"{where}: model '{model}' has no price, so budgets will count its calls as free; "
+                    f"add it to [prices] in modulus.toml"
+                )
     ports: dict[int, str] = {}
     for name, deployment in project.deployments.items():
         problems += [f"{relative_path('deployment', name)}: {p}" for p in verify_deployment(deployment, project, node_types)]

@@ -195,6 +195,12 @@ def budget_scope(segment: str) -> Iterator[None]:
         _budget_ctx.reset(token)
 
 
+def has_active_budget() -> bool:
+    """Whether the current run is inside a monthly project [budget]."""
+    ctx = _budget_ctx.get()
+    return ctx is not None and load_budget_config(ctx.root) is not None
+
+
 def check_step_budget(step_name: str) -> None:
     """Before a flow step starts, raise `Waiting(kind='budget')` if the month's spend is at or over the cap."""
     ctx = _budget_ctx.get()

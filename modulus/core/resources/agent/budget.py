@@ -45,6 +45,15 @@ class Budget:
                 lambda parent=parent: f"parent={parent.spent}, child={self.spent}",
             )
 
+    def has_limit(self) -> bool:
+        """Whether this budget or any enclosing budget has a max_cost limit."""
+        budget: Budget | None = self
+        while budget is not None:
+            if budget.limit is not None:
+                return True
+            budget = budget.parent
+        return False
+
     def exceeded(self) -> Optional["Budget"]:
         """The innermost budget that's used up, or None."""
         budget = self

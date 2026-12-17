@@ -12,9 +12,12 @@ Prices change: set them in modulus.toml when these are out of date, or for a mod
     [prices]
     "gemini-3.5-flash" = { input = 0.5, output = 3.0, cached_input = 0.05 }
 """
+import threading
 from typing import Any
 
 PRICE_KEYS = ("input", "output", "cached_input", "cache_write")
+_warned_unpriced: set[str] = set()
+_warned_lock = threading.Lock()
 
 # Anthropic's first-party prices (October 2026). Cache writes are the 5-minute rate, 1.25x input; cache reads
 # are Anthropic's published rate where it gives one, else 0.1x input. Claude on Vertex AI or Bedrock is
@@ -60,3 +63,14 @@ def money(dollars: float | None) -> str:
     if dollars is None:
         return "?"
     return f"${dollars:.4f}" if dollars < 0.1 else f"${dollars:.2f}"
+
+
+def warn_unpriced(model: str) -> None:
+    """Print a one-time warning when a budgeted run calls a model with no price."""
+    if not model:
+        return
+    with _warned_lock:
+        if model in _warned_unpriced:
+            return
+        _warned_unpriced.add(model)
+    print(f"[modulus] warning: {model} has no price, so budgets count its calls as free: add it to [prices]")

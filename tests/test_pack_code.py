@@ -36,7 +36,11 @@ def app_project(tmp_path, monkeypatch, repo):
     """An application project that installs the code pack and builds on `repo` (the product)."""
     root = tmp_path / "app"
     root.mkdir()
-    (root / "modulus.toml").write_text(f'[vars]\nPRODUCT_DIR = "{repo}"\nCODE_APPROVALS = "allow"\n')
+    (root / "modulus.toml").write_text(
+        f'[vars]\nPRODUCT_DIR = "{repo}"\nCODE_APPROVALS = "allow"\n\n'
+        '[prices]\n"gemini-4-hydrogen" = { input = 1.0, output = 2.0 }\n'
+        '"gemini-4-carbon" = { input = 2.0, output = 4.0 }\n'
+    )
     (root / "flows").mkdir()
     (root / "flows/own.toml").write_text(
         '[flow]\nstart = "build"\n\n[step.build]\nflow = "code.code"\nworkspace = "@var:PRODUCT_DIR"\n')

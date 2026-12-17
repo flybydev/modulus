@@ -445,9 +445,10 @@ class TomlParser:
         from modulus.core.resources.llm.prices import PRICE_KEYS
 
         doc = parse(text).unwrap()
+        known_sections = ("vars", "prices", "setup", "profile", "state", "budget", "packs", "pack_settings")
         for section in doc:
-            if section not in ("vars", "prices", "setup", "profile", "state", "budget"):
-                _warn_unknown(section, ("vars", "prices", "setup", "profile", "state", "budget"), path)
+            if section not in known_sections:
+                _warn_unknown(section, known_sections, path)
         config = self.parse_vars_block(doc.get("vars", {}))
         state = doc.get("state", {})
         if not isinstance(state, dict):

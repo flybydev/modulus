@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from modulus.core.budget import has_active_budget
 from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.invariants import invariant
 from modulus.core.resources.agent.budget import Budget
@@ -31,7 +32,7 @@ from modulus.core.resources.llm.messages import (
     message_from_dict,
     message_to_dict,
 )
-from modulus.core.resources.llm.prices import cost, money
+from modulus.core.resources.llm.prices import cost, money, warn_unpriced
 from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, Turn, VectorMemory
 from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
 
@@ -778,15 +779,26 @@ class Agent:
         finally:
             if touch is not None:
                 touch("processing")
-        dollars = cost(getattr(self.compact_llm, "price", None), response.input_tokens, response.output_tokens,
-                       response.cached_input_tokens, response.cache_write_tokens)
+        dollars = self._record_call_cost(self.compact_llm, response)
         if dollars:
-            self.budget.charge(dollars)
             if self.on_event:
                 self.on_event({"event": "turn_done", "turn": len(self.last_turns), "max": 0, "elapsed": 0,
                                "input_tokens": response.input_tokens, "output_tokens": response.output_tokens,
                                "cost": dollars, "text": None, "tools": []})
         return response.text.strip()
+
+    def _record_call_cost(self, llm: Any, response: Any) -> float | None:
+        price = getattr(llm, "price", None)
+        if price is None and (self.budget.has_limit() or has_active_budget()):
+            get_model = getattr(llm, "get_model", None)
+            model = get_model() if callable(get_model) else getattr(llm, "model", "")
+            if isinstance(model, str) and model:
+                warn_unpriced(model)
+        dollars = cost(price, response.input_tokens, response.output_tokens,
+                       response.cached_input_tokens, response.cache_write_tokens)
+        if dollars:
+            self.budget.charge(dollars)
+        return dollars
 
     @property
     def last_cost(self) -> float:
@@ -1030,10 +1042,7 @@ class Agent:
             if response.thinking:
                 self.last_thinking.append(response.thinking)
             self.last_stop_reason = response.stop_reason
-            dollars = cost(getattr(llm, "price", None), response.input_tokens, response.output_tokens,
-                           response.cached_input_tokens, response.cache_write_tokens)
-            if dollars:
-                self.budget.charge(dollars)
+            dollars = self._record_call_cost(llm, response)
             turn.update(elapsed=round(time.monotonic() - started, 3), input_tokens=response.input_tokens,
                         output_tokens=response.output_tokens, cached_input_tokens=response.cached_input_tokens,
                         cache_write_tokens=response.cache_write_tokens, cost=dollars)
@@ -1067,10 +1076,7 @@ class Agent:
                 call["cancel"] = effective_cancel
             response = run_guarded(lambda: self.llm.chat(history, system=self._system_for(self.llm, system), tools=tool_specs or None, **call))
             touch("processing")
-            dollars = cost(getattr(self.llm, "price", None), response.input_tokens, response.output_tokens,
-                           response.cached_input_tokens, response.cache_write_tokens)
-            if dollars:
-                self.budget.charge(dollars)
+            dollars = self._record_call_cost(self.llm, response)
             emit({"event": "turn_done", "turn": len(self.last_turns), "max": max_turns, "elapsed": 0,
                   "input_tokens": None, "output_tokens": response.output_tokens, "context": context,
                   "cost": dollars, "text": None, "tools": []})
