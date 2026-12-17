@@ -29,6 +29,10 @@ DEFAULT_PRICES: dict[str, dict[str, float]] = {
     "claude-sonnet-5-5": {"input": 2.0, "output": 10.0, "cached_input": 0.20, "cache_write": 2.5},
     "claude-sonnet-5": {"input": 2.0, "output": 10.0, "cached_input": 0.20, "cache_write": 2.5},
     "claude-haiku-5-5": {"input": 0.10, "output": 0.50, "cached_input": 0.01, "cache_write": 0.125},
+    # Gemini 4 prices from the home project's modulus.toml; check against Vertex AI's pricing page.
+    "gemini-4-hydrogen": {"input": 1.50, "output": 7.50},
+    "gemini-4-neon": {"input": 3.00, "output": 15.00},
+    "gemini-4-carbon": {"input": 4.00, "output": 20.00},
 }
 
 
