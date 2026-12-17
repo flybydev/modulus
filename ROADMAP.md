@@ -163,7 +163,7 @@ node naming, and `modulus verify` checks (`modulus/core/packs.py`, `modulus/cli/
 - **Hosted registry:** git and HTTPS registry backends (the `Registry` interface in `packs.py` is
   already shaped for them) and a default hosted registry.
 - **Publishing and discovery:** `modulus publish` and `modulus search <text>`.
-- **Editor:** a "Browse" tab in the library, with Install buttons.
+- **Editor:** a "Browse" tab in the library, with Install buttons, and showing/editing pack agents and flows (the editor currently ignores pack agents and flows).
 
 ### Skills: what's left
 

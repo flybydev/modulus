@@ -235,3 +235,15 @@ def check(config):   # optional: extra checks for `modulus verify`
 ```
 
 The editor builds the step's form from the manifest, and `modulus verify` checks each step's settings against it. `run` returns text (anything else is sent on as JSON) and raises to fail the step: `NodeError` for errors that explain themselves (`retry=False` when trying again can't help); anything else is shown with its traceback. `ctx` has `step`, `flow`, `request`, `inputs` (`(step, text)` pairs), `outputs`, `session_id`, `vars`, `timeout`, `render(template)`, `path(relative)` (a path inside the project), `log(text)` and `stopped()`. The built-in types live in `modulus/core/nodes/builtin/` in the same format, so they double as examples. `modulus apply` picks up changes to a node's code without a restart.
+
+### Subflows from packs
+
+A flow step can run a flow installed from a pack by naming it `<pack>.<flow>`:
+
+```toml
+[step.build]
+flow = "helper.greet"
+next = ["finish"]
+```
+
+A deployment's `[flow.<name>]` node can run a pack flow the same way (`flow = "helper.greet"`). The pack's own agents, prompts, functions and `[vars]` defaults are loaded automatically, and your project's `modulus.toml` `[vars]` override the pack's defaults. See [Packs](packs.md).

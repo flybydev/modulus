@@ -45,23 +45,38 @@ any pack whose registry copy does not match the locked hash.
 - **Node types:** a pack's node types are named `<pack>.<type>` in flow steps (`type = "greet.hello"`)
   and deployment `[node.<name>]` blocks (`type = "greet.inbox"`). Built-in and project node types
   keep their bare names.
+- **Agents and flows:** a pack's `agents/<name>.toml` and `flows/<name>.toml` load as `<pack>.<name>`.
+  Run a pack flow as a subflow in a project flow (`flow = "greet.welcome"`) or from a deployment
+  (`[flow.main] flow = "greet.welcome"`). Inside the pack's own files, bare names (`agent = "greeter"`,
+  `flow = "other"`) refer to the pack's own agents and flows, and relative paths (`functions/...`,
+  `@file:prompts/...`, `context`, `turn_context`, `skill_dirs`) resolve inside `packs/<pack>/`
+  (paths that escape the pack folder are rejected by `modulus verify`).
+- **Defaults (`[vars]`):** `pack.toml` may define a `[vars]` table of defaults. When resolving
+  `@var:NAME` in a pack's files, the project's `modulus.toml` `[vars]` (and active profile) win,
+  then the pack's `[vars]`, then the environment.
 - **Functions:** reference pack functions by path as usual (`packs/<name>/functions/<file>.<fn>`).
 
 ## Writing a pack
 
-A pack is a folder with a `pack.toml` manifest and any combination of `nodes/<type>/`, `functions/`,
-`prompts/`, `skills/`, and `README.md`:
+A pack is a folder with a `pack.toml` manifest and any combination of `agents/`, `flows/`,
+`nodes/<type>/`, `functions/`, `prompts/`, `skills/`, and `README.md`:
 
 ```
 greet/
   pack.toml
   README.md
+  agents/
+    greeter.toml
+  flows/
+    welcome.toml
   nodes/
     hello/
       node.toml
       node.py
   functions/
     tools.py
+  prompts/
+    greeter.md
 ```
 
 `pack.toml` describes the pack:
@@ -70,11 +85,14 @@ greet/
 [pack]
 name = "greet"
 version = "0.2.0"
-description = "Greeting node types and tools"
+description = "Greeting node types, agents and flows"
 modulus = ">=0.22"
 
 [dependencies]
 python = []
+
+[vars]
+GREET_MODEL = "claude-sonnet-4-6"
 
 [env]
 GREET_TOKEN = "API token for the greeting service"
@@ -86,6 +104,8 @@ network = ["api.example.com"]
 - `[pack]` requires `name` and `version` (SemVer), and accepts `description` and `modulus` (a
   SemVer range such as `">=0.22"` or `"^0.4"`).
 - `[dependencies].python` is a list of pip requirement strings.
+- `[vars]` provides default values for `@var:NAME` references in the pack's agents and flows; a
+  project overrides any of them in its own `modulus.toml` `[vars]` (or active profile).
 - `[env]` and `[permissions]` are optional; unknown keys are kept and ignored.
 
 ## Registry index format

@@ -204,6 +204,7 @@ class PackManifest:
     python: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     permissions: dict[str, Any] = field(default_factory=dict)
+    vars: dict[str, Any] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -235,7 +236,11 @@ def read_pack_manifest(folder: Path) -> PackManifest:
     env: dict[str, Any] = raw_env if isinstance(raw_env, dict) else {}
     raw_permissions = data.get("permissions")
     permissions: dict[str, Any] = raw_permissions if isinstance(raw_permissions, dict) else {}
-    known_top = {"pack", "dependencies", "env", "permissions"}
+    raw_vars = data.get("vars")
+    if raw_vars is not None and not isinstance(raw_vars, dict):
+        raise PackError(f"{path}: [vars] must be a table")
+    pack_vars: dict[str, Any] = {str(k): v for k, v in raw_vars.items()} if isinstance(raw_vars, dict) else {}
+    known_top = {"pack", "dependencies", "env", "permissions", "vars"}
     extra = {k: v for k, v in data.items() if k not in known_top}
     return PackManifest(
         name=name.strip(),
@@ -245,6 +250,7 @@ def read_pack_manifest(folder: Path) -> PackManifest:
         python=[str(r) for r in raw_python],
         env={str(k): str(v) for k, v in env.items()},
         permissions={str(k): v for k, v in permissions.items()},
+        vars=pack_vars,
         extra=extra,
     )
 

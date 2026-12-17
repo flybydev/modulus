@@ -475,6 +475,6 @@ def build_flows(project, flow_names: Iterable[str], reuse_memories: dict[str, di
     for flow_name in flow_names:
         if flow_name not in project.flows:
             raise ValueError(f"No flow named '{flow_name}' (flows/{flow_name}.toml)")
-        flows[flow_name] = Flow(project.flows[flow_name], agents, node_types, project.root, project.vars.values,
-                                flows=flows)
+        flows[flow_name] = Flow(project.flows[flow_name], agents, node_types, project.root,
+                                project.vars_for(flow_name).values, flows=flows)
     return flows, agents, memories
