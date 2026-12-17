@@ -132,6 +132,17 @@ def remove(name: str = typer.Argument(..., help="Pack name to remove")) -> None:
     if not commands.remove(name):
         raise typer.Exit(1)
 
+
+pack_app = typer.Typer(help="Manage and configure installed packs.")
+app.add_typer(pack_app, name="pack")
+
+
+@pack_app.command("setup")
+def pack_setup_cmd(name: str = typer.Argument(..., help="Installed pack name")) -> None:
+    """Run an installed pack's setup hook (packs/<name>/setup.py)."""
+    if not commands.pack_setup(name):
+        raise typer.Exit(1)
+
 @app.command()
 def plan() -> None:
     """[Experimental] Show planned changes to project resources (state tracking is not yet implemented)."""

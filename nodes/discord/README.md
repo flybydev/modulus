@@ -44,20 +44,11 @@ export DISCORD_BOT_TOKEN="..."
 MODULUS_REGISTRY=/path/to/modulus/nodes modulus install discord
 ```
 
-6. Run the pack's setup script to register your configured slash commands and print the
+6. Run the pack's setup hook to register your configured slash commands and print the
    Interactions Endpoint URL path and bot invite link:
 
 ```bash
-python -c '
-from pathlib import Path
-import importlib.util
-from modulus.core.project import load_project
-
-spec = importlib.util.spec_from_file_location("discord_setup", "packs/discord/setup.py")
-mod = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(mod)
-mod.setup(load_project(Path(".")), print)
-'
+modulus pack setup discord
 ```
 
 7. Open the printed invite URL to add the bot to your server with the required scopes (`bot`,

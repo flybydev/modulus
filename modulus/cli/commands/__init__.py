@@ -12,7 +12,7 @@ from .eval import eval_command
 from .flow import flow
 from .init import create_example, init_home
 from .new import new_deployment
-from .packs import install, remove
+from .packs import install, pack_setup, remove
 from .plan import plan
 from .run import run
 from .runs import replay, resume, runs
@@ -34,6 +34,7 @@ __all__ = [
     "init_home",
     "install",
     "new_deployment",
+    "pack_setup",
     "plan",
     "remove",
     "replay",

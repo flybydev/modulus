@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -22,11 +23,22 @@ _SPEC.loader.exec_module(_api)
 _BOT_PERMISSIONS = (1 << 11) | (1 << 16) | (1 << 35) | (1 << 38)
 
 
-def _resolve_var(value: Any, vars_map: dict[str, Any]) -> str:
+def _resolve_value(value: Any, project: Any) -> str:
     text = str(value or "").strip()
-    if text.startswith("@var:"):
-        return str(vars_map.get(text[5:], "")).strip()
-    return text
+    if not text:
+        return ""
+    vars_config = getattr(project, "vars", None)
+    try:
+        from modulus.core.build import resolve_value
+        config_data = {"vars": {"vars": vars_config}} if vars_config is not None else {}
+        return str(resolve_value(text, config_data) or "").strip()
+    except ImportError:
+        if text.startswith("@env:"):
+            return os.environ.get(text[5:], "").strip()
+        if text.startswith("@var:"):
+            vars_map = dict(getattr(vars_config, "values", {}) or {})
+            return str(vars_map.get(text[5:], "")).strip()
+        return text
 
 
 def _build_commands(params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -78,7 +90,6 @@ def _build_commands(params: dict[str, Any]) -> list[dict[str, Any]]:
 def setup(project: Any, log: Callable[[str], Any] = print) -> None:
     """Register Discord commands for every discord.interactions node in the project."""
     app_id = _api.application_id()
-    vars_map = dict(getattr(getattr(project, "vars", None), "values", {}) or {})
     deployments = getattr(project, "deployments", None) or {}
 
     found = False
@@ -89,7 +100,7 @@ def setup(project: Any, log: Callable[[str], Any] = print) -> None:
                 continue
             found = True
             params = getattr(node, "params", None) or {}
-            guild_id = _resolve_var(params.get("guild_id"), vars_map)
+            guild_id = _resolve_value(params.get("guild_id"), project)
             commands = _build_commands(params)
             if guild_id:
                 path = f"/applications/{app_id}/guilds/{guild_id}/commands"

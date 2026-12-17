@@ -20,6 +20,7 @@ Then install a pack into your project:
 modulus install greet          # newest compatible version
 modulus install greet@0.1.0    # exact version
 modulus install                # restore every pack pinned in modulus.lock
+modulus pack setup greet       # run packs/greet/setup.py (if the pack has one)
 modulus remove greet           # delete packs/greet/, its [packs] entry and its lock entry
 ```
 
@@ -59,12 +60,13 @@ any pack whose registry copy does not match the locked hash.
 ## Writing a pack
 
 A pack is a folder with a `pack.toml` manifest and any combination of `agents/`, `flows/`,
-`nodes/<type>/`, `functions/`, `prompts/`, `skills/`, and `README.md`:
+`nodes/<type>/`, `functions/`, `prompts/`, `skills/`, `setup.py`, and `README.md`:
 
 ```
 greet/
   pack.toml
   README.md
+  setup.py          # optional: defines setup(project, log), run by `modulus pack setup <name>`
   agents/
     greeter.toml
   flows/

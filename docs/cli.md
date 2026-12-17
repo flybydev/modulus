@@ -13,6 +13,7 @@ Every command works on the project in the current folder when it has a `modulus.
 | `modulus verify` | Check every agent, flow, deployment, pack and skill, with one sentence per problem naming the file and the fix. `--online` also checks that Ollama servers are reachable and their models pulled. |
 | `modulus install [pack]` | Install a pack (`<name>` or `<name>@<version>`) from the configured registry into `packs/<name>/`, updating `[packs]` in `modulus.toml` and `modulus.lock`. With no pack name, restore every pack pinned in `modulus.lock`. See [Packs](packs.md). |
 | `modulus remove <name>` | Remove an installed pack from `packs/<name>/`, `[packs]` in `modulus.toml`, and `modulus.lock`. |
+| `modulus pack setup <name>` | Run an installed pack's setup hook (`packs/<name>/setup.py`'s `setup(project, log)`). |
 | `modulus show` | List the project's agents, flows and deployments. |
 
 ## Running
