@@ -57,7 +57,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
 
     result = runner.invoke(app, ["update", "--ollama", "http://10.0.0.5:11434"])
     assert result.exit_code == 0, result.output
-    codes = ["code", "code_ask", "code_explore", "code_quick", "code_review", "code_triage", "code_worker"]
+    codes = ["code", "code_ask", "code_commit", "code_explore", "code_quick", "code_review", "code_triage", "code_worker"]
     code_tools = ["__init__.py", "state.py", "files.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "repomap.py", "rewind.py"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
         "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/build.toml", "deployments/flow.toml",
@@ -71,7 +71,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
 
     # From anywhere, verify checks the home project
     result = runner.invoke(app, ["verify"])
-    assert result.exit_code == 0 and "9 agents, 2 flows, 2 deployments" in result.output
+    assert result.exit_code == 0 and "10 agents, 2 flows, 2 deployments" in result.output
 
     # update brings Flow's own files up to date, and keeps modulus.toml
     (home / "prompts/flow.prompt").write_text("old")
@@ -281,8 +281,8 @@ def test_flow_writes_files_and_hears_whats_wrong(flow_home):
     verdict = json.loads(t["check"]("", Ctx()))
     assert verdict["ok"] is False and verdict["problems"] == [
         "flows/quiz.toml: Step 'a' uses agent 'quizzer', which doesn't exist yet (agents/quizzer.toml): "
-        "create it, or use one of: code, code_ask, code_explore, code_quick, code_review, "
-        "code_triage, code_worker, flow (and 1 more)"]
+        "create it, or use one of: code, code_ask, code_commit, code_explore, code_quick, code_review, "
+        "code_triage, code_worker (and 2 more)"]
     assert t["write_file"]("agents/quizzer.toml", AGENT) == "Created agents/quizzer.toml."
     assert json.loads(t["check"]("", Ctx())) == {"ok": True}
     assert "quizzer" in t["list_project"]() and t["read_file"]("agents/quizzer.toml").startswith("\n[agent]")

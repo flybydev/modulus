@@ -1020,7 +1020,8 @@ def check(text: str, ctx) -> str:
     report = {"passed": passed, "command": result["command"], "summary": summary, "new_failures": new,
               "changed": changed[:50], "branch": branch, "output": "" if passed else result["output"]}
     if passed and state:
-        _baseline.setdefault(root, {})["checked_state"] = state
+        # Re-read after tests run so test-generated artifacts (e.g. __pycache__) don't trigger a spurious recheck
+        _baseline.setdefault(root, {})["checked_state"] = _tree_state() or state
     elif not passed:
         _baseline.setdefault(root, {}).pop("checked_state", None)
     report["verdict"] = "done" if passed else "fix"
@@ -1157,6 +1158,10 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+COMMIT_DIFF_CHARS = 6000
+_UNUSABLE_SUBJECT_STARTS = ("#", "@", "-", "*", "`")
+
+
 def _commit_subject(request: str) -> str:
     """One-line commit subject (<= 72 chars) from the request, without a leading @route prefix."""
     text = (request or "").strip()
@@ -1169,6 +1174,103 @@ def _commit_subject(request: str) -> str:
     return subject or "Apply changes"
 
 
+def _usable_commit_message(raw: str) -> str | None:
+    """Return `raw` stripped if it is a usable git commit message, else None."""
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    first = cleaned.splitlines()[0].strip()
+    if not first or len(first) > 72 or first.startswith(_UNUSABLE_SUBJECT_STARTS):
+        return None
+    return cleaned
+
+
+def _commit_rules(root: Path) -> str:
+    """Extract commit-related rules from AGENTS.md or CONTRIBUTING.md, if present."""
+    snippets: list[str] = []
+    for name in ("AGENTS.md", "CONTRIBUTING.md"):
+        path = root / name
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        # Collect markdown sections whose heading or body mentions commits
+        sections = re.split(r"(?m)^(?=#{1,6}\s)", text)
+        matched = [s.strip() for s in sections if re.search(r"\bcommits?\b", s, re.IGNORECASE)]
+        if matched:
+            snippets.append(f"From {name}:\n" + "\n\n".join(matched))
+    return _clip_middle("\n\n".join(snippets), 1500) if snippets else ""
+
+
+def _coauthor_trailer_args(message: str) -> list[str]:
+    """Return `git commit --trailer ...` args for COMMIT_COAUTHOR when configured and supported."""
+    from code_tools.state import COMMIT_COAUTHOR, _git_has_trailers
+    value = _var("COMMIT_COAUTHOR", keep_empty=True)
+    coauthor = COMMIT_COAUTHOR if value is None else value.strip()
+    if not re.fullmatch(r".+\s<[^<>\s]+@[^<>\s]+>", coauthor or ""):
+        return []
+    if f"Co-authored-by: {coauthor}".lower() in message.lower() or not _git_has_trailers():
+        return []
+    return ["--trailer", f"Co-authored-by: {coauthor}"]
+
+
+def prepare_commit(text: str, ctx) -> str:
+    """
+    Flow step: gather context for `code_commit` when there is uncommitted work to commit before merge.
+    Returns JSON with `needed: false` when there is nothing uncommitted, so the flow skips the agent.
+    """
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+
+    orig_ws = ORIGIN_WORKSPACE.get()
+    orig_br = ORIGIN_BRANCH.get()
+    if not orig_ws or not orig_br or not _is_git():
+        return json.dumps({"needed": False})
+
+    status = _run(["git", "status", "--porcelain"], 30)[1].strip()
+    if not status:
+        return json.dumps({"needed": False})
+
+    root = workspace()
+    request = (getattr(ctx, "request", "") if ctx is not None else "").strip()
+    if ctx is not None and ctx.step == "prepare_commit_quick":
+        answer = ctx.outputs.get("quick") or ""
+    elif ctx is not None:
+        answer = ctx.outputs.get("lead") or ctx.outputs.get("quick") or ""
+    else:
+        answer = ""
+
+    stat = _run(["git", "diff", "HEAD", "--stat"], 30)[1].strip()
+    diff = _run(["git", "diff", "HEAD"], 30)[1].strip()
+    untracked = _untracked()
+    parts: list[str] = []
+    if diff:
+        parts.append(diff)
+    for rel in untracked[:20]:
+        path = root / rel
+        if path.is_file():
+            try:
+                body = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            parts.append(f"+++ new file: {rel}\n{body[:1500]}")
+    clipped_diff = _clip_middle("\n\n".join(parts), COMMIT_DIFF_CHARS) if parts else ""
+    rules = _commit_rules(root)
+
+    payload: dict[str, object] = {
+        "needed": True,
+        "request": request[:2000],
+        "summary": answer[:2000],
+        "stat": stat,
+        "new_files": untracked[:50],
+        "diff": clipped_diff,
+    }
+    if rules:
+        payload["commit_rules"] = rules
+    return json.dumps(payload)
+
+
 def merge(text: str, ctx) -> str:
     """
     Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
@@ -1179,10 +1281,13 @@ def merge(text: str, ctx) -> str:
 
     if ctx is not None and ctx.step == "merge_quick":
         answer = ctx.outputs.get("quick") or ""
+        commit_step = "commit_quick"
     elif ctx is not None:
         answer = ctx.outputs.get("lead") or ctx.outputs.get("quick") or ""
+        commit_step = "commit"
     else:
         answer = text or ""
+        commit_step = "commit"
 
     orig_ws = ORIGIN_WORKSPACE.get()
     orig_br = ORIGIN_BRANCH.get()
@@ -1203,15 +1308,23 @@ def merge(text: str, ctx) -> str:
 
     branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
     if status:
-        subject = _commit_subject(getattr(ctx, "request", "") if ctx is not None else "")
-        message = f"{subject}\n\n{answer}" if answer else subject
+        raw_msg = ""
+        if ctx is not None and not (text or "").startswith(f"Step '{commit_step}' failed:"):
+            candidate = ctx.outputs.get(commit_step)
+            if isinstance(candidate, str) and candidate == text:
+                raw_msg = candidate
+        message = _usable_commit_message(raw_msg)
+        if not message:
+            subject = _commit_subject(getattr(ctx, "request", "") if ctx is not None else "")
+            message = f"{subject}\n\n{answer}" if answer else subject
         _run(["git", "add", "-A"], 60)
         identity: list[str] = []
         if _run(["git", "config", "user.name"], 10)[0] != 0:
             identity += ["-c", "user.name=modulus"]
         if _run(["git", "config", "user.email"], 10)[0] != 0:
             identity += ["-c", "user.email=modulus@localhost"]
-        code, out = _run(["git", *identity, "commit", "-m", message], 60)
+        trailer_args = _coauthor_trailer_args(message)
+        code, out = _run(["git", *identity, "commit", *trailer_args, "-m", message], 60)
         if code != 0:
             return json.dumps({
                 "verdict": "fix",

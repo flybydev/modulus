@@ -1,0 +1,24 @@
+# Writes a git commit message for the changes about to be merged. Cheap tier, no tools: it gets the
+# request, the agent's summary, the diff stat and clipped diff, and any repository commit rules.
+[agent]
+description = "Writes a concise git commit message for the changes about to be merged"
+prompt = "@file:prompts/code_commit.prompt"
+llm = "cheap"
+max_tool_iterations = 1
+stall_timeout = 60
+
+# The provider and model come from modulus.toml's [vars] (PROVIDER_CHEAP, MODEL_CHEAP), set by
+# `modulus` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
+# Vertex AI signs in with `gcloud auth application-default login`.
+[provider.main]
+type = "@var:PROVIDER_CHEAP"
+project = "@var:GCP_PROJECT"
+location = "@var:GCP_LOCATION"
+base_url = "@var:PROVIDER_BASE_URL_CHEAP"
+
+[llm.cheap]
+provider = "main"
+model = "@var:MODEL_CHEAP"
+# How hard it thinks before acting: low, medium, high (EFFORT_CHEAP in modulus.toml)
+effort = "@var:EFFORT_CHEAP"
+max_tokens = 1024

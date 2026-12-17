@@ -64,10 +64,23 @@ type = "function"
 function = "functions/code.check"
 timeout = 900
 next = [
-    { to = "merge_quick", if = { json = "verdict", value = "done" } },
+    { to = "prepare_commit_quick", if = { json = "verdict", value = "done" } },
     # The tests fail after the quick change: the lead agent takes over, with the change still in place
     { to = "lead", else = true },
 ]
+
+[step.prepare_commit_quick]
+type = "function"
+function = "functions/code.prepare_commit"
+next = [
+    { to = "commit_quick", if = { json = "needed", value = true } },
+    { to = "merge_quick", else = true },
+]
+
+[step.commit_quick]
+agent = "code_commit"
+next = ["merge_quick"]
+on_error = "merge_quick"
 
 [step.merge_quick]
 type = "function"
@@ -99,7 +112,7 @@ type = "function"
 function = "functions/code.check"
 timeout = 900
 next = [
-    { to = "merge", if = { json = "verdict", value = "done" } },
+    { to = "prepare_commit", if = { json = "verdict", value = "done" } },
     { to = "review", if = { json = "verdict", value = "review" } },
     { to = "lead", else = true },
 ]
@@ -108,9 +121,22 @@ next = [
 [step.review]
 agent = "code_review"
 routes = [
-    { label = "approved", to = "merge", when = "No problems that need fixing before the change is reported" },
+    { label = "approved", to = "prepare_commit", when = "No problems that need fixing before the change is reported" },
     { label = "revise", to = "lead", when = "Real problems: a bug, a missed requirement, a broken convention or test" },
 ]
+
+[step.prepare_commit]
+type = "function"
+function = "functions/code.prepare_commit"
+next = [
+    { to = "commit", if = { json = "needed", value = true } },
+    { to = "merge", else = true },
+]
+
+[step.commit]
+agent = "code_commit"
+next = ["merge"]
+on_error = "merge"
 
 [step.merge]
 type = "function"
