@@ -32,6 +32,7 @@ from modulus.core.resources.agent.loop import (
     _rebuild,
     _replay,
     _running,
+    report_progress,
     running_agent,
     worth_retrying,
 )
@@ -52,6 +53,7 @@ __all__ = [
     "ORIGIN_WORKSPACE",
     "ORIGIN_BRANCH",
     "_running",
+    "report_progress",
     "running_agent",
     "DEFAULT_MAX_ITER",
     "REMEMBER_MODES",

@@ -164,11 +164,11 @@ def sandboxed(command: str, folder: Path, sandbox: bool | None = None) -> list[s
 
 
 def _progress() -> Callable[[str], None] | None:
-    """Where a long command's latest output line goes, for the person watching: the running agent's events, or the flow step's log."""
-    from modulus.core.resources.agent import running_agent
+    """Where a long command's latest output line goes: the running agent's progress (watchdog + log event), or the flow step's log."""
+    from modulus.core.resources.agent import report_progress, running_agent
     agent = running_agent()
-    if agent is not None and agent.on_event is not None:
-        return lambda text: agent.on_event({"event": "log", "text": text})
+    if agent is not None:
+        return lambda text: report_progress(text, agent=agent)
     return _step_log.get("now")
 
 
@@ -188,8 +188,9 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
     import signal
     import threading
 
-    from modulus.core.resources.agent import Stopped
+    from modulus.core.resources.agent import Stopped, report_progress, running_agent
 
+    agent = running_agent()
     process = subprocess.Popen(sandboxed(command, folder, sandbox=sandbox), cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
                                env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1", **(env or {})})
@@ -200,12 +201,18 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
         shown = 0.0
         for line in process.stdout:
             output.append(line)
-            if progress is not None and line.strip() and time.monotonic() - shown >= 0.5:
-                shown = time.monotonic()
+            stripped = line.strip()
+            if not stripped:
+                continue
+            now = time.monotonic()
+            if progress is not None and now - shown >= 0.5:
+                shown = now
                 try:
-                    progress(line.strip()[:200])
+                    progress(stripped[:200])
                 except Exception:
                     pass        # the screen is only watching: never fail the command for it
+            elif agent is not None:
+                report_progress("", agent=agent)
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
 

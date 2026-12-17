@@ -110,6 +110,18 @@ def running_agent() -> Optional["Agent"]:
     return _running.get()
 
 
+def report_progress(text: str = "", *, agent: Optional["Agent"] = None) -> None:
+    """Record forward progress from a running tool: touches the agent's watchdog and emits a log event."""
+    target = agent if agent is not None else _running.get()
+    if target is None:
+        return
+    watchdog = target._watchdog
+    if watchdog is not None:
+        watchdog.touch()
+    if text and target.on_event is not None:
+        target.on_event({"event": "log", "text": text})
+
+
 @dataclass
 class Conversation:
     """
