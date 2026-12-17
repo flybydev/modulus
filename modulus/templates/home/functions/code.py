@@ -173,6 +173,9 @@ from code_tools.git_flow import (
     merge_to_origin as merge_to_origin,
 )
 from code_tools.git_flow import (
+    prepare_commit as prepare_commit,
+)
+from code_tools.git_flow import (
     related_tests as related_tests,
 )
 from code_tools.git_flow import (

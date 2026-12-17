@@ -119,14 +119,27 @@ def test_an_approved_change_lands_on_the_origin_branch(gated, repo):
     assert _flow_branches(repo) == []
 
 
-def test_the_merged_commit_is_named_after_the_request(gated, repo):
+def test_the_merged_commit_message_is_written_for_the_change(gated, repo):
+    script, agents = gated
+    flow = script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py"],
+                  code_review=["No problems found\n\nROUTE: approved"],
+                  code_commit=["Add twenty numbered helper functions\n\nEach f<n> returns n."])
+    flow.run("@task add twenty functions, numbered, each returning its number", session_id="s")
+    assert _git(repo, "log", "-1", "--format=%s") == "Add twenty numbered helper functions"
+    assert "Each f<n> returns n." in _git(repo, "log", "-1", "--format=%b")
+    # The commit agent saw the change it describes
+    assert "pkg/more.py" in str(agents["code_commit"].llm.messages[0])
+    subjects = _git(repo, "log", "--format=%s", "-5").splitlines()
+    assert not any("uncommitted work from run" in s for s in subjects), subjects
+
+
+def test_an_unusable_commit_message_falls_back_to_the_request(gated, repo):
     script, _ = gated
     flow = script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py"],
-                  code_review=["No problems found\n\nROUTE: approved"])
+                  code_review=["No problems found\n\nROUTE: approved"],
+                  code_commit=["## Summary\nI changed things"])
     flow.run("@task add twenty functions", session_id="s")
-    subjects = _git(repo, "log", "--format=%s", "-5").splitlines()
-    assert any("add twenty functions" in s for s in subjects), subjects
-    assert not any("uncommitted work from run" in s for s in subjects), subjects
+    assert _git(repo, "log", "-1", "--format=%s") == "add twenty functions"
 
 
 def test_nothing_is_merged_while_the_reviewer_is_reading(gated, repo):
