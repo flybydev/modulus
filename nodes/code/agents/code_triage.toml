@@ -1,0 +1,32 @@
+# Picks a route for each request. It answers with JSON only; anything it gets wrong in a way the flow
+# can't read goes to the lead agent, so a mistake costs money rather than a bad answer.
+[agent]
+description = "Reads a coding request and picks who handles it: a quick answer, a small change, or the lead agent"
+prompt = "@file:prompts/code_triage.prompt"
+llm = "cheap"
+memory = ["triage"]
+max_tool_iterations = 1
+stall_timeout = 60
+
+# The provider and model come from modulus.toml's [vars] (PROVIDER_CHEAP, MODEL_CHEAP), set by
+# `modulus` the first time it runs. Keys come from <PROVIDER>_API_KEY there or the environment;
+# Vertex AI signs in with `gcloud auth application-default login`.
+[provider.main]
+type = "@var:PROVIDER_CHEAP"
+project = "@var:GCP_PROJECT"
+location = "@var:GCP_LOCATION"
+base_url = "@var:PROVIDER_BASE_URL_CHEAP"
+
+[llm.cheap]
+provider = "main"
+model = "@var:MODEL_CHEAP"
+# How hard it thinks before acting: low, medium, high (EFFORT_CHEAP in modulus.toml)
+effort = "@var:EFFORT_CHEAP"
+max_tokens = 2048
+
+# The requests so far, so a follow-up ("now add a test for it") is read in context. Its own memory:
+# routing decisions don't belong in the coding agents' conversation.
+[memory.triage]
+type = "conversation"
+max_turns = 10
+ttl_minutes = 720

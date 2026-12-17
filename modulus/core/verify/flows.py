@@ -64,9 +64,24 @@ def verify_flow_step(flow, step, project: Project) -> Iterator[str]:
         problem = check_template(str(template))
         if problem:
             yield f"has a problem in its 'input' template: {problem}"
+    workspace = step.params.get("workspace")
+    if workspace is not None:
+        if not isinstance(workspace, str) or not workspace.strip():
+            yield "has invalid 'workspace': expected a folder path"
+        else:
+            extra = project.pack_vars.get(flow.name.split(".", 1)[0]) if "." in flow.name else None
+            resolved = project.resolve(workspace, extra_vars=extra)
+            if not resolved or resolved.startswith("@var:") or resolved.startswith("@env:"):
+                yield f"has workspace '{workspace}', which couldn't be resolved to a folder"
+            else:
+                path = Path(resolved).expanduser()
+                if not path.is_absolute():
+                    path = (project.root / path).resolve()
+                if not path.is_dir():
+                    yield f"has workspace '{resolved}', which isn't an existing folder"
     for key in step.params:
-        if key != "input":
-            yield f"has '{key}', which a flow step doesn't take (it takes 'flow' and 'input')"
+        if key not in ("input", "workspace"):
+            yield f"has '{key}', which a flow step doesn't take (it takes 'flow', 'input' and 'workspace')"
 
 
 def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:

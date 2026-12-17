@@ -27,6 +27,7 @@ With an agent step whose routes lead to flow steps, an agent can choose which fl
 """
 import contextvars
 import json
+import os
 import sys
 import threading
 import time
@@ -173,7 +174,8 @@ class Flow:
     def run(self, input_text: str, session_id: str | None = None, query: str | None = None,
             on_event: Callable[[dict[str, Any]], None] | None = None,
             cancel: threading.Event | None = None, depth: int = 0, checkpoint=None,
-            budget: Budget | None = None, max_cost: float | None = None) -> FlowResult:
+            budget: Budget | None = None, max_cost: float | None = None,
+            workspace: str | None = None) -> FlowResult:
         """
         Run the flow on `input_text`. `on_event` is called as it goes: {"event": "step"} when a
         step starts, "tool" when its agent calls a tool, "retry" when it failed and runs again,
@@ -190,14 +192,24 @@ class Flow:
         argument replaces it for this run); `budget` is the budget of whatever runs this flow (a flow
         step, or the chat's session limit), which this run spends from too.
         """
-        if self.config.isolation == "worktree" and depth == 0:
-            with _flow_worktree(self.name, checkpoint=checkpoint):
-                return self._run_impl(input_text, session_id=session_id, query=query,
-                                      on_event=on_event, cancel=cancel, depth=depth,
-                                      checkpoint=checkpoint, budget=budget, max_cost=max_cost)
-        return self._run_impl(input_text, session_id=session_id, query=query,
-                              on_event=on_event, cancel=cancel, depth=depth,
-                              checkpoint=checkpoint, budget=budget, max_cost=max_cost)
+        def _execute() -> FlowResult:
+            if self.config.isolation == "worktree" and (depth == 0 or workspace is not None):
+                with _flow_worktree(self.name, checkpoint=checkpoint):
+                    return self._run_impl(input_text, session_id=session_id, query=query,
+                                          on_event=on_event, cancel=cancel, depth=depth,
+                                          checkpoint=checkpoint, budget=budget, max_cost=max_cost)
+            return self._run_impl(input_text, session_id=session_id, query=query,
+                                  on_event=on_event, cancel=cancel, depth=depth,
+                                  checkpoint=checkpoint, budget=budget, max_cost=max_cost)
+
+        if workspace is not None:
+            from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+            tok = WORKSPACE_OVERRIDE.set(workspace)
+            try:
+                return _execute()
+            finally:
+                WORKSPACE_OVERRIDE.reset(tok)
+        return _execute()
 
     def _run_impl(self, input_text: str, session_id: str | None = None, query: str | None = None,
                   on_event: Callable[[dict[str, Any]], None] | None = None,
@@ -699,11 +711,33 @@ class Flow:
         else:
             text = self._compose(input_text, inbox, outputs.get(step.name))
         nested = (lambda event: emit({**event, "depth": event.get("depth", 0) + 1})) if emit else None
+        workspace: str | None = None
+        raw_ws = step.params.get("workspace")
+        if raw_ws is not None:
+            val = str(raw_ws)
+            if val.startswith("@var:"):
+                resolved = self.vars.get(val[5:])
+                if resolved is None:
+                    raise NodeError(f"workspace references undefined var '{val[5:]}'", retry=False)
+                val = str(resolved)
+            elif val.startswith("@env:"):
+                resolved = os.environ.get(val[5:])
+                if resolved is None:
+                    raise NodeError(f"workspace references undefined env var '{val[5:]}'", retry=False)
+                val = resolved
+            ws_path = Path(val).expanduser()
+            if not ws_path.is_absolute():
+                ws_path = (self.root / ws_path).resolve()
+            else:
+                ws_path = ws_path.resolve()
+            if not ws_path.is_dir():
+                raise NodeError(f"workspace '{val}' isn't an existing folder", retry=False)
+            workspace = str(ws_path)
 
         def run(stop: threading.Event | None) -> str:
             try:
                 result = flow.run(text, session_id=session_id, query=query, on_event=nested, cancel=stop,
-                                  depth=depth + 1, checkpoint=checkpoint, budget=budget)
+                                  depth=depth + 1, checkpoint=checkpoint, budget=budget, workspace=workspace)
             except FlowError as e:
                 entry["trace"] = e.trace
                 if e.stopped:

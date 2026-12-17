@@ -1,0 +1,1291 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Annotated, Any
+
+from code_tools import rewind
+from code_tools.state import (
+    COMMAND_TIMEOUT,
+    GIT_READ,
+    SENSITIVE,
+    TEST_TIMEOUT,
+    TEST_WORDS,
+    _approved,
+    _clip_middle,
+    _processes,
+    _read,
+    _resolve,
+    _secrets_allowed,
+    _stop_flag,
+    _var,
+    run_process,
+    sandboxed,
+    with_coauthor,
+    workspace,
+)
+from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.tool import function
+
+
+def _git_safe(args: list[str]) -> bool:
+    if not args:
+        return False
+    if args[0] in GIT_READ:
+        return True
+    # Listing branches, remotes and stashes, not changing them
+    if args[0] == "branch":
+        return all(a in ("-a", "-r", "-v", "-vv", "--list", "--show-current", "--all") for a in args[1:])
+    if args[0] == "remote":
+        return all(a in ("-v", "show") for a in args[1:2])
+    if args[0] == "stash":
+        return args[1:2] in (["list"], ["show"])
+    return False
+
+
+def _python_safe(args: list[str]) -> bool:
+    # Tests and compile checks; running a script or `-c` code is anything at all, so it asks
+    return args[:2] in (["-m", "pytest"], ["-m", "unittest"], ["-m", "py_compile"], ["-m", "compileall"],
+                        ["-m", "mypy"], ["-m", "ruff"], ["-m", "pyright"]) or args[:1] == ["--version"]
+
+
+SAFE_COMMANDS = {
+    **{name: None for name in ("ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "rg", "diff", "sort", "uniq",
+                               "cut", "tr", "which", "file", "stat", "tree", "du", "true", "basename", "dirname",
+                               "pytest", "ruff", "mypy", "pyright", "tsc", "eslint", "date", "cd", "nl")},
+    "find": lambda a: not {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fls"} & set(a),
+    "sed": lambda a: not any(x == "-i" or x.startswith("-i") or x.startswith("--in-place") for x in a),
+    "git": _git_safe,
+    "python": _python_safe,
+    "python3": _python_safe,
+    "npm": lambda a: a[:1] == ["test"] or (a[:1] == ["run"] and a[1:2] and a[1] in TEST_WORDS),
+    "npx": lambda a: a[:1] and a[0] in ("tsc", "eslint"),
+    "go": lambda a: a[:1] and a[0] in ("test", "build", "vet", "fmt"),
+    "cargo": lambda a: a[:1] and a[0] in ("test", "build", "check", "clippy", "fmt"),
+    "uv": lambda a: a[:1] == ["run"] and _segment_safe(a[1:]),
+    "modulus": lambda a: a[:1] and a[0] in ("verify", "show", "plan", "--help"),
+}
+
+RISKY_TOKENS = {">", ">>", "<", "<<", "<<<", "<>", "&", "(", ")", ">|", "&>", "<(", ">("}
+SEPARATORS = {"&&", "||", ";", "|", ";;"}
+
+
+# Environment variables that change which code runs: a command setting them asks first
+ASSIGNMENT = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=")
+# Settings a command may start with and still run without asking. Any other (GIT_EXTERNAL_DIFF, GIT_CONFIG_*,
+# LD_PRELOAD, PATH, ...) can make an allowed program run something else, so the command asks
+SAFE_ENV = {"PYTHONPATH", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED", "CI", "NO_COLOR", "FORCE_COLOR", "TERM",
+            "TZ", "LANG", "LC_ALL", "NODE_ENV", "RUST_BACKTRACE", "GOFLAGS", "PYTEST_ADDOPTS"}
+
+
+SHELL_BEHAVIOR_VARS = {"IFS", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PS4", "SHELLOPTS", "BASHOPTS",
+                       "GLOBIGNORE"}
+
+
+def _program(tokens: list[str]) -> tuple[str | None, list[str]]:
+    """The program a command segment runs and its arguments, after any VAR=value settings (None: risky ones)."""
+    while tokens and ASSIGNMENT.match(tokens[0]):
+        if ASSIGNMENT.match(tokens[0]).group(1) not in SAFE_ENV:
+            return None, []
+        tokens = tokens[1:]
+    return (os.path.basename(tokens[0]), tokens[1:]) if tokens else (None, [])
+
+
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh"}
+
+
+def _has_short_flag(arg: str, flag: str) -> bool:
+    return arg.startswith("-") and not arg.startswith("--") and flag in arg[1:]
+
+
+def _approval_key(program: str, args: list[str]) -> str:
+    """What "don't ask again" covers: the program and its subcommand (`npm install`, not every `npm` command)."""
+    if program in SHELLS and any(_has_short_flag(a, "c") for a in args):
+        return f"{program} -c"
+    sub = next((a for a in args if not a.startswith("-")), "")
+    # A subcommand is a plain word (install, commit); a file name or path isn't one
+    return f"{program} {sub}" if re.fullmatch(r"[a-z][a-z0-9-]*", sub) else program
+
+
+# ---------------------------------------------------------------------------
+# Permission rules that last: permissions.toml
+# ---------------------------------------------------------------------------
+
+# Rules for every workspace and per workspace in the home project, and the workspace's own (which a
+# team can keep in the repository):
+#   allow = ["npm install", "make *"]          deny = ["git push --force*"]
+#   [workspace."/path/to/repo"]  allow = [...]
+# A pattern without * matches the command and the command followed by more arguments ("npm install"
+# covers "npm install left-pad"); * matches anything. A program is matched by its last path part, so
+# "check.sh" covers "scripts/check.sh --fast" too; write a path in the pattern to match only that path.
+# Deny wins over allow and over SAFE_COMMANDS.
+PERMISSIONS = "permissions.toml"
+
+
+def _permission_workspace() -> Path:
+    """The workspace that owns persistent permission rules (the origin repo when running in a worktree)."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    orig = ORIGIN_WORKSPACE.get()
+    if orig:
+        return Path(orig).resolve()
+    return workspace()
+
+
+def _rules() -> tuple[list[str], list[str]]:
+    """The allow and deny patterns that apply to this workspace."""
+    import tomlkit
+    allow: list[str] = []
+    deny: list[str] = []
+    perm_root = _permission_workspace()
+    root = str(perm_root)
+    files = [(Path.cwd() / PERMISSIONS, True), (perm_root / ".modulus" / PERMISSIONS, False)]
+    if workspace() != perm_root:
+        files.append((workspace() / ".modulus" / PERMISSIONS, False))
+    for file, scoped in files:
+        try:
+            data = tomlkit.parse(file.read_text(encoding="utf-8")).unwrap() if file.is_file() else {}
+        except Exception as e:
+            print(f"[modulus] warning: {file} can't be read, so its rules don't apply: {e}", file=sys.stderr)
+            continue
+        tables = [data] + ([data.get("workspace", {}).get(root, {})] if scoped else [])
+        for table in tables:
+            allow += [str(p) for p in table.get("allow", []) or []]
+            deny += [str(p) for p in table.get("deny", []) or []]
+    return allow, deny
+
+
+def _matches(command: str, pattern: str) -> bool:
+    import fnmatch
+    command, pattern = " ".join(command.split()), " ".join(pattern.split())
+    # A saved rule names the program by its last path part (`check.sh`), so it also covers the program
+    # as invoked (`scripts/check.sh`, `./check.sh`), as _approval_key and _program do. A pattern that
+    # itself names a path matches as written.
+    head, _, rest = command.partition(" ")
+    if "/" in head and "/" not in pattern.split(" ")[0]:
+        command = os.path.basename(head) + (" " + rest if rest else "")
+    if "*" in pattern or "?" in pattern:
+        return fnmatch.fnmatchcase(command, pattern)
+    return command == pattern or command.startswith(pattern + " ")
+
+
+def save_rule(pattern: str) -> Path:
+    """Always allow `pattern` in this workspace: added to the home project's permissions.toml."""
+    import tomlkit
+    file = Path.cwd() / PERMISSIONS
+    doc = tomlkit.parse(file.read_text(encoding="utf-8")) if file.is_file() else tomlkit.document()
+    if not file.is_file():
+        doc.add(tomlkit.comment("Commands the code agent may run without asking, and ones it may never run (see README)"))
+    workspaces = doc.setdefault("workspace", tomlkit.table(is_super_table=True))
+    root = str(_permission_workspace())
+    if root not in workspaces:
+        workspaces[root] = tomlkit.table()
+    rules = workspaces[root].setdefault("allow", tomlkit.array())
+    if pattern not in rules:
+        rules.append(pattern)
+    file.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    return file
+
+
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)(\w+))")
+
+
+def _strip_heredocs(command: str) -> str | None:
+    """
+    The command without its here-documents: `<<WORD` and the body up to the closing WORD line are removed,
+    since the body is the program's input, not commands. None when one can't be read safely (no closing
+    line, or an unquoted WORD whose body would run `$(...)` or backticks).
+    """
+    out: list[str] = []
+    pending: list[tuple[str, bool, bool]] = []
+    quote = ""
+    i, n = 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote:
+            out.append(c)
+            if c == "\\" and quote == '"' and i + 1 < n:
+                out.append(command[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(command[i:i + 2])
+            i += 2
+            continue
+        if c in "'\"":
+            quote = c
+        elif command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        elif command.startswith("<<", i):
+            m = _HEREDOC.match(command, i)
+            if not m:
+                return None
+            word = m.group(2) or m.group(3) or m.group(5)
+            pending.append((word, bool(m.group(1)), bool(m.group(2) or m.group(3) or m.group(4))))
+            out.append(" ")
+            i = m.end()
+            continue
+        elif c == "\n" and pending:
+            out.append(c)
+            i += 1
+            for word, tabs, quoted in pending:
+                body: list[str] = []
+                while True:
+                    if i >= n:
+                        return None
+                    end = command.find("\n", i)
+                    end = n if end == -1 else end
+                    line = command[i:end]
+                    i = end + 1
+                    if (line.lstrip("\t") if tabs else line) == word:
+                        break
+                    body.append(line)
+                if not quoted and any("$(" in line or "`" in line for line in body):
+                    return None
+            pending = []
+            continue
+        out.append(c)
+        i += 1
+    return None if pending else "".join(out)
+
+
+def _prepare(command: str) -> str | None:
+    """The command as it is checked: here-documents removed and the harmless 2>&1 and 2>/dev/null dropped."""
+    stripped = _strip_heredocs(command)
+    if stripped is None:
+        return None
+    return stripped.replace("2>&1", " ").replace("2>/dev/null", " ")
+
+
+def _redirect_target_ok(target: str, writing: bool) -> bool:
+    """A redirect target that is /dev/null or a plain path inside the workspace (never .git or .modulus)."""
+    if target == "/dev/null":
+        return True
+    if not target or any(c in target for c in "$`*?[~{\\") or target.startswith("-"):
+        return False
+    try:
+        root = workspace().resolve()
+        resolved = (root / target).resolve()
+        inside = resolved.relative_to(root)
+    except (OSError, ValueError):
+        return False
+    return not (writing and {".git", ".modulus"} & set(inside.parts))
+
+
+def _segments(command: str) -> list[list[str]] | None:
+    """
+    The command's parts between &&, ||, ;, | and line breaks, as tokens (None when it can't be split, or has
+    a redirect to or from anywhere but /dev/null or a file in the workspace). A line break outside quotes ends
+    a command for the shell, so it ends a part here too; inside quotes (a commit message's body) it's text.
+    A part that only sets a variable to a literal value is dropped, and `$NAME` as a program becomes the value.
+    """
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    segments: list[list[str]] = [[]]
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        # Punctuation runs together into one token: ";\n", "&&\n\n"
+        if "\n" in token and (token.replace("\n", "") in SEPARATORS or not token.replace("\n", "")):
+            segments.append([])
+            continue
+        if token in (">", ">>", "<"):
+            if i >= len(tokens) or not _redirect_target_ok(tokens[i], token != "<"):
+                return None
+            i += 1
+            if segments[-1] and segments[-1][-1].isdigit():
+                segments[-1].pop()
+            continue
+        if token in RISKY_TOKENS:
+            return None
+        if token in SEPARATORS:
+            segments.append([])
+        else:
+            segments[-1].append(token)
+    segments = [s for s in segments if s]
+    variables: dict[str, str] = {}
+    result: list[list[str]] = []
+    for seg in segments:
+        if all(ASSIGNMENT.match(t) for t in seg):
+            found: dict[str, str] = {}
+            for t in seg:
+                name, _, value = t.partition("=")
+                if name in SAFE_ENV:
+                    continue
+                # Shell-only variables change how later commands run, so they are never dropped
+                if name in SHELL_BEHAVIOR_VARS:
+                    found = {}
+                    result.append(seg)
+                    break
+                # Only a literal path, and never a variable the environment already has (PATH, ...)
+                if name in os.environ or not re.fullmatch(r"[\w./+-]+", value):
+                    found = {}
+                    result.append(seg)    # kept as it is: it asks
+                    break
+                found[name] = value
+            else:
+                variables.update(found)
+            continue
+        head = re.fullmatch(r"\$(\w+)|\$\{(\w+)\}", seg[0])
+        if head and (head.group(1) or head.group(2)) in variables:
+            seg = [variables[head.group(1) or head.group(2)], *seg[1:]]
+        result.append(seg)
+    return result
+
+
+def denied_by(command: str) -> str | None:
+    """The deny rule the command (or any part of it) matches, if any."""
+    _, deny = _rules()
+    if not deny:
+        return None
+    parts = [" ".join(seg) for seg in (_segments(_prepare(command) or "") or [])] + [command]
+    return next((rule for rule in deny for part in parts if _matches(part, rule)), None)
+
+
+def _segment_safe(tokens: list[str], allow: list[str] | None = None) -> bool:
+    program, args = _program(tokens)
+    if program is None:
+        return False
+    if _approval_key(program, args) in _approved:
+        return True
+    if allow and any(_matches(" ".join(tokens), rule) for rule in allow):
+        return True
+    rule = SAFE_COMMANDS.get(program, False)
+    if rule is False:
+        return False
+    return True if rule is None else bool(rule(args))
+
+
+SYSTEM_DIRS = {
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/opt", "/proc", "/root",
+    "/sbin", "/sys", "/usr", "/var", "/System", "/Library", "/Applications", "/Users", "/home",
+}
+_FORK_BOMB = re.compile(r":\s*\(\s*\)\s*\{.*:\s*\|\s*:.*\}\s*;")
+_RAW_DEVICE_WRITE = re.compile(r">\s*/dev/(sd|hd|nvme|disk|vd|xvd|mmcblk)[a-z0-9]*")
+_PIPE_TO_SHELL = re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da|k|c)?sh\b")
+
+
+_SUDO_ARG_FLAGS = {"-u", "-g", "-C", "-D", "-R", "-T", "-h", "-p", "-r", "-t"}
+_ENV_ARG_FLAGS = {"-u", "-C", "-S"}
+_REDIRECT_OPS = {">", ">>", ">|", "&>", ">&", "<", "<<", "<<<", "<>"}
+_SUBSHELL_CMD = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
+
+
+def _dangerous_delete_target(target: str) -> str | None:
+    """Why deleting `target` is dangerous, or None when it looks like an ordinary path."""
+    raw = target.strip()
+    if not raw:
+        return None
+    if raw in ("/", "/*"):
+        return "deletes the filesystem root"
+    if raw in ("~", "~/*", "$HOME", "${HOME}", "$HOME/*", "${HOME}/*") or raw.startswith(("~/", "$HOME/", "${HOME}/")) and raw.rstrip("/") in ("~", "$HOME", "${HOME}"):
+        return "deletes the home directory"
+    if raw in ("$PWD", "${PWD}", "$PWD/*", "${PWD}/*"):
+        return "deletes the current workspace or parent directory"
+    trimmed = raw.rstrip("/")
+    if trimmed in SYSTEM_DIRS or (trimmed.endswith("/*") and trimmed[:-2] in SYSTEM_DIRS):
+        return f"deletes system directory {raw}"
+    parts = Path(trimmed).parts
+    if ".git" in parts:
+        return "deletes git history (.git)"
+    if raw in (".", "./", "*", "./*", "..", "../", "../*"):
+        return "deletes the current workspace or parent directory"
+    candidate = trimmed[:-2] if trimmed.endswith("/*") else trimmed
+    if candidate and not any(c in candidate for c in ("$", "*", "?", "`")):
+        try:
+            resolved = (workspace() / os.path.expanduser(candidate)).resolve()
+            roots = {workspace(), _permission_workspace()}
+            for root in roots:
+                if resolved == root or resolved in root.parents:
+                    return "deletes the current workspace or a parent directory"
+        except OSError:
+            pass
+    return None
+
+
+def _split_for_danger(command: str) -> list[list[str]]:
+    """Split a command into segments for danger inspection, handling subshells, &, and redirects."""
+    cleaned = command.replace("2>&1", " ").replace("2>/dev/null", " ")
+    try:
+        lexer = shlex.shlex(cleaned, posix=True, punctuation_chars="();<>|&\n")
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        out: list[list[str]] = []
+        for chunk in re.split(r"&&|\|\||[;|&()\n]", cleaned):
+            toks = chunk.split()
+            if toks:
+                out.append(toks)
+        return out
+
+    segments: list[list[str]] = [[]]
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        stripped_nl = tok.replace("\n", "")
+        if "\n" in tok and (stripped_nl in SEPARATORS or stripped_nl in {"&", "(", ")"} or not stripped_nl):
+            segments.append([])
+            i += 1
+            continue
+        if tok in SEPARATORS or tok in {"&", "(", ")"}:
+            segments.append([])
+            i += 1
+            continue
+        if tok in _REDIRECT_OPS:
+            if segments[-1] and segments[-1][-1].isdigit():
+                segments[-1].pop()
+            i += 2  # skip operator and its target
+            continue
+        segments[-1].append(tok)
+        i += 1
+    return [s for s in segments if s]
+
+
+def _segment_dangerous_reason(tokens: list[str], _depth: int = 0) -> str | None:
+    """Why a single command segment is dangerous, or None."""
+    if _depth > 4:
+        return None
+    while tokens and ASSIGNMENT.match(tokens[0]):
+        tokens = tokens[1:]
+    while tokens and os.path.basename(tokens[0]) in ("sudo", "env", "command", "nohup"):
+        wrapper = os.path.basename(tokens[0])
+        arg_flags = _SUDO_ARG_FLAGS if wrapper == "sudo" else (_ENV_ARG_FLAGS if wrapper == "env" else set())
+        tokens = tokens[1:]
+        while tokens:
+            if tokens[0] in arg_flags:
+                tokens = tokens[2:]
+            elif tokens[0].startswith("-") or ASSIGNMENT.match(tokens[0]):
+                tokens = tokens[1:]
+            else:
+                break
+    if not tokens:
+        return None
+    program = os.path.basename(tokens[0])
+    args = tokens[1:]
+
+    if program == "eval" and args:
+        return dangerous_reason(" ".join(args), _depth=_depth + 1)
+
+    if program in SHELLS:
+        for i, a in enumerate(args):
+            if _has_short_flag(a, "c") and i + 1 < len(args):
+                reason = dangerous_reason(args[i + 1], _depth=_depth + 1)
+                if reason:
+                    return reason
+                break
+
+    if program in ("rm", "shred", "unlink", "rmdir"):
+        targets: list[str] = []
+        after_dd = False
+        for a in args:
+            if after_dd:
+                targets.append(a)
+            elif a == "--":
+                after_dd = True
+            elif not a.startswith("-"):
+                targets.append(a)
+        for target in targets:
+            reason = _dangerous_delete_target(target)
+            if reason:
+                return reason
+
+    if program == "find" and ("-delete" in args or any(
+        args[i] in ("-exec", "-execdir") and i + 1 < len(args) and os.path.basename(args[i + 1]) == "rm"
+        for i in range(len(args))
+    )):
+        paths = []
+        for a in args:
+            if a.startswith("-") or a in ("(", "!"):
+                break
+            paths.append(a)
+        for p in (paths or ["."]):
+            reason = _dangerous_delete_target(p)
+            if reason:
+                return f"recursively deletes files ({reason})"
+
+    if program == "git":
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            if args[i] in ("-C", "-c", "--git-dir", "--work-tree") and i + 1 < len(args):
+                i += 2
+            else:
+                i += 1
+        if i < len(args):
+            sub, rest = args[i], args[i + 1:]
+            if sub == "push" and any(a in ("-f", "--force") for a in rest):
+                return "force-pushes git history"
+            if sub == "reset" and "--hard" in rest:
+                return "discards uncommitted changes (git reset --hard)"
+            if sub == "clean" and any(
+                a == "--force" or (a.startswith("-") and not a.startswith("--") and "f" in a[1:])
+                for a in rest
+            ):
+                return "deletes untracked files (git clean -f)"
+            if sub in ("checkout", "restore") and "." in rest:
+                return f"discards all uncommitted changes (git {sub} .)"
+
+    if program in ("chmod", "chown"):
+        recursive = any(a == "--recursive" or (a.startswith("-") and not a.startswith("--") and "R" in a[1:]) for a in args)
+        if recursive:
+            for a in args:
+                if not a.startswith("-"):
+                    trimmed = a.rstrip("/")
+                    if a in ("/", "/*", "~", "$HOME", "${HOME}") or trimmed in SYSTEM_DIRS:
+                        return f"recursively changes permissions or ownership on {a}"
+
+    if program == "dd" and any(a.startswith("of=/dev/") for a in args):
+        return "writes directly to a device (dd)"
+
+    if program == "mkfs" or program.startswith("mkfs.") or program in ("fdisk", "parted", "wipefs"):
+        return f"modifies disk partitions or filesystems ({program})"
+
+    if program == "diskutil" and args and args[0] in ("eraseDisk", "eraseVolume", "zeroDisk", "randomDisk", "partitionDisk"):
+        return f"erases or repartitions a disk (diskutil {args[0]})"
+
+    if program in ("shutdown", "reboot", "halt", "poweroff"):
+        return f"shuts down or reboots the machine ({program})"
+
+    return None
+
+
+def dangerous_reason(command: str, _depth: int = 0) -> str | None:
+    """
+    Why `command` is considered dangerous, or None. Dangerous commands always require explicit one-time
+    approval even when their program is allowed in permissions.toml or for the session.
+    """
+    if _depth > 4:
+        return None
+    # A here-document's body is the program's input; when it can't be read, the whole text is checked
+    # A shell reading its commands from the body runs it, so then the original text is scanned
+    stripped = _strip_heredocs(command)
+    if stripped and not re.search(r"\b(?:ba|z|da|k|c|tc)?sh\b[^\n]*<<", command):
+        command = stripped
+    if _FORK_BOMB.search(command):
+        return "looks like a fork bomb"
+    if _RAW_DEVICE_WRITE.search(command):
+        return "writes directly to a block device"
+    if _PIPE_TO_SHELL.search(command):
+        return "pipes a remote download directly into a shell"
+    for match in _SUBSHELL_CMD.finditer(command):
+        inner = match.group(1) or match.group(2)
+        if inner:
+            reason = dangerous_reason(inner, _depth=_depth + 1)
+            if reason:
+                return reason
+    for segment in _split_for_danger(command):
+        reason = _segment_dangerous_reason(segment, _depth=_depth)
+        if reason:
+            return reason
+    return None
+
+
+def command_is_safe(command: str) -> bool:
+    """True when every program in the command is one that runs without asking, with no redirects or substitution."""
+    if dangerous_reason(command):
+        return False
+    cleaned = _prepare(command)
+    if cleaned is None or "`" in cleaned or "$(" in cleaned:
+        return False
+    segments = _segments(cleaned)
+    if segments is None:
+        return False
+    allow = _rules()[0]
+    return all(_segment_safe(segment, allow) for segment in segments)
+
+
+def _unapproved_keys(command: str) -> list[str] | None:
+    """
+    What "don't ask again" would cover for a command: the program and subcommand of each part of it (between
+    &&, ||, ; and |) that isn't allowed already. None when the command can't be split into such parts
+    (redirects, substitution), so only this once can be approved.
+    """
+    cleaned = _prepare(command)
+    if cleaned is None or "`" in cleaned or "$(" in cleaned:
+        return None
+    segments = _segments(cleaned)
+    if not segments:
+        return None
+    allow = _rules()[0]
+    keys: list[str] = []
+    for segment in segments:
+        if _segment_safe(segment, allow):
+            continue
+        program, args = _program(segment)
+        if program is None:
+            return None    # a risky environment setting: never approved for good
+        key = _approval_key(program, args)
+        if key not in keys:
+            keys.append(key)
+    return keys
+
+
+def _unattended_approval_policy() -> str:
+    """Return the unattended approval policy: 'deny' (default) or 'classifier'."""
+    raw = (os.environ.get("UNATTENDED_APPROVAL_POLICY") or _var("UNATTENDED_APPROVAL_POLICY") or "").strip().lower()
+    if raw in ("deny", "classifier"):
+        return raw
+    return "deny"
+
+
+def _code_approvals() -> str:
+    """Return the command approval mode: 'ask' (default), 'classifier', or 'allow'."""
+    raw = (os.environ.get("CODE_APPROVALS") or _var("CODE_APPROVALS") or "").strip().lower()
+    if raw in ("ask", "classifier", "allow"):
+        return raw
+    return "ask"
+
+
+_CLASSIFIER_CACHE: tuple[Path, object] | None = None
+_CLASSIFIER_CACHE_LOCK = threading.Lock()
+_CLASSIFIER_TIMEOUT = 30.0
+
+
+def _load_classifier_prompt() -> str:
+    prompt_path = Path(__file__).resolve().parent.parent.parent / "prompts" / "unattended_classifier.prompt"
+    if prompt_path.exists():
+        return prompt_path.read_text(encoding="utf-8").strip()
+    return (
+        "Judge whether a shell command is safe for an unattended automatic turn. "
+        'Reply with JSON: {"decision": "approve"|"refuse", "reason": "<one-line reason>"}.'
+    )
+
+
+def _get_classifier_llm():
+    global _CLASSIFIER_CACHE
+    from modulus.core.build import build_llms, build_providers
+    from modulus.core.project import find_root, load_project
+
+    root = find_root()
+    with _CLASSIFIER_CACHE_LOCK:
+        if _CLASSIFIER_CACHE is not None and _CLASSIFIER_CACHE[0] == root:
+            return _CLASSIFIER_CACHE[1]
+    project = load_project(root)
+    agent_name = (
+        "code_triage" if "code_triage" in project.agents
+        else "code.code_triage" if "code.code_triage" in project.agents
+        else next(iter(project.agents), None)
+    )
+    if agent_name is None:
+        return None
+    agent_cfg = project.agent_resources(agent_name)
+    providers = build_providers(agent_cfg)
+    llms = build_llms(agent_cfg, providers)
+    agent_model = agent_cfg.get("agent")
+    llm = llms[agent_model.llm] if (agent_model is not None and agent_model.llm in llms) else next(iter(llms.values()), None)
+    if llm is not None:
+        with _CLASSIFIER_CACHE_LOCK:
+            _CLASSIFIER_CACHE = (root, llm)
+    return llm
+
+
+def _classify_unattended_command(command: str) -> tuple[bool, str]:
+    """Ask the cheap-tier classifier model whether an unattended run_command should be approved."""
+    from modulus.core.resources.llm.messages import Message
+
+    prompt = _load_classifier_prompt()
+    messages = [Message(role="user", content=f"Workspace: {workspace()}\nCommand: {command}")]
+    try:
+        llm = _get_classifier_llm()
+        if llm is None:
+            return False, "classifier model unavailable"
+        resp = llm.chat(messages, system=prompt, timeout=_CLASSIFIER_TIMEOUT)
+        text = (getattr(resp, "text", None) or "").strip()
+        # Strip optional markdown code fences
+        if text.startswith("```"):
+            text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            return False, "invalid classifier response"
+        decision = str(data.get("decision") or "").strip().lower()
+        reason = " ".join(str(data.get("reason") or "").splitlines()).strip() or "no reason given"
+        if len(reason) > 120:
+            reason = reason[:117] + "..."
+        return (decision == "approve"), reason
+    except Exception as exc:
+        return False, f"classifier error: {exc}"
+
+
+def _approve(command: str, force_classifier: bool = False) -> str | None:
+    """
+    Ask the person to approve a command. Returns None when approved, else what to tell the agent. The options
+    to stop asking name every part of the command that needs approval (in `git add x && git commit`, after
+    `git add` was allowed, that's `git commit`), so what's saved is what was asked about. Dangerous commands
+    always require one-time approval and never offer "don't ask again" or "always allow".
+    """
+    from modulus.core.resources.human import is_unattended, report_unattended
+
+    danger = dangerous_reason(command)
+    if force_classifier:
+        if danger:
+            return (
+                f"this command was refused because it is dangerous ({danger}). "
+                "Report this to the person and do not try to work around it."
+            )
+        approved, reason = _classify_unattended_command(command)
+        if approved:
+            return None
+        return (
+            f"the classifier refused this command ({reason}). "
+            "Report this to the person and do not try to work around it."
+        )
+    if is_unattended():
+        short_cmd = command if len(command) <= 80 else command[:77] + "..."
+        if danger:
+            report_unattended(f"automatic turn refused: run `{short_cmd}` (dangerous: {danger})")
+            return (
+                f"this command was refused in an unattended automatic turn because it is dangerous ({danger}). "
+                "Report this to the person and do not try to work around it."
+            )
+        if _unattended_approval_policy() == "classifier":
+            approved, reason = _classify_unattended_command(command)
+            if approved:
+                report_unattended(f"automatic turn classifier approved: run `{short_cmd}` ({reason})")
+                return None
+            report_unattended(f"automatic turn classifier refused: run `{short_cmd}` ({reason})")
+            return (
+                f"the unattended classifier refused this command ({reason}). "
+                "Report this to the person and do not try to work around it."
+            )
+
+    keys = [] if danger else (_unapproved_keys(command) or [])
+    named = ", ".join(f"`{k}`" for k in keys)
+    choices = (["yes", f"yes, and don't ask again for {named}", f"yes, and always allow {named} in this workspace", "no"]
+               if keys else ["yes", "no"])
+    if danger:
+        needs = f"\n\nWarning: {danger}. This command always requires one-time approval."
+    elif keys:
+        needs = f"\n\nNeeds your approval: {named}"
+    else:
+        needs = ""
+    try:
+        answer = ask_person(f"Run this command in {workspace()}?\n\n  $ {command}{needs}", choices)
+    except NoOneToAsk:
+        return ("this command needs a person's approval, and no one can approve it here. Allowed without "
+                "asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)")
+    if answer == "yes":
+        return None
+    if answer.startswith("yes, and always"):
+        for key in keys:
+            _approved.add(key)
+            save_rule(key)
+        return None
+    if answer.startswith("yes, and"):
+        _approved.update(keys)
+        return None
+    if answer == "no":
+        return "the person declined to run this command. Ask them what to do instead, or do without it"
+    return f"the person didn't run it, and said: {answer}"
+
+
+@function("Run a shell command in the workspace (bash), e.g. `git diff`, `python -m pytest tests/test_x.py -q`. "
+          "Reading, searching, read-only git, tests and linters run straight away; anything else asks the "
+          "person first. Output is cut in the middle when it's long.")
+def run_command(command: Annotated[str, "The command line"],
+                timeout: Annotated[int, f"Seconds before it's stopped (default {COMMAND_TIMEOUT}, at most {TEST_TIMEOUT})"]
+                = COMMAND_TIMEOUT,
+                background: Annotated[bool, "Start it and return at once, for something that keeps running (a dev "
+                                            "server, a watcher): read its output with read_process, stop it with "
+                                            "stop_process"] = False,
+                notify: Annotated[bool, "When background=true, automatically wake this task with the exit code and "
+                                        "last 30 lines when the process exits (interactive terminal only)"] = False,
+                notify_on: Annotated[str, "When background=true, regex pattern: each matching new output line "
+                                          "triggers an automatic wake-up while the process keeps running "
+                                          "(interactive terminal only)"] = "",
+                notify_cooldown: Annotated[float, "Minimum seconds between notify_on wake-ups; matches within the "
+                                                  "cooldown are batched into one delivery (default 30)"] = 30.0) -> str:
+    if not command.strip():
+        raise ValueError("the command is empty")
+    if notify and not background:
+        raise ValueError("notify=true requires background=true")
+    if notify_on and not background:
+        raise ValueError("notify_on requires background=true")
+    compiled_pattern: re.Pattern[str] | None = None
+    if notify_on:
+        try:
+            compiled_pattern = re.compile(notify_on)
+        except re.error as exc:
+            raise ValueError(f"invalid notify_on regex {notify_on!r}: {exc}") from exc
+    cooldown = float(notify_cooldown)
+    if cooldown < 0:
+        raise ValueError("notify_cooldown must be >= 0")
+    rule = denied_by(command)
+    if rule:
+        raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
+                         f"do without it, or ask the person")
+    touched = [t for t in command.replace("=", " ").split() if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))]
+    if touched:
+        # Even an otherwise safe command (cat) would send a secret file to the model's provider
+        _secrets_allowed(", ".join(touched[:3]))
+    if not command_is_safe(command):
+        policy = _code_approvals()
+        if policy != "allow":
+            refused = _approve(command, force_classifier=(policy == "classifier"))
+            if refused:
+                raise ValueError(refused)
+    command = with_coauthor(command)
+    if background:
+        return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown)
+    seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
+    scanned = rewind.before_command()
+    try:
+        use_sandbox = (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
+        code, output = run_process(command, workspace(), seconds, _stop_flag(), sandbox=use_sandbox)
+    except TimeoutError as e:
+        rewind.after_command(scanned)
+        raise ValueError(f"stopped after {seconds}s without finishing. Output so far:\n{_clip_middle(str(e), 4000)}")
+    rewind.after_command(scanned)
+    output = output.rstrip()
+    if code == 0:
+        _note_reads(command)
+    return f"exit code {code}\n{_clip_middle(output) if output else '(no output)'}"
+
+
+READING = {"cat", "head", "tail", "nl", "sed"}
+
+
+def _note_reads(command: str) -> None:
+    """Files a command printed (cat, head, tail, sed -n) count as read, so editing them doesn't need read_file first."""
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        return
+    if not tokens or os.path.basename(tokens[0]) not in READING or any(t in SEPARATORS for t in tokens):
+        return
+    for token in tokens[1:]:
+        if token.startswith("-"):
+            continue
+        try:
+            file = _resolve(token)
+        except ValueError:
+            continue
+        if file.is_file():
+            _read[file] = file.stat().st_mtime_ns
+
+
+# ---------------------------------------------------------------------------
+# Commands that keep running
+# ---------------------------------------------------------------------------
+
+# Output kept per background command; older output is dropped
+BACKGROUND_OUTPUT = 200000
+
+
+class _PatternWatcher:
+    """Watches lines from a background process's existing reader thread and batches regex matches."""
+
+    def __init__(
+        self,
+        pid: str,
+        command: str,
+        pattern: re.Pattern[str],
+        cooldown: float,
+        inbox: Any,
+        generation: int,
+        unregister: Callable[[], None],
+    ) -> None:
+        self._pid = pid
+        self._command = command
+        self._pattern = pattern
+        self._cooldown = cooldown
+        self._inbox = inbox
+        self._generation = generation
+        self._unregister = unregister
+        self._lock = threading.Lock()
+        self._pending: list[dict[str, Any]] = []
+        self._last_delivered: float | None = None
+        self._timer: threading.Timer | None = None
+        self._cancelled = False
+        self.match_count = 0
+
+    def label(self) -> str:
+        with self._lock:
+            n = self.match_count
+        noun = "match" if n == 1 else "matches"
+        return f"{self._command} (/{self._pattern.pattern}/, {n} {noun})"
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled = True
+            self._pending.clear()
+            timer = self._timer
+            self._timer = None
+        if timer is not None:
+            timer.cancel()
+        self._unregister()
+
+    def on_line(self, line: str, output: list[str]) -> None:
+        text = line.rstrip("\r\n")
+        to_deliver: list[dict[str, Any]] | None = None
+        with self._lock:
+            if self._cancelled:
+                return
+            for rec in self._pending:
+                if len(rec["after"]) < 2:
+                    rec["after"].append(text)
+            if not self._pattern.search(text):
+                return
+            self.match_count += 1
+            before = [line_item.rstrip("\r\n") for line_item in output[-3:-1]]
+            rec = {"line": text, "before": before, "after": []}
+            now = time.monotonic()
+            if self._last_delivered is None or (now - self._last_delivered) >= self._cooldown:
+                self._last_delivered = now
+                to_deliver = self._pending + [rec]
+                self._pending = []
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
+            else:
+                self._pending.append(rec)
+                if self._timer is None:
+                    delay = max(0.0, self._cooldown - (now - self._last_delivered))
+                    timer = threading.Timer(delay, self._flush_timer)
+                    timer.daemon = True
+                    self._timer = timer
+                    timer.start()
+        if to_deliver is not None:
+            self._deliver(to_deliver)
+
+    def _flush_timer(self) -> None:
+        to_deliver: list[dict[str, Any]] | None = None
+        with self._lock:
+            self._timer = None
+            if self._cancelled or not self._pending:
+                return
+            self._last_delivered = time.monotonic()
+            to_deliver = list(self._pending)
+            self._pending.clear()
+        if to_deliver is not None:
+            self._deliver(to_deliver)
+
+    def on_eof(self) -> None:
+        to_deliver: list[dict[str, Any]] | None = None
+        with self._lock:
+            timer = self._timer
+            self._timer = None
+            if not self._cancelled and self._pending:
+                to_deliver = list(self._pending)
+                self._pending.clear()
+            self._cancelled = True
+        if timer is not None:
+            timer.cancel()
+        self._unregister()
+        if to_deliver is not None:
+            self._deliver(to_deliver)
+
+    def _deliver(self, batch: list[dict[str, Any]]) -> None:
+        blocks: list[str] = []
+        for rec in batch:
+            lines: list[str] = []
+            for ctx in rec["before"]:
+                lines.append(f"  {ctx}")
+            lines.append(f"> {rec['line']}")
+            for ctx in rec["after"]:
+                lines.append(f"  {ctx}")
+            blocks.append("\n".join(lines))
+        body = _clip_middle("\n---\n".join(blocks), 4000)
+        noun = "match" if len(batch) == 1 else "matches"
+        msg = (
+            f"[automatic] background {self._pid} ({self._command}) matched "
+            f"/{self._pattern.pattern}/ ({len(batch)} {noun}):\n{body}"
+        )
+        self._inbox.deliver(msg, generation=self._generation)
+
+
+_process_seq = 0
+_process_seq_lock = threading.Lock()
+
+
+def _next_process_id() -> str:
+    global _process_seq
+    with _process_seq_lock:
+        _process_seq += 1
+        return f"p{_process_seq}"
+
+
+def _start_background(
+    command: str,
+    notify: bool = False,
+    notify_on: re.Pattern[str] | None = None,
+    notify_cooldown: float = 30.0,
+) -> str:
+    import atexit
+
+    inbox = None
+    unregister = None
+    gen = None
+    cancel_notify = threading.Event()
+    unregister_pattern = None
+    pattern_gen = None
+    pattern_watcher_ref: list[_PatternWatcher | None] = [None]
+
+    if notify or notify_on is not None:
+        from modulus.core.resources.inbox import require_inbox
+
+        inbox = require_inbox()
+
+    notify_meta: dict[str, object] | None = None
+    pattern_meta: dict[str, object] | None = None
+
+    if notify:
+        assert inbox is not None
+        notify_meta = {"pid": "", "command": command}
+        unregister, gen = inbox.register(cancel_notify.set, kind="notify", label=command, meta=notify_meta)
+
+    if notify_on is not None:
+        assert inbox is not None
+
+        def _cancel_pattern() -> None:
+            pw = pattern_watcher_ref[0]
+            if pw is not None:
+                pw.cancel()
+
+        def _pattern_label() -> str:
+            pw = pattern_watcher_ref[0]
+            if pw is not None:
+                return pw.label()
+            return f"{command} (/{notify_on.pattern}/, 0 matches)"
+
+        pattern_meta = {
+            "pid": "",
+            "command": command,
+            "pattern": notify_on.pattern,
+            "cooldown": float(notify_cooldown),
+        }
+        try:
+            unregister_pattern, pattern_gen = inbox.register(
+                _cancel_pattern,
+                kind="notify_on",
+                label=_pattern_label,
+                meta=pattern_meta,
+            )
+        except Exception:
+            if unregister is not None:
+                unregister()
+            raise
+
+    try:
+        process = subprocess.Popen(sandboxed(command, workspace()), cwd=workspace(), stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace",
+                                   start_new_session=True,
+                                   env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1"})
+    except Exception:
+        if unregister is not None:
+            unregister()
+        if unregister_pattern is not None:
+            unregister_pattern()
+        raise
+    if not _processes:
+        atexit.register(stop_all)
+    pid = _next_process_id()
+    if notify_meta is not None:
+        notify_meta["pid"] = pid
+    if pattern_meta is not None:
+        pattern_meta["pid"] = pid
+    if inbox is not None and (notify_meta is not None or pattern_meta is not None):
+        inbox._notify_change()
+
+    pattern_watcher: _PatternWatcher | None = None
+    if notify_on is not None:
+        assert inbox is not None and unregister_pattern is not None and pattern_gen is not None
+        pattern_watcher = _PatternWatcher(
+            pid=pid,
+            command=command,
+            pattern=notify_on,
+            cooldown=notify_cooldown,
+            inbox=inbox,
+            generation=pattern_gen,
+            unregister=unregister_pattern,
+        )
+        pattern_watcher_ref[0] = pattern_watcher
+
+    def _stop_watchers() -> None:
+        cancel_notify.set()
+        if unregister is not None:
+            unregister()
+        if pattern_watcher is not None:
+            pattern_watcher.cancel()
+
+    entry = {"process": process, "output": [], "size": 0, "read": 0, "dropped": 0, "command": command,
+             "started": time.time(), "stop_watchers": _stop_watchers}
+
+    def read() -> None:
+        try:
+            assert process.stdout is not None
+            for line in process.stdout:
+                entry["output"].append(line)
+                entry["size"] += len(line)
+                while entry["size"] > BACKGROUND_OUTPUT and len(entry["output"]) > 1:
+                    gone = entry["output"].pop(0)
+                    entry["size"] -= len(gone)
+                    entry["dropped"] += 1
+                    entry["read"] = max(0, entry["read"] - 1)
+                if pattern_watcher is not None:
+                    pattern_watcher.on_line(line, entry["output"])
+        finally:
+            if pattern_watcher is not None:
+                pattern_watcher.on_eof()
+
+    entry["reader"] = threading.Thread(target=read, daemon=True)
+    entry["reader"].start()
+    _processes[pid] = entry
+
+    if notify and inbox is not None and unregister is not None:
+        def _watch_exit() -> None:
+            try:
+                while process.poll() is None:
+                    if cancel_notify.wait(0.1):
+                        return
+                entry["reader"].join(timeout=1.0)
+                if cancel_notify.is_set():
+                    return
+                code = process.returncode
+                tail = "".join(entry["output"][-30:]).rstrip()
+                tail_text = _clip_middle(tail, 4000) if tail else "(no output)"
+                msg = f"[automatic] background {pid} ({command}) exited {code}; last 30 lines:\n{tail_text}"
+                inbox.deliver(msg, generation=gen)
+            finally:
+                unregister()
+
+        threading.Thread(target=_watch_exit, daemon=True).start()
+
+    time.sleep(0.5)
+    first = _new_output(entry)
+    status = "running" if process.poll() is None else f"exited with code {process.returncode}"
+    notes: list[str] = []
+    if notify:
+        notes.append("Will notify this task automatically when it exits.")
+    if notify_on is not None:
+        notes.append(f"Will notify on /{notify_on.pattern}/ (cooldown {notify_cooldown:g}s).")
+    notify_note = (" " + " ".join(notes)) if notes else ""
+    return (f"Started {pid} in the background ({status}): {command}{notify_note}\n"
+            f"{_clip_middle(first, 4000) if first else '(no output yet)'}\n"
+            f"read_process(\"{pid}\") shows what it prints next; stop_process(\"{pid}\") stops it.")
+
+
+@function("Schedule an automatic wake-up for this task after a delay, so you can end your reply now and be woken "
+          "later to check on something (a build, a session, a server). Set `every` (> 0) to repeat on an interval "
+          "until stopped with /watchers stop <id> or /new. Only available in an interactive terminal session; "
+          "persists across --continue/--resume.")
+def schedule_wakeup(
+    seconds: Annotated[float, "Delay in seconds before delivering the wake-up (must be > 0, at most 86400)"],
+    note: Annotated[str, "Short note reminding yourself what to check or do when woken up"],
+    every: Annotated[float, "Optional repeat interval in seconds (0 for one-shot; at most 86400)"] = 0,
+) -> str:
+    from modulus.core.resources.inbox import require_inbox
+
+    delay = float(seconds)
+    interval = float(every or 0)
+    cleaned = note.strip()
+    inbox = require_inbox()
+    inbox.schedule_wakeup(delay, cleaned, every=interval)
+    if interval > 0:
+        return f"Scheduled recurring wake-up in {delay:g}s (every {interval:g}s): {cleaned}"
+    return f"Scheduled wake-up in {delay:g}s: {cleaned}"
+
+
+@function("Open a new background task in this terminal chat running a prompt, without stealing focus, and "
+          "return its task number. Use this for monitoring so the main task stays free for the person. "
+          "Only available in an interactive terminal session; the new task's first message is visibly marked "
+          "as agent-started and never counts as user approval.")
+def start_task(
+    prompt: Annotated[str, "The prompt for the new background task to run"],
+    title: Annotated[str, "Optional short title for the task list"] = "",
+) -> str:
+    from modulus.core.resources.inbox import require_spawner
+
+    spawner = require_spawner()
+    tid = spawner(prompt, title)
+    return f"Started task #{tid}"
+
+
+def _new_output(entry: dict) -> str:
+    lines = entry["output"][entry["read"]:]
+    entry["read"] += len(lines)
+    return "".join(lines)
+
+
+def _process(pid: str) -> dict:
+    if pid not in _processes:
+        known = ", ".join(f"{k} ({v['command'][:40]})" for k, v in _processes.items()) or "none"
+        raise ValueError(f"no background command {pid!r}. Started so far: {known}")
+    return _processes[pid]
+
+
+@function("Show what a command started with run_command(background=true) printed since you last looked, and "
+          "whether it's still running. `wait` seconds waits for more output first (for a server to start).",
+          read_only=True)
+def read_process(id: Annotated[str, "The id run_command gave, like p1"],
+                 wait: Annotated[int, "Seconds to wait for new output (at most 60)"] = 0) -> str:
+    entry = _process(id)
+    stopped = _stop_flag()
+    deadline = time.monotonic() + max(0, min(int(wait or 0), 60))
+    while time.monotonic() < deadline and entry["process"].poll() is None and len(entry["output"]) <= entry["read"]:
+        if stopped is not None and stopped():
+            break
+        time.sleep(0.2)
+    process = entry["process"]
+    status = "running" if process.poll() is None else f"exited with code {process.returncode}"
+    if process.poll() is not None:
+        entry["reader"].join(1)
+    output = _new_output(entry)
+    return f"{id} ({status}): {entry['command']}\n{_clip_middle(output) if output else '(no new output)'}"
+
+
+@function("Stop a command started with run_command(background=true), and everything it started.")
+def stop_process(id: Annotated[str, "The id run_command gave, like p1"]) -> str:
+    entry = _process(id)
+    code = _stop(entry)
+    output = _new_output(entry)
+    _processes.pop(id, None)
+    return f"Stopped {id} (exit code {code}): {entry['command']}\n{_clip_middle(output, 4000) if output else ''}".rstrip()
+
+
+def _stop(entry: dict) -> int | None:
+    import signal
+    stop_watchers = entry.get("stop_watchers")
+    if callable(stop_watchers):
+        stop_watchers()
+    process = entry["process"]
+    if process.poll() is None:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(process.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                break
+            try:
+                process.wait(3)
+                break
+            except subprocess.TimeoutExpired:
+                continue
+    entry["reader"].join(1)
+    return process.returncode
+
+
+def stop_all() -> None:
+    """Stop every background command (when modulus exits)."""
+    for pid in list(_processes):
+        _stop(_processes.pop(pid))

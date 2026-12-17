@@ -83,6 +83,8 @@ REVIEW_LINES = "60"
 REVIEW_ROUNDS = "1"
 # Approval policy for unattended automatic turns: "deny" (refuse without blocking) or "classifier" (cheap-tier model judges run_command)
 UNATTENDED_APPROVAL_POLICY = "deny"
+# Command approval mode for run_command: "ask" (default), "classifier" (cheap-tier model judges every command), or "allow" (run without asking; SANDBOX and secrets-file guard still apply)
+CODE_APPROVALS = "ask"
 # Desktop/terminal notifications when a watcher or automatic turn needs you ("on" or "off")
 NOTIFY_PERSON = "on"
 # Maximum notify_person calls per hour per chat

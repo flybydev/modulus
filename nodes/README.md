@@ -8,6 +8,7 @@ flow (`type = "discord.interactions"`).
 | Pack | Status | What it provides |
 | --- | --- | --- |
 | [`discord`](discord/) | Built | Slash commands and buttons over HTTP interactions (source), replies, questions and progress in threads (sink), thread tools. |
+| [`code`](code/) | Built | Modulus's coding agent (`code.code` flow) runnable as a subflow on any repository via `workspace`. |
 | `github` | Planned | Clone and push a run's branch, pull requests, check status, comments. |
 | `gcp` | Planned | Running Modulus itself on GCP: a GCS state store, a Cloud Tasks continuation queue, and the `modulus deploy gcp` target. |
 | `cloudrun` | Planned | Deploying an application's own Cloud Run service: revisions with no traffic, smoke tests, traffic moves, rollback. |

@@ -650,6 +650,14 @@ def _unattended_approval_policy() -> str:
     return "deny"
 
 
+def _code_approvals() -> str:
+    """Return the command approval mode: 'ask' (default), 'classifier', or 'allow'."""
+    raw = (os.environ.get("CODE_APPROVALS") or _var("CODE_APPROVALS") or "").strip().lower()
+    if raw in ("ask", "classifier", "allow"):
+        return raw
+    return "ask"
+
+
 _CLASSIFIER_CACHE: tuple[Path, object] | None = None
 _CLASSIFIER_CACHE_LOCK = threading.Lock()
 _CLASSIFIER_TIMEOUT = 30.0
@@ -675,9 +683,14 @@ def _get_classifier_llm():
         if _CLASSIFIER_CACHE is not None and _CLASSIFIER_CACHE[0] == root:
             return _CLASSIFIER_CACHE[1]
     project = load_project(root)
-    agent_cfg = project.agents.get("code_triage") or next(iter(project.agents.values()), None)
-    if agent_cfg is None:
+    agent_name = (
+        "code_triage" if "code_triage" in project.agents
+        else "code.code_triage" if "code.code_triage" in project.agents
+        else next(iter(project.agents), None)
+    )
+    if agent_name is None:
         return None
+    agent_cfg = project.agent_resources(agent_name)
     providers = build_providers(agent_cfg)
     llms = build_llms(agent_cfg, providers)
     agent_model = agent_cfg.get("agent")
@@ -715,7 +728,7 @@ def _classify_unattended_command(command: str) -> tuple[bool, str]:
         return False, f"classifier error: {exc}"
 
 
-def _approve(command: str) -> str | None:
+def _approve(command: str, force_classifier: bool = False) -> str | None:
     """
     Ask the person to approve a command. Returns None when approved, else what to tell the agent. The options
     to stop asking name every part of the command that needs approval (in `git add x && git commit`, after
@@ -725,6 +738,19 @@ def _approve(command: str) -> str | None:
     from modulus.core.resources.human import is_unattended, report_unattended
 
     danger = dangerous_reason(command)
+    if force_classifier:
+        if danger:
+            return (
+                f"this command was refused because it is dangerous ({danger}). "
+                "Report this to the person and do not try to work around it."
+            )
+        approved, reason = _classify_unattended_command(command)
+        if approved:
+            return None
+        return (
+            f"the classifier refused this command ({reason}). "
+            "Report this to the person and do not try to work around it."
+        )
     if is_unattended():
         short_cmd = command if len(command) <= 80 else command[:77] + "..."
         if danger:
@@ -814,9 +840,11 @@ def run_command(command: Annotated[str, "The command line"],
         # Even an otherwise safe command (cat) would send a secret file to the model's provider
         _secrets_allowed(", ".join(touched[:3]))
     if not command_is_safe(command):
-        refused = _approve(command)
-        if refused:
-            raise ValueError(refused)
+        policy = _code_approvals()
+        if policy != "allow":
+            refused = _approve(command, force_classifier=(policy == "classifier"))
+            if refused:
+                raise ValueError(refused)
     command = with_coauthor(command)
     if background:
         return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown)

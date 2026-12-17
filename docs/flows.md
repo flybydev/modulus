@@ -130,6 +130,8 @@ While the step runs (including its retries), it holds and renews a lease (`lock-
 
 A step with `flow = "<name>"` runs another flow as one step: it gets what an agent step would, and the inner flow's answer is its answer. Retries, `timeout`, `on_error`, `next` and `routes` work as for any step, and the activity view and trace show the inner flow's steps under it.
 
+A subflow step may also set `workspace` (a path or `@var:NAME`) to run the inner flow against that folder: its worktree isolation branches from that repository, and code tools operate in it. `modulus verify` checks that a literal `workspace` points to an existing folder.
+
 Together with routes, that makes a router: an agent that reads the request and picks the flow that handles it.
 
 ```toml

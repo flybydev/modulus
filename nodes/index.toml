@@ -2,3 +2,8 @@
 name = "discord"
 version = "0.1.0"
 source = "discord"
+
+[[pack]]
+name = "code"
+version = "0.1.0"
+source = "code"

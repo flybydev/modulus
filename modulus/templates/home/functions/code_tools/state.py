@@ -258,13 +258,23 @@ def _tree_state() -> str:
 _rex_panes: set = set()
 
 def _var_raw(name: str):
-    """The raw value from [vars] in modulus.toml (preserving lists, etc.), or None if unset."""
+    """The raw value from [vars] in modulus.toml (falling back to pack.toml when installed as a pack), or None if unset."""
     import tomlkit
-    try:
-        with open("modulus.toml", encoding="utf-8") as f:
-            return tomlkit.parse(f.read()).unwrap().get("vars", {}).get(name)
-    except (OSError, ValueError, tomlkit.exceptions.ParseError):
-        return None
+    here = Path(__file__).resolve()
+    candidates = [Path("modulus.toml")]
+    # When installed at <project>/packs/<name>/functions/code_tools/state.py, also check the host project's modulus.toml
+    if len(here.parents) > 4 and here.parents[3].name == "packs":
+        candidates.append(here.parents[4] / "modulus.toml")
+    candidates.append(here.parents[2] / "pack.toml")
+    for candidate in candidates:
+        try:
+            with open(candidate, encoding="utf-8") as f:
+                vars_table = tomlkit.parse(f.read()).unwrap().get("vars", {})
+                if name in vars_table:
+                    return vars_table[name]
+        except (OSError, ValueError, tomlkit.exceptions.ParseError):
+            continue
+    return None
 
 
 def _var(name: str, keep_empty: bool = False) -> str | None:

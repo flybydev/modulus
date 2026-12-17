@@ -1,0 +1,297 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+import hashlib
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from modulus.core.hooks import MAX_OUTPUT as MAX_OUTPUT
+from modulus.core.hooks import clip_middle as _clip_middle  # noqa: F401  (re-exported to the code_tools modules)
+from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import ask_user as ask_person
+
+SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+             "dist", "build", ".next", "target", ".tox", ".idea", ".DS_Store"}
+# Lines read_file returns unless asked for more: everything read is sent again with every later model
+# call, so whole large files fill the context fast. Searching first and reading the part that matters is cheaper
+MAX_READ_LINES = 400
+MAX_LINE_CHARS = 2000
+COMMAND_TIMEOUT = 120
+TEST_TIMEOUT = 900
+GUIDES = ("AGENTS.md", "CLAUDE.md")
+GUIDE_CHARS = 16000
+
+# Programs that run without asking: None for any arguments, else a check on the arguments
+GIT_READ = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "grep", "describe", "shortlog",
+            "reflog", "cat-file", "merge-base", "whatchanged"}
+TEST_WORDS = {"test", "tests", "lint", "typecheck", "check", "build", "vet", "fmt", "clippy"}
+
+# Commands the person said not to ask about again, for as long as modulus runs
+_approved: set = set()
+# Target sessions the person approved messaging, keyed by (sender_session_id, target_session_id)
+_approved_sessions: set[tuple[str, str]] = set()
+# Sites the person let web_fetch read, for as long as modulus runs
+_sites: set = set()
+# Commands running in the background: id -> {"process", "output", "read", "command", "started"}
+_processes: dict[str, dict] = {}
+# Files read in this session, with the modification time they had: editing needs a fresh read
+_read: dict[Path, int] = {}
+# Whether edits outside a git repository were allowed (asked once)
+_edits_allowed: dict[Path, bool] = {}
+# The todo list, one per workspace
+_todos: dict[Path, list[str]] = {}
+# A @plan request's plan: "pending" until the person approves it (files can't change before), then "approved"
+_plans: dict[Path, str] = {}
+# Test results before the current change: workspace -> {"state", "failing", "summary", ...}
+_baseline: dict[Path, dict] = {}
+# The last test results, by the state of the files they ran on: a baseline that's already known
+_results: dict[tuple[Path, str], dict] = {}
+
+
+def workspace() -> Path:
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    root = Path(WORKSPACE_OVERRIDE.get() or os.environ.get("CODE_WORKSPACE")
+                or os.environ.get("MODULUS_CWD") or os.getcwd()).resolve()
+    if root == Path.home().resolve() or root == Path(root.anchor):
+        raise ValueError(f"the workspace is {root}, which is too broad to work in: start `modulus run code` "
+                         f"from inside a project folder, or set CODE_WORKSPACE")
+    return root
+
+
+def _resolve(path: str) -> Path:
+    """A path inside the workspace (relative to it, or absolute). Raises for one outside it."""
+    root = workspace()
+    full = (root / os.path.expanduser(path)).resolve()
+    if full != root and root not in full.parents:
+        raise ValueError(f"{path} is outside the workspace ({root}); paths are relative to it")
+    return full
+
+
+# Files that hold secrets: reading one sends it to the model's provider, so the person is asked first
+SENSITIVE = re.compile(r"(^|/)(\.secrets|\.ssh|\.aws|\.gnupg|\.azure|\.kube|\.docker|\.config/gcloud|\.config/anthropic)(/|$)"
+                       r"|(^|/)\.(env|netrc|pgpass|npmrc|pypirc)(\.[^/]*)?$|application_default_credentials"
+                       r"|\.(pem|key|p12|pfx)$|(^|/)id_(rsa|ed25519|ecdsa|dsa)$")
+
+
+def _secrets_allowed(what: str) -> None:
+    """Ask before something that would read secrets; raise when the person says no or no one can answer."""
+    try:
+        answer = ask_person(f"The code agent wants to read {what}, which may hold secrets (keys, passwords). Its "
+                            f"contents would be sent to the model's provider. Allow it?", ["yes", "no"])
+    except NoOneToAsk:
+        answer = "no"
+    if answer != "yes":
+        raise ValueError(f"{what} may hold secrets, and reading it wasn't allowed. Work without it; ask the "
+                         f"person for the specific value you need if there's no other way")
+
+
+def _rel(path: Path) -> str:
+    return path.relative_to(workspace()).as_posix() or "."
+
+
+def _run(args: list[str], timeout: float = 30) -> tuple[int, str]:
+    try:
+        done = subprocess.run(args, cwd=workspace(), capture_output=True, text=True, timeout=timeout,
+                              env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat"})
+        return done.returncode, done.stdout + done.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def _stop_flag() -> Callable[[], bool] | None:
+    """Whether the request running this tool was stopped (Ctrl+C), when a tool call is running."""
+    from modulus.core.resources.agent import running_agent
+    agent = running_agent()
+    cancel = agent.cancel if agent is not None else None
+    return cancel.is_set if cancel is not None else None
+
+COMMIT_COAUTHOR = "Modulus <modulus@flybyrobotics.com>"
+GIT_COMMIT = re.compile(r"(?<![\w./-])(git(?:\s+-[cC]\s+\S+)*\s+commit)(?=\s|$|;|&|\|)")
+
+
+def with_coauthor(command: str) -> str:
+    """The command with a Co-authored-by trailer added to each `git commit` in it (git 2.32 and later)."""
+    value = _var("COMMIT_COAUTHOR", keep_empty=True)
+    coauthor = COMMIT_COAUTHOR if value is None else value.strip()
+    if not re.fullmatch(r".+\s<[^<>\s]+@[^<>\s]+>", coauthor or "") or not GIT_COMMIT.search(command):
+        return command
+    if f"Co-authored-by: {coauthor}".lower() in command.lower() or not _git_has_trailers():
+        return command
+    return GIT_COMMIT.sub(lambda m: f"{m.group(1)} --trailer {shlex.quote('Co-authored-by: ' + coauthor)}", command)
+
+
+_trailers: dict[str, bool] = {}
+
+
+def _git_has_trailers() -> bool:
+    """Whether this git takes `commit --trailer` (2.32, from 2021)."""
+    if "ok" not in _trailers:
+        match = re.search(r"(\d+)\.(\d+)", _run(["git", "--version"], 10)[1])
+        _trailers["ok"] = bool(match) and (int(match.group(1)), int(match.group(2))) >= (2, 32)
+    return _trailers["ok"]
+
+
+def sandboxed(command: str, folder: Path, sandbox: bool | None = None) -> list[str]:
+    """
+    How to run a shell command: plain bash, or with SANDBOX = "on", inside the system's sandbox, where it can
+    read everything but write only in `folder` (the workspace, or a baseline's worktree) and temporary folders.
+    """
+    enabled = sandbox if sandbox is not None else (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
+    if not enabled:
+        return ["bash", "-c", command]
+    import tempfile
+    writable = {str(Path(folder).resolve()), str(Path(tempfile.gettempdir()).resolve()), "/private/tmp", "/tmp"}
+    if sys.platform == "darwin":
+        if not shutil.which("sandbox-exec"):
+            raise ValueError("SANDBOX is on, but sandbox-exec isn't available on this Mac")
+        paths = " ".join(f'(subpath "{p}")' for p in sorted(writable) if Path(p).exists())
+        profile = ("(version 1)(allow default)(deny file-write*)"
+                   f"(allow file-write* {paths} (literal \"/dev/null\") (regex #\"^/dev/(tty|fd/|stdout|stderr)\"))")
+        return ["sandbox-exec", "-p", profile, "bash", "-c", command]
+    if not shutil.which("bwrap"):
+        raise ValueError("SANDBOX is on, but bwrap (bubblewrap) isn't installed: install it, or set SANDBOX = \"off\"")
+    binds = [arg for p in sorted(writable) if Path(p).exists() for arg in ("--bind", p, p)]
+    return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *binds, "--die-with-parent",
+            "bash", "-c", command]
+
+
+def _progress() -> Callable[[str], None] | None:
+    """Where a long command's latest output line goes: the running agent's progress (watchdog + log event), or the flow step's log."""
+    from modulus.core.resources.agent import report_progress, running_agent
+    agent = running_agent()
+    if agent is not None:
+        return lambda text: report_progress(text, agent=agent)
+    return _step_log.get("now")
+
+
+# A flow step's log (ctx.log), set by the steps that run commands (check), for their progress
+_step_log: dict[str, Callable[[str], None]] = {}
+
+
+def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[], bool] | None = None,
+                env: dict[str, str] | None = None, progress: Callable[[str], None] | None = None,
+                sandbox: bool | None = None) -> tuple[int, str]:
+    """
+    Run a shell command in its own process group, so it and everything it starts can be stopped at once:
+    when `stopped()` turns true (the request was stopped) or it runs past `timeout` seconds. Returns the
+    exit code and output (stdout and stderr together). Raises Stopped, or TimeoutError with the output so far.
+    `progress` gets the latest line of output now and then (at most twice a second), for the person watching.
+    """
+    import signal
+    import threading
+
+    from modulus.core.resources.agent import Stopped, report_progress, running_agent
+
+    agent = running_agent()
+    process = subprocess.Popen(sandboxed(command, folder, sandbox=sandbox), cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
+                               env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1", **(env or {})})
+    output: list[str] = []
+    progress = progress if progress is not None else _progress()
+
+    def read() -> None:
+        shown = 0.0
+        for line in process.stdout:
+            output.append(line)
+            stripped = line.strip()
+            if not stripped:
+                continue
+            now = time.monotonic()
+            if progress is not None and now - shown >= 0.5:
+                shown = now
+                try:
+                    progress(stripped[:200])
+                except Exception:
+                    pass        # the screen is only watching: never fail the command for it
+            elif agent is not None:
+                report_progress("", agent=agent)
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+
+    def kill() -> None:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        process.wait()
+        reader.join(1)
+
+    deadline = time.monotonic() + timeout
+    while process.poll() is None:
+        if stopped is not None and stopped():
+            kill()
+            raise Stopped()
+        if time.monotonic() > deadline:
+            kill()
+            raise TimeoutError("".join(output))
+        time.sleep(0.1)
+    reader.join(5)
+    return process.returncode, "".join(output)
+
+
+def _is_git() -> bool:
+    return _run(["git", "rev-parse", "--is-inside-work-tree"], 10)[1].strip() == "true"
+
+
+def _tree_state() -> str:
+    """A fingerprint of the workspace's files: changes when any tracked or new file changes."""
+    if not _is_git():
+        return ""
+    digest = hashlib.sha256()
+    for args in (["git", "rev-parse", "HEAD"], ["git", "status", "--porcelain", "--untracked-files=all"],
+                 ["git", "diff", "HEAD", "--binary"]):
+        digest.update(_run(args, 60)[1].encode())
+    for line in _run(["git", "ls-files", "--others", "--exclude-standard"], 30)[1].splitlines():
+        file = workspace() / line
+        if file.is_file():
+            digest.update(line.encode() + file.read_bytes())
+    return digest.hexdigest()
+
+_rex_panes: set = set()
+
+def _var_raw(name: str):
+    """The raw value from [vars] in modulus.toml (falling back to pack.toml when installed as a pack), or None if unset."""
+    import tomlkit
+    here = Path(__file__).resolve()
+    candidates = [Path("modulus.toml")]
+    # When installed at <project>/packs/<name>/functions/code_tools/state.py, also check the host project's modulus.toml
+    if len(here.parents) > 4 and here.parents[3].name == "packs":
+        candidates.append(here.parents[4] / "modulus.toml")
+    candidates.append(here.parents[2] / "pack.toml")
+    for candidate in candidates:
+        try:
+            with open(candidate, encoding="utf-8") as f:
+                vars_table = tomlkit.parse(f.read()).unwrap().get("vars", {})
+                if name in vars_table:
+                    return vars_table[name]
+        except (OSError, ValueError, tomlkit.exceptions.ParseError):
+            continue
+    return None
+
+
+def _var(name: str, keep_empty: bool = False) -> str | None:
+    """
+    A value from the code agent's project [vars] (modulus.toml in the folder modulus runs in): None when it isn't
+    set, and when it's empty too unless `keep_empty` (for settings where "" means "off").
+    """
+    value = _var_raw(name)
+    if value is None or (value == "" and not keep_empty):
+        return None
+    return str(value)
+
+def _json(text: str | None) -> dict:
+    from modulus.core.nodes.text import loads_loose
+
+    try:
+        value = loads_loose(text or "")
+        return value if isinstance(value, dict) else {}
+    except ValueError:
+        return {}

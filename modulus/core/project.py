@@ -288,8 +288,11 @@ def _scope_pack_agent(blocks: dict[str, Any], pack_name: str, pack_root: Path, w
         scoped_dirs = []
         for d in agent.params["skill_dirs"]:
             if isinstance(d, str):
-                scoped = _check_inside_pack(d, d, pack_name, pack_root, where, errors)
-                scoped_dirs.append(scoped if scoped is not None else d)
+                if d.startswith("@cwd") or d.startswith("~"):
+                    scoped_dirs.append(d)
+                else:
+                    scoped = _check_inside_pack(d, d, pack_name, pack_root, where, errors)
+                    scoped_dirs.append(scoped if scoped is not None else d)
             else:
                 scoped_dirs.append(d)
         agent.params["skill_dirs"] = scoped_dirs
