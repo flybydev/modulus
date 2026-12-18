@@ -259,3 +259,22 @@ def test_multistep_cost_and_sibling_tool_calls_across_wait(tmp_path):
     assert [r.content for r in tool_msg.tool_results] == ["staging", "echo:after"]
     # Cost: 0.05 (step1) + 0.03 (step2 pre-wait) + 0.03 (step2 post-wait) = 0.11
     assert rec.data["cost"] == pytest.approx(0.11)
+
+
+def test_source_start_run_carries_max_cost_and_runs_report_cost(tmp_path):
+    flow = Flow(FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}),
+                {"a": Agent("a", ScriptedLLM("hi"))})
+    dep, store = _build_deployment(tmp_path, flow, [], [])
+    ctx = dep._source_context(dep.config.nodes["src"])
+    seen = threading.Event()
+    caps: list = []
+
+    def fake_push(origin, text, session_id=None, **kw):
+        caps.append(kw["event"].max_cost)
+        seen.set()
+    dep.push = fake_push
+    run_id = ctx.start_run("go", reply_to={"chat": 1}, max_cost=0.25)
+    assert seen.wait(5)
+    assert caps == [0.25]
+    row = next(r for r in ctx.runs() if r["id"] == run_id)
+    assert "cost" in row and "wait" in row

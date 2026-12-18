@@ -154,7 +154,7 @@ class SourceContext:
     """What a source node's routes() and handlers can see and do."""
     root: Path
     vars: dict[str, Any] = field(default_factory=dict)
-    _start_run: Callable[[str, Any, str | None], str] = field(default=lambda text, reply_to, session_id: "")
+    _start_run: Callable[..., str] = field(default=lambda text, reply_to, session_id, max_cost=None: "")
     _resume_waiting: Callable[[str, str], str] = field(
         default=lambda wait_key, answer: (_ for _ in ()).throw(KeyError(wait_key))
     )
@@ -162,9 +162,10 @@ class SourceContext:
     _stop: Callable[[str], Any] = field(default=lambda run_id: None)
     _log: Callable[[str], None] = field(default=lambda text: None)
 
-    def start_run(self, text: str, reply_to: Any = None, session_id: str | None = None) -> str:
+    def start_run(self, text: str, reply_to: Any = None, session_id: str | None = None,
+                  max_cost: float | None = None) -> str:
         """Create a run record with reply_to and run it in the background, returning its run_id at once."""
-        return self._start_run(text, reply_to, session_id)
+        return self._start_run(text, reply_to, session_id, max_cost)
 
     def resume_waiting(self, wait_key: str, answer: str) -> str:
         """Deliver `answer` to the run waiting on `wait_key`, resume it in the background, and return its run_id."""

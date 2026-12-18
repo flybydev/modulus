@@ -157,8 +157,9 @@ class Deployment:
                            _log=lambda text: print(f"[{node.name}] {text}", flush=True))
 
     def _source_context(self, node: NodeConfig) -> SourceContext:
-        def start_run(text: str, reply_to: Any = None, session_id: str | None = None) -> str:
-            event = Event(node.name, reply_to=reply_to)
+        def start_run(text: str, reply_to: Any = None, session_id: str | None = None,
+                      max_cost: float | None = None) -> str:
+            event = Event(node.name, reply_to=reply_to, max_cost=max_cost)
             try:
                 event.record = self.run_store.create(event.id, node.name, text, session_id, reply_to=reply_to)
             except OSError as e:
@@ -189,6 +190,8 @@ class Deployment:
                     "started": data.get("started"),
                     "updated": data.get("updated"),
                     "error": data.get("error"),
+                    "cost": data.get("cost"),
+                    "wait": data.get("wait"),
                 })
             return result
 
