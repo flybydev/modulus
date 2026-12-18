@@ -332,6 +332,66 @@ def test_the_answer_button_opens_a_form_for_a_written_answer(project, discord):
     assert "No PIN, a badge tap" in str(llm.messages[1][-1].content)
 
 
+def test_a_button_answer_keeps_the_question_in_the_thread(project, discord):
+    # Discord sends the clicked message with the interaction; the updated message must still
+    # say what was asked, so someone reading the thread later sees the question and its answer.
+    deployment, llm, client, thread, question = _ask_flow(project, discord, "ok")
+    yes = next(b for b in _buttons(question) if b.get("label") == "Yes")
+    press = {"type": 3, "id": "i8", "application_id": "app1", "token": "itok8", "guild_id": "g1",
+             "channel_id": thread, "member": {"user": {"id": "u2", "username": "kim"}},
+             "message": {"id": question["id"], "content": question["content"]},
+             "data": {"custom_id": yes["custom_id"], "component_type": 2}}
+    body = _signed(client, discord, press).json()
+    assert body["type"] == 7
+    content = body["data"]["content"]
+    assert "Should sign-out need a PIN?" in content
+    assert "<@u2>" in content and "Yes" in content
+    assert content.index("Should sign-out need a PIN?") < content.index("Yes")
+    assert body["data"]["components"] == []
+    assert len(content) <= 2000
+
+
+def test_a_written_answer_keeps_the_question_in_the_thread(project, discord):
+    deployment, llm, client, thread, question = _ask_flow(project, discord, "ok")
+    other = next(b for b in _buttons(question) if b.get("label") == "Answer")
+    press = {"type": 3, "id": "i9", "application_id": "app1", "token": "itok9", "guild_id": "g1",
+             "channel_id": thread, "member": {"user": {"id": "u1", "username": "sam"}},
+             "message": {"id": question["id"], "content": question["content"]},
+             "data": {"custom_id": other["custom_id"], "component_type": 2}}
+    modal = _signed(client, discord, press).json()
+    field = modal["data"]["components"][0]["components"][0]
+    submit = {"type": 5, "id": "i10", "application_id": "app1", "token": "itok10", "guild_id": "g1",
+              "channel_id": thread, "member": {"user": {"id": "u1", "username": "sam"}},
+              "message": {"id": question["id"], "content": question["content"]},
+              "data": {"custom_id": modal["data"]["custom_id"],
+                       "components": [{"type": 1, "components": [{"type": 4, "custom_id": field["custom_id"],
+                                                                  "value": "Only after 6pm"}]}]}}
+    body = _signed(client, discord, submit).json()
+    assert body["type"] == 7
+    content = body["data"]["content"]
+    assert "Should sign-out need a PIN?" in content and "Only after 6pm" in content
+    assert content.index("Should sign-out need a PIN?") < content.index("Only after 6pm")
+    assert len(content) <= 2000
+
+
+def test_a_long_question_and_answer_stay_under_discords_limit(project, discord):
+    deployment, llm, client, thread, question = _ask_flow(project, discord, "ok")
+    other = next(b for b in _buttons(question) if b.get("label") == "Answer")
+    long_question = "Should sign-out need a PIN? " + "x" * 1990
+    submit = {"type": 5, "id": "i11", "application_id": "app1", "token": "itok11", "guild_id": "g1",
+              "channel_id": thread, "member": {"user": {"id": "u1", "username": "sam"}},
+              "message": {"id": question["id"], "content": long_question},
+              "data": {"custom_id": f"m:{other['custom_id'][2:]}",
+                       "components": [{"type": 1, "components": [{"type": 4, "custom_id": "answer",
+                                                                  "value": "y" * 900}]}]}}
+    body = _signed(client, discord, submit).json()
+    content = body["data"]["content"]
+    assert len(content) <= 2000
+    # The answer is what the run acts on: it survives whole, and the question is shortened instead
+    assert "y" * 900 in content
+    assert content.startswith("Should sign-out need a PIN?")
+
+
 def test_a_question_answered_twice_is_answered_once(project, discord):
     deployment, llm, client, thread, question = _ask_flow(project, discord, "ok")
     yes = next(b for b in _buttons(question) if b.get("label") == "Yes")

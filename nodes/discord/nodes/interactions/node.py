@@ -22,6 +22,7 @@ _api = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_api)
 
 _EPHEMERAL = 64
+_DISCORD_LIMIT = 2000
 _ACTIVE_STATUSES = frozenset({"running", "waiting", "active", "queued"})
 
 
@@ -134,7 +135,27 @@ def _handle_cancel(ctx: SourceContext, run_ref: str) -> dict[str, Any]:
     return _ephemeral(f"No active or waiting run found for `{ref}`.")
 
 
-def _handle_button(ctx: SourceContext, custom_id: str, user_id: str) -> dict[str, Any]:
+def _answered_content(payload: dict[str, Any], user_id: str, answer: str) -> str:
+    answer_line = f"Answered by <@{user_id}>: {answer}"
+    message = payload.get("message")
+    question = str(message.get("content") or "") if isinstance(message, dict) else ""
+    if not question:
+        return answer_line[:_DISCORD_LIMIT]
+    full = f"{question}\n\n{answer_line}"
+    if len(full) <= _DISCORD_LIMIT:
+        return full
+    available = _DISCORD_LIMIT - len(answer_line) - 2
+    if available <= 3:
+        return answer_line[:_DISCORD_LIMIT]
+    return f"{question[: available - 3]}...\n\n{answer_line}"
+
+
+def _handle_button(
+    ctx: SourceContext,
+    custom_id: str,
+    user_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
     if custom_id.startswith("a:"):
         wait_key = custom_id[2:]
         return {
@@ -169,14 +190,19 @@ def _handle_button(ctx: SourceContext, custom_id: str, user_id: str) -> dict[str
             return {
                 "type": 7,
                 "data": {
-                    "content": f"Answered by <@{user_id}>: {choice}",
+                    "content": _answered_content(payload, user_id, choice),
                     "components": [],
                 },
             }
     return _ephemeral("This question was already answered.")
 
 
-def _handle_modal(ctx: SourceContext, data: dict[str, Any], user_id: str) -> dict[str, Any]:
+def _handle_modal(
+    ctx: SourceContext,
+    data: dict[str, Any],
+    user_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
     custom_id = str(data.get("custom_id") or "")
     wait_key = custom_id[2:] if custom_id.startswith("m:") else custom_id
     answer = ""
@@ -196,7 +222,7 @@ def _handle_modal(ctx: SourceContext, data: dict[str, Any], user_id: str) -> dic
     return {
         "type": 7,
         "data": {
-            "content": f"Answered by <@{user_id}>: {answer}",
+            "content": _answered_content(payload, user_id, answer),
             "components": [],
         },
     }
@@ -224,10 +250,10 @@ def routes(config: dict[str, Any], ctx: SourceContext):
         data = payload.get("data") or {}
 
         if interaction_type == 3:
-            return _handle_button(ctx, str(data.get("custom_id") or ""), user_id)
+            return _handle_button(ctx, str(data.get("custom_id") or ""), user_id, payload)
 
         if interaction_type == 5:
-            return _handle_modal(ctx, data, user_id)
+            return _handle_modal(ctx, data, user_id, payload)
 
         if interaction_type == 2:
             channel_id = str(payload.get("channel_id") or "")

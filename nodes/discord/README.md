@@ -83,7 +83,8 @@ For every request it:
 4. For `/status` and `/cancel run:<id>`, lists active and waiting runs or stops the requested run.
 5. For a button or modal submission on a question, calls `ctx.resume_waiting(wait_key, answer)`
    (the wait key is in the component's `custom_id`) and answers with type 7, updating the question
-   message to show the answer and who gave it. An unknown or already answered question gets an
+   message to keep the question followed by the answer and who gave it (removing the buttons). An
+   unknown or already answered question gets an
    ephemeral "already answered" message. The "Answer" button answers with a type 9 modal containing
    one paragraph text field.
 
