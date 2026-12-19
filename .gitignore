@@ -54,3 +54,6 @@ tmp
 poetry.lock
 
 PLAN.md
+
+# Local design notes (not shared)
+design/

@@ -8,6 +8,58 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Warnings
 
+- **In `modulus -p`, the code agent can't run `scripts/check.sh`.** The command isn't on the list of
+  commands that run without approval, and a `-p` request has no one to ask, so the agent reports
+  that it couldn't run the full checks (seen on 2026-12-16 in the state store task). Either let a
+  project name its check command as pre-approved, or have `run_tests` run the full check script.
+
+- **A first-party pack's files can change without a new version.** On 2026-12-16 the commit message
+  task changed nodes/code through scripts/sync_code_pack.py but left version 0.1.0, so a project that
+  installed 0.1.0 earlier has a lock hash the registry no longer matches, and `modulus install` from
+  the lock refuses it. The sync script (or a convention test) should require a version bump in
+  pack.toml and nodes/index.toml whenever a pack's content hash changes.
+
+- **The discord pack's channel restriction fails open.** In nodes/discord/nodes/interactions/node.py,
+  `channels` is filtered with `if c`, so `channels = ["@env:DISCORD_CHANNEL_ID"]` with the variable
+  unset becomes an empty list, which means any channel. A configured but empty entry should refuse
+  every command (and verify should report it), not lift the restriction.
+
+- **The discord pack accepts replayed interactions and other servers' commands.** `_verify_signature`
+  in nodes/discord/nodes/interactions/node.py checks the Ed25519 signature but not the timestamp's
+  age, so a captured signed request can be sent again and starts the same command twice. Refuse
+  timestamps more than 5 minutes off, and remember recent interaction IDs. Commands from a guild
+  other than the configured `guild_id` are also accepted unless `channels` is set; refuse them.
+- **A web approval "for this session" is asked again in a waiting run.** On 2026-12-18 a run from
+  Discord asked to search via html.duckduckgo.com four times and to read the same site twice, each
+  answered "yes". `web_fetch` and `web_search`
+  (code_tools/web.py) remember an approved host in the module-level `_sites`, which a run that
+  waits for an answer and resumes apparently doesn't keep (not confirmed). Keep approvals with the
+  run, or in the flow's state. Also, `CODE_APPROVALS = "allow"` doesn't cover web access
+  (`WEB_FETCH` and `WEB_SEARCH` default to "ask"), which surprises an unattended project; say so in
+  the docs, and consider an allowlist of hosts between "ask" and "allow".
+- **`modulus apply` doesn't pick up a reinstalled pack.** `_watched_paths` in modulus/core/live.py
+  lists the deployment, flows, agents, their functions and the project's own `nodes/`, but not
+  `packs/<name>/` (node types, functions, agents and flows from packs) or `modulus.lock`. On
+  2026-12-18, `modulus install discord` (0.1.1 to 0.1.2) followed by `modulus apply` reloaded only
+  functions/release.py; the running service kept the old discord node code until restarted. Watch
+  installed packs' files, and drop cached node modules (`NodeType._module`) on reload.
+- **A tool call whose list argument arrives as JSON text is refused.** The local qwen4 model (vllm)
+  sent `choices` and `paths` as strings like `'["a", "b"]'`; tool validation in
+  modulus/core/resources/tool.py rejected them ("expected array or null, got str"), costing three
+  retries of one question and a failed `run_tests`. When a string parses as JSON of the expected
+  type, accept the parsed value.
+
+- **The code flow's merge commit subject is the request's first 72 characters.** For a long request
+  the subject is cut mid-sentence ("Let a run wait for an answer without running. Today ask_user
+  blocks a...", 6b2a56a). Take the subject from the agent's summary, or ask the cheap model for an
+  imperative one-line subject, and keep the request out of it.
+
+- **A large `@task` can run out of turns before it builds anything.** On 2026-12-16, the merge gate
+  task spent its turns on exploration and small edits, gave up after 3 check rounds with the main
+  piece (a new flow step) unwritten, and said "my tool-call budget is spent". A second run given
+  step-by-step instructions was needed. The lead should plan the main change first, or hand parts to
+  workers, when the request lists several pieces.
+
 - **`test_pick_session_reprompts_on_invalid_input` is flaky in the full suite.** It failed once in a full
   `scripts/check.sh` run during cost iteration 5 and passed when rerun, alone and in the full suite. Find the
   shared state or timing it depends on.
