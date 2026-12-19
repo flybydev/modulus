@@ -48,6 +48,10 @@ _waiter: contextvars.ContextVar[Waiter | None] = contextvars.ContextVar("modulus
 _steerer: contextvars.ContextVar[Steerer | None] = contextvars.ContextVar("modulus_steerer", default=None)
 # Objects with pause()/resume() (e.g. StallWatchdog, tool-timeout trackers) suspended while waiting on human input
 _pause_hooks: contextvars.ContextVar[tuple[_PauseHook, ...]] = contextvars.ContextVar("modulus_pause_hooks", default=())
+# A flow node step that may be run again after a durable wait: (key prefix, answers so far, asks made)
+_replay: contextvars.ContextVar[tuple[str, dict[str, str], list[int]] | None] = contextvars.ContextVar(
+    "modulus_replay", default=None
+)
 _unattended: contextvars.ContextVar[bool] = contextvars.ContextVar("modulus_unattended", default=False)
 _unattended_reporter: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar(
     "modulus_unattended_reporter", default=None
@@ -133,7 +137,17 @@ def ask_user(question: str, choices: list[str] | None = None) -> str:
     waiter = _waiter.get()
     if waiter is not None:
         norm_choices = list(choices) if choices else None
-        wait_key = waiter(question, norm_choices)
+        replay = _replay.get()
+        if replay is not None:
+            # A node step runs again from the top when its run resumes: the same asks, in the same
+            # order, get the same keys, so the ones already answered return their answers
+            prefix, answers, asked = replay
+            wait_key = f"{prefix}:{asked[0]}"
+            asked[0] += 1
+            if wait_key in answers:
+                return answers[wait_key]
+        else:
+            wait_key = waiter(question, norm_choices)
         raise Waiting(wait_key, question, norm_choices)
     raise NoOneToAsk()
 
@@ -149,6 +163,20 @@ def pause_on_ask(hook: _PauseHook | None) -> Iterator[None]:
         yield
     finally:
         _pause_hooks.reset(token)
+
+
+@contextmanager
+def replaying(prefix: str, answers: dict[str, str] | None) -> Iterator[None]:
+    """
+    Run a flow node step so that a durable question it asks can be answered: when the run resumes,
+    the step runs again and `ask_user` returns the answers recorded for the asks it already made.
+    `prefix` must be unique to the run and the step's round.
+    """
+    token = _replay.set((prefix, dict(answers or {}), [0]))
+    try:
+        yield
+    finally:
+        _replay.reset(token)
 
 
 @contextmanager

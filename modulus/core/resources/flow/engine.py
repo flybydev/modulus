@@ -26,6 +26,7 @@ A `flow` step runs another flow of the project on what it receives, and its outp
 With an agent step whose routes lead to flow steps, an agent can choose which flow handles a request.
 """
 import contextvars
+import hashlib
 import json
 import os
 import sys
@@ -54,7 +55,7 @@ from modulus.core.resources.flow.graph import (
     take_edges,
 )
 from modulus.core.resources.flow.routing import pick_route, route_prompt
-from modulus.core.resources.human import Waiting
+from modulus.core.resources.human import Waiting, replaying
 from modulus.core.worktree import _flow_worktree
 
 MAX_STEP_RUNS = 200
@@ -342,7 +343,9 @@ class Flow:
                                                               checkpoint.child(name) if checkpoint is not None else None,
                                                               budget)
                             else:
-                                reply = self._run_node(step, input_text, inbox, last_output, session_id, emit_one, where, cancel)
+                                with self._replaying(checkpoint, name, where["round"]):
+                                    reply = self._run_node(step, input_text, inbox, last_output, session_id, emit_one,
+                                                           where, cancel)
                             break
                         except Stopped:
                             failure = Stopped()
@@ -772,6 +775,15 @@ class Flow:
         if "error" in result:
             raise result["error"]
         return result["output"]
+
+    @staticmethod
+    def _replaying(checkpoint, name: str, round_: int):
+        """A node step that asks a durable question gets its answer when the run resumes (human.replaying)."""
+        if checkpoint is None:
+            return nullcontext()
+        record = checkpoint.record
+        digest = hashlib.sha256(f"{record.id}|{checkpoint.key}/{name}#{round_}".encode()).hexdigest()[:24]
+        return replaying(f"node-{digest}", record.data.get("wait_answers") or {})
 
     def _run_node(self, step: StepConfig, input_text: str, inbox: list[Arrival], outputs: dict[str, str],
                   session_id: str | None, emit, where, cancel: threading.Event | None = None) -> str:
