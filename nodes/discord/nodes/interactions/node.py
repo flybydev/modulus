@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import importlib.util
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,10 @@ _ACTIVE_STATUSES = frozenset({"running", "waiting", "active", "queued"})
 
 def _ephemeral(content: str) -> dict[str, Any]:
     return {"type": 4, "data": {"content": content, "flags": _EPHEMERAL}}
+
+
+def _deferred() -> dict[str, Any]:
+    return {"type": 5, "data": {"flags": _EPHEMERAL}}
 
 
 def _verify_signature(request: HttpRequest) -> bool:
@@ -73,6 +78,7 @@ def _start_thread_run(
     ctx: SourceContext,
     *,
     app_id: str,
+    interaction_token: str,
     guild_id: str,
     channel_id: str,
     user_id: str,
@@ -81,22 +87,39 @@ def _start_thread_run(
     thread_name: str,
     run_text: str,
 ) -> dict[str, Any]:
-    msg = _api.post_message(channel_id, channel_post[:2000], timeout=1.5)
-    thread_id = str(msg["id"])
-    _api.create_thread(channel_id, thread_id, thread_name, timeout=1.5)
-    guild_part = guild_id or "@me"
-    thread_url = f"https://discord.com/channels/{guild_part}/{thread_id}"
-    reply_to = {
-        "application_id": app_id,
-        "guild_id": guild_id,
-        "channel_id": channel_id,
-        "thread_id": thread_id,
-        "user_id": user_id,
-        "user_name": user_name,
-        "thread_url": thread_url,
-    }
-    ctx.start_run(run_text, reply_to=reply_to)
-    return _ephemeral(f"Started in <#{thread_id}> ({thread_url})")
+    def _worker() -> None:
+        try:
+            msg = _api.post_message(channel_id, channel_post[:2000], timeout=10.0, retries=3)
+            thread_id = str(msg["id"])
+            _api.create_thread(channel_id, thread_id, thread_name, timeout=10.0, retries=3)
+            guild_part = guild_id or "@me"
+            thread_url = f"https://discord.com/channels/{guild_part}/{thread_id}"
+            reply_to = {
+                "application_id": app_id,
+                "guild_id": guild_id,
+                "channel_id": channel_id,
+                "thread_id": thread_id,
+                "user_id": user_id,
+                "user_name": user_name,
+                "thread_url": thread_url,
+            }
+            ctx.start_run(run_text, reply_to=reply_to)
+            reply_text = f"Started in <#{thread_id}> ({thread_url})"
+        except _api.DiscordAPIError as exc:
+            detail = f"{exc.status} {exc.message}" if exc.status else exc.message
+            if exc.status == 403:
+                detail = f"{detail}: the bot can't post in this channel"
+            reply_text = f"Couldn't start the request ({detail}). You can send it again."
+        except Exception as exc:
+            reply_text = f"Couldn't start the request ({exc}). You can send it again."
+
+        try:
+            _api.edit_interaction_reply(app_id, interaction_token, reply_text)
+        except Exception as edit_exc:
+            ctx.log(f"discord.interactions: failed to edit deferred reply: {edit_exc}")
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return _deferred()
 
 
 def _handle_status(ctx: SourceContext) -> dict[str, Any]:
@@ -259,6 +282,7 @@ def routes(config: dict[str, Any], ctx: SourceContext):
             channel_id = str(payload.get("channel_id") or "")
             guild_id = str(payload.get("guild_id") or "")
             app_id = str(payload.get("application_id") or "")
+            interaction_token = str(payload.get("token") or "")
             if channels and channel_id not in channels:
                 return _ephemeral("Commands are not enabled in this channel.")
 
@@ -283,6 +307,7 @@ def routes(config: dict[str, Any], ctx: SourceContext):
                 return _start_thread_run(
                     ctx,
                     app_id=app_id,
+                    interaction_token=interaction_token,
                     guild_id=guild_id,
                     channel_id=channel_id,
                     user_id=user_id,
@@ -305,6 +330,7 @@ def routes(config: dict[str, Any], ctx: SourceContext):
                 return _start_thread_run(
                     ctx,
                     app_id=app_id,
+                    interaction_token=interaction_token,
                     guild_id=guild_id,
                     channel_id=channel_id,
                     user_id=user_id,

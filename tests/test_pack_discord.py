@@ -30,12 +30,20 @@ REPO_NODES = Path(__file__).resolve().parent.parent / "nodes"
 
 
 class FakeDiscord:
-    """Records REST calls; messages get increasing ids, and a thread made from a message shares its id."""
+    """
+    Records REST calls; messages get increasing ids, and a thread made from a message shares its id.
+    Faults for posting in a channel: `post_delay` seconds before answering, `fail_posts` answers of
+    502 before working again, and `refuse_posts` (status, message) for every post.
+    """
 
     def __init__(self):
         self.calls: list[tuple[str, str, dict | None, dict]] = []
         self.messages: dict[str, list[dict]] = {}
+        self.followups: list[dict] = []
         self.next_id = 1000
+        self.post_delay = 0.0
+        self.fail_posts = 0
+        self.refuse_posts: tuple[int, str] | None = None
         self.lock = threading.Lock()
         fake = self
 
@@ -52,6 +60,8 @@ class FakeDiscord:
                 length = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(length)) if length else None
                 headers = {k.lower(): v for k, v in self.headers.items()}
+                if method == "POST" and self.path.split("?")[0].endswith("/messages") and fake.post_delay:
+                    time.sleep(fake.post_delay)
                 with fake.lock:
                     fake.calls.append((method, self.path, body, headers))
                     status, reply = fake.route(method, self.path, body)
@@ -79,6 +89,11 @@ class FakeDiscord:
     def route(self, method, path, body):
         parts = path.split("?")[0].split("/")[3:]   # after /api/v10
         if method == "POST" and parts[0] == "channels" and parts[2:] == ["messages"]:
+            if self.refuse_posts:
+                return self.refuse_posts[0], {"message": self.refuse_posts[1], "code": 50001}
+            if self.fail_posts > 0:
+                self.fail_posts -= 1
+                return 502, {"message": "Bad Gateway"}
             self.next_id += 1
             message = {"id": str(self.next_id), "channel_id": parts[1], **(body or {})}
             self.messages.setdefault(parts[1], []).append(message)
@@ -89,6 +104,10 @@ class FakeDiscord:
             return 200, list(reversed(self.messages.get(parts[1], [])))
         if method == "PUT" and parts[0] == "applications":
             return 200, body
+        # Editing a deferred interaction's reply: /webhooks/<application>/<token>/messages/@original
+        if method == "PATCH" and parts[0] == "webhooks" and parts[3:] == ["messages", "@original"]:
+            self.followups.append({"application": parts[1], "token": parts[2], **(body or {})})
+            return 200, {"id": "reply", **(body or {})}
         return 404, {"message": f"no route for {method} {path}"}
 
     def posted(self, channel: str) -> list[dict]:
@@ -218,6 +237,11 @@ def _wait_for(check, timeout=15.0):
     raise AssertionError("timed out waiting")
 
 
+def _request_message(discord, channel: str = "c1") -> dict:
+    """The request posted in the channel: commands answer Discord first and post right after."""
+    return _wait_for(lambda: discord.posted(channel))[0]
+
+
 def _thread_text(discord, thread: str) -> str:
     return "\n".join(m.get("content") or "" for m in discord.posted(thread))
 
@@ -238,9 +262,10 @@ def test_a_command_opens_a_thread_and_the_answer_lands_in_it(project, discord):
     started = time.monotonic()
     response = _signed(client, discord, _command("feature", "add sign-out"))
     assert response.status_code == 200 and time.monotonic() - started < 3
-    assert response.json()["type"] == 4
+    # Discord is answered at once with a private "thinking" reply (deferred, ephemeral)
+    assert response.json()["type"] == 5 and response.json()["data"]["flags"] & 64
     # The request is posted in the channel, and a thread is started from that message
-    request_message = discord.posted("c1")[0]
+    request_message = _request_message(discord)
     assert "add sign-out" in request_message["content"]
     thread = request_message["id"]
     assert any(m == "POST" and p.endswith(f"/channels/c1/messages/{thread}/threads") for m, p, _, _ in discord.calls)
@@ -248,16 +273,53 @@ def test_a_command_opens_a_thread_and_the_answer_lands_in_it(project, discord):
     assert "<@u1>" in answer[0]["content"]
     # The run's text came from the command's template
     assert "Feature request from sam: add sign-out" in str(llm.messages[0])
-    # Every REST call carries the bot token
-    assert all(h.get("authorization") == "Bot bot-secret" for _, _, _, h in discord.calls)
+    # The private reply is then edited to link the thread
+    reply = _wait_for(lambda: [f for f in discord.followups if thread in (f.get("content") or "")])[0]
+    assert reply["application"] == "app1" and reply["token"] == "itok"
+    # Every REST call outside the interaction's own webhook carries the bot token
+    assert all(h.get("authorization") == "Bot bot-secret" for _, p, _, h in discord.calls if "/webhooks/" not in p)
 
 
 def test_progress_milestones_are_posted_in_the_thread(project, discord):
     _, _, client = _serve(project, "Done")
     _signed(client, discord, _command("bug", "the page is blank"))
-    thread = discord.posted("c1")[0]["id"]
+    thread = _request_message(discord)["id"]
     _wait_for(lambda: "Done" in _thread_text(discord, thread))
     assert "helper" in _thread_text(discord, thread)
+
+
+def test_a_command_is_answered_before_a_slow_discord_replies(project, discord):
+    # Discord gives an interaction 3 seconds; posting the request may take longer than that
+    discord.post_delay = 2.5
+    _, llm, client = _serve(project, "Added sign-out")
+    started = time.monotonic()
+    response = _signed(client, discord, _command("feature", "add sign-out"))
+    assert response.status_code == 200 and time.monotonic() - started < 1.0
+    assert response.json()["type"] == 5
+    thread = _request_message(discord)["id"]
+    _wait_for(lambda: "Added sign-out" in _thread_text(discord, thread))
+
+
+def test_a_failed_post_is_retried(project, discord):
+    discord.fail_posts = 1
+    _, llm, client = _serve(project, "Added sign-out")
+    response = _signed(client, discord, _command("feature", "add sign-out"))
+    assert response.status_code == 200
+    thread = _request_message(discord)["id"]
+    _wait_for(lambda: "Added sign-out" in _thread_text(discord, thread))
+    assert len(RunStore(Path.cwd(), "main").list()) == 1
+
+
+def test_a_refused_post_is_reported_to_the_person_and_starts_nothing(project, discord):
+    discord.refuse_posts = (403, "Missing Access")
+    _, llm, client = _serve(project, "never")
+    response = _signed(client, discord, _command("feature", "add sign-out"))
+    assert response.status_code == 200 and response.json()["type"] == 5
+    reply = _wait_for(lambda: discord.followups)[0]
+    assert "403" in reply["content"] or "Missing Access" in reply["content"]
+    assert "bot-secret" not in json.dumps(discord.followups)
+    time.sleep(0.3)
+    assert llm.messages == [] and RunStore(Path.cwd(), "main").list() == []
 
 
 def test_commands_from_other_channels_are_turned_away(project, discord):
@@ -287,7 +349,7 @@ def test_send_to_modulus_starts_a_run_from_an_existing_message(project, discord)
 def _ask_flow(project, discord, *after):
     deployment, llm, client = _serve(project, tool_call("ask", question="Should sign-out need a PIN?"), *after)
     _signed(client, discord, _command("feature", "add sign-out"))
-    thread = discord.posted("c1")[0]["id"]
+    thread = _request_message(discord)["id"]
     question = _wait_for(lambda: [m for m in discord.posted(thread) if "PIN" in (m.get("content") or "")])[0]
     return deployment, llm, client, thread, question
 
@@ -429,7 +491,7 @@ def test_long_answers_are_split_under_discords_limit(project, discord):
     long = "\n\n".join(f"Paragraph {i}: " + "x" * 300 for i in range(20))
     _, _, client = _serve(project, long)
     _signed(client, discord, _command("feature", "explain"))
-    thread = discord.posted("c1")[0]["id"]
+    thread = _request_message(discord)["id"]
     _wait_for(lambda: "Paragraph 19" in _thread_text(discord, thread))
     assert all(len(m.get("content") or "") <= 2000 for m in discord.posted(thread))
 
@@ -479,7 +541,7 @@ def test_the_pack_is_in_the_repositorys_registry():
 def test_the_bot_token_never_appears_in_run_records(project, discord):
     _, _, client = _serve(project, "Done")
     _signed(client, discord, _command("feature", "add sign-out"))
-    thread = discord.posted("c1")[0]["id"]
+    thread = _request_message(discord)["id"]
     _wait_for(lambda: "Done" in _thread_text(discord, thread))
     for path in (project / ".modulus").rglob("*.json"):
         assert "bot-secret" not in path.read_text()

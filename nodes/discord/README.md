@@ -73,13 +73,16 @@ For every request it:
 2. Answers `PING` with `{"type": 1}`.
 3. For a configured command (or the configured message command):
    - turns away commands from channels not in `channels` with an ephemeral message and no run
-   - posts the request in the channel with the bot token, and starts a thread from that message (a
-     thread made from a message shares the message's ID)
+   - answers Discord at once with an ephemeral deferred reply (type 5, flags 64) so only the person
+     sees "thinking", well within Discord's 3-second limit
+   - on a background thread, posts the request in the channel with the bot token, starts a thread
+     from that message (a thread made from a message shares the message's ID), and retries
+     transient timeouts, 429s, and 5xx responses
    - starts the run with `ctx.start_run(text, reply_to)`, where `reply_to` carries the thread
-   - answers with a short ephemeral acknowledgement (type 4, flags 64) linking the thread
-   Discord allows 3 seconds for all of this. Creating the thread here, rather than later, means the
-   thread is known from the start: a run resumed days later doesn't depend on the interaction token,
-   which expires after 15 minutes.
+   - edits the deferred reply via the interaction webhook with a link to the thread (or, if
+     posting or creating the thread failed, a short explanation so the person can send it again)
+   Creating the thread here, rather than later, means the thread is known from the start: a run
+   resumed days later doesn't depend on the interaction token, which expires after 15 minutes.
 4. For `/status` and `/cancel run:<id>`, lists active and waiting runs or stops the requested run.
 5. For a button or modal submission on a question, calls `ctx.resume_waiting(wait_key, answer)`
    (the wait key is in the component's `custom_id`) and answers with type 7, updating the question

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
 
 import httpx
@@ -60,32 +61,51 @@ def request(
     body: Any = None,
     *,
     timeout: float = 2.0,
+    retries: int = 0,
+    auth: bool = True,
 ) -> Any:
-    """Send an authenticated request to Discord's REST API."""
-    token = bot_token()
+    """Send a request to Discord's REST API, retrying transient failures."""
+    token = bot_token() if auth else (os.environ.get("DISCORD_BOT_TOKEN") or "")
     url = f"{api_url()}/{path.lstrip('/')}"
-    headers = {"Authorization": f"Bot {token}"}
+    headers: dict[str, str] = {}
+    if auth:
+        headers["Authorization"] = f"Bot {token}"
     if body is not None:
         headers["Content-Type"] = "application/json"
-    try:
-        response = httpx.request(method, url, json=body, headers=headers, timeout=timeout)
-    except httpx.HTTPError as exc:
-        raise DiscordAPIError(0, _scrub(str(exc), token)) from None
-    if response.status_code >= 400:
-        message = response.text
+
+    for attempt in range(retries + 1):
         try:
-            data = response.json()
-            if isinstance(data, dict) and data.get("message"):
-                message = str(data["message"])
+            response = httpx.request(method, url, json=body, headers=headers, timeout=timeout)
+        except httpx.HTTPError as exc:
+            if attempt < retries:
+                time.sleep(0.25 * (2**attempt))
+                continue
+            raise DiscordAPIError(0, _scrub(str(exc), token)) from None
+
+        if response.status_code >= 400:
+            message = response.text
+            retry_after: float | None = None
+            try:
+                data = response.json()
+                if isinstance(data, dict):
+                    if data.get("message"):
+                        message = str(data["message"])
+                    if response.status_code == 429 and data.get("retry_after") is not None:
+                        retry_after = float(data["retry_after"])
+            except Exception:
+                pass
+            if attempt < retries and (response.status_code == 429 or response.status_code >= 500):
+                delay = retry_after if retry_after is not None else 0.25 * (2**attempt)
+                time.sleep(max(0.0, min(delay, 10.0)))
+                continue
+            raise DiscordAPIError(response.status_code, _scrub(message, token))
+
+        if not response.content:
+            return None
+        try:
+            return response.json()
         except Exception:
-            pass
-        raise DiscordAPIError(response.status_code, _scrub(message, token))
-    if not response.content:
-        return None
-    try:
-        return response.json()
-    except Exception:
-        return response.text
+            return response.text
 
 
 def post_message(
@@ -94,11 +114,18 @@ def post_message(
     *,
     components: list[dict[str, Any]] | None = None,
     timeout: float = 2.0,
+    retries: int = 0,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {"content": content}
     if components is not None:
         payload["components"] = components
-    return request("POST", f"/channels/{channel_id}/messages", payload, timeout=timeout)
+    return request(
+        "POST",
+        f"/channels/{channel_id}/messages",
+        payload,
+        timeout=timeout,
+        retries=retries,
+    )
 
 
 def create_thread(
@@ -107,6 +134,7 @@ def create_thread(
     name: str,
     *,
     timeout: float = 2.0,
+    retries: int = 0,
 ) -> dict[str, Any]:
     thread_name = (name.strip() or "Modulus run")[:100]
     return request(
@@ -114,6 +142,26 @@ def create_thread(
         f"/channels/{channel_id}/messages/{message_id}/threads",
         {"name": thread_name},
         timeout=timeout,
+        retries=retries,
+    )
+
+
+def edit_interaction_reply(
+    application_id: str,
+    interaction_token: str,
+    content: str,
+    *,
+    timeout: float = 10.0,
+    retries: int = 2,
+) -> Any:
+    """Edit the original deferred interaction response via Discord's webhook."""
+    return request(
+        "PATCH",
+        f"/webhooks/{application_id}/{interaction_token}/messages/@original",
+        {"content": content[:2000]},
+        timeout=timeout,
+        retries=retries,
+        auth=False,
     )
 
 
