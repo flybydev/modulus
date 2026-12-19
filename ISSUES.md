@@ -43,6 +43,13 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   2026-12-18, `modulus install discord` (0.1.1 to 0.1.2) followed by `modulus apply` reloaded only
   functions/release.py; the running service kept the old discord node code until restarted. Watch
   installed packs' files, and drop cached node modules (`NodeType._module`) on reload.
+- **Modulus Flow's build check can miss a tool written right after the baseline.** `_untried` in
+  modulus/templates/home/functions/flow.py skips files with `st_mtime < since`, where `since` is
+  `time.time()` from `baseline`. On Linux a file's mtime comes from a coarser kernel clock and can
+  be a few milliseconds earlier than `time.time()`, so a file written just after the baseline looks
+  older and its untried tools aren't reported. `tests/test_home.py::test_the_build_check_wants_new_tools_tried`
+  failed this way once in CI on 2026-12-18 (Python 3.13). Compare against a small margin, or record
+  file hashes in the baseline instead of a time.
 - **A tool call whose list argument arrives as JSON text is refused.** The local qwen4 model (vllm)
   sent `choices` and `paths` as strings like `'["a", "b"]'`; tool validation in
   modulus/core/resources/tool.py rejected them ("expected array or null, got str"), costing three
