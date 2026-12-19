@@ -199,9 +199,18 @@ def test_a_run_waiting_for_a_lock_has_no_thread(project):
     deployment, client = _serve(project)
     for name in ("a", "b", "c"):
         _start(client, name)
-    waiting = _wait_for(lambda: [r for r in client.get("/hooks/inbox/runs").json()["runs"] if r["status"] == "waiting"])
-    active = {e.id for e in deployment.active_runs()}
-    assert not any(r["id"] in active for r in waiting)
+    def waiting_ids():
+        return {r["id"] for r in client.get("/hooks/inbox/runs").json()["runs"] if r["status"] == "waiting"}
+
+    # Runs move between waiting and running while this looks, so judge only runs seen waiting both
+    # before and after the active runs are read; a waiting run that kept a thread never passes.
+    def waiting_without_threads():
+        before = waiting_ids()
+        active = {e.id for e in deployment.active_runs()}
+        steady = before & waiting_ids()
+        return steady if steady and not steady & active else None
+
+    _wait_for(waiting_without_threads)
     _wait_for(lambda: len([e for e in _lines(project, "outbox.jsonl") if e["kind"] == "send"]) == 3)
 
 
