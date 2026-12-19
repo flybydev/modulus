@@ -1,0 +1,34 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+[node]
+name = "fedex"
+label = "FedEx account"
+version = "1.0.0"
+description = "Tells the shipping tools which FedEx environment to use and which credentials to sign in with. It passes the request on untouched, and no key reaches the model or the run history. Leave a credential unset to use the FEDEX_* environment variable or the secret of that name."
+
+[[field]]
+key = "environment"
+kind = "enum"
+options = ["sandbox", "production"]
+default = "sandbox"
+hint = "sandbox makes test labels only. production creates real shipments and charges the account"
+
+[[field]]
+key = "api_key"
+kind = "secret"
+placeholder = "@secret:FEDEX_API_KEY"
+hint = "The project's API key for this environment, from the FedEx Developer Portal (the Test Key tab for sandbox, Production Key for production)"
+
+[[field]]
+key = "secret_key"
+kind = "secret"
+placeholder = "@secret:FEDEX_SECRET_KEY"
+hint = "The project's secret key for this environment"
+
+[[field]]
+key = "account_number"
+kind = "secret"
+placeholder = "@secret:FEDEX_ACCOUNT_NUMBER"
+hint = "The FedEx account to ship from and bill. The sandbox needs the test account from the portal's Test Key tab, not your real one"

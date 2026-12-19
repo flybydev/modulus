@@ -41,6 +41,9 @@ _steerer: contextvars.ContextVar[Steerer | None] = contextvars.ContextVar("modul
 # Objects with pause()/resume() (e.g. StallWatchdog, tool-timeout trackers) suspended while waiting on human input
 _pause_hooks: contextvars.ContextVar[tuple[_PauseHook, ...]] = contextvars.ContextVar("modulus_pause_hooks", default=())
 _unattended: contextvars.ContextVar[bool] = contextvars.ContextVar("modulus_unattended", default=False)
+# What kind of answer the question in flight wants, for askers that can show more than a prompt (the web chat's date picker)
+_kind: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_ask_kind", default=None)
+KINDS = ("datetime",)
 _unattended_reporter: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar(
     "modulus_unattended_reporter", default=None
 )
@@ -77,12 +80,23 @@ def can_ask() -> bool:
     return not _unattended.get() and _asker.get() is not None
 
 
-def ask_user(question: str, choices: list[str] | None = None) -> str:
+def ask_kind() -> str | None:
+    """The kind of answer the question being asked right now wants (see ask_user), for an asker that can show it."""
+    return _kind.get()
+
+
+def ask_user(question: str, choices: list[str] | None = None, kind: str | None = None) -> str:
     """
     Ask the person running this request, and wait for the answer. With `choices`, the answer is
     one of them, unless they typed something else (an explanation, "no, do X instead"), which
     comes back as typed. Raises NoOneToAsk when no one is there (or Unattended in automatic turns).
+
+    `kind="datetime"` asks for a day and time: the web chat shows a date and time picker and answers
+    "YYYY-MM-DDTHH:MM" in the page's local time, and `choices` still appear as buttons beside it (a
+    "skip", say). Other askers show the question as usual, so say the format in the question for them.
     """
+    if kind is not None and kind not in KINDS:
+        raise ValueError(f"unknown kind {kind!r}: use one of {', '.join(KINDS)}")
     if _unattended.get():
         report_unattended(question)
         raise Unattended(question)
@@ -92,9 +106,11 @@ def ask_user(question: str, choices: list[str] | None = None) -> str:
     hooks = _pause_hooks.get()
     for hook in hooks:
         hook.pause()
+    token = _kind.set(kind)
     try:
         return asker(question, list(choices) if choices else None)
     finally:
+        _kind.reset(token)
         for hook in reversed(hooks):
             hook.resume()
 

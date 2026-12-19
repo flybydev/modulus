@@ -1,0 +1,12 @@
+# ============================
+# Hazmat shipping assistant
+# ============================
+# A supply chain engineer drops a customer purchase order on the chat page, and the assistant reads it,
+# picks the Dangerous Goods entries to ship it under, and (after she approves) creates the FedEx labels.
+#
+#   export FEDEX_ENV=sandbox            # the default; production needs FEDEX_ENV=production on purpose
+#   modulus run                         # serves port 8092 and opens the chat page
+#
+# Secrets are read from the environment or from ~/.secrets/<name in lower case>:
+#   FEDEX_API_KEY, FEDEX_SECRET_KEY, FEDEX_ACCOUNT_NUMBER
+# See README.md.

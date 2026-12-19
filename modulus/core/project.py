@@ -24,6 +24,7 @@ from tomlkit.exceptions import ParseError
 
 from modulus.core.models import DeploymentConfig, FlowConfig, VarsConfig
 from modulus.core.parser import NAME_PATTERN, TomlParser
+from modulus.core.secrets import get_secret
 
 PROJECT_FILE = "modulus.toml"
 HOME_ENV = "MODULUS_HOME"
@@ -73,9 +74,11 @@ class Project:
     active_profile: str | None = None
 
     def resolve(self, value: Any, depth: int = 0) -> Any:
-        """`@env:NAME` and `@var:NAME` resolved, following a var that holds another reference (None when unset)."""
+        """`@env:NAME`, `@secret:NAME` and `@var:NAME` resolved, following a var that holds another reference (None when unset)."""
         if isinstance(value, str) and value.startswith("@env:"):
             return os.environ.get(value[len("@env:"):])
+        if isinstance(value, str) and value.startswith("@secret:"):
+            return get_secret(value[len("@secret:"):], self.root)
         if isinstance(value, str) and value.startswith("@var:") and depth <= 5:
             return self.resolve(self.vars.values.get(value[len("@var:"):]), depth + 1)
         return value

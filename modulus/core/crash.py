@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from modulus.core.project import PROJECT_FILE, home
+from modulus.core.secrets import secret_values
 
 CRASHES_SUBDIR = Path(".modulus") / "crashes"
 MAX_CRASHES = 20
@@ -52,6 +53,9 @@ def scrub_secrets(text: str) -> str:
         if len(value) >= 8 and any(m in name.upper() for m in _SECRET_ENV_MARKERS):
             if value in out:
                 out = out.replace(value, f"<redacted:{name}>")
+    for value in secret_values():
+        if len(value) >= 8 and value in out:
+            out = out.replace(value, "<redacted:secret>")
     for pattern in _SECRET_PATTERNS[:6]:
         out = pattern.sub("<redacted>", out)
     out = _SECRET_PATTERNS[6].sub(r"\1<redacted>", out)

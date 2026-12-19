@@ -19,6 +19,9 @@ is named by its kind ("agent", "flow", "deployment", or "project" for modulus.to
     PUT  /api/layout               {kind, name, layout}: remember node positions in .modulus.layout.json
     GET  /api/file?path=           a text file in the project, e.g. a prompt loaded with @file:
     POST /api/file                 {path, text, mtime}: write it; 409 if it changed since it was read
+    GET  /api/secrets              the names of the project's secrets (never their values)
+    POST /api/secrets              {name, value}: keep a secret in .modulus/secrets/, for @secret:NAME
+    POST /api/secrets/delete       {name}
     GET  /api/running              deployments `modulus run` is serving from this project
     POST /api/apply                {deployment?}: reload running deployments from the saved files, and
                                    start the project's deployments that aren't running yet
@@ -46,6 +49,7 @@ from modulus.core.live import TEST_ROUTE, TOKEN_HEADER, apply_running, running_d
 from modulus.core.nodes import load_node_types
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import KIND_DIRS, KINDS, LAYOUT_FILE, PROJECT_FILE, list_names, load_project, relative_path
+from modulus.core.secrets import delete_secret, list_secrets, set_secret
 from modulus.editor.document import read_blocks, write_blocks
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -266,6 +270,7 @@ class Project:
             "deployments": deployments,
             "project_issues": counts.get(PROJECT_FILE, 0),
             "vars": sorted(project.vars.values),
+            "secrets": list_secrets(self.root),
             # Steps a flow can run besides agents: what the editor builds their forms from
             "node_types": [t.to_dict() for t in node_types.types.values()],
             "node_errors": node_types.errors,
@@ -500,6 +505,8 @@ def make_handler(project: Project, host_check: HostCheck):
                 return self._json(project.library())
             if path == "/api/mtimes":
                 return self._json(project.mtimes())
+            if path == "/api/secrets":
+                return self._json({"names": list_secrets(project.root)})
             if path == "/api/running":
                 return self._json([{"deployment": r["deployment"], "port": r["port"]}
                                    for r in running_deployments(project.root)])
@@ -573,6 +580,19 @@ def make_handler(project: Project, host_check: HostCheck):
                     resolved.parent.mkdir(parents=True, exist_ok=True)
                     resolved.write_text(str(body.get("text", "")), encoding="utf-8")
                 return self._json(project.read_text_file(path))
+
+            if self.path == "/api/secrets":
+                # A value comes in and only the names go out: nothing here ever sends one back
+                try:
+                    set_secret(str(body.get("name", "")), str(body.get("value", "")), project.root)
+                except ValueError as e:
+                    return self._json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                return self._json({"names": list_secrets(project.root)})
+
+            if self.path == "/api/secrets/delete":
+                if not delete_secret(str(body.get("name", "")), project.root):
+                    return self._json({"error": "There's no such secret"}, HTTPStatus.NOT_FOUND)
+                return self._json({"names": list_secrets(project.root)})
 
             if self.path == "/api/apply":
                 return self._json({"results": apply_running(project.root, body.get("deployment"))})

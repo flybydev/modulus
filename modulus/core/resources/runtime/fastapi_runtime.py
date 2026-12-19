@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import queue
+import re
 import secrets
 import threading
 import time
@@ -22,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from modulus.core.live import DEPLOYMENTS_ROUTE, RELOAD_ROUTE, START_ROUTE, TEST_ROUTE, TOKEN_HEADER
 from modulus.core.models.deployment import NodeConfig
 from modulus.core.resources.deployment import Deployment
+from modulus.core.resources.human import NoOneToAsk, ask_kind, asking
 from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, VectorMemory
 
 # Routes the chat page uses. Under /_modulus so no api or web node's path collides with them
@@ -30,6 +32,27 @@ VERSION_ROUTE = "/_modulus/version"
 MEMORY_ROUTE = "/_modulus/memory"
 STATIC_ROUTE = "/_modulus/static"
 STATIC_DIR = Path(__file__).parent / "static"
+# Files dropped on a chat page that has `uploads = true` are kept here, under the project folder
+UPLOAD_DIR = Path(".modulus") / "uploads"
+# Files a tool leaves here (a label, a report) can be downloaded from /_modulus/files/<path under it>
+OUTPUT_DIR = Path(".modulus") / "outputs"
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+class _WebAsk:
+    """A question a running request put to the person at the chat page, waiting for the answer."""
+
+    def __init__(self, deployment: str):
+        self.id = secrets.token_urlsafe(9)
+        self.deployment = deployment
+        self.answer: str | None = None
+        self.done = threading.Event()
+
+
+def _safe_filename(name: str) -> str:
+    """The last part of what the browser called the file, with nothing in it that could climb out of the folder."""
+    base = re.sub(r"[^\w.\- ]", "_", name.replace("\\", "/").rsplit("/", 1)[-1]).strip(" .")
+    return base[:120] or "upload"
 
 
 async def _read_body(request: Request):
@@ -72,6 +95,9 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
         GET  /_modulus/deployments                     each deployment: port, version, web nodes
         POST /_modulus/deployments/<name>/chat/<node>  send to a web node of any deployment
         POST /_modulus/deployments/<name>/stop[/<id>]  stop a request (or all of them)
+        POST /_modulus/deployments/<name>/answer/<id>  answer a question a streamed request asked (ask_user)
+        POST /_modulus/deployments/<name>/upload       keep a file for a web node with uploads = true
+        GET  /_modulus/files/<path>                    download a file a tool saved under .modulus/outputs/
 
     A request also stops when its client goes away (a closed or reloaded chat page, a cancelled
     curl), so nothing keeps the deployment busy for no one.
@@ -80,6 +106,8 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
     # The same dict `modulus run` adds to, so deployments it starts later show up here too
     hub = hub if hub is not None else {live.deployment.name: live}
     app = FastAPI(title=f"modulus: {live.deployment.name}")
+    # Questions a streamed request is waiting on the chat page to answer, by id
+    asks: dict[str, _WebAsk] = {}
 
     def find(path: str, *types: str) -> NodeConfig | None:
         path = "/" + path.strip("/")
@@ -122,8 +150,10 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
 
     async def run_chat(deployment: Deployment, node: NodeConfig, request: Request):
         body = await _read_body(request)
+        # The page says it can answer questions; a script that only streams can't, and would wait for one forever
+        interactive = bool(body.pop("interactive", False)) if isinstance(body, dict) else False
         if isinstance(body, dict) and body.pop("stream", False):
-            lines, cleanup = _stream(deployment, node, body, request)
+            lines, cleanup = _stream(deployment, node, body, request, interactive)
             # Starlette runs the background task once the response ends, also when the client went
             # away mid-stream (when the generator itself may never resume to clean up)
             return StreamingResponse(lines, media_type="application/x-ndjson", background=BackgroundTask(cleanup))
@@ -137,7 +167,7 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
             return JSONResponse({**reply, "error": event.error["message"], "step": event.error["step"]}, status_code=500)
         return reply
 
-    def _stream(deployment: Deployment, node: NodeConfig, body, request: Request):
+    def _stream(deployment: Deployment, node: NodeConfig, body, request: Request, interactive: bool = False):
         """
         Run the request in a thread and send its progress as it happens, one JSON object per line:
         {"event": "run", id} first (to stop it with), the flow events (see Flow.run), then
@@ -147,10 +177,27 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
         events: queue.Queue = queue.Queue()
         event = deployment.new_event(node.name)
 
+        def ask(question: str, choices: list[str] | None) -> str:
+            """ask_user for this request: put the question on the stream and wait for the page's answer."""
+            pending = _WebAsk(deployment.name)
+            asks[pending.id] = pending
+            events.put({"event": "ask", "id": pending.id, "run": event.id, "question": question, "choices": choices,
+                        "kind": ask_kind()})
+            try:
+                # Checked in short turns so stopping the request, or the page going away, ends the wait
+                while not pending.done.wait(0.2):
+                    if event.cancel.is_set():
+                        raise NoOneToAsk("the request was stopped before the question was answered")
+            finally:
+                asks.pop(pending.id, None)
+                events.put({"event": "ask_done", "id": pending.id})
+            return pending.answer or ""
+
         def work():
             started = time.monotonic()
             try:
-                deployment.handle(node.name, body, on_event=events.put, event=event)
+                with asking(ask if interactive else None):
+                    deployment.handle(node.name, body, on_event=events.put, event=event)
                 elapsed = round(time.monotonic() - started, 3)
                 if event.error and event.error.get("stopped"):
                     events.put({"event": "stopped", "error": event.error["message"], "step": event.error["step"],
@@ -214,6 +261,47 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
     async def stop_one(name: str, run_id: str, request: Request):
         require_token(request, "Stopping runs")
         return stop_runs(name, run_id)
+
+    @app.post(DEPLOYMENTS_ROUTE + "/{name}/answer/{ask_id}")
+    async def answer(name: str, ask_id: str, request: Request):
+        """The person's answer to a question a request asked through ask_user (see _stream)."""
+        pending = asks.get(ask_id)
+        if pending is None or pending.deployment != name:
+            raise HTTPException(404, "That question is no longer waiting for an answer (the request may have stopped)")
+        body = await _read_body(request)
+        pending.answer = str(body.get("answer", "")) if isinstance(body, dict) else str(body)
+        pending.done.set()
+        return {"ok": True}
+
+    @app.post(DEPLOYMENTS_ROUTE + "/{name}/upload")
+    async def upload(name: str, request: Request, filename: str = "upload"):
+        """Keep a file dropped on a chat page that has `uploads = true`; the reply says where, for the message to name."""
+        other = hub.get(name)
+        if other is None:
+            raise HTTPException(404, f"No running deployment named '{name}'")
+        deployment = other.deployment
+        if not any(n.params.get("uploads") for n in deployment.nodes_of("web")):
+            raise HTTPException(403, f"No chat page of deployment {name} takes uploads: set uploads = true on its web node")
+        if int(request.headers.get("content-length") or 0) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"Files can be at most {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+        data = await request.body()
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"Files can be at most {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+        # A folder of its own per upload, so two files with the same name never replace each other
+        folder = UPLOAD_DIR / secrets.token_hex(4)
+        target = folder / _safe_filename(filename)
+        (deployment.root / folder).mkdir(parents=True, exist_ok=True)
+        (deployment.root / target).write_bytes(data)
+        return {"path": target.as_posix(), "name": target.name, "size": len(data)}
+
+    @app.get("/_modulus/files/{path:path}")
+    async def output_file(path: str):
+        """A file a tool saved under .modulus/outputs/ (a label to print), and nothing else in the project."""
+        root = (live.deployment.root / OUTPUT_DIR).resolve()
+        target = (root / path).resolve()
+        if not target.is_relative_to(root) or not target.is_file():
+            raise HTTPException(404, "No such file")
+        return FileResponse(target)
 
     @app.get("/", include_in_schema=False)
     async def chat_page():

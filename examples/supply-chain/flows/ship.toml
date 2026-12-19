@@ -1,0 +1,10 @@
+[flow]
+description = "Ship a purchase order's batteries as dangerous goods"
+
+# Where the FedEx environment and credentials are set. It passes nothing on, so the agent sees the message as sent
+[step.fedex]
+type = "fedex"
+next = ["shipping"]
+
+[step.shipping]
+agent = "shipping"

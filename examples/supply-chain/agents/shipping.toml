@@ -1,0 +1,65 @@
+[agent]
+description = "Reads a customer purchase order and ships its lithium batteries as dangerous goods through FedEx"
+prompt = "@file:prompts/shipping.prompt"
+llm = "qwen"
+tools = ["shipper_status", "save_shipper", "read_po", "plan_packages", "prepare_shipment", "validate_shipment", "quote_shipment", "create_labels", "schedule_pickup", "cancel_shipment"]
+memory = ["session"]
+max_tool_iterations = 20
+
+# The local Qwen model on the Jetson (OpenAI-compatible, one request at a time). Change base_url for another server.
+[provider.local]
+type = "vllm"
+base_url = "http://192.168.1.114:8001/v1"
+# A queued request waits for the one in front, and a cold long prompt can take minutes
+timeout = 600
+
+[llm.qwen]
+provider = "local"
+model = "qwen4-35b-a3b"
+temperature = 0.1
+max_tokens = 2048
+# Thinking is slow and not needed for form filling
+extra_body = { chat_template_kwargs = { enable_thinking = false } }
+
+[memory.session]
+type = "conversation"
+
+[tool.shipper_status]
+type = "function"
+function = "functions/shipping.shipper_status"
+
+[tool.save_shipper]
+type = "function"
+function = "functions/shipping.save_shipper"
+
+[tool.read_po]
+type = "function"
+function = "functions/shipping.read_po"
+
+[tool.plan_packages]
+type = "function"
+function = "functions/shipping.plan_packages"
+
+[tool.prepare_shipment]
+type = "function"
+function = "functions/shipping.prepare_shipment"
+
+[tool.validate_shipment]
+type = "function"
+function = "functions/shipping.validate_shipment"
+
+[tool.quote_shipment]
+type = "function"
+function = "functions/shipping.quote_shipment"
+
+[tool.create_labels]
+type = "function"
+function = "functions/shipping.create_labels"
+
+[tool.schedule_pickup]
+type = "function"
+function = "functions/shipping.schedule_pickup"
+
+[tool.cancel_shipment]
+type = "function"
+function = "functions/shipping.cancel_shipment"

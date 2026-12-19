@@ -254,7 +254,7 @@ def restart(service: str) -> str:
     ...
 ```
 
-The terminal chat pauses and asks; the answer goes back to the tool. Give an agent the `ask_user` tool itself (as the coder does) and it can ask clarifying questions when a request is ambiguous. A request from somewhere no one can answer (an API call, `-p` mode) gets an error the agent can work around, so the same flow runs unattended.
+The terminal chat pauses and asks, and so does the web chat page (as a card with a button for each choice); the answer goes back to the tool. Pass `kind="datetime"` to ask for a day and time: the web chat shows a date and time picker (with the choices still as buttons, such as a "skip") and answers `YYYY-MM-DDTHH:MM` in the page's local time, and other askers show the question as text, so say the format in it. Give an agent the `ask_user` tool itself (as the coder does) and it can ask clarifying questions when a request is ambiguous. A request from somewhere no one can answer (an API call, `-p` mode) gets an error the agent can work around, so the same flow runs unattended.
 
 The coder's `@plan` route is a pattern worth copying: until the person approves the plan through `ask_user`, the tools that change files refuse. Enforcing an approval in a tool, rather than asking the model to wait for one, makes it hold.
 

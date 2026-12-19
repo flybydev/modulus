@@ -5,6 +5,7 @@ An example is a self-contained Modulus project: `modulus.toml`, plus `agents/`, 
 | Example | What it shows | Needs |
 |---|---|---|
 | [`memory/`](memory) | A field assistant with conversation memory, a read-only field guide, and notes it keeps between conversations | Ollama |
+| [`supply-chain/`](supply-chain) | Reads a purchase order PDF dropped on the chat page and ships its lithium batteries as dangerous goods through FedEx, with an approval card before any label | An OpenAI-compatible model server, FedEx API keys |
 
 `modulus run` serves the example's deployment and opens its chat page in your browser. `modulus config` opens the node editor to change its agent, flow and deployment.
 

@@ -1,0 +1,13 @@
+[deployment]
+port = 8092
+
+# The chat page. Drop a purchase order PDF on it, or use the attach button.
+[web.chat]
+path = "/chat"
+input = "ship"
+title = "Hazmat shipping"
+uploads = true
+
+[flow.ship]
+flow = "ship"
+input = "chat"

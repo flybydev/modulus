@@ -16,6 +16,7 @@ from modulus.core.build import (
 )
 from modulus.core.resources.registry import BACKENDS
 from modulus.core.resources.tool import TOOL_NAME_PATTERN
+from modulus.core.secrets import get_secret
 
 
 def one_of(names, limit: int = 8) -> str:
@@ -72,6 +73,8 @@ def unresolved(value) -> str | None:
         return f"modulus.toml's [vars] has no {value[len('@var:'):]}"
     if isinstance(value, str) and value.startswith("@env:"):
         return f"the environment variable {value[len('@env:'):]} isn't set"
+    if isinstance(value, str) and value.startswith("@secret:"):
+        return f"there's no secret named {value[len('@secret:'):]} (set it in `modulus config`, or put it in .modulus/secrets/)"
     return None
 
 
@@ -82,12 +85,17 @@ def _setting(value, config):
         return defined.values.get(value[len("@var:"):]) if defined is not None else None
     if isinstance(value, str) and value.startswith("@env:"):
         return os.environ.get(value[len("@env:"):])
+    if isinstance(value, str) and value.startswith("@secret:"):
+        return get_secret(value[len("@secret:"):])
     return value
 
 
 def verify_provider(resources, config) -> Iterator[str]:
     for resource_name, resource in resources.items():
         backend = BACKENDS.get(resource.type)
+        # A key kept in the secret store that isn't there fails every request, so say so now
+        if isinstance(resource.api_key, str) and resource.api_key.startswith("@secret:") and not get_secret(resource.api_key[len("@secret:"):]):
+            yield f"Provider '{resource_name}' sets api_key = \"{resource.api_key}\", but {unresolved(resource.api_key)}"
         if unresolved(resource.type):
             yield f"Provider '{resource_name}' sets type = \"{resource.type}\", but {unresolved(resource.type)}"
         elif backend is None:

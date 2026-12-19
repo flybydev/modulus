@@ -1,0 +1,33 @@
+# The Dangerous Goods entries from FedEx Ship Manager's Dangerous Goods Report (air, Express).
+# One entry per box size: `batteries` is how many batteries go in that box, so a PO for 6 ships as a
+# 2 and a 4. Add a larger entry here (copy its values from the report) and the packer will use it.
+# `gross_kg` is the weight the entry declares; the real box must match it.
+# Ground entries come from Ship Manager's Hazardous Materials report and are not loaded yet.
+
+[LIO_BATT_2]
+batteries = 2
+un_number = "UN3480"
+hazard_class = "9"
+packing_instruction = "965"
+proper_shipping_name = "Lithium ion batteries"
+net_kg = 4.536
+gross_kg = 4.536
+packaging = "Fibreboard box"
+cargo_aircraft_only = true
+# Printed as "Pkg Group: A" in Ship Manager. UN3480 has no packing group, so this is probably the
+# IATA section (IA); confirm with FedEx before relying on it.
+pkg_group = "A"
+mode = "air"
+
+[LIO_BATT_4]
+batteries = 4
+un_number = "UN3480"
+hazard_class = "9"
+packing_instruction = "965"
+proper_shipping_name = "Lithium ion batteries"
+net_kg = 8.165
+gross_kg = 8.165
+packaging = "Fibreboard box"
+cargo_aircraft_only = true
+pkg_group = "A"
+mode = "air"

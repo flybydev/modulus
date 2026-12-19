@@ -221,7 +221,8 @@ class LiveDeployment:
         assert self.deployment is not None
         info = self.deployment.info()
         return {**self.status(), "port": info["port"], "serves_http": self.deployment.serves_http,
-                "chats": [{"name": n["name"], "title": n["title"], "path": n["path"], "flows": n["flows"]}
+                "chats": [{"name": n["name"], "title": n["title"], "path": n["path"], "flows": n["flows"],
+                           "uploads": n.get("uploads", False)}
                           for n in info["nodes"] if n["type"] == "web"],
                 "runs": [e.describe() for e in self.deployment.active_runs()]}
 

@@ -165,6 +165,85 @@ function labelFor(b, f) {
   return label;
 }
 
+// A secret setting holds a reference to the project's secret store ("@secret:NAME"), so the value never
+// enters the file. The value is typed into a masked box and goes to the editor's server, which keeps it in
+// .modulus/secrets/ and answers with names only: nothing here can read a value back
+function secretEditor(b, f) {
+  const v = b.values[f.key];
+  const saved = typeof v === "string" && v.startsWith("@secret:") ? v.slice("@secret:".length) : null;
+  const names = library.secrets || [];
+  // What is shown under the picker: nothing, the typed reference, a name and value to keep, or a new value for the chosen name
+  let view = saved !== null ? "saved" : v !== undefined && v !== "" ? "ref" : "none";
+  const box = h("div", { class: "secret" });
+  const suggestion = () => (f.key === "api_key" && b.values.type ? `${b.values.type}_${f.key}` : `${b.name || b.section}_${f.key}`)
+    .toUpperCase().replace(/[^A-Z0-9_]/g, "_").replace(/^[^A-Z]+/, "S_");
+
+  async function keep(name, value) {
+    const res = await api("/api/secrets", { method: "POST", body: { name, value } });
+    if (!res.ok) { toast(res.data.error || "Couldn't keep the secret", 3000); return false; }
+    library.secrets = res.data.names;
+    return true;
+  }
+  const masked = () => h("input", { class: "input", type: "password", autocomplete: "new-password", spellcheck: false,
+                                    placeholder: "Paste the value", "data-1p-ignore": "" });
+
+  function draw() {
+    box.replaceChildren();
+    const current = view === "saved" ? saved : view === "ref" ? "::ref" : view === "new" ? "::new" : "";
+    const select = h("select", { class: "select", "aria-label": f.key },
+      h("option", { value: "" }, "Not set"),
+      names.map(n => h("option", { value: n, selected: n === current }, n)),
+      saved !== null && !names.includes(saved) ? h("option", { value: saved, selected: true }, `${saved} (missing)`) : null,
+      h("option", { value: "::ref", selected: current === "::ref" }, "A reference (@env:NAME, @file:path)"),
+      h("option", { value: "::new", selected: current === "::new" }, "New secret…"));
+    select.value = current;
+    select.addEventListener("change", () => {
+      const pick = select.value;
+      if (pick === "::new") { view = "new"; return draw(); }
+      if (pick === "::ref") { view = "ref"; return draw(); }
+      view = pick ? "saved" : "none";
+      setValue(b, f.key, pick ? `@secret:${pick}` : undefined);
+      renderInspector();
+    });
+    box.append(select);
+
+    if (view === "ref") {
+      const input = h("input", { class: "input", spellcheck: false, placeholder: f.placeholder || "@env:NAME", value: saved === null && typeof v === "string" ? v : "" });
+      input.addEventListener("input", () => setValue(b, f.key, input.value === "" ? undefined : input.value, `${b.id}:${f.key}`));
+      box.append(input);
+    } else if (view === "new" || view === "replace") {
+      const name = h("input", { class: "input", spellcheck: false, placeholder: "NAME", value: view === "replace" ? saved : suggestion(), readOnly: view === "replace" || null });
+      const value = masked();
+      const go = h("button", { class: "btn primary", type: "button" }, "Save secret");
+      go.addEventListener("click", async () => {
+        if (!name.value.trim() || !value.value) return toast("Give the secret a name and a value", 2500);
+        go.disabled = true;
+        const ok = await keep(name.value.trim(), value.value);
+        value.value = "";
+        go.disabled = false;
+        if (!ok) return;
+        view = "saved";
+        setValue(b, f.key, `@secret:${name.value.trim()}`);
+        renderInspector();
+      });
+      box.append(h("div", { class: "secret-row" }, name), h("div", { class: "secret-row" }, value, go));
+    } else if (view === "saved") {
+      box.append(h("div", { class: "secret-row" },
+        h("span", { class: "hint" }, names.includes(saved) ? "Saved. The value is never shown." : "Not saved yet: replace it to set a value."),
+        h("button", { class: "btn", type: "button", onclick: () => { view = "replace"; draw(); } }, "Replace value"),
+        h("button", { class: "btn danger", type: "button", onclick: async () => {
+          if (!confirm(`Delete the secret ${saved}? Anything that references it stops working.`)) return;
+          const res = await api("/api/secrets/delete", { method: "POST", body: { name: saved } });
+          if (!res.ok) return toast(res.data.error || "Couldn't delete it", 3000);
+          library.secrets = res.data.names;
+          renderInspector();
+        } }, "Delete")));
+    }
+  }
+  draw();
+  return box;
+}
+
 function fieldEditor(b, f) {
   const v = b.values[f.key];
   const required = isRequired(f, b.values);
@@ -295,6 +374,7 @@ function fieldEditor(b, f) {
       wrap.append(labelFor(b, f), routesEditor(b));
       break;
     }
+    case "secret": wrap.append(labelFor(b, f), secretEditor(b, f)); if (f.hint) wrap.append(h("div", { class: "hint" }, f.hint)); break;
     case "dict": wrap.append(labelFor(b, f), dictEditor(b, f)); break;
     default: {
       wrap.append(labelFor(b, f));

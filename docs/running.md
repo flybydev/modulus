@@ -130,6 +130,10 @@ Each reply comes with a trace of the flow: every step's agent, model and round, 
 
 ## Seeing what a flow is doing
 
+A tool can stop a request to ask the person something, with `ask_user` (see [Orchestration](orchestration.md)). In the chat page the question appears as a card with a button for each choice and a line to type something else (with `kind="datetime"`, a date and time picker too), and the request carries on once it is answered. Stopping the request, or closing the page, ends the wait with the same "no one to ask" error an API call gets. This only works in a chat page's own streamed requests, which say `"interactive": true`: a plain `POST` to the web node's path, a script that streams without it, or an API node, still has no one to ask. The page answers through `POST /_modulus/deployments/<name>/answer/<id>`.
+
+Set `uploads = true` on a web node and its page gets an attach button, and shows a drop area when a file is dragged over it. Each file is kept in `.modulus/uploads/<random>/<name>` (up to 25 MB), and the message sent to the flow ends with a line `[Attached file: <path>]` for a tool to read, relative to the project folder. Nothing outside that folder is written, and a page without `uploads = true` refuses uploads.
+
 While a reply is on its way, the chat page shows which step is working, and for an agent, its model calls so far against its limit and how full its model's context is (`coder is calling run_command… turn 7/16 · context 41%`), with its last few tool calls. Turn on **Agent activity** for every step, with the full timeline of the working one. "quiet for 40s" appears when a step has shown no sign of life for a while.
 
 What a model writes next to its tool calls ("the test fails because the average divides by the text's length") is kept, so you see the reasoning of models that don't think out loud.

@@ -18,11 +18,13 @@ A node type is a folder with two files:
     node.py     def run(input: str, config: dict, ctx: NodeContext) -> str | anything JSON can encode
                 def check(config: dict) -> list of problems     (optional, used by modulus verify)
 
-Field kinds are the editor's: string, text, number, bool, enum, list, dict. `template = true` marks
+Field kinds are the editor's: string, text, number, bool, enum, list, dict, secret. `template = true` marks
 a field whose text is filled in with {placeholders} (see modulus.core.nodes.text) before run().
 `function_path = true` marks a string field naming a function ("functions/file.fn"): the editor
 links to its file.
-Values like "@env:NAME" and "@var:NAME" are resolved first, as everywhere else in a project.
+Values like "@env:NAME", "@secret:NAME" and "@var:NAME" are resolved first, as everywhere else in a project.
+A `secret` field holds a reference to the project's secret store (see modulus.core.secrets): the editor
+shows it as a masked field and keeps the value out of the file.
 
 Modulus ships its own node types in this package's builtin/ folder, in the same format, and a
 project can add more in nodes/<name>/. The format is also what a node repository would hand out:
@@ -42,11 +44,12 @@ from tomlkit import parse
 from tomlkit.exceptions import ParseError
 
 from modulus.core.nodes.text import TemplateError, check_template, lookup_in, render
+from modulus.core.secrets import get_secret
 
 BUILTIN_DIR = Path(__file__).parent / "builtin"
 PROJECT_NODES_DIR = "nodes"
 MANIFEST = "node.toml"
-FIELD_KINDS = ("string", "text", "number", "bool", "enum", "list", "dict")
+FIELD_KINDS = ("string", "text", "number", "bool", "enum", "list", "dict", "secret")
 # Step settings every type shares, which a node type's fields can't reuse
 STEP_KEYS = {"type", "agent", "next", "routes", "retries", "retry_delay", "timeout", "on_error"}
 NAME = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -148,8 +151,15 @@ class NodeType:
                     yield f"needs '{f['key']}'" + (f" ({f['hint']})" if f.get("hint") else "")
                 continue
             kind = f.get("kind", "string")
-            expected = {"string": str, "text": str, "enum": str, "bool": bool, "list": list, "dict": dict}.get(kind)
-            if kind == "number" and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            expected = {"string": str, "text": str, "enum": str, "secret": str, "bool": bool, "list": list, "dict": dict}.get(kind)
+            if kind == "secret" and isinstance(value, str):
+                # The value itself never belongs in a file someone might share: a reference to where it is does
+                if not value.startswith("@"):
+                    yield (f"'{f['key']}' is a secret, so it can't be written in the file: use @secret:NAME (the editor's "
+                           "masked field saves the value and writes that), or @env:NAME")
+                elif value.startswith("@secret:") and not get_secret(value[len("@secret:"):]):
+                    yield f"'{f['key']}' refers to the secret {value[len('@secret:'):]}, which isn't set (set it in `modulus config`)"
+            elif kind == "number" and (isinstance(value, bool) or not isinstance(value, (int, float))):
                 yield f"'{f['key']}' should be a number"
             elif expected and not isinstance(value, expected):
                 yield f"'{f['key']}' should be {'text' if expected is str else expected.__name__}"
@@ -201,9 +211,11 @@ def _strings(value: Any) -> Iterable[str]:
 
 
 def _resolve(value: Any, vars: dict[str, Any]) -> Any:
-    """@env:NAME and @var:NAME values, as everywhere else in a project (missing ones become None)."""
+    """@env:NAME, @secret:NAME and @var:NAME values, as everywhere else in a project (missing ones become None)."""
     if isinstance(value, str) and value.startswith("@env:"):
         return os.environ.get(value[len("@env:"):])
+    if isinstance(value, str) and value.startswith("@secret:"):
+        return get_secret(value[len("@secret:"):])
     if isinstance(value, str) and value.startswith("@var:"):
         return vars.get(value[len("@var:"):])
     if isinstance(value, dict):

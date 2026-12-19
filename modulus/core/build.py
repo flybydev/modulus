@@ -24,6 +24,7 @@ from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupToo
 from modulus.core.resources.provider import Provider
 from modulus.core.resources.registry import get_backend
 from modulus.core.resources.tool import Function, Tool
+from modulus.core.secrets import get_secret
 
 # Conversation and notes memories that agents share (`shared = "<name>"`), by that name, across every agent built
 _shared_conversations: dict[str, Any] = {}
@@ -56,7 +57,7 @@ def read_secret_file(reference: str) -> str | None:
 
 def resolve_value(value: str | None, config_data: dict[str, Any], depth: int = 0) -> str | None:
     """
-    Resolve `@env:NAME`, `@var:NAME` and `@file:path[#NAME]` references (a var can hold another
+    Resolve `@env:NAME`, `@secret:NAME`, `@var:NAME` and `@file:path[#NAME]` references (a var can hold another
     reference, so `PROVIDER_STRONG = "@var:PROVIDER"` works); return other values unchanged.
     """
     if not isinstance(value, str) or depth > 5:
@@ -67,6 +68,9 @@ def resolve_value(value: str | None, config_data: dict[str, Any], depth: int = 0
 
     if value.startswith("@file:"):
         return read_secret_file(value[len("@file:"):])
+
+    if value.startswith("@secret:"):
+        return get_secret(value[len("@secret:"):])
 
     if value.startswith("@var:"):
         vars_config = config_data.get("vars", {}).get("vars")

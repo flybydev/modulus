@@ -28,7 +28,7 @@ input = ["ask", "chat"]       # each request from either runs the flow; the answ
 | Node | Output | Input |
 | --- | --- | --- |
 | `api` (`path`, `input_schema`, `trace`) | each request's body | the response |
-| `web` (`title`, `path`) | each message typed in the chat page | the reply |
+| `web` (`title`, `path`, `uploads`) | each message typed in the chat page | the reply |
 | `terminal` (`title`, `undo`) | each message typed in the terminal | the reply |
 | `flow` (`flow`) | the flow's answer | runs the flow on what arrives |
 | `text` (`text`) | its text, once, when the deployment starts | |

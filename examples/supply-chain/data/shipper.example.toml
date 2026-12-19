@@ -1,0 +1,17 @@
+# What the assistant saves to data/shipper.toml (not committed) when you tell it your ship-from details on first use.
+# You can write the file yourself instead. There is no signatory: the customer on each PO signs the declaration.
+[shipper]
+name = "Shipping Desk"
+company = "Your Company"
+phone = "5555550100"
+street1 = "1 Warehouse Way"
+city = "Memphis"
+state = "TN"
+postal = "38118"
+country = "US"
+
+[declaration]
+emergency_phone = "5555550199"   # 24-hour number printed on the declaration
+
+[label]
+stock = "PAPER_85X11_TOP_HALF_LABEL"   # STOCK_4X6 for a thermal printer

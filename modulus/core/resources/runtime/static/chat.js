@@ -175,6 +175,7 @@ function useTarget() {
     : `Deployment ${deployment} isn't running anymore.`;
   $("crumb-title").textContent = state.node?.title && state.node.title !== chat ? state.node.title : "";
   document.title = `${state.node?.title || deployment} · modulus`;
+  updateAttach();
 }
 
 // The dropdown at the top left: every running deployment, one entry per chat node
@@ -276,6 +277,71 @@ function renderThread({ keepScroll = false } = {}) {
   log.scrollTop = keepScroll && !atBottom ? top : log.scrollHeight;
 }
 
+// The picker's earliest choice: now, to the minute, as the local "YYYY-MM-DDTHH:MM" a datetime-local input takes
+function localNow() {
+  const d = new Date();
+  d.setSeconds(0, 0);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+// A question a tool put to the person (an approval, usually): the choices as buttons, and a line to type
+// something else. A question that wants a day and time (kind "datetime") also gets a picker. The answer
+// goes back to the request, which is waiting on it
+function askCard(ask) {
+  const send = answer => answerAsk(ask, answer);
+  const picker = ask.kind !== "datetime" ? null : (() => {
+    const when = h("input", { type: "datetime-local", min: localNow(), step: 900, "aria-label": "Date and time", disabled: ask.answering || null });
+    const confirm = h("button", { type: "button", class: "primary", disabled: ask.answering || null }, "Confirm");
+    confirm.addEventListener("click", () => { if (when.value && when.value >= localNow()) send(when.value); else toast("Pick a date and time that hasn't passed", 2500); });
+    return h("div", { class: "ask-when" }, when, confirm);
+  })();
+  const reply = h("input", { type: "text", placeholder: "Or type a reply", disabled: ask.answering || null });
+  reply.addEventListener("keydown", e => { if (e.key === "Enter" && reply.value.trim()) send(reply.value.trim()); });
+  return h("div", { class: "ask-card", "data-ask": ask.id, role: "alertdialog", "aria-label": "Waiting for your answer" },
+    h("div", { class: "ask-label" }, "Waiting for you"),
+    h("div", { class: "ask-question" }, ask.question),
+    picker,
+    ask.choices.length ? h("div", { class: "ask-choices" }, ask.choices.map((choice, i) => {
+      const btn = h("button", { type: "button", class: i === 0 && !picker ? "primary" : "", disabled: ask.answering || null }, choice);
+      btn.addEventListener("click", () => send(choice));
+      return btn;
+    })) : null,
+    h("div", { class: "ask-reply" }, reply, (() => {
+      const btn = h("button", { type: "button", disabled: ask.answering || null }, "Send");
+      btn.addEventListener("click", () => { if (reply.value.trim()) send(reply.value.trim()); });
+      return btn;
+    })()));
+}
+
+async function answerAsk(ask, answer) {
+  if (ask.answering) return;
+  ask.answering = true;
+  const bot = state.chat.thread.find(m => m.pending && (m.asks || []).includes(ask));
+  if (bot) updatePending(bot);
+  try {
+    const res = await fetch(`/_modulus/deployments/${encodeURIComponent(state.info.deployment)}/answer/${encodeURIComponent(ask.id)}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ answer }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  } catch (e) {
+    ask.answering = false;
+    toast(`Couldn't send your answer: ${e.message}`, 3000);
+    if (bot) updatePending(bot);
+  }
+}
+
+// Paths a tool saved for download (/_modulus/files/...) become links; the rest of the text stays text
+function withFileLinks(text) {
+  const parts = [];
+  let last = 0;
+  for (const m of text.matchAll(/\/_modulus\/files\/[^\s)>\]]+/g)) {
+    parts.push(text.slice(last, m.index), h("a", { href: m[0], target: "_blank", rel: "noopener" }, m[0].split("/").pop()));
+    last = m.index + m[0].length;
+  }
+  parts.push(text.slice(last));
+  return parts;
+}
+
 function botMessage(m) {
   const el = h("div", { class: "msg-bot" });
   if (m.pending) {
@@ -289,6 +355,7 @@ function botMessage(m) {
                       progressText(working) ? h("span", { class: "act-progress" }, progressText(working)) : null)
         : flows.length ? `Running ${flows.join(" → ")}` : "Waiting for a response",
       clock(m.started), working ? quiet(working) : null));
+    for (const ask of m.asks || []) el.append(askCard(ask));
     if (m.progress && state.activity) el.append(activityList(m.progress));
     else if (working) {
       const recent = timeline({ timeline: (working.timeline || []).slice(-3) });
@@ -309,7 +376,7 @@ function botMessage(m) {
   } else if (r.output === "") {
     el.append(h("div", { class: "msg-empty" }, "The flow answered with nothing. Open the trace to see what each step did."));
   } else {
-    el.append(h("div", { class: "msg-text msg-output" }, typeof r.output === "string" ? r.output : JSON.stringify(r.output, null, 2)));
+    el.append(h("div", { class: "msg-text msg-output" }, typeof r.output === "string" ? withFileLinks(r.output) : JSON.stringify(r.output, null, 2)));
   }
 
   const trace = r.trace || [];
@@ -487,7 +554,7 @@ function updateSend() {
   btn.classList.toggle("stop", busy);
   btn.type = busy ? "button" : "submit";
   btn.title = busy ? "Stop (Esc)" : "Send (Enter)";
-  btn.disabled = busy ? false : !state.node || !$("input").value.trim();
+  btn.disabled = busy ? false : !state.node || !($("input").value.trim() || attachments.length);
   const path = btn.querySelector("path");
   if (path && path.getAttribute("d") !== (busy ? STOP_ICON : SEND_ICON)) path.setAttribute("d", busy ? STOP_ICON : SEND_ICON);
   $("input").disabled = !state.node;
@@ -535,8 +602,13 @@ async function stopOthers() {
 
 async function send() {
   const box = $("input");
-  const text = box.value.trim();
-  if (!state.node || !text || pending()) return;
+  const typed = box.value.trim();
+  if (uploading()) { toast("Wait for the file to finish uploading", 2000); return; }
+  if (!state.node || (!typed && !attachments.length) || pending()) return;
+  // Files go with the message as lines naming where the server kept them: the agent's tools read them from there
+  const text = [typed, ...attachments.map(a => `[Attached file: ${a.path}]`)].filter(Boolean).join("\n\n");
+  attachments.length = 0;
+  renderAttachments();
 
   // The chat joins the list with its first message, named after it
   const chat = state.chat;
@@ -561,6 +633,8 @@ async function send() {
     bot.progress = { steps: [], current: null };
     response = await streamReply(body, event => {
       if (event.event === "run") { bot.run = { deployment: event.deployment, id: event.id }; ownRuns.add(event.id); return; }
+      if (event.event === "ask") { (bot.asks ||= []).push({ id: event.id, question: event.question, choices: event.choices || [], kind: event.kind || null }); }
+      if (event.event === "ask_done") { bot.asks = (bot.asks || []).filter(a => a.id !== event.id); }
       trackProgress(bot.progress, event);
       if (state.chat === chat) updatePending(bot);
     }, bot.abort.signal);
@@ -571,6 +645,7 @@ async function send() {
   delete bot.abort;
   delete bot.run;
   delete bot.stopping;
+  delete bot.asks;
   // Keep how long each step thought, for "Thought for 12s" in the trace
   const timings = (bot.progress?.steps || []).filter(s => s.thoughtSecs != null);
   for (const flow of response.trace || []) for (const st of flow.steps || []) {
@@ -653,10 +728,11 @@ function setActivity(on) {
   store.set("modulus-chats:activity", on);
 }
 
-// Send with {"stream": true}: the chat node answers with one JSON object per line as the flow runs
+// Send with {"stream": true}: the chat node answers with one JSON object per line as the flow runs.
+// "interactive" says this page can answer the questions a tool asks (ask_user) along the way
 async function streamReply(body, onEvent, signal) {
   const res = await fetch(`/_modulus/deployments/${encodeURIComponent(state.info.deployment)}/chat/${encodeURIComponent(state.node.name)}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, stream: true }), signal,
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, stream: true, interactive: true }), signal,
   });
   if (!res.ok || !res.body) {
     const text = await res.text();
@@ -825,7 +901,9 @@ function updatePending(bot) {
 // updated (text, attributes, children) rather than replaced. Event listeners stay on the kept
 // nodes; ours close over the same objects either way.
 function morph(current, next) {
-  if (current.nodeType !== next.nodeType || current.nodeName !== next.nodeName) {
+  // A card for another question is a new node: the old one's buttons answer the old question
+  if (current.nodeType !== next.nodeType || current.nodeName !== next.nodeName
+      || (current.dataset && current.dataset.ask) !== (next.dataset && next.dataset.ask)) {
     current.replaceWith(next);
     return;
   }
@@ -934,6 +1012,68 @@ function toggleChats(open = $("chats").classList.contains("closed")) {
 }
 
 function closeChatsOnPhone() { if (isPhone()) toggleChats(false); }
+
+// ---------- attached files ----------
+
+// Files dropped or picked for the next message: {name, path} once the server has kept them, {name, uploading} before
+const attachments = [];
+const uploading = () => attachments.some(a => a.uploading);
+const takesUploads = () => !!state.node?.uploads;
+
+function renderAttachments() {
+  const bar = $("attached");
+  bar.replaceChildren(...attachments.map(a => {
+    const remove = h("button", { type: "button", title: "Remove", "aria-label": `Remove ${a.name}` }, "×");
+    remove.addEventListener("click", () => { attachments.splice(attachments.indexOf(a), 1); renderAttachments(); });
+    return h("span", { class: "chip" + (a.uploading ? " uploading" : ""), title: a.path || "" }, a.name + (a.uploading ? " (uploading…)" : ""), remove);
+  }));
+  bar.hidden = !attachments.length;
+  updateSend();
+}
+
+async function attachFile(file) {
+  if (!takesUploads()) return;
+  const item = { name: file.name, uploading: true };
+  attachments.push(item);
+  renderAttachments();
+  try {
+    const res = await fetch(`/_modulus/deployments/${encodeURIComponent(state.info.deployment)}/upload?filename=${encodeURIComponent(file.name)}`, {
+      method: "POST", body: file,
+    });
+    if (!res.ok) {
+      let why = `HTTP ${res.status}`;
+      try { why = detail(await res.json()); } catch (_) { /* keep the status */ }
+      throw new Error(why);
+    }
+    const kept = await res.json();
+    item.path = kept.path;
+    delete item.uploading;
+  } catch (e) {
+    attachments.splice(attachments.indexOf(item), 1);
+    toast(`Couldn't attach ${file.name}: ${e.message}`, 4000);
+  }
+  renderAttachments();
+}
+
+// The attach button and the page-wide drop overlay show only on chat pages that take uploads
+function updateAttach() { $("attach-btn").hidden = !takesUploads(); }
+$("attach-btn").addEventListener("click", () => $("file-input").click());
+$("file-input").addEventListener("change", e => {
+  for (const file of e.target.files) attachFile(file);
+  e.target.value = "";
+});
+let dragDepth = 0;
+const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+document.addEventListener("dragenter", e => { if (takesUploads() && hasFiles(e)) { dragDepth++; $("drop-overlay").hidden = false; } });
+document.addEventListener("dragleave", e => { if (takesUploads() && hasFiles(e) && --dragDepth <= 0) { dragDepth = 0; $("drop-overlay").hidden = true; } });
+document.addEventListener("dragover", e => { if (takesUploads() && hasFiles(e)) e.preventDefault(); });
+document.addEventListener("drop", e => {
+  if (!takesUploads() || !hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  $("drop-overlay").hidden = true;
+  for (const file of e.dataTransfer.files) attachFile(file);
+});
 
 // ---------- events ----------
 

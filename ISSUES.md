@@ -8,6 +8,15 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Warnings
 
+- **`examples/supply-chain` dangerous goods labels are only verified against FedEx's sandbox.** The request in
+  `dg_detail` (`examples/supply-chain/functions/shipping.py`) was found by probing the sandbox's validation, because
+  FedEx's public docs don't give the fields for a standalone UN3480 (see its README). The sandbox accepts it and returns
+  a label and a dangerous goods declaration, but production hasn't been tried, Ground needs the Hazardous Materials entries from Ship Manager. The pickup request
+  (`schedule_pickup`) follows FedEx's docs but was never accepted by the sandbox, whose Pickup API answered 403 for the
+  project's credentials, so its fields are untested against FedEx.
+- **`tests/test_skills.py::test_code_add_skill_asks_approval_and_becomes_immediately_loadable` and
+  `tests/test_crash.py::test_code_now_and_read_crash_log` fail when their file runs alone** (`No module named 'code_tools'`), also at the committed code: it relies on a `sys.path` entry an earlier test
+  in the full suite adds. Import what it needs itself.
 - **`test_pick_session_reprompts_on_invalid_input` is flaky in the full suite.** It failed once in a full
   `scripts/check.sh` run during cost iteration 5 and passed when rerun, alone and in the full suite. Find the
   shared state or timing it depends on.

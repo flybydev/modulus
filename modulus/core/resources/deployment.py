@@ -314,7 +314,8 @@ class Deployment:
             if node.type in SERVER_NODES:
                 entry.update(path=node.path, flows=flows_into(node),
                              title=str(node.params.get("title") or node.name),
-                             input_schema=json.loads(json.dumps(node.params.get("input_schema") or {})))
+                             input_schema=json.loads(json.dumps(node.params.get("input_schema") or {})),
+                             uploads=bool(node.params.get("uploads")))
             if node.type == "flow":
                 flow = self.flows.get(node.flow)
                 entry.update(flow=node.flow, steps=list(flow.config.steps) if flow else [],

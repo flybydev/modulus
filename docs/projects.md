@@ -37,7 +37,7 @@ A project usually holds several applications (deployments), so `modulus run` and
 
 The folder a command was started in is kept as `MODULUS_CWD`, so applications that work on files where you are (like the coder, in your repository) know where that is, even though the command runs from the project.
 
-## Values from elsewhere: `@var:`, `@env:`, `@file:`
+## Values from elsewhere: `@var:`, `@env:`, `@secret:`, `@file:`
 
 Most values in agent files can come from somewhere else, so secrets and shared settings stay out of the files:
 
@@ -45,6 +45,7 @@ Most values in agent files can come from somewhere else, so secrets and shared s
 | --- | --- |
 | `"@var:NAME"` | `NAME` under `[vars]` in `modulus.toml`. A var can point at another (`PROVIDER_STRONG = "@var:PROVIDER"`). |
 | `"@env:NAME"` | The environment variable. |
+| `"@secret:NAME"` | The project's secret store (see below). |
 | `"@file:path"` | The contents of a file holding only the value (a key file). `~` is your home folder. |
 | `"@file:path#NAME"` | `NAME` in a `.env` file. |
 
@@ -60,6 +61,18 @@ base_url = "@var:OLLAMA_URL"     # one line in modulus.toml moves every agent to
 ```
 
 A provider's `type` and an LLM's `model` can come from `[vars]` too, so one line switches every agent that uses them.
+
+### The secret store
+
+A secret is a named value kept in its own file, `.modulus/secrets/NAME`, which only you can read and which the project's git ignore leaves out. Reference it as `@secret:NAME` anywhere `@env:NAME` works, so one key serves every agent, provider and node that names it:
+
+```toml
+[provider.main]
+type = "openai"
+api_key = "@secret:OPENAI_API_KEY"
+```
+
+In `modulus config`, a provider's `api_key` and any node setting of kind `secret` is a masked field. Pick a secret you've saved, or choose "New secret", name it and paste the value: the editor sends the value to its server once, which keeps it in the store, and writes only `@secret:NAME` into the file. Nothing in the editor can read a value back (it lists names only), and the editor's file API refuses the `.modulus/` folder. `modulus verify` reports a `@secret:` key that isn't in the store, and crash logs have stored values scrubbed out. Names start with a letter and use letters, digits and underscores. A secret is local to the project folder, so copy it to another machine yourself, and share a project by sharing its files without `.modulus/`.
 
 ## Keys
 

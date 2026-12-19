@@ -283,9 +283,9 @@ def _workspace_files(root: str) -> list[str]:
 
 
 def _safe_profile_value(key: str, value: str) -> str:
-    """Mask raw secret-like values in /profile output while leaving @env:/@file: references readable."""
+    """Mask raw secret-like values in /profile output while leaving @env:/@file:/@secret: references readable."""
     upper = key.upper()
-    if value and not value.startswith(("@env:", "@file:", "@var:")) and upper.endswith(
+    if value and not value.startswith(("@env:", "@file:", "@secret:", "@var:")) and upper.endswith(
             ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")):
         return "***"
     return value

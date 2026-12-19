@@ -192,13 +192,13 @@ requires = ["deepl>=1.16"]        # pip packages it needs (for sharing it; not i
 
 [[field]]
 key = "to"
-kind = "enum"                     # string, text, number, bool, enum, list or dict
+kind = "enum"                     # string, text, number, bool, enum, list, dict or secret
 options = ["DE", "FR", "ES"]
 required = true
 
 [[field]]
 key = "api_key"
-kind = "string"
+kind = "secret"                   # a masked field in the editor; the file keeps only @secret:NAME (or @env:NAME)
 default = "@env:DEEPL_KEY"
 ```
 
@@ -209,7 +209,7 @@ from modulus.core.nodes import NodeError
 
 def run(input, config, ctx):
     """input: the text that arrived. config: the step's settings. ctx: the flow, earlier steps, a logger."""
-    key = config["api_key"]          # "@env:" and "@var:" values arrive resolved
+    key = config["api_key"]          # "@env:", "@secret:" and "@var:" values arrive resolved
     if not key:
         raise NodeError("set DEEPL_KEY", retry=False)
     ctx.log(f"translating to {config['to']}")

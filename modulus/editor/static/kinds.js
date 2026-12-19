@@ -12,6 +12,7 @@
 //   lib     the name of another file in the project (a step's agent, a deployment's flow)
 //   next    a step's unconditional successors: an output port wired to other steps' inputs
 //   routes  a step's conditional successors: one output port per route
+//   secret  a reference to the project's secret store (@secret:NAME), set from a masked field
 // A ref field's `to` may be one section or a list of them. `hidden` sections aren't drawn on the
 // canvas; they show in the inspector when nothing is selected.
 
@@ -77,6 +78,7 @@ const webFields = () => [
   inputField({ label: "response", hint: "The node whose output is the chat's reply" }),
   { key: "path", kind: "string", placeholder: "/<name>" },
   { key: "title", kind: "string", placeholder: "Chat" },
+  { key: "uploads", kind: "bool", hint: "Let the person attach files (a button, or drag one onto the page). They are kept in .modulus/uploads/ and the message names where, for a tool to read" },
 ];
 
 const KIND_DEFS = {
@@ -112,7 +114,7 @@ const KIND_DEFS = {
         desc: "API access for models",
         fields: [
           { key: "type", kind: "enum", options: ["openai", "anthropic", "ollama", "gemini", "vertex", "vllm"], dropdown: true, required: true },
-          { key: "api_key", kind: "string", placeholder: "@env:OPENAI_API_KEY", hint: "Use @env:NAME or @var:NAME to keep secrets out of the file" },
+          { key: "api_key", kind: "secret", placeholder: "@env:OPENAI_API_KEY", hint: "Kept in the project's secret store, not in the file. A secret can be used by any provider or node as @secret:NAME" },
           { key: "base_url", kind: "string", placeholder: "http://localhost:11434", show: v => v.type === "ollama" || v.type === "vllm" },
           { key: "project", kind: "string", placeholder: "my-gcp-project", show: v => v.type === "vertex", hint: "Signs in with Application Default Credentials; defaults to GOOGLE_CLOUD_PROJECT" },
           { key: "location", kind: "string", placeholder: "global", show: v => v.type === "vertex", hint: "Defaults to GOOGLE_CLOUD_LOCATION" },
