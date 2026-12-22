@@ -1,0 +1,7 @@
+[node]
+name = "response"
+kind = "reply"
+version = "0.1.0"
+label = "API response"
+description = "What reaches it is the response to the request that started the run."
+entry = "node.py:send"

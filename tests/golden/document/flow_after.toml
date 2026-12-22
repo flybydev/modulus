@@ -6,16 +6,16 @@ entry = "plan"
 
 # --- Steps ---
 
-[step.plan]
+[node.plan]
 # Unusual order: next before agent
 next = "work"
 agent = "planner"  # inline comment
 
-[step.execute]
+[node.execute]
 # Will be renamed to "execute" and updated
 agent = "lead_coder"
 next = "done"
 
-[step.done]
+[node.done]
 # Untouched final step
 agent = "summarizer"

@@ -90,7 +90,7 @@ def test_flows_build_the_agents_that_tools_hand_tasks_to(tmp_path):
     (tmp_path / "flows").mkdir()
     (tmp_path / "agents/lead.toml").write_text(lead.replace('tools', 'x').replace('[agent]', '[agent]\ntools = ["ask_worker"]'))
     (tmp_path / "agents/worker.toml").write_text(AGENT)
-    (tmp_path / "flows/f.toml").write_text('[flow]\n[step.lead]\nagent = "lead"\n')
+    (tmp_path / "flows/f.toml").write_text('[flow]\n[node.lead]\nagent = "lead"\n')
     project = load_project(tmp_path)
     assert project.flow_agents(["f"]) == ["lead", "worker"]
     _, agents, _ = build_flows(project, ["f"])

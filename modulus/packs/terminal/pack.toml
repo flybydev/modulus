@@ -1,0 +1,5 @@
+[pack]
+name = "terminal"
+version = "0.1.0"
+description = "A chat in the terminal: `modulus run <flow>` chats here while the flow's other triggers are served."
+modulus = ">=0.23"

@@ -77,6 +77,25 @@ def test_thinking_blocks_go_back_as_they_came_until_history_is_edited():
         {"type": "tool_use", "id": "t1", "name": "look", "input": {"path": "a.py"}}]
 
 
+def test_thinking_is_left_out_once_the_tools_or_system_prompt_it_was_written_with_change():
+    # Opus 5.6 rejects a thinking block whose tools or system prompt differ from when it was written
+    thinking = block("thinking", thinking="plan", signature="sig")
+    call = block("tool_use", id="t1", name="look", input={})
+    look = ToolSpec("look", "look", {"type": "object", "properties": {}})
+    fetch = ToolSpec("fetch", "fetch", {"type": "object", "properties": {}})
+    messages = FakeMessages(reply(thinking, call, stop="tool_use"))
+    llm = AnthropicLLM(FakeProvider(messages), "claude-opus-5-6", {})
+    turn = llm.chat([Message(role="user", content="go")], system="sys", tools=[look]).to_message()
+    history = [Message(role="user", content="go"), turn]
+
+    def replayed(system, tools):
+        return llm.build_request(history, system, tools, False, None)["messages"][1]["content"]
+
+    assert replayed("sys", [look])[0]["type"] == "thinking"
+    assert [b["type"] for b in replayed("sys", [look, fetch])] == ["tool_use"]
+    assert [b["type"] for b in replayed("other sys", [look])] == ["tool_use"]
+
+
 def test_usage_counts_the_whole_prompt_and_its_cached_part():
     usage = NS(input_tokens=100, output_tokens=7, cache_read_input_tokens=9000, cache_creation_input_tokens=900)
     response = AnthropicLLM._read(reply(block("text", text="ok"), usage=usage))

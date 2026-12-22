@@ -157,24 +157,23 @@ def ask(question: str) -> str:
     return ask_user(question, ["Yes", "No"])
 """
 
-DEPLOYMENT_TOML = """
-[deployment]
-port = 8770
-
+FLOW_TOML = """
 [node.discord]
 type = "discord.interactions"
+port = 8770
 commands = { feature = "Feature request from {user}: {description}", bug = "Bug report from {user}: {description}" }
 message_command = "Send to Modulus"
 guild_id = "g1"
 channels = ["c1"]
+progress = "milestones"
+next = ["helper"]
 
-[flow.work]
-input = "discord"
+[node.helper]
+agent = "helper"
+next = ["thread"]
 
 [node.thread]
 type = "discord.thread"
-input = "work"
-progress = "milestones"
 """
 
 
@@ -185,8 +184,7 @@ def project(tmp_path, monkeypatch, discord):
         "modulus.toml": "[vars]\n",
         "functions/tools.py": TOOLS_PY,
         "agents/helper.toml": AGENT_TOML,
-        "flows/work.toml": '[flow]\nstart = "helper"\n\n[step.helper]\nagent = "helper"\n',
-        "deployments/main.toml": DEPLOYMENT_TOML,
+        "flows/main.toml": FLOW_TOML,
     }.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -203,7 +201,7 @@ def _serve(root: Path, *responses):
 
     from modulus.core.resources.runtime import build_app
     loaded = load_project(root)
-    config = loaded.deployment("main")
+    config = loaded.flow_service("main")
     flows, agents, memories = build_flows(loaded, loaded.deployment_flows(config))
     agents["helper"].llm = ScriptedLLM(*responses)
     deployment = Deployment(config, flows, memories, root=root, vars=loaded.vars.values)
@@ -506,7 +504,7 @@ def _load(path: Path, name: str):
 
 def test_notices_go_to_the_thread(project, discord):
     from modulus.core.nodes import SinkContext
-    sink = _load(project / "packs/discord/nodes/thread/node.py", "discord_thread_sink")
+    sink = _load(project / "packs/discord/nodes/interactions/node.py", "discord_interactions_trigger")
     sink.notify({"channel_id": "c1", "thread_id": "t77", "user_id": "u1"}, "The monthly budget is spent.",
                 {}, SinkContext(root=project))
     assert "monthly budget" in _thread_text(discord, "t77")

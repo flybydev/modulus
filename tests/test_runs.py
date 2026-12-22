@@ -22,7 +22,7 @@ from modulus.core.resources.runtime.terminal import TerminalChat
 from modulus.core.runs import RunStore
 from tests.test_flow import agents, last_input
 
-CHAIN = '[step.a]\nagent = "a"\nnext = ["b"]\n[step.b]\nagent = "b"\nnext = ["c"]\n[step.c]\nagent = "c"'
+CHAIN = '[node.a]\nagent = "a"\nnext = ["b"]\n[node.b]\nagent = "b"\nnext = ["c"]\n[node.c]\nagent = "c"'
 
 
 def stop_at(step_name, cancel):
@@ -64,11 +64,11 @@ def test_a_loop_keeps_its_rounds_across_a_pause(tmp_path):
 start = "w"
 max_rounds = 3
 
-[step.w]
+[node.w]
 agent = "w"
 next = ["v"]
 
-[step.v]
+[node.v]
 agent = "v"
 routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit", when = "ok" }]
 '''
@@ -95,12 +95,12 @@ def test_a_flow_inside_a_flow_carries_on_too(tmp_path):
     flows = {}
     parser = TomlParser()
     flows["outer"] = Flow(parser.parse_flow_text("outer", '''
-[step.router]
+[node.router]
 agent = "router"
 routes = [{ label = "inner", to = "inner", when = "x" }, { label = "no", to = "@exit", when = "y" }]
-[step.inner]
+[node.inner]
 flow = "inner"'''), team, flows=flows)
-    flows["inner"] = Flow(parser.parse_flow_text("inner", '[step.a]\nagent = "a"\nnext = ["b"]\n[step.b]\nagent = "b"'),
+    flows["inner"] = Flow(parser.parse_flow_text("inner", '[node.a]\nagent = "a"\nnext = ["b"]\n[node.b]\nagent = "b"'),
                           team, flows=flows)
     record = store(tmp_path)
     cancel = threading.Event()
@@ -219,19 +219,22 @@ def test_modulus_runs_and_resume(tmp_path, monkeypatch):
         "modulus.toml": "",
         "functions/steps.py": "import os\n\ndef check(text):\n    if not os.path.exists('ready'):\n"
                               "        raise RuntimeError('not ready yet')\n    return text + ' checked'\n",
-        "flows/f.toml": '[step.first]\ntype = "template"\ntemplate = "{input} once"\nnext = ["second"]\n'
-                        '[step.second]\ntype = "function"\nfunction = "functions/steps.check"',
-        "deployments/d.toml": '[text.go]\ntext = "data"\n[flow.f]\ninput = "go"\n[file.out]\npath = "out.txt"\ninput = "f"',
+        "flows/f.toml": '[node.first]\ntype = "template"\ntemplate = "{input} once"\nnext = ["second"]\n'
+                        '[node.second]\ntype = "function"\nfunction = "functions/steps.check"',
+        "flows/d.toml": '[node.go]\ntype = "api.request"\nport = 8999\nnext = ["f"]\n[node.f]\nflow = "f"\n'
+                        'next = ["out", "answer"]\n[node.out]\ntype = "write_file"\npath = "out.txt"\n'
+                        '[node.answer]\ntype = "api.response"',
     }
     for path, text in files.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text)
     monkeypatch.chdir(tmp_path)
     runner = CliRunner()
-    runner.invoke(app, ["run", "d", "--no-pull", "--no-open"])
+    from modulus.core.live import LiveFlow
+    assert LiveFlow("d", tmp_path).start().push("go", "data").error is not None
     import re
     listing = re.sub(r"\x1b\[[0-9;]*m", "", runner.invoke(app, ["runs"]).output)
-    assert "d\n  1. " in listing and "failed at second" in listing
+    assert "d\n  1. " in listing and "failed at f" in listing
 
     (tmp_path / "ready").write_text("")
     result = runner.invoke(app, ["resume", "d"])
@@ -272,8 +275,8 @@ def test_runs_lists_shows_and_replays_kept_runs(tmp_path, monkeypatch, capsys):
 
     files = {
         "modulus.toml": "",
-        "flows/echo.toml": '[step.say]\ntype = "template"\ntemplate = "You said: {input}"\n',
-        "deployments/echo.toml": '[deployment]\n\n[terminal.chat]\ninput = "f"\n\n[flow.f]\nflow = "echo"\ninput = "chat"\n',
+        "flows/echo.toml": '[node.chat]\ntype = "terminal.chat"\nnext = ["say"]\n\n[node.say]\ntype = "template"\n'
+                           'template = "You said: {input}"\nnext = ["answer"]\n\n[node.answer]\ntype = "terminal.reply"\n',
     }
     for path, text in files.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
@@ -300,7 +303,8 @@ def test_runs_lists_shows_and_replays_kept_runs(tmp_path, monkeypatch, capsys):
     assert json.loads(capsys.readouterr().out)["output"] == "You said: hello"
 
     # Replayed against a changed flow: both answers side by side
-    (tmp_path / "flows/echo.toml").write_text('[step.say]\ntype = "template"\ntemplate = "Heard: {input}"\n')
+    echo = tmp_path / "flows/echo.toml"
+    echo.write_text(echo.read_text().replace("You said: {input}", "Heard: {input}"))
     assert replay(event.id[:6])
     out = plain()
     assert "Before  done" in out and "You said: hello" in out and "Now  done" in out and "Heard: hello" in out
@@ -315,7 +319,7 @@ def test_modulus_runs_delete_keeps_runs_that_are_still_going(tmp_path, monkeypat
     store = RunStore(tmp_path, "dep")
     store.create("aaaa1111", "chat", "one", None).set(status="done")
     store.create("bbbb2222", "chat", "two", None)   # running, and this process is alive
-    project = SimpleNamespace(deployments={"dep": SimpleNamespace(params={})})
+    project = SimpleNamespace(flows={})
 
     # --all reaches the finished run but leaves the live one alone
     assert runs_cmd.delete_runs(project, "dep", None, True, False) is True

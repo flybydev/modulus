@@ -56,7 +56,7 @@ from modulus.core.resources.flow.graph import (
 )
 from modulus.core.resources.flow.routing import pick_route, route_prompt
 from modulus.core.resources.human import Waiting, replaying
-from modulus.core.worktree import _flow_worktree
+from modulus.core.worktree import _flow_worktree, in_flow_worktree
 
 MAX_STEP_RUNS = 200
 # Steps that may run at the same time in one flow
@@ -194,7 +194,8 @@ class Flow:
         step, or the chat's session limit), which this run spends from too.
         """
         def _execute() -> FlowResult:
-            if self.config.isolation == "worktree" and (depth == 0 or workspace is not None):
+            # A flow run as a node gets a worktree too, unless the flow running it already works in one
+            if self.config.isolation == "worktree" and (depth == 0 or workspace is not None or not in_flow_worktree()):
                 with _flow_worktree(self.name, checkpoint=checkpoint):
                     return self._run_impl(input_text, session_id=session_id, query=query,
                                           on_event=on_event, cancel=cancel, depth=depth,
@@ -321,7 +322,10 @@ class Flow:
                 else nullcontext()
             )
             try:
-                check_step_budget(name)
+                # Only nodes that can call a model wait for the monthly budget: a reply that sends what was
+                # already paid for, or a function, still runs
+                if step.is_agent or step.is_flow:
+                    check_step_budget(name)
                 with lock_cm:
                     while True:
                         attempts += 1

@@ -108,7 +108,7 @@ def test_modulus_code_sets_up_the_home_project_and_runs_the_code(tmp_path, monke
     # It's `modulus run code` in the home project, with the same options
     assert started[0][:2] == ("code", str(home)) and os.environ["MODULUS_CWD"] == str(repo)
     assert started[0][2]["carry_on"] and not started[0][2]["setup"]
-    assert (home / "deployments/code.toml").is_file()
+    assert (home / "flows/code.toml").is_file()
 
 
 def test_a_project_with_setup_questions_asks_them_when_it_first_runs(tmp_path, monkeypatch, capsys):
@@ -134,12 +134,12 @@ def test_a_project_with_setup_questions_asks_them_when_it_first_runs(tmp_path, m
     assert not setup.needs_setup(tmp_path) and not run_module.setup_if_needed(True, interactive=True)
 
 
-def test_any_deployment_carries_on_this_folders_last_conversation_and_runs_one_request(tmp_path, monkeypatch):
+def test_any_flow_carries_on_this_folders_last_conversation_and_runs_one_request(tmp_path, monkeypatch):
     run_module = __import__("importlib").import_module("modulus.cli.commands.run")
 
     project = tmp_path / "project"
-    for path, text in {"modulus.toml": "", "flows/echo.toml": '[step.say]\ntype = "template"\ntemplate = "heard {input}"\n',
-                       "deployments/echo.toml": '[terminal.chat]\ninput = "f"\n[flow.f]\nflow = "echo"\ninput = "chat"\n'}.items():
+    for path, text in {"modulus.toml": "", "flows/echo.toml": '[node.chat]\ntype = "terminal.chat"\nnext = ["say"]\n[node.say]\ntype = "template"\n'
+                                           'template = "heard {input}"\nnext = ["answer"]\n[node.answer]\ntype = "terminal.reply"\n'}.items():
         (project / path).parent.mkdir(parents=True, exist_ok=True)
         (project / path).write_text(text)
     repo = tmp_path / "repo"
@@ -151,7 +151,7 @@ def test_any_deployment_carries_on_this_folders_last_conversation_and_runs_one_r
     assert run_module.session_for("other", str(repo), True) != session
 
     asked = []
-    monkeypatch.setattr(run_module, "headless", lambda name, prompt, s, fmt, cost, profile=None, images=(): asked.append((name, prompt, s, fmt, cost)) or True)
+    monkeypatch.setattr(run_module, "headless_flow", lambda name, prompt, s, fmt, cost, profile=None, images=(): asked.append((name, prompt, s, fmt, cost)) or True)
     os.chdir(repo)
     result = CliRunner().invoke(app, ["--project", str(project), "run", "echo", "-p", "review this", "--output-format", "json",
                                       "--max-cost", "0.5", "--continue"], input="diff --git a/x b/x\n")
@@ -161,12 +161,12 @@ def test_any_deployment_carries_on_this_folders_last_conversation_and_runs_one_r
     assert (fmt, cost) == ("json", 0.5) and used == run_module.session_for("echo", str(repo), True)
 
 
-def test_print_mode_answers_through_any_deployment(tmp_path, monkeypatch, capsys):
+def test_print_mode_answers_through_any_flow(tmp_path, monkeypatch, capsys):
     import json as jsonlib
     run_module = __import__("importlib").import_module("modulus.cli.commands.run")
 
-    for path, text in {"modulus.toml": "", "flows/echo.toml": '[step.say]\ntype = "template"\ntemplate = "heard {input}"\n',
-                       "deployments/echo.toml": '[terminal.chat]\ninput = "f"\n[flow.f]\nflow = "echo"\ninput = "chat"\n'}.items():
+    for path, text in {"modulus.toml": "", "flows/echo.toml": '[node.chat]\ntype = "terminal.chat"\nnext = ["say"]\n[node.say]\ntype = "template"\n'
+                                           'template = "heard {input}"\nnext = ["answer"]\n[node.answer]\ntype = "terminal.reply"\n'}.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text(text)
     monkeypatch.chdir(tmp_path)
@@ -189,9 +189,9 @@ def test_print_mode_runs_the_code_once_and_prints_its_answer(tmp_path, monkeypat
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
     monkeypatch.setattr(GeminiLLM, "chat", lambda self, *a, **k: LLMResponse(text="It's in pkg/calc.py:1"))
     capsys.readouterr()                                   # what setting up the home printed
-    assert run_module.headless("code", "@ask where is add?", "s1", "text", None)
+    assert run_module.headless_flow("code", "@ask where is add?", "s1", "text", None)
     assert capsys.readouterr().out.strip() == "It's in pkg/calc.py:1"
-    assert run_module.headless("code", "@ask where is add?", "s1", "json", 0.5)
+    assert run_module.headless_flow("code", "@ask where is add?", "s1", "json", 0.5)
     result = jsonlib.loads(capsys.readouterr().out)
     assert result["response"] == "It's in pkg/calc.py:1" and result["session_id"] == "s1" and result["error"] is None
 

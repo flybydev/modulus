@@ -3,30 +3,32 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Node types: reusable building blocks for flows and deployments. Each node type declares a `kind` in
-node.toml's `[node]` table:
+Node types: the building blocks of flows besides agents and subflows. Each node type declares a
+`kind` in node.toml's `[node]` table:
 
-- `"step"` (default): a step a flow can run besides agents, picked with `type = "<name>"` in
-  `[step.<name>]`. Its entry point is `run(input, config, ctx)`.
-- `"source"`: a deployment input node (`[node.<name>]` with `type = "<name>"`) that serves HTTP
-  routes under `/hooks/<node_name><path>` and starts runs in the background. Its entry point is
-  `routes(config, ctx) -> list[(method, path, handler)]`.
-- `"sink"`: a deployment output node (`[node.<name>]` with `type = "<name>"` and `input = ...`)
-  that receives each run's answers, progress events, or failures. Its entry point is
-  `send(reply_to, message, config, ctx)`, with optional `progress(reply_to, event, config, ctx)`
-  and `failed(reply_to, error, config, ctx)`.
+- `"step"` (default): runs on the value that reaches it, picked with `type = "<name>"` in a flow's
+  `[node.<name>]` block. Its entry point is `run(input, config, ctx)`.
+- `"trigger"`: where work comes into a flow. It serves HTTP routes under `/hooks/<node_name><path>`
+  (`routes(config, ctx) -> list[(method, path, handler)]`) and starts runs in the background, or
+  takes over the terminal (`run(config, ctx)`). It owns the conversation with whoever started a
+  run: optional `ask`, `progress`, `failed` and `notify` get that run's questions and news.
+- `"reply"`: where a result goes, reached by a flow's edges and routes like any node. Its entry
+  point is `send(reply_to, message, config, ctx)`.
 
 A node type is a folder with two files:
 
     node.toml   what it is, and the settings it takes:
-                    [node]  name, kind ("step" | "source" | "sink"), version, description, label,
+                    [node]  name, kind ("step" | "trigger" | "reply"), version, description, label,
                             entry ("node.py:run"), requires
                     [[field]]  key, kind, required, default, options, placeholder, hint, template
     node.py     step:   def run(input: str, config: dict, ctx: NodeContext) -> str | JSON
-                source: def routes(config: dict, ctx: SourceContext) -> list[(method, path, handler)]
-                sink:   def send(reply_to, message: str, config: dict, ctx: SinkContext)
-                        def progress(reply_to, event: dict, config: dict, ctx: SinkContext)  (optional)
-                        def failed(reply_to, error: str, config: dict, ctx: SinkContext)     (optional)
+                trigger: def routes(config: dict, ctx: SourceContext) -> list[(method, path, handler)]
+                         def run(config: dict, ctx: SourceContext)        (takes over the terminal)
+                         def ask(reply_to, question, choices, wait_key, config, ctx: SinkContext)  (optional)
+                         def progress(reply_to, event: dict, config: dict, ctx: SinkContext)  (optional)
+                         def failed(reply_to, error: str, config: dict, ctx: SinkContext)     (optional)
+                         def notify(reply_to, text: str, config: dict, ctx: SinkContext)      (optional)
+                reply:  def send(reply_to, message: str, config: dict, ctx: SinkContext)
                 all:    def check(config: dict) -> list of problems     (optional, used by modulus verify)
 
 Field kinds are the editor's: string, text, number, bool, enum, list, dict. `template = true` marks
@@ -37,7 +39,7 @@ Values like "@env:NAME" and "@var:NAME" are resolved first, as everywhere else i
 
 Modulus ships its own node types in this package's builtin/ folder, in the same format, and a
 project can add more in nodes/<name>/. Installed packs under packs/<pack>/nodes/<type>/ provide
-node types named "<pack>.<type>" (e.g. `type = "greet.hello"` in flow steps or deployment
+node types named "<pack>.<type>" (e.g. `type = "greet.hello"` in a flow's
 `[node.<name>]` blocks), while built-in and project node types keep their bare names.
 """
 import importlib.util
@@ -57,9 +59,14 @@ from tomlkit.exceptions import ParseError
 from modulus.core.nodes.text import TemplateError, check_template, lookup_in, render
 
 BUILTIN_DIR = Path(__file__).parent / "builtin"
+# Packs Modulus ships with (terminal, web, api): their node types are "<pack>.<type>", like an
+# installed pack's, without installing anything
+BUNDLED_PACKS_DIR = Path(__file__).resolve().parents[2] / "packs"
 PROJECT_NODES_DIR = "nodes"
 MANIFEST = "node.toml"
-NODE_KINDS = ("step", "source", "sink")
+NODE_KINDS = ("step", "trigger", "reply")
+# Kinds before 0.23, refused with their new name
+OLD_KINDS = {"source": "trigger", "sink": "reply"}
 FIELD_KINDS = ("string", "text", "number", "bool", "enum", "list", "dict")
 # Step settings every type shares, which a node type's fields can't reuse
 STEP_KEYS = {"type", "agent", "next", "routes", "retries", "retry_delay", "timeout", "on_error"}
@@ -122,7 +129,7 @@ class NodeContext:
 
 @dataclass
 class HttpResponse:
-    """Custom HTTP response returned by a source node's route handler."""
+    """Custom HTTP response returned by a trigger node's route handler."""
     status: int
     body: Any = ""
     headers: dict[str, str] | None = None
@@ -130,7 +137,7 @@ class HttpResponse:
 
 @dataclass
 class HttpRequest:
-    """HTTP request passed to a source node's route handler."""
+    """HTTP request passed to a trigger node's route handler."""
     method: str
     path: str
     headers: dict[str, str]
@@ -151,7 +158,7 @@ def _safe_path(root: Path, relative: str) -> Path:
 
 @dataclass
 class SourceContext:
-    """What a source node's routes() and handlers can see and do."""
+    """What a trigger node's routes(), run() and handlers can see and do."""
     root: Path
     vars: dict[str, Any] = field(default_factory=dict)
     _start_run: Callable[..., str] = field(default=lambda text, reply_to, session_id, max_cost=None: "")
@@ -172,7 +179,7 @@ class SourceContext:
         return self._resume_waiting(wait_key, answer)
 
     def runs(self) -> list[dict[str, Any]]:
-        """Recent runs of this deployment as dicts with at least id, status, step and reply_to."""
+        """Recent runs of this flow as dicts with at least id, status, step and reply_to."""
         return self._runs()
 
     def stop(self, run_id: str) -> Any:
@@ -189,10 +196,18 @@ class SourceContext:
 
 @dataclass
 class SinkContext:
-    """What a sink node's send(), progress(), and failed() can see and do."""
+    """What a node's send(), ask(), progress(), failed() and notify() can see and do."""
     root: Path
     vars: dict[str, Any] = field(default_factory=dict)
     _log: Callable[[str], None] = field(default=lambda text: None)
+    _answer: Callable[[str], None] = field(default=lambda text: None)
+
+    def answer(self, text: str) -> None:
+        """
+        Answer the person waiting on the run's connection (the terminal chat, the chat page, an API
+        request). Does nothing for a run nobody waits on, such as one a Discord command started.
+        """
+        self._answer(text)
 
     def path(self, relative: str) -> Path:
         """A path inside the project. Raises NodeError for one outside it."""
@@ -269,6 +284,13 @@ class NodeType:
                         yield f"'{f['key']}' {problem}"
                         break
         known = {f["key"] for f in self.fields}
+        if self.kind == "trigger" and "port" not in known:
+            # Every trigger that serves HTTP listens on a port, whether or not its type lists the setting
+            known.add("port")
+            port = config.get("port")
+            if port is not None and (isinstance(port, bool) or not isinstance(port, int)) \
+                    and not (isinstance(port, str) and port.startswith(("@var:", "@env:"))):
+                yield "'port' should be a number"
         for key in config:
             if key not in known:
                 yield f"'{key}' isn't a setting of {self.name} nodes ({', '.join(sorted(known)) or 'it has none'})"
@@ -285,15 +307,33 @@ class NodeType:
         for f in self.fields:
             if f.get("template") and f["key"] in settings:
                 settings[f["key"]] = _render_all(settings[f["key"]], ctx)
+        if self.kind == "reply":
+            # A reply sends what reaches it where it publishes, and passes it on unchanged (its path ends here)
+            from modulus.core.reply import current_answer, replies_on
+            answer = current_answer(self.name.split(".", 1)[0] if "." in self.name else None)
+            if not replies_on():
+                # One request with -p: what would have been sent is the answer printed
+                answer(input_text)
+                return input_text
+            send = getattr(self.module(), "send", None)
+            if not callable(send):
+                raise NodeError(f"{self.folder / 'node.py'} has no send() function")
+            sink_ctx = SinkContext(root=ctx.root, vars=ctx.vars, _answer=answer,
+                                   _log=lambda text: print(f"[{ctx.step}] {text}", flush=True))
+            send(ctx.reply_to, input_text, settings, sink_ctx)
+            return input_text
+        if self.kind == "trigger":
+            raise NodeError(f"'{self.name}' is a trigger: work comes into a flow through it, so it can't run as a step")
         run = self.runner()
         result = run(input_text, settings, ctx) if len(inspect.signature(run).parameters) >= 3 else run(input_text, settings)
         return as_text(result)
 
     def to_dict(self) -> dict[str, Any]:
         """For the editor, which builds the step's form from it."""
-        return {"name": self.name, "label": self.label or self.name, "version": self.version,
-                "description": self.description, "fields": self.fields, "builtin": self.builtin,
-                "source": "built-in" if self.builtin else f"{PROJECT_NODES_DIR}/{self.name}"}
+        pack = self.name.split(".", 1)[0] if "." in self.name else None
+        return {"name": self.name, "label": self.label or self.name, "version": self.version, "kind": self.kind,
+                "pack": pack, "description": self.description, "fields": self.fields, "builtin": self.builtin,
+                "source": "built-in" if self.builtin else (f"packs/{pack}" if pack else f"{PROJECT_NODES_DIR}/{self.name}")}
 
 
 def _strings(value: Any) -> Iterable[str]:
@@ -364,6 +404,8 @@ def read_manifest(folder: Path, builtin: bool = False) -> NodeType:
             raise ValueError(f"field '{f['key']}' has kind '{f.get('kind')}'; use one of {', '.join(FIELD_KINDS)}")
         f.setdefault("kind", "string")
     kind = str(node.get("kind") or "step")
+    if kind in OLD_KINDS:
+        raise ValueError(f'[node] kind is "{kind}", which is now "{OLD_KINDS[kind]}" (Modulus 0.23)')
     if kind not in NODE_KINDS:
         raise ValueError(f"[node] kind is '{kind}'; use one of {', '.join(NODE_KINDS)}")
     entry = str(node.get("entry", "node.py:run"))
@@ -401,9 +443,31 @@ def builtin_types() -> dict[str, NodeType]:
         return dict(_builtin)
 
 
+_bundled: dict[str, NodeType] | None = None
+
+
+def bundled_types() -> dict[str, NodeType]:
+    """The node types of the packs Modulus ships with, by qualified name ("web.chat")."""
+    global _bundled
+    with _builtin_lock:
+        if _bundled is None:
+            _bundled = {}
+            for pack in sorted(BUNDLED_PACKS_DIR.iterdir()) if BUNDLED_PACKS_DIR.is_dir() else []:
+                for folder in sorted((pack / PROJECT_NODES_DIR).iterdir()) if (pack / PROJECT_NODES_DIR).is_dir() else []:
+                    if (folder / MANIFEST).is_file():
+                        nt = read_manifest(folder, builtin=True)
+                        nt.name = f"{pack.name}.{nt.name}"
+                        _bundled[nt.name] = nt
+        return dict(_bundled)
+
+
+def bundled_pack_names() -> set[str]:
+    return {name.split(".", 1)[0] for name in bundled_types()}
+
+
 def load_node_types(root: Path = Path(".")) -> NodeTypes:
-    """The built-in node types, the project's nodes/<name>/ folders, and installed packs' node types."""
-    result = NodeTypes(builtin_types())
+    """The built-in node types, the bundled packs', the project's nodes/<name>/ folders, and installed packs' node types."""
+    result = NodeTypes({**builtin_types(), **bundled_types()})
     folder = Path(root) / PROJECT_NODES_DIR
     if folder.is_dir():
         for sub in sorted(folder.iterdir()):
@@ -422,6 +486,9 @@ def load_node_types(root: Path = Path(".")) -> NodeTypes:
     if packs_dir.is_dir():
         for pack in sorted(packs_dir.iterdir()):
             if not pack.is_dir() or pack.name.startswith((".", "_")):
+                continue
+            if pack.name in bundled_pack_names():
+                result.errors[f"packs/{pack.name}"] = f"'{pack.name}' is a pack Modulus ships with; give this one another name"
                 continue
             pack_nodes = pack / PROJECT_NODES_DIR
             if not pack_nodes.is_dir():

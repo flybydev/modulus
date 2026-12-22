@@ -17,10 +17,9 @@ from typing import Any
 from colorama import Fore, Style
 from colorama import init as colorama_init
 
-from modulus.cli.pick import choose_deployment
-from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, write_run_file
-from modulus.core.models.deployment import SERVER_NODES
-from modulus.core.project import PROJECT_FILE, load_project, relative_path
+from modulus.cli.pick import choose_flow, runnable_flows
+from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, runnable, write_run_file
+from modulus.core.project import CHAT_TRIGGERS, PROJECT_FILE, load_project, relative_path
 from modulus.core.resources.attachments import ImageError, load_image, with_images
 from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
 from modulus.core.sessions import (
@@ -54,8 +53,8 @@ colorama_init()
 
 class Runner:
     """
-    The deployments one `modulus run` serves. It can start more while it runs: `modulus apply` and
-    the editor's Apply ask it to (POST /_modulus/start), for deployments that were added, or that
+    The flows one `modulus run` serves. It can start more while it runs: `modulus apply` and
+    the editor's Apply ask it to (POST /_modulus/start), for flows that were added, or that
     couldn't start before, since `modulus run` began.
     """
 
@@ -67,27 +66,24 @@ class Runner:
         self.lock = threading.Lock()
 
     def ports(self) -> dict[int, str]:
-        return {int(live.deployment.config.port): name for name, live in self.lives.items()
-                if live.deployment.serves_http}
+        return {port: name for name, live in self.lives.items() for port in live.deployment.ports()}
 
-    def start(self, name: str, run_text: bool = False) -> dict[str, Any]:
+    def start(self, name: str) -> dict[str, Any]:
         """
-        Check, pull models for, and start one deployment (and with run_text, run its text nodes in
-        the background). Returns {"ok", "deployment", "port", "problems"}; problems are printed too.
+        Check, pull models for, and start one flow's triggers. Returns {"ok", "deployment", "port",
+        "problems"} ("deployment" is the flow's name); problems are printed too.
         """
         with self.lock:
             result = self._start(name)
         if not result["ok"]:
-            print(f"{Fore.RED}Deployment {name} can't start:{Style.RESET_ALL}")
+            print(f"{Fore.RED}Flow {name} can't start:{Style.RESET_ALL}")
             for problem in result["problems"]:
                 print(f"  {problem}")
             return result
         live = self.lives[name]
         for node in live.deployment.nodes_of("api"):
-            print(f"{Fore.GREEN}  {name}: POST http://localhost:{result['port']}{node.path}{Style.RESET_ALL}  ({node.name})")
-        if run_text:
-            # Outside the lock, in the background: a text node takes as long as its flow does
-            threading.Thread(target=live.deployment.run_text_nodes, daemon=True).start()
+            port = next((p for p, nodes in live.ports().items() if node.name in nodes), result["port"])
+            print(f"{Fore.GREEN}  {name}: POST http://localhost:{port}{node.path}{Style.RESET_ALL}  ({node.name})")
         return result
 
     def _start(self, name: str) -> dict[str, Any]:
@@ -100,29 +96,27 @@ class Runner:
         except ValueError as e:
             result["problems"] = [str(e)]
             return result
-        if name not in project.deployments:
-            error = project.errors.get(relative_path("deployment", name))
-            result["problems"] = [error or f"there's no deployment called {name}"]
+        if name not in project.flows:
+            error = project.errors.get(relative_path("flow", name))
+            result["problems"] = [error or f"there's no flow called {name}"]
             return result
-        config = project.deployments[name]
+        try:
+            config = runnable(project, name)
+        except ValueError as e:
+            result["problems"] = [str(e)]
+            return result
         problems = _problems(project, config, project.deployment_flows(config))
         if problems:
             result["problems"] = problems
             return result
-        from modulus.core.nodes import load_node_types
-        node_types = load_node_types(project.root)
-        serves_http = any(
-            n.type in SERVER_NODES
-            or (n.type == "node" and (nt := node_types.get(n.node_type)) is not None and nt.kind == "source")
-            for n in config.nodes.values()
-        )
-        port = config.port if serves_http else None
-        if port is not None:
-            other = self.ports().get(int(port))
+        from modulus.core.nodes import _resolve
+        wanted = sorted({int(_resolve(v, project.vars.values)) for v in config.params.get("ports", {}).values()})
+        for port in wanted:
+            other = self.ports().get(port)
             if other:
-                result["problems"] = [f"port {port} is also used by deployment {other}; give it another port"]
+                result["problems"] = [f"port {port} is also used by {other}; give it another port"]
                 return result
-            if _port_open(int(port)):
+            if _port_open(port):
                 result["problems"] = [f"port {port} is already in use (by another program, or another `modulus run`)"]
                 return result
 
@@ -132,7 +126,7 @@ class Runner:
             result["problems"] = ["some Ollama models couldn't be pulled"]
             return result
 
-        print(f"[modulus] Starting deployment: {name}")
+        print(f"[modulus] Starting flow: {name}")
         # Reloads pull models the changed agents need, unless --no-pull
         live = LiveDeployment(name, Path("."), pull=apply_ollama_models if self.pull else None, profile=self.profile)
         try:
@@ -141,22 +135,28 @@ class Runner:
             result["problems"] = e.problems
             return result
 
-        if live.deployment.serves_http:
-            run_file = write_run_file(Path("."), name, int(port))
-            # Every server shares the hub, so the chat page on any port reaches every deployment
-            server = FastAPIServer(live, int(port), config.host, token=run_file["token"], hub=self.lives,
-                                   starter=lambda other: self.start(other, run_text=True))
-            try:
-                server.start()
-            except RuntimeError as e:
-                remove_run_file(Path("."), name)
-                result["problems"] = [str(e)]
-                return result
-            self.servers.append((name, server))
+        if wanted:
+            run_file = write_run_file(Path("."), name, wanted[0])
+            for port in wanted:
+                # Every server shares the hub, so the chat page on any port reaches every deployment
+                server = FastAPIServer(live, port, config.host, token=run_file["token"], hub=self.lives,
+                                       starter=lambda other: self.start(other), per_port=True)
+                try:
+                    server.start()
+                except RuntimeError as e:
+                    for started_name, started in [x for x in self.servers if x[0] == name]:
+                        started.stop()
+                    self.servers = [x for x in self.servers if x[0] != name]
+                    remove_run_file(Path("."), name)
+                    result["problems"] = [f"port {port}: {e}"]
+                    return result
+                self.servers.append((name, server))
+                print(f"{Fore.GREEN}  {name}: port {port} serves {', '.join(live.ports().get(port, []))}"
+                      f"{Style.RESET_ALL}")
         else:
             live.deployment.start_sweeper()
         self.lives[name] = live
-        result.update(ok=True, port=port)
+        result.update(ok=True, port=wanted[0] if wanted else None)
         return result
 
     def wait(self) -> None:
@@ -218,7 +218,10 @@ def piped_input(wait: float = 0.5) -> str:
     try:
         sys.stdin.fileno()
     except (OSError, ValueError, AttributeError):
-        return sys.stdin.read()          # text held in memory (no file to wait on): all there already
+        try:
+            return sys.stdin.read()      # text held in memory (no file to wait on): all there already
+        except OSError:
+            return ""                    # standard input that can't be read has nothing piped in
     try:
         import select
         ready, _, _ = select.select([sys.stdin], [], [], wait)
@@ -227,40 +230,95 @@ def piped_input(wait: float = 0.5) -> str:
     return sys.stdin.read() if ready else ""
 
 
-def headless(name: str, prompt: str, session: str, output_format: str, max_cost: float | None,
-             profile: str | None = None, images: list[str] | None = None) -> bool:
-    """One request through a deployment without a chat: print the answer (or JSON), True when it worked."""
-    # Only the answer goes to stdout, for scripts to read; anything printed on the way goes to stderr
+def headless_flow(name: str, prompt: str, session: str, output_format: str, max_cost: float | None,
+                  profile: str | None = None, images: list[str] | None = None) -> bool:
+    """
+    One request through a flow without its chats: it comes in through the flow's first chat trigger
+    (or its first trigger), reply nodes pass what reaches them on instead of sending it, and that
+    answer (or, with no reply reached, the flow's own answer) is printed, or JSON. The run is
+    recorded like any other, so `modulus resume` can carry it on. A flow without triggers answers
+    the request directly. True when it worked.
+    """
+    from modulus.core.reply import without_replies
+
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            project = load_project(".", profile=profile)
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return False
+    triggers = project.flow_triggers(name)
+    if not triggers:
+        return _headless_without_triggers(project, name, prompt, session, output_format, max_cost, images)
     with contextlib.redirect_stdout(sys.stderr):
         try:
             deployment = LiveDeployment(name, Path("."), profile=profile).start()
         except (ReloadError, ValueError) as e:
             problems = getattr(e, "problems", None) or [str(e)]
-            print(f"Deployment {name} can't start:\n" + "\n".join(f"  {p}" for p in problems), file=sys.stderr)
+            print(f"Flow {name} can't run:\n" + "\n".join(f"  {p}" for p in problems), file=sys.stderr)
             return False
-        node = next((n.name for n in deployment.nodes_of("terminal", "web", "api")), None)
-        if node is None:
-            print(f"Deployment {name} has no terminal, web or api node to send a request to", file=sys.stderr)
-            return False
-        event = deployment.new_event(node)
+        flow = project.flows[name]
+        origin = next((t for t in triggers if flow.steps[t].type in CHAT_TRIGGERS), triggers[0])
+        event = deployment.new_event(origin)
         event.max_cost = max_cost
         try:
-            # Relative paths mean the folder the person ran modulus from, not the project's.
             start = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
             attached = [load_image(start / Path(p).expanduser()) for p in images or []]
         except ImageError as e:
             print(str(e), file=sys.stderr)
             return False
-        with with_images(attached):
-            deployment.push(node, prompt, session, None, event)
+        with with_images(attached), without_replies():
+            deployment.push(origin, prompt, session, None, event)
+    answer = event.response if event.responded else event.output
     if output_format == "json":
-        print(json.dumps({"response": event.response, "error": event.error, "cost": round(event.cost, 6),
+        print(json.dumps({"response": answer, "error": event.error, "cost": round(event.cost, 6),
                           "session_id": session, "run_id": event.id, "trace": event.trace}, default=str))
     elif event.error:
         print(event.error.get("message", "failed"), file=sys.stderr)
     else:
-        print(event.response or "")
+        print(answer or "")
     return not event.error
+
+
+def _headless_without_triggers(project, name: str, prompt: str, session: str, output_format: str,
+                               max_cost: float | None, images: list[str] | None) -> bool:
+    """One request straight into a flow that has no triggers (headless_flow)."""
+    from modulus.core.build import build_flows
+    from modulus.core.resources.flow import FlowError
+    from modulus.core.verify import verify_project
+
+    with contextlib.redirect_stdout(sys.stderr):
+        used = {relative_path("flow", n) for n in project.with_subflows([name])}
+        used |= {relative_path("agent", a) for a in project.flow_agents([name])}
+        problems = [p for p in verify_project(project) if p.split(": ", 1)[0] in used]
+        if problems:
+            print(f"Flow {name} can't run:\n" + "\n".join(f"  {p}" for p in problems), file=sys.stderr)
+            return False
+        try:
+            flows, _, _ = build_flows(project, [name])
+            start = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
+            attached = [load_image(start / Path(p).expanduser()) for p in images or []]
+        except (ValueError, ImageError) as e:
+            print(str(e), file=sys.stderr)
+            return False
+        flow = flows[name]
+        error, output, trace = None, None, []
+        with with_images(attached):
+            try:
+                result = flow.run(prompt, session_id=session, max_cost=max_cost)
+                output, trace = result.output, result.trace
+            except FlowError as e:
+                error, trace = {"message": str(e), "flow": e.flow, "step": e.step}, e.trace
+        spent = getattr(flow, "last_budget", None)
+        cost = spent.spent if spent is not None else 0.0
+    if output_format == "json":
+        print(json.dumps({"response": output, "error": error, "cost": round(cost, 6), "session_id": session,
+                          "trace": trace}, default=str))
+    elif error:
+        print(error["message"], file=sys.stderr)
+    else:
+        print(output or "")
+    return error is None
 
 
 def setup_if_needed(setup: bool, interactive: bool) -> bool:
@@ -289,20 +347,20 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         setup: bool = False, resume_session: bool | str | None = False, profile: str | None = None,
         images: list[str] | None = None) -> bool:
     """
-    Start a deployment (the named one, or one the user picks; with `everything`, all of them):
-    pull the Ollama models its agents need, serve its api and web nodes, open the chat page, run
-    its text nodes once, and chat in the terminal if it has a terminal node. With `everything`, a
-    deployment with problems is skipped and the others start. Returns False if none started.
+    Serve a flow's triggers (the named flow, or one the user picks from those with triggers; with
+    `everything`, all of them): pull the Ollama models its agents need, serve its HTTP triggers on
+    their ports, open the chat page, and chat in the terminal if it has a terminal chat. With
+    `everything`, a flow with problems is skipped and the others start. Returns False if none started.
 
-    They run in one process. Each serves its api and web nodes on its own port, and every port
-    serves the same chat page (at /), which can talk to any of them. While they run, `modulus
-    apply` and the editor's Apply button reload them from the files on disk (see modulus.core.live),
-    and start deployments that aren't running yet.
+    They run in one process, and every port serves the same chat page (at /), which can talk to any
+    of them. While they run, `modulus apply` and the editor's Apply button reload them from the files
+    on disk (see modulus.core.live), and start flows that aren't running yet.
 
-    With `prompt` (-p), it sends one request through the deployment instead, prints the answer (or
-    JSON with `output_format`) and exits; text piped in is added to it. `carry_on` (--continue) carries
-    on the last conversation with this deployment in the folder the command was started in. A project
-    with a [setup] table asks its questions the first time (or with `setup`).
+    With `prompt` (-p), it sends one request through the flow instead (without its triggers and
+    replies), prints the answer (or JSON with `output_format`) and exits; text piped in is added to
+    it. `carry_on` (--continue) carries on the last conversation with this flow in the folder the
+    command was started in. A project with a [setup] table asks its questions the first time (or with
+    `setup`).
     """
     if not Path(PROJECT_FILE).is_file():
         print(f"No {PROJECT_FILE} in this directory. Run `modulus example <folder>` to create a project.")
@@ -316,25 +374,32 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     except ValueError as e:
         print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=sys.stderr if prompt is not None else sys.stdout)
         return False
-    if prompt is not None or carry_on:
-        name = deployment_name or (next(iter(project.deployments)) if len(project.deployments) == 1 else None)
-        if name is None or name not in project.deployments:
-            print("Name the deployment to send the request to" if name is None
-                  else f"There's no deployment {name} (deployments/{name}.toml)", file=sys.stderr)
+    ws = os.environ.get("MODULUS_CWD", os.getcwd())
+    if deployment_name is None and (prompt is not None or carry_on) and not everything:
+        names = runnable_flows(project)
+        deployment_name = names[0] if len(names) == 1 else None
+        if deployment_name is None:
+            print("Name the flow to send the request to: modulus run <flow> -p \"...\"", file=sys.stderr)
             return False
-        session_id = session_id or session_for(name, os.environ.get("MODULUS_CWD", os.getcwd()), carry_on)
-        if prompt is not None:
-            piped = piped_input()
-            if piped.strip():
-                prompt = f"{prompt}\n\n## Input\n\n{piped}"
-            return headless(name, prompt, session_id, output_format, max_cost, profile=profile, images=images)
-        deployment_name = name
+    if prompt is not None:
+        if deployment_name not in project.flows:
+            error = project.errors.get(relative_path("flow", deployment_name))
+            print(error or f"There's no flow {deployment_name} (flows/{deployment_name}.toml)", file=sys.stderr)
+            return False
+        session_id = session_id or session_for(deployment_name, ws, carry_on)
+        piped = piped_input()
+        if piped.strip():
+            prompt = f"{prompt}\n\n## Input\n\n{piped}"
+        return headless_flow(deployment_name, prompt, session_id, output_format, max_cost, profile=profile, images=images)
     if not everything:
-        chosen = choose_deployment(project, deployment_name, "run")
+        chosen = choose_flow(project, deployment_name, "run")
         if chosen is None:
             return False
+        if not project.flow_triggers(chosen):
+            print(f"{Fore.RED}Flow {chosen} has no triggers, so there's nothing to serve: add a trigger node, "
+                  f"or send it one request with -p{Style.RESET_ALL}")
+            return False
         names = [chosen]
-        ws = os.environ.get("MODULUS_CWD", os.getcwd())
         if resume_session and session_id is None:
             if isinstance(resume_session, str) and resume_session not in ("", "pick"):
                 matched = find_session(list_sessions(chosen, ws), resume_session)
@@ -343,14 +408,14 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             else:
                 session_id = pick_session(chosen, ws)
         # Remembered as this folder's last conversation, for --continue
-        session_id = session_id or session_for(chosen, ws, False)
+        session_id = session_id or session_for(chosen, ws, carry_on)
     else:
-        names = list(project.deployments)
+        names = runnable_flows(project)
         for path, error in project.errors.items():
-            if path.startswith("deployments/"):
+            if path.startswith(("flows/", "deployments/")):
                 print(f"{Fore.RED}Skipping {path}: {error}{Style.RESET_ALL}")
         if not names:
-            print(f"{Fore.RED}This project has no deployments to run. Add one to deployments/.{Style.RESET_ALL}")
+            print(f"{Fore.RED}This project has no flows with triggers to run.{Style.RESET_ALL}")
             return False
 
     runner = Runner(pull, profile=profile)
@@ -361,18 +426,16 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         print("Fix the problems above (in `modulus config`, or the files), then press Apply or run "
               "`modulus apply` to start the rest.")
 
-    chat = next((live for live in runner.lives.values() if live.deployment.nodes_of("web")), None)
-    if chat is not None:
-        chat_url = f"http://localhost:{chat.deployment.config.port}/"
-        print(f"{Fore.GREEN}  chat: {chat_url}{Style.RESET_ALL}  (switch between deployments at the top left)")
+    chat_port = next((port for live in runner.lives.values() for port, nodes in live.deployment.ports().items()
+                      if any(n.name in nodes for n in live.deployment.nodes_of("web"))), None)
+    if chat_port is not None:
+        chat_url = f"http://localhost:{chat_port}/"
+        print(f"{Fore.GREEN}  chat: {chat_url}{Style.RESET_ALL}  (switch between flows at the top left)")
         if open_browser:
             webbrowser.open(chat_url)
     if runner.servers:
         print("[modulus] Edit and save the files, then press Apply in `modulus config` (or run "
               "`modulus apply`) to update them without restarting.")
-
-    for name in started:
-        runner.lives[name].deployment.run_text_nodes()
 
     # A terminal node: chat here, while any api and web nodes are served in the background
     terminals = [(name, node.name) for name in started for node in runner.lives[name].deployment.nodes_of("terminal")]
@@ -389,7 +452,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             from modulus.core.resources.runtime.terminal import TerminalChat
             name, node = terminals[0]
             if len(terminals) > 1:
-                print(f"{Fore.YELLOW}Several deployments have a terminal node; chatting with {name}.{Style.RESET_ALL}")
+                print(f"{Fore.YELLOW}Several flows have a terminal chat; chatting with {name}.{Style.RESET_ALL}")
             TerminalChat(runner.lives[name], node, session_id=session_id).run()
         else:
             runner.wait()
@@ -410,11 +473,11 @@ def _port_open(port: int) -> bool:
 
 
 def _problems(project, config, flow_names) -> list[str]:
-    """`modulus verify`, limited to the files this deployment uses."""
+    """`modulus verify`, limited to the files this flow uses."""
     # Imported here: verify imports the CLI's other commands' modules
     from modulus.cli.commands.verify import verify_project
+    from modulus.core.live import used_files
 
-    used = {relative_path("deployment", config.name)}
-    used |= {relative_path("flow", name) for name in flow_names}
+    used = set(used_files(project, config))
     used |= {relative_path("agent", name) for name in project.flow_agents(flow_names)}
     return [p for p in verify_project(project) if p.split(": ", 1)[0] in used]

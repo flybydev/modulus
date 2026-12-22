@@ -36,20 +36,14 @@ def test_single_table_sections_round_trip_with_comments():
 
 
 def test_routes_are_written_one_per_line():
-    text = write_blocks("", [{"section": "step", "name": "verifier", "values": {
+    text = write_blocks("", [{"section": "node", "name": "verifier", "values": {
         "agent": "verifier",
         "routes": [{"label": "approved", "to": "@exit"}, {"label": "revise", "to": "researcher", "when": "wrong"}],
     }}], [], "flow")
-    assert text == ('[step.verifier]\nagent = "verifier"\nroutes = [\n'
+    assert text == ('[node.verifier]\nagent = "verifier"\nroutes = [\n'
                     '    { label = "approved", to = "@exit" },\n'
                     '    { label = "revise", to = "researcher", when = "wrong" },\n]\n')
     assert read_blocks(text, "flow")[0]["values"]["routes"][1]["when"] == "wrong"
-
-
-def test_deployment_nodes_of_every_type_are_blocks():
-    text = '[deployment]\nport = 8080\n\n[api.ask]\ninput = "f"\n\n[flow.f]\ninput = ["ask", "chat"]\n'
-    assert [(b["section"], b["name"]) for b in read_blocks(text, "deployment")] == [
-        ("deployment", "deployment"), ("api", "ask"), ("flow", "f")]
 
 
 def test_create_rename_and_delete_keep_references_in_step(tmp_path, monkeypatch):
@@ -66,15 +60,15 @@ def test_create_rename_and_delete_keep_references_in_step(tmp_path, monkeypatch)
     assert project.rename("agent", "analyst", "analyzer") is None
     assert 'agent = "analyzer"' in (tmp_path / "flows/research.toml").read_text()
     assert project.rename("flow", "research", "loop") is None
-    assert 'flow = "loop"' in (tmp_path / "deployments/default.toml").read_text()
+    assert 'flow = "loop"' in (tmp_path / "flows/app.toml").read_text()
 
     library = project.library()
-    assert [f["name"] for f in library["flows"]] == ["loop"]
-    assert all(item["issues"] == 0 for item in library["agents"] + library["flows"] + library["deployments"])
+    assert [f["name"] for f in library["flows"]] == ["app", "loop"]
+    assert all(item["issues"] == 0 for item in library["agents"] + library["flows"])
 
-    project.save_layout("flow", "loop", {"step.researcher": [0, 0]})
+    project.save_layout("flow", "loop", {"node.researcher": [0, 0]})
     assert project.create("flow", "copy", copy="loop") is None
-    assert project.layouts()["flows/copy.toml"] == {"step.researcher": [0, 0]}
+    assert project.layouts()["flows/copy.toml"] == {"node.researcher": [0, 0]}
     project.delete("flow", "copy")
     assert not (tmp_path / "flows/copy.toml").exists() and "flows/copy.toml" not in project.layouts()
 
@@ -82,9 +76,9 @@ def test_create_rename_and_delete_keep_references_in_step(tmp_path, monkeypatch)
 def test_doc_reports_problems_in_its_own_file(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     create_example(".")
-    (tmp_path / "flows/research.toml").write_text('[step.a]\nagent = "ghost"\n')
+    (tmp_path / "flows/research.toml").write_text('[node.a]\nagent = "ghost"\n')
     doc = Project(tmp_path).doc("flow", "research")
-    assert doc["issues"] == ["Step 'a' uses agent 'ghost', which doesn't exist yet (agents/ghost.toml): "
+    assert doc["issues"] == ["Node 'a' uses agent 'ghost', which doesn't exist yet (agents/ghost.toml): "
                              "create it, or use one of: analyst, researcher, verifier"]
     assert Project(tmp_path).doc("deployment", "default")["issues"] == []
 
@@ -156,10 +150,10 @@ def test_document_patching_golden_flow():
     blocks = read_blocks(before, "flow")
     renames = []
     for b in blocks:
-        if b["section"] == "step" and b["name"] == "work":
+        if b["section"] == "node" and b["name"] == "work":
             b["name"] = "execute"
             b["values"]["agent"] = "lead_coder"
-            renames.append({"section": "step", "from": "work", "to": "execute"})
+            renames.append({"section": "node", "from": "work", "to": "execute"})
     actual = write_blocks(before, blocks, renames, "flow")
     after_path = GOLDEN_DOC_DIR / "flow_after.toml"
     if os.environ.get("UPDATE_GOLDEN") == "1":
@@ -182,15 +176,15 @@ def test_document_patching_property_preserves_comments_and_matches_dict():
         "\n"
         "# Banner before steps\n"
         "\n"
-        "[step.a]\n"
+        "[node.a]\n"
         "# Comment inside a\n"
         'agent = "alpha"\n'
         "\n"
-        "[step.b]\n"
+        "[node.b]\n"
         "# Comment inside b\n"
         'agent = "beta"\n'
         "\n"
-        "[step.c]\n"
+        "[node.c]\n"
         "# Comment inside c\n"
         'agent = "gamma"\n'
         "\n"
@@ -227,39 +221,39 @@ def test_document_patching_property_preserves_comments_and_matches_dict():
             if op[0] == "set":
                 _, target, new_agent = op
                 for b in blocks:
-                    if b["section"] == "step" and b["name"] == target:
+                    if b["section"] == "node" and b["name"] == target:
                         b["values"]["agent"] = new_agent
-                        model["step"][target]["agent"] = new_agent
+                        model["node"][target]["agent"] = new_agent
                         touched.add(target)
                         break
             elif op[0] == "rename":
                 _, target, new_name = op
-                existing_names = {b["name"] for b in blocks if b["section"] == "step"}
+                existing_names = {b["name"] for b in blocks if b["section"] == "node"}
                 if target in existing_names and new_name not in existing_names:
                     for b in blocks:
-                        if b["section"] == "step" and b["name"] == target:
+                        if b["section"] == "node" and b["name"] == target:
                             b["name"] = new_name
-                            renames.append({"section": "step", "from": target, "to": new_name})
-                            model["step"][new_name] = model["step"].pop(target)
+                            renames.append({"section": "node", "from": target, "to": new_name})
+                            model["node"][new_name] = model["node"].pop(target)
                             touched.add(target)
                             touched.add(new_name)
                             break
             elif op[0] == "delete":
                 _, target = op
-                new_blocks = [b for b in blocks if not (b["section"] == "step" and b["name"] == target)]
+                new_blocks = [b for b in blocks if not (b["section"] == "node" and b["name"] == target)]
                 if len(new_blocks) != len(blocks):
                     blocks = new_blocks
-                    model["step"].pop(target, None)
-                    if not model["step"]:
-                        model.pop("step", None)
+                    model["node"].pop(target, None)
+                    if not model["node"]:
+                        model.pop("node", None)
                     touched.add(target)
 
             text = write_blocks(text, blocks, renames, "flow")
 
         # Parsed TOML matches the plain dict model.
         parsed = tomlkit.parse(text).unwrap()
-        if "step" in parsed and not parsed["step"]:
-            parsed.pop("step")
+        if "node" in parsed and not parsed["node"]:
+            parsed.pop("node")
         assert parsed == model
 
         # Comments outside touched blocks survive unchanged.

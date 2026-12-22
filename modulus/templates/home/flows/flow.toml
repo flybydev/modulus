@@ -1,0 +1,19 @@
+[flow]
+description = "Modulus Flow: describe an application, and Flow designs, builds and optimizes its agents and flows"
+
+# Chat with Modulus Flow in the terminal: `modulus flow`
+[node.chat]
+type = "terminal.chat"
+title = "Modulus Flow"
+# /undo puts back files the last request changed, and deletes files it created
+undo = "functions/flow.undo"
+resume_command = "modulus flow --resume {session}"
+next = ["building"]
+
+# The work itself (flows/building.toml)
+[node.building]
+flow = "building"
+next = ["answer"]
+
+[node.answer]
+type = "terminal.reply"

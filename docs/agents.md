@@ -149,7 +149,7 @@ Every model call is priced, for models whose price Modulus knows. Claude's price
 
 Input read from a provider's prompt cache counts at `cached_input`, and input written to it at `cache_write`.
 
-Costs go up a chain of budgets: an agent's spending counts toward the agent that handed it the task, the flow, the request and the chat. `max_cost` can be set at any level (on an agent, under `[flow]`, per request with `--max-cost` or `/budget`, per chat with `/budget session`), and the innermost one that runs out stops the work under it: the agent's tools are switched off and it answers with what it has. The terminal, the chat page and every trace show the cost of each step and reply.
+Costs go up a chain of budgets: an agent's spending counts toward the agent that handed it the task, the flow, the request and the chat. `max_cost` can be set at any level (on an agent, under `[flow]`, per request with `--max-cost` or `/budget`, per chat with `/budget session`), and the innermost one that runs out stops the work under it: the agent's tools are switched off and it answers with what it has. The terminal, the chat page and every trace show the cost of each node and reply.
 
 ## Tools
 
@@ -218,7 +218,7 @@ url = "https://mcp.example.com/mcp"      # a server over streamable HTTP
 headers = { Authorization = "@env:DOCS_MCP_TOKEN" }
 ```
 
-Values in `env` and `headers` can come from `@env:`, `@var:` or `@file:`, so tokens stay out of the file. A server is started once, when the deployment starts, and shared by every agent that uses the same settings. Tools the server marks read-only run in parallel without `read_only`. A server that can't be reached adds no tools and prints a warning, rather than stopping the deployment. Modulus speaks the protocol itself, with no extra package.
+Values in `env` and `headers` can come from `@env:`, `@var:` or `@file:`, so tokens stay out of the file. A server is started once, when the flow starts, and shared by every agent that uses the same settings. Tools the server marks read-only run in parallel without `read_only`. A server that can't be reached adds no tools and prints a warning, rather than stopping the flow. Modulus speaks the protocol itself, with no extra package.
 
 ### Other agents
 
@@ -237,7 +237,7 @@ The other agent starts from the task alone, with its own model, prompt and tools
 
 Set `isolation = "worktree"` on an agent tool to run each call in a detached temporary git worktree snapshotted from the current working tree (including uncommitted edits and untracked files). When the sub-agent finishes, its diff is applied back to the workspace automatically behind a lock; if a patch conflicts, the conflict and diff are returned in the tool result so the caller can resolve it.
 
-Set `background = true` on an agent tool to expose a `background` parameter to the model. When called with `background=true`, the helper runs on its own thread with the caller's context copied (workspace, budget, asking, inbox) and returns a helper ID immediately (`h1`, `h2`, ...). Use `helper_result(id, wait=...)` to collect the answer, `message_helper(id, text)` to steer a running helper, and `stop_helper(id)` to cancel it. Read-only helpers that outlive the caller's reply deliver their answer later through the task inbox (counting toward automatic caps and shown in `/watchers`); outstanding worktree helpers are waited for before the caller's step finishes so their changes apply to the workspace cleanly.
+Set `background = true` on an agent tool to expose a `background` parameter to the model. When called with `background=true`, the helper runs on its own thread with the caller's context copied (workspace, budget, asking, inbox) and returns a helper ID immediately (`h1`, `h2`, ...). Use `helper_result(id, wait=...)` to collect the answer, `message_helper(id, text)` to steer a running helper, and `stop_helper(id)` to cancel it. Read-only helpers that outlive the caller's reply deliver their answer later through the task inbox (counting toward automatic caps and shown in `/watchers`); outstanding worktree helpers are waited for before the caller's node finishes so their changes apply to the workspace cleanly.
 
 ### Vector memory tools
 
@@ -345,7 +345,7 @@ In `modulus`, the code agent also has an `add_skill` tool that follows the same 
 Agents can work with PDFs, Word files (.docx) and text files three ways:
 
 - **A file named in the chat**: give the agent the tools `functions/documents.read_document` and `functions/documents.find_documents` (in the home project), and tell it to read the file the person names before answering. Modulus Flow makes such apps on request ("an app that answers questions about PDFs I name").
-- **The same file every time**: a `read_file` step before the agent (`path = "~/Documents/handbook.pdf"`), so every request arrives with the document's text.
+- **The same file every time**: a `read_file` node before the agent (`path = "~/Documents/handbook.pdf"`), so every request arrives with the document's text.
 - **Many or long documents**: a vector memory with `sources = ["~/Documents/manuals/*.pdf"]`, so the agent gets the parts that match each request.
 
 PDFs are read with pypdf, or on macOS with the system's PDF reader when pypdf isn't installed. A scanned PDF has no text to read.

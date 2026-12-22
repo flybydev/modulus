@@ -7,12 +7,11 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from modulus.core.build import ollama_servers
-from modulus.core.models.deployment import INPUT_NODES, OUTPUT_NODES, REPLY_NODES, SERVER_NODES
 from modulus.core.models.flow import EXIT
 from modulus.core.nodes import load_node_types
 from modulus.core.nodes.text import check_template
 from modulus.core.parser import NAME_PATTERN
-from modulus.core.project import Project, relative_path
+from modulus.core.project import CHAT_REPLIES, Project, relative_path
 from modulus.core.resources.flow import edge_targets, starts_of
 from modulus.core.resources.llm.prices import price_for
 from modulus.core.state import BACKENDS
@@ -52,7 +51,36 @@ def flow_path(start: str, target: str, project: Project, seen=None) -> list[str]
     return []
 
 
-def verify_flow_step(flow, step, project: Project) -> Iterator[str]:
+def node_kind(step, node_types) -> str | None:
+    """A flow node's node type kind ("step", "trigger" or "reply"), or None for agents, flows and unknown types."""
+    if step.is_agent or step.is_flow:
+        return None
+    nt = node_types.get(step.type)
+    return nt.kind if nt is not None else None
+
+
+def triggers_of(flow, node_types) -> list[str]:
+    """The flow's trigger nodes, in file order: where its work comes in."""
+    return [name for name, step in flow.steps.items() if node_kind(step, node_types) == "trigger"]
+
+
+def _takes_over_terminal(step, node_types) -> bool:
+    nt = node_types.get(step.type)
+    try:
+        return nt is not None and nt.has_callable("run")
+    except Exception:
+        return False   # reported with the node type's own problems
+
+
+def _serves_http(step, node_types) -> bool:
+    nt = node_types.get(step.type)
+    try:
+        return nt is not None and nt.has_callable("routes")
+    except Exception:
+        return False
+
+
+def verify_flow_step(flow, step, project: Project, node_types=None) -> Iterator[str]:
     if step.flow not in project.flows:
         yield (f"runs flow '{step.flow}', which doesn't exist yet (flows/{step.flow}.toml): create it"
                f"{one_of(n for n in project.flows if n != flow.name)}")
@@ -60,6 +88,11 @@ def verify_flow_step(flow, step, project: Project) -> Iterator[str]:
     circle = flow_path(step.flow, flow.name, project)
     if circle:
         yield f"runs flow '{step.flow}', which leads back here ({' → '.join([flow.name] + circle)}), so it would never end"
+    if node_types is not None:
+        triggers = triggers_of(project.flows[step.flow], node_types)
+        if triggers:
+            yield (f"runs flow '{step.flow}', which has triggers ({', '.join(triggers)}), so it can't run as a "
+                   f"node: move the work into a flow without triggers")
     template = step.params.get("input")
     if template is not None:
         problem = check_template(str(template))
@@ -82,12 +115,26 @@ def verify_flow_step(flow, step, project: Project) -> Iterator[str]:
                     yield f"has workspace '{resolved}', which isn't an existing folder"
     for key in step.params:
         if key not in ("input", "workspace"):
-            yield f"has '{key}', which a flow step doesn't take (it takes 'flow', 'input' and 'workspace')"
+            yield f"has '{key}', which a flow node doesn't take (it takes 'flow', 'input' and 'workspace')"
+
+
+def _verify_service_settings(flow) -> Iterator[str]:
+    """[flow] settings for running a flow's triggers (they were [deployment] settings before 0.23)."""
+    params = flow.params
+    if "sweep_every" in params and not positive_number(params["sweep_every"]):
+        yield "invalid 'sweep_every': expected how often to look for runs to resume, in seconds, like 30"
+    if "one_at_a_time" in params and not isinstance(params["one_at_a_time"], bool):
+        yield "invalid 'one_at_a_time': expected true or false"
+    if "host" in params and (not isinstance(params["host"], str) or not params["host"]):
+        yield "invalid 'host': expected the address to listen on, like \"0.0.0.0\""
+    keep = params.get("keep_runs")
+    if "keep_runs" in params and (isinstance(keep, bool) or not isinstance(keep, int) or keep < 0):
+        yield "invalid 'keep_runs': expected how many finished runs to keep, like 200 (0: none)"
 
 
 def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
     if not flow.steps:
-        yield "The flow has no steps yet: add an agent"
+        yield "The flow has no nodes yet: add an agent"
         return
     node_types = node_types if node_types is not None else load_node_types(project.root)
 
@@ -96,10 +143,13 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
     if not positive_number(flow.params.get("max_cost")):
         yield "invalid 'max_cost': expected the most one run may cost, in dollars, like 2.00"
     if flow.on_max_rounds is not None and flow.on_max_rounds not in flow.steps:
-        yield f"on_max_rounds names step '{flow.on_max_rounds}', which doesn't exist{one_of(flow.steps)}"
+        yield f"on_max_rounds names node '{flow.on_max_rounds}', which doesn't exist{one_of(flow.steps)}"
+    yield from _verify_service_settings(flow)
 
+    triggers = triggers_of(flow, node_types)
     for name, step in flow.steps.items():
-        where = f"Step '{name}'"
+        where = f"Node '{name}'"
+        kind = node_kind(step, node_types)
         if step.is_agent:
             if not isinstance(step.params.get("previous_answer", True), bool):
                 yield f"{where} has invalid 'previous_answer': true (the default) or false"
@@ -107,23 +157,30 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
                 yield (f"{where} uses agent '{step.agent}', which doesn't exist yet (agents/{step.agent}.toml): "
                        f"create it{one_of(project.agents)}")
         elif step.is_flow:
-            yield from (f"{where} {p}" for p in verify_flow_step(flow, step, project))
+            yield from (f"{where} {p}" for p in verify_flow_step(flow, step, project, node_types))
         elif (node_type := node_types.get(step.type)) is None:
             yield (f"{where} has type '{step.type}', which isn't a node type "
                    f"(available: agent, flow, {', '.join(sorted(node_types.types))})")
-        elif node_type.kind != "step":
-            yield (f"{where} uses node type '{step.type}' (kind '{node_type.kind}'), "
-                   f"which is for deployments, not flow steps")
         else:
             yield from (f"{where} ({step.type}) {p}" for p in node_type.check(step.params))
         if step.next and step.routes:
             yield f"{where} has both 'next' and 'routes': use routes alone to choose between paths"
+        if kind == "trigger" and not step.next and not step.routes:
+            yield f"{where} is a trigger with nowhere to go: set next"
+        if kind == "trigger" and step.params.get("port") is None and _serves_http(step, node_types):
+            yield f"{where} serves HTTP: set port, the port its server listens on (triggers with the same port share one)"
+        if kind == "reply" and (step.next or step.routes):
+            yield f"{where} is a reply, which ends its path: remove its next/routes"
+        for target in edge_targets(step):
+            if target in triggers:
+                yield (f"{where} leads to trigger '{target}': work only comes into a flow through a trigger, "
+                       f"so nothing can lead to one")
         targets = set()
         for edge in step.next:
             if edge.to == EXIT:
                 yield f"{where}: leave 'next' empty to finish the flow there (\"@exit\" is for routes)"
             elif edge.to not in flow.steps:
-                yield f"{where} leads to step '{edge.to}', which doesn't exist: add a [step.{edge.to}] block{one_of(flow.steps)}"
+                yield f"{where} leads to node '{edge.to}', which doesn't exist: add a [node.{edge.to}] block{one_of(flow.steps)}"
             elif edge.to in targets:
                 yield f"{where} leads to '{edge.to}' twice; combine the conditions, or use one edge"
             targets.add(edge.to)
@@ -139,12 +196,12 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
                 yield f"{where} has two routes labelled '{route.label}'"
             labels.add(route.label.lower())
             if route.to != EXIT and route.to not in flow.steps:
-                yield (f"{where} route '{route.label}' leads to step '{route.to}', which doesn't exist: add a "
-                       f"[step.{route.to}] block, or lead to \"@exit\" to end the flow{one_of(flow.steps)}")
+                yield (f"{where} route '{route.label}' leads to node '{route.to}', which doesn't exist: add a "
+                       f"[node.{route.to}] block, or lead to \"@exit\" to end the flow{one_of(flow.steps)}")
             if route.condition is not None:
                 yield from verify_condition(route.condition, f"{where} route '{route.label}'")
             if not step.is_agent and route.when and route.condition is None:
-                yield (f"{where} route '{route.label}' is chosen by 'when', but a {step.type} step has no agent "
+                yield (f"{where} route '{route.label}' is chosen by 'when', but a {step.type} node has no agent "
                        f"to choose: give it a condition (if, contains or regex)")
         if len(step.routes) == 1:
             yield f"{where} has a single route: add another to choose between, or use 'next'"
@@ -152,7 +209,7 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
             if step.on_error == name:
                 yield f"{where} sends its errors to itself; use 'retries' to try it again"
             elif step.on_error != EXIT and step.on_error not in flow.steps:
-                yield f"{where} sends errors to step '{step.on_error}', which doesn't exist"
+                yield f"{where} sends errors to node '{step.on_error}', which doesn't exist"
         if step.timeout is not None and step.timeout <= 0:
             yield f"{where} has timeout {step.timeout:g}; leave it out for no limit"
         if step.lock is not None and not NAME_PATTERN.match(step.lock):
@@ -160,16 +217,41 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
         if step.lock_ttl <= 0:
             yield f"{where} has invalid lock_ttl {step.lock_ttl:g}: expected a positive number of seconds"
 
+    # A chat (terminal, chat page, API request) waits for its answer: a reply of its pack must be reachable
+    for name in triggers:
+        wanted = CHAT_REPLIES.get(flow.steps[name].type)
+        if wanted is None:
+            continue
+        seen, todo = {name}, [name]
+        while todo:
+            for target in edge_targets(flow.steps[todo.pop()]):
+                if target in flow.steps and target not in seen:
+                    seen.add(target)
+                    todo.append(target)
+        if not any(flow.steps[n].type == wanted for n in seen):
+            yield (f"Node '{name}' is a chat waiting for an answer, but no {wanted} node can be reached from it: "
+                   f"add one where its answer is ready")
+    if flow.on_max_rounds in triggers:
+        yield (f"on_max_rounds leads to trigger '{flow.on_max_rounds}': work only comes into a flow through a "
+               f"trigger, so nothing can lead to one")
+    terminal = [name for name in triggers if _takes_over_terminal(flow.steps[name], node_types)]
+    if len(terminal) > 1:
+        yield (f"Nodes {', '.join(repr(n) for n in terminal)} are all triggers that take over the terminal; "
+               f"a flow can only have one")
+
     for name in flow.start:
         if name not in flow.steps:
-            yield f"start names step '{name}', which doesn't exist"
+            yield f"start names node '{name}', which doesn't exist"
+    if triggers and flow.start:
+        yield (f"start is set, but a flow with triggers starts at its triggers ({', '.join(triggers)}): "
+               f"remove start")
 
-    starts = [s for s in starts_of(flow) if s in flow.steps]
+    starts = triggers or [s for s in starts_of(flow) if s in flow.steps]
     if not starts:
-        yield "Every step has another leading into it, so the flow can't tell where to begin: set 'start'"
+        yield "Every node has another leading into it, so the flow can't tell where to begin: set 'start'"
         return
 
-    # The on_max_rounds step is reached when a loop runs out of rounds
+    # The on_max_rounds node is reached when a loop runs out of rounds
     first = starts + [flow.on_max_rounds] if flow.on_max_rounds in flow.steps else starts
     reached, todo = set(first), list(first)
     while todo:
@@ -179,135 +261,7 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
                 todo.append(target)
     for name in flow.steps:
         if name not in reached:
-            yield f"Step '{name}' is never reached from the start"
-
-
-def verify_deployment(deployment, project: Project, node_types=None) -> Iterator[str]:
-    nodes = deployment.nodes
-    if not nodes:
-        yield "The deployment has no nodes yet"
-        return
-    node_types = node_types if node_types is not None else load_node_types(project.root)
-
-    def node_kind(n) -> str | None:
-        if n.type != "node":
-            return None
-        nt = node_types.get(n.node_type)
-        return nt.kind if nt is not None else None
-
-    def has_output(n) -> bool:
-        if n.type == "node":
-            return node_kind(n) == "source"
-        return n.type in OUTPUT_NODES and not (n.type == "file" and n.inputs)
-
-    servers = [n for n in nodes.values() if n.type in SERVER_NODES or node_kind(n) == "source"]
-    if servers and deployment.port is None:
-        yield "Set a port under [deployment] to serve its api, web, and source nodes"
-    if not isinstance(deployment.params.get("one_at_a_time", False), bool):
-        yield "[deployment] has invalid 'one_at_a_time': expected true or false"
-    keep = deployment.params.get("keep_runs")
-    if keep is not None and (isinstance(keep, bool) or not isinstance(keep, int) or keep < 0):
-        yield "[deployment] has invalid 'keep_runs': expected how many finished runs to keep, like 200 (0: none)"
-    terminals = [n.name for n in nodes.values() if n.type == "terminal"]
-    if len(terminals) > 1:
-        yield f"It has {len(terminals)} terminal nodes ({', '.join(terminals)}); a deployment can only chat in one terminal"
-
-    paths: dict[str, str] = {}
-    consumers: dict[str, list[str]] = {}
-    for node in nodes.values():
-        where = f"{node.type}.{node.name}"
-        if node.type == "node":
-            if not node.node_type:
-                yield f"{where} has no 'type': set type = \"<node_type>\""
-                continue
-            nt = node_types.get(node.node_type)
-            if nt is None:
-                yield (f"{where} has type '{node.node_type}', which isn't a node type "
-                       f"(available: {', '.join(sorted(node_types.types))})")
-                continue
-            if nt.kind == "step":
-                yield (f"{where} uses node type '{node.node_type}' (kind 'step'), "
-                       f"which is for flow steps; deployment nodes must be a source or sink")
-                continue
-            params = {k: v for k, v in node.params.items() if k != "type"}
-            yield from (f"{where} ({node.node_type}) {p}" for p in nt.check(params))
-            if nt.kind == "source":
-                if node.inputs:
-                    yield f"{where} doesn't take an input"
-            elif nt.kind == "sink":
-                if not node.inputs:
-                    yield f"{where} isn't connected: set its input"
-                for source in node.inputs:
-                    if source not in nodes:
-                        yield f"{where} takes its input from '{source}', which isn't a node in this deployment"
-                    elif not has_output(nodes[source]):
-                        what = "writes to its file and has no output" if nodes[source].type == "file" else "has no output"
-                        yield f"{where} takes its input from {nodes[source].type}.{source}, which {what}"
-                    else:
-                        consumers.setdefault(source, []).append(node.name)
-            continue
-
-        if node.type in INPUT_NODES:
-            if not node.inputs and node.type != "file":
-                yield f"{where} isn't connected: set its input"
-            for source in node.inputs:
-                if source not in nodes:
-                    yield f"{where} takes its input from '{source}', which isn't a node in this deployment"
-                elif not has_output(nodes[source]):
-                    what = "writes to its file and has no output" if nodes[source].type == "file" else "has no output"
-                    yield f"{where} takes its input from {nodes[source].type}.{source}, which {what}"
-                else:
-                    consumers.setdefault(source, []).append(node.name)
-        elif node.inputs:
-            yield f"{where} doesn't take an input"
-
-        if node.type == "flow" and node.flow not in project.flows:
-            yield (f"{where} runs flow '{node.flow}', which doesn't exist yet (flows/{node.flow}.toml): "
-                   f"create it{one_of(project.flows)}")
-        if node.type == "terminal" and node.params.get("undo") is not None:
-            undo = node.params["undo"]
-            problem = ("it should be \"functions/<file>.<function>\"" if not isinstance(undo, str) or "." not in undo
-                       else function_problem(undo))
-            if problem:
-                yield f"{where}'s undo = {undo!r} can't be used: {problem}"
-        if node.type == "text" and not str(node.params.get("text", "")).strip():
-            yield f"{where} has no text"
-        if node.type == "file" and not node.inputs:
-            # An input: it reads its file when the deployment starts
-            if not node.params.get("path"):
-                yield f"{where} has no input, so it reads a file when the deployment starts: set its path"
-            else:
-                path = Path(str(node.params["path"])).expanduser()
-                path = path if path.is_absolute() else project.root / path
-                if not path.is_file():
-                    yield f"{where} reads {node.params['path']}, which doesn't exist"
-                elif not any(node.name in n.inputs for n in nodes.values()):
-                    yield f"{where} reads {node.params['path']}, but no node takes it as input"
-        if node.type in SERVER_NODES:
-            if node.path.startswith("/_modulus"):
-                yield f"{where}: paths under /_modulus are reserved"
-            elif node.path in paths:
-                yield f"{where} and {paths[node.path]} both use the path {node.path}"
-            paths[node.path] = where
-
-    def downstream(start: str) -> set:
-        seen, todo = set(), [start]
-        while todo:
-            for name in consumers.get(todo.pop(), []):
-                if name not in seen:
-                    seen.add(name)
-                    # A value that reaches an api, web or terminal node becomes a response there; it goes no further
-                    if nodes[name].type not in REPLY_NODES:
-                        todo.append(name)
-        return seen
-
-    for node in (n for n in nodes.values() if n.type in REPLY_NODES):
-        if node.inputs and node.name not in downstream(node.name):
-            yield (f"{node.type}.{node.name}: its requests never come back to it, so it would never respond. "
-                   f"Connect its output to the flow whose output is its input")
-    for node in nodes.values():
-        if node.type == "flow" and node.name in downstream(node.name):
-            yield f"flow.{node.name} feeds back into itself; to repeat agents, use a loop inside the flow"
+            yield f"Node '{name}' is never reached from the start"
 
 
 def _budgeted_agents(project: Project) -> set[str]:
@@ -381,15 +335,21 @@ def verify_project(project: Project) -> list[str]:
     node_types = load_node_types(project.root)
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
     for nt in node_types.types.values():
-        if nt.kind in ("source", "sink"):
-            required = "routes" if nt.kind == "source" else "send"
-            try:
-                if not nt.has_callable(required):
+        try:
+            if nt.kind == "trigger" and not nt.has_callable("routes") and not nt.has_callable("run"):
+                problems.append(f"nodes/{nt.name}/node.py: trigger node type '{nt.name}' has neither routes() nor run()")
+            elif nt.kind == "reply" and not nt.has_callable("send"):
+                problems.append(f"nodes/{nt.name}/node.py: reply node type '{nt.name}' has no send() function")
+            elif nt.kind == "reply" and not nt.builtin:
+                # Before 0.23 the reply (sink) held the conversation; now only the trigger's hooks are called
+                hooks = [h for h in ("ask", "progress", "failed", "notify") if nt.has_callable(h)]
+                if hooks:
                     problems.append(
-                        f"nodes/{nt.name}/node.py: {nt.kind} node type '{nt.name}' has no {required}() function"
-                    )
-            except Exception as e:
-                problems.append(f"nodes/{nt.name}/node.py: {e}")
+                        f"nodes/{nt.name}/node.py: reply node type '{nt.name}' defines {', '.join(f'{h}()' for h in hooks)}, "
+                        f"which only a trigger's module gets called with since Modulus 0.23: move them to the "
+                        f"trigger that starts the runs (see MIGRATION.md)")
+        except Exception as e:
+            problems.append(f"nodes/{nt.name}/node.py: {e}")
     for name, flow in project.flows.items():
         problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project, node_types)]
     for name in sorted(_budgeted_agents(project)):
@@ -406,19 +366,6 @@ def verify_project(project: Project) -> list[str]:
                     f"{where}: model '{model}' has no price, so budgets will count its calls as free; "
                     f"add it to [prices] in modulus.toml"
                 )
-    ports: dict[int, str] = {}
-    for name, deployment in project.deployments.items():
-        problems += [f"{relative_path('deployment', name)}: {p}" for p in verify_deployment(deployment, project, node_types)]
-        # `modulus run` starts every deployment, so two can't share a port
-        serves_http = any(
-            n.type in SERVER_NODES or (n.type == "node" and (nt := node_types.get(n.node_type)) is not None and nt.kind == "source")
-            for n in deployment.nodes.values()
-        )
-        if deployment.port is not None and serves_http:
-            other = ports.setdefault(deployment.port, name)
-            if other != name:
-                problems.append(f"{relative_path('deployment', name)}: port {deployment.port} is also used by "
-                                f"deployment {other}; modulus run starts every deployment, so give it another port")
     return problems
 
 

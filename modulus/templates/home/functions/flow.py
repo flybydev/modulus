@@ -3,9 +3,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Modulus Flow's tools (agents/flow.toml) and the checks its flow runs (flows/build.toml).
+Modulus Flow's tools (agents/flow.toml) and the checks its flow runs (flows/building.toml).
 
-The tools read and write this project's files: agents, flows, deployments, prompts and functions.
+The tools read and write this project's files: agents, flows, prompts and functions.
 Every file is checked as it's written, the same way `modulus verify` checks it, and Flow is
 told what's wrong so it can fix it. try_flow runs a flow it built on an example, to see it work.
 Flow's and the code agent's own files can't be changed through them (copy them to new names).
@@ -20,14 +20,14 @@ from typing import Annotated, Any, Literal
 from modulus.core.resources.tool import function
 
 ROOT = Path(__file__).resolve().parent.parent
-WRITABLE = ("agents", "flows", "deployments", "prompts", "functions")
-TOML_KINDS = {"agents": "agent", "flows": "flow", "deployments": "deployment"}
+WRITABLE = ("agents", "flows", "prompts", "functions")
+TOML_KINDS = {"agents": "agent", "flows": "flow"}
 # Changing these while Flow runs would change it under its own feet; the code agent's are protected so
 # a new coding agent is built beside it (code2), and the one that works stays as it is
 _CODE_AGENTS = ("code", "code_ask", "code_explore", "code_quick", "code_review", "code_triage", "code_worker")
-PROTECTED = {"agents/flow.toml", "agents/flow_review.toml", "flows/build.toml", "deployments/flow.toml",
+PROTECTED = {"agents/flow.toml", "agents/flow_review.toml", "flows/building.toml", "flows/flow.toml",
              "prompts/flow.prompt", "prompts/flow_review.prompt", "functions/flow.py", "functions/code.py",
-             "flows/code.toml", "deployments/code.toml",
+             "flows/code.toml", "flows/coding.toml",
              *(f"agents/{n}.toml" for n in _CODE_AGENTS), *(f"prompts/{n}.prompt" for n in _CODE_AGENTS)}
 # Model tiers agents can use, from modulus.toml's [vars]
 TIERS = {"cheap": "MODEL_CHEAP", "mid": "MODEL_MID", "strong": "MODEL_STRONG"}
@@ -74,7 +74,7 @@ def _functions_in(path: Path) -> list[str]:
     return found
 
 
-@function("List what this project has: agents, flows, deployments, node types, functions and prompts")
+@function("List what this project has: agents, flows, node types, functions and prompts")
 def list_project() -> str:
     from modulus.core.nodes import load_node_types
     from modulus.core.project import load_project
@@ -86,19 +86,17 @@ def list_project() -> str:
         llm = blocks.get("llm", {}).get(agent.llm)
         lines.append(f"- {name}: {agent.description or '(no description)'} "
                      f"[model {llm.model if llm else '?'}; tools: {', '.join(agent.tools) or 'none'}]")
-    lines += ["", "## Flows"]
+    node_types = load_node_types(ROOT)
+    lines += ["", "## Flows (those with triggers run with `modulus run <flow>`)"]
     for name, flow in sorted(project.flows.items()):
         steps = [f"{s.name} ({s.agent if s.is_agent else 'flow ' + s.flow if s.is_flow else s.type})"
                  for s in flow.steps.values()]
-        lines.append(f"- {name}: {flow.description or '(no description)'} [steps: {', '.join(steps)}]")
-    lines += ["", "## Deployments"]
-    for name, deployment in sorted(project.deployments.items()):
-        nodes = [f"{n.type}.{n.name}" + (f"={n.flow}" if n.type == "flow" else "") for n in deployment.nodes.values()]
-        description = deployment.params.get("description") or "(no description)"
-        lines.append(f"- {name}: {description} [nodes: {', '.join(nodes)}]")
-    lines += ["", "## Node types (for flow steps with `type = ...`)"]
-    for node_type in load_node_types(ROOT).types.values():
-        lines.append(f"- {node_type.name}: {node_type.description}")
+        triggers = project.flow_triggers(name, node_types)
+        served = f" [triggers: {', '.join(triggers)}]" if triggers else ""
+        lines.append(f"- {name}: {flow.description or '(no description)'} [nodes: {', '.join(steps)}]{served}")
+    lines += ["", "## Node types (for flow nodes with `type = ...`)"]
+    for node_type in node_types.types.values():
+        lines.append(f"- {node_type.name} ({node_type.kind}): {node_type.description}")
     lines += ["", "## Python functions (functions/*.py, for tools and function steps)"]
     for path in sorted((ROOT / "functions").glob("*.py")):
         if path.name == "flow.py":
@@ -120,9 +118,9 @@ def read_file(path: Annotated[str, "Path inside the project"]) -> str:
     return text if len(text) <= MAX_READ else text[:MAX_READ] + f"\n... ({len(text) - MAX_READ} more characters)"
 
 
-@function("Create or replace a file: agents/<name>.toml, flows/<name>.toml, deployments/<name>.toml, "
+@function("Create or replace a file: agents/<name>.toml, flows/<name>.toml, "
           "prompts/<name>.prompt or functions/<name>.py. The file is checked, and its problems are returned. "
-          "For new agents, simple flows and deployments, create_agent, create_flow and create_deployment are easier")
+          "For new agents and simple flows, create_agent and create_flow are easier")
 def write_file(path: Annotated[str, "Where, e.g. functions/weather.py"],
                content: Annotated[str, "The whole content of the file"]) -> str:
     return _write(_checked_path(path), content)
@@ -164,7 +162,7 @@ def _write(relative: str, content: str) -> str:
         error = load_project(ROOT, {(TOML_KINDS[folder], stem): content}).errors.get(relative)
         if error:
             raise ValueError(f"Not written: {relative} can't be read: {error}")
-    elif folder == "prompts" and content.lstrip().startswith(("[agent]", "[flow]", "[step.", "[deployment]")):
+    elif folder == "prompts" and content.lstrip().startswith(("[agent]", "[flow]", "[node.", "[step.", "[deployment]")):
         raise ValueError(f"Not written: that's a TOML file, not a prompt. A prompt is plain text: the "
                          f"agent's instructions. The agent's own file goes in agents/{stem}.toml")
     elif folder == "functions":
@@ -424,14 +422,23 @@ def create_agent(name: Annotated[str, "Lowercase, e.g. weather"],
 
 
 @function("Create (or replace) a flow in which agents work one after another, each getting the answer before "
-          "it; the last one's answer is the reply. For loops, routes or branches, use write_file instead")
+          "it; the last one's answer is the reply. By default people chat with it in the terminal "
+          "(`modulus run <name>`); a chat page or an HTTP endpoint can be added, or none of them for a flow other "
+          "flows run as a node. For loops, routes or branches, use write_file instead")
 def create_flow(name: Annotated[str, "Lowercase, e.g. weather"],
                 description: Annotated[str, "One line: what it does"],
                 agents: Annotated[list[str], "The agents, in order. Often just one"],
-                max_cost: Annotated[float, "Most one request may cost, in dollars (0: no limit)"] = 0) -> str:
+                max_cost: Annotated[float, "Most one request may cost, in dollars (0: no limit)"] = 0,
+                title: Annotated[str, "The chat's title"] = "",
+                terminal: Annotated[bool, "Chat in the terminal"] = True,
+                web: Annotated[bool, "A chat page in the browser too (needs a port)"] = False,
+                api_path: Annotated[str, "An HTTP endpoint too, e.g. /ask (needs a port)"] = "",
+                port: Annotated[int, "For a web chat or endpoint: from 8200 up, unused by others"] = 0) -> str:
     _checked_path(f"flows/{name}.toml")
     if not agents:
         raise ValueError("A flow needs at least one agent")
+    if (web or api_path) and not port:
+        raise ValueError("A web chat or HTTP endpoint needs a port: pick one from 8200 up")
     lines = ["[flow]", f"description = {_toml_string(description)}"]
     if max_cost:
         lines.append(f"max_cost = {float(max_cost)}")
@@ -440,45 +447,30 @@ def create_flow(name: Annotated[str, "Lowercase, e.g. weather"],
     for agent in agents:
         seen[agent] = seen.get(agent, 0) + 1
         steps.append(agent if seen[agent] == 1 else f"{agent}_{seen[agent]}")
-    for i, (step, agent) in enumerate(zip(steps, agents)):
-        lines += ["", f"[step.{step}]", f"agent = {_toml_string(agent)}"]
-        if i + 1 < len(steps):
-            lines.append(f"next = [{_toml_string(steps[i + 1])}]")
-    return _write(f"flows/{name}.toml", "\n".join(lines))
-
-
-@function("Create (or replace) a deployment: how people reach a flow. By default a chat in the terminal "
-          "(`modulus run <name>`); a chat web page or an HTTP endpoint can be added")
-def create_deployment(name: Annotated[str, "Lowercase, e.g. weather"],
-                      description: Annotated[str, "One line: what this application is"],
-                      flow: Annotated[str, "The flow it runs"],
-                      title: Annotated[str, "The chat's title"] = "",
-                      terminal: Annotated[bool, "Chat in the terminal"] = True,
-                      web: Annotated[bool, "A chat page in the browser too (needs a port)"] = False,
-                      api_path: Annotated[str, "An HTTP endpoint too, e.g. /ask (needs a port)"] = "",
-                      port: Annotated[int, "For a web chat or endpoint: from 8200 up, unused by others"] = 0) -> str:
-    _checked_path(f"deployments/{name}.toml")
-    # Each chat is called "chat"; with both, the terminal one is "terminal" (node names must differ)
-    terminal_node = "terminal" if web else "chat"
-    sources = [n for n, on in ((terminal_node, terminal), ("chat", web), ("api", bool(api_path))) if on]
-    if not sources:
-        raise ValueError("Turn on at least one of terminal, web or api_path, or nothing can reach it")
-    if (web or api_path) and not port:
-        raise ValueError("A web chat or HTTP endpoint needs a port: pick one from 8200 up")
-    node = flow if flow not in sources else f"{flow}_flow"
-    lines = ["[deployment]", f"description = {_toml_string(description)}"]
-    if port:
-        lines.append(f"port = {int(port)}")
+    # Each way in is a trigger before the first agent, with the reply that answers it after the last
+    chats = []
     if terminal:
-        lines += ["", f"[terminal.{terminal_node}]", f"title = {_toml_string(title or name)}", f'input = "{node}"']
+        chats.append(("chat", "terminal.chat", "terminal.reply", [f"title = {_toml_string(title or name)}"]))
     if web:
-        lines += ["", "[web.chat]", f"title = {_toml_string(title or name)}", f'input = "{node}"']
+        chats.append(("page", "web.chat", "web.reply", [f"title = {_toml_string(title or name)}", f"port = {int(port)}"]))
     if api_path:
         path = api_path if api_path.startswith("/") else "/" + api_path
-        lines += ["", "[api.api]", f'path = "{path}"', f'input = "{node}"', 'input_schema = { message = "string" }']
-    lines += ["", f"[flow.{node}]", f'flow = "{flow}"', f"input = {json.dumps(sources)}"]
-    result = _write(f"deployments/{name}.toml", "\n".join(lines))
-    return result + f"\nStart it with: modulus run {name}"
+        chats.append(("api", "api.request", "api.response", [f'path = "{path}"', f"port = {int(port)}"]))
+    names = set(steps)
+    chats = [(n if n not in names else f"{n}_in", t, r, s) for n, t, r, s in chats]
+    for node, trigger, _, settings in chats:
+        lines += ["", f"[node.{node}]", f"type = {_toml_string(trigger)}", *settings, f"next = [{_toml_string(steps[0])}]"]
+    replies = [f"{node}_reply" for node, *_ in chats]
+    for i, (step, agent) in enumerate(zip(steps, agents)):
+        lines += ["", f"[node.{step}]", f"agent = {_toml_string(agent)}"]
+        if i + 1 < len(steps):
+            lines.append(f"next = [{_toml_string(steps[i + 1])}]")
+        elif replies:
+            lines.append("next = [" + ", ".join(_toml_string(r) for r in replies) + "]")
+    for (node, _, reply, _), reply_name in zip(chats, replies):
+        lines += ["", f"[node.{reply_name}]", f"type = {_toml_string(reply)}"]
+    result = _write(f"flows/{name}.toml", "\n".join(lines))
+    return result + (f"\nStart it with: modulus run {name}" if chats else "")
 
 
 @function("Change part of a file: replace the exact text `old` with `new` (it must appear exactly once). The file "
@@ -498,7 +490,7 @@ def edit_file(path: Annotated[str, "The file, e.g. flows/quiz.toml"],
     return _write(relative, text.replace(old, new, 1))
 
 
-@function("Search this project's files (agents, flows, deployments, prompts, functions) for a regular expression")
+@function("Search this project's files (agents, flows, prompts, functions) for a regular expression")
 def search(pattern: Annotated[str, "Regular expression, e.g. http_get|max_cost"]) -> str:
     regex = re.compile(pattern)
     found = []
@@ -520,15 +512,22 @@ def try_flow(flow: Annotated[str, "The flow, e.g. weather"],
              message: Annotated[str, "A realistic message, like one from the user's request"]) -> str:
     from modulus.core.build import build_flows
     from modulus.core.project import load_project
+    from modulus.core.reply import without_replies
     from modulus.core.resources.agent import Budget, running_agent
     from modulus.core.resources.flow import FlowError
 
     project = load_project(ROOT)
     if flow not in project.flows:
         raise ValueError(f"There's no flow {flow}")
-    if flow == "build" or "code" in project.flow_agents([flow]) or "flow" in project.flow_agents([flow]):
+    if flow in ("building", "flow") or "code" in project.flow_agents([flow]) or "flow" in project.flow_agents([flow]):
         raise ValueError("Flow's and the code agent's flows can't be tried from here")
-    flows, _, _ = build_flows(project, [flow])
+    # Like `modulus run <flow> -p`: in through the first trigger's next nodes, replies not sent
+    triggers = project.flow_triggers(flow)
+    key = flow
+    if triggers:
+        project.flow_service(flow)
+        key = f"{flow}@{triggers[0]}"
+    flows, _, _ = build_flows(project, [key])
     # Spent from Flow's own budget too, and shown nested under it, like an agent it hands work to
     caller = running_agent()
     budget = Budget(TRY_FLOW_COST, caller.budget if caller is not None else None)
@@ -537,7 +536,8 @@ def try_flow(flow: Annotated[str, "The flow, e.g. weather"],
         def nested(event):
             return caller.on_event({**event, "depth": event.get("depth", 0) + 1})
     try:
-        result = flows[flow].run(message, session_id="flow-try", budget=budget, on_event=nested)
+        with without_replies():
+            result = flows[key].run(message, session_id="flow-try", budget=budget, on_event=nested)
         trace, output, error = result.trace, result.output, None
     except FlowError as e:
         trace, output, error = e.trace, "", str(e)

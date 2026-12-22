@@ -7,25 +7,26 @@ Every command works on the project in the current folder when it has a `modulus.
 | Command | |
 | --- | --- |
 | `modulus update` | Bring the home project's code and Modulus Flow files up to date with this version of Modulus, keeping your `modulus.toml` and adding only new settings. `--ollama <url>` sets the Ollama server Modulus Flow's local agents use. The home project itself is created the first time any command needs it, so there is no install step. |
-| `modulus example <folder>` | Create a project in a folder, with a working example: a researcher, analyst and verifier in a loop, served on port 8080. |
-| `modulus new <name>` | Add an empty deployment to the project (`--description` for its one-line summary). |
-| `modulus config [deployment]` | Edit a deployment, its flows and agents as node graphs in the browser. `--all` shows every file; `--port`, `--no-open`, `--host`, `--allow-host`. See [the editor](editor.md). |
-| `modulus verify` | Check every agent, flow, deployment, pack and skill, with one sentence per problem naming the file and the fix. `--online` also checks that Ollama servers are reachable and their models pulled. |
+| `modulus example <folder>` | Create a project in a folder, with a working example: a researcher, analyst and verifier in a loop (`flows/research.toml`), served over HTTP and a chat page on port 8080 (`flows/app.toml`). |
+| `modulus new <name>` | Add an empty flow to the project (`--description` for its one-line summary), to build with `modulus config <name>`. |
+| `modulus config [flow]` | Edit a flow, the flows it runs and their agents as node graphs in the browser. `--all` shows every file; `--port`, `--no-open`, `--host`, `--allow-host`. See [the editor](editor.md). |
+| `modulus verify` | Check every agent, flow, node type, pack and skill, with one sentence per problem naming the file and the fix. `--online` also checks that Ollama servers are reachable and their models pulled. |
 | `modulus install [pack]` | Install a pack (`<name>` or `<name>@<version>`) from the configured registry into `packs/<name>/`, updating `[packs]` in `modulus.toml` and `modulus.lock`. With no pack name, restore every pack pinned in `modulus.lock`. See [Packs](packs.md). |
 | `modulus remove <name>` | Remove an installed pack from `packs/<name>/`, `[packs]` in `modulus.toml`, and `modulus.lock`. |
 | `modulus pack setup <name>` | Run an installed pack's setup hook (`packs/<name>/setup.py`'s `setup(project, log)`). |
-| `modulus show` | List the project's agents, flows and deployments. |
+| `modulus show` | List the project's agents and flows. |
+| `modulus migrate` | Move a project made for Modulus 0.22 or earlier to 0.23: turn deployments into flows with triggers and replies, `[step.*]` blocks into `[node.*]`, and the old node kinds and eval keys into the new ones. `--check` only says what it would change. See [MIGRATION.md](../MIGRATION.md). |
 
 ## Running
 
 | Command | |
 | --- | --- |
-| `modulus run [deployment]` | Run a deployment: serve its API and chat page, chat in the terminal, run its text inputs. Without a name, choose from a list. `--all` runs every deployment; `--no-open` doesn't open the chat page; `--no-pull` skips pulling Ollama models; `--profile <name>` applies `[profile.<name>]` from `modulus.toml`. |
-| `modulus run <deployment> -p "..."` | Send one request, print the answer and exit. Text piped in is added to the request. `--output-format json` prints the answer with its error, cost, run id, session and trace; `--max-cost` limits what it may spend. |
-| `modulus run <deployment> --continue` | Carry on the last conversation with the deployment in this folder (`-c`; with or without `-p`). |
-| `modulus run <deployment> --resume` | Pick from recent conversations with the deployment in this folder (`-r`). |
+| `modulus run [flow]` | Run a flow that has [triggers](triggers.md): serve its HTTP triggers on their ports, and chat in the terminal if it has a `terminal.chat`. Without a name, choose from the flows that have triggers. `--all` runs every flow that has triggers; `--no-open` doesn't open the chat page; `--no-pull` skips pulling Ollama models; `--profile <name>` applies `[profile.<name>]` from `modulus.toml`. |
+| `modulus run <flow> -p "..."` | Send one request, print the answer and exit. A flow with triggers gets it through its first chat trigger (or its first trigger), and its replies' answer is printed instead of sent; a flow without triggers gets it directly. Text piped in is added to the request. `--output-format json` prints the answer with its error, cost, run id, session and trace; `--max-cost` limits what it may spend. |
+| `modulus run <flow> --continue` | Carry on the last conversation with the flow in this folder (`-c`; with or without `-p`). |
+| `modulus run <flow> --resume` | Pick from recent conversations with the flow in this folder (`-r`). |
 | `modulus run --setup` | Ask the project's setup questions (`[setup]` in `modulus.toml`) again. |
-| `modulus apply [deployment]` | Update running deployments from the files on disk without restarting them, and start the project's deployments that aren't running yet. With none running, pull the Ollama models the agents use. |
+| `modulus apply [flow]` | Update running flows from the files on disk without restarting them (node types included, installed packs' too), and start the project's flows with triggers that aren't running yet. With none running, pull the Ollama models the agents use. |
 | `modulus` | The coding agent, on the folder you're in: alias for `modulus run code` in the home project, creating it the first time. Takes `-p` (`--print`), `--output-format`, `--max-cost`, `--continue`, `--resume`, `--setup` and `--profile`. See [Modulus code](../README.md#modulus-code). |
 | `modulus attach [session]` | Open a live terminal chat session running on this machine from another terminal: see its tasks and transcripts, send requests and the chat's session commands (`/new`, `/compact`, `/undo`, `/rewind`, `/budget`, `/watchers`, `/cost`, `/profile`, `/hooks`, `/parallel`), and answer its questions and approvals. The session is picked by id or prefix, or from a list. Tab switches task; ctrl+c detaches and the session keeps running. Input typed here counts as the person's own, so answering an approval from the client approves it. `--read-only` only watches. |
 | `modulus flow` | Modulus Flow, on the home project (`modulus run flow`, creating it the first time). Takes `--setup`, `--open`, `--continue` (`-c`), `--resume` (`-r`), `-p` (`--print`), `--output-format`, `--max-cost`. See [Modulus Flow](../README.md#modulus-flow). |
@@ -34,19 +35,19 @@ Every command works on the project in the current folder when it has a `modulus.
 
 | Command | |
 | --- | --- |
-| `modulus runs [deployment]` | Runs that were paused, failed or cut off, to resume. `--all` lists finished runs too, `--failed` only failed ones. |
-| `modulus runs <id>` | One run: its request, each step with its time, cost and tool calls, and the answer (`--output-format json` for everything). `modulus runs <deployment> <number>` picks one by its place in the list. |
-| `modulus runs <deployment> <id> --export-test <dir>` | Export a scrubbed run record and an offline replay assertion stub into `<dir>` for `tests/replays/`. |
-| `modulus runs <id> --delete` | Delete one run. `modulus runs <deployment> --delete` deletes the runs that deployment's list shows (add `--all` or `--failed` to change which). |
+| `modulus runs [flow]` | Runs that were paused, failed or cut off, to resume. `--all` lists finished runs too, `--failed` only failed ones. |
+| `modulus runs <id>` | One run: its request, each step with its time, cost and tool calls, and the answer (`--output-format json` for everything). `modulus runs <flow> <number>` picks one by its place in the list. |
+| `modulus runs <flow> <id> --export-test <dir>` | Export a scrubbed run record and an offline replay assertion stub into `<dir>` for `tests/replays/`. |
+| `modulus runs <id> --delete` | Delete one run. `modulus runs <flow> --delete` deletes the runs that flow's list shows (add `--all` or `--failed` to change which). |
 | `modulus budget` | Show the current UTC month's spend, the `[budget]` cap in dollars, and any runs waiting on the budget. |
-| `modulus resume [deployment] [number or id]` | Carry on a paused, failed or cut-off run from the step it was on (the latest, by default). |
-| `modulus replay <id>` | Run a kept run's request again with the files as they are now, and show the old and new answers, times and costs (`--deployment` when the id is ambiguous). |
+| `modulus resume [flow] [number or id]` | Carry on a paused, failed or cut-off run from the step it was on (the latest, by default). |
+| `modulus replay <id>` | Run a kept run's request again with the files as they are now, and show the old and new answers, times and costs (`--flow <flow>` names the flow when the id is ambiguous). |
 
 ## Evals
 
 | Command | |
 | --- | --- |
-| `modulus eval <file>` | Run an eval file's cases through its deployment, check them, save the results and compare each case with its last run. `--case <name>` (repeatable), `--runs <n>`, `--max-cost`, `--baseline <file>`, `--no-compare`, `--output-format json`. The file is relative to the folder you're in. See [Running: evals](running.md#evals). |
+| `modulus eval <file>` | Run an eval file's cases through its flow (`flow = "..."`), check them, save the results and compare each case with its last run. `--case <name>` (repeatable), `--runs <n>`, `--max-cost`, `--baseline <file>`, `--no-compare`, `--output-format json`. The file is relative to the folder you're in. See [Running: evals](running.md#evals). |
 
 ## Environment
 

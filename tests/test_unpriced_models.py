@@ -30,7 +30,7 @@ def _project(root: Path, modulus_toml: str, model: str = "mystery-model", flow_c
     files = {
         "modulus.toml": modulus_toml,
         "agents/a.toml": AGENT.replace("{model}", model),
-        "flows/f.toml": f'[flow]\nstart = "s"\n{flow_cost}\n[step.s]\nagent = "a"\n',
+        "flows/f.toml": f'[flow]\nstart = "s"\n{flow_cost}\n[node.s]\nagent = "a"\n',
     }
     for name, text in files.items():
         path = root / name

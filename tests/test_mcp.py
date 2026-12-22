@@ -153,7 +153,7 @@ def test_an_agent_file_with_an_mcp_block_builds_its_tools(tmp_path, monkeypatch)
              f'model = "x"\n[tool.calc]\ntype = "mcp"\ncommand = {json.dumps(sys.executable)}\n'
              f'args = [{json.dumps(str(script))}]\nenv = {{ TOKEN = "@env:CALC_TOKEN" }}\n')
     root = tmp_path / "project"
-    assert not project_problems(root, {"agents/x.toml": agent, "flows/f.toml": '[step.a]\nagent = "x"'})
+    assert not project_problems(root, {"agents/x.toml": agent, "flows/f.toml": '[node.a]\nagent = "x"'})
     flows, _, _ = build_flows(load_project(root), ["f"])
     built = flows["f"].agents["x"]
     assert sorted(built.tools) == ["calc_add", "calc_fail"]

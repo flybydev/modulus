@@ -1,0 +1,31 @@
+[node]
+name = "request"
+kind = "trigger"
+version = "0.1.0"
+label = "API request"
+description = "An HTTP endpoint (POST <path>, JSON); each request starts a run."
+entry = "node.py:routes"
+
+[[field]]
+key = "path"
+kind = "string"
+placeholder = "/<name>"
+
+[[field]]
+key = "port"
+kind = "number"
+required = true
+placeholder = "8080"
+hint = "The port its server listens on (triggers with the same port share one)"
+
+[[field]]
+key = "input_schema"
+kind = "dict"
+default = { message = "string" }
+hint = "Documents the request body"
+
+[[field]]
+key = "trace"
+kind = "bool"
+default = false
+hint = "Respond with {output, trace}: what every agent did"

@@ -277,16 +277,16 @@ class TomlParser:
 
     def parse_step_block(self, name: str, block: dict[str, Any]) -> StepConfig:
         """
-        Parse a [step.<name>] block of a flow file into a StepConfig instance. A step runs an agent
+        Parse a [node.<name>] block of a flow file into a StepConfig instance. A node runs an agent
         (`agent = "..."`), another flow (`flow = "..."`) or a node type (`type = "http"`, with that
-        type's settings).
+        type's settings), including triggers and replies.
         """
-        owner = f"step.{name}"
+        owner = f"node.{name}"
         step_type = block.get("type", FLOW_STEP if "flow" in block and "agent" not in block else AGENT_STEP)
         if not isinstance(step_type, str) or not step_type:
             raise ValueError(f"{owner} has invalid 'type': expected a node type's name")
         if step_type == AGENT_STEP:
-            agent: str = _get_required_opt_typed("step", name, "agent", block, str)
+            agent: str = _get_required_opt_typed("node", name, "agent", block, str)
             if "flow" in block:
                 raise ValueError(f"{owner} has both 'agent' and 'flow': a step runs one or the other")
         else:
@@ -295,7 +295,7 @@ class TomlParser:
             agent = ""
         flow = ""
         if step_type == FLOW_STEP:
-            flow = _get_required_opt_typed("step", name, "flow", block, str)
+            flow = _get_required_opt_typed("node", name, "flow", block, str)
         elif "flow" in block:
             raise ValueError(f"{owner} is a {step_type} step, so it doesn't take a 'flow'")
         routes = block.get("routes", [])
@@ -344,7 +344,7 @@ class TomlParser:
 
     def parse_flow_text(self, name: str, text: str, path: str = "flow") -> FlowConfig:
         """
-        Parse flows/<name>.toml: a [flow] table and [step.<name>] blocks.
+        Parse flows/<name>.toml: a [flow] table and [node.<name>] blocks.
         """
         doc = parse(text).unwrap()
         settings = doc.get("flow", {})
@@ -352,11 +352,18 @@ class TomlParser:
             raise ValueError(f"[flow] in {path} must be a table")
         steps = {}
         for section, blocks in doc.items():
-            if section == "step":
+            if section == "node":
+                if not isinstance(blocks, dict):
+                    raise ValueError(f"{path}: nodes are [node.<name>] blocks")
                 for step_name, block in blocks.items():
                     steps[step_name] = self.parse_step_block(step_name, block)
+            elif section == "step":
+                # Flow files before 0.23 called their nodes steps
+                first = next(iter(blocks), "<name>") if isinstance(blocks, dict) else "<name>"
+                raise ValueError(f"[step.{first}] blocks are now [node.{first}] (Modulus 0.23): run "
+                                 f"`modulus migrate`, or see MIGRATION.md")
             elif section != "flow":
-                _warn_unknown(section, ("flow", "step"), path)
+                _warn_unknown(section, ("flow", "node"), path)
 
         max_rounds = settings.get("max_rounds", DEFAULT_MAX_ROUNDS)
         if isinstance(max_rounds, bool) or not isinstance(max_rounds, int):

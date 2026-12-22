@@ -1,6 +1,6 @@
 # Modulus
 
-Modulus is a declarative framework for building applications out of AI agents. You describe agents, the flows that connect them, and the deployments that put them in front of people, in plain TOML files, one file per agent, flow and deployment. Modulus runs them, serves them, shows you what they're doing, and keeps what they cost under control.
+Modulus is a declarative framework for building applications out of AI agents. You describe agents and the flows that connect them, including how people reach each flow (a terminal chat, a chat page, an HTTP API, Discord), in plain TOML files, one file per agent and flow. Modulus runs them, serves them, shows you what they're doing, and keeps what they cost under control.
 
 It comes with a serious application built entirely from those files: **`modulus`**, a coding agent for your repositories in the terminal, in the style of Claude Code. It's the best demonstration of what the framework can do, and a starting point for your own.
 
@@ -23,13 +23,12 @@ Inspired by infrastructure-as-code tools like Terraform, Modulus brings the same
 
 ## Agent orchestration in Modulus
 
-One model answering one prompt goes a long way, but real work usually needs more: a cheap model to sort requests and a strong one for the hard ones, a draft and a critic, several searches at once, a test suite that decides whether a change is done, a person who approves the risky step. Orchestration is how you put those pieces together. Modulus gives you three building blocks for it, and keeps each one in its own file.
+One model answering one prompt goes a long way, but real work usually needs more: a cheap model to sort requests and a strong one for the hard ones, a draft and a critic, several searches at once, a test suite that decides whether a change is done, a person who approves the risky step. Orchestration is how you put those pieces together. Modulus gives you two building blocks for it, and keeps each one in its own file.
 
 | Building block | What it is | File |
 | --- | --- | --- |
 | **Agent** | A model with a prompt, tools, memory and a budget. Everything it needs is in its file, including its provider and model. | `agents/<name>.toml` |
-| **Flow** | Steps and how work moves between them: agents, nodes that run without a model (HTTP calls, Python functions, templates, files), and other flows. Branches, joins, loops, routes and error handling. | `flows/<name>.toml` |
-| **Deployment** | Flows wired to the outside world: an HTTP API, a chat page, a terminal chat, text and file inputs, console and file outputs. | `deployments/<name>.toml` |
+| **Flow** | Nodes and how work moves between them: agents, nodes that run without a model (HTTP calls, Python functions, templates, files), and other flows. Branches, joins, loops, routes and error handling. Triggers bring work in from a terminal chat, a chat page, an HTTP API or Discord, and replies send the answers back. | `flows/<name>.toml` |
 
 A small but complete example: a researcher drafts, an analyst checks the reasoning, and a verifier sends it back until it's right.
 
@@ -40,15 +39,15 @@ start = "researcher"
 max_rounds = 3                 # the loop runs at most three times
 max_cost = 2.00                # the most one request may spend, across every agent
 
-[step.researcher]
+[node.researcher]
 agent = "researcher"
 next = ["analyst"]
 
-[step.analyst]
+[node.analyst]
 agent = "analyst"
 next = ["verifier"]
 
-[step.verifier]
+[node.verifier]
 agent = "verifier"
 routes = [
     { label = "approved", to = "@exit", when = "The answer is correct and supported by the evidence" },
@@ -60,16 +59,17 @@ routes = [
 
 These are the patterns Modulus is built for. Each is a few lines of TOML, and they combine freely; [the orchestration guide](docs/orchestration.md) walks through each with a complete example.
 
-- **Pipelines.** Steps in a line, each building on the last: extract, then summarize, then format. Nodes that need no model (a template, an HTTP call, a Python function) sit between agents for free.
-- **Fan-out and join.** One step hands its answer to several, which run at the same time, and a later step waits for all of them and gets every answer. Two agents on API models take the time of one.
-- **Critic loops.** A step's answer goes to a reviewer that either approves it or sends it back with what's wrong, until it passes or `max_rounds` runs out. With `keep_context`, the author carries on its own conversation instead of starting over.
+- **Pipelines.** Nodes in a line, each building on the last: extract, then summarize, then format. Nodes that need no model (a template, an HTTP call, a Python function) sit between agents for free.
+- **Fan-out and join.** One node hands its answer to several, which run at the same time, and a later node waits for all of them and gets every answer. Two agents on API models take the time of one.
+- **Critic loops.** A node's answer goes to a reviewer that either approves it or sends it back with what's wrong, until it passes or `max_rounds` runs out. With `keep_context`, the author carries on its own conversation instead of starting over.
 - **Routers.** A cheap agent reads each request and picks the flow that handles it, so simple questions never reach the expensive model. Routes can also be decided without a model, by text or JSON conditions.
 - **A lead and its helpers.** An agent can hand tasks to other agents as tools: a lead on a strong model passes searches and mechanical work to agents on cheaper ones, and keeps its own context for the decisions. Several read-only helpers run in parallel.
-- **Checks without a model.** Python function steps decide what models shouldn't: whether the tests pass, whether the output parses, whether a number is in range. Their answer routes the flow.
+- **Checks without a model.** Python function nodes decide what models shouldn't: whether the tests pass, whether the output parses, whether a number is in range. Their answer routes the flow.
 - **People in the loop.** A tool can stop and ask the person running the request, and wait for the answer: to approve a command, pick an option, or settle something only they know.
 - **Skills.** Instructions an agent loads only when a task needs them, in `SKILL.md` folders: procedures, checklists and scripts that would otherwise bloat every prompt.
-- **Tools from anywhere.** Python functions become tools with a JSON Schema made from their type hints; an MCP server's tools join an agent with one block; HTTP steps call any API.
+- **Tools from anywhere.** Python functions become tools with a JSON Schema made from their type hints; an MCP server's tools join an agent with one block; HTTP nodes call any API.
 - **Memory.** Conversation memory for follow-ups (kept on disk if you like), and vector memory that recalls notes and documents by meaning.
+- **Triggers and replies.** The same work can be reached from the terminal, a chat page, an HTTP API or Discord, each a trigger node in a small flow, and conditions decide which reply nodes an answer goes to.
 
 ### What comes with every application
 
@@ -77,13 +77,13 @@ Whatever you build gets the same machinery:
 
 - **Cost control.** Every model call is priced and charged to a chain of budgets (the agent, the flow, the request, the chat), and any of them can stop the work under it. Model tiers in `[vars]` (`MODEL_CHEAP`, `MODEL_MID`, `MODEL_STRONG`) let one line move every agent to other models.
 - **Reliability.** Retries with backoff, timeouts, error routes, fallback models when a provider is overloaded, loops capped by `max_rounds`, and warnings when an agent goes round in circles.
-- **Visibility.** The terminal chat and the chat page show each step, model turn, tool call and route as it happens, with time, tokens and cost. Every run is kept with its full trace, and can be replayed after a change.
-- **Pausing and resuming.** Runs are checkpointed after every step, so a stopped, failed or interrupted run carries on from where it was.
-- **Fast iteration.** Edit a file and press Apply (or run `modulus apply`): the running deployment reloads in place. The editor's Test pane tries an agent or flow on a message without even that.
-- **Evals.** A file of requests with checks, run through a deployment (in fresh git clones when they change files), scored and compared with the last run, so a prompt change is judged on evidence.
-- **Concurrency.** Steps that don't wait on each other run in parallel, and requests in different conversations don't wait for each other.
+- **Visibility.** The terminal chat and the chat page show each node, model turn, tool call and route as it happens, with time, tokens and cost. Every run is kept with its full trace, and can be replayed after a change.
+- **Pausing and resuming.** Runs are checkpointed after every node, so a stopped, failed or interrupted run carries on from where it was.
+- **Fast iteration.** Edit a file and press Apply (or run `modulus apply`): the running flow reloads in place. The editor's Test pane tries an agent or flow on a message without even that.
+- **Evals.** A file of requests with checks, run through a flow (in fresh git clones when they change files), scored and compared with the last run, so a prompt change is judged on evidence.
+- **Concurrency.** Nodes that don't wait on each other run in parallel, and requests in different conversations don't wait for each other.
 - **A visual editor.** Every file can be edited as a node graph in the browser, without losing comments or formatting.
-- **Scripting.** Any deployment can take one request from the command line (`modulus run <deployment> -p "..."`), print the answer or JSON, and exit, for scripts and CI.
+- **Scripting.** Any flow can take one request from the command line (`modulus run <flow> -p "..."`), print the answer or JSON, and exit, for scripts and CI.
 
 ## Installation
 
@@ -107,21 +107,21 @@ Providers: Anthropic (Claude), OpenAI, Google Gemini (with an AI Studio key, or 
 
 **Code with it.** From inside a repository, `modulus` opens the coding agent. The first time, it creates your home project (`~/.modulus`) and asks which providers to use, where each key is, and which model each tier runs. See [Modulus code](#modulus-code).
 
-**Build with it.** `modulus flow` opens a chat with Modulus Flow. Describe an application ("a science trivia quiz I can chat with") and it writes the agents, flows and deployment into `~/.modulus`, tries them, and fixes what's wrong. Then `modulus run` runs what it made, and `modulus config` opens it as node graphs.
+**Build with it.** `modulus flow` opens a chat with Modulus Flow. Describe an application ("a science trivia quiz I can chat with") and it writes the agents and flows into `~/.modulus`, tries them, and fixes what's wrong. Then `modulus run` runs what it made, and `modulus config` opens it as node graphs.
 
-**Start from an example.** `modulus example research` creates a project in `research/` with the researcher, analyst and verifier loop above, and a deployment that serves it:
+**Start from an example.** `modulus example research` creates a project in `research/` with the researcher, analyst and verifier loop above (`flows/research.toml`), and a flow that serves it over HTTP and a chat page (`flows/app.toml`):
 
 ```bash
 cd research
 export OPENAI_API_KEY=...     # or point the agents at another provider
-modulus run                   # serves port 8080 and opens the chat page
+modulus run app               # serves port 8080 and opens the chat page
 curl -X POST http://localhost:8080/research -H "Content-Type: application/json" \
      -d '{"question": "Why is the sky blue?"}'
 ```
 
 The repository's [`examples/`](examples) folder has a complete project that runs on a local Ollama server: a field assistant with conversation memory, a field guide it searches, and notes it keeps.
 
-**Build by hand.** `modulus new <name>` creates an empty deployment, and `modulus config <name>` opens it in the editor. `modulus verify` checks a project without running anything.
+**Build by hand.** `modulus new <name>` creates an empty flow, and `modulus config <name>` opens it in the editor. `modulus verify` checks a project without running anything.
 
 ## Modulus code
 
@@ -318,15 +318,15 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 
 ### Making it yours
 
-The code agent is files in `~/.modulus`: `agents/code*.toml`, `flows/code.toml`, `deployments/code.toml`, `functions/code.py` (its tools and the flow steps that run without a model) and `prompts/code*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a step to the flow; `modulus config code` opens it all as node graphs. `modulus update` brings the files up to date with a newer Modulus, keeping your `modulus.toml`.
+The code agent is files in `~/.modulus`: `agents/code*.toml`, `flows/coding.toml` (the work), `flows/code.toml` (a terminal chat that runs `coding` and answers), `functions/code.py` (its tools and the flow nodes that run without a model) and `prompts/code*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a node to the flow; `modulus config code` opens it all as node graphs. `modulus update` brings the files up to date with a newer Modulus, keeping your `modulus.toml`.
 
 To judge a change, run the eval before and after: `modulus eval evals/code.toml --runs 3` prints pass rate, time and cost per task, compared with the last run.
 
 ## Modulus Flow
 
-`modulus flow` chats with Modulus Flow, an application that designs, builds and optimizes Modulus applications to run reliably and cheaply. Describe what you want, and it plans, writes the agents, flows, deployment and any Python tools into your home project, and checks its work:
+`modulus flow` chats with Modulus Flow, an application that designs, builds and optimizes Modulus applications to run reliably and cheaply. Describe what you want, and it plans, writes the agents, flows and any Python tools into your home project, and checks its work:
 
-1. It notes the problems the project already has, then writes the application. `create_agent`, `create_flow` and `create_deployment` write whole files from a few arguments, so the model never types boilerplate; agents get a model tier (`cheap`, `mid`, `strong`, or `local` for Ollama), helpers they can hand work to, and a budget.
+1. It notes the problems the project already has, then writes the application. `create_agent` and `create_flow` write whole files from a few arguments (`create_flow` adds a terminal chat, a chat page or an HTTP endpoint, or none for a flow other flows run), so the model never types boilerplate; agents get a model tier (`cheap`, `mid`, `strong`, or `local` for Ollama), helpers they can hand work to, and a budget.
 2. Each file is checked as it's written. Python tools are loaded the way a running agent would load them, so a missing import is caught at once. `try_tool` runs a tool on example arguments, and `try_flow` runs a flow on an example message with real models (at most $0.50 a run).
 3. The project is checked like `modulus verify`, and every tool must have been tried since its last change.
 4. A reviewer reads the application against your request, tries it, and approves it or sends Flow back, up to three rounds.
@@ -340,27 +340,28 @@ Follow-ups build on what it made ("now give it a chat page too"), and everything
 | [Agent orchestration](docs/orchestration.md) | The patterns, each with a complete example: pipelines, fan-out and join, critic loops, routers, leads and helpers, checks without a model, people in the loop, and how to choose. |
 | [Projects](docs/projects.md) | Project layout, the home project, `[vars]` and where values come from, keys and secrets, model tiers, first-run setup questions. |
 | [Agents](docs/agents.md) | Agents, providers, LLMs and fallbacks, costs and budgets, tools (Python functions, MCP servers, other agents), context, compaction. |
-| [Flows](docs/flows.md) | Steps, edges and conditions, routes, loops, parallel steps, failures and retries, flows inside flows, nodes and your own node types. |
-| [Deployments](docs/deployments.md) | Nodes (API, chat page, terminal, text, files), documents, concurrency. |
+| [Flows](docs/flows.md) | Nodes, edges and conditions, routes, loops, parallel nodes, failures and retries, flows inside flows, node types and your own. |
+| [Triggers and replies](docs/triggers.md) | How people reach a flow: the terminal chat, chat page and API, ports, requests, concurrency, writing your own triggers and replies. |
+| [Packs](docs/packs.md) | Installing, using and writing packs of node types, agents and flows. |
 | [Running](docs/running.md) | `modulus run`, one-request mode, the terminal chat and the chat page, watching and stopping requests, pausing and resuming, run history and replay, live updates, evals. |
 | [Memory](docs/memory.md) | Conversation memory and vector memory. |
 | [The editor](docs/editor.md) | Editing projects as node graphs, the Test pane, shortcuts. |
 | [Command line](docs/cli.md) | Every command and option. |
 
-Working on Modulus itself? [AGENTS.md](AGENTS.md) explains how the code is organized, how to test it and the conventions it follows, for people and coding agents alike. [ROADMAP.md](ROADMAP.md) has the open work, with design sketches.
+Upgrading a project from Modulus 0.22 or earlier? [MIGRATION.md](MIGRATION.md) explains what changed and how to move it. Working on Modulus itself? [AGENTS.md](AGENTS.md) explains how the code is organized, how to test it and the conventions it follows, for people and coding agents alike. [ROADMAP.md](ROADMAP.md) has the open work, with design sketches.
 
 ## Design principles
 
 - **Declarative.** Describe what the system is: which agents, how work moves between them, where requests come from. Modulus does the running.
-- **Everything is a file.** Agents, flows and deployments are TOML you can read, diff, review and version. The editor writes the same files, keeping your comments.
-- **Composable.** Any agent can be used in any flow, any flow in another flow, and any flow in any deployment.
+- **Everything is a file.** Agents and flows are TOML you can read, diff, review and version. The editor writes the same files, keeping your comments.
+- **Composable.** Any agent can be used in any flow, and any flow without triggers in another flow, behind as many triggers as you like.
 - **Transparent.** Every step, model call, tool call, route and dollar is visible as it happens and kept afterwards.
 - **Measured.** Costs are tracked and capped, and evals turn "it seems better" into numbers.
 - **Few dependencies.** Plain Python and plain JavaScript: no build step, no framework for the UI, and protocols like MCP spoken directly.
 
 ## Roadmap
 
-- [x] Agents, flows (branches, joins, loops) and deployments as separate files
+- [x] Agents and flows (branches, joins, loops) as separate files, with triggers and replies in flows
 - [x] Providers: Anthropic, OpenAI, Gemini, Vertex AI, Ollama, with fallbacks between them
 - [x] Tools from Python functions, MCP servers and other agents
 - [x] Vector and conversation memory
@@ -373,7 +374,7 @@ Working on Modulus itself? [AGENTS.md](AGENTS.md) explains how the code is organ
 - [x] Evals
 - [x] `modulus` and `modulus flow`, built from all of the above
 - [ ] A repository of nodes and flows to download
-- [ ] Deployment nodes that pull and push data outside Modulus (schedules, webhooks, MQTT)
+- [ ] More triggers and replies that pull and push data outside Modulus (schedules, webhooks, MQTT)
 
 See [ROADMAP.md](ROADMAP.md) for each open item, with design sketches and where to start in the code.
 

@@ -67,12 +67,12 @@ def gated(tmp_path, repo, monkeypatch, _template_home):
     monkeypatch.chdir(home)
     # The flow's worktree is made from the folder modulus was started in
     monkeypatch.setenv("MODULUS_CWD", str(repo))
-    flows, agents, _ = build_flows(load_project(home), ["code"])
+    flows, agents, _ = build_flows(load_project(home), ["coding"])
 
     def script(**replies):
         for name, responses in replies.items():
             agents[name].llm = Scripted(*responses)
-        return flows["code"]
+        return flows["coding"]
     return script, agents
 
 

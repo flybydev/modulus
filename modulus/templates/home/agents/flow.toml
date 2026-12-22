@@ -1,10 +1,10 @@
-# Modulus Flow: describe an application, and it writes the agents, flows, deployment and tools.
-# See prompts/flow.prompt for how it works, and flows/build.toml for the checks around it.
+# Modulus Flow: describe an application, and it writes the agents, flows and tools.
+# See prompts/flow.prompt for how it works, and flows/building.toml for the checks around it.
 [agent]
-description = "Writes agents, flows and deployments into this project from a description, and tries them"
+description = "Writes agents and flows into this project from a description, and tries them"
 prompt = "@file:prompts/flow.prompt"
 llm = "strong"
-tools = ["list_project", "read_file", "search", "create_agent", "create_flow", "create_deployment", "write_file",
+tools = ["list_project", "read_file", "search", "create_agent", "create_flow", "write_file",
          "edit_file", "try_tool", "try_flow", "check_project"]
 memory = ["session"]
 # Reading what exists, then writing several files, trying them and fixing them, takes many tool calls
@@ -69,9 +69,6 @@ function = "functions/flow.create_agent"
 type = "function"
 function = "functions/flow.create_flow"
 
-[tool.create_deployment]
-type = "function"
-function = "functions/flow.create_deployment"
 
 [tool.write_file]
 type = "function"

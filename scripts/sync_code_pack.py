@@ -24,9 +24,9 @@ MANAGED_DIRS = ("agents", "flows", "functions", "prompts", "skills")
 PACK_HEADER = """\
 [pack]
 name = "code"
-version = "0.1.0"
+version = "0.2.0"
 description = "Modulus's coding agent flow, runnable as a subflow on any repository."
-modulus = ">=0.20"
+modulus = ">=0.23"
 
 """
 
@@ -38,8 +38,9 @@ def _expected_files() -> dict[Path, bytes]:
     for p in sorted((HOME_TEMPLATE / "agents").glob("code*.toml")):
         files[Path("agents") / p.name] = p.read_bytes()
 
-    flow = HOME_TEMPLATE / "flows" / "code.toml"
-    files[Path("flows") / "code.toml"] = flow.read_bytes()
+    # The work (code.coding, which other flows run as a node) and its terminal chat (code.code)
+    for name in ("coding.toml", "code.toml"):
+        files[Path("flows") / name] = (HOME_TEMPLATE / "flows" / name).read_bytes()
 
     code_py = HOME_TEMPLATE / "functions" / "code.py"
     files[Path("functions") / "code.py"] = code_py.read_bytes()

@@ -9,7 +9,7 @@
 // fields are input ports; a node has an output port when some field in its file can reference it.
 //
 // Field kinds: string, number, text, bool, enum, list, dict, ref (one name), refs (names), and:
-//   lib     the name of another file in the project (a step's agent, a deployment's flow)
+//   lib     the name of another file in the project (a node's agent, or the flow a flow node runs)
 //   next    a step's unconditional successors: an output port wired to other steps' inputs
 //   routes  a step's conditional successors: one output port per route
 // A ref field's `to` may be one section or a list of them. `hidden` sections aren't drawn on the
@@ -25,13 +25,19 @@ function agentMemories(v) {
   return list.map(n => byName("memory", n)?.values).filter(Boolean);
 }
 
-// A flow step runs an agent, another flow, or a node type: http, function, template, ... and the
-// project's own nodes/<name>/ folders. Each node type's fields come from its node.toml, through the library.
+// A flow node runs an agent, another flow, or a node type: http, function, template, ..., a trigger
+// (where work comes in) or a reply (where a result goes), from Modulus, its bundled packs (terminal,
+// web, api), installed packs and the project's own nodes/<name>/ folders. Each node type's fields
+// come from its node.toml, through the library.
 const AGENT_STEP = "agent";
 const FLOW_STEP = "flow";
 const stepTypeOf = v => (v && typeof v.type === "string" && v.type) || AGENT_STEP;
 const nodeTypes = () => (typeof library !== "undefined" && library.node_types) || [];
 const nodeType = name => nodeTypes().find(t => t.name === name);
+// "agent", "flow", or a node type's kind: "step", "trigger" or "reply"
+const nodeKindOf = v => { const t = stepTypeOf(v); return t === AGENT_STEP || t === FLOW_STEP ? t : (nodeType(t)?.kind || "step"); };
+const isTriggerBlock = b => isStep(b) && nodeKindOf(b.values) === "trigger";
+const isReplyBlock = b => isStep(b) && nodeKindOf(b.values) === "reply";
 
 let stepFieldsCache = { types: null, fields: [] };
 function stepFields() {
@@ -55,8 +61,9 @@ function stepFields() {
     }
   }
   fields.push(
-    { key: "next", kind: "next" },
-    { key: "routes", kind: "routes" },
+    // A reply ends its path; everything else passes its output on
+    { key: "next", kind: "next", show: v => nodeKindOf(v) !== "reply" },
+    { key: "routes", kind: "routes", show: v => nodeKindOf(v) !== "reply" && nodeKindOf(v) !== "trigger" },
     { key: "retries", kind: "number", group: "errors", placeholder: "0", hint: "Run the step again this many times if it fails" },
     { key: "retry_delay", kind: "number", group: "errors", placeholder: "1", hint: "Seconds before the first retry; doubles after each", show: v => v.retries !== undefined },
     { key: "timeout", kind: "number", group: "errors", placeholder: "no limit", hint: "Seconds the step may take" },
@@ -65,19 +72,6 @@ function stepFields() {
   stepFieldsCache = { types, fields };
   return fields;
 }
-
-// Deployment nodes whose output another node can take as its input
-const SOURCES = ["text", "api", "web", "chat", "terminal", "flow", "file"];
-const inputField = (extra = {}) => ({
-  key: "input", kind: "refs", to: SOURCES, scalar: true, required: true,
-  hint: "Each value that arrives here is handled on its own", ...extra,
-});
-
-const webFields = () => [
-  inputField({ label: "response", hint: "The node whose output is the chat's reply" }),
-  { key: "path", kind: "string", placeholder: "/<name>" },
-  { key: "title", kind: "string", placeholder: "Chat" },
-];
 
 const KIND_DEFS = {
   agent: {
@@ -189,8 +183,9 @@ const KIND_DEFS = {
     dir: "flows",
     graph: true,
     schema: {
-      step: {
-        desc: "A step in this flow: an agent, another flow, or a node that runs without a model",
+      // [node.<name>] blocks: agents, subflows, and node types (steps, triggers, replies)
+      node: {
+        desc: "A node in this flow: an agent, another flow, a step without a model, a trigger or a reply",
         // Built on use: node types come from the project (see stepFields)
         get fields() { return stepFields(); },
         defaults: () => ({ agent: "", next: [] }),
@@ -202,89 +197,16 @@ const KIND_DEFS = {
         desc: "Shown when nothing is selected",
         fields: [
           { key: "description", kind: "text", placeholder: "What this flow does" },
-          { key: "start", kind: "refs", to: "step", scalar: true, noPort: true, hint: "Which steps get the flow's input. Leave empty to start at every step nothing leads to" },
+          { key: "start", kind: "refs", to: "node", scalar: true, noPort: true, hint: "Which nodes get the flow's input. Leave empty to start at every node nothing leads to. A flow with triggers starts at them" },
           { key: "max_rounds", kind: "number", placeholder: "3", hint: "How many times each loop may run before the flow stops" },
           { key: "max_cost", kind: "number", placeholder: "2.00", hint: "The most one run may cost, in dollars, across every agent" },
-          { key: "on_max_rounds", kind: "ref", to: "step", noPort: true, hint: "The step that gets the last answer when a loop runs out of rounds (to explain what went wrong). Without one, the flow ends with that answer as it is" },
+          { key: "on_max_rounds", kind: "ref", to: "node", noPort: true, hint: "The node that gets the last answer when a loop runs out of rounds (to explain what went wrong). Without one, the flow ends with that answer as it is" },
+          { key: "sweep_every", kind: "number", placeholder: "30", hint: "With triggers: seconds between looks for waiting runs to resume" },
+          { key: "one_at_a_time", kind: "bool", hint: "With triggers: run one request at a time, whoever sent it" },
+          { key: "keep_runs", kind: "number", placeholder: "200", hint: "With triggers: how many finished runs to keep (0: none)" },
+          { key: "host", kind: "string", placeholder: "0.0.0.0", hint: "With HTTP triggers: the address their servers listen on" },
         ],
         defaults: () => ({}),
-      },
-    },
-  },
-
-  deployment: {
-    label: "Deployment",
-    dir: "deployments",
-    graph: true,
-    schema: {
-      text: {
-        desc: "Text sent through once when the deployment starts",
-        fields: [{ key: "text", kind: "text", required: true, placeholder: "Why is the sky blue?" }],
-        defaults: () => ({ text: "" }),
-      },
-      api: {
-        desc: "An HTTP endpoint: requests go out, responses come back in",
-        fields: [
-          inputField({ label: "response", hint: "The node whose output is sent back as the response" }),
-          { key: "path", kind: "string", placeholder: "/<name>" },
-          { key: "input_schema", kind: "dict", hint: "Documents the request body" },
-          { key: "trace", kind: "bool", hint: "Respond with {output, trace}: what every agent did" },
-        ],
-        defaults: () => ({ input_schema: { message: "string" } }),
-      },
-      web: {
-        desc: "A chat page in the browser, which `modulus run` opens",
-        fields: webFields(),
-        defaults: () => ({}),
-      },
-      // The earlier name of a web node: files that still say [chat.x] open as they are
-      chat: {
-        desc: "A chat page in the browser (the earlier name of a web node)",
-        fields: webFields(),
-        defaults: () => ({}),
-      },
-      terminal: {
-        desc: "A chat in the terminal that `modulus run` starts",
-        fields: [
-          inputField({ label: "response", hint: "The node whose output is the chat's reply" }),
-          { key: "title", kind: "string", placeholder: "Chat" },
-          { key: "undo", kind: "string", placeholder: "functions/file.fn", function_path: true, hint: "A function /undo calls with the time the last request started, to take back what it did (code puts files back)" },
-          { key: "resume_command", kind: "string", placeholder: "modulus run <name> --resume {session}", hint: "Command shown on exit to resume this session ({session} is replaced with the session id)" },
-        ],
-        defaults: () => ({}),
-      },
-      flow: {
-        desc: "Runs a flow",
-        fields: [
-          { key: "flow", kind: "lib", lib: "flow", required: true },
-          inputField(),
-        ],
-        defaults: () => ({ flow: "" }),
-      },
-      console: {
-        desc: "Prints what arrives",
-        fields: [inputField()],
-        defaults: () => ({}),
-      },
-      file: {
-        desc: "Writes what arrives to a file. Without an input, reads the file (text, PDF or .docx) when the deployment starts",
-        fields: [
-          inputField({ required: false, hint: "Leave empty to read the file instead, and send its text on when the deployment starts" }),
-          { key: "path", kind: "string", placeholder: "out/<name>.txt" },
-          { key: "append", kind: "bool" },
-        ],
-        defaults: () => ({ path: "out/answer.md" }),
-      },
-      deployment: {
-        single: true,
-        hidden: true,
-        title: "Deployment settings",
-        desc: "Shown when nothing is selected",
-        fields: [
-          { key: "port", kind: "number", placeholder: "8080", hint: "Where api and web nodes are served" },
-          { key: "host", kind: "string", placeholder: "0.0.0.0" },
-        ],
-        defaults: () => ({ port: { $toml: "8080" } }),
       },
     },
   },

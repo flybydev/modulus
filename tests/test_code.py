@@ -182,12 +182,12 @@ def code_flow(tmp_path, repo, monkeypatch, _template_home):
     home = tmp_path / "home"
     shutil.copytree(_template_home, home)
     monkeypatch.chdir(home)
-    flows, agents, _ = build_flows(load_project(home), ["code"])
+    flows, agents, _ = build_flows(load_project(home), ["coding"])
 
     def script(**replies):
         for name, responses in replies.items():
             agents[name].llm = ScriptedLLM(*responses)
-        return flows["code"]
+        return flows["coding"]
     return script, agents
 
 

@@ -305,7 +305,7 @@ function botMessage(m) {
   } else if (r.error) {
     el.append(h("div", { class: "msg-error" }, r.error));
   } else if (r.output == null) {
-    el.append(h("div", { class: "msg-error" }, "Nothing is connected back to this chat node, so there's no answer. Connect a flow's output to it in the deployment."));
+    el.append(h("div", { class: "msg-error" }, "Nothing answered this chat. Add a web.reply node where the flow's answer is ready."));
   } else if (r.output === "") {
     el.append(h("div", { class: "msg-empty" }, "The flow answered with nothing. Open the trace to see what each step did."));
   } else {

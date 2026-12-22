@@ -8,13 +8,13 @@ on_max_rounds = "give_up"
 max_cost = 8.0
 
 # The problems the project already had, so only the ones Flow causes count
-[step.baseline]
+[node.baseline]
 type = "function"
 function = "functions/flow.baseline"
 timeout = 300
 next = ["flow"]
 
-[step.flow]
+[node.flow]
 agent = "flow"
 # Sent back, it carries on its own conversation rather than starting over
 keep_context = true
@@ -22,7 +22,7 @@ next = ["check"]
 
 # Checks the project like `modulus verify`, and that every tool written was tried; JSON with "ok": true
 # when nothing new is wrong
-[step.check]
+[node.check]
 type = "function"
 function = "functions/flow.check"
 timeout = 300
@@ -32,19 +32,19 @@ next = [
 ]
 
 # Reads the application against the request (and can try it) before it's reported
-[step.review]
+[node.review]
 agent = "flow_review"
 routes = [
     { label = "approved", to = "done", when = "It does what was asked, robustly enough to use" },
     { label = "revise", to = "flow", when = "Something asked for is missing or wrong, or it would break or cost far too much in use" },
 ]
 
-[step.done]
+[node.done]
 type = "template"
 template = "{from.flow}"
 
 # Reached when Flow is sent back too often: its summary, and what's still wrong
-[step.give_up]
+[node.give_up]
 type = "template"
 template = """{from.flow}
 

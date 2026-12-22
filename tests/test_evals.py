@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Evals (modulus.core.evals, `modulus eval`): cases run through a deployment, in fresh clones when they
+Evals (modulus.core.evals, `modulus eval`): cases run through a flow, in fresh clones when they
 change files, checked, saved and compared with the last run.
 """
 import json
@@ -36,22 +36,23 @@ def test_eval_files_with_problems_are_refused_with_the_fix(tmp_path):
             load_eval(write(tmp_path / "e.toml", text))
         return str(e.value)
 
-    assert "name the deployment" in problem('[[case]]\ninput = "hi"\nexpect_contains = ["x"]\n')
-    assert "has no cases" in problem('deployment = "d"\n')
-    assert "checks nothing" in problem('deployment = "d"\n[[case]]\ninput = "hi"\n')
-    assert "has no input" in problem('deployment = "d"\n[[case]]\nexpect_contains = ["x"]\n')
-    assert "needs a git repository" in problem('deployment = "d"\nworkspace = "clone"\nrepo = "nowhere"\n'
+    assert "name the flow" in problem('[[case]]\ninput = "hi"\nexpect_contains = ["x"]\n')
+    assert 'write flow = "d"' in problem('deployment = "d"\n[[case]]\ninput = "hi"\nexpect_contains = ["x"]\n')
+    assert "has no cases" in problem('flow = "d"\n')
+    assert "checks nothing" in problem('flow = "d"\n[[case]]\ninput = "hi"\n')
+    assert "has no input" in problem('flow = "d"\n[[case]]\nexpect_contains = ["x"]\n')
+    assert "needs a git repository" in problem('flow = "d"\nworkspace = "clone"\nrepo = "nowhere"\n'
                                                '[[case]]\ninput = "hi"\ncheck = "true"\n')
-    assert 'needs workspace = "clone"' in problem('deployment = "d"\n[[case]]\ninput = "hi"\ncheck = "true"\n'
+    assert 'needs workspace = "clone"' in problem('flow = "d"\n[[case]]\ninput = "hi"\ncheck = "true"\n'
                                                   'setup = [{ file = "a", old = "b", new = "c" }]\n')
-    assert "repeat" in problem('deployment = "d"\n[[case]]\nname = "a"\ninput = "x"\ncheck = "true"\n'
+    assert "repeat" in problem('flow = "d"\n[[case]]\nname = "a"\ninput = "x"\ncheck = "true"\n'
                                '[[case]]\nname = "a"\ninput = "y"\ncheck = "true"\n')
 
 
 def test_a_case_runs_in_a_fresh_clone_with_its_setup_and_its_check(tmp_path, monkeypatch):
     repo = repository(tmp_path)
     spec = load_eval(write(tmp_path / "evals" / "calc.toml", f'''
-deployment = "code"
+flow = "code"
 workspace = "clone"
 repo = "{repo}"
 
@@ -97,7 +98,7 @@ expect_contains = ["adds", ["numbers", "values"]]
 def test_failed_checks_and_errors_say_what_went_wrong(tmp_path):
     repo = repository(tmp_path)
     spec = load_eval(write(tmp_path / "e.toml", f'''
-deployment = "d"
+flow = "d"
 workspace = "clone"
 repo = "{repo}"
 
@@ -131,7 +132,7 @@ expect_contains = ["x"]
 
 
 def test_results_are_saved_and_compared_with_the_last_run(tmp_path):
-    spec = load_eval(write(tmp_path / "e.toml", 'deployment = "d"\n[[case]]\nname = "a"\ninput = "x"\n'
+    spec = load_eval(write(tmp_path / "e.toml", 'flow = "d"\n[[case]]\nname = "a"\ninput = "x"\n'
                                                 'expect_contains = ["yes"]\n'))
     first = run_eval(spec, lambda d, t, m: {"response": "no", "cost": 0.5, "trace": []})
     first["started"] -= 60
@@ -143,7 +144,7 @@ def test_results_are_saved_and_compared_with_the_last_run(tmp_path):
     row = compare(second, previous)[0]
     assert row["before"]["passed"] == 0 and row["now"]["passed"] == 1 and row["now"]["cost"] == 0.25
     # A run of one case leaves the other cases' last results as they were
-    two = load_eval(write(tmp_path / "e.toml", 'deployment = "d"\n[[case]]\nname = "a"\ninput = "x"\n'
+    two = load_eval(write(tmp_path / "e.toml", 'flow = "d"\n[[case]]\nname = "a"\ninput = "x"\n'
                                                'expect_contains = ["yes"]\n[[case]]\nname = "b"\ninput = "y"\n'
                                                'expect_contains = ["yes"]\n'))
     second["started"] -= 30
@@ -159,8 +160,9 @@ def test_results_are_saved_and_compared_with_the_last_run(tmp_path):
 
 PROJECT = {
     "modulus.toml": "",
-    "flows/echo.toml": '[step.say]\ntype = "template"\ntemplate = "You said: {input}"\n',
-    "deployments/echo.toml": '[deployment]\n\n[terminal.chat]\ninput = "f"\n\n[flow.f]\nflow = "echo"\ninput = "chat"\n',
+    "flows/echo.toml": '[node.say]\ntype = "template"\ntemplate = "You said: {input}"\n',
+    "flows/app.toml": '[node.chat]\ntype = "terminal.chat"\nnext = ["f"]\n\n[node.f]\nflow = "echo"\nnext = ["answer"]\n\n'
+                      '[node.answer]\ntype = "terminal.reply"\n',
 }
 
 
@@ -168,7 +170,7 @@ def test_cases_run_through_a_real_deployment(tmp_path, monkeypatch):
     for path, text in PROJECT.items():
         write(tmp_path / path, text)
     monkeypatch.chdir(tmp_path)
-    spec = load_eval(write(tmp_path / "echo.toml", 'deployment = "echo"\n[[case]]\nname = "repeat"\n'
+    spec = load_eval(write(tmp_path / "echo.toml", 'flow = "app"\n[[case]]\nname = "repeat"\n'
                                                    'input = "hello"\nexpect_contains = ["You said: hello"]\n'))
     result = run_eval(spec, deployment_runner(tmp_path))["results"][0]
     assert result["passed"] and result["answer"] == "You said: hello" and result["run_id"]
@@ -179,7 +181,7 @@ def test_the_eval_command_prints_json_and_saves_results(tmp_path, monkeypatch, c
 
     for path, text in PROJECT.items():
         write(tmp_path / path, text)
-    write(tmp_path / "work" / "echo.toml", 'deployment = "echo"\n[[case]]\nname = "repeat"\ninput = "hi"\n'
+    write(tmp_path / "work" / "echo.toml", 'flow = "app"\n[[case]]\nname = "repeat"\ninput = "hi"\n'
                                            'expect_contains = ["You said: hi"]\n')
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path / "work"))
@@ -197,13 +199,13 @@ def test_max_changed_lines_expect_tool_and_answers(tmp_path):
     repo = repository(tmp_path)
     # Validation
     with pytest.raises(EvalError, match="non-negative integer"):
-        load_eval(write(tmp_path / "bad1.toml", f'deployment = "d"\nworkspace = "clone"\nrepo = "{repo}"\n'
+        load_eval(write(tmp_path / "bad1.toml", f'flow = "d"\nworkspace = "clone"\nrepo = "{repo}"\n'
                                                 '[[case]]\ninput = "x"\nmax_changed_lines = -1\n'))
     with pytest.raises(EvalError, match='needs workspace = "clone"'):
-        load_eval(write(tmp_path / "bad2.toml", 'deployment = "d"\n[[case]]\ninput = "x"\nmax_changed_lines = 2\n'))
+        load_eval(write(tmp_path / "bad2.toml", 'flow = "d"\n[[case]]\ninput = "x"\nmax_changed_lines = 2\n'))
 
     spec = load_eval(write(tmp_path / "e.toml", f'''
-deployment = "d"
+flow = "d"
 workspace = "clone"
 repo = "{repo}"
 

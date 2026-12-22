@@ -10,11 +10,11 @@ PROJECT = """# ============================
 # Modulus project
 # ============================
 #   agents/        one file per agent: its prompt, LLM, tools and memory
-#   flows/         how agents pass work to each other
-#   deployments/   how flows are reached: API endpoints, chat pages, text inputs and outputs
+#   flows/         how agents pass work to each other, and how people reach them: a flow's
+#                  triggers (chat pages, API endpoints, a terminal chat) and replies
 #
 #   modulus config   edit everything as node graphs
-#   modulus run      run deployments/default.toml
+#   modulus run app  serve flows/app.toml
 
 # ----------------------------
 # [vars]
@@ -50,15 +50,15 @@ description = "Research a question until the verifier approves the answer"
 start = "researcher"
 max_rounds = 3
 
-[step.researcher]
+[node.researcher]
 agent = "researcher"
 next = ["analyst"]
 
-[step.analyst]
+[node.analyst]
 agent = "analyst"
 next = ["verifier"]
 
-[step.verifier]
+[node.verifier]
 agent = "verifier"
 routes = [
     { label = "approved", to = "@exit", when = "The answer is correct, complete and supported by the evidence" },
@@ -66,25 +66,36 @@ routes = [
 ]
 """
 
-DEPLOYMENT = """[deployment]
-port = 8080
+APP = """# How people reach the research flow: an HTTP endpoint and a chat page, both on port 8080.
+# Each request runs flows/research.toml, and the answer goes back to whichever sent it.
+[flow]
+description = "Research questions over HTTP or on a chat page"
 
 # POST /research {"question": "..."} runs the flow and responds with its answer
-[api.ask]
+[node.ask]
+type = "api.request"
 path = "/research"
-input = "research"
+port = 8080
 input_schema = { question = "string" }
+next = ["research"]
 
-# A chat page at http://localhost:8080/chat, opened by `modulus run`
-[web.chat]
+# A chat page at http://localhost:8080/chat, opened by `modulus run app`
+[node.chat]
+type = "web.chat"
 path = "/chat"
-input = "research"
+port = 8080
 title = "Research"
+next = ["research"]
 
-# The flow. Each request from either of its inputs runs it, and the answer goes back to whichever sent it
-[flow.research]
+[node.research]
 flow = "research"
-input = ["ask", "chat"]
+next = ["ask_reply", "chat_reply"]
+
+[node.ask_reply]
+type = "api.response"
+
+[node.chat_reply]
+type = "web.reply"
 """
 
 FUNCTION = """from modulus.core.resources.tool import function
@@ -150,7 +161,7 @@ def create_example(directory: str):
     files = {
         "modulus.toml": PROJECT,
         "flows/research.toml": FLOW,
-        "deployments/default.toml": DEPLOYMENT,
+        "flows/app.toml": APP,
         "functions/foo.py": FUNCTION,
     }
     for name, (description, temperature) in AGENTS.items():
@@ -160,8 +171,8 @@ def create_example(directory: str):
     for path, text in files.items():
         _write(os.path.join(directory, path), text)
     print(f"Created a Modulus project in {os.path.abspath(directory)}")
-    print("  modulus config   edit agents, flows and deployments")
-    print("  modulus run      serve deployments/default.toml (needs OPENAI_API_KEY)")
+    print("  modulus config   edit agents and flows")
+    print("  modulus run app  serve flows/app.toml (needs OPENAI_API_KEY)")
 
 
 # The files the home project is created with, and `modulus update` refreshes: Modulus Flow and code
@@ -272,6 +283,11 @@ def _fill_gcp_project(path: Path) -> str | None:
 
 # Superseded home-template files removed on update or migration from older installs
 _RETIRED_HOME_FILES = (
+    # 0.23: deployments are gone; flows/code.toml and flows/flow.toml chat in the terminal, and the
+    # work they run is flows/coding.toml and flows/building.toml
+    "deployments/code.toml",
+    "deployments/flow.toml",
+    "flows/build.toml",
     "deployments/builder.toml",
     "agents/builder.toml",
     "agents/builder_review.toml",
@@ -426,7 +442,8 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
             replace = update or (
                 migrating
                 and (
-                    rel in ("flows/build.toml", "flows/code.toml", "functions/code.py")
+                    rel in ("flows/building.toml", "flows/coding.toml", "flows/code.toml", "flows/flow.toml",
+                            "functions/code.py")
                     or rel.startswith("functions/code_tools/")
                 )
             )

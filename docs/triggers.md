@@ -1,0 +1,215 @@
+# Triggers and replies: how people reach a flow
+
+A flow does its work when something sends it some. Two kinds of node connect a flow to the people and services that use it:
+
+- A **trigger** node is where work comes in: a chat in the terminal, a chat page in the browser, a JSON endpoint, a Discord command. Each message or request it gets starts a run of the flow.
+- A **reply** node is where an answer goes out: back to the terminal or the chat page, as the response to the request, into a Discord thread. A reply is an ordinary node, reached by `next` and `routes` like any other, so conditions can decide where an answer goes.
+
+A flow with triggers is an application: `modulus run <flow>` serves it (see [Running](running.md)). A flow without triggers is reusable work that other flows run as a node, or that takes one request from the command line with `modulus run <flow> -p "..."`.
+
+```toml
+# flows/app.toml: the research flow over HTTP and on a chat page, both on port 8080
+[flow]
+description = "Research questions over HTTP or on a chat page"
+
+# POST /research {"question": "..."} runs the flow and responds with its answer
+[node.ask]
+type = "api.request"
+path = "/research"
+port = 8080
+input_schema = { question = "string" }
+next = ["research"]
+
+# A chat page at http://localhost:8080/chat
+[node.chat]
+type = "web.chat"
+path = "/chat"
+port = 8080
+title = "Research"
+next = ["research"]
+
+# The work itself: flows/research.toml, which has no triggers
+[node.research]
+flow = "research"
+next = ["ask_reply", "chat_reply"]
+
+[node.ask_reply]
+type = "api.response"
+
+[node.chat_reply]
+type = "web.reply"
+```
+
+This is the project `modulus example` creates. A request to `/research` runs `research` and the answer reaches both replies, but each reply only answers runs its own trigger started: `api.response` answers the HTTP request, and `web.reply` the chat page. Keeping the work in its own flow (`research`) and the way people reach it in another (`app`) means the work can be reused anywhere, and tried with `modulus run research -p "..."`.
+
+## Triggers
+
+- A flow with triggers starts at its triggers, so it has no `start` setting. Each run starts at the trigger that got the request and goes to the nodes that trigger leads to; the flow's other triggers aren't part of that run.
+- A trigger needs `next` (or `routes`): somewhere for the work to go. Nothing may lead into a trigger.
+- At most one trigger in a flow may take over the terminal (`terminal.chat` does).
+- A flow with triggers can't run as a node of another flow. Put the work in a flow without triggers, and run that one from both.
+- A chat trigger (`terminal.chat`, `web.chat`, `api.request`) waits for its answer, so a reply of its own pack (`terminal.reply`, `web.reply`, `api.response`) must be reachable from it; `modulus verify` reports one that can't reach any.
+
+### Ports
+
+Every trigger that serves HTTP has a `port`, the port its server listens on. Triggers with the same port share one server, on different paths; triggers on different ports get separate servers. Any trigger may set `port`, whether its node type lists the setting or not, and `modulus verify` asks for one on every trigger that serves HTTP. Two flows running at the same time can't use the same port.
+
+### Flow settings for triggers
+
+These `[flow]` settings only matter for a flow with triggers:
+
+| Setting | |
+| --- | --- |
+| `host` | The address its servers listen on (default `0.0.0.0`). |
+| `one_at_a_time` | `true` makes every request wait for the one before, for function tools that keep state of their own. |
+| `keep_runs` | Finished runs kept as history (default 200; `0` keeps none). See [Running: run history](running.md#run-history). |
+| `sweep_every` | Seconds between background sweeps that resume runs waiting on a free node lock or on the monthly budget (default 30). |
+
+## Replies
+
+A reply sends what reaches it where it publishes, and ends its path: it has no `next` or `routes`. Since it's an ordinary node, a flow can send its answer to one place or another depending on what happened:
+
+```toml
+# flows/support.toml (needs the discord pack: `modulus install discord`)
+[node.chat]
+type = "terminal.chat"
+next = ["triage"]
+
+[node.triage]
+agent = "triage"
+next = [
+    "answer",                                                       # always
+    { to = "team", if = { json = "severity", op = ">=", value = 4 } },   # and serious problems
+]
+
+# Serious problems also go to the team's Discord channel
+[node.team]
+type = "discord.thread"
+channel = "@env:DISCORD_TEAM_CHANNEL"
+
+[node.answer]
+type = "terminal.reply"
+```
+
+A reply of a chat's pack answers only runs that pack's trigger started: a `web.reply` doesn't answer a terminal chat's run. A reply from another pack publishes where its own settings say (a Discord pack's `channel`, say), or wherever the run's trigger recorded (a Discord thread).
+
+With `modulus run <flow> -p "..."`, replies send nothing: what would have been sent is the answer printed.
+
+## Bundled packs
+
+Three packs come with Modulus, so their node types work without installing anything:
+
+| Node type | Kind | Settings | |
+| --- | --- | --- | --- |
+| `terminal.chat` | trigger | `title`, `undo`, `resume_command` | A chat in the terminal `modulus run` runs in; each message starts a run. |
+| `terminal.reply` | reply | | The chat's answer. |
+| `terminal.print` | reply | | Prints what reaches it in the terminal, as `[<node>] <text>`. |
+| `web.chat` | trigger | `path`, `port`, `title` | A chat page in the browser; each message starts a run. |
+| `web.reply` | reply | | The chat page's answer. |
+| `api.request` | trigger | `path`, `port`, `input_schema`, `trace` | A JSON endpoint (`POST <path>`); each request starts a run. |
+| `api.response` | reply | | The response to the request. |
+
+`path` defaults to `/<node name>`. A terminal chat's `undo` names a function (`"functions/<file>.<fn>"`) that `/undo` and `/rewind` call with the time the last request started, to take back what it did; the code agent's puts changed files back. Agents with conversation memory forget the exchange either way. `resume_command` is the command shown when you leave the chat, to carry the session on (`{session}` is replaced with its id).
+
+An `api.request` with `trace = true` responds with `{"output": ..., "trace": [what every node did]}`. `input_schema` documents the request body.
+
+### Requests
+
+A request body becomes the run's input like this: a plain-text body is used as it is, a JSON body with one string field becomes that string, and any other JSON body is passed on as JSON. A `session_id` field is taken out first and selects the conversation, for agents with conversation memory.
+
+```bash
+curl -X POST http://localhost:8080/research -H "Content-Type: application/json" \
+     -d '{"question": "Why is the sky blue?", "session_id": "operator-1"}'
+```
+
+A `web.chat` path answers `POST` requests like an `api.request` too, and with `"stream": true` it answers with one JSON object per line as the flow runs (see [Running: the chat page](running.md#the-chat-page)).
+
+### Concurrency
+
+Requests in different conversations run at the same time, so two people chatting don't wait for each other: each node runs its own copy of its agent. Requests in one conversation take turns, so a follow-up sees the answer before it, and requests without a `session_id` take turns with each other. `one_at_a_time = true` under `[flow]` makes every request wait for the one before.
+
+## Writing a trigger or reply node type
+
+A project can define its own triggers and replies under `nodes/<type>/`, with `kind = "trigger"` or `kind = "reply"` in `node.toml`, and an installed pack can ship them (named `<pack>.<type>`). See [Packs](packs.md) for the node type format.
+
+**A trigger** defines, in `node.py`, either or both of:
+
+- `routes(config, ctx)`, returning `(method, path, handler)` tuples served at `/hooks/<node name><path>` on the node's `port`. Each handler receives an `HttpRequest` (`method`, `path`, `headers`, `query`, `body`, `json()`) and returns an `HttpResponse(status, body, headers)`, or a dict, string or bytes.
+- `run(config, ctx)`, which takes over the terminal. A flow can have only one such trigger.
+
+`ctx.start_run(text, reply_to=..., session_id=..., max_cost=...)` starts a run in the background and returns its id at once. `reply_to` is any small JSON value saying where the run came from (a channel, a thread); it's saved with the run, so a resumed run keeps it, and nodes see it as `ctx.reply_to` and in templates as `{reply_to.<key>}`. `ctx.runs()` lists recent runs (`id`, `status`, `step`, `reply_to`, `cost`, `wait` and more), `ctx.stop(run_id)` stops one, and `ctx.resume_waiting(wait_key, answer)` answers a run waiting on a question (below).
+
+The trigger also holds the conversation with whoever started a run. These are optional:
+
+| Function | Called when |
+| --- | --- |
+| `ask(reply_to, question, choices, wait_key, config, ctx)` | A tool asks the person something (`ask_user`). |
+| `progress(reply_to, event, config, ctx)` | The run makes progress: a node starts or finishes, a tool is called. |
+| `failed(reply_to, error, config, ctx)` | The run fails. |
+| `notify(reply_to, text, config, ctx)` | Modulus has a notice for the person, such as a monthly budget warning or a run paused on the budget. Without `notify`, the notice is printed as `[modulus] warning: ...`. |
+
+**A reply** defines `send(reply_to, message, config, ctx)`. `reply_to` is what the run's trigger set (`None` for runs of the bundled chats). `ctx.answer(text)` answers the person waiting on the run's connection (the terminal chat, the chat page, an API request), and does nothing for a run nobody waits on. Both kinds may define `check(config)`, returning a list of problems for `modulus verify`.
+
+```toml
+# nodes/inbox/node.toml
+[node]
+name = "inbox"
+kind = "trigger"
+```
+
+```python
+# nodes/inbox/node.py
+from modulus.core.nodes import HttpResponse
+
+def routes(config, ctx):
+    def handle(req):
+        data = req.json()
+        run_id = ctx.start_run(data["text"], reply_to={"channel": data["channel"]})
+        return HttpResponse(202, {"run_id": run_id})
+    return [("POST", "/events", handle)]
+
+def failed(reply_to, error, config, ctx):
+    ctx.log(f"run for {reply_to['channel']} failed: {error}")
+```
+
+```toml
+# nodes/outbox/node.toml
+[node]
+name = "outbox"
+kind = "reply"
+```
+
+```python
+# nodes/outbox/node.py
+def send(reply_to, message, config, ctx):
+    ctx.log(f"-> {reply_to['channel']}: {message}")
+```
+
+```toml
+# flows/events.toml
+[node.inbox]
+type = "inbox"
+port = 8080              # POST http://localhost:8080/hooks/inbox/events
+next = ["worker"]
+
+[node.worker]
+flow = "worker"          # flows/worker.toml, a flow without triggers
+next = ["reply"]
+
+[node.reply]
+type = "outbox"
+```
+
+### Asking and waiting
+
+A tool can call `ask_user(question, choices)` (from `modulus.core.resources.human`) during a run a trigger started, without holding a thread while it waits for the answer:
+
+- When `ask_user` is called and no live asker such as the terminal chat is there, Modulus makes a random `wait_key`, calls the trigger's `ask(...)`, records the wait on the run, saves the agent's pending tool call, and stops the run with status `"waiting"`.
+- When the person answers, even after a restart, the trigger calls `ctx.resume_waiting(wait_key, answer)` from one of its routes. That claims the waiting run, clears the wait, and resumes the run in the background with `answer` as the result of the pending `ask_user` call. Unknown or already answered keys raise `KeyError`.
+- Waiting runs appear in `ctx.runs()` with status `"waiting"`, and `ctx.stop(run_id)` cancels one. Without a trigger that defines `ask()`, `ask_user` raises `NoOneToAsk`, which the agent sees as a tool error.
+
+The [Discord pack](../nodes/discord/README.md) is a complete example: a trigger that serves Discord's interactions endpoint and holds the conversation in a thread per run, and a reply that posts the answer there.
+
+## Documents
+
+To process a document, read it in the flow: a `read_file` node (see [Flows: node types](flows.md#node-types)) after a trigger, or straight from the command line with `modulus run <flow> -p "..."` and the text piped in. For other ways of working with documents, see [Agents: working with documents](agents.md#working-with-documents).

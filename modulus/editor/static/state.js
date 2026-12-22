@@ -20,6 +20,11 @@ function useKind(kind) {
   COLUMNS = KIND_DEFS[kind].columns || [];
 }
 
+// A flow file's nodes are [node.<name>] blocks (only flow files have them).
+const STEP = "node";
+const isStepSection = section => KIND === "flow" && section === STEP;
+const isStep = b => !!b && isStepSection(b.section);
+
 const NODE_W = 256;
 const COL_GAP = 104;
 const ROW_GAP = 28;
@@ -91,7 +96,7 @@ const isHidden = section => !!SCHEMA[section]?.hidden;
 // ---------- values ----------
 
 const isNum = v => v !== null && typeof v === "object" && !Array.isArray(v) && "$toml" in v;
-const typeColor = section => `var(--c-${KIND === "deployment" && section === "flow" ? "dflow" : section})`;
+const typeColor = section => `var(--c-${isStepSection(section) ? "step" : section})`;
 const keyOf = b => `${b.section}.${b.name}`;
 const clone = v => JSON.parse(JSON.stringify(v));
 
@@ -104,10 +109,10 @@ function refTarget(f, name) {
   for (const sec of targetsOf(f)) { const b = byName(sec, name); if (b) return b; }
   return null;
 }
-// Blocks drawn on the canvas ([flow] and [deployment] settings live in the inspector instead)
+// Blocks drawn on the canvas ([flow] settings live in the inspector instead)
 const visibleBlocks = () => blocks.filter(b => !isHidden(b.section));
 // Deployment node names are shared by every node section, since inputs refer to nodes by name alone
-const nameScope = section => KIND === "deployment" ? SECTIONS.filter(sec => !isSingle(sec)) : [section];
+const nameScope = section => [section];
 const nameTaken = (section, name) => nameScope(section).some(sec => byName(sec, name));
 
 // A step's `next` entries as in the file: step names, or { to, if = {...} } / { to, else = true }

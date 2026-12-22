@@ -5,7 +5,7 @@
 """
 Reads and writes the project's TOML files for the node editor, one block at a time.
 
-The editor works with a list of blocks ([llm.qwen], [step.verifier], [agent], ...). Writing a new
+The editor works with a list of blocks ([llm.qwen], [node.verifier], [agent], ...). Writing a new
 list back is done as a line-level patch of the original file rather than a fresh dump, so
 comments, banners, blank lines and key order survive: a block's header is only rewritten when
 it is renamed, and a block's body is only re-rendered (through tomlkit, which keeps inline
@@ -25,14 +25,12 @@ from tomlkit.exceptions import ParseError
 # Sections the editor manages in each kind of file, in the order new sections are placed in it
 KIND_SECTIONS = {
     "agent": ("agent", "provider", "llm", "embedding", "memory", "tool"),
-    "flow": ("flow", "step"),
-    # "chat" is the earlier name of "web", kept so older files open
-    "deployment": ("deployment", "text", "api", "web", "chat", "terminal", "flow", "console", "file"),
+    "flow": ("flow", "node"),
     "project": ("vars",),
 }
 # Sections that are a single table ([agent], [flow], [vars]) rather than named blocks ([llm.qwen]).
 # Their block's name is the section's own name.
-SINGLETONS = {"agent": {"agent"}, "flow": {"flow"}, "deployment": {"deployment"}, "project": {"vars"}}
+SINGLETONS = {"agent": {"agent"}, "flow": {"flow"}, "project": {"vars"}}
 
 BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -128,7 +126,7 @@ def find_blocks(lines: list[str], kind: str) -> list[Block]:
         if key is None:
             continue
 
-        # The block runs until the next header that isn't one of its own sub-tables ([step.s.x])
+        # The block runs until the next header that isn't one of its own sub-tables ([node.s.x])
         boundary = len(lines)
         for nxt in header_lines[idx + 1:]:
             if headers[nxt][:len(headers[h])] != headers[h]:
@@ -400,3 +398,21 @@ def update_table(text: str, section: str, values: dict[str, Any]) -> str:
         lines.extend(new_lines)
 
     return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def rename_tables(text: str, old: str, new: str) -> str:
+    """
+    Rename every table whose header starts with `old` ([old.x], [old.x.y], [[old.x]]) to start with
+    `new` instead, leaving everything else as it is (`modulus migrate`: [step.x] is now [node.x]).
+    """
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        double = stripped.startswith("[[")
+        path = _header_path(stripped[1:-1]) if double and stripped.endswith("]]") else _header_path(line)
+        if path and path[0] == old:
+            indent = line[:len(line) - len(line.lstrip())]
+            header = header_text([new] + path[1:])
+            comment = line.split("]", 2 if double else 1)[-1] if "#" in line.split("]")[-1] else ""
+            lines[i] = indent + ("[" + header + "]" if double else header) + comment
+    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")

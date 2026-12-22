@@ -32,6 +32,8 @@
   --c-agent: #4d8a2f;
   --c-step: #4d8a2f;
   --c-node: #3a7d99;
+  --c-trigger: #b36b1e;
+  --c-reply: #7a5cb8;
   --c-error: #c4453f;
   --c-dflow: #c0466b;
   --c-text: #8a6d3b;
@@ -75,6 +77,8 @@
     --c-agent: #82ba62;
     --c-step: #82ba62;
     --c-node: #6cb0cc;
+    --c-trigger: #e0a057;
+    --c-reply: #a98ee0;
     --c-error: #ec5d61;
     --c-dflow: #e26b8e;
     --c-text: #c9a86a;
@@ -907,6 +911,11 @@ button.issue:hover { background: var(--hover); color: var(--text); }
 .row.error-row .row-key { color: var(--text-3); }
 .row.error-row .row-val.dim { color: var(--text-3); }
 .node.node-step .node-kind { color: var(--c-node); }
+.node.trigger .node-kind { color: var(--c-trigger); }
+.node.reply .node-kind { color: var(--c-reply); }
+.node .open-flow { margin-left: auto; font: inherit; font-size: 11px; padding: 1px 6px; border-radius: 4px;
+  border: 1px solid var(--line-3); background: transparent; color: inherit; cursor: pointer; }
+.node .open-flow:hover { background: var(--line); }
 .edge-insp .cond-grid { display: grid; grid-template-columns: 1fr 72px 1fr; gap: 6px; }
 .edge-label {
   font: 10.5px var(--mono);

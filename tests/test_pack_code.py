@@ -39,7 +39,7 @@ def app_project(tmp_path, monkeypatch, repo):
     (root / "modulus.toml").write_text(f'[vars]\nPRODUCT_DIR = "{repo}"\nCODE_APPROVALS = "allow"\n')
     (root / "flows").mkdir()
     (root / "flows/own.toml").write_text(
-        '[flow]\nstart = "build"\n\n[step.build]\nflow = "code.code"\nworkspace = "@var:PRODUCT_DIR"\n')
+        '[flow]\nstart = "build"\n\n[node.build]\nflow = "code.coding"\nworkspace = "@var:PRODUCT_DIR"\n')
     monkeypatch.chdir(root)
     monkeypatch.setenv("MODULUS_REGISTRY", str(REPO_ROOT / "nodes"))
     # The product, not the app, is what the code flow works on

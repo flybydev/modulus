@@ -1,5 +1,5 @@
 [flow]
 description = "Ask the field assistant"
 
-[step.assistant]
+[node.assistant]
 agent = "assistant"

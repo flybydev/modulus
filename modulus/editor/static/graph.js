@@ -30,17 +30,17 @@ function edges() {
         });
       });
     }
-    if (b.section === "step") {
+    if (isStep(b)) {
       nextEntries(b).forEach((entry, i) => {
-        const dst = edgeTo(entry) && byName("step", edgeTo(entry));
+        const dst = edgeTo(entry) && byName(STEP, edgeTo(entry));
         if (dst) list.push({ id: `${b.id}.next.${i}>${dst.id}`, from: b, fromPort: "next", to: dst, toPort: "@in", index: i, kind: "next",
                              label: edgeLabel(entry), cond: !!edgeLabel(entry) });
       });
       const onError = b.values.on_error;
-      const errorDst = typeof onError === "string" && onError !== EXIT && byName("step", onError);
+      const errorDst = typeof onError === "string" && onError !== EXIT && byName(STEP, onError);
       if (errorDst) list.push({ id: `${b.id}.error>${errorDst.id}`, from: b, fromPort: "error", to: errorDst, toPort: "@in", kind: "error", label: "error" });
       stepRoutes(b).forEach((r, i) => {
-        const dst = r.to !== EXIT && byName("step", r.to);
+        const dst = r.to !== EXIT && byName(STEP, r.to);
         if (dst) list.push({ id: `${b.id}.route.${i}>${dst.id}`, from: b, fromPort: `route:${i}`, to: dst, toPort: "@in", index: i, kind: "route", label: r.label });
       });
     }
@@ -51,21 +51,22 @@ function edges() {
 
 // Steps the flow's input goes to: [flow] start, or every step nothing leads to
 function flowStarts() {
+  // A flow with triggers starts at them
+  const triggers = blocks.filter(b => isTriggerBlock(b)).map(b => b.name);
+  if (triggers.length) return triggers;
   const settings = byName("flow", "flow");
   const start = settings ? refNames(settings, fieldOf("flow", "start")) : [];
   if (start.length) return start;
-  const targets = new Set([...blocks.filter(b => b.section === "step").flatMap(b => [...stepNext(b), ...stepRoutes(b).map(r => r.to), b.values.on_error]),
+  const targets = new Set([...blocks.filter(b => isStep(b)).flatMap(b => [...stepNext(b), ...stepRoutes(b).map(r => r.to), b.values.on_error]),
                            settings?.values.on_max_rounds]);
-  return blocks.filter(b => b.section === "step" && !targets.has(b.name)).map(b => b.name);
+  return blocks.filter(b => isStep(b) && !targets.has(b.name)).map(b => b.name);
 }
 
-// Flag the edges that close a loop (they lead back to a node that's still upstream), as the runtime
-// does. In a deployment, wires into api, web and terminal nodes carry responses back, so they count as loops.
+// Flag the edges that close a loop (they lead back to a node that's still upstream), as the runtime does.
 function markLoops(list) {
-  if (KIND !== "flow" && KIND !== "deployment") return;
+  if (KIND !== "flow") return;
   const out = new Map();
   for (const e of list) {
-    if (KIND === "deployment" && ["api", "web", "chat", "terminal"].includes(e.to.section)) { e.loop = true; continue; }
     if (!out.has(e.from.id)) out.set(e.from.id, []);
     out.get(e.from.id).push(e);
   }
@@ -79,7 +80,7 @@ function markLoops(list) {
     }
     state.set(b.id, 2);
   };
-  const roots = KIND === "flow" ? flowStarts().map(n => byName("step", n)).filter(Boolean) : blocks.filter(b => SOURCES.includes(b.section) && b.section !== "flow");
+  const roots = flowStarts().map(n => byName(STEP, n)).filter(Boolean);
   for (const b of [...roots, ...visibleBlocks()]) if (!state.has(b.id)) visit(b);
 }
 
@@ -103,18 +104,18 @@ function problems() {
         out.push({ id: b.id, text: `${keyOf(b)}: ${f.key} is required` });
       }
     }
-    if (b.section === "step") {
-      for (const name of stepNext(b)) if (!byName("step", name)) out.push({ id: b.id, text: `${keyOf(b)}: next points to a step “${name}” that doesn't exist` });
+    if (isStep(b)) {
+      for (const name of stepNext(b)) if (!byName(STEP, name)) out.push({ id: b.id, text: `${keyOf(b)}: next points to a step “${name}” that doesn't exist` });
       for (const r of stepRoutes(b)) {
-        if (r.to !== EXIT && !byName("step", r.to)) out.push({ id: b.id, text: `${keyOf(b)}: route “${r.label}” leads nowhere` });
+        if (r.to !== EXIT && !byName(STEP, r.to)) out.push({ id: b.id, text: `${keyOf(b)}: route “${r.label}” leads nowhere` });
       }
       if (stepRoutes(b).length === 1) out.push({ id: b.id, text: `${keyOf(b)}: add a second route to choose between, or use next` });
       const onError = b.values.on_error;
-      if (typeof onError === "string" && onError !== EXIT && !byName("step", onError)) out.push({ id: b.id, text: `${keyOf(b)}: on_error points to a step “${onError}” that doesn't exist` });
+      if (typeof onError === "string" && onError !== EXIT && !byName(STEP, onError)) out.push({ id: b.id, text: `${keyOf(b)}: on_error points to a step “${onError}” that doesn't exist` });
       if (!isAgentStep(b) && stepTypeOf(b.values) !== FLOW_STEP && !nodeType(stepTypeOf(b.values))) out.push({ id: b.id, text: `${keyOf(b)}: there's no node type “${stepTypeOf(b.values)}”` });
     }
   }
-  if (KIND === "flow" && blocks.some(b => b.section === "step") && !flowStarts().length) {
+  if (KIND === "flow" && blocks.some(b => isStep(b)) && !flowStarts().length) {
     out.push({ id: null, text: "Every step has another leading into it: mark one as the start" });
   }
   return out;
@@ -163,7 +164,7 @@ function changed({ inspector = false, layout = false } = {}) {
 
 // ---------- mutations ----------
 
-// Single-table sections ([flow], [deployment]) may not be in the file yet: the inspector edits a
+// Single-table sections ([flow], [agent]) may not be in the file yet: the inspector edits a
 // stand-in block that joins the file on its first change
 function settingsBlock(section) {
   return byName(section, section) || { id: -1, section, name: section, orig: null, values: {}, x: null, y: null, standIn: true };
@@ -196,7 +197,7 @@ function renameBlock(b, name) {
       if (f.kind === "refs" && Array.isArray(v)) other.values[f.key] = v.map(x => x === pre + old || x === old ? pre + name : x);
       if (f.kind === "refs" && f.scalar && v === old) other.values[f.key] = name;
     }
-    if (b.section === "step" && other.section === "step") {
+    if (isStep(b) && isStep(other)) {
       if (stepNext(other).includes(old)) other.values.next = nextEntries(other).map(x => edgeTo(x) !== old ? x : typeof x === "string" ? name : { ...x, to: name });
       if (other.values.on_error === old) other.values.on_error = name;
       if (stepRoutes(other).some(r => r.to === old)) other.values.routes = stepRoutes(other).map(r => r.to === old ? { ...r, to: name } : r);
@@ -217,7 +218,8 @@ function writeRefs(b, field, list) {
 // Can output port `fromPort` of `from` be wired to input port `toPort` of `to`?
 function canLink(from, fromPort, to, toPort) {
   if (from === to) return false;
-  if (toPort === "@in") return to.section === "step" && from.section === "step" && fromPort !== "@self";
+  // Nothing leads into a trigger, and a reply ends its path
+  if (toPort === "@in") return isStep(to) && isStep(from) && fromPort !== "@self" && !isTriggerBlock(to) && !isReplyBlock(from);
   const f = fieldOf(to.section, toPort);
   return fromPort === "@self" && !!f && isRefField(f) && targetsOf(f).includes(from.section);
 }
@@ -300,7 +302,7 @@ function addBlock(section, at, connectFrom, { values: preset, name } = {}) {
   at = freeSpot(at);
   let values = { ...SCHEMA[section].defaults(), ...(preset || {}) };
   // A node step names its type first, and has no agent
-  if (section === "step" && stepTypeOf(values) !== AGENT_STEP) { delete values.agent; values = { type: values.type, ...values }; }
+  if (isStepSection(section) && stepTypeOf(values) !== AGENT_STEP) { delete values.agent; values = { type: values.type, ...values }; }
   // Pre-fill single references when there's exactly one sensible choice
   for (const f of fieldsOf(section)) {
     if (f.kind !== "ref" || !isRequired(f, values) || values[f.key]) continue;
@@ -321,11 +323,11 @@ function addBlock(section, at, connectFrom, { values: preset, name } = {}) {
       if (port === "@self") {
         const f = fieldsOf(section).find(f => isRefField(f) && targetsOf(f).includes(node.section));
         if (f) quiet(() => link(node, "@self", b, f.key));
-      } else if (section === "step") {
+      } else if (isStepSection(section)) {
         quiet(() => link(node, port, b, "@in"));
       }
     } else if (port === "@in") {
-      if (section === "step") quiet(() => link(b, "next", node, "@in"));
+      if (isStepSection(section)) quiet(() => link(b, "next", node, "@in"));
     } else {
       quiet(() => link(b, "@self", node, port));
     }
@@ -437,18 +439,18 @@ function insertBlocks(items, at) {
       if (f.kind === "ref") { if (names.length) b.values[f.key] = pre + names[0]; else if (b.values[f.key] !== undefined) delete b.values[f.key]; }
       else if (b.values[f.key] !== undefined) writeRefs(b, f, names.map(n => pre + n));
     }
-    if (b.section === "step") {
+    if (isStep(b)) {
       if (b.values.next !== undefined) {
         b.values.next = nextEntries(b).map(x => {
-          const to = edgeTo(x) && resolve(["step"], edgeTo(x));
+          const to = edgeTo(x) && resolve([STEP], edgeTo(x));
           return !to ? null : typeof x === "string" ? to : { ...x, to };
         }).filter(Boolean);
       }
       if (typeof b.values.on_error === "string" && b.values.on_error !== EXIT) {
-        const to = resolve(["step"], b.values.on_error);
+        const to = resolve([STEP], b.values.on_error);
         if (to) b.values.on_error = to; else delete b.values.on_error;
       }
-      if (b.values.routes !== undefined) b.values.routes = stepRoutes(b).map(r => r.to === EXIT ? r : { ...r, to: resolve(["step"], r.to) || EXIT });
+      if (b.values.routes !== undefined) b.values.routes = stepRoutes(b).map(r => r.to === EXIT ? r : { ...r, to: resolve([STEP], r.to) || EXIT });
     }
   }
   ui.selected = new Set(added.map(b => b.id));

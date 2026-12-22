@@ -1,0 +1,5 @@
+[pack]
+name = "api"
+version = "0.1.0"
+description = "A JSON endpoint: each request starts a run, and the response is what reaches its reply."
+modulus = ">=0.23"

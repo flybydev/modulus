@@ -23,12 +23,25 @@ from tests.fakes import ScriptedLLM, tool_call
 SOURCE_TOML = """
 [node]
 name = "inbox"
-kind = "source"
+kind = "trigger"
 version = "0.1.0"
 description = "Takes messages and answers over HTTP"
 """
 
 SOURCE_PY = """
+import json
+
+
+def _write(ctx, entry):
+    with open(ctx.path("outbox.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\\n")
+
+
+def ask(reply_to, question, choices, wait_key, config, ctx):
+    _write(ctx, {"kind": "ask", "reply_to": reply_to, "question": question, "choices": choices,
+                 "wait_key": wait_key})
+
+
 def routes(config, ctx):
     def post(request):
         body = request.json()
@@ -52,7 +65,7 @@ def routes(config, ctx):
 SINK_TOML = """
 [node]
 name = "outbox"
-kind = "sink"
+kind = "reply"
 version = "0.1.0"
 description = "Writes what it gets to outbox.jsonl"
 """
@@ -69,10 +82,6 @@ def _write(ctx, entry):
 def send(reply_to, message, config, ctx):
     _write(ctx, {"kind": "send", "reply_to": reply_to, "message": message})
 
-
-def ask(reply_to, question, choices, wait_key, config, ctx):
-    _write(ctx, {"kind": "ask", "reply_to": reply_to, "question": question, "choices": choices,
-                 "wait_key": wait_key})
 """
 
 TOOLS_PY = """
@@ -105,23 +114,22 @@ FLOW_TOML = """
 [flow]
 start = "helper"
 
-[step.helper]
+[node.helper]
 agent = "helper"
 """
 
-DEPLOYMENT_TOML = """
-[deployment]
-port = 8766
-
+MAIN_FLOW_TOML = """
 [node.inbox]
 type = "inbox"
+port = 8766
+next = ["paint"]
 
-[flow.paint]
-input = "inbox"
+[node.paint]
+flow = "paint"
+next = ["outbox"]
 
 [node.outbox]
 type = "outbox"
-input = "paint"
 """
 
 
@@ -141,7 +149,7 @@ def project(tmp_path, monkeypatch):
         "functions/tools.py": TOOLS_PY,
         "agents/helper.toml": AGENT_TOML,
         "flows/paint.toml": FLOW_TOML,
-        "deployments/main.toml": DEPLOYMENT_TOML,
+        "flows/main.toml": MAIN_FLOW_TOML,
     })
     monkeypatch.chdir(tmp_path)
     return tmp_path
@@ -153,7 +161,7 @@ def _serve(root: Path, *responses):
 
     from modulus.core.resources.runtime import build_app
     project = load_project(root)
-    config = project.deployment("main")
+    config = project.flow_service("main")
     flows, agents, memories = build_flows(project, project.deployment_flows(config))
     agents["helper"].llm = ScriptedLLM(*responses)
     deployment = Deployment(config, flows, memories, root=root, vars=project.vars.values)
@@ -187,7 +195,7 @@ def _start(client, text="paint it", chat="c1") -> str:
     return client.post("/hooks/inbox/messages", json={"text": text, "chat": chat}).json()["accepted"]
 
 
-def test_a_question_goes_out_through_the_sink_and_the_run_waits_without_running(project):
+def test_a_question_goes_out_through_the_trigger_and_the_run_waits_without_running(project):
     deployment, llm, client = _serve(project, tool_call("ask", question="Which color?"), "Painted it blue")
     run_id = _start(client)
     asked = _asked(project)
@@ -254,8 +262,8 @@ def test_waiting_runs_are_listed_but_not_resumed_without_an_answer(project):
     assert any(r["id"] == run_id and r["status"] == "waiting" for r in listed)
 
 
-def test_without_a_sink_that_can_ask_the_agent_hears_no_one_is_there(project):
-    (project / "nodes/outbox/node.py").write_text(SINK_PY.split("\n\ndef ask")[0] + "\n")
+def test_without_a_trigger_that_can_ask_the_agent_hears_no_one_is_there(project):
+    (project / "nodes/inbox/node.py").write_text(SOURCE_PY.replace("def ask(", "def _not_asking("))
     deployment, llm, client = _serve(project, tool_call("ask", question="Which color?"), "I'll pick blue myself")
     run_id = _start(client)
     assert _sent(project)[0]["message"] == "I'll pick blue myself"

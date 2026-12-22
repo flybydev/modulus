@@ -32,7 +32,7 @@ def run(input, config, ctx):
 INBOX_NODE_TOML = """
 [node]
 name = "inbox"
-kind = "source"
+kind = "trigger"
 version = "{version}"
 description = "Takes messages"
 """
@@ -120,22 +120,20 @@ def test_a_pack_node_type_is_named_with_the_pack(registry, project):
     from modulus.core.verify import verify_project
     _cli("install", "greet")
     (project / "flows").mkdir()
-    (project / "flows/hi.toml").write_text('[flow]\nstart = "say"\n\n[step.say]\ntype = "greet.hello"\n')
+    (project / "flows/hi.toml").write_text('[flow]\nstart = "say"\n\n[node.say]\ntype = "greet.hello"\n')
     loaded = load_project(project)
     assert verify_project(loaded) == []
     flows, _, _ = build_flows(loaded, ["hi"])
     assert flows["hi"].run("there").output == "hello 0.2.0 there"
 
 
-def test_a_pack_source_node_can_be_a_deployment_node(registry, project):
+def test_a_pack_trigger_can_start_a_flow(registry, project):
     from modulus.core.project import load_project
     from modulus.core.verify import verify_project
     _cli("install", "greet")
     (project / "flows").mkdir()
-    (project / "flows/hi.toml").write_text('[flow]\nstart = "say"\n\n[step.say]\ntype = "greet.hello"\n')
-    (project / "deployments").mkdir()
-    (project / "deployments/main.toml").write_text(
-        '[deployment]\nport = 8769\n\n[node.inbox]\ntype = "greet.inbox"\n\n[flow.hi]\ninput = "inbox"\n')
+    (project / "flows/hi.toml").write_text('[node.inbox]\ntype = "greet.inbox"\nport = 8769\nnext = ["say"]\n\n'
+                                           '[node.say]\ntype = "greet.hello"\n')
     assert verify_project(load_project(project)) == []
 
 

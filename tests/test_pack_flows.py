@@ -74,15 +74,15 @@ def finish(text, ctx):
 [flow]
 start = "say"
 
-[step.say]
+[node.say]
 agent = "greeter"
 next = ["check"]
 
-[step.check]
+[node.check]
 agent = "checker"
 next = ["wrap"]
 
-[step.wrap]
+[node.wrap]
 type = "function"
 function = "functions/tools.finish"
 """,
@@ -107,8 +107,8 @@ def _project(root: Path, modulus_toml: str = "[vars]\n") -> Path:
         # The project's own agent with the same bare name as one of the pack's
         "agents/greeter.toml": '[agent]\nllm = "m"\n\n[provider.local]\ntype = "ollama"\n\n'
                                '[llm.m]\nprovider = "local"\nmodel = "project-model"\n',
-        "flows/main.toml": '[flow]\nstart = "inner"\n\n[step.inner]\nflow = "helper.greet"\nnext = ["mine"]\n\n'
-                           '[step.mine]\nagent = "greeter"\n',
+        "flows/main.toml": '[flow]\nstart = "inner"\n\n[node.inner]\nflow = "helper.greet"\nnext = ["mine"]\n\n'
+                           '[node.mine]\nagent = "greeter"\n',
     }
     for name, text in files.items():
         path = root / name
@@ -164,15 +164,15 @@ def test_pack_var_defaults_apply_and_the_project_overrides_them(tmp_path, monkey
     assert agents["helper.greeter"].llm.get_model() == "project-choice"
 
 
-def test_a_pack_flow_can_be_a_deployments_flow(project):
-    (project / "deployments").mkdir()
-    (project / "deployments/main.toml").write_text(
-        '[deployment]\nport = 8771\n\n[api.ask]\npath = "/ask"\ninput = "greet"\n\n'
-        '[flow.greet]\nflow = "helper.greet"\ninput = "ask"\n')
+def test_a_pack_flow_can_run_in_a_served_flow(project):
+    (project / "flows").mkdir(exist_ok=True)
+    (project / "flows/main.toml").write_text(
+        '[node.ask]\ntype = "api.request"\npath = "/ask"\nport = 8771\nnext = ["greet"]\n\n'
+        '[node.greet]\nflow = "helper.greet"\nnext = ["answer"]\n\n[node.answer]\ntype = "api.response"\n')
     loaded = load_project(project)
     from modulus.core.verify import verify_project
     assert verify_project(loaded) == []
-    config = loaded.deployment("main")
+    config = loaded.flow_service("main")
     assert "helper.greet" in loaded.deployment_flows(config)
     assert {"helper.greeter", "helper.checker"} <= set(loaded.flow_agents(loaded.deployment_flows(config)))
 

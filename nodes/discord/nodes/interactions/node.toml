@@ -1,6 +1,6 @@
 [node]
 name = "interactions"
-kind = "source"
+kind = "trigger"
 version = "0.1.0"
 description = "Receive Discord slash commands, message commands, buttons and modals over HTTP interactions."
 label = "Discord Interactions"
@@ -35,3 +35,24 @@ key = "status_commands"
 kind = "bool"
 default = true
 hint = "Enable /status and /cancel commands."
+
+[[field]]
+key = "port"
+kind = "number"
+required = true
+placeholder = "8790"
+hint = "The port its server listens on; Discord's Interactions Endpoint URL is https://<host>/hooks/<node>/interactions."
+
+[[field]]
+key = "progress"
+kind = "enum"
+options = ["none", "milestones", "all"]
+default = "milestones"
+hint = "How much progress to post in the thread: none, milestones (top-level steps), or all (also tool calls)."
+
+[[field]]
+key = "mention_on_question"
+kind = "bool"
+default = true
+hint = "Mention the person who started the run when asking a question."
+

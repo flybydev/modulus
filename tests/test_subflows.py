@@ -16,17 +16,17 @@ from tests.fakes import ScriptedLLM
 from tests.test_flow import AGENT, agents, last_input, project_problems
 
 ROUTER = '''
-[step.router]
+[node.router]
 agent = "router"
 routes = [
     { label = "ask", to = "ask", when = "A question about the code" },
     { label = "code", to = "code", when = "A change to the code" },
 ]
 
-[step.ask]
+[node.ask]
 flow = "ask"
 
-[step.code]
+[node.code]
 flow = "code"
 '''
 
@@ -44,8 +44,8 @@ def router_flows(router_reply):
                   reviewer=["Looks good"])
     return build({
         "assistant": ROUTER,
-        "ask": '[step.explainer]\nagent = "explainer"',
-        "code": '[step.coder]\nagent = "coder"\nnext = ["reviewer"]\n[step.reviewer]\nagent = "reviewer"',
+        "ask": '[node.explainer]\nagent = "explainer"',
+        "code": '[node.coder]\nagent = "coder"\nnext = ["reviewer"]\n[node.reviewer]\nagent = "reviewer"',
     }, team), team
 
 
@@ -78,8 +78,8 @@ def test_input_template_chooses_what_the_flow_gets():
     team = agents(router=["noted\nROUTE: code"], coder=["done"], reviewer=["ok"], explainer=[])
     flows = build({
         "assistant": ROUTER.replace('flow = "code"', 'flow = "code"\ninput = "Task: {request}"'),
-        "ask": '[step.explainer]\nagent = "explainer"',
-        "code": '[step.coder]\nagent = "coder"\nnext = ["reviewer"]\n[step.reviewer]\nagent = "reviewer"',
+        "ask": '[node.explainer]\nagent = "explainer"',
+        "code": '[node.coder]\nagent = "coder"\nnext = ["reviewer"]\n[node.reviewer]\nagent = "reviewer"',
     }, team)
     flows["assistant"].run("add median")
     assert last_input(team["coder"]) == "Task: add median"
@@ -105,8 +105,8 @@ def test_a_failing_flow_fails_its_step_which_can_handle_it():
     team["coder"].llm.chat = lambda *a, **k: (_ for _ in ()).throw(ConnectionError("model is down"))
     flows = build({
         "assistant": ROUTER.replace('flow = "code"', 'flow = "code"\non_error = "@exit"'),
-        "ask": '[step.x]\nagent = "router"',
-        "code": '[step.coder]\nagent = "coder"',
+        "ask": '[node.x]\nagent = "router"',
+        "code": '[node.coder]\nagent = "coder"',
     }, team)
     result = flows["assistant"].run("add median")
     assert result.output.startswith("Step 'code' failed: Step 'coder' of flow 'code' failed")
@@ -136,18 +136,18 @@ def test_stopping_stops_the_flow_inside_a_flow_step():
 
 def test_flows_that_run_each_other_stop_instead_of_recursing_forever():
     team = agents()
-    flows = build({"a": '[step.b]\nflow = "b"', "b": '[step.a]\nflow = "a"'}, team)
+    flows = build({"a": '[node.b]\nflow = "b"', "b": '[node.a]\nflow = "a"'}, team)
     with pytest.raises(FlowError, match="nested more than"):
         flows["a"].run("hi")
 
 
 @pytest.mark.parametrize("flows, message", [
-    ({"f": '[step.a]\nflow = "ghost"'}, "runs flow 'ghost', which doesn't exist"),
-    ({"f": '[step.a]\nflow = "g"', "g": '[step.b]\nflow = "f"'}, "leads back here (f → g → f)"),
-    ({"f": '[step.a]\nflow = "f"'}, "leads back here (f → f)"),
-    ({"f": '[step.a]\nflow = "g"\ninput = "{nope}"', "g": '[step.b]\nagent = "x"'}, "unknown placeholder {nope}"),
-    ({"f": '[step.a]\nflow = "g"\nurl = "x"', "g": '[step.b]\nagent = "x"'}, "has 'url', which a flow step doesn't take"),
-    ({"f": '[step.a]\nagent = "x"\nflow = "g"', "g": '[step.b]\nagent = "x"'}, "both 'agent' and 'flow'"),
+    ({"f": '[node.a]\nflow = "ghost"'}, "runs flow 'ghost', which doesn't exist"),
+    ({"f": '[node.a]\nflow = "g"', "g": '[node.b]\nflow = "f"'}, "leads back here (f → g → f)"),
+    ({"f": '[node.a]\nflow = "f"'}, "leads back here (f → f)"),
+    ({"f": '[node.a]\nflow = "g"\ninput = "{nope}"', "g": '[node.b]\nagent = "x"'}, "unknown placeholder {nope}"),
+    ({"f": '[node.a]\nflow = "g"\nurl = "x"', "g": '[node.b]\nagent = "x"'}, "has 'url', which a flow node doesn't take"),
+    ({"f": '[node.a]\nagent = "x"\nflow = "g"', "g": '[node.b]\nagent = "x"'}, "both 'agent' and 'flow'"),
 ])
 def test_verify_flow_step_problems(tmp_path, flows, message):
     files = {"agents/x.toml": AGENT, **{f"flows/{n}.toml": t for n, t in flows.items()}}
@@ -155,7 +155,7 @@ def test_verify_flow_step_problems(tmp_path, flows, message):
     assert any(message in p for p in problems), problems
 
 
-def test_a_deployment_builds_the_flows_its_flows_run(tmp_path, monkeypatch):
+def test_a_served_flow_builds_the_flows_its_nodes_run(tmp_path, monkeypatch):
     from modulus.core.build import build_flows
     from modulus.core.live import used_files
     from modulus.core.project import load_project
@@ -163,16 +163,18 @@ def test_a_deployment_builds_the_flows_its_flows_run(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     files = {
         "agents/x.toml": AGENT, "agents/y.toml": AGENT,
-        "flows/top.toml": '[step.r]\nagent = "x"\nnext = ["c"]\n[step.c]\nflow = "inner"',
-        "flows/inner.toml": '[step.y]\nagent = "y"',
-        "deployments/default.toml": '[deployment]\nport = 9\n[chat.c]\ninput = "top"\n[flow.top]\ninput = "c"',
+        "flows/top.toml": '[node.r]\nagent = "x"\nnext = ["c"]\n[node.c]\nflow = "inner"',
+        "flows/inner.toml": '[node.y]\nagent = "y"',
+        "flows/app.toml": '[node.c]\ntype = "web.chat"\nport = 9\nnext = ["top"]\n[node.top]\nflow = "top"\n'
+                          'next = ["r"]\n[node.r]\ntype = "web.reply"',
     }
     assert project_problems(tmp_path, files) == []
     project = load_project(tmp_path)
-    config = project.deployment()
-    assert project.deployment_flows(config) == ["top", "inner"]
-    assert project.flow_agents(["top"]) == ["x", "y"]
-    assert "flows/inner.toml" in used_files(project, config) and "agents/y.toml" in used_files(project, config)
+    config = project.flow_service("app")
+    assert project.deployment_flows(config) == ["app@c", "top", "inner"]
+    assert project.flow_agents(["app"]) == ["x", "y"]
+    used = used_files(project, config)
+    assert {"flows/app.toml", "flows/inner.toml", "agents/y.toml"} <= set(used)
     flows, agents_, _ = build_flows(project, ["top"])
     assert set(flows) == {"top", "inner"} and set(agents_) == {"x", "y"}
     assert flows["top"].flows["inner"] is flows["inner"]

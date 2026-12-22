@@ -119,19 +119,19 @@ def test_fan_out_waits_for_every_branch_before_joining():
 
 def test_a_gate_that_can_send_branches_back_still_waits_for_all_of_them():
     text = '''
-[step.plan]
+[node.plan]
 agent = "plan"
 next = ["a", "b", "c"]
-[step.a]
+[node.a]
 agent = "a"
 next = ["gate"]
-[step.b]
+[node.b]
 agent = "b"
 next = ["gate"]
-[step.c]
+[node.c]
 agent = "c"
 next = ["gate"]
-[step.gate]
+[node.gate]
 agent = "gate"
 routes = [{ label = "ok", to = "@exit", when = "x" }, { label = "a", to = "a", when = "y" },
           { label = "b", to = "b", when = "y" }, { label = "c", to = "c", when = "y" }]
@@ -171,11 +171,11 @@ def test_flow_file_parses_routes_and_start():
 start = "researcher"
 max_rounds = 4
 
-[step.researcher]
+[node.researcher]
 agent = "researcher"
 next = "analyst"
 
-[step.verifier]
+[node.verifier]
 agent = "verifier"
 routes = [
     { label = "approved", to = "@exit", when = "good" },
@@ -306,35 +306,23 @@ def test_example_creates_a_valid_project(tmp_path, monkeypatch):
     project = load_project(".")
     assert verify_project(project) == []
     assert set(project.agents) == {"researcher", "analyst", "verifier"}
-    assert project.deployment().name == "default"
+    from modulus.cli.pick import runnable_flows
+    assert runnable_flows(project) == ["app"] and project.flow_triggers("app") == ["ask", "chat"]
 
 
 @pytest.mark.parametrize("flow, message", [
-    ('[step.a]\nagent = "ghost"', "uses agent 'ghost'"),
-    ('[step.a]\nagent = "x"\nnext = ["b"]\n[step.b]\nagent = "x"\nnext = ["a"]', "set 'start'"),
-    ('[step.a]\nagent = "x"\n[step.b]\nagent = "x"\nroutes = [{ label = "l", to = "a" }, { label = "m", to = "@exit" }]\n'
+    ('[node.a]\nagent = "ghost"', "uses agent 'ghost'"),
+    ('[node.a]\nagent = "x"\nnext = ["b"]\n[node.b]\nagent = "x"\nnext = ["a"]', "set 'start'"),
+    ('[node.a]\nagent = "x"\n[node.b]\nagent = "x"\nroutes = [{ label = "l", to = "a" }, { label = "m", to = "@exit" }]\n'
      '[flow]\nstart = "a"', "never reached"),
-    ('[step.a]\nagent = "x"\nroutes = [{ label = "l", to = "nope" }, { label = "m", to = "@exit" }]', "doesn't exist"),
-    ('[step.a]\nagent = "x"\nnext = ["a"]\nroutes = [{ label = "l", to = "@exit" }, { label = "m", to = "@exit" }]',
+    ('[node.a]\nagent = "x"\nroutes = [{ label = "l", to = "nope" }, { label = "m", to = "@exit" }]', "doesn't exist"),
+    ('[node.a]\nagent = "x"\nnext = ["a"]\nroutes = [{ label = "l", to = "@exit" }, { label = "m", to = "@exit" }]',
      "both 'next' and 'routes'"),
-    ('[step.a]\nagent = "x"\nroutes = [{ label = "l", to = "@exit", regex = "(" }, { label = "m", to = "@exit" }]',
+    ('[node.a]\nagent = "x"\nroutes = [{ label = "l", to = "@exit", regex = "(" }, { label = "m", to = "@exit" }]',
      "invalid regex"),
 ])
 def test_verify_flow_problems(tmp_path, flow, message):
     problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": flow})
-    assert any(message in p for p in problems), problems
-
-
-@pytest.mark.parametrize("deployment, message", [
-    ('[api.ask]\ninput = "f"\n[flow.f]\ninput = "q"\n[text.q]\ntext = "hi"', "never respond"),
-    ('[deployment]\nport = 1\n[console.out]\ninput = "nope"', "isn't a node"),
-    ('[api.ask]\ninput = "f"\n[flow.f]\ninput = "ask"', "Set a port"),
-    ('[deployment]\nport = 1\n[flow.g]\ninput = "q"\n[text.q]\ntext = "x"', "flow 'g', which doesn't exist"),
-    ('[deployment]\nport = 1\n[flow.f]\ninput = "f2"\n[flow.f2]\nflow = "f"\ninput = "f"', "feeds back into itself"),
-])
-def test_verify_deployment_problems(tmp_path, deployment, message):
-    problems = project_problems(tmp_path, {
-        "agents/x.toml": AGENT, "flows/f.toml": '[step.a]\nagent = "x"', "deployments/d.toml": deployment})
     assert any(message in p for p in problems), problems
 
 
@@ -418,10 +406,10 @@ def test_run_refuses_a_deployment_with_problems(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     create_example(".")
     (tmp_path / "flows/research.toml").write_text('[flow]\ndescription = ""\n')
-    (tmp_path / "flows/unused.toml").write_text('[step.a]\nagent = "ghost"\n')   # not in the deployment: ignored
+    (tmp_path / "flows/unused.toml").write_text('[node.a]\nagent = "ghost"\n')   # not in the deployment: ignored
     assert run(open_browser=False, pull=False) is False
     out = capsys.readouterr().out
-    assert "flows/research.toml: The flow has no steps yet" in out and "unused" not in out
+    assert "flows/research.toml: The flow has no nodes yet" in out and "unused" not in out
 
 
 class ThinkingLLM:
@@ -475,14 +463,6 @@ def test_a_reply_cut_off_by_max_tokens_is_flagged():
     agent = Agent("verifier", ThinkingLLM("thinking for a long time", "", stop_reason="max_tokens"))
     result = Flow(FlowConfig("f", steps={"v": StepConfig("v", "verifier")}), {"verifier": agent}).run("q")
     assert result.trace[0]["truncated"] is True
-
-
-def test_verify_flags_deployments_sharing_a_port(tmp_path):
-    chat = '[deployment]\nport = 8080\n[chat.c]\ninput = "f"\n[flow.f]\ninput = "c"'
-    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": '[step.a]\nagent = "x"',
-                                           "deployments/a.toml": chat, "deployments/b.toml": chat})
-    assert problems == ["deployments/b.toml: port 8080 is also used by deployment a; "
-                        "modulus run starts every deployment, so give it another port"]
 
 
 def test_one_chat_page_reaches_every_running_deployment():
@@ -633,7 +613,7 @@ def test_requests_in_different_conversations_run_at_the_same_time(tmp_path):
     parser = TomlParser()
     llm = ConcurrencyLLM(*["ok"] * 6)
     team = {"a": Agent("a", llm)}
-    flows = {"f": Flow(parser.parse_flow_text("f", '[step.a]\nagent = "a"'), team)}
+    flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), team)}
     config = parser.parse_deployment_text("d", '[terminal.chat]\ninput = "f"\n[flow.f]\ninput = "chat"')
     deployment = Deployment(config, flows, root=tmp_path)
 
@@ -658,14 +638,14 @@ def test_requests_in_different_conversations_run_at_the_same_time(tmp_path):
 
 def test_flow_isolation_worktree_parsing():
     parser = TomlParser()
-    cfg = parser.parse_flow_text("f", '[flow]\nisolation = "worktree"\n[step.a]\nagent = "a"')
+    cfg = parser.parse_flow_text("f", '[flow]\nisolation = "worktree"\n[node.a]\nagent = "a"')
     assert cfg.isolation == "worktree"
 
-    cfg_none = parser.parse_flow_text("f", '[step.a]\nagent = "a"')
+    cfg_none = parser.parse_flow_text("f", '[node.a]\nagent = "a"')
     assert cfg_none.isolation is None
 
     with pytest.raises(ValueError, match="isolation"):
-        parser.parse_flow_text("f", '[flow]\nisolation = "invalid"\n[step.a]\nagent = "a"')
+        parser.parse_flow_text("f", '[flow]\nisolation = "invalid"\n[node.a]\nagent = "a"')
 
 
 def test_flow_isolation_worktree_runs_in_separate_worktree(tmp_path, monkeypatch):
@@ -703,7 +683,7 @@ def test_flow_isolation_worktree_runs_in_separate_worktree(tmp_path, monkeypatch
             return super().chat(messages, system=system, tools=tools, on_delta=on_delta)
 
     parser = TomlParser()
-    cfg = parser.parse_flow_text("myflow", '[flow]\nisolation = "worktree"\n[step.a]\nagent = "a"')
+    cfg = parser.parse_flow_text("myflow", '[flow]\nisolation = "worktree"\n[node.a]\nagent = "a"')
     flow = Flow(cfg, {"a": Agent("a", ObservingLLM("done"))})
 
     assert WORKSPACE_OVERRIDE.get() is None
@@ -757,7 +737,7 @@ def test_flow_isolation_worktree_deletes_merged_branch_and_detached_head(tmp_pat
             return super().chat(messages, system=system, tools=tools, on_delta=on_delta)
 
     parser = TomlParser()
-    cfg = parser.parse_flow_text("myflow", '[flow]\nisolation = "worktree"\n[step.a]\nagent = "a"')
+    cfg = parser.parse_flow_text("myflow", '[flow]\nisolation = "worktree"\n[node.a]\nagent = "a"')
     Flow(cfg, {"a": Agent("a", MergingLLM("done"))}).run("hi")
 
     remaining = subprocess.run(

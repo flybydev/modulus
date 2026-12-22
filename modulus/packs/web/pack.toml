@@ -1,0 +1,5 @@
+[pack]
+name = "web"
+version = "0.1.0"
+description = "A chat page in the browser, which `modulus run` opens."
+modulus = ">=0.23"

@@ -1,7 +1,7 @@
 # Small tasks for the code agent, each in a fresh clone of this repository: run with
 #   modulus eval evals/code.toml
 # and compare a change to the code agent's prompts, models or flow with the last run (--runs 3 for less noise).
-deployment = "code"
+flow = "code"
 workspace = "clone"
 max_cost = 2
 

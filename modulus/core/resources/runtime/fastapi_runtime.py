@@ -59,7 +59,7 @@ class _Fixed:
 
 
 def build_app(source, token: str | None = None, hub: dict[str, Any] | None = None,
-              starter: Callable[[str], dict[str, Any]] | None = None) -> FastAPI:
+              starter: Callable[[str], dict[str, Any]] | None = None, port: int | None = None) -> FastAPI:
     """
     Serve a Deployment, or a LiveDeployment (modulus.core.live) whose deployment can be swapped
     while it runs. The api and web routes look their node up on every request, so nodes added
@@ -76,6 +76,9 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
 
     A request also stops when its client goes away (a closed or reloaded chat page, a cancelled
     curl), so nothing keeps the deployment busy for no one.
+
+    With `port`, a flow's triggers are served only on the port each one names (/hooks/<trigger>):
+    `modulus run` builds one app per port.
     """
     live = _Fixed(source) if isinstance(source, Deployment) else source
     # The same dict `modulus run` adds to, so deployments it starts later show up here too
@@ -92,7 +95,10 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
 
     def find(path: str, *types: str) -> NodeConfig | None:
         path = "/" + path.strip("/")
+        on_port = live.deployment.ports().get(int(port), []) if port is not None else None
         for node in live.deployment.nodes_of(*types):
+            if on_port is not None and node.name not in on_port:
+                continue
             if ("/" + node.path.strip("/")) == path:
                 return node
         return None
@@ -319,7 +325,8 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
     async def hook_route(node_name: str, request: Request, rest: str = ""):
         from modulus.core.nodes import HttpRequest
         deployment = live.deployment
-        routes = deployment.source_routes(node_name)
+        on_port = port is None or node_name in deployment.ports().get(int(port), [])
+        routes = deployment.source_routes(node_name) if on_port else None
         if routes is None:
             raise HTTPException(404, f"No source node '{node_name}' in deployment {deployment.name}")
         target = "/" + rest.lstrip("/") if rest else "/"
@@ -478,8 +485,10 @@ class FastAPIServer:
     """Serves a deployment's api and web nodes in a background thread (see build_app)."""
 
     def __init__(self, source, port: int, host: str = "0.0.0.0", token: str | None = None,
-                 hub: dict[str, Any] | None = None, starter: Callable[[str], dict[str, Any]] | None = None):
-        app = build_app(source, token, hub, starter)
+                 hub: dict[str, Any] | None = None, starter: Callable[[str], dict[str, Any]] | None = None,
+                 per_port: bool = False):
+        # A flow's triggers name their own ports: each server serves only the ones on its port
+        app = build_app(source, token, hub, starter, port=port if per_port else None)
         self.server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="info"))
         self.thread = threading.Thread(target=self.server.run, daemon=True)
 

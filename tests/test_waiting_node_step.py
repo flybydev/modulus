@@ -13,7 +13,16 @@ import pytest
 
 from modulus.core.runs import RunStore
 from tests.test_waiting import (
-    DEPLOYMENT_TOML, SINK_PY, SINK_TOML, SOURCE_PY, SOURCE_TOML, _outbox, _sent, _start, _wait_for, _write,
+    MAIN_FLOW_TOML,
+    SINK_PY,
+    SINK_TOML,
+    SOURCE_PY,
+    SOURCE_TOML,
+    _outbox,
+    _sent,
+    _start,
+    _wait_for,
+    _write,
 )
 
 STEP_TOML = """
@@ -40,7 +49,7 @@ FLOW_TOML = """
 [flow]
 start = "approve"
 
-[step.approve]
+[node.approve]
 type = "approve"
 """
 
@@ -53,7 +62,7 @@ def project(tmp_path, monkeypatch):
         "nodes/outbox/node.toml": SINK_TOML, "nodes/outbox/node.py": SINK_PY,
         "nodes/approve/node.toml": STEP_TOML, "nodes/approve/node.py": STEP_PY,
         "flows/paint.toml": FLOW_TOML,
-        "deployments/main.toml": DEPLOYMENT_TOML,
+        "flows/main.toml": MAIN_FLOW_TOML,
     })
     monkeypatch.chdir(tmp_path)
     return tmp_path
@@ -67,7 +76,7 @@ def _serve(root: Path):
     from modulus.core.resources.deployment import Deployment
     from modulus.core.resources.runtime import build_app
     project = load_project(root)
-    config = project.deployment("main")
+    config = project.flow_service("main")
     flows, _agents, memories = build_flows(project, project.deployment_flows(config))
     deployment = Deployment(config, flows, memories, root=root, vars=project.vars.values)
     return TestClient(build_app(deployment))

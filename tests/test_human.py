@@ -57,7 +57,7 @@ def test_a_tool_inside_a_step_with_a_timeout_can_still_ask():
 def test_the_terminal_chat_asks_and_passes_the_answer_back(monkeypatch):
     agent = Agent("a", ScriptedLLM(tool_call("dangerous"), "All gone"), tools={"dangerous": Function("dangerous", dangerous)})
     parser = TomlParser()
-    flows = {"f": Flow(parser.parse_flow_text("f", '[step.a]\nagent = "a"'), {"a": agent})}
+    flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), {"a": agent})}
     config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
 
     class Source:

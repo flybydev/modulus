@@ -32,10 +32,10 @@ function closeMenu() {
 function fitsConnection(section, from) {
   if (!from) return true;
   if (from.dir === "out") {
-    if (from.port !== "@self") return section === "step";
+    if (from.port !== "@self") return isStepSection(section);
     return fieldsOf(section).some(f => isRefField(f) && targetsOf(f).includes(from.node.section));
   }
-  if (from.port === "@in") return section === "step";
+  if (from.port === "@in") return isStepSection(section);
   const f = fieldOf(from.node.section, from.port);
   return !!f && targetsOf(f).includes(section) && SECTIONS.some(sec => fieldsOf(sec).some(g => isRefField(g) && targetsOf(g).includes(section)));
 }
@@ -50,41 +50,30 @@ function menuItems(q) {
   })();
   const add = (section, opts) => addBlock(section, at, m.connectFrom, opts);
 
-  if (KIND === "flow" && fitsConnection("step", m.connectFrom)) {
+  if (KIND === "flow" && fitsConnection(STEP, m.connectFrom)) {
     for (const a of libraryList("agent")) {
       if (match(a.name, a.description, a.model)) {
-        items.push({ group: "Agents", section: "step", label: a.name, desc: a.description || a.model || "", run: () => add("step", { values: { agent: a.name }, name: a.name }) });
+        items.push({ group: "Agents", section: STEP, label: a.name, desc: a.description || a.model || "", run: () => add(STEP, { values: { agent: a.name }, name: a.name }) });
       }
     }
     if (match("new agent")) items.push({ group: "Agents", label: "New agent…", desc: "Create one in agents/", run: async () => {
       const name = await createFile("agent", { open: false });
-      if (name) add("step", { values: { agent: name }, name });
+      if (name) add(STEP, { values: { agent: name }, name });
     } });
+    // A flow with triggers can't run as a node: only the ones without
     for (const f of libraryList("flow")) {
-      if (f.name !== doc.name && match(f.name, f.description)) {
-        items.push({ group: "Flows", section: "step", label: f.name, desc: f.description || "", run: () => add("step", { values: { type: FLOW_STEP, flow: f.name }, name: f.name }) });
+      if (f.name !== doc.name && !(f.triggers || []).length && match(f.name, f.description)) {
+        items.push({ group: "Flows", section: STEP, label: f.name, desc: f.description || "", run: () => add(STEP, { values: { type: FLOW_STEP, flow: f.name }, name: f.name }) });
       }
     }
-    for (const t of nodeTypes()) {
-      if (match(t.name, t.label, t.description)) {
-        items.push({ group: "Nodes", section: "step", label: t.label || t.name, desc: t.description, run: () => add("step", { values: { type: t.name }, name: t.name }) });
-      }
-    }
-  } else if (KIND === "deployment") {
-    if (fitsConnection("flow", m.connectFrom)) {
-      for (const f of libraryList("flow")) {
-        if (match(f.name, f.description)) {
-          items.push({ group: "Flows", section: "flow", label: f.name, desc: f.description || (f.agents || []).join(" · "), run: () => add("flow", { values: { flow: f.name }, name: f.name }) });
+    const groups = { trigger: "Triggers: where work comes in", step: "Steps without a model", reply: "Replies: where results go" };
+    for (const kind of ["trigger", "step", "reply"]) {
+      for (const t of nodeTypes().filter(t => (t.kind || "step") === kind)) {
+        if (match(t.name, t.label, t.description, t.pack)) {
+          const name = t.name.includes(".") ? t.name.split(".").pop() : t.name;
+          items.push({ group: groups[kind], section: STEP, label: t.label || t.name, desc: (t.pack ? `${t.name} · ` : "") + (t.description || ""),
+                       run: () => add(STEP, { values: { type: t.name }, name: byName(STEP, name) ? t.name.replace(".", "_") : name }) });
         }
-      }
-      if (match("new flow")) items.push({ group: "Flows", label: "New flow…", desc: "Create one in flows/", run: async () => {
-        const name = await createFile("flow", { open: false });
-        if (name) add("flow", { values: { flow: name }, name });
-      } });
-    }
-    for (const sec of ["api", "web", "terminal", "text", "console", "file"]) {
-      if (fitsConnection(sec, m.connectFrom) && match(sec, SCHEMA[sec].desc)) {
-        items.push({ group: "Inputs & outputs", section: sec, label: sec, desc: SCHEMA[sec].desc, run: () => add(sec) });
       }
     }
   } else if (KIND !== "flow") {
@@ -100,17 +89,16 @@ function menuItems(q) {
         items.push({ group: "Go to", section: b.section, label: b.name, desc: b.section, run: () => { select(b.id); focusNode(b.id); } });
       }
     }
-    for (const kind of ["deployment", "flow", "agent"]) {
+    for (const kind of ["flow", "agent"]) {
       for (const item of libraryList(kind)) {
         if (q && match(item.name, kind)) items.push({ group: "Open", label: item.name, desc: kind, run: () => openDoc(kind, item.name) });
       }
     }
     const commands = [
       ["Save", isMac ? "⌘S" : "Ctrl S", () => save()],
-      ["Apply to the running deployment", isMac ? "⌘↵" : "Ctrl ↵", applyRunning],
+      ["Apply to the running flows", isMac ? "⌘↵" : "Ctrl ↵", applyRunning],
       ["New agent…", "", () => createFile("agent")],
       ["New flow…", "", () => createFile("flow")],
-      ["New deployment…", "", () => createFile("deployment")],
       ["Edit variables (modulus.toml)", "", () => openDoc("project", "")],
       ["Copy selection", isMac ? "⌘C" : "Ctrl C", () => copySelection()],
       ["Cut selection", isMac ? "⌘X" : "Ctrl X", () => copySelection({ cut: true })],
@@ -253,7 +241,7 @@ function endConnect(e, g) {
   renderEdges();
 }
 
-// Double-clicking a step opens its agent; a deployment's flow node opens its flow
+// Double-clicking a node opens its agent, or the flow a flow node runs
 function openFromNode(b) {
   const f = fieldsOf(b.section).find(f => f.kind === "lib");
   if (f && b.values[f.key] && libraryItem(f.lib, b.values[f.key])) openDoc(f.lib, b.values[f.key], { from: true });

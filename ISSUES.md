@@ -37,12 +37,11 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   run, or in the flow's state. Also, `CODE_APPROVALS = "allow"` doesn't cover web access
   (`WEB_FETCH` and `WEB_SEARCH` default to "ask"), which surprises an unattended project; say so in
   the docs, and consider an allowlist of hosts between "ask" and "allow".
-- **`modulus apply` doesn't pick up a reinstalled pack.** `_watched_paths` in modulus/core/live.py
-  lists the deployment, flows, agents, their functions and the project's own `nodes/`, but not
-  `packs/<name>/` (node types, functions, agents and flows from packs) or `modulus.lock`. On
-  2026-12-18, `modulus install discord` (0.1.1 to 0.1.2) followed by `modulus apply` reloaded only
-  functions/release.py; the running service kept the old discord node code until restarted. Watch
-  installed packs' files, and drop cached node modules (`NodeType._module`) on reload.
+- **`modulus apply` doesn't pick up a reinstalled pack's agents, flows or functions.** Since 0.23,
+  `used_files` in modulus/core/live.py watches the node type files of installed packs
+  (`packs/<pack>/nodes/<type>/`), so a changed trigger, reply or step node reloads. A pack's agents
+  and flows are listed under their qualified names (`agents/code.code.toml`), which aren't real files,
+  and its functions and `modulus.lock` aren't watched, so changing those still needs a restart.
 - **Modulus Flow's build check can miss a tool written right after the baseline.** `_untried` in
   modulus/templates/home/functions/flow.py skips files with `st_mtime < since`, where `since` is
   `time.time()` from `baseline`. On Linux a file's mtime comes from a coarser kernel clock and can
@@ -171,6 +170,23 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   - `tests`: ~290 errors (fakes, mocks, and dynamic fixtures).
 
 ## Missing features
+
+- **The Dockerfile can't build: `docker/entrypoint.sh` isn't in the repository.** The Dockerfile
+  copies it to /usr/local/bin/modulus-entrypoint, and AGENTS.md lists it, but the folder is gone
+  (`scripts/run-local.sh` too). Found on 2026-12-19; older than 0.23.
+
+- **`modulus migrate` drops a deployment file's comments.** It writes the new flow from the parsed
+  deployment (`_deployment_blocks` in modulus/cli/commands/migrate.py), so comments in
+  deployments/<name>.toml don't carry over; the old file is kept in .modulus/migrated/deployments/.
+  Seen on 2026-12-19 migrating the visitor app: the notes about the Interactions Endpoint URL were
+  added back by hand.
+- **`modulus migrate` doesn't move settings a pack moved between its nodes.** The discord pack 0.2.0
+  moved `progress` and `mention_on_question` from discord.thread to discord.interactions; migrate
+  leaves them on the thread node, and verify then reports them as unknown settings (MIGRATION.md says
+  how to move them). A pack could declare its own migration (a `migrate.py`, like `setup.py`).
+- **The editor's 0.23 redesign hasn't been seen in a browser.** Triggers without an input port,
+  replies without outputs, the "open" button on flow nodes, the grouped add-node menu and the
+  Applications/Flows sidebar were checked with `node --check` and the editor's API only.
 
 - **The token counter jumps instead of climbing.** The status line's "↑ sent" and "↓ written" totals
   update only when a model call finishes, because they come from the provider's usage report

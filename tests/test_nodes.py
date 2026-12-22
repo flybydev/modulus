@@ -97,11 +97,11 @@ def test_routes_take_an_if_condition_too():
 [flow]
 start = "w"
 
-[step.w]
+[node.w]
 agent = "w"
 next = ["v"]
 
-[step.v]
+[node.v]
 agent = "v"
 routes = [
     { label = "done", to = "@exit", if = { json = "verdict", value = "approved" } },
@@ -115,7 +115,7 @@ routes = [
 
 def test_next_entries_parse_as_edges():
     parsed = TomlParser().parse_flow_text("f", '''
-[step.a]
+[node.a]
 agent = "a"
 next = [
     "b",
@@ -136,19 +136,19 @@ next = [
 ])
 def test_bad_edges_and_settings_are_parse_errors(text, message):
     with pytest.raises(ValueError, match=message):
-        TomlParser().parse_flow_text("f", f'[step.a]\nagent = "a"\n{text}\n[step.b]\nagent = "a"\n')
+        TomlParser().parse_flow_text("f", f'[node.a]\nagent = "a"\n{text}\n[node.b]\nagent = "a"\n')
 
 
 @pytest.mark.parametrize("flow, message", [
-    ('[step.a]\nagent = "x"\nnext = [{ to = "b", else = true }]\n[step.b]\nagent = "x"', "no conditional"),
-    ('[step.a]\nagent = "x"\nnext = [{ to = "b", if = { json = "r", op = ">", value = "high" } }]\n[step.b]\nagent = "x"',
+    ('[node.a]\nagent = "x"\nnext = [{ to = "b", else = true }]\n[node.b]\nagent = "x"', "no conditional"),
+    ('[node.a]\nagent = "x"\nnext = [{ to = "b", if = { json = "r", op = ">", value = "high" } }]\n[node.b]\nagent = "x"',
      "isn't a number"),
-    ('[step.a]\nagent = "x"\non_error = "nope"', "sends errors to step 'nope'"),
-    ('[step.a]\ntype = "template"\nnext = ["b"]\n[step.b]\nagent = "x"', "needs 'template'"),
-    ('[step.a]\ntype = "template"\ntemplate = "{nope}"', "unknown placeholder"),
-    ('[step.a]\ntype = "http"\nurl = "x"\ncolour = "red"', "'colour' isn't a setting"),
-    ('[step.a]\ntype = "teleport"', "isn't a node type"),
-    ('[step.a]\ntype = "template"\ntemplate = "x"\nroutes = [{ label = "l", to = "@exit", when = "w" }, '
+    ('[node.a]\nagent = "x"\non_error = "nope"', "sends errors to node 'nope'"),
+    ('[node.a]\ntype = "template"\nnext = ["b"]\n[node.b]\nagent = "x"', "needs 'template'"),
+    ('[node.a]\ntype = "template"\ntemplate = "{nope}"', "unknown placeholder"),
+    ('[node.a]\ntype = "http"\nurl = "x"\ncolour = "red"', "'colour' isn't a setting"),
+    ('[node.a]\ntype = "teleport"', "isn't a node type"),
+    ('[node.a]\ntype = "template"\ntemplate = "x"\nroutes = [{ label = "l", to = "@exit", when = "w" }, '
      '{ label = "m", to = "@exit", contains = "m" }]', "no agent to choose"),
 ])
 def test_verify_new_flow_problems(tmp_path, monkeypatch, flow, message):
@@ -400,7 +400,7 @@ def test_a_project_can_add_its_own_node_types(tmp_path, monkeypatch):
     assert flow.run("abc", on_event=events.append).output == "cba!"
     assert {"event": "log", "text": "reversed", "step": "r"}.items() <= next(e for e in events if e["event"] == "log").items()
 
-    problems = project_problems(tmp_path, {"flows/f.toml": '[step.r]\ntype = "reverse"\ntimes = "twice"'})
+    problems = project_problems(tmp_path, {"flows/f.toml": '[node.r]\ntype = "reverse"\ntimes = "twice"'})
     assert any("'times' should be a number" in p for p in problems), problems
     assert any(p.startswith("nodes/broken:") for p in problems)
 
@@ -555,11 +555,11 @@ def test_a_loop_that_repeats_itself_is_flagged():
 start = "w"
 max_rounds = 3
 
-[step.w]
+[node.w]
 agent = "w"
 next = ["v"]
 
-[step.v]
+[node.v]
 agent = "v"
 routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit", when = "ok" }]
 '''), team)
@@ -581,15 +581,15 @@ start = "w"
 max_rounds = 2
 on_max_rounds = "explain"
 
-[step.w]
+[node.w]
 agent = "w"
 next = ["v"]
 
-[step.v]
+[node.v]
 agent = "v"
 routes = [{ label = "again", to = "w", when = "w" }, { label = "ok", to = "@exit", when = "ok" }]
 
-[step.explain]
+[node.explain]
 type = "template"
 template = "Gave up. Last draft: {from.w}. Last review: {input}"
 '''
@@ -605,11 +605,11 @@ template = "Gave up. Last draft: {from.w}. Last review: {input}"
 def test_verify_checks_on_max_rounds(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml":
-                                           '[flow]\non_max_rounds = "nope"\n[step.a]\nagent = "x"'})
-    assert any("on_max_rounds names step 'nope'" in p for p in problems), problems
+                                           '[flow]\non_max_rounds = "nope"\n[node.a]\nagent = "x"'})
+    assert any("on_max_rounds names node 'nope'" in p for p in problems), problems
     (tmp_path / "ok").mkdir()
     fine = project_problems(tmp_path / "ok", {"agents/x.toml": AGENT, "flows/f.toml":
-                                       '[flow]\non_max_rounds = "b"\nstart = "a"\n[step.a]\nagent = "x"\n[step.b]\nagent = "x"'})
+                                       '[flow]\non_max_rounds = "b"\nstart = "a"\n[node.a]\nagent = "x"\n[node.b]\nagent = "x"'})
     assert fine == [], fine
 
 
@@ -620,12 +620,12 @@ def test_an_agent_in_a_loop_can_leave_out_its_previous_answer():
 [flow]
 start = "next"
 
-[step.next]
+[node.next]
 type = "template"
 template = "part"
 next = ["reader"]
 
-[step.reader]
+[node.reader]
 agent = "reader"
 previous_answer = false
 routes = [{ label = "more", to = "next", contains = "first" }, { label = "done", to = "@exit", contains = "second" }]
@@ -637,7 +637,7 @@ routes = [{ label = "more", to = "next", contains = "first" }, { label = "done",
 def test_downstream_sinks_stops_at_reply_nodes(tmp_path):
     """A sink behind a reply node (api/web/terminal) must not receive progress/failed from another branch."""
     (tmp_path / "nodes" / "sink_b").mkdir(parents=True)
-    (tmp_path / "nodes" / "sink_b" / "node.toml").write_text('[node]\nname = "sink_b"\nkind = "sink"\n')
+    (tmp_path / "nodes" / "sink_b" / "node.toml").write_text('[node]\nname = "sink_b"\nkind = "reply"\n')
     (tmp_path / "nodes" / "sink_b" / "node.py").write_text(
         "CALLS = []\n"
         "def send(reply_to, message, config, ctx): CALLS.append(('send', message))\n"

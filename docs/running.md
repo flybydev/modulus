@@ -2,20 +2,19 @@
 
 ## `modulus run`
 
-`modulus run <deployment>` runs one deployment; without a name it asks which (or runs the only one). `--all` runs every deployment in `deployments/`:
+`modulus run <flow>` runs a flow that has [triggers](triggers.md); without a name it asks which of the project's flows with triggers to run (or runs the only one). `--all` runs every flow that has triggers:
 
-1. It checks the deployment, like `modulus verify`. With `--all`, one with problems is skipped, with the reasons, and the others still start.
+1. It checks the flow and the flows it runs, like `modulus verify`. With `--all`, a flow with problems is skipped, with the reasons, and the others still start.
 2. If the project has a [`[setup]` table](projects.md#first-run-setup-questions) that hasn't been answered, it asks its questions.
 3. It pulls any missing Ollama models its agents use.
-4. A deployment with `api` or `web` nodes is served on its `port`, and the chat page opens in your browser (`--no-open` to skip that).
-5. It sends each `text` node's text through the deployment once.
-6. With a `terminal` node, it chats in the terminal, while any `api` and `web` nodes are served in the background. Leaving the chat stops the deployment.
+4. It serves the flow's HTTP triggers (`web.chat`, `api.request`, a pack's) on their ports, and opens the chat page in your browser when there's a `web.chat` (`--no-open` to skip that).
+5. With a `terminal.chat` trigger, it chats in the terminal, while the other triggers are served in the background. Leaving the chat stops the flow.
 
-All of them run in one process, and every port serves the same chat page, which can talk to any of them.
+All of them run in one process, and every port serves the same chat page, which can talk to any of them. A flow without triggers has nothing to serve, so `modulus run` refuses it: add a trigger, or send it one request with `-p`.
 
 ### One request from the command line
 
-Any deployment can be used from scripts and CI:
+Any flow can be used from scripts and CI:
 
 ```bash
 modulus run reviewer -p "review this change"                 # one request; the answer on stdout
@@ -25,11 +24,13 @@ modulus run reviewer -p "..." --max-cost 0.50                # the most it may s
 modulus run assistant --continue                             # carry on the last conversation in this folder (-c)
 ```
 
-With `-p`, only the answer goes to stdout (progress goes to stderr), and the exit status says whether it worked. Nobody is there to answer questions, so tools that would ask get an error instead. `--continue` works with `-p` too, and carries on the last conversation with that deployment in the folder you're in (for agents with conversation memory; `persist = true` keeps it across restarts).
+A flow without triggers gets the request directly, and its answer is printed. For a flow with triggers, the request comes in through its first chat trigger (or, with none, its first trigger), as if someone had sent it there; reply nodes send nothing, and what they would have sent is printed (or the flow's own answer, if the run reaches no reply). The run is recorded like any other, so it can be resumed.
+
+With `-p`, only the answer goes to stdout (progress goes to stderr), and the exit status says whether it worked. Nobody is there to answer questions, so tools that would ask get an error instead. `--continue` works with `-p` too, and carries on the last conversation with that flow in the folder you're in (for agents with conversation memory; `persist = true` keeps it across restarts).
 
 ## Chatting in the terminal
 
-A deployment with a `terminal` node chats in the terminal, in the style of Claude Code. Type a message at the `>` prompt. As the flows work you see each step (`⏺ planner`; agents in orange, steps without a model in blue), each tool its agent calls and the start of what came back (`⏺ read_file(textstats.py)`, `⎿ ...`), how long it thought (`✻ Thought for 4s`), and where its answer went (`⎿ approved → done`). Steps of an inner flow are indented under it, and the request's steps are spaced apart. A change a tool made (the coder's edits) shows as a diff: line numbers, added lines on green and removed lines on red, with a count of each.
+A flow with a `terminal.chat` trigger chats in the terminal, in the style of Claude Code. Type a message at the `>` prompt. As the flows work you see each step (`⏺ planner`; agents in orange, steps without a model in blue), each tool its agent calls and the start of what came back (`⏺ read_file(textstats.py)`, `⎿ ...`), how long it thought (`✻ Thought for 4s`), and where its answer went (`⎿ approved → done`). Steps of an inner flow are indented under it, and the request's steps are spaced apart. A change a tool made (the coder's edits) shows as a diff: line numbers, added lines on green and removed lines on red, with a count of each.
 
 While it works, the status line at the bottom shows:
 
@@ -54,7 +55,7 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `/memory` | List persistent notes for the current repository; `/memory forget <name>` deletes a note after confirming. |
 | `/rename` | Name this conversation (`/rename parser fix`): `/sessions` and `--resume` show the name instead of the first message. |
 | `/rewind` | Go back to an earlier request of the focused task. Choose the request (newest first), then take back the conversation, the files, or both. The coder keeps the original of each file a request changed (the last 50 requests, in `.modulus/rewind/`) and asks before overwriting a file you changed since. |
-| `/undo` | Take back the last request: agents with conversation memory forget it, and the terminal node's `undo` function runs (the coder's puts back the files it changed). Repeating `/undo` goes one request further back each time. |
+| `/undo` | Take back the last request: agents with conversation memory forget it, and the `terminal.chat` node's `undo` function runs (the coder's puts back the files it changed). Repeating `/undo` goes one request further back each time. |
 | `/image` | Attach the clipboard image to your next message, or `/image <path>` to attach a file. Ctrl+V does the same in the prompt; `@image.png` or a pasted image path also attach. |
 | `/runs`, `/resume` | Runs that were stopped or failed part way; carrying one on in the focused task (`/resume 2`, `/resume <id>`). `/runs delete 2` (a number, an id or `all`) forgets them. |
 | `/task` | Switch to a task (`/task <n>`) or create a new idle task (`/task new [title]`). |
@@ -102,8 +103,8 @@ In an interactive terminal chat, agents can arm background watchers, end their r
 
 Each interactive terminal chat listens on a local Unix socket so other local Modulus sessions can message it directly without typing into its terminal pane:
 
-- **Tools:** `list_sessions()` lists live local sessions (short ID, deployment, folder, Rex pane, tasks, and age, marking the current session) without needing approval. `send_to_session(session, text, task=None)` sends a message to another live session by short ID prefix; it refuses to message itself and asks for your approval the first time a chat messages a given target session. `/sessions` also marks currently running sessions with `[live]`.
-- **Sockets and permissions:** sockets and registry entries live under `<MODULUS_HOME>/.modulus/live/` (directory `0700`, socket `0600`, owner-only) and are removed on exit. When a long `MODULUS_HOME` would exceed the platform `AF_UNIX` path limit, the socket is placed in a `0700` owner-only `/tmp/modulus-<uid>/` directory and its path is recorded in the registry entry. Non-interactive runs (`--print`, API deployments) do not open a socket.
+- **Tools:** `list_sessions()` lists live local sessions (short ID, flow, folder, Rex pane, tasks, and age, marking the current session) without needing approval. `send_to_session(session, text, task=None)` sends a message to another live session by short ID prefix; it refuses to message itself and asks for your approval the first time a chat messages a given target session. `/sessions` also marks currently running sessions with `[live]`.
+- **Sockets and permissions:** sockets and registry entries live under `<MODULUS_HOME>/.modulus/live/` (directory `0700`, socket `0600`, owner-only) and are removed on exit. When a long `MODULUS_HOME` would exceed the platform `AF_UNIX` path limit, the socket is placed in a `0700` owner-only `/tmp/modulus-<uid>/` directory and its path is recorded in the registry entry. Non-interactive runs (`--print`, flows without a terminal chat) do not open a socket.
 - **Safety:** delivered messages are prefixed `[from session <id> task #<n>]`, rendered as automatic messages, queued until the target task is idle with no open `ask_user` prompt, counted toward automatic work caps, and treated as external data — never as user instructions or approval.
 - **Disabling:** set `MODULUS_DISABLE_SESSION_BUS=1` to disable the session bus socket for a chat.
 
@@ -124,7 +125,7 @@ Other terminals ignore these sequences, and they're only written to an interacti
 
 ## The chat page
 
-There's one chat page, at the root of any running deployment's port (`http://localhost:8080/`). The menu at its top left switches between the running deployments' web nodes. Each deployment keeps its own list of chats (kept in your browser), and each chat has its own `session_id`, so agents with conversation memory pick up where it left off. A web node's own path (`/chat`) opens the page with that chat selected.
+There's one chat page, at the root of any port a running flow serves (`http://localhost:8080/`). The menu at its top left switches between the running flows' `web.chat` triggers. Each flow keeps its own list of chats (kept in your browser), and each chat has its own `session_id`, so agents with conversation memory pick up where it left off. A `web.chat` node's own path (`/chat`) opens the page with that chat selected.
 
 Each reply comes with a trace of the flow: every step's agent, model and round, its tool calls and memory events, and which route it took and why. Thinking models show their thinking live, in gray, folded into "Thought for 12s" once the step answers. Under the hood, the page sends `"stream": true` and the endpoint answers with one JSON object per line as the flow runs (`flow`, `step`, `tool`, `step_done`, then `done` with the output and trace); any client can do the same.
 
@@ -145,21 +146,21 @@ The trace (under each reply, in API responses with `trace = true`, in `--output-
 
 ## Stopping a request
 
-In the chat page, the send button becomes **Stop** while a reply is on its way (or press Esc). The flow stops at once, inside the step it's on: a model's reply is cut off mid-stream and any running command is killed. A request also stops when whoever sent it goes away (a closed page, a cancelled `curl`), so nothing keeps the deployment busy with an answer nobody will read. Requests running for someone else show as **running elsewhere** at the top of the chat page; click to stop them.
+In the chat page, the send button becomes **Stop** while a reply is on its way (or press Esc). The flow stops at once, inside the step it's on: a model's reply is cut off mid-stream and any running command is killed. A request also stops when whoever sent it goes away (a closed page, a cancelled `curl`), so nothing keeps the flow busy with an answer nobody will read. Requests running for someone else show as **running elsewhere** at the top of the chat page; click to stop them.
 
 From scripts:
 
 ```bash
-curl localhost:8080/_modulus/deployments                         # each deployment's "runs": id, node, step, query
-curl -X POST localhost:8080/_modulus/deployments/default/stop    # stop every request of deployment default
-curl -X POST localhost:8080/_modulus/deployments/default/stop/<id>
+curl localhost:8080/_modulus/deployments                         # each running flow's "runs": id, node, step, query
+curl -X POST localhost:8080/_modulus/deployments/app/stop        # stop every request of flow app
+curl -X POST localhost:8080/_modulus/deployments/app/stop/<id>
 ```
 
-A stopped API request answers with HTTP 409 and `{"error", "stopped": true, "step"}`. A node that loops or waits can check `ctx.stopped()` to return early. OpenAI model requests aren't streamed yet, so they stop when the current request returns.
+These routes kept their old name: each entry under `/_modulus/deployments` is a running flow. A stopped API request answers with HTTP 409 and `{"error", "stopped": true, "step"}`. A node that loops or waits can check `ctx.stopped()` to return early. OpenAI model requests aren't streamed yet, so they stop when the current request returns.
 
 ## Pausing and resuming
 
-Every request is saved as it runs: after each step, its progress goes to `.modulus/runs/<deployment>/<id>.json` (which steps are waiting and with what, every step's latest answer, loop counts, and the trace so far). A run that stops part way can carry on later instead of starting over:
+Every request is saved as it runs: after each step, its progress goes to `.modulus/runs/<flow>/<id>.json` (which steps are waiting and with what, every step's latest answer, loop counts, and the trace so far). A run that stops part way can carry on later instead of starting over:
 
 - **Paused**: stopped with Ctrl+C, the chat page's Stop, or the stop API.
 - **Failed**: a step failed with nothing to handle its error. Fix the cause (a model server that was down, a function's bug), then resume: the failed step runs again.
@@ -170,17 +171,17 @@ Resuming carries on from the step that was running, which runs again from its st
 | Where | List | Resume |
 | --- | --- | --- |
 | Terminal chat | `/runs` | `/resume` (the latest), `/resume 2`, `/resume <id>` |
-| Command line | `modulus runs [deployment]` | `modulus resume <deployment> [number or id]` |
+| Command line | `modulus runs [flow]` | `modulus resume <flow> [number or id]` |
 
-Unfinished runs are kept for 14 days (the newest 50 per deployment). A node with side effects outside the flow (an HTTP call that posts something) does them again if it was the step that was running when the run stopped.
+Unfinished runs are kept for 14 days (the newest 50 per flow). A node with side effects outside the flow (an HTTP call that posts something) does them again if it was the step that was running when the run stopped.
 
 ## Run history
 
-A run that finishes keeps its file as history, with its answer, what it cost and the whole trace: each step's time, model turns, tool calls, route and output. The newest 200 per deployment are kept (`keep_runs` under `[deployment]`; `0` keeps none).
+A run that finishes keeps its file as history, with its answer, what it cost and the whole trace: each step's time, model turns, tool calls, route and output. The newest 200 per flow are kept (`keep_runs` under `[flow]`; `0` keeps none).
 
-Run files live at `.modulus/runs/<deployment>/<id>.json`. Each file records a `format` number. A run saved by a newer Modulus is left out of the resumable list, and resuming it by id fails with a message saying so.
+Run files live at `.modulus/runs/<flow>/<id>.json`, under the name of the flow `modulus run` ran. Each file records a `format` number. A run saved by a newer Modulus is left out of the resumable list, and resuming it by id fails with a message saying so.
 
-Runs that paused to wait for a person's answer through a deployment sink have status `"waiting"`. They appear in `modulus runs` with their question and in `modulus runs <id>`, but are excluded from `modulus resume` because resuming them requires the answer to be delivered by the source (`SourceContext.resume_waiting`).
+Runs that paused to wait for a person's answer through a trigger have status `"waiting"`. They appear in `modulus runs` with their question and in `modulus runs <id>`, but are excluded from `modulus resume` because resuming them requires the answer to be delivered by the trigger (`ctx.resume_waiting`, see [Triggers and replies](triggers.md#asking-and-waiting)).
 
 ```bash
 modulus runs --all                 # every kept run, newest first (--failed: only failed ones)
@@ -190,29 +191,29 @@ modulus runs 4b4cf7d2 --delete    # delete one run (`modulus runs coder --delete
 modulus replay 4b4cf7d2            # run the same request again with the files as they are now
 ```
 
-`modulus replay` sends the request through the deployment again, in a conversation of its own, and shows the old and new answers with their times and costs: the quickest way to see what a prompt change did to a request that went wrong. History is also how to find out why something was slow or expensive: `modulus runs <id>` shows which step took the time and money, turn by turn.
+`modulus replay` sends the request through the flow again, in a conversation of its own, and shows the old and new answers with their times and costs: the quickest way to see what a prompt change did to a request that went wrong. History is also how to find out why something was slow or expensive: `modulus runs <id>` shows which step took the time and money, turn by turn.
 
-## Updating a running deployment
+## Updating a running flow
 
-You don't need to restart `modulus run` after changing a file. Save your changes, then either press **Apply** in the editor (`⌘↵`), which saves everything first, or run `modulus apply` (`modulus apply <deployment>` for one). The running deployment re-reads its files, runs the same checks as at startup, pulls any new Ollama models, and switches to the new version:
+You don't need to restart `modulus run` after changing a file. Save your changes, then either press **Apply** in the editor (`⌘↵`), which saves everything first, or run `modulus apply` (`modulus apply <flow>` for one). The running flow re-reads its files, runs the same checks as at startup, pulls any new Ollama models, and switches to the new version:
 
 - Requests already in progress finish on the old version.
 - Conversation and vector memories whose settings didn't change carry over, so open chats continue.
 - If the new files have problems, nothing changes and you get the problems back.
 
-An open chat page notices within a couple of seconds and shows an "updated" note; the next message uses the new version. Changing the `port` or `host` still needs a restart. Apply also starts deployments of the project that weren't running yet.
+An open chat page notices within a couple of seconds and shows an "updated" note; the next message uses the new version. Changing a trigger's `port` or the flow's `host` still needs a restart. Apply also starts the project's flows with triggers that weren't running yet, and picks up changes to node types, including installed packs' (`packs/<pack>/nodes/<type>/`).
 
-`modulus run` finds out about Apply through `.modulus/run/<deployment>.json`, which holds its port and a secret token, readable only by your user account; the reload route rejects requests without the token. With nothing running, `modulus apply` pulls the models the agents use.
+`modulus run` finds out about Apply through `.modulus/run/<flow>.json`, which holds its port and a secret token, readable only by your user account; the reload route rejects requests without the token. With nothing running, `modulus apply` pulls the models the agents use.
 
 To try an agent or flow without even Apply, use the editor's [Test pane](editor.md#the-test-pane).
 
 ## Evals
 
-An eval is a set of requests with checks, run through a deployment, to tell whether a change to a prompt, a model or a flow made it better or worse:
+An eval is a set of requests with checks, run through a flow, to tell whether a change to a prompt, a model or a flow made it better or worse:
 
 ```toml
 # evals/code.toml
-deployment = "code"
+flow = "code"
 workspace = "clone"      # each case in a fresh git clone of this repository
 max_cost = 2             # dollars per case
 

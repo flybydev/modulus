@@ -140,10 +140,10 @@ def test_fallbacks_are_checked_and_linked_when_built(tmp_path):
 
     agent = ('[agent]\nllm = "main"\n[provider.p]\ntype = "ollama"\n'
              '[llm.main]\nprovider = "p"\nmodel = "a"\nfallback = "{}"\n[llm.backup]\nprovider = "p"\nmodel = "b"\n')
-    problems = project_problems(tmp_path / "bad", {"agents/x.toml": agent.format("nothing"), "flows/f.toml": '[step.a]\nagent = "x"'})
+    problems = project_problems(tmp_path / "bad", {"agents/x.toml": agent.format("nothing"), "flows/f.toml": '[node.a]\nagent = "x"'})
     assert any("fallback = 'nothing', which isn't an [llm.<name>] block" in p for p in problems), problems
     tmp_path = tmp_path / "good"
-    assert not project_problems(tmp_path, {"agents/x.toml": agent.format("backup"), "flows/f.toml": '[step.a]\nagent = "x"'})
+    assert not project_problems(tmp_path, {"agents/x.toml": agent.format("backup"), "flows/f.toml": '[node.a]\nagent = "x"'})
 
     from modulus.core.build import build_flows
     from modulus.core.project import load_project

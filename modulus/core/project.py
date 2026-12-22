@@ -7,8 +7,8 @@ A Modulus project is a directory:
 
     modulus.toml              [vars] for @var:NAME references
     agents/<name>.toml        one agent, with its own providers, LLMs, tools and memories
-    flows/<name>.toml         one flow: which agents run, and how their outputs connect
-    deployments/<name>.toml   one deployment: flows wired to API endpoints, chat pages, text and outputs
+    flows/<name>.toml         one flow: which agents and nodes run, how their outputs connect, and
+                              (with triggers and replies) how people reach it: `modulus run <flow>`
 
 Paths inside these files (prompts, functions, memory folders) are relative to the project directory.
 
@@ -26,6 +26,10 @@ from modulus.core.models import DeploymentConfig, FlowConfig, VarsConfig
 from modulus.core.parser import NAME_PATTERN, TomlParser
 
 PROJECT_FILE = "modulus.toml"
+# The bundled packs' chat triggers, which the runtime serves itself (as the terminal, web and api
+# nodes of deployments before 0.23), and the reply node that answers each
+CHAT_TRIGGERS = {"terminal.chat": "terminal", "web.chat": "web", "api.request": "api"}
+CHAT_REPLIES = {"terminal.chat": "terminal.reply", "web.chat": "web.reply", "api.request": "api.response"}
 HOME_ENV = "MODULUS_HOME"
 LAYOUT_FILE = ".modulus.layout.json"
 # Each kind of file and the folder it lives in
@@ -70,7 +74,6 @@ class Project:
     vars: VarsConfig = field(default_factory=lambda: VarsConfig({}))
     agents: dict[str, dict[str, Any]] = field(default_factory=dict)   # name -> {"agent": AgentConfig, "llm": {...}, ...}
     flows: dict[str, FlowConfig] = field(default_factory=dict)
-    deployments: dict[str, DeploymentConfig] = field(default_factory=dict)
     # Files that couldn't be read: relative path -> what's wrong
     errors: dict[str, str] = field(default_factory=dict)
     active_profile: str | None = None
@@ -112,22 +115,59 @@ class Project:
         """An agent's blocks plus the project's [vars] (with pack defaults if any), in the shape build functions take."""
         return {**self.agents[name], "vars": {"vars": self.vars_for(name)}}
 
-    def deployment(self, name: str | None = None) -> DeploymentConfig:
-        """The named deployment, or the default one: "default" if there is one, else the only one."""
-        if name is not None:
-            if name not in self.deployments:
-                raise ValueError(f"No deployment named '{name}' (deployments: {', '.join(self.deployments) or 'none'})")
-            return self.deployments[name]
-        if "default" in self.deployments:
-            return self.deployments["default"]
-        if len(self.deployments) == 1:
-            return next(iter(self.deployments.values()))
-        if not self.deployments:
-            raise ValueError(f"This project has no deployments. Add one to {KIND_DIRS['deployment']}/")
-        raise ValueError(f"Say which deployment to run: {', '.join(self.deployments)}")
+    def flow_triggers(self, name: str, node_types=None) -> list[str]:
+        """The trigger nodes of flow `name`, in file order (empty when it has none, or doesn't exist)."""
+        flow = self.flows.get(name)
+        if flow is None:
+            return []
+        if node_types is None:
+            from modulus.core.nodes import load_node_types
+            node_types = load_node_types(self.root)
+        return [step_name for step_name, step in flow.steps.items()
+                if not step.is_agent and not step.is_flow
+                and (nt := node_types.get(step.type)) is not None and nt.kind == "trigger"]
+
+    def flow_service(self, name: str, node_types=None) -> DeploymentConfig | None:
+        """
+        What serves flow `name`'s triggers, or None when it has none. Each trigger feeds its own copy
+        of the flow without the triggers (registered in `flows` as "<flow>@<trigger>"), starting at
+        the nodes the trigger leads to, so the runtime that runs requests, records runs, resumes them
+        and talks to the person who asked is the same for every flow.
+        """
+        triggers = self.flow_triggers(name, node_types)
+        if not triggers:
+            return None
+        flow = self.flows[name]
+        from modulus.core.models.deployment import NodeConfig
+        from modulus.core.resources.flow.graph import edge_targets
+        nodes: dict[str, NodeConfig] = {}
+        ports: dict[str, Any] = {}
+        body_steps = {k: v for k, v in flow.steps.items() if k not in triggers}
+        for trigger in triggers:
+            step = flow.steps[trigger]
+            key = f"{name}@{trigger}"
+            self.flows[key] = FlowConfig(
+                name=flow.name, description=flow.description, start=edge_targets(step),
+                max_rounds=flow.max_rounds, on_max_rounds=flow.on_max_rounds, isolation=flow.isolation,
+                steps=body_steps, params=dict(flow.params),
+            )
+            chat = CHAT_TRIGGERS.get(step.type)
+            if chat is not None:
+                # The bundled chats are served by Modulus's own chat and HTTP runtime
+                nodes[trigger] = NodeConfig(trigger, chat, params=dict(step.params))
+            else:
+                nodes[trigger] = NodeConfig(trigger, "node", params={"type": step.type, **step.params})
+            nodes[f"{trigger}@flow"] = NodeConfig(f"{trigger}@flow", "flow", inputs=[trigger], params={"flow": key})
+            if step.params.get("port") is not None:
+                ports[trigger] = step.params["port"]
+        params = {k: flow.params[k] for k in ("sweep_every", "one_at_a_time", "keep_runs") if k in flow.params}
+        params["ports"] = ports
+        params["flow"] = name
+        return DeploymentConfig(name=name, port=None, host=str(flow.params.get("host") or "0.0.0.0"),
+                                nodes=nodes, params=params)
 
     def deployment_flows(self, deployment: DeploymentConfig) -> list[str]:
-        """The flows a deployment runs, and the flows their steps run."""
+        """The flows a service (see flow_service) runs, and the flows their nodes run."""
         return self.with_subflows(n.flow for n in deployment.nodes.values() if n.type == "flow")
 
     def with_subflows(self, flow_names) -> list[str]:
@@ -210,8 +250,10 @@ def load_project(root: str | Path = ".", overrides: dict[tuple[str, str], str | 
                 attempt(kind, name, lambda text, where, n=name: project.flows.__setitem__(
                     n, parser.parse_flow_text(n, text, where)))
             else:
-                attempt(kind, name, lambda text, where, n=name: project.deployments.__setitem__(
-                    n, parser.parse_deployment_text(n, text, where)))
+                # Deployments are gone since 0.23: their triggers and replies live in flows
+                project.errors[relative_path(kind, name)] = (
+                    "deployments are gone in Modulus 0.23: a flow holds its triggers and replies now. "
+                    "Run `modulus migrate` to turn this one into a flow (see MIGRATION.md)")
 
     # Load installed packs' agents/ and flows/ as "<pack>.<name>" and their pack.toml [vars] defaults
     _load_packs(root, project, parser, strict)

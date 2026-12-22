@@ -25,11 +25,14 @@ from typing import Any
 from modulus.core import budget, leases, locks
 from modulus.core.models.deployment import REPLY_NODES, SERVER_NODES, DeploymentConfig, NodeConfig
 from modulus.core.nodes import NodeType, NodeTypes, SinkContext, SourceContext, load_node_types
-from modulus.core.reply import with_reply_to
+from modulus.core.reply import with_answer, with_reply_to
 from modulus.core.resources.flow import Flow, FlowError, plain_text
 from modulus.core.resources.human import Waiting, waiting
 from modulus.core.resources.memory import Memory
 from modulus.core.state import LocalStateStore, StateStore
+
+# What a trigger may define to hear about the runs it started (see Deployment._conversation_nodes)
+CONVERSATION_HOOKS = ("ask", "progress", "failed", "notify")
 
 
 @dataclass
@@ -59,10 +62,23 @@ class Event:
     waiting: bool = True            # queued behind another request
     record: Any = None              # its run file, to pause and resume it (modulus.core.runs)
     reply_to: Any = None            # where a source node's answers go (JSON-serializable, or None)
+    output: str | None = None       # what the last flow it ran answered (printed by -p when no reply was reached)
 
     def describe(self) -> dict[str, Any]:
         return {"id": self.id, "node": self.origin, "query": (self.query or "")[:200], "started": self.started,
                 "step": self.step, "waiting": self.waiting, "stopping": self.cancel.is_set()}
+
+
+# The pack whose reply nodes answer a run, by the type of the deployment node that started it
+CHAT_PACKS = {"terminal": "terminal", "web": "web", "api": "api"}
+
+
+def _answer(event: "Event", text: str) -> None:
+    """A reply node answers the person waiting on the run (a chat, an API request); several answers join up."""
+    if event.responded and event.response:
+        event.response = f"{event.response}\n\n{text}"
+    else:
+        event.response, event.responded = text, True
 
 
 class SessionLocks:
@@ -139,10 +155,10 @@ class Deployment:
         return self.node_types.get(node.node_type)
 
     def source_nodes(self) -> list[NodeConfig]:
-        return [n for n in self.nodes_of("node") if (nt := self._node_type(n)) is not None and nt.kind == "source"]
+        return [n for n in self.nodes_of("node") if (nt := self._node_type(n)) is not None and nt.kind == "trigger"]
 
     def sink_nodes(self) -> list[NodeConfig]:
-        return [n for n in self.nodes_of("node") if (nt := self._node_type(n)) is not None and nt.kind == "sink"]
+        return [n for n in self.nodes_of("node") if (nt := self._node_type(n)) is not None and nt.kind == "reply"]
 
     @property
     def serves_http(self) -> bool:
@@ -163,7 +179,7 @@ class Deployment:
             try:
                 event.record = self.run_store.create(event.id, node.name, text, session_id, reply_to=reply_to)
             except OSError as e:
-                print(f"[modulus] deployment {self.name}: runs can't be saved, so they can't be resumed: {e}",
+                print(f"[modulus] {self.name}: runs can't be saved, so they can't be resumed: {e}",
                       file=sys.stderr)
             threading.Thread(
                 target=self.push,
@@ -211,7 +227,7 @@ class Deployment:
         if node is None:
             return None
         nt = self._node_type(node)
-        if nt is None or nt.kind != "source":
+        if nt is None or nt.kind != "trigger":
             return None
         with self._routes_lock:
             cached = self._source_routes_cache.get(node_name)
@@ -233,15 +249,51 @@ class Deployment:
                 continue
             seen.add(node.name)
             nt = self._node_type(node)
-            if nt is not None and nt.kind == "sink":
+            if nt is not None and nt.kind == "reply":
                 sinks.append(node)
             if node.type not in REPLY_NODES:
                 queue.extend(self.consumers.get(node.name, []))
         return sinks
 
+    def _conversation_nodes(self, origin: str) -> list[NodeConfig]:
+        """
+        The nodes that hear about a run started at `origin`: its questions, progress and failures.
+        A trigger that defines any of ask/progress/failed/notify owns that conversation; otherwise
+        (deployments before 0.23) the reply nodes downstream of it do.
+        """
+        from modulus.core.reply import replies_on
+        if not replies_on():
+            return []   # one request with -p: nobody to talk to
+        node = self.config.nodes.get(origin)
+        nt = self._node_type(node) if node is not None else None
+        if node is not None and nt is not None and nt.kind == "trigger":
+            try:
+                if any(nt.has_callable(name) for name in CONVERSATION_HOOKS):
+                    return [node]
+            except Exception as e:
+                print(f"[modulus] warning: trigger '{origin}' can't be loaded: {e}", file=sys.stderr)
+        return self._downstream_sinks(origin)
+
+    def _origin_type(self, origin: str) -> str:
+        node = self.config.nodes.get(origin)
+        return node.type if node is not None else ""
+
+    def ports(self) -> dict[int, list[str]]:
+        """The ports this serves HTTP on, and the trigger (source) nodes each one serves."""
+        from modulus.core.nodes import _resolve
+        configured = self.config.params.get("ports")
+        if isinstance(configured, dict):
+            result: dict[int, list[str]] = {}
+            for name, value in configured.items():
+                result.setdefault(int(_resolve(value, self.vars)), []).append(name)
+            return dict(sorted(result.items()))
+        if self.serves_http and self.config.port is not None:
+            return {int(self.config.port): [n.name for n in self.nodes_of(*SERVER_NODES)] + [n.name for n in self.source_nodes()]}
+        return {}
+
     def _asking_sink(self, origin: str) -> NodeConfig | None:
-        """First downstream sink reachable from `origin` whose module defines a callable ask()."""
-        for sink in self._downstream_sinks(origin):
+        """The first node hearing about runs from `origin` whose module defines a callable ask()."""
+        for sink in self._conversation_nodes(origin):
             nt = self._node_type(sink)
             if nt is not None and callable(getattr(nt.module(), "ask", None)):
                 return sink
@@ -249,7 +301,7 @@ class Deployment:
 
     def _call_sink(self, node: NodeConfig, method_name: str, *args: Any) -> None:
         nt = self._node_type(node)
-        if nt is None or nt.kind != "sink":
+        if nt is None or nt.kind not in ("reply", "trigger"):
             return
         fn = getattr(nt.module(), method_name, None)
         if not callable(fn):
@@ -257,13 +309,13 @@ class Deployment:
         try:
             fn(*args, self._node_config(node, nt), self._sink_context(node))
         except Exception as e:
-            print(f"[modulus] warning: sink '{node.name}' {method_name}() failed: {e}", file=sys.stderr)
+            print(f"[modulus] warning: node '{node.name}' {method_name}() failed: {e}", file=sys.stderr)
 
     def _notify_sinks(self, sinks: list[NodeConfig], reply_to: Any, text: str) -> None:
         notified = False
         for sink in sinks:
             nt = self._node_type(sink)
-            if nt is None or nt.kind != "sink":
+            if nt is None or nt.kind not in ("reply", "trigger"):
                 continue
             if callable(getattr(nt.module(), "notify", None)):
                 self._call_sink(sink, "notify", reply_to, text)
@@ -316,9 +368,9 @@ class Deployment:
             try:
                 event.record = self.run_store.create(event.id, origin, text, session_id, reply_to=event.reply_to)
             except OSError as e:   # a read-only project still runs, without pausing
-                print(f"[modulus] deployment {self.name}: runs can't be saved, so they can't be resumed: {e}", file=sys.stderr)
+                print(f"[modulus] {self.name}: runs can't be saved, so they can't be resumed: {e}", file=sys.stderr)
         watcher = on_event
-        sinks = self._downstream_sinks(origin)
+        sinks = self._conversation_nodes(origin)
 
         def track(progress: dict[str, Any]) -> None:
             if progress.get("event") == "step":
@@ -358,6 +410,7 @@ class Deployment:
                 event.waiting = False
                 with (
                     with_reply_to(event.reply_to),
+                    with_answer(lambda text: _answer(event, text), CHAT_PACKS.get(self._origin_type(origin))),
                     waiting(waiter),
                     locks.lock_context(on_release=self._on_lock_release, preacquired=_preacquired_leases),
                     budget.budget_context(
@@ -371,10 +424,10 @@ class Deployment:
             except Waiting as w:
                 waiting_info = w
             except FlowError as e:
-                print(f"[modulus] deployment {self.name}: {e}", file=sys.stderr)
+                print(f"[modulus] {self.name}: {e}", file=sys.stderr)
                 event.error = {"message": str(e), "flow": e.flow, "step": e.step, "stopped": e.stopped}
             except Exception as e:
-                print(f"[modulus] deployment {self.name}: {origin} failed:", file=sys.stderr)
+                print(f"[modulus] {self.name}: {origin} failed:", file=sys.stderr)
                 traceback.print_exc()
                 event.error = {"message": f"{type(e).__name__}: {e}", "flow": None, "step": None}
             finally:
@@ -701,6 +754,7 @@ class Deployment:
                 raise
             event.trace.append({"node": node.name, "flow": flow.name, "input": value, "output": result.output,
                                 "steps": result.trace, "elapsed": round(time.monotonic() - started, 3)})
+            event.output = result.output
             self._deliver_from(node.name, result.output, event, depth + 1)
 
     def info(self) -> dict[str, Any]:

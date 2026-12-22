@@ -30,7 +30,7 @@ function focusNode(id) {
 function renderInspector() {
   const panel = els.inspector;
   let b = ui.selected.size === 1 ? byId([...ui.selected][0]) : null;
-  // With nothing selected, a flow or deployment shows its settings
+  // With nothing selected, a flow shows its settings
   panel.classList.remove("edge-insp");
   if (!b && ui.edge && KIND === "flow") {
     const e = edges().find(x => x.id === ui.edge);
@@ -80,7 +80,7 @@ function renderInspector() {
     ));
   }
 
-  if (b.section === "step") panel.append(startSwitch(b));
+  if (isStep(b)) panel.append(startSwitch(b));
 
   // Fields of another node type share keys with this one's (a step's type decides which apply)
   const schemaFields = fieldsOf(b.section).filter(f => f.nodeType ? f.show(b.values) : !f.show || f.show(b.values) || b.values[f.key] !== undefined);
@@ -381,7 +381,7 @@ function nextEditor(b) {
   entries.forEach((entry, i) => {
     const to = edgeTo(entry);
     const label = edgeLabel(entry);
-    const dst = to && byName("step", to);
+    const dst = to && byName(STEP, to);
     box.append(h("div", { class: "chip-row" + (dst ? "" : " missing") },
       h("span", { class: "dot" }),
       h("button", { class: "label link", type: "button", title: "Edit this edge's condition",
@@ -390,7 +390,7 @@ function nextEditor(b) {
       h("button", { class: "icon-btn", type: "button", title: "Remove", onclick: () => write(entries.filter((_, j) => j !== i)) }, icon(ICON_X)),
     ));
   });
-  const remaining = blocks.filter(o => o.section === "step" && o !== b && !stepNext(b).includes(o.name));
+  const remaining = blocks.filter(o => isStep(o) && o !== b && !stepNext(b).includes(o.name));
   if (remaining.length) {
     const sel = h("select", { class: "select" }, h("option", { value: "" }, "Add step…"), remaining.map(o => h("option", { value: o.name }, o.name)));
     sel.addEventListener("change", () => sel.value && write([...entries, sel.value]));
@@ -727,7 +727,7 @@ function stepTypeEditor(b) {
   sel.addEventListener("change", () => {
     pushUndo();
     const type = sel.value;
-    for (const f of fieldsOf("step")) if (f.nodeType && f.nodeType !== type && b.values[f.key] !== undefined && !(nodeType(type)?.fields || []).some(g => g.key === f.key)) delete b.values[f.key];
+    for (const f of fieldsOf(STEP)) if (f.nodeType && f.nodeType !== type && b.values[f.key] !== undefined && !(nodeType(type)?.fields || []).some(g => g.key === f.key)) delete b.values[f.key];
     if (type !== FLOW_STEP) { delete b.values.flow; delete b.values.input; }
     if (type === AGENT_STEP) { delete b.values.type; b.values.agent = b.values.agent || ""; }
     else { b.values.type = type; delete b.values.agent; }
@@ -742,8 +742,8 @@ function stepTypeEditor(b) {
 // Where a step's error goes once its retries are used up
 function onErrorEditor(b) {
   const value = b.values.on_error;
-  const others = blocks.filter(o => o.section === "step" && o !== b);
-  const sel = h("select", { class: "select" + (typeof value === "string" && value !== EXIT && !byName("step", value) ? " missing" : "") },
+  const others = blocks.filter(o => isStep(o) && o !== b);
+  const sel = h("select", { class: "select" + (typeof value === "string" && value !== EXIT && !byName(STEP, value) ? " missing" : "") },
     h("option", { value: "", selected: value === undefined }, "Fail the flow (the request gets the error)"),
     h("option", { value: EXIT, selected: value === EXIT }, "End the flow, answering with the error"),
     h("optgroup", { label: "Send the error to a step" }, others.map(o => h("option", { value: o.name, selected: o.name === value }, o.name))),
@@ -807,7 +807,7 @@ function writeRoutes(b, routes, coalesce) {
 function routesEditor(b) {
   const box = h("div", { class: "routes" });
   const routes = stepRoutes(b);
-  const steps = blocks.filter(o => o.section === "step" && o !== b);
+  const steps = blocks.filter(o => isStep(o) && o !== b);
   const clean = r => Object.fromEntries(Object.entries(r).filter(([k, v]) => k === "label" || k === "to" || (v !== "" && v != null)));
   const update = (i, key, value, coalesce) => writeRoutes(b, routes.map((r, j) => j === i ? clean({ ...r, [key]: value }) : r), coalesce);
 
@@ -822,7 +822,7 @@ function routesEditor(b) {
     const target = h("select", { class: "select" },
       h("option", { value: EXIT, selected: r.to === EXIT }, "⏎ End the flow"),
       steps.map(o => h("option", { value: o.name, selected: o.name === r.to }, `→ ${o.name}`)),
-      r.to !== EXIT && !byName("step", r.to) ? h("option", { value: r.to, selected: true }, `${r.to} (missing)`) : null,
+      r.to !== EXIT && !byName(STEP, r.to) ? h("option", { value: r.to, selected: true }, `${r.to} (missing)`) : null,
     );
     target.addEventListener("change", () => update(i, "to", target.value));
     const when = h("textarea", { class: "textarea", rows: 2, spellcheck: true, placeholder: "When should this path be taken? The agent reads this to decide." });

@@ -28,7 +28,8 @@ def budget() -> bool:
         print(f"Budget ({month}): ${spent:.2f} spent (no monthly cap configured)")
 
     waiting: list[tuple[str, str, str]] = []
-    for dep_name in sorted(project.deployments):
+    from modulus.cli.pick import runnable_flows
+    for dep_name in runnable_flows(project):
         run_store = RunStore(project.root, dep_name, store=store)
         for record in run_store.list():
             wait = record.data.get("wait")

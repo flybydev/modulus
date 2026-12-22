@@ -99,7 +99,7 @@ def _render_flow_toml(spec: _FlowSpec) -> str:
         "",
     ]
     for s in spec.steps:
-        lines.append(f"[step.{s.name}]")
+        lines.append(f"[node.{s.name}]")
         lines.append('type = "function"')
         lines.append(f'function = "{s.name}"')
         if s.retries:

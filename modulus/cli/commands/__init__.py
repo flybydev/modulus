@@ -11,7 +11,8 @@ from .destroy import destroy
 from .eval import eval_command
 from .flow import flow
 from .init import create_example, init_home
-from .new import new_deployment
+from .migrate import migrate
+from .new import new_flow
 from .packs import install, pack_setup, remove
 from .plan import plan
 from .run import run
@@ -33,7 +34,7 @@ __all__ = [
     "create_example",
     "init_home",
     "install",
-    "new_deployment",
+    "new_flow",
     "pack_setup",
     "plan",
     "remove",
@@ -49,4 +50,5 @@ __all__ = [
     "skill_verify",
     "update",
     "verify",
+    "migrate",
 ]

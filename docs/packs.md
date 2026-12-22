@@ -1,8 +1,21 @@
 # Packs
 
-Packs are versioned bundles of node types, functions, prompts and skills that can be written outside
-the Modulus repository, shared through a registry, and installed into a project with
-`modulus install`.
+Packs are versioned bundles of node types, agents, flows, functions, prompts and skills that can be
+written outside the Modulus repository, shared through a registry, and installed into a project with
+`modulus install`. One pack often holds several node types that work together: the `discord` pack
+has a trigger that takes slash commands and a reply that posts answers in the run's thread.
+
+## Bundled packs
+
+Three packs come with Modulus and need no install. They connect a flow to people:
+
+| Pack | Node types |
+| --- | --- |
+| `terminal` | `terminal.chat` (trigger: a chat in the terminal), `terminal.reply` (its answer), `terminal.print` (prints what reaches it) |
+| `web` | `web.chat` (trigger: a chat page in the browser), `web.reply` (its answer) |
+| `api` | `api.request` (trigger: a JSON endpoint), `api.response` (the response) |
+
+See [Triggers and replies](triggers.md) for their settings and how to use them.
 
 ## Installing and removing packs
 
@@ -43,12 +56,11 @@ any pack whose registry copy does not match the locked hash.
 
 ## Using an installed pack
 
-- **Node types:** a pack's node types are named `<pack>.<type>` in flow steps (`type = "greet.hello"`)
-  and deployment `[node.<name>]` blocks (`type = "greet.inbox"`). Built-in and project node types
-  keep their bare names.
+- **Node types:** a pack's node types are named `<pack>.<type>` in a flow's `[node.<name>]` blocks
+  (`type = "greet.hello"`). Built-in and project node types keep their bare names.
 - **Agents and flows:** a pack's `agents/<name>.toml` and `flows/<name>.toml` load as `<pack>.<name>`.
-  Run a pack flow as a subflow in a project flow (`flow = "greet.welcome"`) or from a deployment
-  (`[flow.main] flow = "greet.welcome"`). Inside the pack's own files, bare names (`agent = "greeter"`,
+  Run a pack flow as a node of a project flow (`flow = "greet.welcome"`); like any flow, it can run
+  as a node only if it has no triggers. Inside the pack's own files, bare names (`agent = "greeter"`,
   `flow = "other"`) refer to the pack's own agents and flows, and relative paths (`functions/...`,
   `@file:prompts/...`, `context`, `turn_context`, `skill_dirs`) resolve inside `packs/<pack>/`
   (paths that escape the pack folder are rejected by `modulus verify`).
@@ -81,6 +93,20 @@ greet/
     greeter.md
 ```
 
+Each node type in `nodes/<type>/` has a `node.toml` with a `kind`:
+
+- `"step"` (the default): runs on what reaches it, with `run(input, config, ctx)` in `node.py`. See
+  [Flows: your own node types](flows.md#your-own-node-types).
+- `"trigger"`: where work comes into a flow. It serves HTTP routes (`routes(config, ctx)`) on its
+  node's `port`, or takes over the terminal (`run(config, ctx)`), starts runs, and holds the
+  conversation with whoever started one (optional `ask`, `progress`, `failed`, `notify`).
+- `"reply"`: where an answer goes out, with `send(reply_to, message, config, ctx)`.
+
+[Triggers and replies](triggers.md#writing-a-trigger-or-reply-node-type) describes how to write the
+last two. A pack that offers a way to reach a flow usually ships both: a trigger that sets a
+`reply_to` (a Discord thread, an email address) on each run it starts, and a reply that answers
+there. `modulus apply` picks up changes to an installed pack's node files without a restart.
+
 `pack.toml` describes the pack:
 
 ```toml
@@ -88,7 +114,7 @@ greet/
 name = "greet"
 version = "0.2.0"
 description = "Greeting node types, agents and flows"
-modulus = ">=0.22"
+modulus = ">=0.23"
 
 [dependencies]
 python = []
@@ -104,7 +130,9 @@ network = ["api.example.com"]
 ```
 
 - `[pack]` requires `name` and `version` (SemVer), and accepts `description` and `modulus` (a
-  SemVer range such as `">=0.22"` or `"^0.4"`).
+  SemVer range such as `">=0.23"` or `"^0.4"`). Packs whose node types use the kinds `source` or
+  `sink`, or whose flows have `[step.*]` blocks, were made for Modulus 0.22 or earlier: reinstall a
+  newer version (see [MIGRATION.md](../MIGRATION.md)).
 - `[dependencies].python` is a list of pip requirement strings.
 - `[vars]` provides default values for `@var:NAME` references in the pack's agents and flows; a
   project overrides any of them in its own `modulus.toml` `[vars]` (or active profile).

@@ -155,18 +155,19 @@ def test_live_deployment_and_terminal_profile_switching(tmp_path):
     (tmp_path / "flows" / "main.toml").write_text(
         '[flow]\n'
         'description = "echo"\n'
-        '[step.say]\n'
+        '[node.say]\n'
         'type = "template"\n'
         'template = "{input}"\n'
     )
-    (tmp_path / "deployments").mkdir()
-    (tmp_path / "deployments" / "app.toml").write_text(
-        '[deployment]\n'
-        '[terminal.chat]\n'
-        'input = "main"\n'
-        '[flow.main]\n'
+    (tmp_path / "flows" / "app.toml").write_text(
+        '[node.chat]\n'
+        'type = "terminal.chat"\n'
+        'next = ["main"]\n'
+        '[node.main]\n'
         'flow = "main"\n'
-        'input = "chat"\n'
+        'next = ["answer"]\n'
+        '[node.answer]\n'
+        'type = "terminal.reply"\n'
     )
 
     live = LiveDeployment("app", tmp_path)
@@ -252,10 +253,10 @@ def test_terminal_profile_masks_raw_secrets(tmp_path):
         'ANTHROPIC_API_KEY = "@env:ANTHROPIC_API_KEY"\n'
     )
     (tmp_path / "flows").mkdir()
-    (tmp_path / "flows" / "main.toml").write_text('[step.say]\ntype = "template"\ntemplate = "{input}"\n')
-    (tmp_path / "deployments").mkdir()
-    (tmp_path / "deployments" / "app.toml").write_text(
-        '[terminal.chat]\ninput = "main"\n[flow.main]\nflow = "main"\ninput = "chat"\n'
+    (tmp_path / "flows" / "main.toml").write_text('[node.say]\ntype = "template"\ntemplate = "{input}"\n')
+    (tmp_path / "flows" / "app.toml").write_text(
+        '[node.chat]\ntype = "terminal.chat"\nnext = ["main"]\n[node.main]\nflow = "main"\nnext = ["answer"]\n'
+        '[node.answer]\ntype = "terminal.reply"\n'
     )
 
     live = LiveDeployment("app", tmp_path)

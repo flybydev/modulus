@@ -1,0 +1,7 @@
+[node]
+name = "print"
+kind = "reply"
+version = "0.1.0"
+label = "Print"
+description = "Prints what reaches it in the terminal `modulus run` runs in, as [<node>] <text>."
+entry = "node.py:send"

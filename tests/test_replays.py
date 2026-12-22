@@ -84,17 +84,17 @@ start = "lead"
 max_rounds = 3
 on_max_rounds = "give_up"
 
-[step.lead]
+[node.lead]
 agent = "code"
 next = ["check"]
 
-[step.check]
+[node.check]
 agent = "check"
 routes = [
   { label = "fail", to = "lead", else = true },
 ]
 
-[step.give_up]
+[node.give_up]
 agent = "give_up"
 """
     steps_data = record["trace"][0]["steps"]
@@ -171,7 +171,7 @@ def test_subagent_traces_are_recorded_and_secrets_scrubbed():
         tools={"delegate_sub": delegate_tool},
     )
 
-    flow = Flow(TomlParser().parse_flow_text("sub", '[step.lead]\nagent = "lead"\n'), {"lead": lead_agent})
+    flow = Flow(TomlParser().parse_flow_text("sub", '[node.lead]\nagent = "lead"\n'), {"lead": lead_agent})
     result = flow.run("go")
 
     entry = result.trace[0]

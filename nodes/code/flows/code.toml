@@ -1,158 +1,20 @@
 [flow]
-description = "Answer questions about the code, or change it: a cheap agent picks who handles each request, and changes are tested"
-start = "rules"
-# How many times the lead agent is sent back when the tests fail after its change
-max_rounds = 3
-on_max_rounds = "give_up"
-# The most one request may cost, in dollars, across every agent in it
-max_cost = 5.0
-# Run each flow in its own git branch/worktree so concurrent runs don't collide
-isolation = "worktree"
+description = "A coding agent for the repository you start it in, like Claude Code: `modulus run code`"
 
-# A leading @ask, @quick or @task (@deep) picks the route without asking a model
-[step.rules]
-type = "function"
-function = "functions/code.route_rules"
-next = [
-    { to = "triage", if = { json = "route", value = "triage" } },
-    { to = "route", else = true },
-]
+# Chat with it in the terminal. It works on the folder `modulus run code` was started in
+# (or CODE_WORKSPACE); see functions/code.py for what it may do without asking
+[node.chat]
+type = "terminal.chat"
+title = "Code"
+# /undo puts back the files the last request changed
+undo = "functions/code.undo"
+resume_command = "modulus --resume {session}"
+next = ["coding"]
 
-# A cheap model picks the route: JSON with the route and how sure it is
-[step.triage]
-agent = "code_triage"
-retries = 1
-next = ["route"]
-# If it fails anyway, the lead agent takes the request
-on_error = "route"
+# The work itself (flows/coding.toml): other flows can run it too
+[node.coding]
+flow = "coding"
+next = ["answer"]
 
-# Settles the route: the rules' or the triage agent's, but anything unreadable, unknown or unsure goes
-# to the lead agent ("task"), so a routing mistake costs money rather than a wrong answer
-[step.route]
-type = "function"
-function = "functions/code.route"
-next = [
-    { to = "ask", if = { json = "route", value = "ask" } },
-    { to = "baseline", else = true },
-]
-
-# Questions: answered without changing anything
-[step.ask]
-agent = "code_ask"
-
-# Before a change: the tests' results on the files as they are, so only new failures count
-[step.baseline]
-type = "function"
-function = "functions/code.baseline"
-timeout = 900
-next = [
-    { to = "quick", if = { json = "route", value = "quick" } },
-    { to = "lead", else = true },
-]
-
-# Small, fully specified changes, on a mid-priced model. It hands the request to the lead agent
-# (ESCALATE:) when it turns out not to be small
-[step.quick]
-agent = "code_quick"
-next = [
-    { to = "lead", if = { regex = "^\\s*ESCALATE:" } },
-    { to = "check_quick", else = true },
-]
-
-[step.check_quick]
-type = "function"
-function = "functions/code.check"
-timeout = 900
-next = [
-    { to = "prepare_commit_quick", if = { json = "verdict", value = "done" } },
-    # The tests fail after the quick change: the lead agent takes over, with the change still in place
-    { to = "lead", else = true },
-]
-
-[step.prepare_commit_quick]
-type = "function"
-function = "functions/code.prepare_commit"
-next = [
-    { to = "commit_quick", if = { json = "needed", value = true } },
-    { to = "merge_quick", else = true },
-]
-
-[step.commit_quick]
-agent = "code_commit"
-next = ["merge_quick"]
-on_error = "merge_quick"
-
-[step.merge_quick]
-type = "function"
-function = "functions/code.merge"
-timeout = 900
-next = [
-    { to = "check_quick", if = { json = "verdict", value = "recheck" } },
-    { to = "lead", if = { json = "verdict", value = "fix" } },
-    { to = "quick_done", else = true },
-]
-
-[step.quick_done]
-type = "template"
-template = "{input.answer}"
-
-# Everything else: the lead agent, on the strongest model, which hands work to cheaper agents itself
-[step.lead]
-agent = "code"
-# Sent back by the tests or the reviewer, it carries on its own conversation (what it read stays, and
-# the provider's prompt cache still covers it) rather than starting over from its last summary
-keep_context = true
-next = ["check"]
-
-# After the lead's change: new test failures send it back (up to max_rounds), and a change of
-# REVIEW_LINES lines or more, tests and docs not counted, goes to the reviewer first (REVIEW_ROUNDS times at most);
-# a change to docs only skips the tests and the review
-[step.check]
-type = "function"
-function = "functions/code.check"
-timeout = 900
-next = [
-    { to = "prepare_commit", if = { json = "verdict", value = "done" } },
-    { to = "review", if = { json = "verdict", value = "review" } },
-    { to = "lead", else = true },
-]
-
-# A careful read of the change (the diff since the baseline) against the request, on the strongest model
-[step.review]
-agent = "code_review"
-routes = [
-    { label = "approved", to = "prepare_commit", when = "No problems that need fixing before the change is reported" },
-    { label = "revise", to = "lead", when = "Real problems: a bug, a missed requirement, a broken convention or test" },
-]
-
-[step.prepare_commit]
-type = "function"
-function = "functions/code.prepare_commit"
-next = [
-    { to = "commit", if = { json = "needed", value = true } },
-    { to = "merge", else = true },
-]
-
-[step.commit]
-agent = "code_commit"
-next = ["merge"]
-on_error = "merge"
-
-[step.merge]
-type = "function"
-function = "functions/code.merge"
-timeout = 900
-next = [
-    { to = "check", if = { json = "verdict", value = "recheck" } },
-    { to = "lead", if = { json = "verdict", value = "fix" } },
-    { to = "done", else = true },
-]
-
-[step.done]
-type = "template"
-template = "{input.answer}"
-
-# The tests still fail after max_rounds: the lead's last summary, what's still failing, and the branch keeping the work
-[step.give_up]
-type = "function"
-function = "functions/code.give_up"
+[node.answer]
+type = "terminal.reply"

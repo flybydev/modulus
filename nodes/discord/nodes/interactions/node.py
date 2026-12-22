@@ -22,6 +22,12 @@ assert _SPEC is not None and _SPEC.loader is not None
 _api = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_api)
 
+_THREADS_PATH = Path(__file__).resolve().parents[2] / "_threads.py"
+_THREADS_SPEC = importlib.util.spec_from_file_location("discord_pack_threads", _THREADS_PATH)
+assert _THREADS_SPEC is not None and _THREADS_SPEC.loader is not None
+_threads = importlib.util.module_from_spec(_THREADS_SPEC)
+_THREADS_SPEC.loader.exec_module(_threads)
+
 _EPHEMERAL = 64
 _DISCORD_LIMIT = 2000
 _ACTIVE_STATUSES = frozenset({"running", "waiting", "active", "queued"})
@@ -345,3 +351,22 @@ def routes(config: dict[str, Any], ctx: SourceContext):
         return HttpResponse(400, {"error": f"unsupported interaction type: {interaction_type}"})
 
     return [("POST", "/interactions", handle)]
+
+
+# The conversation with whoever started a run (see modulus.core.nodes): it happens in the run's thread
+
+
+def progress(reply_to: Any, event: dict[str, Any], config: dict[str, Any], ctx: Any) -> None:
+    _threads.progress(reply_to, event, config, ctx)
+
+
+def ask(reply_to: Any, question: str, choices: list[str] | None, wait_key: str, config: dict[str, Any], ctx: Any) -> None:
+    _threads.ask(reply_to, question, choices, wait_key, config, ctx)
+
+
+def failed(reply_to: Any, error: str, config: dict[str, Any], ctx: Any) -> None:
+    _threads.failed(reply_to, error, config, ctx)
+
+
+def notify(reply_to: Any, message: str, config: dict[str, Any], ctx: Any) -> None:
+    _threads.notify(reply_to, message, config, ctx)

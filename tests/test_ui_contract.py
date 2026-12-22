@@ -26,7 +26,6 @@ from rich.spinner import Spinner
 
 from modulus.cli.commands.init import init_home
 from modulus.core.build import build_flows
-from modulus.core.parser import TomlParser
 from modulus.core.project import load_project
 from modulus.core.resources import inbox as inbox_mod
 from modulus.core.resources.human import asking
@@ -130,8 +129,8 @@ _HOME_TEMPLATE = pathlib.Path(__file__).resolve().parent.parent / "modulus" / "t
 
 
 def _make_contract_chat(width: int, height: int, memories: dict[str, Any] | None = None) -> TerminalChat:
-    code_toml = _HOME_TEMPLATE / "deployments" / "code.toml"
-    deploy_cfg = TomlParser().parse_deployment_text(code_toml.stem, code_toml.read_text(encoding="utf-8"))
+    from modulus.core.project import load_project
+    deploy_cfg = load_project(_HOME_TEMPLATE).flow_service("code")
     agent = SimpleNamespace(llm=SimpleNamespace(get_model=lambda: "claude-sonnet-4-6"))
     flow = SimpleNamespace(agent_names=lambda: ["code"], agents={"code": agent})
     deployment = SimpleNamespace(
@@ -605,7 +604,7 @@ def _build_code_agent_tools(tmp_path: pathlib.Path, monkeypatch) -> list[dict[st
     monkeypatch.chdir(home)
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     project = load_project(home)
-    _, agents, _ = build_flows(project, ["code"])
+    _, agents, _ = build_flows(project, ["coding"])
     code_agent = agents["code"]
     tools = []
     for tool in sorted(code_agent.tools.values(), key=lambda t: t.name):

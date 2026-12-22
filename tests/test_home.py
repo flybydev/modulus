@@ -60,9 +60,9 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     codes = ["code", "code_ask", "code_commit", "code_explore", "code_quick", "code_review", "code_triage", "code_worker"]
     code_tools = ["__init__.py", "state.py", "files.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "repomap.py", "rewind.py"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
-        "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/build.toml", "deployments/flow.toml",
+        "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/building.toml", "flows/flow.toml",
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
-        "functions/code.py", "flows/code.toml", "deployments/code.toml",
+        "functions/code.py", "flows/code.toml", "flows/coding.toml",
         *(f"functions/code_tools/{n}" for n in code_tools),
         "agents/flow_review.toml", "prompts/flow_review.prompt", "prompts/unattended_classifier.prompt",
         "skills/new-skill/SKILL.md", "skills/commit/SKILL.md",
@@ -71,7 +71,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
 
     # From anywhere, verify checks the home project
     result = runner.invoke(app, ["verify"])
-    assert result.exit_code == 0 and "10 agents, 2 flows, 2 deployments" in result.output
+    assert result.exit_code == 0 and "10 agents, 4 flows" in result.output
 
     # update brings Flow's own files up to date, and keeps modulus.toml
     (home / "prompts/flow.prompt").write_text("old")
@@ -122,20 +122,21 @@ def test_quick_agent_uses_its_own_tier_defaulting_to_cheap():
 
 
 # ----------------------------
-# Choosing a deployment
+# Choosing a flow to run
 # ----------------------------
 
-def two_deployments(tmp_path):
-    files = {"agents/x.toml": AGENT, "flows/f.toml": '[step.a]\nagent = "x"',
-             "deployments/default.toml": '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"',
-             "deployments/web.toml": '[deployment]\nport = 9100\ndescription = "On the web"\n'
-                                     '[chat.c]\ninput = "f"\n[flow.f]\ninput = "c"'}
+def two_apps(tmp_path):
+    files = {"agents/x.toml": AGENT, "flows/f.toml": '[node.a]\nagent = "x"',
+             "flows/default.toml": '[node.t]\ntype = "terminal.chat"\nnext = ["f"]\n[node.f]\nflow = "f"\n'
+                                   'next = ["r"]\n[node.r]\ntype = "terminal.reply"',
+             "flows/web.toml": '[flow]\ndescription = "On the web"\n[node.c]\ntype = "web.chat"\nport = 9100\n'
+                               'next = ["f"]\n[node.f]\nflow = "f"\nnext = ["r"]\n[node.r]\ntype = "web.reply"'}
     assert project_problems(tmp_path, files) == []
     return load_project(tmp_path)
 
 
-def test_choose_a_deployment(tmp_path, capsys):
-    project = two_deployments(tmp_path)
+def test_choose_a_flow_to_run(tmp_path, capsys):
+    project = two_apps(tmp_path)
     assert choose_deployment(project, "web", "run") == "web"
     assert choose_deployment(project, "nope", "run") is None
     assert choose_deployment(project, None, "run", interactive=False) is None
@@ -144,35 +145,36 @@ def test_choose_a_deployment(tmp_path, capsys):
     answers = iter(["9", "2"])
     assert choose_deployment(project, None, "run", ask=lambda _: next(answers), interactive=True) == "web"
     listing = capsys.readouterr().out
-    assert "terminal → f" in listing and "web :9100 → f  On the web" in listing and "from 1 to 2" in listing
+    assert "terminal" in listing and "web :9100  On the web" in listing and "from 1 to 2" in listing
     assert choose_deployment(project, None, "run", ask=lambda _: "", interactive=True) == "default"
     assert choose_deployment(project, None, "run", ask=lambda _: "web", interactive=True) == "web"
 
-    del project.deployments["web"]
+    del project.flows["web"]
     assert choose_deployment(project, None, "run", interactive=False) == "default"
 
 
-def test_the_editor_shows_one_deployments_files(tmp_path):
+def test_the_editor_shows_one_flows_files(tmp_path):
     from modulus.editor.server import Project as EditorProject
 
-    two_deployments(tmp_path)
+    two_apps(tmp_path)
     (tmp_path / "agents/unused.toml").write_text(AGENT)
     focus = EditorProject(tmp_path, "web").library()["focus"]
-    assert focus == {"deployment": "web", "flows": ["f"], "agents": ["x"]}
+    assert focus == {"flow": "web", "flows": ["web", "f"], "agents": ["x"]}
     assert EditorProject(tmp_path).library()["focus"] is None
 
 
 # ----------------------------
-# Terminal nodes
+# Terminal chats
 # ----------------------------
 
-@pytest.mark.parametrize("deployment, message", [
-    ('[terminal.t]\ninput = "f"\n[flow.f]\ninput = "q"\n[text.q]\ntext = "hi"', "never respond"),
-    ('[terminal.t]\ninput = "f"\n[terminal.u]\ninput = "f"\n[flow.f]\ninput = ["t", "u"]', "only chat in one terminal"),
+@pytest.mark.parametrize("flow, message", [
+    ('[node.t]\ntype = "terminal.chat"\nnext = ["f"]\n[node.f]\nflow = "f"', "no terminal.reply node"),
+    ('[node.t]\ntype = "terminal.chat"\nnext = ["f"]\n[node.u]\ntype = "terminal.chat"\nnext = ["f"]\n'
+     '[node.f]\nflow = "f"\nnext = ["r"]\n[node.r]\ntype = "terminal.reply"', "take over the terminal"),
 ])
-def test_verify_terminal_nodes(tmp_path, deployment, message):
-    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": '[step.a]\nagent = "x"',
-                                           "deployments/d.toml": deployment})
+def test_verify_terminal_chats(tmp_path, flow, message):
+    problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": '[node.a]\nagent = "x"',
+                                           "flows/d.toml": flow})
     assert any(message in p for p in problems), problems
 
 
@@ -185,7 +187,7 @@ def terminal_chat(*explainer_replies):
     team = {"explainer": Agent("explainer", ScriptedLLM(*explainer_replies),
                                tools={"read_file": Function("read_file", read_file)})}
     parser = TomlParser()
-    flows = {"ask": Flow(parser.parse_flow_text("ask", '[step.explainer]\nagent = "explainer"'), team)}
+    flows = {"ask": Flow(parser.parse_flow_text("ask", '[node.explainer]\nagent = "explainer"'), team)}
     config = parser.parse_deployment_text("demo", '[terminal.main]\ntitle = "Ask"\ninput = "ask"\n[flow.ask]\ninput = "main"')
 
     class Source:
@@ -271,7 +273,7 @@ def test_flow_cant_write_bad_files(flow_home, path, content, message):
 def test_flow_writes_files_and_hears_whats_wrong(flow_home):
     t = tools()
     before = t["baseline"]("")
-    result = t["write_file"]("flows/quiz.toml", '[step.a]\nagent = "quizzer"')
+    result = t["write_file"]("flows/quiz.toml", '[node.a]\nagent = "quizzer"')
     # An agent that isn't written yet is for the next write, not a reason to write this file again
     assert result.startswith("Created flows/quiz.toml.\nStill to write (writing this file again won't fix these")
     assert "agent 'quizzer', which doesn't exist yet" in result
@@ -280,7 +282,7 @@ def test_flow_writes_files_and_hears_whats_wrong(flow_home):
         outputs = {"baseline": before}
     verdict = json.loads(t["check"]("", Ctx()))
     assert verdict["ok"] is False and verdict["problems"] == [
-        "flows/quiz.toml: Step 'a' uses agent 'quizzer', which doesn't exist yet (agents/quizzer.toml): "
+        "flows/quiz.toml: Node 'a' uses agent 'quizzer', which doesn't exist yet (agents/quizzer.toml): "
         "create it, or use one of: code, code_ask, code_commit, code_explore, code_quick, code_review, "
         "code_triage, code_worker (and 2 more)"]
     assert t["write_file"]("agents/quizzer.toml", AGENT) == "Created agents/quizzer.toml."
@@ -294,15 +296,15 @@ def test_the_build_flow_sends_flow_back_until_its_work_checks_out(flow_home):
     from modulus.core.project import load_project
 
     project = load_project(".")
-    flows, built, _ = build_flows(project, ["build"])
+    flows, built, _ = build_flows(project, ["building"])
     agent_toml = (Path(__file__).parent / "test_flow.py").read_text().split('AGENT = """')[1].split('"""')[0]
     built["flow"].llm = ScriptedLLM(
-        tool_call("write_file", path="flows/quiz.toml", content='[step.a]\nagent = "quizzer"'), "Made a quiz flow.",
+        tool_call("write_file", path="flows/quiz.toml", content='[node.a]\nagent = "quizzer"'), "Made a quiz flow.",
         tool_call("write_file", path="agents/quizzer.toml", content=agent_toml), "Added its agent too.",
         "Gave it a better prompt.")
     built["flow_review"].llm = ScriptedLLM("The quizzer's prompt is one word.\n\nROUTE: revise",
                                            "It does what was asked.\n\nROUTE: approved")
-    result = flows["build"].run("make a quiz")
+    result = flows["building"].run("make a quiz")
     assert [e["step"] for e in result.trace] == ["baseline", "flow", "check", "flow", "check", "review",
                                                  "flow", "check", "review", "done"]
     assert result.output == "Gave it a better prompt."
@@ -310,14 +312,14 @@ def test_the_build_flow_sends_flow_back_until_its_work_checks_out(flow_home):
 
 def test_writing_the_same_mistake_again_is_pointed_out(flow_home):
     write = tools()["write_file"]
-    first = write("flows/loop.toml", '[step.a]\nagent = "flow"\nnext = ["nowhere"]')
-    assert "Fix these in it, then write it again:\n- Step 'a' leads to step 'nowhere', which doesn't exist" in first
-    again = write("flows/loop.toml", '[step.a]\nagent = "flow"\nnext = ["nowhere"]')
+    first = write("flows/loop.toml", '[node.a]\nagent = "flow"\nnext = ["nowhere"]')
+    assert "Fix these in it, then write it again:\n- Node 'a' leads to node 'nowhere', which doesn't exist" in first
+    again = write("flows/loop.toml", '[node.a]\nagent = "flow"\nnext = ["nowhere"]')
     assert "Writing it again didn't fix these" in again
 
 
-def test_create_agent_flow_and_deployment_write_a_working_app(flow_home):
-    t = {n: load_function(f"functions/flow.{n}") for n in ("create_agent", "create_flow", "create_deployment")}
+def test_create_agent_and_flow_write_a_working_app(flow_home):
+    t = {n: load_function(f"functions/flow.{n}") for n in ("create_agent", "create_flow")}
     result = t["create_agent"]("weather", "Tells the current weather", "You tell people the weather.",
                                tools=["functions.web.http_get"])
     assert "don't contain any URL" in result
@@ -335,16 +337,18 @@ def test_create_agent_flow_and_deployment_write_a_working_app(flow_home):
     forecaster = (flow_home / "agents/forecaster.toml").read_text()
     assert 'type = "@var:PROVIDER_STRONG"' in forecaster and 'model = "@var:MODEL_STRONG"' in forecaster
     assert '[tool.ask_weather]\ntype = "agent"\nagent = "weather"' in forecaster and "max_cost = 0.5" in forecaster
-    assert t["create_flow"]("weather", "Answers weather questions", ["weather"]) == "Created flows/weather.toml."
-    result = t["create_deployment"]("weather", "Ask about the weather", "weather", title="Weather")
-    assert result == "Created deployments/weather.toml.\nStart it with: modulus run weather"
+    assert t["create_flow"]("forecast", "Writes forecasts", ["forecaster"], terminal=False) == "Created flows/forecast.toml."
+    result = t["create_flow"]("weather", "Answers weather questions", ["weather"], title="Weather")
+    assert result == "Created flows/weather.toml.\nStart it with: modulus run weather"
     from modulus.cli.commands.verify import verify_project
     assert verify_project(load_project(flow_home)) == []
-    deployment = load_project(flow_home).deployments["weather"]
-    assert {n.type for n in deployment.nodes.values()} == {"terminal", "flow"}
+    flow = load_project(flow_home).flows["weather"]
+    assert {(n, s.type) for n, s in flow.steps.items()} == {
+        ("chat", "terminal.chat"), ("weather", "agent"), ("chat_reply", "terminal.reply")}
+    assert load_project(flow_home).flow_triggers("forecast") == []
 
     with pytest.raises(ValueError, match="needs a port"):
-        t["create_deployment"]("w2", "x", "weather", web=True)
+        t["create_flow"]("w2", "x", ["weather"], web=True)
     with pytest.raises(ValueError, match="Flow's or the code agent's own files"):
         t["create_agent"]("flow", "x", "y")
     # A tool whose file isn't written yet: the agent is written, and told what's still to write
@@ -444,13 +448,16 @@ def test_a_web_node_was_once_called_chat():
     assert old.nodes["page"].type == new.nodes["page"].type == "web"
 
 
-def test_create_deployment_names_each_chat(flow_home):
-    create = load_function("functions/flow.create_deployment")
-    create("both", "x", "build", web=True, port=8300)
-    nodes = load_project(flow_home).deployments["both"].nodes
-    assert {(n.type, n.name) for n in nodes.values()} == {("terminal", "terminal"), ("web", "chat"), ("flow", "build")}
-    create("page", "x", "build", terminal=False, web=True, port=8301)
-    assert "[web.chat]" in (flow_home / "deployments/page.toml").read_text()
+def test_create_flow_names_each_chat(flow_home):
+    create = load_function("functions/flow.create_flow")
+    create("both", "x", ["flow"], web=True, api_path="ask", port=8300)
+    flow = load_project(flow_home).flows["both"]
+    assert {(n, s.type) for n, s in flow.steps.items()} == {
+        ("chat", "terminal.chat"), ("page", "web.chat"), ("api", "api.request"), ("flow", "agent"),
+        ("chat_reply", "terminal.reply"), ("page_reply", "web.reply"), ("api_reply", "api.response")}
+    assert flow.steps["api"].params == {"path": "/ask", "port": 8300}
+    create("chat", "x", ["chat"], terminal=True)
+    assert "[node.chat_in]" in (flow_home / "flows/chat.toml").read_text()
 
 
 def test_the_build_check_wants_new_tools_tried(flow_home):
@@ -469,7 +476,7 @@ def test_the_build_check_wants_new_tools_tried(flow_home):
     assert json.loads(t["check"]("", Ctx())) == {"ok": True}
 
 
-def test_new_creates_an_empty_deployment_to_build(tmp_path, monkeypatch):
+def test_new_creates_an_empty_flow_to_build(tmp_path, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setenv(HOME_ENV, str(home))
     monkeypatch.chdir(tmp_path)
@@ -477,9 +484,9 @@ def test_new_creates_an_empty_deployment_to_build(tmp_path, monkeypatch):
     runner.invoke(app, ["init"])
     result = runner.invoke(app, ["new", "notes", "--description", 'Say "hi"'])
     assert result.exit_code == 0 and "modulus config notes" in result.output
-    assert (home / "deployments/notes.toml").read_text() == '[deployment]\ndescription = "Say \\"hi\\""\n'
-    deployment = load_project(home).deployments["notes"]
-    assert deployment.nodes == {} and deployment.params["description"] == 'Say "hi"'
+    assert (home / "flows/notes.toml").read_text() == '[flow]\ndescription = "Say \\"hi\\""\n'
+    flow = load_project(home).flows["notes"]
+    assert flow.steps == {} and flow.description == 'Say "hi"'
     assert runner.invoke(app, ["new", "notes"]).exit_code == 1
     assert "isn't a valid name" in runner.invoke(app, ["new", "bad name"]).output
 
@@ -493,7 +500,7 @@ def test_undo_in_the_terminal_forgets_the_last_request_and_runs_the_nodes_undo(t
     memory = LocalConversationMemory("chat")
     team = {"explainer": Agent("explainer", ScriptedLLM("first answer", "second answer", "again"), memories=[memory])}
     parser = TomlParser()
-    flows = {"ask": Flow(parser.parse_flow_text("ask", '[step.explainer]\nagent = "explainer"'), team)}
+    flows = {"ask": Flow(parser.parse_flow_text("ask", '[node.explainer]\nagent = "explainer"'), team)}
     config = parser.parse_deployment_text("demo", '[terminal.main]\ninput = "ask"\nundo = "functions/undo.put_back"\n'
                                                   '[flow.ask]\ninput = "main"')
 
@@ -654,7 +661,7 @@ def test_modulus_flow_command_ensures_home_and_runs_flow(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert seen["deployment"] == "flow"
     assert seen["cwd"] == home_dir
-    assert (home_dir / "deployments" / "flow.toml").is_file()
+    assert (home_dir / "flows" / "flow.toml").is_file()
     assert seen["kwargs"]["prompt"] == "build a weather app"
     assert seen["kwargs"]["max_cost"] == 1.5
     assert seen["kwargs"]["open_browser"] is False
@@ -701,7 +708,7 @@ def test_init_home_migrates_legacy_builder_files(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# legacy\n", encoding="utf-8")
     (tmp_path / "flows").mkdir(parents=True, exist_ok=True)
-    (tmp_path / "flows" / "build.toml").write_text('[flow]\nstart = "builder"\n[step.builder]\nagent = "builder"\n',
+    (tmp_path / "flows" / "build.toml").write_text('[flow]\nstart = "builder"\n[node.builder]\nagent = "builder"\n',
                                                    encoding="utf-8")
 
     # Even with update=False (as ensure_flow calls it), legacy files are migrated
@@ -709,10 +716,10 @@ def test_init_home_migrates_legacy_builder_files(tmp_path):
 
     for rel in _RETIRED_HOME_FILES:
         assert not (tmp_path / rel).exists(), f"{rel} should have been removed"
-    assert (tmp_path / "deployments" / "flow.toml").is_file()
+    assert (tmp_path / "flows" / "flow.toml").is_file()
     assert (tmp_path / "agents" / "flow.toml").is_file()
     assert (tmp_path / "functions" / "flow.py").is_file()
-    build_toml = (tmp_path / "flows" / "build.toml").read_text(encoding="utf-8")
+    build_toml = (tmp_path / "flows" / "building.toml").read_text(encoding="utf-8")
     assert 'agent = "flow"' in build_toml
     assert 'agent = "builder"' not in build_toml
     # User's modulus.toml is preserved
@@ -778,7 +785,7 @@ def test_init_home_migrates_legacy_coder_files_and_state(tmp_path):
         p.write_text("# legacy coder\n", encoding="utf-8")
     (tmp_path / "flows").mkdir(parents=True, exist_ok=True)
     (tmp_path / "flows" / "code.toml").write_text(
-        '[flow]\nstart = "triage"\n[step.triage]\nagent = "coder_triage"\n',
+        '[flow]\nstart = "triage"\n[node.triage]\nagent = "coder_triage"\n',
         encoding="utf-8",
     )
     # Persisted sessions, runs, and conversation memory under 'coder'
@@ -813,9 +820,9 @@ def test_init_home_migrates_legacy_coder_files_and_state(tmp_path):
     assert not (tmp_path / "deployments" / "coder.toml").exists()
     assert not (tmp_path / "agents" / "coder.toml").exists()
     assert not (tmp_path / "prompts" / "coder.prompt").exists()
-    assert (tmp_path / "deployments" / "code.toml").is_file()
+    assert (tmp_path / "flows" / "code.toml").is_file()
     assert (tmp_path / "agents" / "code.toml").is_file()
-    code_flow = (tmp_path / "flows" / "code.toml").read_text(encoding="utf-8")
+    code_flow = (tmp_path / "flows" / "coding.toml").read_text(encoding="utf-8")
     assert 'agent = "code_triage"' in code_flow
     assert 'agent = "coder_triage"' not in code_flow
     assert "# stale legacy code_tools" not in stale_tool.read_text(encoding="utf-8")

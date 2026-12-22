@@ -1,0 +1,26 @@
+[node]
+name = "chat"
+kind = "trigger"
+version = "0.1.0"
+label = "Terminal chat"
+description = "A chat in the terminal that `modulus run` starts; each message starts a run."
+entry = "node.py:run"
+
+[[field]]
+key = "title"
+kind = "string"
+placeholder = "Chat"
+hint = "Shown at the top of the chat"
+
+[[field]]
+key = "undo"
+kind = "string"
+placeholder = "functions/file.fn"
+function_path = true
+hint = "A function /undo calls with the time the last request started, to take back what it did (code puts files back)"
+
+[[field]]
+key = "resume_command"
+kind = "string"
+placeholder = "modulus run <flow> --resume {session}"
+hint = "Command shown on exit to resume this session ({session} is replaced with the session id)"

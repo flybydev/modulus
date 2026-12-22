@@ -1,0 +1,7 @@
+[node]
+name = "reply"
+kind = "reply"
+version = "0.1.0"
+label = "Chat page answer"
+description = "Answers the person on the chat page: what reaches it is the chat's reply."
+entry = "node.py:send"

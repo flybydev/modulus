@@ -1,4 +1,4 @@
-# The coding lead agent. See prompts/code.prompt for how it works, and flows/code.toml for the flow around it.
+# The coding lead agent. See prompts/code.prompt for how it works, and flows/coding.toml for the flow around it.
 [agent]
 description = "The lead coding agent: understands the request, plans, changes the code, checks it, and hands simple work to cheaper agents"
 prompt = "@file:prompts/code.prompt"

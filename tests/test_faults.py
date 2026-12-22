@@ -323,10 +323,10 @@ hang_llm = FaultyLLM(hang=stuck)
 fast_llm = FaultyLLM("fast-done")
 agents = {"a": Agent("a", hang_llm), "b": Agent("b", fast_llm)}
 toml = '''
-[step.a]
+[node.a]
 agent = "a"
 
-[step.b]
+[node.b]
 agent = "b"
 '''
 flow = Flow(TomlParser().parse_flow_text("par", toml), agents)

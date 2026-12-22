@@ -28,8 +28,8 @@
         TOML <kbd>T</kbd>
       </button>
       <span class="divider"></span>
-      <button class="btn ghost" id="test-btn" type="button" title="Try this agent or flow on a message, in the running deployment" hidden>Test</button>
-      <button class="btn apply" id="apply-btn" type="button" title="Save, then update the running deployment (⌘↵)">
+      <button class="btn ghost" id="test-btn" type="button" title="Try this agent or flow on a message, in the running flow" hidden>Test</button>
+      <button class="btn apply" id="apply-btn" type="button" title="Save, then update the running flows (⌘↵)">
         <span class="run-dot" id="apply-dot"></span>Apply
       </button>
       <button class="btn primary" id="save-btn" type="button" disabled>Saved</button>
@@ -39,7 +39,7 @@
   <main class="workspace" id="workspace">
     <aside class="library" id="library">
       <div class="library-list" id="library-list"></div>
-      <div class="library-foot">Edit here, then <code>modulus run</code> to serve a deployment.</div>
+      <div class="library-foot">Edit here, then <code>modulus run &lt;flow&gt;</code> to serve a flow with triggers.</div>
     </aside>
 
     <section class="canvas" id="canvas" tabindex="-1">

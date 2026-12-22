@@ -130,7 +130,7 @@ def test_verify_checks_skill_folders_and_the_agents_that_use_them(tmp_path, home
     monkeypatch.chdir(project)
     problems = project_problems(project, {"agents/x.toml": agent.format('["release", "missing"]'),
                                           "agents/y.toml": agent.format('"some"'),
-                                          "flows/f.toml": '[step.a]\nagent = "x"'})
+                                          "flows/f.toml": '[node.a]\nagent = "x"'})
     text = "\n".join(problems)
     assert "skills/broken/SKILL.md: has SKILLS.md instead of SKILL.md: rename it" in text
     assert "bad/SKILL.md: its frontmatter has no description" in text
@@ -143,7 +143,7 @@ def test_an_agent_file_with_skills_builds_an_agent_that_can_load_them(tmp_path, 
     from modulus.core.project import load_project
 
     skill(home / "skills", "release")
-    for path, text in {"modulus.toml": "", "flows/f.toml": '[step.a]\nagent = "x"',
+    for path, text in {"modulus.toml": "", "flows/f.toml": '[node.a]\nagent = "x"',
                        "agents/x.toml": '[agent]\nllm = "m"\nskills = "all"\n[provider.p]\ntype = "ollama"\n'
                                         '[llm.m]\nprovider = "p"\nmodel = "x"\n'}.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)

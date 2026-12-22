@@ -1,0 +1,24 @@
+[node.ask_api]
+type = "api.request"
+path = "/ask"
+input_schema = { message = "string" }
+trace = true
+port = 8091
+next = ["ask"]
+
+[node.ask_api_reply]
+type = "api.response"
+
+[node.chat]
+type = "web.chat"
+path = "/chat"
+title = "Field assistant"
+port = 8091
+next = ["ask"]
+
+[node.chat_reply]
+type = "web.reply"
+
+[node.ask]
+flow = "ask"
+next = ["ask_api_reply", "chat_reply"]

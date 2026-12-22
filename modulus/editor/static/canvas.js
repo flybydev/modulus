@@ -10,7 +10,7 @@
 
 function columnOf(section) { return COLUMNS.findIndex(c => c.includes(section)); }
 
-// Agent files place each section in its own column. Flows and deployments are laid out by where
+// Agent files place each section in its own column. Flows are laid out by where
 // nodes sit in the graph: each one column right of the furthest node that leads to it.
 function columnsFor(list) {
   if (!KIND_DEFS[KIND].graph) return new Map(list.map(b => [b.id, columnOf(b.section)]));
@@ -206,7 +206,7 @@ function stepRows(b, body) {
   if (routes.length) {
     routes.forEach((r, i) => {
       const exit = r.to === EXIT;
-      const missing = !exit && !byName("step", r.to);
+      const missing = !exit && !byName(STEP, r.to);
       const how = [r.when, r.contains && `contains “${r.contains}”`, r.regex && `matches /${r.regex}/`].filter(Boolean).join(" · ");
       body.append(h("div", { class: "row route", title: how },
         h("span", { class: "row-key" }, h("span", { class: "route-label" }, r.label || "?")),
@@ -226,23 +226,37 @@ function stepRows(b, body) {
   body.append(h("div", { class: "row error-row", title: "Drag from this port to the step that handles this step's errors" },
     h("span", { class: "row-key" }, "on error"),
     onError === EXIT ? h("span", { class: "pill exit" }, retries + "⏎ exit")
-      : typeof onError === "string" ? h("span", { class: "row-val" + (byName("step", onError) ? "" : " missing") }, retries + "→ " + onError)
+      : typeof onError === "string" ? h("span", { class: "row-val" + (byName(STEP, onError) ? "" : " missing") }, retries + "→ " + onError)
       : h("span", { class: "row-val dim" }, retries + "fail"),
     outPort("error", "var(--c-error)")));
 }
 
 function buildNode(b) {
-  const nodeStep = b.section === "step" && !isAgentStep(b);
-  const el = h("div", { class: "node" + (b.section === "step" ? " step" : "") + (nodeStep ? " node-step" : ""), "data-id": b.id,
-                        style: { "--tc": nodeStep ? "var(--c-node)" : typeColor(b.section) } });
+  const nodeStep = isStep(b) && !isAgentStep(b);
+  const trigger = isTriggerBlock(b), reply = isReplyBlock(b);
+  const color = trigger ? "var(--c-trigger)" : reply ? "var(--c-reply)" : nodeStep ? "var(--c-node)" : typeColor(b.section);
+  const el = h("div", { class: "node" + (isStep(b) ? " step" : "") + (nodeStep ? " node-step" : "") + (trigger ? " trigger" : "")
+                        + (reply ? " reply" : ""), "data-id": b.id, style: { "--tc": color } });
   const head = h("div", { class: "node-head" },
     h("span", { class: "node-kind", title: nodeStep ? nodeType(stepTypeOf(b.values))?.description || "" : null },
       nodeStep ? stepTypeOf(b.values) : b.section),
     h("span", { class: "node-name", title: b.name }, isSingle(b.section) ? (b.section === "agent" ? doc.name : "") : b.name),
   );
-  if (b.section === "step") {
-    head.prepend(h("span", { class: "port in", "data-dir": "in", "data-port": "@in", style: { "--pc": typeColor("step") } }));
-    if (flowStarts().includes(b.name)) head.append(h("span", { class: "pill start", title: "Gets the flow's input" }, "▶ start"));
+  if (isStep(b)) {
+    // Nothing leads into a trigger: work comes into the flow through it
+    if (!trigger) head.prepend(h("span", { class: "port in", "data-dir": "in", "data-port": "@in", style: { "--pc": typeColor("step") } }));
+    if (trigger) {
+      const port = b.values.port && (b.values.port.$toml || b.values.port);
+      head.append(h("span", { class: "pill start", title: "Where work comes into this flow (`modulus run` serves it)" },
+        port ? `▶ :${port}` : "▶ trigger"));
+    } else if (reply) {
+      head.append(h("span", { class: "pill out", title: "Where a result goes: it ends its path" }, "⏎ reply"));
+    } else if (flowStarts().includes(b.name)) head.append(h("span", { class: "pill start", title: "Gets the flow's input" }, "▶ start"));
+    // A flow node is the whole flow it runs, folded into one node: open it to see inside
+    if (stepTypeOf(b.values) === FLOW_STEP && typeof b.values.flow === "string" && libraryItem("flow", b.values.flow)) {
+      head.append(h("button", { class: "open-flow", type: "button", title: `Open flow ${b.values.flow}`,
+                                onclick: e => { e.stopPropagation(); openDoc("flow", b.values.flow, { from: true }); } }, "open ↗"));
+    }
   }
   if (hasSelfPort(b)) head.append(outPort("@self", typeColor(b.section)));
   const body = h("div", { class: "node-body" });
@@ -260,7 +274,9 @@ function buildNode(b) {
     }
     body.append(r);
   }
-  if (b.section === "step") stepRows(b, body);
+  if (isStep(b) && !reply) stepRows(b, body);
+  else if (reply) body.append(h("div", { class: "row next" }, h("span", { class: "row-key" }, "sends"),
+    h("span", { class: "row-val dim" }, nodeType(stepTypeOf(b.values))?.label || stepTypeOf(b.values))));
   el.append(head, body);
   return el;
 }
@@ -292,8 +308,8 @@ function renderNodes() {
   measurePorts();
   const empty = $("empty");
   empty.hidden = visibleBlocks().length > 0 || !!fileError;
-  empty.querySelector(".empty-hint").textContent = KIND === "flow" ? "Double-click anywhere, or press A, to place an agent."
-    : KIND === "deployment" ? "Double-click anywhere, or press A, to add a flow, an API endpoint or a chat page."
+  empty.querySelector(".empty-hint").textContent = KIND === "flow"
+    ? "Double-click anywhere, or press A, to place an agent, a trigger (a chat, an API endpoint, Discord) or a reply."
     : "Double-click anywhere, or press A, to add one.";
 }
 

@@ -13,7 +13,6 @@ from modulus.core.verify.agents import (
 from modulus.core.verify.flows import (
     flow_path,
     verify_condition,
-    verify_deployment,
     verify_flow,
     verify_flow_step,
     verify_ollama_online,
@@ -50,7 +49,6 @@ __all__ = [
     "verify_agent_skills",
     "verify_agent_tools",
     "verify_condition",
-    "verify_deployment",
     "verify_embedding",
     "verify_flow",
     "verify_flow_step",

@@ -15,9 +15,11 @@ A declarative framework for LLM applications. A project is a folder of TOML file
 ```
 modulus.toml              [vars] for @var:NAME references
 agents/<name>.toml        one agent, with its own [provider.*], [llm.*], [embedding.*], [memory.*], [tool.*]
-flows/<name>.toml         [step.*] blocks that run agents, nodes or other flows, wired with next/routes
-deployments/<name>.toml   flows wired to api, web (chat page), terminal, text, console and file nodes
+flows/<name>.toml         [node.*] blocks that run agents, node types or other flows, wired with next/routes;
+                          trigger nodes (terminal.chat, web.chat, api.request, a pack's) bring work in,
+                          reply nodes send answers out
 prompts/  functions/  nodes/<type>/   prompt files, Python tools, the project's own node types
+packs/<pack>/             installed packs (agents, flows, node types); terminal, web, api are bundled
 .modulus/                 runtime state: vector memories, run checkpoints (git-ignored)
 ```
 
@@ -26,7 +28,8 @@ project folder, and the CLI changes into that folder before doing anything (`mod
 after saving the folder it started in as `MODULUS_CWD`. Without a `modulus.toml` in the current
 folder, commands use the home project, `~/.modulus` (or `$MODULUS_HOME`), which the first command that needs it
 creates from `modulus/templates/home/`: the code agent (`modulus run code`, a coding agent for the
-repository it's started in) and Modulus Flow (`modulus run flow`). Both are ordinary Modulus
+repository it's started in) and Modulus Flow (`modulus run flow`): terminal-chat flows (`flows/code.toml`, `flows/flow.toml`)
+around the reusable work (`flows/coding.toml`, `flows/building.toml`). Both are ordinary Modulus
 applications built from the features below, and the best worked example of them.
 
 ## How a request runs
@@ -40,11 +43,15 @@ applications built from the features below, and the best worked example of them.
    Flow all use it.
 3. **Build.** `core/build.py` turns configs into runtime objects. `registry.py` maps a provider
    `type` to its Provider, LLM and EmbeddingModel classes.
-4. **Serve.** `core/live.py` keeps a deployment running and reloads it in place (`modulus apply`, the
-   editor's Apply). `core/resources/deployment.py` passes values between deployment nodes.
-   `runtime/fastapi_runtime.py` serves api and web nodes, and `runtime/terminal/` the terminal chat.
-5. **Run a flow.** `core/resources/flow/` schedules steps: joins, conditions, routes, loops capped
-   by `max_rounds`, retries, `on_error`, and subflows. `core/runs.py` checkpoints after every step so
+4. **Serve.** A flow with triggers is served: `Project.flow_service` (`core/project.py`) turns its
+   triggers into an internal service config (one copy of the flow per trigger, without the
+   triggers), `core/live.py` keeps it running and reloads it in place (`modulus apply`, the editor's
+   Apply), and `core/resources/deployment.py` (the internal runtime, kept from before 0.23) starts
+   runs, records them, resumes them, and calls the trigger's conversation hooks.
+   `runtime/fastapi_runtime.py` serves HTTP triggers on their ports, and `runtime/terminal/` the
+   terminal chat. Reply nodes run inside the flow like any node (`core/reply.py`).
+5. **Run a flow.** `core/resources/flow/` schedules nodes: joins, conditions, routes, loops capped
+   by `max_rounds`, retries, `on_error`, and subflows. `core/runs.py` checkpoints after every node so
    a stopped run can resume.
 6. **Run an agent.** `core/resources/agent/` runs the tool loop: recall memories, call the LLM,
    run tools, save the exchange, emit progress events. It charges each call's cost to a `Budget`
@@ -85,19 +92,21 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Flow engine | `modulus/core/resources/flow/` (`graph.py`, `routing.py`, `engine.py`) |
 | Node types (manifest loading, templates) and built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
 | Packs (manifests, SemVer ranges, hashing, local registry, lockfile, `modulus install` / `remove`) | `modulus/core/packs.py`, `modulus/cli/commands/packs.py` |
-| First-party packs (registry index and built-in connector packs, e.g. `discord`) | `nodes/` (`nodes/index.toml`, `nodes/discord/`) |
-| Deployment graph, HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` (`chat.py`, `task.py`, `task_runner.py`, `textual_app.py`) |
+| First-party packs (registry index and installable packs, e.g. `discord`, `code`) | `nodes/` (`nodes/index.toml`, `nodes/discord/`, `nodes/code/`) |
+| Bundled packs (no install: `terminal`, `web`, `api` triggers and replies) | `modulus/packs/` |
+| `modulus migrate` (0.22 projects to 0.23; see `MIGRATION.md`) | `modulus/cli/commands/migrate.py` |
+| Serving a flow's triggers (internal runtime), HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` (`chat.py`, `task.py`, `task_runner.py`, `textual_app.py`) |
 | Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard/` (`telemetry.py`, `inspector.py`, `view.py`, `loop.py`) |
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
 | Crash log recording, secret scrubbing, and crash handlers | `modulus/core/crash.py` |
 | Durable state behind one interface with compare-and-swap (`[state]` in modulus.toml: local, memory) and leases | `modulus/core/state.py`, `modulus/core/leases.py` |
 | Monthly project budget ledger (`[budget]` in modulus.toml, `modulus budget`) | `modulus/core/budget.py`, `modulus/cli/commands/budget.py` |
 | Live reload, pause and resume, run history (`modulus runs`, `replay`) | `modulus/core/live.py`, `modulus/core/runs.py`, `modulus/cli/commands/runs.py` |
-| Reply address propagation for source/sink runs | `modulus/core/reply.py` |
+| Reply address propagation for trigger/reply runs, and how reply nodes answer (`-p` holds them back) | `modulus/core/reply.py` |
 | Document reading and PDF writing (no libraries for PDF output) | `modulus/core/documents.py`, `modulus/core/pdf/` (`writer.py`, `layout.py`, `charts.py`) |
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `state.js` (state, `h()` helper, schema helpers), `graph.js` (graph model, history, copy and paste), `api.js` (load and save), `canvas.js` (layout, viewport, rendering), `inspector.js` (inspector, prompt and file editors), `interaction.js` (menus, pointer, keyboard, boot), `library.js` (sidebar, file cache, wiring of buttons) |
-| Home project template: the code agent and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/` (`repomap.py`: the `repo_map` tool and the prompt's map; `rewind.py`: `/undo` and `/rewind`; `git_flow.py`: flow branches and `merge_to_origin`), `functions/flow.py`, `agents/code*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/build.toml`, `prompts/`) |
+| Home project template: the code agent and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/` (`repomap.py`: the `repo_map` tool and the prompt's map; `rewind.py`: `/undo` and `/rewind`; `git_flow.py`: flow branches and `merge_to_origin`), `functions/flow.py`, `agents/code*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/coding.toml`, `flows/flow.toml`, `flows/building.toml`, `prompts/`) |
 | Evals (`modulus eval`) and the code agent's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/code.toml` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
 | Container | `Dockerfile`, `docker/entrypoint.sh`, `docker/flyby-service/` |
@@ -125,7 +134,7 @@ env -u REX_BLOCK -u REX_SERVER CI=1 PATH="<PATH without the folder containing re
   temporary git repository for the code agent in `tests/test_code.py`, and a temporary folder for run
   checkpoints (`tests/conftest.py`). Follow that pattern. Live model runs cost money: do them only
   when asked, against a copy of a repository, not the working tree.
-- One test file per area: `test_flow.py`, `test_flow_properties.py`, `test_faults.py`, `test_resume_properties.py`, `test_replays.py` (with `tests/replay.py` and `tests/replays/`), `test_llm_golden.py` (with `tests/golden/`), `test_nodes.py`, `test_sources_sinks.py`, `test_waiting.py`, `test_locks.py`, `test_budget.py`, `test_subflows.py`, `test_editor.py`,
+- One test file per area: `test_flow.py`, `test_flow_properties.py`, `test_faults.py`, `test_resume_properties.py`, `test_replays.py` (with `tests/replay.py` and `tests/replays/`), `test_llm_golden.py` (with `tests/golden/`), `test_nodes.py`, `test_flow_connectors.py`, `test_flow_services.py`, `test_waiting.py`, `test_locks.py`, `test_budget.py`, `test_subflows.py`, `test_editor.py`,
   `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and Flow),
   `test_code.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`, `test_wakeups.py`,
   `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,
@@ -198,7 +207,7 @@ Each recipe is a section of `.claude/skills/modulus-contributor/recipes.md` (loa
 - **Add a provider backend**: provider, LLM and embedding classes, registry, editor options, prices, docs, test.
 - **Change the code agent or Flow**: template files, tools, routing, prompts, evals, and what the code agent relies on. After editing the code agent in `modulus/templates/home/`, run `python scripts/sync_code_pack.py` to update `nodes/code` (`scripts/check.sh` runs `--check`).
 - **Add a config key or block type**: model, parser, verify, build, editor field, docs.
-- **Add a built-in node type**: `core/nodes/builtin/<type>/` with `node.toml` and `node.py`.
+- **Add a built-in node type**: `core/nodes/builtin/<type>/` with `node.toml` and `node.py` (a trigger or reply goes in a bundled pack instead, `modulus/packs/<pack>/nodes/<type>/`).
 - **Change the editor**: `kinds.js` fields, `inspector.js`, `interaction.js` shortcuts.
 - **Add a CLI command**: `cli/commands/<name>.py`, `cli/main.py`, `docs/cli.md`.
 
@@ -219,10 +228,10 @@ Each recipe is a section of `.claude/skills/modulus-contributor/recipes.md` (loa
 - **JSON Schema**: tools describe their parameters with schemas generated from Python type hints
   in `core/resources/tool.py`.
 - **Graph scheduling**: the flow engine's DAG-plus-loops model (described in `flow.py`'s docstring)
-  before touching how steps run.
+  before touching how nodes run.
 - **Embeddings and vector search** with numpy, for `core/resources/memory/local.py`.
 - **Plain DOM JavaScript and CSS** for the editor and chat page, with no framework.
-- **FastAPI and HTTP streaming** (newline-delimited JSON) for the deployment server and chat page.
+- **FastAPI and HTTP streaming** (newline-delimited JSON) for the HTTP triggers' server and chat page.
 - **Docker and Ollama** for the container, including NVIDIA Jetson GPUs (see the `Dockerfile` header).
 
 ## Things that surprise people
@@ -233,8 +242,8 @@ Each recipe is a section of `.claude/skills/modulus-contributor/recipes.md` (loa
   An unreachable server fails that check after a timeout.
 - Function files are loaded once per file (again only when the file changes), so tools from the same
   file share module state. The coder's edit check relies on that.
-- Agents are built once per deployment, but every flow step and agent tool runs a copy
-  (`Agent.fork()`) with its own per-request state (`last_*`, `budget`, events), so steps run in
+- Agents are built once per running flow, but every flow node and agent tool runs a copy
+  (`Agent.fork()`) with its own per-request state (`last_*`, `budget`, events), so nodes run in
   parallel and requests in different conversations run at the same time (`SessionLocks` in
   `deployment.py`). An agent tool refuses to hand a task to an agent up its own chain (`chain`),
   which is what stops loops. Function tools that keep module state (the coder's) are shared by

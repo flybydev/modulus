@@ -2,6 +2,8 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import hashlib
+import json
 from typing import Any
 
 from modulus.core.resources.llm.llm import LLM
@@ -16,6 +18,7 @@ FALLBACK_MODELS = ("claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "clau
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Blocks from before a mid-reply fallback that aren't sent back (the model that took over never saw them)
 BEFORE_FALLBACK_DROPPED = ("thinking", "redacted_thinking", "tool_use", "server_tool_use")
+THINKING_BLOCKS = ("thinking", "redacted_thinking")
 
 
 class AnthropicLLM(LLM):
@@ -31,7 +34,10 @@ class AnthropicLLM(LLM):
       thinking; `thinking = "off"` sends no thinking setting (for models that don't take adaptive).
       `effort` ("low" ... "max") sets how hard it thinks.
     - An assistant turn goes back to the API exactly as it came (Message.raw), thinking blocks included,
-      as the API requires within a request.
+      as the API requires within a request. Some models (Opus 5.6) bind a thinking block to the tools
+      and system prompt it was written with and reject it once they change (a tool loaded with
+      load_tools, a new per-request system part), so each turn records a key of those (raw["prefix"])
+      and its thinking blocks are left out when the request's key differs.
     - On models that support it, a refusal is retried server-side on the model Anthropic recommends for
       that kind of refusal (`fallbacks = "default"`, the default; `fallbacks = "off"` turns it off).
     """
@@ -56,8 +62,16 @@ class AnthropicLLM(LLM):
         return self.model
 
     @staticmethod
-    def _to_messages(messages: list[Message]) -> list[dict[str, Any]]:
-        """Translate neutral messages into Anthropic Messages API messages."""
+    def _prefix_key(request: dict[str, Any]) -> str:
+        """A key of what thinking blocks are bound to besides the conversation: the tools and system text."""
+        bound = {"tools": request.get("tools") or [],
+                 "system": [b.get("text") for b in request.get("system") or []]}
+        return hashlib.sha256(json.dumps(bound, sort_keys=True, default=str).encode()).hexdigest()[:32]
+
+    @staticmethod
+    def _to_messages(messages: list[Message], prefix: str | None = None) -> list[dict[str, Any]]:
+        """Translate neutral messages into Anthropic Messages API messages. An assistant turn made with
+        another prefix (see _prefix_key) goes back without its thinking blocks."""
         out: list[dict[str, Any]] = []
         for msg in messages:
             if msg.role == "user":
@@ -70,7 +84,11 @@ class AnthropicLLM(LLM):
                     out.append({"role": "user", "content": msg.content})
             elif msg.role == "assistant":
                 if msg.raw and msg.raw.get("provider") == "anthropic":
-                    out.append({"role": "assistant", "content": msg.raw["content"]})
+                    content = msg.raw["content"]
+                    made_with = msg.raw.get("prefix")
+                    if prefix and made_with and made_with != prefix:
+                        content = [b for b in content if b.get("type") not in THINKING_BLOCKS] or content
+                    out.append({"role": "assistant", "content": content})
                     continue
                 blocks: list[dict[str, Any]] = []
                 if msg.content:
@@ -127,7 +145,6 @@ class AnthropicLLM(LLM):
         request: dict[str, Any] = dict(
             model=self.model,
             max_tokens=self.params.get("max_tokens") or DEFAULT_MAX_TOKENS,
-            messages=self._to_messages(self.without_unsupported_images(messages)),
             # The end of each request becomes a cache entry the next request in the loop reads from
             cache_control={"type": "ephemeral"},
         )
@@ -139,6 +156,9 @@ class AnthropicLLM(LLM):
             request["system"] = blocks
         if tools:
             request["tools"] = self._to_tools(tools)
+        # Built after the tools and system prompt, which decide whether earlier thinking can go back
+        request["messages"] = self._to_messages(self.without_unsupported_images(messages),
+                                                self._prefix_key(request))
         if timeout is not None:
             request["timeout"] = timeout
         if self.params.get("thinking") not in ("off", False):
@@ -156,8 +176,9 @@ class AnthropicLLM(LLM):
         request = self.build_request(messages, system, tools, on_delta is not None, timeout)
         client = self.provider.get_client()
         api = client.beta.messages if "betas" in request else client.messages
+        prefix = self._prefix_key(request)
         if on_delta is None:
-            return self._read(api.create(**request))
+            return self._with_prefix(self._read(api.create(**request)), prefix)
         # Leaving the `with` closes the connection, also when on_delta raises (the request was stopped)
         with api.stream(**request) as stream:
             for event in stream:
@@ -166,7 +187,13 @@ class AnthropicLLM(LLM):
                         on_delta("thinking", event.delta.thinking)
                     elif event.delta.type == "text_delta" and event.delta.text:
                         on_delta("text", event.delta.text)
-            return self._read(stream.get_final_message())
+            return self._with_prefix(self._read(stream.get_final_message()), prefix)
+
+    @staticmethod
+    def _with_prefix(response: LLMResponse, prefix: str) -> LLMResponse:
+        if isinstance(response.raw, dict):
+            response.raw["prefix"] = prefix
+        return response
 
     @staticmethod
     def _read(response) -> LLMResponse:

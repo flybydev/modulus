@@ -180,7 +180,7 @@ def _make_dep(agent):
     from modulus.core.resources.flow import Flow
 
     parser = TomlParser()
-    flows = {"code": Flow(parser.parse_flow_text("code", '[step.main]\nagent = "coder"'), {"coder": agent})}
+    flows = {"code": Flow(parser.parse_flow_text("code", '[node.main]\nagent = "coder"'), {"coder": agent})}
     config = parser.parse_deployment_text("code", '[terminal.term]\ninput = "code"\n[flow.code]\ninput = "term"')
 
     class Source:

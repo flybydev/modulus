@@ -5,7 +5,7 @@
 """
 `modulus pack setup <name>` runs an installed pack's setup hook (setup.py's setup(project, log)): for
 the discord pack, registering its commands with Discord. And the discord hook reads the values it
-needs the way deployments write them, @env: included.
+needs the way flows write them, @env: included.
 """
 from pathlib import Path
 
@@ -75,10 +75,11 @@ def test_the_discord_hook_resolves_env_values(project, monkeypatch):
         monkeypatch.setenv("DISCORD_APPLICATION_ID", "app1")
         monkeypatch.setenv("DISCORD_PUBLIC_KEY", "00" * 32)
         monkeypatch.setenv("DISCORD_GUILD_ID", "g42")
-        (project / "deployments").mkdir()
-        (project / "deployments/main.toml").write_text(
-            '[deployment]\nport = 8799\n\n[node.discord]\ntype = "discord.interactions"\n'
-            'commands = { feature = "{description}" }\nguild_id = "@env:DISCORD_GUILD_ID"\n')
+        (project / "flows").mkdir(exist_ok=True)
+        (project / "flows/main.toml").write_text(
+            '[node.discord]\ntype = "discord.interactions"\nport = 8799\n'
+            'commands = { feature = "{description}" }\nguild_id = "@env:DISCORD_GUILD_ID"\nnext = ["reply"]\n\n'
+            '[node.reply]\ntype = "discord.thread"\n')
         assert CliRunner().invoke(app, ["install", "discord"]).exit_code == 0
         result = CliRunner().invoke(app, ["pack", "setup", "discord"])
         assert result.exit_code == 0, result.output

@@ -11,7 +11,7 @@ from pathlib import Path
 from colorama import Fore, Style
 from colorama import init as colorama_init
 
-from modulus.cli.pick import choose_deployment
+from modulus.cli.pick import choose_flow, runnable_flows
 from modulus.core.project import PROJECT_FILE, load_project
 from modulus.editor.server import serve
 
@@ -21,32 +21,33 @@ colorama_init()
 def config(port: int = 4815, open_browser: bool = True, host: str = "127.0.0.1", allow_hosts=(),
            deployment: str = None, everything: bool = False):
     """
-    Serve the editor. It works on one deployment (one the user picks, unless it's named): the
-    sidebar shows it, its flows and their agents, and the rest of the project is folded away.
-    With `everything`, or a project without deployments, the sidebar shows every file.
+    Serve the editor. It works on one flow (one the user picks from those with triggers, unless it's
+    named): the sidebar shows it, the flows it runs and their agents, and the rest of the project
+    is folded away. With `everything`, or a project without flows with triggers, the sidebar shows
+    every file.
     """
     if not Path(PROJECT_FILE).exists():
         print(f"No {PROJECT_FILE} in this directory. Run `modulus example <folder>` to create a project.")
         return
     focus = None
     project = load_project(".")
-    if deployment is not None and deployment not in project.deployments and \
-            f"deployments/{deployment}.toml" not in project.errors:
+    name = deployment
+    if name is not None and name not in project.flows and f"flows/{name}.toml" not in project.errors:
         # A new application: offer to start it, rather than only saying it doesn't exist
-        from modulus.cli.commands.new import new_deployment
+        from modulus.cli.commands.new import new_flow
         if not sys.stdin.isatty():
-            print(f"There's no deployment called {deployment}. Create it with: modulus new {deployment}")
+            print(f"There's no flow called {name}. Create it with: modulus new {name}")
             return
         try:
-            answer = input(f"There's no deployment called {deployment}. Create it? [Y/n] ").strip().lower()
+            answer = input(f"There's no flow called {name}. Create it? [Y/n] ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             print()
             return
-        if answer not in ("", "y", "yes") or not new_deployment(deployment):
+        if answer not in ("", "y", "yes") or not new_flow(name):
             return
         project = load_project(".")
-    if not everything and (project.deployments or deployment):
-        focus = choose_deployment(project, deployment, "config")
+    if not everything and (runnable_flows(project) or name):
+        focus = choose_flow(project, name, "config")
         if focus is None:
             return
 
@@ -63,8 +64,8 @@ def config(port: int = 4815, open_browser: bool = True, host: str = "127.0.0.1",
         return
 
     port = server.server_address[1]
-    url = f"http://localhost:{port}" + (f"/#deployment/{focus}" if focus else "")
-    print(f"Editing {f'deployment {focus} in ' if focus else 'the project in '}{Path('.').resolve()}")
+    url = f"http://localhost:{port}" + (f"/#flow/{focus}" if focus else "")
+    print(f"Editing {f'flow {focus} in ' if focus else 'the project in '}{Path('.').resolve()}")
     print(f"{Fore.GREEN}Node editor running at {url}{Style.RESET_ALL}  (Ctrl+C to stop)")
     if host not in ("127.0.0.1", "localhost", "::1"):
         for address in _network_addresses():

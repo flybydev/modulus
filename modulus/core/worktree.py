@@ -14,6 +14,7 @@ import tempfile
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 _WORKTREE_APPLY_LOCK = threading.Lock()
@@ -258,6 +259,15 @@ def merge_flow_branch(
             subprocess.run(["git", "-C", origin_workspace, "branch", "-d", branch], capture_output=True)
             return (True, f"Merged {branch} into {origin_branch} and deleted {branch}.")
         return (True, f"Merged {branch} into {origin_branch}.")
+
+
+# Set while a flow runs in its own worktree: a flow it runs as a node works in the same one
+_IN_FLOW_WORKTREE: ContextVar[bool] = ContextVar("modulus_in_flow_worktree", default=False)
+
+
+def in_flow_worktree() -> bool:
+    """Whether the current run is already inside a flow's worktree (see _flow_worktree)."""
+    return _IN_FLOW_WORKTREE.get()
 
 
 @contextmanager

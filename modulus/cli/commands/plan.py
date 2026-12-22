@@ -22,8 +22,6 @@ def flatten_project(project):
                     flat[(section, f"{agent_name}/{name}")] = block
     for name, flow in project.flows.items():
         flat[("flow", name)] = flow
-    for name, deployment in project.deployments.items():
-        flat[("deployment", name)] = deployment
     return flat
 
 def plan():

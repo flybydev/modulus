@@ -29,7 +29,7 @@ def _chat(tmp_path, monkeypatch, hook="functions/undo.put_back"):
     memory = LocalConversationMemory("chat")
     team = {"explainer": Agent("explainer", ScriptedLLM("a", "b", "c", "d"), memories=[memory])}
     parser = TomlParser()
-    flows = {"ask": Flow(parser.parse_flow_text("ask", '[step.explainer]\nagent = "explainer"'), team)}
+    flows = {"ask": Flow(parser.parse_flow_text("ask", '[node.explainer]\nagent = "explainer"'), team)}
     config = parser.parse_deployment_text("demo", f'[terminal.main]\ninput = "ask"\nundo = "{hook}"\n[flow.ask]\ninput = "main"')
 
     class Source:

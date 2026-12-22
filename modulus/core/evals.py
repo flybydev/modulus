@@ -3,10 +3,10 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Evals: a set of requests with checks, run through a deployment to see whether a change to a prompt,
+Evals: a set of requests with checks, run through a flow to see whether a change to a prompt,
 a model or a flow made it better or worse.
 
-An eval file names the deployment and lists cases. Each case has an `input` and checks on what
+An eval file names the flow (`flow = "code"`) and lists cases. Each case has an `input` and checks on what
 happened: `expect_contains` (strings the answer must contain, or lists of alternatives where any one
 will do), `expect_regex`, and `check`, a shell command that must exit 0. A case can run in a fresh
 clone of a git repository (`workspace = "clone"`), with `setup` changes made there first (planting a
@@ -88,9 +88,12 @@ def load_eval(path: Path) -> EvalSpec:
         raise EvalError(f"{path}: can't be read: {e}") from None
     except Exception as e:
         raise EvalError(f"{path}: isn't valid TOML: {e}") from None
-    deployment = data.get("deployment")
+    if "deployment" in data and "flow" not in data:
+        raise EvalError(f'{path}: evals name a flow since Modulus 0.23: write flow = "{data["deployment"]}" '
+                        f'(`modulus migrate` does it)')
+    deployment = data.get("flow")
     if not isinstance(deployment, str) or not deployment:
-        raise EvalError(f'{path}: name the deployment to run, e.g. deployment = "code"')
+        raise EvalError(f'{path}: name the flow to run, e.g. flow = "code"')
     workspace = data.get("workspace", "none")
     if workspace not in ("none", "clone"):
         raise EvalError(f'{path}: workspace is "none" or "clone", not {workspace!r}')
@@ -264,24 +267,31 @@ Runner = Callable[[str, str, float | None], dict[str, Any]]
 
 
 def deployment_runner(root: Path = Path(".")) -> Runner:
-    """Runs requests through the project's deployments in this process, each built once."""
+    """
+    Runs requests through the project's flows in this process, each built once: in through the
+    flow's first chat trigger (or first trigger), with reply nodes holding back what they'd send
+    (see `modulus run <flow> -p`).
+    """
     from modulus.core.live import LiveDeployment
+    from modulus.core.reply import without_replies
 
     built: dict[str, Any] = {}
 
-    def run(deployment: str, text: str, max_cost: float | None) -> dict[str, Any]:
-        if deployment not in built:
-            built[deployment] = LiveDeployment(deployment, root).start()
-        live = built[deployment]
-        node = next((n.name for n in live.nodes_of("terminal", "web", "api")), None)
+    def run(flow: str, text: str, max_cost: float | None) -> dict[str, Any]:
+        if flow not in built:
+            built[flow] = LiveDeployment(flow, root).start()
+        live = built[flow]
+        chats = live.nodes_of("terminal", "web", "api")
+        node = chats[0].name if chats else next((n.name for n in live.source_nodes()), None)
         if node is None:
-            raise EvalError(f"deployment {deployment} has no terminal, chat or api node to send requests to")
+            raise EvalError(f"flow {flow} has no trigger to send requests to")
         event = live.new_event(node)
         event.max_cost = max_cost
         # A new conversation for every case
-        live.push(node, text, f"eval-{event.id}", None, event)
-        return {"response": event.response, "error": event.error, "cost": event.cost, "trace": event.trace,
-                "run_id": event.id}
+        with without_replies():
+            live.push(node, text, f"eval-{event.id}", None, event)
+        return {"response": event.response if event.responded else event.output, "error": event.error,
+                "cost": event.cost, "trace": event.trace, "run_id": event.id}
 
     return run
 

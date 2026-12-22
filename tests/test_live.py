@@ -28,14 +28,17 @@ model = "qwen3:8b"
 type = "conversation"
 """
 
-DEPLOYMENT = """[deployment]
+APP = """[node.chat]
+type = "web.chat"
 port = 8123
+next = ["f"]
 
-[chat.chat]
-input = "f"
+[node.f]
+flow = "f"
+next = ["reply"]
 
-[flow.f]
-input = "chat"
+[node.reply]
+type = "web.reply"
 """
 
 
@@ -45,8 +48,8 @@ def project(tmp_path: Path, monkeypatch) -> Path:
         "modulus.toml": "",
         "agents/helper.toml": AGENT,
         "prompts/helper.prompt": "Be helpful.",
-        "flows/f.toml": '[step.helper]\nagent = "helper"\n',
-        "deployments/default.toml": DEPLOYMENT,
+        "flows/f.toml": '[node.helper]\nagent = "helper"\n',
+        "flows/default.toml": APP,
     }
     for path, text in files.items():
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
@@ -68,12 +71,12 @@ def test_reload_swaps_in_changes_and_keeps_conversations(tmp_path, monkeypatch):
 
     # A prompt edit and a new chat page: both live after the reload, no restart
     (root / "prompts/helper.prompt").write_text("Be brief.")
-    (root / "deployments/default.toml").write_text(DEPLOYMENT.replace('[chat.chat]\ninput = "f"',
-        '[chat.chat]\ninput = "f"\n\n[chat.second]\ninput = "f"').replace('input = "chat"', 'input = ["chat", "second"]'))
+    (root / "flows/default.toml").write_text(APP.replace('[node.f]', '[node.second]\ntype = "web.chat"\nport = 8123\n'
+                                                         'next = ["f"]\n\n[node.f]'))
     assert client.get("/second").status_code == 404
     result = reload().json()
     assert result["ok"] and result["version"] == 2
-    assert result["changed"] == ["deployments/default.toml", "prompts/helper.prompt"]
+    assert result["changed"] == ["flows/default.toml", "prompts/helper.prompt"]
     assert live.deployment is not first
     assert live.deployment.flows["f"].agents["helper"].prompt == "Be brief."
     assert client.get("/second").status_code == 200
@@ -93,7 +96,7 @@ def test_a_broken_change_keeps_the_running_version(tmp_path, monkeypatch):
     first = live.start()
     client = TestClient(build_app(live, token="secret"))
 
-    (root / "flows/f.toml").write_text('[step.helper]\nagent = "ghost"\n')
+    (root / "flows/f.toml").write_text('[node.helper]\nagent = "ghost"\n')
     response = client.post("/_modulus/reload", headers={"X-Modulus-Token": "secret"})
     assert response.status_code == 422
     assert any("ghost" in p for p in response.json()["problems"])
@@ -104,10 +107,10 @@ def test_port_changes_wait_for_a_restart(tmp_path, monkeypatch):
     root = project(tmp_path, monkeypatch)
     live = LiveDeployment("default", root)
     live.start()
-    (root / "deployments/default.toml").write_text(DEPLOYMENT.replace("8123", "9000"))
+    (root / "flows/default.toml").write_text(APP.replace("8123", "9000"))
     result = live.reload()
     assert result["ok"] and "restarts" in result["notes"][0]
-    assert live.deployment.config.port == 8123
+    assert live.ports() == {8123: ["chat"]}
 
 
 def test_run_files_find_running_deployments(tmp_path):
@@ -139,19 +142,19 @@ def test_apply_starts_deployments_that_werent_running(tmp_path, monkeypatch):
 
     root = project(tmp_path, monkeypatch)
     first, second = free_port(), free_port()
-    (root / "deployments/default.toml").write_text(DEPLOYMENT.replace("8123", str(first)))
+    (root / "flows/default.toml").write_text(APP.replace("8123", str(first)))
     runner = Runner(pull=False)
     try:
         assert runner.start("default")["ok"]
         # Added while it runs, next to one that can't start
-        (root / "deployments/extra.toml").write_text(DEPLOYMENT.replace("8123", str(second)))
-        (root / "deployments/broken.toml").write_text('[chat.chat]\ninput = "nope"\n')
+        (root / "flows/extra.toml").write_text(APP.replace("8123", str(second)))
+        (root / "flows/broken.toml").write_text('[node.chat]\ntype = "web.chat"\nport = 1\nnext = ["nope"]\n')
 
         results = {r["deployment"]: r for r in apply_running(root)}
         assert results["default"]["ok"] and not results["default"].get("started")
         assert results["extra"]["started"] and results["extra"]["ok"] and results["extra"]["port"] == second
         assert results["broken"]["started"] and not results["broken"]["ok"]
-        assert any("isn't a node" in p for p in results["broken"]["problems"])
+        assert any("nope" in p for p in results["broken"]["problems"])
 
         # The chat page on either port lists both
         with urllib.request.urlopen(f"http://127.0.0.1:{first}/_modulus/deployments") as response:
@@ -175,7 +178,7 @@ def test_the_editor_tests_an_agent_or_flow_in_the_running_deployment(tmp_path, m
     from modulus.editor.server import serve
 
     root = project(tmp_path, monkeypatch)
-    (root / "flows/shout.toml").write_text('[step.say]\ntype = "template"\ntemplate = "HEARD: {input}"\n')
+    (root / "flows/shout.toml").write_text('[node.say]\ntype = "template"\ntemplate = "HEARD: {input}"\n')
     # The agent answers without a model: its tool loop is replaced
     monkeypatch.setattr(Agent, "_answer", lambda self, text, system, *a, **k: (f"{self.name} got: {text}", True))
 

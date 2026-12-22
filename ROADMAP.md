@@ -10,8 +10,8 @@ as users see it.
 
 A project is a folder of TOML files (see [docs/projects.md](docs/projects.md)): agents with their own
 providers, models, tools and memories; flows of agent, node and flow steps with conditions, routes,
-loops, retries and error routes; deployments that serve flows over HTTP, a chat page and a terminal
-chat. Around them:
+loops, retries and error routes; and triggers and replies in flows that serve them over HTTP, a chat
+page, a terminal chat and Discord. Around them:
 
 - **Models:** Anthropic, OpenAI, Gemini, Vertex AI and Ollama, with streaming (all but OpenAI),
   thinking, prompt caching (Anthropic), fallbacks between models, images in tool results, and prices
@@ -20,10 +20,10 @@ chat. Around them:
   hand-written client), other agents (in parallel when read-only), vector memory tools, skills
   (`SKILL.md` folders loaded on demand), and asking the person running the request.
 - **Running:** parallel steps, concurrent conversations, checkpoints and resume, run history and
-  replay, live reload (Apply), one-request mode for any deployment (`-p`, `--continue`), project-
+  replay, live reload (Apply), one-request mode for any flow (`-p`, `--continue`), project-
   declared first-run setup (`[setup]`), evals.
 - **Editing:** a node-graph editor that patches TOML without losing comments, with a Test pane that
-  runs an agent or flow in the running deployment.
+  runs an agent or flow in the running flow's process.
 - **Applications:** the code agent (`modulus`) and Modulus Flow (`modulus flow`), in the home template, built only
   from the features above. A test checks that nothing outside `modulus/templates/` names the code agent.
 
@@ -70,7 +70,7 @@ Releasing Modulus to PyPI as `flyby-modulus`, with `modulus` as a peer to Claude
   smoke tests (`tests/ui/`) that start `modulus config` and `modulus run` on a scaffolded project.
 - [ ] **Authentication for servers on the network.** API and chat nodes have none, and
   `modulus config --host 0.0.0.0` lets anyone who can reach it edit the project:
-  `[deployment] api_key = "@env:MODULUS_API_KEY"` (requests need `Authorization: Bearer`; the chat page
+  `api_key = "@env:MODULUS_API_KEY"` on HTTP triggers (requests need `Authorization: Bearer`; the chat page
   asks for the key once), and `--password` (or `MODULUS_EDITOR_PASSWORD`) for the editor.
 
 ### The code agent, compared with Claude Code
@@ -112,14 +112,21 @@ first (the code agent is an application of Modulus, not part of it), then used f
 
 ## Next up
 
-### Deployment nodes that pull and push data
+### Triggers and replies that pull and push data
 
-**Built:** Deployments support project-defined `source` and `sink` node types (`[node] kind = "source" | "sink"` in `nodes/<type>/node.toml`), wired with `[node.<name>]` and `type = "<type>"`. Source nodes mount HTTP routes under `/hooks/<node_name><path>` and start background runs with a persisted `reply_to` handle (`SourceContext.start_run`, `runs`, `stop`); sink nodes receive final answers, progress events, and failures (`send`, `progress`, `failed`).
+**Done (0.23):** deployments are gone. A flow holds its own `[node.<name>]` blocks, including
+triggers (`kind = "trigger"`: HTTP routes under `/hooks/<node><path>` on the node's `port`, or a
+terminal takeover with `run()`; the trigger holds the conversation with `ask`, `progress`, `failed`,
+`notify`) and replies (`kind = "reply"`, `send`), reached by `next` and routes like any node. The
+terminal chat, chat page and JSON API are bundled packs (`modulus/packs/`), the discord pack (0.2.0)
+and code pack (0.2.0) follow the same model, and `modulus migrate` plus `MIGRATION.md` move 0.22
+projects over.
 
 **Still missing:**
-- Built-in `schedule` and `fetch` source node types (polling/cron) and a built-in `webhook` sink node type.
-- Optional `mqtt` / `grpc` source and sink node types.
-- Editor support: the visual editor does not display or edit `[node.<name>]` deployment nodes yet.
+- Built-in `schedule` and `fetch` triggers (polling/cron) and a built-in `webhook` reply.
+- Optional `mqtt` / `grpc` triggers and replies.
+- Editor: the redesign around one graph per flow (every node kind, subflows collapsed with
+  drill-in, one library of agents, flows, node types and packs).
 
 ### Structured outputs and control over what each step sees
 
@@ -138,11 +145,12 @@ step gets the request, every input and (in loops) its previous answer, which gro
 
 ### Asking the person, everywhere
 
-**Why.** Tools can ask the person running a request (`ask_user`) in the terminal chat only. In the
-chat page and the API, they get "no one to ask".
+**Why.** Tools can ask the person running a request (`ask_user`) in the terminal chat, and through
+triggers that define `ask()` (the Discord pack). In the chat page and the API, they get "no one to
+ask".
 
 - **Chat page:** a `question` progress event the page shows with its choices; the request waits for
-  `POST /_modulus/deployments/<name>/answer/<run id>`.
+  `POST /_modulus/deployments/<flow>/answer/<run id>`.
 - **Approval step:** `type = "approval"` pauses the flow until a person approves, rejects or edits
   the text; routes `approved` / `rejected`. With run checkpoints, a request can wait for hours.
 - **Reminders and expiry for waiting runs:** unanswered durable `ask_user` waits stay in status
@@ -230,16 +238,17 @@ request at a time.
 
 ### Live reload
 
-Re-running text nodes on reload as an option, changing the port without a restart, and an automatic
+Changing a trigger's port without a restart, and an automatic
 reload on save (`modulus run --watch`).
 
 ### Docker
 
-`docker/entrypoint.sh` always runs `modulus run`. Add `DEPLOYMENT=<name>` and pass it on
-(`modulus run --no-open "${DEPLOYMENT:-}"`), and update the Dockerfile comments.
+The container always runs `modulus run`, and the `Dockerfile` comments still describe deployments.
+Add `FLOW=<name>` and pass it on (`modulus run --no-open "${FLOW:-}"`), and update the comments for
+flows with triggers.
 
 ### Pasting api and chat nodes
 
-A pasted api or web node keeps its `path`, so pasting into the same deployment creates a duplicate
+A pasted `api.request` or `web.chat` node keeps its `path`, so pasting into the same flow creates a duplicate
 path that verify flags. On paste, give it a free path (`/chat` → `/chat_2`): `insertBlocks()` in
 `graph.js`.

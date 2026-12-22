@@ -24,7 +24,7 @@ from tests.test_cost import PricedLLM
 SOURCE_TOML = """
 [node]
 name = "inbox"
-kind = "source"
+kind = "trigger"
 version = "0.1.0"
 description = "Starts runs over HTTP"
 """
@@ -36,12 +36,21 @@ def routes(config, ctx):
         return {"accepted": ctx.start_run(body["text"], reply_to={"chat": body["text"]})}
 
     return [("POST", "/messages", post)]
+
+
+import json
+def _write(ctx, entry):
+    with open(ctx.path("outbox.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\\n")
+
+def notify(reply_to, text, config, ctx):
+    _write(ctx, {"kind": "notify", "reply_to": reply_to, "text": text})
 """
 
 SINK_TOML = """
 [node]
 name = "outbox"
-kind = "sink"
+kind = "reply"
 version = "0.1.0"
 description = "Writes what it gets to outbox.jsonl"
 """
@@ -58,9 +67,6 @@ def _write(ctx, entry):
 def send(reply_to, message, config, ctx):
     _write(ctx, {"kind": "send", "reply_to": reply_to, "message": message})
 
-
-def notify(reply_to, text, config, ctx):
-    _write(ctx, {"kind": "notify", "reply_to": reply_to, "text": text})
 """
 
 AGENT_TOML = """
@@ -79,23 +85,22 @@ FLOW_TOML = """
 [flow]
 start = "helper"
 
-[step.helper]
+[node.helper]
 agent = "helper"
 """
 
-DEPLOYMENT_TOML = """
-[deployment]
-port = 8768
-
+MAIN_FLOW_TOML = """
 [node.inbox]
 type = "inbox"
+port = 8768
+next = ["work"]
 
-[flow.work]
-input = "inbox"
+[node.work]
+flow = "work"
+next = ["outbox"]
 
 [node.outbox]
 type = "outbox"
-input = "work"
 """
 
 
@@ -113,7 +118,7 @@ def _project(root: Path, budget: str) -> Path:
         "nodes/outbox/node.toml": SINK_TOML, "nodes/outbox/node.py": SINK_PY,
         "agents/helper.toml": AGENT_TOML,
         "flows/work.toml": FLOW_TOML,
-        "deployments/main.toml": DEPLOYMENT_TOML,
+        "flows/main.toml": MAIN_FLOW_TOML,
     })
     return root
 
@@ -129,7 +134,7 @@ def _serve(root: Path, replies: int = 10):
 
     from modulus.core.resources.runtime import build_app
     project = load_project(root)
-    config = project.deployment("main")
+    config = project.flow_service("main")
     flows, agents, memories = build_flows(project, project.deployment_flows(config))
     agents["helper"].llm = PricedLLM(*[f"answer {i}" for i in range(replies)])
     deployment = Deployment(config, flows, memories, root=root, vars=project.vars.values)

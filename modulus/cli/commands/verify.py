@@ -48,9 +48,6 @@ from modulus.core.verify import (
     verify_condition as verify_condition,
 )
 from modulus.core.verify import (
-    verify_deployment as verify_deployment,
-)
-from modulus.core.verify import (
     verify_embedding as verify_embedding,
 )
 from modulus.core.verify import (
@@ -98,6 +95,5 @@ def verify(online: bool = False) -> bool:
     if problems:
         print("\nThe Modulus project is not valid")
         return False
-    print(f"\nThe Modulus project is valid ({len(project.agents)} agents, {len(project.flows)} flows, "
-          f"{len(project.deployments)} deployments)")
+    print(f"\nThe Modulus project is valid ({len(project.agents)} agents, {len(project.flows)} flows)")
     return True

@@ -1,6 +1,6 @@
 # code
 
-Modulus's coding agent packaged as a first-party pack. Install it in any Modulus application to run the `code.code` flow as a subflow on a repository your application owns.
+Modulus's coding agent packaged as a first-party pack. Install it in any Modulus application to run the `code.coding` flow as a node on a repository your application owns.
 
 ## Install
 
@@ -10,7 +10,7 @@ modulus install code
 
 ## Subflow with `workspace`
 
-Point a subflow step at `code.code` and set `workspace` to the product repository's path (a literal path or `@var:NAME`). The subflow runs with that folder as its workspace: worktree isolation branches from that repository, and the code tools read, edit, and run tests in it.
+Point a flow node at `code.coding` and set `workspace` to the product repository's path (a literal path or `@var:NAME`). The subflow runs with that folder as its workspace: worktree isolation branches from that repository, and the code tools read, edit, and run tests in it.
 
 ```toml
 # modulus.toml
@@ -21,8 +21,8 @@ CODE_APPROVALS = "classifier"
 
 ```toml
 # flows/ship.toml
-[step.build]
-flow = "code.code"
+[node.build]
+flow = "code.coding"
 workspace = "@var:PRODUCT_DIR"
 ```
 

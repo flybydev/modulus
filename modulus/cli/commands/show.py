@@ -13,10 +13,7 @@ def show():
     _tree([(name, _agent_summary(config)) for name, config in project.agents.items()])
 
     print("FLOWS")
-    _tree([(name, _flow_summary(flow)) for name, flow in project.flows.items()])
-
-    print("DEPLOYMENTS")
-    _tree([(name, _deployment_summary(deployment)) for name, deployment in project.deployments.items()])
+    _tree([(name, _flow_summary(flow) + _served(project, name)) for name, flow in project.flows.items()])
 
     for path, error in project.errors.items():
         print(f"! {path}: {error}")
@@ -51,7 +48,7 @@ def _flow_summary(flow) -> str:
     return f"({'; '.join(edges) or ', '.join(flow.steps)})"
 
 
-def _deployment_summary(deployment) -> str:
-    wires = [f"{source} -> {n.name}" for n in deployment.nodes.values() for source in n.inputs]
-    port = f"port={deployment.port}, " if deployment.port else ""
-    return f"({port}{'; '.join(wires)})"
+def _served(project, name: str) -> str:
+    """How people reach a flow with triggers (run it with `modulus run <flow>`)."""
+    triggers = project.flow_triggers(name)
+    return f" [triggers: {', '.join(triggers)}]" if triggers else ""

@@ -1,0 +1,25 @@
+[node]
+name = "chat"
+kind = "trigger"
+version = "0.1.0"
+label = "Chat page"
+description = "A chat page in the browser; each message starts a run."
+entry = "node.py:routes"
+
+[[field]]
+key = "path"
+kind = "string"
+placeholder = "/<name>"
+hint = "Where the chat is served (the page itself is at /)"
+
+[[field]]
+key = "port"
+kind = "number"
+required = true
+placeholder = "8080"
+hint = "The port its server listens on (triggers with the same port share one)"
+
+[[field]]
+key = "title"
+kind = "string"
+placeholder = "Chat"

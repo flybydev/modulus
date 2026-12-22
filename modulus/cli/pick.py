@@ -3,51 +3,58 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-Choosing the deployment (the application) that `modulus run` and `modulus config` work on.
+Choosing the application `modulus run` and `modulus config` work on: a flow with triggers (a
+terminal chat, a chat page, an API endpoint, a Discord command, ...).
 """
 import sys
 from collections.abc import Callable
 
 from colorama import Fore, Style
 
-from modulus.core.models.deployment import DeploymentConfig
 
-
-def describe(config: DeploymentConfig) -> str:
-    """What a deployment is, in a few words: how it's reached, and the flows it runs."""
+def describe(project, name: str) -> str:
+    """What a flow is, in a few words: how it's reached, and its description."""
+    flow = project.flows[name]
     reached = []
-    for node in config.nodes.values():
-        if node.type == "web":
-            reached.append(f"web :{config.port}" if config.port else "web")
-        elif node.type == "api":
-            reached.append(f"POST {node.path}")
-        elif node.type in ("terminal", "text") or (node.type == "file" and not node.inputs):
-            reached.append(node.type)
-    flows = list(dict.fromkeys(n.flow for n in config.nodes.values() if n.type == "flow"))
-    parts = [", ".join(dict.fromkeys(reached)), "→ " + ", ".join(flows) if flows else ""]
-    description = str(config.params.get("description") or "")
-    return " ".join(p for p in parts if p) + (f"  {description}" if description else "")
+    for trigger in project.flow_triggers(name):
+        step = flow.steps[trigger]
+        port = step.params.get("port")
+        if step.type == "api.request":
+            reached.append(f"POST {step.params.get('path') or '/' + trigger}" + (f" :{port}" if port else ""))
+        elif step.type == "web.chat":
+            reached.append(f"web :{port}" if port else "web")
+        elif step.type == "terminal.chat":
+            reached.append("terminal")
+        else:
+            reached.append(step.type + (f" :{port}" if port else ""))
+    return ", ".join(dict.fromkeys(reached)) + (f"  {flow.description}" if flow.description else "")
 
 
-def choose_deployment(project, name: str | None, command: str,
-                      ask: Callable[[str], str] = input, interactive: bool | None = None) -> str | None:
+def runnable_flows(project) -> list[str]:
+    """The project's own flows that have triggers, so `modulus run` can serve them."""
+    return sorted(n for n in project.flows if "." not in n and "@" not in n and project.flow_triggers(n))
+
+
+def choose_flow(project, name: str | None, command: str,
+                ask: Callable[[str], str] = input, interactive: bool | None = None) -> str | None:
     """
-    The deployment `name`, or one the user picks from a numbered list (the only one, if there's just
-    one). Prints why and returns None when there's none to pick, or the user gives up.
+    The flow `name`, or one the user picks from a numbered list of flows with triggers (the only one,
+    if there's just one). Prints why and returns None when there's none to pick, or the user gives up.
     """
     if name is not None:
-        if name in project.deployments:
+        if name in project.flows:
             return name
-        error = project.errors.get(f"deployments/{name}.toml")
-        print(f"{Fore.RED}{error or f'There is no deployment called {name}'}{Style.RESET_ALL}")
+        error = project.errors.get(f"flows/{name}.toml")
+        print(f"{Fore.RED}{error or f'There is no flow called {name}'}{Style.RESET_ALL}")
         return None
 
-    names = sorted(project.deployments)
+    names = runnable_flows(project)
     for path, error in project.errors.items():
-        if path.startswith("deployments/"):
+        if path.startswith(("flows/", "deployments/")):
             print(f"{Fore.RED}Skipping {path}: {error}{Style.RESET_ALL}")
     if not names:
-        print(f"{Fore.RED}{project.root} has no deployments yet. Add one to deployments/, or build one with "
+        print(f"{Fore.RED}{project.root} has no flow with triggers yet, so there's nothing to {command}. Add a "
+              f"trigger node (a terminal chat, a chat page, an API endpoint) to a flow, or build one with "
               f"`modulus flow`.{Style.RESET_ALL}")
         return None
     if len(names) == 1:
@@ -55,14 +62,14 @@ def choose_deployment(project, name: str | None, command: str,
     if interactive is None:
         interactive = sys.stdin.isatty()
     if not interactive:
-        print(f"Say which deployment to {command}: modulus {command} <name>, with one of: {', '.join(names)}")
+        print(f"Say which flow to {command}: modulus {command} <name>, with one of: {', '.join(names)}")
         return None
 
     default = "default" if "default" in names else None
-    print(f"Which deployment? ({project.root})")
+    print(f"Which flow? ({project.root})")
     width = max(len(n) for n in names)
     for i, n in enumerate(names, 1):
-        print(f"  {Fore.CYAN}{i:>2}{Style.RESET_ALL}  {n:<{width}}  {Style.DIM}{describe(project.deployments[n])}{Style.RESET_ALL}")
+        print(f"  {Fore.CYAN}{i:>2}{Style.RESET_ALL}  {n:<{width}}  {Style.DIM}{describe(project, n)}{Style.RESET_ALL}")
     while True:
         try:
             answer = ask(f"Number or name{f' [{default}]' if default else ''}: ").strip()
@@ -75,4 +82,8 @@ def choose_deployment(project, name: str | None, command: str,
             return names[int(answer) - 1]
         if answer in names:
             return answer
-        print(f"  Type a number from 1 to {len(names)}, or a deployment's name")
+        print(f"  Type a number from 1 to {len(names)}, or a flow's name")
+
+
+# The name before 0.23, when `modulus run` served deployments
+choose_deployment = choose_flow

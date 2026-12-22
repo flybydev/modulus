@@ -82,11 +82,11 @@ def test_worktree_stop_and_resume_preserves_uncommitted_work(tmp_path, monkeypat
 [flow]
 isolation = "worktree"
 
-[step.writer]
+[node.writer]
 type = "writer"
 next = ["reader"]
 
-[step.reader]
+[node.reader]
 type = "reader"
 """
     node_types = _make_node_types({"writer": write_file, "reader": read_file})
@@ -166,16 +166,18 @@ def _write_project(root: Path, flows: dict[str, str]) -> Path:
     for name, body in flows.items():
         (flows_dir / f"{name}.toml").write_text(body, encoding="utf-8")
 
-    deps_dir = root / "deployments"
-    deps_dir.mkdir(exist_ok=True)
-    (deps_dir / "app.toml").write_text(
+    (flows_dir / "app.toml").write_text(
         """
-[terminal.chat]
-input = "main"
+[node.chat]
+type = "terminal.chat"
+next = ["main"]
 
-[flow.main]
+[node.main]
 flow = "main"
-input = "chat"
+next = ["answer"]
+
+[node.answer]
+type = "terminal.reply"
 """,
         encoding="utf-8",
     )
@@ -289,17 +291,17 @@ def _assert_crash_consistent(tmp_path: Path, monkeypatch, flows: dict[str, str],
 def test_crash_consistency_linear(tmp_path, monkeypatch):
     flows = {
         "main": """
-[step.a]
+[node.a]
 type = "rec"
 tag = "a"
 next = ["b"]
 
-[step.b]
+[node.b]
 type = "rec"
 tag = "b"
 next = ["c"]
 
-[step.c]
+[node.c]
 type = "rec"
 tag = "c"
 """
@@ -310,22 +312,22 @@ tag = "c"
 def test_crash_consistency_parallel(tmp_path, monkeypatch):
     flows = {
         "main": """
-[step.start]
+[node.start]
 type = "rec"
 tag = "start"
 next = ["left", "right"]
 
-[step.left]
+[node.left]
 type = "rec"
 tag = "left"
 next = ["join"]
 
-[step.right]
+[node.right]
 type = "rec"
 tag = "right"
 next = ["join"]
 
-[step.join]
+[node.join]
 type = "rec"
 tag = "join"
 """
@@ -339,17 +341,17 @@ def test_crash_consistency_loop(tmp_path, monkeypatch):
 [flow]
 max_rounds = 4
 
-[step.init]
+[node.init]
 type = "rec"
 tag = "init"
 next = ["body"]
 
-[step.body]
+[node.body]
 type = "rec"
 tag = "body"
 next = ["check"]
 
-[step.check]
+[node.check]
 type = "rec"
 tag = "check"
 mode = "loop_check"
@@ -358,7 +360,7 @@ routes = [
   { label = "again", to = "body" },
 ]
 
-[step.finish]
+[node.finish]
 type = "rec"
 tag = "finish"
 """
@@ -369,27 +371,27 @@ tag = "finish"
 def test_crash_consistency_subflow(tmp_path, monkeypatch):
     flows = {
         "sub": """
-[step.s1]
+[node.s1]
 type = "rec"
 tag = "s1"
 next = ["s2"]
 
-[step.s2]
+[node.s2]
 type = "rec"
 tag = "s2"
 """,
         "main": """
-[step.before]
+[node.before]
 type = "rec"
 tag = "before"
 next = ["sub_step"]
 
-[step.sub_step]
+[node.sub_step]
 type = "flow"
 flow = "sub"
 next = ["after"]
 
-[step.after]
+[node.after]
 type = "rec"
 tag = "after"
 """,
@@ -403,7 +405,7 @@ def test_crash_consistency_worktree(tmp_path, monkeypatch):
 [flow]
 isolation = "worktree"
 
-[step.writer]
+[node.writer]
 type = "rec"
 tag = "writer"
 mode = "write_ws"
@@ -411,7 +413,7 @@ filename = "draft.txt"
 content = "part1-"
 next = ["modifier"]
 
-[step.modifier]
+[node.modifier]
 type = "rec"
 tag = "modifier"
 mode = "write_ws"
@@ -419,7 +421,7 @@ filename = "draft.txt"
 content = "part2"
 next = ["reader"]
 
-[step.reader]
+[node.reader]
 type = "rec"
 tag = "reader"
 mode = "read_ws"
@@ -492,7 +494,7 @@ def test_worktree_normal_give_up_commits_uncommitted_work(tmp_path, monkeypatch,
 [flow]
 isolation = "worktree"
 
-[step.writer]
+[node.writer]
 type = "rec"
 tag = "writer"
 mode = "write_ws"
@@ -500,7 +502,7 @@ filename = "wip.txt"
 content = "uncommitted work from give_up run"
 next = ["give_up"]
 
-[step.give_up]
+[node.give_up]
 type = "template"
 template = "gave up cleanly"
 """
@@ -546,7 +548,7 @@ def test_run_record_remove_cleans_up_kept_worktree(tmp_path, monkeypatch):
 [flow]
 isolation = "worktree"
 
-[step.writer]
+[node.writer]
 type = "rec"
 tag = "writer"
 mode = "write_ws"
@@ -554,7 +556,7 @@ filename = "draft.txt"
 content = "hello"
 next = ["after"]
 
-[step.after]
+[node.after]
 type = "rec"
 tag = "after"
 """
@@ -617,14 +619,14 @@ def test_worktree_merge_deleted_branch_clean_and_dirty(tmp_path, monkeypatch, ca
 [flow]
 isolation = "worktree"
 
-[step.do_merge]
+[node.do_merge]
 type = "merge_clean"
 """
     dirty_toml = """
 [flow]
 isolation = "worktree"
 
-[step.do_merge]
+[node.do_merge]
 type = "merge_dirty"
 """
     node_types = _make_node_types({"merge_clean": merge_clean, "merge_dirty": merge_then_dirty})
@@ -681,11 +683,11 @@ def test_worktree_resume_prunes_stale_worktree_when_dir_deleted(tmp_path, monkey
 [flow]
 isolation = "worktree"
 
-[step.writer]
+[node.writer]
 type = "writer"
 next = ["reader"]
 
-[step.reader]
+[node.reader]
 type = "reader"
 """
     node_types = _make_node_types({"writer": write_file, "reader": read_file})
@@ -719,18 +721,18 @@ def test_parallel_cancel_mid_batch_resumes_without_duplicate_side_effects(tmp_pa
     import time
 
     flow_toml = """
-[step.fast]
+[node.fast]
 type = "rec"
 tag = "fast"
 next = ["join"]
 
-[step.slow]
+[node.slow]
 type = "rec"
 tag = "slow"
 sleep = "0.15"
 next = ["join"]
 
-[step.join]
+[node.join]
 type = "rec"
 tag = "join"
 """
@@ -797,15 +799,15 @@ def test_parallel_cancel_abandons_step_past_grace_period_and_warns(tmp_path, mon
         return "stuck-ok"
 
     flow_toml = """
-[step.fast]
+[node.fast]
 type = "fast"
 next = ["join"]
 
-[step.stuck]
+[node.stuck]
 type = "stuck"
 next = ["join"]
 
-[step.join]
+[node.join]
 type = "fast"
 """
     node_types = _make_node_types({"fast": fast_node, "stuck": stuck_node})
@@ -863,15 +865,15 @@ def test_parallel_cancel_cooperatively_stopped_sibling_resumes(tmp_path):
         return f"joined:{text}"
 
     flow_toml = """
-[step.fast]
+[node.fast]
 type = "fast"
 next = ["join"]
 
-[step.coop]
+[node.coop]
 type = "coop"
 next = ["join"]
 
-[step.join]
+[node.join]
 type = "join"
 """
     node_types = _make_node_types({"fast": fast_node, "coop": coop_node, "join": join_node})

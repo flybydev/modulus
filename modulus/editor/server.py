@@ -6,26 +6,26 @@
 Local HTTP server behind `modulus config`.
 
 Serves the node editor and a small JSON API over the project in the working directory. A file
-is named by its kind ("agent", "flow", "deployment", or "project" for modulus.toml) and name:
+is named by its kind ("agent", "flow", or "project" for modulus.toml) and name:
 
-    GET  /api/project              the library: every agent, flow and deployment, with a summary of each
+    GET  /api/project              the library: every agent and flow, with a summary of each
     GET  /api/mtimes               modification times of the project's files, to notice outside edits
     GET  /api/doc?kind=&name=      blocks, raw text, layout and issues for one file on disk
     POST /api/preview              {kind, name, blocks, renames}: the text (and issues) saving would produce
     POST /api/save                 write blocks to disk; 409 if the file changed since the editor loaded it
     POST /api/create               {kind, name, copy?}: a new file (copy: duplicate another file of that kind)
-    POST /api/rename               {kind, from, to}: rename a file, and the flows/deployments that use it
+    POST /api/rename               {kind, from, to}: rename a file, and the flows that use it
     POST /api/delete               {kind, name}
     PUT  /api/layout               {kind, name, layout}: remember node positions in .modulus.layout.json
     GET  /api/file?path=           a text file in the project, e.g. a prompt loaded with @file:
     POST /api/file                 {path, text, mtime}: write it; 409 if it changed since it was read
-    GET  /api/running              deployments `modulus run` is serving from this project
-    POST /api/apply                {deployment?}: reload running deployments from the saved files, and
-                                   start the project's deployments that aren't running yet
+    GET  /api/running              flows `modulus run` is serving from this project
+    POST /api/apply                {deployment?}: reload running flows from the saved files, and
+                                   start the project's flows with triggers that aren't running yet
     POST /api/test                 {kind, name, message}: try an agent or flow from the saved files in the
                                    `modulus run` that's serving this project, streaming its progress
 
-The editor only edits files. `modulus run` runs deployments; Apply asks a running one to reload
+The editor only edits files. `modulus run` serves flows; Apply asks a running one to reload
 the saved files, and Test asks it to try an agent or flow (see modulus.core.live and
 modulus.core.testing). The editor passes the request on with the run's token, so the page never sees it.
 """
@@ -45,7 +45,7 @@ from tomlkit.exceptions import ParseError
 from modulus.core.live import TEST_ROUTE, TOKEN_HEADER, apply_running, running_deployments
 from modulus.core.nodes import load_node_types
 from modulus.core.parser import NAME_PATTERN
-from modulus.core.project import KIND_DIRS, KINDS, LAYOUT_FILE, PROJECT_FILE, list_names, load_project, relative_path
+from modulus.core.project import KIND_DIRS, LAYOUT_FILE, PROJECT_FILE, list_names, load_project, relative_path
 from modulus.editor.document import read_blocks, write_blocks
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -144,8 +144,11 @@ model = "gpt-4o"
 
 NEW_FILES = {
     "flow": '[flow]\ndescription = ""\n',
-    "deployment": "[deployment]\nport = 8080\n",
 }
+
+
+# The kinds of file the editor edits (a project's deployments/ folder is only reported, since 0.23)
+KINDS = ("agent", "flow")
 
 
 class Project:
@@ -153,7 +156,7 @@ class Project:
 
     def __init__(self, root: Path, focus: str | None = None):
         self.root = root
-        # The deployment the editor works on (`modulus config <deployment>`), if it's limited to one
+        # The flow the editor works on (`modulus config <flow>`), if it's limited to one
         self.focus = focus
         self.layout_path = root / LAYOUT_FILE
         self.lock = threading.Lock()
@@ -210,7 +213,7 @@ class Project:
         return state
 
     def library(self) -> dict[str, Any]:
-        """Every agent, flow and deployment, with what the editor shows about each in its sidebar and menus."""
+        """Every agent and flow, with what the editor shows about each in its sidebar and menus."""
         # Imported here so the editor doesn't pull in the CLI package at import time
         from modulus.core.verify import verify_project
 
@@ -240,30 +243,24 @@ class Project:
         flows = []
         for name in list_names(self.root, "flow"):
             flow = project.flows.get(name)
+            triggers = [{"name": t, "type": flow.steps[t].type, "port": flow.steps[t].params.get("port")}
+                        for t in project.flow_triggers(name, node_types)] if flow else []
             flows.append(entry("flow", name, description=flow.description if flow else "",
                                agents=list(dict.fromkeys(s.agent for s in flow.steps.values() if s.is_agent)) if flow else [],
-                               flows=list(dict.fromkeys(s.flow for s in flow.steps.values() if s.is_flow)) if flow else []))
-
-        deployments = []
-        for name in list_names(self.root, "deployment"):
-            deployment = project.deployments.get(name)
-            deployments.append(entry("deployment", name, port=deployment.port if deployment else None,
-                                     nodes=[{"name": n.name, "type": n.type, "flow": n.flow if n.type == "flow" else None}
-                                            for n in deployment.nodes.values()] if deployment else []))
+                               flows=list(dict.fromkeys(s.flow for s in flow.steps.values() if s.is_flow)) if flow else [],
+                               triggers=triggers))
 
         focus = None
         if self.focus:
-            # The deployment's own files: it, the flows it runs (and the flows they run), and their agents
-            config = project.deployments.get(self.focus)
-            flows_used = project.deployment_flows(config) if config else []
-            focus = {"deployment": self.focus, "flows": flows_used, "agents": project.flow_agents(flows_used)}
+            # The flow's own files: it, the flows it runs (and the flows they run), and their agents
+            flows_used = project.with_subflows([self.focus]) if self.focus in project.flows else []
+            focus = {"flow": self.focus, "flows": flows_used, "agents": project.flow_agents(flows_used)}
 
         return {
             "directory": self.root.name,
             "focus": focus,
             "agents": agents,
             "flows": flows,
-            "deployments": deployments,
             "project_issues": counts.get(PROJECT_FILE, 0),
             "vars": sorted(project.vars.values),
             # Steps a flow can run besides agents: what the editor builds their forms from
@@ -362,7 +359,7 @@ class Project:
                 self.layout_path.write_text(json.dumps(layouts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     def rename(self, kind: str, old: str, new: str) -> str | None:
-        """Rename a file and update what refers to it: flow steps and agent tools that use an agent, deployments that run a flow."""
+        """Rename a file and update what refers to it: flow nodes and agent tools that use an agent, flow nodes that run a flow."""
         if not NAME_PATTERN.match(new or ""):
             return "Use letters, digits, - and _ only."
         if self.path(kind, new).exists():
@@ -375,16 +372,13 @@ class Project:
                 self.layout_path.write_text(json.dumps(layouts, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
         if kind == "agent":
-            self._update_refs("flow", lambda b: b["section"] == "step" and b["values"].get("agent") == old,
+            self._update_refs("flow", lambda b: b["section"] == "node" and b["values"].get("agent") == old,
                               lambda b: b["values"].__setitem__("agent", new))
             # Agent tools in other agents that hand tasks to it
             self._update_refs("agent", lambda b: b["section"] == "tool" and b["values"].get("type") == "agent"
                               and b["values"].get("agent") == old, lambda b: b["values"].__setitem__("agent", new))
         elif kind == "flow":
-            def runs_old(b):
-                return b["section"] == "flow" and (b["values"].get("flow") or b["name"]) == old
-            self._update_refs("deployment", runs_old, lambda b: b["values"].__setitem__("flow", new))
-            self._update_refs("flow", lambda b: b["section"] == "step" and b["values"].get("flow") == old,
+            self._update_refs("flow", lambda b: b["section"] == "node" and b["values"].get("flow") == old,
                               lambda b: b["values"].__setitem__("flow", new))
         return None
 
@@ -459,7 +453,7 @@ def make_handler(project: Project, host_check: HostCheck):
             return False
 
         def _test(self, body: dict[str, Any]) -> None:
-            """Pass a test on to the running deployment and its progress lines back, as they come."""
+            """Pass a test on to the running flow and its progress lines back, as they come."""
             running = running_deployments(project.root)
             if not running:
                 return self._json({"error": "Nothing is running: start a deployment of this project with "
@@ -608,7 +602,7 @@ def serve(root: Path, port: int, host: str = "127.0.0.1", allowed_hosts=(), focu
     """
     Serve the editor on host:port. The default, 127.0.0.1, is reachable only from this machine;
     0.0.0.0 makes it reachable from the network, where anyone who can reach it can edit the project.
-    With `focus`, the sidebar shows that deployment's files first, and folds the rest away.
+    With `focus`, the sidebar shows that flow's files first, and folds the rest away.
     """
     server = ThreadingHTTPServer((host, port), make_handler(Project(root.resolve(), focus), HostCheck(host, allowed_hosts)))
     server.daemon_threads = True

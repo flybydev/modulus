@@ -1,8 +1,8 @@
 [pack]
 name = "code"
-version = "0.1.0"
+version = "0.2.0"
 description = "Modulus's coding agent flow, runnable as a subflow on any repository."
-modulus = ">=0.20"
+modulus = ">=0.23"
 
 [vars]
 OLLAMA_URL = "http://localhost:11434"

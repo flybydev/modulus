@@ -88,15 +88,14 @@ def _build_commands(params: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def setup(project: Any, log: Callable[[str], Any] = print) -> None:
-    """Register Discord commands for every discord.interactions node in the project."""
+    """Register Discord commands for every discord.interactions node in the project's flows."""
     app_id = _api.application_id()
-    deployments = getattr(project, "deployments", None) or {}
+    flows = getattr(project, "flows", None) or {}
 
     found = False
-    for dep in deployments.values():
-        nodes = getattr(dep, "nodes", None) or {}
-        for node in nodes.values():
-            if getattr(node, "node_type", None) != "discord.interactions":
+    for flow in flows.values():
+        for node in (getattr(flow, "steps", None) or {}).values():
+            if getattr(node, "type", None) != "discord.interactions":
                 continue
             found = True
             params = getattr(node, "params", None) or {}
@@ -118,4 +117,4 @@ def setup(project: Any, log: Callable[[str], Any] = print) -> None:
             log(f"Bot invite link: {invite}")
 
     if not found:
-        log("No discord.interactions nodes found in project deployments.")
+        log("No discord.interactions nodes found in the project's flows.")

@@ -40,14 +40,14 @@ def _sink_node_type(folder, ask_log: list, send_log: list) -> NodeType:
         def send(reply_to, text, config, ctx):
             send_log.append((reply_to, text))
 
-    return NodeType(name="test_sink", folder=folder, kind="sink", _module=_Mod)
+    return NodeType(name="test_sink", folder=folder, kind="reply", _module=_Mod)
 
 
 def _source_node_type(folder) -> NodeType:
     class _Mod:
         pass
 
-    return NodeType(name="test_source", folder=folder, kind="source", _module=_Mod)
+    return NodeType(name="test_source", folder=folder, kind="trigger", _module=_Mod)
 
 
 def _wait_for_status(store: RunStore, run_id: str, status: str, timeout: float = 5.0):
@@ -195,8 +195,6 @@ def test_modulus_runs_cli_shows_waiting_question(tmp_path, monkeypatch, capsys):
 
     monkeypatch.chdir(tmp_path)
     (tmp_path / "modulus.toml").write_text("", encoding="utf-8")
-    (tmp_path / "deployments").mkdir(exist_ok=True)
-    (tmp_path / "deployments" / "dep.toml").write_text("", encoding="utf-8")
     cli_runs()
     out = capsys.readouterr().out
     assert "waiting" in out

@@ -4,29 +4,29 @@
 
 "use strict";
 
-// The project library (agents, flows, deployments) in the sidebar, and moving between files.
+// The project library (agents and flows) in the sidebar, and moving between files.
 // Each file opened keeps its own edits, undo history and viewport while another one is shown,
-// so drilling from a deployment into a flow and an agent and back loses nothing.
+// so drilling from a flow into the flows and agents it runs and back loses nothing.
 
-let library = { directory: "", focus: null, agents: [], flows: [], deployments: [], vars: [], project_issues: 0 };
+let library = { directory: "", focus: null, agents: [], flows: [], vars: [], project_issues: 0 };
 const docCache = new Map();   // "kind/name" -> what the editor had for that file
 let trail = [];               // files opened by drilling in: [{kind, name}]
 let mtimes = {};
 
 const docKey = (kind, name) => `${kind}/${name}`;
-const LIB_KEYS = { agent: "agents", flow: "flows", deployment: "deployments" };
+const LIB_KEYS = { agent: "agents", flow: "flows" };
 
 function libraryList(kind) { return library[LIB_KEYS[kind]] || []; }
 
-// `modulus config <deployment>` works on one deployment: its own files (it, its flows, their
+// `modulus config <flow>` works on one flow: its own files (it, the flows it runs, their
 // agents) are listed, and the rest of the project is folded away. Files made in this editor count
-// as the deployment's until something uses them, so a new agent doesn't vanish from the sidebar.
+// as the flow's until something uses them, so a new agent doesn't vanish from the sidebar.
 const createdHere = new Set();
 let othersOpen = false;
 function inFocus(kind, name) {
   const f = library.focus;
   if (!f || createdHere.has(docKey(kind, name))) return true;
-  return kind === "deployment" ? name === f.deployment : (kind === "flow" ? f.flows : f.agents).includes(name);
+  return (kind === "flow" ? f.flows : f.agents).includes(name);
 }
 function libraryItem(kind, name) { return libraryList(kind).find(i => i.name === name) || null; }
 function libraryHas(kind, name) { return !!libraryItem(kind, name); }
@@ -81,7 +81,7 @@ function anyDirty() {
 }
 
 // Open a file. `from: true` means it was reached from the current one (a step's agent, a
-// deployment's flow), so the breadcrumb trail grows; otherwise the trail starts over.
+// flow node's flow), so the breadcrumb trail grows; otherwise the trail starts over.
 async function openDoc(kind, name, { from = false } = {}) {
   name = kind === "project" ? "" : name;
   const key = docKey(kind, name);
@@ -158,7 +158,7 @@ function askName({ title, value = "", action = "Create", check = () => null }) {
 const taken = kind => name => libraryHas(kind, name) ? `There's already ${kind === "agent" ? "an" : "a"} ${kind} called “${name}”.` : null;
 
 async function createFile(kind, { open = true, copy = null } = {}) {
-  let suggestion = copy ? `${copy}_copy` : { agent: "agent", flow: "flow", deployment: "default" }[kind];
+  let suggestion = copy ? `${copy}_copy` : { agent: "agent", flow: "flow" }[kind];
   for (let i = 2; libraryHas(kind, suggestion); i++) suggestion = `${copy || kind}_${i}`;
   const name = await askName({
     title: copy ? `Duplicate ${kind} ${copy}` : `New ${kind}`, value: suggestion,
@@ -194,13 +194,12 @@ async function renameFile(kind, name) {
     history.replaceState(null, "", "#" + docKey(kept.kind, kept.name));
   }
   renderCrumbs();
-  toast(kind === "agent" ? `Renamed; flows that use it now use ${to}` : kind === "flow" ? `Renamed; deployments and flows that run it now run ${to}` : "Renamed");
+  toast(kind === "agent" ? `Renamed; flows that use it now use ${to}` : kind === "flow" ? `Renamed; flows that run it now run ${to}` : "Renamed");
 }
 
 async function deleteFile(kind, name) {
   const uses = kind === "agent" ? library.flows.filter(f => (f.agents || []).includes(name)).map(f => `flow ${f.name}`)
-    : kind === "flow" ? [...library.flows.filter(f => (f.flows || []).includes(name)).map(f => `flow ${f.name}`),
-                         ...library.deployments.filter(d => (d.nodes || []).some(n => n.flow === name)).map(d => `deployment ${d.name}`)] : [];
+    : kind === "flow" ? library.flows.filter(f => (f.flows || []).includes(name)).map(f => `flow ${f.name}`) : [];
   const warning = uses.length ? `\n\nIt's used by ${uses.join(", ")}.` : "";
   if (!confirm(`Delete ${kind} ${name}? This removes ${KIND_DEFS[kind].dir}/${name}.toml.${warning}`)) return;
   await api("/api/delete", { method: "POST", body: { kind, name } });
@@ -215,10 +214,12 @@ async function deleteFile(kind, name) {
 }
 
 function firstDoc() {
-  if (library.focus && libraryHas("deployment", library.focus.deployment)) return ["deployment", library.focus.deployment];
-  for (const kind of ["deployment", "flow", "agent"]) {
-    const list = libraryList(kind);
-    const pick = kind === "deployment" ? (list.find(d => d.name === "default") || list[0]) : list[0];
+  if (library.focus && libraryHas("flow", library.focus.flow)) return ["flow", library.focus.flow];
+  // An application (a flow with triggers) first, then any flow, then any agent
+  const app = library.flows.find(f => (f.triggers || []).length);
+  if (app) return ["flow", app.name];
+  for (const kind of ["flow", "agent"]) {
+    const pick = libraryList(kind)[0];
     if (pick) return [kind, pick.name];
   }
   return ["project", ""];
@@ -227,7 +228,6 @@ function firstDoc() {
 // ---------- sidebar ----------
 
 const KIND_ICONS = {
-  deployment: "M2.5 4.5h11v7h-11zM5 4.5V3h6v1.5M5.5 8h5",
   flow: "M3 4.5a1.5 1.5 0 1 0 0 .01M13 11.5a1.5 1.5 0 1 0 0 .01M4.5 4.5h4a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2",
   agent: "M8 7.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM3.5 13.5a4.5 4.5 0 0 1 9 0",
   project: "M3.5 3.5h9v9h-9zM6 6.5h4M6 9.5h4",
@@ -239,25 +239,27 @@ function renderLibrary() {
   box.replaceChildren();
   const currentKey = docKey(doc.kind, doc.name);
   if (library.focus) {
-    box.append(h("div", { class: "lib-focus", title: "modulus config shows this deployment's files. Run it with --all to see everything" },
-      h("span", {}, "Application"), h("b", {}, library.focus.deployment)));
+    box.append(h("div", { class: "lib-focus", title: "modulus config shows this flow's files. Run it with --all to see everything" },
+      h("span", {}, "Application"), h("b", {}, library.focus.flow)));
   }
+  const served = f => (f.triggers || []).length > 0;
   const groups = [
-    ["deployment", "Deployments", "What `modulus run` serves"],
-    ["flow", "Flows", "Agents and how they pass work along"],
-    ["agent", "Agents", "A model with a prompt, tools and memory"],
+    ["flow", "Applications", "Flows with triggers: what `modulus run <flow>` serves", served],
+    ["flow", "Flows", "Agents and nodes passing work along, which other flows run as a node", f => !served(f)],
+    ["agent", "Agents", "A model with a prompt, tools and memory", () => true],
   ];
-  for (const [kind, title, desc] of groups) {
+  for (const [kind, title, desc, keep] of groups) {
     const section = h("div", { class: "lib-group" },
       h("div", { class: "lib-head", title: desc },
         h("span", {}, title),
         h("button", { class: "icon-btn", type: "button", title: `New ${kind}`, onclick: () => createFile(kind) }, icon("M8 3.5v9M3.5 8h9"))));
-    const items = libraryList(kind).filter(i => inFocus(kind, i.name));
+    const items = libraryList(kind).filter(i => keep(i) && inFocus(kind, i.name));
+    if (!items.length && title === "Applications" && !library.focus) continue;
     for (const item of items) section.append(libraryRow(kind, item, currentKey));
     if (!items.length) section.append(h("button", { class: "lib-empty", type: "button", onclick: () => createFile(kind) }, `+ New ${kind}`));
     box.append(section);
   }
-  const others = groups.flatMap(([kind]) => libraryList(kind).filter(i => !inFocus(kind, i.name)).map(item => [kind, item]));
+  const others = ["flow", "agent"].flatMap(kind => libraryList(kind).filter(i => !inFocus(kind, i.name)).map(item => [kind, item]));
   if (others.length) {
     const section = h("div", { class: "lib-group lib-others" },
       h("button", { class: "lib-head lib-toggle", type: "button", onclick: () => { othersOpen = !othersOpen; renderLibrary(); } },
@@ -278,8 +280,8 @@ function libraryRow(kind, item, currentKey) {
   const current = key === currentKey;
   const dirty = current ? isDirty() : docCache.get(key)?.dirty;
   const sub = kind === "agent" ? [item.model, item.tools?.length ? `${item.tools.length} tool${item.tools.length > 1 ? "s" : ""}` : null].filter(Boolean).join(" · ")
-    : kind === "flow" ? (item.agents || []).join(" → ")
-    : (item.nodes || []).filter(n => ["api", "web", "terminal"].includes(n.type)).map(n => n.type).join(" · ") + (item.port ? ` :${item.port}` : "");
+    : (item.triggers || []).length ? item.triggers.map(t => t.type + (t.port ? ` :${t.port}` : "")).join(" · ")
+    : (item.agents || []).join(" → ");
   const menuBtn = h("button", { class: "icon-btn lib-more", type: "button", title: "More", onclick: e => { e.stopPropagation(); fileMenu(kind, item.name, e.currentTarget); } },
     icon("M4 8h.01M8 8h.01M12 8h.01"));
   return h("div", {
@@ -288,7 +290,7 @@ function libraryRow(kind, item, currentKey) {
     onkeydown: e => { if (e.key === "Enter") openDoc(kind, item.name); },
     ondblclick: e => { e.preventDefault(); renameFile(kind, item.name); },
   },
-    h("span", { class: "lib-icon", style: { "--tc": `var(--c-${kind === "flow" ? "dflow" : kind})` } }, icon(KIND_ICONS[kind])),
+    h("span", { class: "lib-icon", style: { "--tc": `var(--c-${kind === "flow" ? ((item.triggers || []).length ? "trigger" : "dflow") : kind})` } }, icon(KIND_ICONS[kind])),
     h("span", { class: "lib-name" }, item.name),
     dirty ? h("span", { class: "lib-dirty", title: "Unsaved changes" }) : null,
     item.error ? h("span", { class: "lib-issues bad", title: item.error }, "!") : item.issues ? h("span", { class: "lib-issues", title: `${item.issues} issue${item.issues > 1 ? "s" : ""}` }, item.issues) : null,
@@ -344,7 +346,7 @@ function renderCrumbs() {
 
 // ---------- apply ----------
 
-// Deployments `modulus run` is serving from this project: [{deployment, port}]
+// Flows `modulus run` is serving from this project: [{deployment (the flow's name), port}]
 let running = [];
 
 function renderApply() {
@@ -354,7 +356,7 @@ function renderApply() {
   $("apply-dot").hidden = !running.length;
   btn.title = running.length
     ? `Save, then update ${running.map(r => `${r.deployment} (port ${r.port})`).join(", ")} without restarting (${isMac ? "⌘↵" : "Ctrl ↵"})`
-    : "Save. No deployment is running: start one with modulus run, then Apply updates it without restarting";
+    : "Save. No flow is running: start one with modulus run <flow>, then Apply updates it without restarting";
 }
 
 // Save the open file and every other file with unsaved edits. Returns false if one couldn't be saved.
@@ -389,8 +391,8 @@ async function applyRunning() {
   btn.classList.add("busy");
   try {
     if (!(await saveAll())) return;
-    if (!running.length) { toast("Saved. No deployment is running: start one with modulus run", 3200); return; }
-    toast("Updating the running deployment…", 60000);
+    if (!running.length) { toast("Saved. No flow is running: start one with modulus run <flow>", 3200); return; }
+    toast("Updating the running flows…", 60000);
     const { ok, data } = await api("/api/apply", { method: "POST", body: {} });
     if (!ok) { toast("Couldn't reach the editor server", 3000); return; }
     const failed = data.results.filter(r => !r.ok);
@@ -479,8 +481,8 @@ function renderTest() {
   const btn = $("test-btn");
   btn.hidden = !testable();
   btn.title = running.length
-    ? `Try this ${doc.kind} on a message, built from the saved files in the running deployment`
-    : "Start a deployment of this project with modulus run to test agents and flows here";
+    ? `Try this ${doc.kind} on a message, built from the saved files in the running flow`
+    : "Start a flow of this project with modulus run <flow> to test agents and flows here";
   if (!$("test-pane").hidden) $("test-title").textContent = testable() ? `Test ${doc.kind} ${doc.name}` : "Test";
 }
 

@@ -53,7 +53,7 @@ def test_calls_that_change_things_run_in_order():
     assert all("MainThread" in r.result for r in agent.last_tool_calls if r.name == "slow_read")
 
 
-def chat(*replies, flow_text='[step.a]\nagent = "a"'):
+def chat(*replies, flow_text='[node.a]\nagent = "a"'):
     agent = Agent("a", PricedLLM(*replies))
     parser = TomlParser()
     flows = {"f": Flow(parser.parse_flow_text("f", flow_text), {"a": agent})}
@@ -68,7 +68,7 @@ def chat(*replies, flow_text='[step.a]\nagent = "a"'):
 
 def test_budget_replaces_the_flows_limit_and_the_session_cap_stops_new_requests():
     # Each reply costs $1.55; the flow allows $1 a run
-    c, out = chat("one", "two", "three", flow_text='[flow]\nmax_cost = 1.0\n[step.a]\nagent = "a"')
+    c, out = chat("one", "two", "three", flow_text='[flow]\nmax_cost = 1.0\n[node.a]\nagent = "a"')
     c.handle("/budget 10")
     assert c.send("hi").response == "one"
     c.handle("/budget session 3")

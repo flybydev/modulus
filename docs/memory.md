@@ -19,7 +19,7 @@ shared = "myapp"          # optional: every agent whose memory has this name see
 
 A session is whatever `session_id` the request includes; requests without one have no history. The chat page sends one for each chat, the terminal chat has one per conversation (`/new` starts another), and `--continue` reuses the last one in your folder.
 
-Each agent sees its own earlier turns, replayed as real messages, tool calls and a short version of their results included, so the model treats them as the conversation rather than background. With `shared`, agents that take turns answering the same person (a quick agent and a lead, say) all see the whole conversation; give each of them the same block. Every request resends the history it replays, so in a long chat each request would cost more than the last; `max_history_chars` caps it at the newest turns that fit (the last turn is always kept). Conversation memory lives in RAM and is lost when the deployment restarts, unless it has `persist = true`. `/undo` removes the last exchange from it.
+Each agent sees its own earlier turns, replayed as real messages, tool calls and a short version of their results included, so the model treats them as the conversation rather than background. With `shared`, agents that take turns answering the same person (a quick agent and a lead, say) all see the whole conversation; give each of them the same block. Every request resends the history it replays, so in a long chat each request would cost more than the last; `max_history_chars` caps it at the newest turns that fit (the last turn is always kept). Conversation memory lives in RAM and is lost when `modulus run` restarts, unless it has `persist = true`. `/undo` removes the last exchange from it.
 
 ## Vector memory
 
@@ -49,7 +49,7 @@ Before answering, the agent searches each of its vector memories for the request
 | `read_only` | `false` | Agents recall from it but don't save into it, e.g. a knowledge base loaded from `sources`. |
 | `max_items` | `5000` | The oldest saved notes are dropped beyond this. Chunks from `sources` are kept. |
 
-Similarity scores depend on the embedding model. With `nomic-embed-text`, related text scores above about 0.5 and unrelated text 0.3 to 0.5. To see the scores and tune `min_score`, search a memory while the deployment runs: `GET /_modulus/memory/<agent>/<memory>?q=your+text` (`GET /_modulus/memory` lists them; `POST {"text": ...}` adds a note; `DELETE .../<id>` removes one). A store remembers which embedding model built it and refuses to load with another, because vectors from different models can't be compared.
+Similarity scores depend on the embedding model. With `nomic-embed-text`, related text scores above about 0.5 and unrelated text 0.3 to 0.5. To see the scores and tune `min_score`, search a memory while its flow runs: `GET /_modulus/memory/<agent>/<memory>?q=your+text` (`GET /_modulus/memory` lists them; `POST {"text": ...}` adds a note; `DELETE .../<id>` removes one). A store remembers which embedding model built it and refuses to load with another, because vectors from different models can't be compared.
 
 ## Notes memory
 
@@ -88,7 +88,7 @@ memory = "notes"
 
 ## Seeing what was remembered
 
-The chat page, API nodes with `trace = true`, and run history show what each agent recalled and saved. In the trace, each step has a `memory` list:
+The chat page, `api.request` triggers with `trace = true`, and run history show what each agent recalled and saved. In the trace, each node has a `memory` list:
 
 ```json
 [

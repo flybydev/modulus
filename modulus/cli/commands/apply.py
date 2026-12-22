@@ -98,7 +98,7 @@ def apply(deployment_name: str | None = None) -> bool:
         if deployment_name is None:
             agents = list(project.agents)
         else:
-            agents = project.flow_agents(project.deployment_flows(project.deployment(deployment_name)))
+            agents = project.flow_agents([deployment_name])
     except ValueError as e:
         print(f"{Fore.RED}{e}{Style.RESET_ALL}")
         return False
@@ -106,5 +106,5 @@ def apply(deployment_name: str | None = None) -> bool:
     # TODO: write .modulus.state.toml so `plan` can diff against applied state
     ok = apply_ollama_models(project, agents)
     print(f"{Fore.GREEN}Apply complete.{Style.RESET_ALL}" if ok else f"{Fore.RED}Apply finished with errors.{Style.RESET_ALL}")
-    print("No deployment is running to update; `modulus run` starts one.")
+    print("No flow is running to update; `modulus run <flow>` starts one.")
     return ok

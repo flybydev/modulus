@@ -11,12 +11,12 @@ A Modulus project is a folder of TOML files. File names are the names things are
 │   ├── researcher.toml     each agent's own providers, LLMs, tools and memories
 │   └── verifier.toml
 ├── flows/
-│   └── research.toml       which steps run, and how answers move between them
-├── deployments/
-│   └── default.toml        API endpoints, chat pages, terminal chat, inputs and outputs, wired to flows
+│   ├── research.toml       which nodes run, and how answers move between them
+│   └── app.toml            triggers and replies: how people reach research (a chat page, an API)
 ├── prompts/                prompt files (prompt = "@file:prompts/researcher.prompt")
-├── functions/              Python functions used as tools, function steps and conditions
+├── functions/              Python functions used as tools, function nodes and conditions
 ├── nodes/                  your own node types, one folder each (optional)
+├── packs/                  installed packs, one folder each (optional; see Packs)
 ├── skills/                 skills the project's agents can load, one folder each with a SKILL.md (optional)
 ├── evals/                  eval files for `modulus eval` (optional)
 ├── permissions.toml        the coder's command rules (home project, optional)
@@ -25,7 +25,7 @@ A Modulus project is a folder of TOML files. File names are the names things are
 
 A rule in `permissions.toml` names a program by its last path part, so `check.sh` also covers `scripts/check.sh --fast` and any other `check.sh`; write a path (`scripts/check.sh`) to match only that path.
 
-`modulus example <folder>` creates a project with a working example (a researcher, analyst and verifier in a loop). `modulus new <name>` adds an empty deployment to the current project. `modulus verify` checks everything without running it, and `modulus show` lists what's there.
+`modulus example <folder>` creates a project with a working example (a researcher, analyst and verifier in a loop). `modulus new <name>` adds an empty flow to the current project. `modulus verify` checks everything without running it, and `modulus show` lists what's there.
 
 ## The home project
 
@@ -33,7 +33,7 @@ Commands work on the project in the current folder when it has a `modulus.toml`,
 
 The home project holds the applications that come with Modulus (Modulus code and Modulus Flow) and whatever Flow makes for you. Keeping everything there means any application can use any agent or flow, wherever you run `modulus` from. Any command that needs it creates it the first time it runs, and `modulus update` brings their files up to date with a newer Modulus, keeping your `modulus.toml` and adding only settings it doesn't have yet.
 
-A project usually holds several applications (deployments), so `modulus run` and `modulus config` work on one at a time: name it (`modulus run <deployment>`), or choose from the list they show. `--all` runs every deployment, or shows every file in the editor.
+A project usually holds several applications, each a flow with [triggers](triggers.md), so `modulus run` and `modulus config` work on one at a time: name it (`modulus run <flow>`), or choose from the list they show. `--all` runs every flow that has triggers, or shows every file in the editor.
 
 The folder a command was started in is kept as `MODULUS_CWD`, so applications that work on files where you are (like the coder, in your repository) know where that is, even though the command runs from the project.
 
@@ -174,7 +174,7 @@ monthly = 50.0   # dollars per UTC month
 warn_at = 0.8    # fraction between 0 and 1 (default: 0.8)
 ```
 
-Each flow step charges its model cost to the month's ledger (`budget/<YYYY-MM>.json` in the project's state store) when the step finishes. Before each step starts, a deployment run reads `[budget]` from `modulus.toml` so a raised cap takes effect without a restart. When spend reaches `monthly`, runs pause with status `"waiting"` (kind `"budget"`) and resume on the next `Deployment.sweep()` once the cap is raised or a new month begins. Run `modulus budget` to see the current month's spend, cap, and waiting runs.
+Each node charges its model cost to the month's ledger (`budget/<YYYY-MM>.json` in the project's state store) when it finishes. Before each agent or flow node starts (the nodes that can call a model), a run reads `[budget]` from `modulus.toml`, so a raised cap takes effect without a restart; functions, templates and replies still run when the month is spent, so an answer that's ready still gets sent. When spend reaches `monthly`, runs pause with status `"waiting"` (kind `"budget"`) and resume on the flow's next background sweep (`sweep_every`) once the cap is raised or a new month begins. Run `modulus budget` to see the current month's spend, cap, and waiting runs.
 
 ## Runtime state
 
@@ -185,5 +185,6 @@ Each flow step charges its model cost to the month's ledger (`budget/<YYYY-MM>.j
 | `memory/` | Vector memories, and conversations with `persist = true` |
 | `runs/` | Run history, and checkpoints of unfinished runs |
 | `evals/` | Eval results |
-| `sessions/` | The last conversation per deployment and folder, for `--continue` |
-| `run/` | Running deployments' ports and tokens, for Apply and the Test pane (readable only by you) |
+| `sessions/` | The last conversation per flow and folder, for `--continue` |
+| `run/` | Running flows' ports and tokens, for Apply and the Test pane (readable only by you) |
+| `migrated/` | Files `modulus migrate` replaced, such as old deployments |

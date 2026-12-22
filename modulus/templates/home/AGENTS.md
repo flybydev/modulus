@@ -1,6 +1,6 @@
 # Modulus
 
-Modulus is a declarative framework for building AI agent applications. Agents, flows, deployments, prompts, and tools are defined in TOML and Python files rather than boilerplate orchestration code.
+Modulus is a declarative framework for building AI agent applications. Agents, flows, prompts, and tools are defined in TOML and Python files rather than boilerplate orchestration code.
 
 ## Home Project (`~/.modulus`) vs Local Projects
 
@@ -12,8 +12,8 @@ Modulus is a declarative framework for building AI agent applications. Agents, f
 ```text
 modulus.toml            # Project config, [vars] (API keys, URLs, models, pricing)
 agents/<name>.toml      # Agent definitions: providers, models, system prompts, tools
-flows/<name>.toml       # Multi-step workflows connecting agents, conditions, and loops
-deployments/<name>.toml # Entrypoints: terminal chat, HTTP/SSE server, or one-shot run
+flows/<name>.toml       # Workflows: [node.*] blocks connecting agents, conditions and loops; trigger
+                        # nodes (terminal chat, chat page, HTTP API) bring work in, reply nodes answer
 prompts/<name>.prompt   # System prompt templates referenced by agents
 functions/<name>.py     # Python tool functions (@function) agents can call
 skills/<name>/SKILL.md  # Reusable instruction packs agents can load on demand
@@ -24,10 +24,10 @@ skills/<name>/SKILL.md  # Reusable instruction packs agents can load on demand
 - `modulus update` — Refresh the built-in templates in `~/.modulus` (`modulus example <dir>` creates a new example project).
 - `modulus setup` — Interactive wizard to configure LLM providers and credentials.
 - `modulus verify` — Validate project TOML files, references, and provider settings.
-- `modulus run [deployment]` — Run a deployment (terminal chat, HTTP server, or one-shot).
+- `modulus run [flow]` — Run a flow's triggers (terminal chat, HTTP server), or one request with `-p`.
 - `modulus flow` — Launch the built-in Modulus Flow assistant to design or edit Modulus projects.
 - `modulus` — Launch the built-in coding agent in the current git repository.
-- `modulus config [name]` — Inspect or edit configuration and deployment settings.
+- `modulus config [flow]` — Edit a flow and its agents as node graphs.
 - `modulus eval` — Run evaluations defined in the project.
 - `modulus doctor` — Diagnose environment, provider credentials, and setup issues.
 
@@ -42,5 +42,5 @@ skills/<name>/SKILL.md  # Reusable instruction packs agents can load on demand
 
 1. Run `modulus doctor` or `modulus verify` to check the current setup and any missing credentials.
 2. Inspect `modulus.toml` to see configured `[vars]` and model pricing.
-3. Browse `agents/`, `flows/`, and `deployments/` to see how workflows are wired together.
-4. Run `modulus run <deployment>` to start a deployment, or `modulus` / `modulus flow` for interactive assistance.
+3. Browse `agents/` and `flows/` to see how workflows are wired together.
+4. Run `modulus run <flow>` to serve a flow with triggers, or `modulus` / `modulus flow` for interactive assistance.

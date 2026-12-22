@@ -48,17 +48,42 @@ class ReloadError(Exception):
         self.problems = problems
 
 
+def _flow_file(name: str) -> str:
+    """The file of a flow, or of the flow a service's "<flow>@<trigger>" copy comes from."""
+    return relative_path("flow", name.split("@", 1)[0])
+
+
+def _node_type_files(root: Path, node_type: str) -> list[str]:
+    """A project's or an installed pack's node type folder files ("packs/<pack>/nodes/<type>/...")."""
+    if "." in node_type:
+        pack, name = node_type.split(".", 1)
+        folder = Path("packs") / pack / PROJECT_NODES_DIR / name
+    else:
+        folder = Path(PROJECT_NODES_DIR) / node_type
+    if not (root / folder).is_dir():
+        return []
+    return [str(folder / f) for f in sorted(os.listdir(root / folder)) if f.endswith((".toml", ".py"))]
+
+
 def used_files(project, config) -> list[str]:
-    """The files a deployment depends on: itself, its flows, their agents, and the agents' prompt files."""
+    """The files a deployment or flow service depends on: itself, its flows, their agents, and the agents' prompt files."""
     flows = project.deployment_flows(config)
     agents = project.flow_agents(flows)
-    paths = [relative_path("deployment", config.name), "modulus.toml"]
-    paths += [relative_path("flow", name) for name in flows]
+    service = config.params.get("flow")
+    paths = [] if service else [relative_path("deployment", config.name)]
+    paths += ["modulus.toml"]
+    paths += [_flow_file(name) for name in flows]
+    if service:
+        paths.insert(0, _flow_file(service))
     paths += [relative_path("agent", name) for name in agents]
     for name in agents:
         prompt = project.agents.get(name, {}).get("agent")
         if prompt is not None and prompt.prompt.startswith("@file:"):
             paths.append(prompt.prompt[len("@file:"):].strip())
+    # Node types the deployment's own nodes (triggers, replies) use
+    for node in config.nodes.values():
+        if node.type == "node" and node.node_type:
+            paths += _node_type_files(project.root, node.node_type)
     # The agents' function tools
     for name in agents:
         for tool in project.agents.get(name, {}).get("tool", {}).values():
@@ -68,9 +93,8 @@ def used_files(project, config) -> list[str]:
     # The project's own node types, and Python functions that steps and conditions call
     for flow in (project.flows[n] for n in flows if n in project.flows):
         for step in flow.steps.values():
-            folder = Path(PROJECT_NODES_DIR) / step.type
-            if not step.is_agent and (project.root / folder).is_dir():
-                paths += [str(folder / f) for f in sorted(os.listdir(project.root / folder)) if f.endswith((".toml", ".py"))]
+            if not step.is_agent and not step.is_flow:
+                paths += _node_type_files(project.root, step.type)
             functions = [step.params.get("function")] + [e.condition.function for e in step.next if e.condition] \
                 + [r.condition.function for r in step.routes if r.condition]
             paths += [f.rsplit(".", 1)[0] + ".py" for f in functions if isinstance(f, str) and "." in f]
@@ -87,7 +111,24 @@ def _fingerprint(root: Path, paths: list[str]) -> dict[str, str]:
     return prints
 
 
+def runnable(project, name: str | None):
+    """
+    What `modulus run <name>` serves: a flow with triggers (see Project.flow_service). Raises
+    ValueError naming the problem.
+    """
+    if name is None or name not in project.flows:
+        error = project.errors.get(relative_path("flow", name or ""))
+        raise ValueError(error or f"There's no flow called {name} (flows/{name}.toml)")
+    config = project.flow_service(name)
+    if config is None:
+        raise ValueError(f"Flow {name} has no triggers, so there's nothing to serve: add a trigger "
+                         f"node, or send it one request with -p")
+    return config
+
+
 class LiveDeployment:
+    """A deployment, or a flow with triggers, that `modulus run` is serving (see the module docstring)."""
+
     def __init__(self, name: str | None = None, root: Path = Path("."),
                  pull: Callable[[Any, list[str]], bool] | None = None,
                  profile: str | None = None):
@@ -115,7 +156,10 @@ class LiveDeployment:
         from modulus.core.verify import verify_project
 
         project = load_project(self.root, profile=self.profile)
-        config = project.deployment(self.requested)
+        try:
+            config = runnable(project, self.requested)
+        except ValueError as e:
+            raise ReloadError([str(e)]) from e
         flow_names = project.deployment_flows(config)
         paths = used_files(project, config)
         problems = [f"{path}: {error}" for path, error in project.errors.items() if path in paths]
@@ -143,7 +187,7 @@ class LiveDeployment:
             # Check what changed before building, so an unchanged project isn't rebuilt
             try:
                 project = load_project(self.root, profile=self.profile)
-                paths = used_files(project, project.deployment(self.requested))
+                paths = used_files(project, runnable(project, self.requested))
             except ValueError as e:
                 return {"ok": False, "problems": [str(e)], "version": self.version}
             changed = sorted(path for path, digest in _fingerprint(self.root, paths).items()
@@ -162,9 +206,11 @@ class LiveDeployment:
             notes = []
             assert self.deployment is not None
             old = self.deployment.config
-            if (new.config.port, new.config.host) != (old.port, old.host):
-                notes.append(f"The port or host changed; it stays {old.host}:{old.port} until modulus run restarts")
+            if (new.config.port, new.config.host) != (old.port, old.host) or new.ports() != self.deployment.ports():
+                notes.append("The ports or host changed; they stay as they were until modulus run restarts")
                 new.config.port, new.config.host = old.port, old.host
+                if "ports" in old.params:
+                    new.config.params["ports"] = old.params["ports"]
             had_server = self.deployment.serves_http
             if not had_server and new.serves_http:
                 notes.append("New api, web, or source nodes need a restart: this modulus run isn't serving HTTP")
@@ -212,6 +258,11 @@ class LiveDeployment:
             self.updated = time.time()
             return {"ok": True, "profile": self.profile, "version": self.version}
 
+    def ports(self) -> dict[int, list[str]]:
+        """The ports it serves HTTP on, and the trigger nodes each one serves."""
+        assert self.deployment is not None
+        return self.deployment.ports()
+
     def status(self) -> dict[str, Any]:
         return {"deployment": self.name, "version": self.version, "updated": self.updated,
                 "changed": self.changed, "notes": self.notes}
@@ -224,6 +275,10 @@ class LiveDeployment:
                 "chats": [{"name": n["name"], "title": n["title"], "path": n["path"], "flows": n["flows"]}
                           for n in info["nodes"] if n["type"] == "web"],
                 "runs": [e.describe() for e in self.deployment.active_runs()]}
+
+
+# A flow with triggers that `modulus run` is serving (the same class: deployments go away in 0.23)
+LiveFlow = LiveDeployment
 
 
 # ----------------------------
@@ -280,9 +335,9 @@ def request_start(info: dict[str, Any], name: str, timeout: float = 900) -> dict
 
 def apply_running(root: Path = Path("."), wanted: str | None = None) -> list[dict[str, Any]]:
     """
-    What Apply does while `modulus run` is going: reload each running deployment (or just `wanted`)
-    from the files, and start the project's other deployments, which were added, or couldn't
-    start, since it began. One result per deployment: {deployment, port, ok, started?, ...}.
+    What Apply does while `modulus run` is going: reload each running flow (or just `wanted`) from
+    the files, and start the project's other flows with triggers, which were added, or couldn't
+    start, since it began. One result per flow: {deployment, port, ok, started?, ...}.
     """
     running = running_deployments(root)
     results = [{"deployment": r["deployment"], "port": r["port"], **request_reload(r)}
@@ -296,8 +351,8 @@ def apply_running(root: Path = Path("."), wanted: str | None = None) -> list[dic
     except (urllib.error.URLError, OSError, ValueError):
         return results
     project = load_project(root)
-    names = list(project.deployments) + [path[len("deployments/"):-len(".toml")] for path in project.errors
-                                         if path.startswith("deployments/")]
+    # The flows with triggers: what `modulus run` can serve
+    names = [n for n in project.flows if "." not in n and "@" not in n and project.flow_triggers(n)]
     for name in names:
         if name not in going and wanted in (None, name):
             results.append({"deployment": name, "started": True, **request_start(running[0], name)})

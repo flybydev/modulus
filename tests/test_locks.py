@@ -22,7 +22,7 @@ from modulus.core.state import LocalStateStore
 SOURCE_TOML = """
 [node]
 name = "inbox"
-kind = "source"
+kind = "trigger"
 version = "0.1.0"
 description = "Starts runs over HTTP"
 """
@@ -37,12 +37,21 @@ def routes(config, ctx):
         return {"runs": ctx.runs()}
 
     return [("POST", "/messages", post), ("GET", "/runs", runs)]
+
+
+import json
+def _write(ctx, entry):
+    with open(ctx.path("outbox.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\\n")
+
+def failed(reply_to, error, config, ctx):
+    _write(ctx, {"kind": "failed", "reply_to": reply_to, "error": error})
 """
 
 SINK_TOML = """
 [node]
 name = "outbox"
-kind = "sink"
+kind = "reply"
 version = "0.1.0"
 description = "Writes what it gets to outbox.jsonl"
 """
@@ -59,9 +68,6 @@ def _write(ctx, entry):
 def send(reply_to, message, config, ctx):
     _write(ctx, {"kind": "send", "reply_to": reply_to, "message": message})
 
-
-def failed(reply_to, error, config, ctx):
-    _write(ctx, {"kind": "failed", "reply_to": reply_to, "error": error})
 """
 
 STEPS_PY = """
@@ -93,31 +99,32 @@ FLOW_TOML = """
 [flow]
 start = "prep"
 
-[step.prep]
+[node.prep]
 type = "function"
 function = "functions/steps.prep"
 next = ["release"]
 
-[step.release]
+[node.release]
 type = "function"
 function = "functions/steps.release"
 lock = "release"
 """
 
-DEPLOYMENT_TOML = """
-[deployment]
-port = 8767
+MAIN_FLOW_TOML = """
+[flow]
 sweep_every = {sweep}
 
 [node.inbox]
 type = "inbox"
+port = 8767
+next = ["ship"]
 
-[flow.ship]
-input = "inbox"
+[node.ship]
+flow = "ship"
+next = ["outbox"]
 
 [node.outbox]
 type = "outbox"
-input = "ship"
 """
 
 
@@ -135,7 +142,7 @@ def _project(root: Path, sweep: float = 3600) -> Path:
         "nodes/outbox/node.toml": SINK_TOML, "nodes/outbox/node.py": SINK_PY,
         "functions/steps.py": STEPS_PY,
         "flows/ship.toml": FLOW_TOML,
-        "deployments/main.toml": DEPLOYMENT_TOML.replace("{sweep}", str(sweep)),
+        "flows/main.toml": MAIN_FLOW_TOML.replace("{sweep}", str(sweep)),
     })
     return root
 

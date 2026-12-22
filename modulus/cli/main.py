@@ -29,7 +29,7 @@ def main(ctx: typer.Context,
          profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
          image: list[str] | None = typer.Option(None, "--image", help="With --print: attach an image file "
                                                 "(repeatable)")) -> None:
-    """Agents, flows and deployments, defined in TOML files. Run `modulus` with no command to open Modulus code."""
+    """Agents and flows, defined in TOML files. Run `modulus` with no command to open Modulus code."""
     if ctx.invoked_subcommand in ("init", "example"):
         return
     # The folder the command was started in, before moving to the project: tools like code's
@@ -104,17 +104,23 @@ def example(directory: str = typer.Argument(..., help="Where to create it")) -> 
 
 
 @app.command()
-def new(name: str = typer.Argument(..., help="The new deployment's name"),
+def new(name: str = typer.Argument(..., help="The new flow's name"),
         description: str = typer.Option("", help="One line: what it's for")) -> None:
-    """Create an empty deployment, then build it with `modulus config <name>` (or `modulus flow`)."""
-    if not commands.new_deployment(name, description):
+    """Create an empty flow, then build it with `modulus config <name>` (or `modulus flow`)."""
+    if not commands.new_flow(name, description):
         raise typer.Exit(1)
     typer.echo(f"  modulus config {name}   to build it as node graphs")
 
 
 @app.command()
+def migrate(check: bool = typer.Option(False, "--check", help="Only say what would change")) -> None:
+    """Move a project made for Modulus 0.22 or earlier to 0.23 (see MIGRATION.md)."""
+    commands.migrate(".", check=check)
+
+
+@app.command()
 def verify(online: bool = typer.Option(False, help="Also check that Ollama servers are reachable and models are pulled")) -> None:
-    """Check every agent, flow and deployment in the project."""
+    """Check every agent and flow in the project."""
     if not commands.verify(online):
         raise typer.Exit(1)
 
@@ -173,14 +179,14 @@ def eval_(file: str = typer.Argument(..., help="The eval file (TOML), relative t
           compare_last: bool = typer.Option(True, "--compare/--no-compare", help="Compare with the last saved run"),
           baseline: str | None = typer.Option(None, "--baseline", help="Compare with this saved results file instead"),
           output_format: str = typer.Option("text", "--output-format", help="text or json")) -> None:
-    """Run an eval's cases through its deployment, check the answers, and compare with the last run."""
+    """Run an eval's cases through its flow, check the answers, and compare with the last run."""
     if not commands.eval_command(file, case, runs, max_cost, compare_last, baseline, output_format):
         raise typer.Exit(1)
 
 
 @app.command()
-def apply(deployment: str | None = typer.Argument(None, help="Only this deployment")) -> None:
-    """Update running deployments from the files on disk, without restarting them (pulling any new models).
+def apply(deployment: str | None = typer.Argument(None, help="Only this flow")) -> None:
+    """Update running flows from the files on disk, without restarting them (pulling any new models).
     With none running, pull the Ollama models the agents use."""
     if not commands.apply(deployment):
         raise typer.Exit(1)
@@ -188,22 +194,22 @@ def apply(deployment: str | None = typer.Argument(None, help="Only this deployme
 
 @app.command()
 def run(
-    deployment: str | None = typer.Argument(None, help="The deployment to run (default: choose from a list)"),
-    all_: bool = typer.Option(False, "--all", help="Run every deployment"),
-    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the deployment's chat pages in a browser"),
+    deployment: str | None = typer.Argument(None, help="The flow to run (default: choose from those with triggers)"),
+    all_: bool = typer.Option(False, "--all", help="Run every flow with triggers"),
+    open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the flow's chat pages in a browser"),
     pull: bool = typer.Option(True, "--pull/--no-pull", help="Pull missing Ollama models first"),
     prompt: str | None = typer.Option(None, "--print", "-p", help="Send one request, print the answer and exit "
                                          "(text piped in is added to it)"),
     output_format: str = typer.Option("text", "--output-format", help="With -p: text or json"),
     max_cost: float | None = typer.Option(None, "--max-cost", help="With -p: the most the request may cost, in dollars"),
     carry_on: bool = typer.Option(False, "--continue", "-c", help="Carry on the last conversation with this "
-                                  "deployment in this folder"),
+                                  "flow in this folder"),
     resume: str | None = typer.Option(None, "--resume", "-r", help="Resume a conversation by session id (or 'pick' to choose)"),
     setup: bool = typer.Option(False, "--setup", help="Ask the project's setup questions ([setup] in modulus.toml) again"),
     profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
     image: list[str] | None = typer.Option(None, "--image", help="With -p: attach an image file (repeatable)"),
 ) -> None:
-    """Run a deployment: serve its API endpoints and chat page, chat in the terminal, and run its text inputs.
+    """Run a flow: serve its triggers (API endpoints, chat pages, Discord, ...) and chat in the terminal.
     With -p, send it one request and print the answer."""
     if not commands.run(deployment, open_browser, pull, all_, prompt=prompt, output_format=output_format,
                         max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume, profile=profile, images=image or []):
@@ -211,12 +217,12 @@ def run(
 
 
 @app.command(name="runs")
-def runs_command(deployment: str | None = typer.Argument(None, help="Only this deployment's runs (or a run's id, to show it)"),
+def runs_command(deployment: str | None = typer.Argument(None, help="Only this flow's runs (or a run's id, to show it)"),
                  run: str | None = typer.Argument(None, help="Show this run: its id, or its number in the list"),
                  all_: bool = typer.Option(False, "--all", help="Finished runs too"),
                  failed: bool = typer.Option(False, "--failed", help="Only runs that failed"),
                  output_format: str = typer.Option("text", "--output-format", help="With a run: text or json"),
-                 delete: bool = typer.Option(False, "--delete", help="Delete the run named, or the deployment's listed runs"),
+                 delete: bool = typer.Option(False, "--delete", help="Delete the run named, or the flow's listed runs"),
                  export_test: Path | None = typer.Option(None, "--export-test", help="Export a scrubbed run record and replay test stub to this folder")) -> None:
     """List the runs kept: unfinished ones to resume (paused, failed, cut off), or all with --all. With an id, show one."""
     if not commands.runs(deployment, run, all_, failed, output_format, delete, export_test):
@@ -225,14 +231,14 @@ def runs_command(deployment: str | None = typer.Argument(None, help="Only this d
 
 @app.command()
 def replay(run: str = typer.Argument(..., help="The run's id (or the start of it), from `modulus runs --all`"),
-           deployment: str | None = typer.Option(None, "--deployment", help="The deployment the run is in")) -> None:
+           deployment: str | None = typer.Option(None, "--flow", help="The flow the run is in")) -> None:
     """Run a kept run's request again with the files as they are now, and show the old and new answers."""
     if not commands.replay(run, deployment):
         raise typer.Exit(1)
 
 
 @app.command()
-def resume(deployment: str | None = typer.Argument(None, help="The deployment (default: choose from a list)"),
+def resume(deployment: str | None = typer.Argument(None, help="The flow (default: choose from a list)"),
            run: str | None = typer.Argument(None, help="Which run: its number in `modulus runs`, or its id (default: the latest)")) -> None:
     """Carry on with a paused, failed or cut-off run from the step it was on."""
     if not commands.resume(deployment, run):
@@ -241,13 +247,13 @@ def resume(deployment: str | None = typer.Argument(None, help="The deployment (d
 
 @app.command()
 def show() -> None:
-    """List the project's agents, flows and deployments."""
+    """List the project's agents and flows."""
     commands.show()
 
 @app.command()
 def config(
-    deployment: str | None = typer.Argument(None, help="The deployment to work on (default: choose from a list)"),
-    all_: bool = typer.Option(False, "--all", help="Show every agent, flow and deployment in the sidebar"),
+    deployment: str | None = typer.Argument(None, help="The flow to work on (default: choose from a list)"),
+    all_: bool = typer.Option(False, "--all", help="Show every agent and flow in the sidebar"),
     port: int = typer.Option(4815, help="Port to serve the editor on (the next free one is used if it's taken)"),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the editor in a browser"),
     host: str = typer.Option("127.0.0.1", help="Address to listen on. 0.0.0.0 makes the editor reachable from "
@@ -255,7 +261,7 @@ def config(
     allow_host: list[str] = typer.Option([], "--allow-host", help="Extra hostname to accept, e.g. drone.local "
                                                                   "(repeatable)"),
 ) -> None:
-    """Edit a deployment, its flows and their agents as node graphs in the browser."""
+    """Edit a flow, the flows it runs and their agents as node graphs in the browser."""
     commands.config(port, open_browser, host, allow_host, deployment, all_)
 
 @app.command()

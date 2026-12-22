@@ -28,8 +28,16 @@ STATUS_COLORS = {"done": Fore.GREEN, "failed": Fore.RED, "paused": Fore.YELLOW, 
 
 
 def _store(project, name: str) -> RunStore:
-    config = project.deployments.get(name)
-    return RunStore(Path("."), name, config.params.get("keep_runs") if config is not None else None)
+    flow = project.flows.get(name)
+    return RunStore(Path("."), name, flow.params.get("keep_runs") if flow is not None else None)
+
+
+def _served(project) -> list[str]:
+    """What has runs: the flows with triggers, and anything else runs were recorded under (.modulus/runs/<name>)."""
+    from modulus.cli.pick import runnable_flows
+    folder = Path(".modulus") / "runs"
+    recorded = {p.name for p in folder.iterdir() if p.is_dir()} if folder.is_dir() else set()
+    return sorted(set(runnable_flows(project)) | recorded)
 
 
 def _elapsed(record: RunRecord) -> float | None:
@@ -50,7 +58,7 @@ def _find(project, wanted: str, deployment: str | None = None) -> tuple[str, Run
     if deployment:
         record = _store(project, deployment).lookup(wanted)
         return (deployment, record) if record is not None else None
-    for name in sorted(project.deployments):
+    for name in _served(project):
         record = next((r for r in _store(project, name).list() if r.id.startswith(wanted)), None)
         if record is not None:
             return name, record
@@ -59,10 +67,10 @@ def _find(project, wanted: str, deployment: str | None = None) -> tuple[str, Run
 
 def delete_runs(project, deployment: str | None, run_id: str | None, all_: bool, failed: bool) -> bool:
     """
-    `modulus runs --delete`: remove one run (`<id>` or `<deployment> <id|number>`), or with a deployment and no
+    `modulus runs --delete`: remove one run (`<id>` or `<flow> <id|number>`), or with a flow and no
     run, every run its list would show (unfinished; --all every kept one; --failed the failed ones).
     """
-    if deployment and deployment not in project.deployments and run_id is None:
+    if deployment and deployment not in _served(project) and run_id is None:
         found = _find(project, deployment)
         doomed = [found[1]] if found else []
     elif deployment and run_id is not None:
@@ -72,7 +80,7 @@ def delete_runs(project, deployment: str | None, run_id: str | None, all_: bool,
     elif deployment:
         doomed = _listed(_store(project, deployment), all_, failed)
     else:
-        print(f"{Fore.RED}Say which runs to delete: a run's id, or a deployment (`modulus runs <deployment> --delete`){Style.RESET_ALL}")
+        print(f"{Fore.RED}Say which runs to delete: a run's id, or a flow (`modulus runs <flow> --delete`){Style.RESET_ALL}")
         return False
     # status reads "running" only while the owning process is alive: deleting that file would be undone
     # by its next checkpoint.
@@ -202,17 +210,17 @@ def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = 
          export_test: Path | None = None) -> bool:
     """
     List runs: the unfinished ones (to resume), or every kept one with --all, or the failed ones. With an id
-    (`modulus runs <id>` or `modulus runs <deployment> <id|number>`), show one run. With --delete, remove them.
+    (`modulus runs <id>` or `modulus runs <flow> <id|number>`), show one run. With --delete, remove them.
     With --export-test <dir>, write a scrubbed record and assertion stub for offline replay testing.
     """
     project = load_project(".")
     if delete:
         return delete_runs(project, deployment, run_id, all_, failed)
-    if deployment and deployment not in project.deployments and run_id is None:
+    if deployment and deployment not in _served(project) and run_id is None:
         # `modulus runs <id>`
         found = _find(project, deployment)
         if found is None:
-            print(f"{Fore.RED}No deployment or run {deployment!r}: `modulus runs --all` lists the runs{Style.RESET_ALL}")
+            print(f"{Fore.RED}No flow or run {deployment!r}: `modulus runs --all` lists the runs{Style.RESET_ALL}")
             return False
         if export_test is not None:
             return export_run_test(*found, export_test)
@@ -229,10 +237,10 @@ def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = 
             return export_run_test(deployment or "", record, export_test)
         return show_run(deployment, record, output_format=output_format)
     if export_test is not None:
-        print(f"{Fore.RED}Say which run to export: `modulus runs <deployment> <id> --export-test <dir>`{Style.RESET_ALL}")
+        print(f"{Fore.RED}Say which run to export: `modulus runs <flow> <id> --export-test <dir>`{Style.RESET_ALL}")
         return False
 
-    names = [deployment] if deployment else sorted(project.deployments)
+    names = [deployment] if deployment else _served(project)
     found = False
     for name in names:
         records = _listed(_store(project, name), all_, failed)
@@ -258,7 +266,7 @@ def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = 
         print(f"No {what}" + (f" in {deployment}" if deployment else "")
               + ("" if all_ or failed else " (--all lists finished ones too)"))
     else:
-        print(f"{Style.DIM}modulus runs <id> shows one; modulus resume <deployment> [number or id] carries one on; "
+        print(f"{Style.DIM}modulus runs <id> shows one; modulus resume <flow> [number or id] carries one on; "
               f"modulus replay <id> runs one again{Style.RESET_ALL}")
     return True
 
@@ -335,7 +343,7 @@ def replay(run_id: str, deployment: str | None = None) -> bool:
     try:
         live = LiveDeployment(name, Path(".")).start()
     except (ReloadError, ValueError) as e:
-        print(f"{Fore.RED}Deployment {name} can't start: {e}{Style.RESET_ALL}")
+        print(f"{Fore.RED}Flow {name} can't start: {e}{Style.RESET_ALL}")
         return False
     node = record.data.get("node")
     if node not in live.config.nodes:
@@ -375,7 +383,7 @@ def resume(deployment: str | None = None, run_id: str | None = None) -> bool:
     try:
         live.start()
     except (ReloadError, ValueError) as e:
-        print(f"{Fore.RED}Deployment {name} can't start: {e}{Style.RESET_ALL}")
+        print(f"{Fore.RED}Flow {name} can't start: {e}{Style.RESET_ALL}")
         return False
     chat = TerminalChat(live, record.data["node"])
     event = chat.resume(record.id)

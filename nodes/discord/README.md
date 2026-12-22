@@ -26,8 +26,8 @@ goes out through Discord's REST API, so a scale-to-zero service can use it.
    - **Public Key** -> `DISCORD_PUBLIC_KEY`
 3. On the **Bot** page, click **Reset Token** (or **Add Bot** if needed) and copy the token:
    - **Bot Token** -> `DISCORD_BOT_TOKEN`
-4. Export the environment variables where your Modulus deployment runs (never put the bot token in
-   deployment TOML files):
+4. Export the environment variables where your Modulus flow runs (never put the bot token in
+   flow TOML files):
 
 ```bash
 export DISCORD_APPLICATION_ID="..."
@@ -54,14 +54,17 @@ modulus pack setup discord
 7. Open the printed invite URL to add the bot to your server with the required scopes (`bot`,
    `applications.commands`) and permissions (Send Messages, Create Public Threads, Send Messages in
    Threads, Read Message History).
-8. Start your deployment behind a public HTTPS URL, then paste
+8. Run the flow (`modulus run <flow>`) behind a public HTTPS URL that reaches the trigger's `port`, then paste
    `https://<your-host>/hooks/<node>/interactions` into **General Information -> Interactions
    Endpoint URL** in the Discord Developer Portal. Discord immediately sends a signed `PING` to
    verify the endpoint.
 
 ## Node types
 
-### `discord.interactions` (source)
+Since 0.2.0 (Modulus 0.23) the nodes sit in flows: the interactions trigger has a `port` and holds
+the conversation with the person (progress, questions, failures), and the thread reply posts answers.
+
+### `discord.interactions` (trigger)
 
 Serves `POST /hooks/<node name>/interactions`, the URL pasted into the Discord application's
 Interactions Endpoint URL.
@@ -100,16 +103,11 @@ Fields:
 | `guild_id` | string | Register commands in one server (they appear at once) rather than globally. |
 | `channels` | list | Channel IDs commands are accepted in; empty means any channel. |
 | `status_commands` | bool | `/status` and `/cancel` (default true). |
+| `port` | number | The port its server listens on (required). |
+| `progress` | enum | Progress posted in the thread: `none`, `milestones` (default), or `all`. |
+| `mention_on_question` | bool | Mention the person who sent the request when asking them something (default true). |
 
-`reply_to` attached to each run: `application_id`, `guild_id`, `channel_id`, `thread_id`,
-`user_id`, `user_name`, `thread_url`. No tokens: the bot token comes from the environment when a
-message is sent, and never goes into run records.
-
-### `discord.thread` (sink)
-
-Receives the output of runs started by `discord.interactions` (their `reply_to` names the thread).
-- `send`: posts the answer to the run's thread, mentioning the person who asked. Long messages are
-  split at Discord's 2000-character limit on paragraph boundaries.
+As the trigger, it holds the conversation with whoever started a run, in the run's thread:
 - `progress`: with `progress = "milestones"`, posts a short line when each top-level flow step
   starts; `"none"` turns it off; `"all"` also posts tool calls.
 - `ask`: posts the question, mentioning the user, with one button per choice plus "Answer", which
@@ -118,13 +116,23 @@ Receives the output of runs started by `discord.interactions` (their `reply_to` 
 - `failed`: posts what failed, mentioning the person who sent the request.
 - `notify`: posts a notice (a budget stop, a warning) in the run's thread.
 
+`reply_to` attached to each run: `application_id`, `guild_id`, `channel_id`, `thread_id`,
+`user_id`, `user_name`, `thread_url`. No tokens: the bot token comes from the environment when a
+message is sent, and never goes into run records.
+
+### `discord.thread` (reply)
+
+Posts what reaches it, reached by the flow's edges and routes like any node. For a run started by
+`discord.interactions` (its `reply_to` names the thread), it posts in that thread, mentioning the
+person who asked; for a run started another way, in its `channel`. Long messages are split at
+Discord's 2000-character limit on paragraph boundaries.
+
 Fields:
 
 | Field | Kind | |
 | --- | --- | --- |
-| `progress` | enum | `none`, `milestones` (default), or `all`. |
-| `mention_on_question` | bool | Mention the person who sent the request when asking them something (default true). |
-| `mention_on_done` | bool | Mention them in the final report (default true). |
+| `mention_on_done` | bool | Mention the person who asked (default true). |
+| `channel` | string | Channel or thread ID for runs not started from Discord. |
 
 ## Tools
 
@@ -132,23 +140,26 @@ For agents in runs that came from Discord (they fail with a clear message otherw
 - `discord.post(text)`: post to the run's thread.
 - `discord.read_thread(limit=20)`: read the thread's recent messages.
 
-## In a deployment
+## In a flow
 
-Pack node types use the general node block, since their type names contain a dot:
+The trigger is where a flow starts, and the reply goes wherever the answer should be posted:
 
 ```toml
 [node.feedback]
 type = "discord.interactions"
+port = 8790
 commands = { bug = "Bug report from {user}: {description}", feature = "Feature request from {user}: {description}" }
 message_command = "Send to Modulus"
 guild_id = "@var:discord_guild"
+progress = "milestones"
+next = ["owner"]
+
+[node.owner]
+flow = "own_product"
+next = ["updates"]
 
 [node.updates]
 type = "discord.thread"
-progress = "milestones"
-input = "owner"
-
-[flow.owner]
-flow = "own_product"
-input = "feedback"
 ```
+
+`modulus run <flow>` serves the trigger on its port, at `/hooks/feedback/interactions`.
