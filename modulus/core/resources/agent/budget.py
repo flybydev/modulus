@@ -8,6 +8,10 @@ from typing import Optional
 
 from modulus.core.invariants import invariant
 
+# A request's max_cost that lifts its flows' own max_cost (the terminal chat's `/budget off`), where
+# None keeps it
+NO_LIMIT = float("inf")
+
 
 class Budget:
     """

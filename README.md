@@ -160,7 +160,7 @@ In the chat:
 | --- | --- |
 | `/rewind` | Go back to an earlier request of the focused task: pick it, then take back the conversation, the files, or both. |
 | `/undo` | Take back the last request: the files it changed are put back as they were before it, files it created are deleted, and the agents forget the exchange. |
-| `/budget 5` | What each reply may cost, in dollars (`/budget session 20` caps the whole chat, `/budget off` removes the cap). |
+| `/budget 5` | What each reply may cost, in dollars (`/budget session 20` caps the whole chat, `/budget off` removes both caps, the flow's own `max_cost` included, and `/budget default` brings back the flow's). |
 | `/cost` | What this chat has cost so far, by agent, with tokens in and out. |
 | `/trace` | Every step of the last reply: inputs, tool calls and results, warnings, routes. |
 | `/runs`, `/resume` | Requests that were stopped or failed part way, and carrying one on from where it stopped. |

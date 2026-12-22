@@ -47,6 +47,7 @@ from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.reply import current_reply_to
 from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
+from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.flow.graph import (
     back_edges,
     edge_targets,
@@ -218,7 +219,8 @@ class Flow:
                   cancel: threading.Event | None = None, depth: int = 0, checkpoint=None,
                   budget: Budget | None = None, max_cost: float | None = None) -> FlowResult:
         query = query if query is not None else input_text
-        budget = Budget(max_cost if max_cost is not None else self.config.params.get("max_cost"), budget)
+        limit = self.config.params.get("max_cost") if max_cost is None else max_cost
+        budget = Budget(None if limit == NO_LIMIT else limit, budget)
         self.last_budget = budget
         emit = on_event or (lambda event: None)
         if not self.starts:

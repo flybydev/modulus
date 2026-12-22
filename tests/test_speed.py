@@ -81,3 +81,32 @@ def test_budget_replaces_the_flows_limit_and_the_session_cap_stops_new_requests(
     c.handle("/budget off")
     c.handle("/budget session off")
     assert c.send("ok now").response == "three"
+
+
+def test_budget_off_lifts_the_flows_limit_and_default_brings_it_back():
+    # Each model call costs $1.55; the flow allows $1 a run, so a second call in one reply is stopped
+    from tests.test_cost import call
+
+    def two_calls() -> list:
+        return [call("noop"), "done"]
+
+    flow_text = '[flow]\nmax_cost = 1.0\n[node.a]\nagent = "a"'
+    c, out = chat(*two_calls(), *two_calls(), *two_calls(), flow_text=flow_text)
+    c.handle("/budget session 2")
+    c.handle("/budget off")
+    assert "Each reply may cost any amount" in out.getvalue()
+    assert c.session_limit is None
+    # Over the flow's $1 and the old $2 chat cap, and the agent kept using tools
+    assert c.send("go").response == "done"
+    assert "stopped calling tools" not in out.getvalue()
+    c.handle("/budget default")
+    assert "the flow's own max_cost" in out.getvalue().strip().splitlines()[-1]
+    c.send("again")
+    # Past the flow's $1, the agent stops calling tools and answers with what it has
+    assert "stopped calling tools" in out.getvalue()
+
+
+def test_budget_zero_still_means_off():
+    c, out = chat("one")
+    c.handle("/budget 0")
+    assert "Each reply may cost any amount" in out.getvalue()

@@ -13,6 +13,7 @@ from rich.padding import Padding
 from rich.rule import Rule
 from rich.text import Text
 
+from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.memory import NotesMemory
 from modulus.core.resources.runtime.terminal.formatting import (
@@ -558,12 +559,25 @@ class CommandsMixin:
             if args and args[0].lower() == "session":
                 if len(args) > 1:
                     self.session_limit = amount(args[1])
+            elif args and args[0].lower() in ("default", "reset"):
+                self.request_limit = None
+            elif args and args[0].lower() in ("off", "none", "0"):
+                # Off is off: no cap on a reply (not even the flow's max_cost) and none on the chat.
+                # Agents' own max_cost and the project's monthly [budget] still apply.
+                self.request_limit = NO_LIMIT
+                self.session_limit = None
             elif args:
                 self.request_limit = amount(args[0])
         except ValueError:
-            self.console.print(Text("  Use /budget 5, /budget session 20, or /budget off", style="yellow"))
+            self.console.print(Text("  Use /budget 5, /budget session 20, /budget off, or /budget default",
+                                    style="yellow"))
             return
-        per = money(self.request_limit) if self.request_limit is not None else "the flow's own max_cost"
+        if self.request_limit == NO_LIMIT:
+            per = "any amount"
+        elif self.request_limit is not None:
+            per = money(self.request_limit)
+        else:
+            per = "the flow's own max_cost"
         session = (f"{money(self.session_limit)}, {money(self.spent['cost'])} spent so far"
                    if self.session_limit is not None else f"no limit ({money(self.spent['cost'])} spent so far)")
         self.console.print(Text.assemble(("  Each reply may cost ", "dim"), (per, "bold"), (" · this chat: ", "dim"),

@@ -70,7 +70,7 @@ HELP = [
     ("/dashboard", "open the fullscreen TUI dashboard (machine stats, models/costs, and navigable tasks/agents)"),
     ("/btw", "ask a quick side question in the background without interrupting or adding to this conversation"),
     ("/thinking", "show the models' thinking in full, or just how long they thought"),
-    ("/budget", "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"),
+    ("/budget", "what a reply may cost: /budget 5 (per reply), /budget session 20 (this chat), /budget off, /budget default"),
     ("/cost", "what this chat has cost so far, by agent and by task"),
     ("/profile", "list or switch [profile.<name>] from modulus.toml (/profile <name>, or /profile default; refused while a task is running)"),
     ("/rewind", "go back to an earlier request of the focused task: choose it, then take back the conversation, the files, or both"),

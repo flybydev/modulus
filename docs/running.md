@@ -48,7 +48,7 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `!command` | Run a shell command directly in the workspace without a model turn. |
 | `/trace` | Every step of the last reply: its tool calls and results, warnings, output and route. |
 | `/thinking` | Show the models' thinking in full, or only how long they thought. |
-| `/budget` | What a reply may cost: `/budget 5` (dollars per reply, in place of the flow's `max_cost`), `/budget session 20` (for this chat: when it's spent, new messages wait until you raise it), `/budget off`. |
+| `/budget` | What a reply may cost: `/budget 5` (dollars per reply, in place of the flow's `max_cost`), `/budget session 20` (for this chat: when it's spent, new messages wait until you raise it), `/budget off` (no limit on a reply, not even the flow's `max_cost`, and none on the chat), `/budget default` (back to the flow's `max_cost`). Off still leaves each agent's own `max_cost` (a sub-agent's spend per call), automatic turns' `AUTO_MAX_COST`, and the project's monthly `[budget]`. |
 | `/cost` | What this chat has cost so far, with tokens in and out, by agent. |
 | `/compact` | Summarise older turns in conversation memory to shorten the context. |
 | `/sessions` | List recent sessions for this folder, or switch to one (`/sessions 2`, `/sessions <id>`). `/sessions delete 2` (a number, an id or `all`) forgets sessions and their conversation memory; `/sessions rename 2 <name>` names another one. |

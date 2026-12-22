@@ -1137,7 +1137,7 @@
     },
     {
       "command": "/budget",
-      "help": "what a reply may cost: /budget 5 (dollars per reply), /budget session 20 (for this chat), /budget off"
+      "help": "what a reply may cost: /budget 5 (per reply), /budget session 20 (this chat), /budget off, /budget default"
     },
     {
       "command": "/cost",
