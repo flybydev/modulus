@@ -92,6 +92,12 @@ first (the code agent is an application of Modulus, not part of it), then used f
   repository within a token cap, cached in `.modulus/repo_map.json`.
 - [x] **Attach:** `modulus attach` joins a running terminal session from another pane, to watch it or, unless
   `--read-only`, to type and answer its questions.
+- [x] **Supervising from a program (0.24):** `modulus events` prints a live session's events as JSON lines
+  (progress, questions and approvals with ids, each request's end), and `modulus answer` answers a question by its id.
+- [ ] **Unattended supervision, the rest:** a permission policy for unattended runs (allow read-only commands, deny
+  writes except named output files, fail fast instead of waiting), `modulus -p` with that policy, per-run state in
+  `modulus runs --json` (running, waiting for approval, finished, failed), notification hooks on approval needed and
+  finished, and a fixed working folder (`--workspace PATH`) so outputs land where the supervisor expects.
 - [x] **Lifecycle hooks** (`session_start`, `user_prompt`, `pre_tool`, `post_tool`, `stop`): run a project's formatter, linter or
   type checker after edits and put the diagnostics in the edit's result, without an extra model turn.
 - [x] **Checkpoints inside a step:** `Agent._answer` saves its messages and spending after each round of

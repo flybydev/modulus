@@ -116,6 +116,26 @@ It uses the same owner-only socket as the session bus (messages from a client ar
 
 When a tool asks a question, the status line pauses and the question is shown with its choices; type a number, a choice, or anything else as your answer.
 
+### Watching and answering from a program
+
+`modulus events` and `modulus answer` are `modulus attach` for programs, such as another agent supervising a chat. They use the same socket, so they work only on the machine running the session.
+
+`modulus events [session]` prints the session's events as JSON lines until the session ends, then exits with code 0 (1 if it was dropped for not keeping up). Without a session it picks the only live one. `--output FILE` appends the lines to a file instead, `--list` prints the live sessions (id, flow, folder, pid, tasks) and exits, and `--transcripts` keeps the ANSI transcripts that the first line otherwise leaves out. The lines are:
+
+| `type` | When | Fields |
+| --- | --- | --- |
+| `snapshot` | First line | `session_id`, `deployment` (the flow), `folder`, `tasks`, `focused`, `questions` (the pending ones) |
+| `event` | Progress from the task's agents and flow | `task`, `event`: the same events the chat shows, such as `turn`, `tool` (with `name` and `arguments`), `turn_done` (tokens, `context`, `cost`), `step`, `warning` and `error` |
+| `line` | Something printed in a task's transcript | `task`, `text` (ANSI) |
+| `question` | A tool asks the person | `id`, `task_id`, `question`, `choices`, `kind` (`approval` for yes or no permission questions, else `question`) |
+| `question_answered` | The question was answered or withdrawn | `id` |
+| `task_done` | A request ended | `task`, `status` (`done`, `error` or `stopped`), `result` or `error`, `cost` |
+| `tasks` | The task list changed | `tasks` (`id`, `title`, `status`, `doing`) |
+| `closed` | The stream ends | `message` |
+
+`modulus answer <session> <question id> <answer>` answers one question by its id, so a supervisor answers exactly the question it read even if another has appeared since. The answer can be a choice's number, a choice, the start of one, or your own words. It prints `{"id", "answer", "accepted"}` and exits with 0 when the answer was taken, or 1 when the question is no longer pending (answered by someone else, or never asked), with an `error` field. `modulus answer <session>` without an id prints the pending questions as JSON lines. An answer counts as the person's own, exactly as in `modulus attach`, so approving a command from a program approves it.
+
+
 In terminals that support them, such as [Rex](https://www.superlogical.com/rex), the chat also reports its status and how to restart it:
 
 - **Status** ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)): `working` while a reply is on its way, with what's running ("coder is calling run_tests"), `blocked` while a tool waits for your answer, then `done` with the reply's first line, or `error`. A chat in a background tab says when it needs you or has finished.

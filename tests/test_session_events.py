@@ -1,0 +1,242 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""`modulus events` and `modulus answer`: another program watches and drives a live chat session
+through its session socket, without reading or typing into its terminal."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+import modulus.cli.commands  # noqa: F401
+from modulus.cli import main as cli_main
+from modulus.core.resources.human import question_kind
+from modulus.core.session_bus import SessionBusServer
+
+APPROVAL = {"id": "q1", "task_id": 1, "question": "Run this command?\n$ rm -rf build",
+            "choices": ["Yes", "Yes, and always allow", "No"], "kind": "approval"}
+
+
+class FakeSession:
+    """A session socket with one pending approval, answered the way the terminal chat answers."""
+
+    def __init__(self, session_id: str = "sess-abc123") -> None:
+        self.questions: dict[str, dict[str, Any]] = {APPROVAL["id"]: dict(APPROVAL)}
+        self.answers: list[tuple[str, str]] = []
+        self.bus = SessionBusServer(session_id=session_id, deployment="code", folder="/work",
+                                    on_message=lambda *a: 1, snapshot=self.snapshot, on_answer=self.answer)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {"tasks": [{"id": 1, "title": "review", "status": "waiting", "doing": "needs approval"}],
+                "focused": 1, "questions": list(self.questions.values()),
+                "transcript": ["\x1b[1mhello\x1b[0m"], "transcripts": {"1": ["\x1b[1mhello\x1b[0m"]}}
+
+    def answer(self, qid: str, text: str) -> bool:
+        if qid not in self.questions:
+            return False
+        del self.questions[qid]
+        self.answers.append((qid, text))
+        self.bus.publish({"type": "question_answered", "id": qid})
+        return True
+
+    def __enter__(self) -> FakeSession:
+        self.bus.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.bus.stop()
+
+
+def _wait_attached(bus: SessionBusServer, count: int = 1) -> None:
+    deadline = time.monotonic() + 5
+    while bus.attached < count:
+        assert time.monotonic() < deadline, "the client never attached"
+        time.sleep(0.02)
+
+
+def _invoke(args: list[str]) -> Any:
+    return CliRunner().invoke(cli_main.app, args)
+
+
+def _lines(output: str) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in output.splitlines() if line.strip()]
+
+
+def test_question_kind_tells_approvals_from_questions():
+    assert question_kind(["Yes", "No"]) == "approval"
+    assert question_kind(["yes, always", "no"]) == "approval"
+    assert question_kind(["Retry", "Stop"]) == "question"
+    assert question_kind(None) == "question"
+
+
+def test_events_streams_json_lines_until_the_session_ends():
+    with FakeSession() as session:
+        def drive() -> None:
+            _wait_attached(session.bus)
+            session.bus.publish({"type": "event", "task": 1, "event": {"event": "tool", "name": "run_command"}})
+            session.bus.publish({"type": "question", **APPROVAL})
+            session.bus.stop()
+
+        threading.Thread(target=drive, daemon=True).start()
+        result = _invoke(["events", "sess-abc"])
+    assert result.exit_code == 0, result.output
+    lines = _lines(result.output)
+    first = lines[0]
+    assert first["type"] == "snapshot" and first["session_id"] == "sess-abc123"
+    assert first["questions"][0]["id"] == "q1"
+    # Transcripts are ANSI text for people: left out unless asked for
+    assert "transcript" not in first and "transcripts" not in first
+    assert lines[1] == {"type": "event", "task": 1, "event": {"event": "tool", "name": "run_command"}}
+    assert lines[2]["type"] == "question" and lines[2]["kind"] == "approval"
+    assert lines[-1]["type"] == "closed"
+
+
+def test_events_can_keep_transcripts_and_write_to_a_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.chdir(tmp_path)
+    with FakeSession() as session:
+        threading.Thread(target=lambda: (_wait_attached(session.bus), session.bus.stop()), daemon=True).start()
+        result = _invoke(["events", "sess-abc", "--transcripts", "--output", "events.jsonl"])
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
+    lines = _lines((tmp_path / "events.jsonl").read_text())
+    assert lines[0]["transcripts"] == {"1": ["\x1b[1mhello\x1b[0m"]}
+    assert lines[-1]["type"] == "closed"
+
+
+def test_events_picks_the_only_live_session():
+    with FakeSession() as session:
+        threading.Thread(target=lambda: (_wait_attached(session.bus), session.bus.stop()), daemon=True).start()
+        result = _invoke(["events"])
+    assert result.exit_code == 0, result.output
+    assert _lines(result.output)[0]["session_id"] == "sess-abc123"
+
+
+def test_events_without_a_session_lists_them_when_there_are_several():
+    with FakeSession("sess-one"), FakeSession("sess-two"):
+        result = _invoke(["events"])
+    assert result.exit_code == 2
+    assert "sess-one" in result.output and "sess-two" in result.output
+
+
+def test_events_list_prints_live_sessions_as_json():
+    with FakeSession("sess-one"):
+        result = _invoke(["events", "--list"])
+    assert result.exit_code == 0, result.output
+    [entry] = _lines(result.output)
+    assert entry["session_id"] == "sess-one" and entry["folder"] == "/work" and entry["pid"] > 0
+
+
+def test_events_with_no_live_session_fails():
+    result = _invoke(["events", "nope"])
+    assert result.exit_code == 1
+    assert "No live session" in result.output
+
+
+def test_answer_by_number_picks_the_choice():
+    with FakeSession() as session:
+        result = _invoke(["answer", "sess-abc", "q1", "1"])
+        answers = list(session.answers)
+    assert result.exit_code == 0, result.output
+    assert answers == [("q1", "Yes")]
+    assert _lines(result.output) == [{"id": "q1", "answer": "Yes", "accepted": True}]
+
+
+def test_answer_with_free_text_is_passed_as_typed():
+    with FakeSession() as session:
+        result = _invoke(["answer", "sess-abc", "q1", "no, run the tests first"])
+        answers = list(session.answers)
+    assert result.exit_code == 0, result.output
+    assert answers == [("q1", "no, run the tests first")]
+
+
+def test_answering_a_question_that_is_not_pending_fails():
+    with FakeSession() as session:
+        result = _invoke(["answer", "sess-abc", "q9", "yes"])
+        answers = list(session.answers)
+    assert result.exit_code == 1
+    assert answers == []
+    [line] = _lines(result.output)
+    assert line["accepted"] is False and "q9" in line["error"]
+
+
+def test_answer_without_a_question_lists_pending_questions():
+    with FakeSession():
+        result = _invoke(["answer", "sess-abc"])
+    assert result.exit_code == 0, result.output
+    assert _lines(result.output) == [APPROVAL]
+
+
+def test_a_second_answer_to_the_same_question_is_refused():
+    with FakeSession() as session:
+        assert _invoke(["answer", "sess-abc", "q1", "yes"]).exit_code == 0
+        result = _invoke(["answer", "sess-abc", "q1", "no"])
+        answers = list(session.answers)
+    assert result.exit_code == 1
+    assert answers == [("q1", "Yes")]
+
+
+def test_a_live_chat_streams_the_question_kind_and_task_done(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import asyncio
+
+    from modulus.core.resources.human import ask_user
+    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from modulus.core.session_bus import AttachConnection
+
+    from .test_session_bus import _attach_live, _wait_for, make_chat
+
+    home = Path("/tmp") / f"mev-{tmp_path.name[-8:]}"
+    home.mkdir(exist_ok=True)
+    chat = make_chat(responder=lambda text: f"you said {ask_user('Run it?', ['Yes', 'No'])}")
+    _attach_live(chat, home, monkeypatch, "live-events")
+    fake_push = chat.deployment.push
+
+    def push(node, text, session_id=None, on_event=None, event=None):
+        # The real runtime puts the answer on the event; the shared fake only returns it
+        reply = fake_push(node, text, session_id, on_event, event)
+        event.response = reply
+        return reply
+
+    chat.deployment.push = push
+
+    async def run() -> list[dict[str, Any]]:
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            conn = AttachConnection("live-events", home=home, interactive=False)
+            seen: list[dict[str, Any]] = []
+            try:
+                app._dispatch_text("go")
+                assert await _wait_for(lambda: chat.tasks.current.questions)
+                qid = chat.tasks.current.questions[0]["id"]
+                answer = AttachConnection("live-events", home=home)
+                try:
+                    assert answer.answer_and_wait(qid, "Yes") is True
+                finally:
+                    answer.close()
+                conn._sock.settimeout(5)
+                for msg in conn.messages():
+                    seen.append(msg)
+                    if msg.get("type") == "task_done":
+                        break
+            finally:
+                conn.close()
+            return seen
+
+    try:
+        seen = asyncio.run(run())
+    finally:
+        import shutil
+
+        shutil.rmtree(home, ignore_errors=True)
+    question = next(m for m in seen if m.get("type") == "question")
+    assert question["kind"] == "approval" and question["choices"] == ["Yes", "No"]
+    assert any(m.get("type") == "question_answered" for m in seen)
+    done = seen[-1]
+    assert done["type"] == "task_done" and done["status"] == "done" and done["result"] == "you said Yes"

@@ -8,7 +8,7 @@ from typing import Any
 
 from rich.text import Text
 
-from modulus.core.resources.human import pick
+from modulus.core.resources.human import pick, question_kind
 from modulus.core.resources.runtime.terminal.activity import Activity
 
 
@@ -19,7 +19,7 @@ class AskMixin:
             live.stop()
         choices = asked["choices"]
         # Waiting for the person: an approval when it's yes or no, else a question
-        approval = bool(choices) and any(c.lower().startswith("yes") for c in choices)
+        approval = question_kind(choices) == "approval"
         first = next((line.strip() for line in str(asked["question"]).splitlines() if line.strip()), "A question")
         command = next((line.strip() for line in str(asked["question"]).splitlines() if line.strip().startswith("$ ")), "")
         self.reports.status("blocked", f"{first} {command}".strip(), kind="permission" if approval else "question",

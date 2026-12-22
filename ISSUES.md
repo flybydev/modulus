@@ -178,7 +178,7 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 - **`modulus migrate` drops a deployment file's comments.** It writes the new flow from the parsed
   deployment (`_deployment_blocks` in modulus/cli/commands/migrate.py), so comments in
   deployments/<name>.toml don't carry over; the old file is kept in .modulus/migrated/deployments/.
-  Seen on 2026-12-19 migrating the visitor app: the notes about the Interactions Endpoint URL were
+  Seen on 2026-12-19 migrating a project: the notes about the Interactions Endpoint URL were
   added back by hand.
 - **`modulus migrate` doesn't move settings a pack moved between its nodes.** The discord pack 0.2.0
   moved `progress` and `mention_on_question` from discord.thread to discord.interactions; migrate

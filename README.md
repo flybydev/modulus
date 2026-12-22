@@ -176,7 +176,7 @@ In the chat:
 | `/thinking` | Toggle showing the models' thinking in full (default) or only how long they thought. |
 | `/new` | Start a new conversation for the focused task. |
 
-To follow or drive a running chat from a second terminal on the same machine, run `modulus attach` (pick a session, or pass its id or prefix). You can send requests and answer questions and approvals; ctrl+c detaches and the session keeps going. `modulus attach --read-only` only watches.
+To follow or drive a running chat from a second terminal on the same machine, run `modulus attach` (pick a session, or pass its id or prefix). You can send requests and answer questions and approvals; ctrl+c detaches and the session keeps going. `modulus attach --read-only` only watches. A program can do the same without a terminal: `modulus events` prints the session's events as JSON lines, and `modulus answer <session> <question id> <answer>` answers a question by its id. For coding agents, `modulus guide` prints how to use all of this, and `modulus guide --install-claude` installs a Claude Code skill that reads it.
 
 The conversation, its tasks, and pending watchers or timers are kept on disk for a week, so `--continue` and `--resume` bring them back, even after a restart. With `-p`, nobody is there to approve commands, so commands that would ask aren't run, and a `@plan` request answers with its plan.
 

@@ -711,6 +711,25 @@ class AttachConnection:
         """Answer a pending question; an `answer_result` message says whether this answer won."""
         self._send({"type": "answer", "id": question_id, "text": text})
 
+    def answer_and_wait(self, question_id: str, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS) -> bool:
+        """Answer a pending question and wait for the session to say whether this answer won."""
+        self.answer(question_id, text)
+        self._sock.settimeout(timeout)
+        try:
+            # Other stream messages arrive in between; only the reply to this answer matters
+            while (msg := self._read_line()) is not None:
+                if msg.get("type") == "answer_result" and msg.get("id") == question_id:
+                    return bool(msg.get("accepted"))
+                if msg.get("type") == "error":
+                    raise OSError(str(msg.get("error") or "the session refused the answer"))
+                if msg.get("type") == "closed":
+                    break
+        except TimeoutError as exc:
+            raise OSError("the session did not confirm the answer in time") from exc
+        finally:
+            self._sock.settimeout(None)
+        raise OSError("the session closed the connection")
+
     def close(self) -> None:
         with contextlib.suppress(OSError):
             self._sock.shutdown(socket.SHUT_RDWR)

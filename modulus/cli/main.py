@@ -38,7 +38,7 @@ def main(ctx: typer.Context,
     if ctx.invoked_subcommand in ("skill", "update"):
         ctx.obj = project
         return
-    if ctx.invoked_subcommand in ("code", "attach"):
+    if ctx.invoked_subcommand in ("code", "attach", "events", "answer", "guide"):
         return
     if ctx.invoked_subcommand is None:
         # `modulus` with no subcommand is an alias for `modulus run code` in the home project
@@ -80,6 +80,37 @@ def attach(session: str | None = typer.Argument(None, help="Session id or prefix
     """Watch and drive a live chat session from another terminal (run it on the machine hosting the session)."""
     if not commands.attach(session, read_only=read_only):
         raise typer.Exit(1)
+
+
+@app.command()
+def guide(install_claude: bool = typer.Option(False, "--install-claude",
+                                            help="Install a Claude Code skill that reads this guide (~/.claude/skills/modulus)"),
+          remove_claude: bool = typer.Option(False, "--remove-claude", help="Remove that skill")) -> None:
+    """Print the guide for agents that use Modulus: running, supervising and answering sessions."""
+    if not commands.guide(install_claude=install_claude, remove_claude=remove_claude):
+        raise typer.Exit(1)
+
+
+@app.command()
+def events(session: str | None = typer.Argument(None, help="Session id or prefix (default: the only live session)"),
+           output: str | None = typer.Option(None, "--output", "-o", help="Append the lines to this file instead of printing them"),
+           transcripts: bool = typer.Option(False, "--transcripts", help="Keep the ANSI transcripts in the first line"),
+           list_only: bool = typer.Option(False, "--list", help="Print the live sessions as JSON lines and exit")) -> None:
+    """Print a live chat session's events as JSON lines, for programs that supervise it."""
+    code = commands.events(session, output=output, transcripts=transcripts, list_only=list_only)
+    if code:
+        raise typer.Exit(code)
+
+
+@app.command()
+def answer(session: str = typer.Argument(..., help="Session id or prefix"),
+           question: str | None = typer.Argument(None, help="The question's id (from `modulus events`); "
+                                                 "leave out to list the pending questions"),
+           text: str | None = typer.Argument(None, help="The answer: a choice's number, a choice, or your own words")) -> None:
+    """Answer a live chat session's question or approval by its id."""
+    code = commands.answer_question(session, question, text)
+    if code:
+        raise typer.Exit(code)
 
 
 @app.command(hidden=True, context_settings={"allow_extra_args": True, "ignore_unknown_options": True})

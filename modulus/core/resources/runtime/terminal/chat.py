@@ -532,6 +532,17 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 self._last_attach_tasks = tasks
                 bus.publish({"type": "tasks", "tasks": tasks})
 
+    def _publish_task_done(self, task: Task, cost: float | None = None) -> None:
+        """Tell attached programs a request ended (done, error or stopped), with its answer or error."""
+        message: dict[str, Any] = {"type": "task_done", "task": task.id, "status": task.status}
+        if task.status == "done":
+            message["result"] = task.result
+        elif task.status == "error":
+            message["error"] = task.error
+        if cost is not None:
+            message["cost"] = cost
+        self.publish_attach(message)
+
     def _notify_session_bus_tasks(self) -> None:
         app = getattr(self, "_textual_app", None)
         bus = getattr(app, "_session_bus", None) if app is not None else None
@@ -757,6 +768,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                     task.status = "done"
                     task.result = (event.response or "").strip()
                     task.doing = "done"
+            self._publish_task_done(task)
             return res
 
         # Unified threaded / Textual path (used by focused Textual requests and all /parallel tasks)
@@ -834,6 +846,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 task.result = (event.response or "").strip()
                 task.doing = "done"
         self._count(activity, task=task)
+        self._publish_task_done(task, cost=activity.cost)
         if is_auto_turn and task.inbox is not None:
             task.inbox.record_auto_turn(cost=activity.cost)
         waiting = self._any_task_waiting()

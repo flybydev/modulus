@@ -1,0 +1,109 @@
+# Using Modulus from an agent
+
+This guide comes from the installed Modulus (`modulus guide` prints it), so it matches that version.
+Check the version with `pip show flyby-modulus` or `modulus --help`, and read `modulus COMMAND --help`
+for every option.
+
+## What Modulus is
+
+Modulus is a framework for LLM applications declared in TOML. A project is a folder with a
+`modulus.toml`:
+
+```
+modulus.toml          [vars], [profile.<name>], [budget], [prices]
+agents/<name>.toml    one agent: its [provider.*], [llm.*], [tool.*], [memory.*]
+flows/<name>.toml     [node.*] blocks: agents, node types, other flows, wired with next/routes;
+                      trigger nodes (terminal.chat, web.chat, api.request, discord...) bring work in,
+                      reply nodes send answers out
+prompts/ functions/ nodes/ packs/   prompt files, Python tools, node types, installed packs
+.modulus/             runtime state (memories, run checkpoints); never edit by hand
+```
+
+Without a `modulus.toml` in the current folder, commands use the home project (`~/.modulus`, or
+`$MODULUS_HOME`). It holds Modulus code, a coding agent (`modulus` with no command is
+`modulus run code`), and Modulus Flow (`modulus flow`), which builds Modulus applications.
+
+Since 0.23 there are no deployments: a flow holds its triggers and replies. A project made for 0.22
+or earlier fails to load with an error naming `modulus migrate`; run `modulus migrate --check`, then
+`modulus migrate`, and read MIGRATION.md in the Modulus repository for what it can't do.
+
+## Running work without a terminal
+
+Prefer one-shot runs when you only need an answer:
+
+```bash
+modulus -p "review the diff on this branch" --output-format json --max-cost 2   # the code agent, in the current repo
+modulus run <flow> -p "..." --output-format json --max-cost 1                   # a flow in the project
+echo "context" | modulus run <flow> -p "summarize"                              # piped text is added
+```
+
+`--output-format json` prints the answer with `error`, `cost`, `run_id`, `session` and the trace;
+a non-empty `error` means it failed. `--max-cost` caps the spend in dollars. `--profile <name>` picks
+a `[profile.<name>]` from modulus.toml (other models or providers). In `-p` runs no one can answer
+questions, so a question or an approval fails at once instead of waiting.
+
+Before running a project you changed, run `modulus verify`: it reports every config problem as a
+sentence naming the file, block and fix.
+
+## Supervising a live chat session
+
+An interactive chat (`modulus`, `modulus run <flow>` with a terminal chat) listens on a local socket.
+Never screen-scrape its terminal or type into it; use these instead (same machine only):
+
+```bash
+modulus events --list                       # live sessions as JSON lines: session_id, deployment (flow), folder, pid, tasks
+modulus events <session> -o events.jsonl    # stream its events as JSON lines until it ends (run in the background)
+modulus answer <session>                    # the pending questions, as JSON lines
+modulus answer <session> <question-id> 1    # answer one by id: a choice's number, a choice, or your own words
+```
+
+The session can be an id prefix, or left out of `modulus events` when only one is live. Event lines
+have a `type`:
+
+- `snapshot` (first line): `session_id`, `folder`, `tasks`, `focused`, `questions` (pending ones).
+- `event`: `task` and `event`, the progress the chat shows: `turn`, `tool` (`name`, `arguments`),
+  `turn_done` (tokens, `context`, `cost`), `step`, `warning`, `error`.
+- `question`: `id`, `task_id`, `question`, `choices`, `kind` (`approval` for yes/no permission
+  questions such as running a command, else `question`). A model call that failed is also asked as a
+  question.
+- `question_answered`: `id`; the question was answered (by anyone) or withdrawn.
+- `task_done`: `task`, `status` (`done`, `error`, `stopped`), `result` or `error`, `cost`.
+- `tasks`, `line` (ANSI transcript text), and `closed` at the end.
+
+`modulus answer` prints `{"id", "answer", "accepted"}` and exits 1 when the question is no longer
+pending, so you never answer a different question by mistake. An answer counts as the person's own:
+approve only what the person you work for would approve. Reading `question` before answering is the
+whole point; don't approve blindly.
+
+Things that surprise supervisors:
+
+- The coding flow (`modulus`, `modulus run code`) works in a temporary git worktree on its own branch
+  (`modulus/coding-<id>`), not in the folder it was started in; the agent merges the branch back when
+  it's done. A file it writes mid-task is in the worktree, not the repository's folder, until then.
+- Long requests are shortened at an agent's `compact_at` (tokens); the chat says so with a `warning`.
+- Commands the code agent may run without asking are listed in `~/.modulus/permissions.toml`;
+  automatic turns refuse anything that needs approval unless `UNATTENDED_APPROVAL_POLICY` says
+  otherwise (see docs/running.md).
+
+`modulus attach [session]` is the same connection as a full-screen view, for people.
+
+## Other commands worth knowing
+
+| Command | What it does |
+| --- | --- |
+| `modulus show` | The project's agents and flows. |
+| `modulus run <flow>` | Serve a flow's triggers (HTTP on their ports, the terminal chat); `--all` for every flow with triggers. |
+| `modulus apply` | Reload running flows from the files on disk without restarting them. |
+| `modulus runs [--all]`, `modulus runs <id> --output-format json` | Kept runs: unfinished ones to resume, or one run's steps, cost and answer. |
+| `modulus resume <id>`, `modulus replay <id>` | Carry on a stopped run; rerun a kept run's request against the current files. |
+| `modulus eval <file> --runs 3` | Run an eval's cases and compare with the last run. |
+| `modulus budget` | This month's spend and cap. |
+| `modulus install <pack>`, `modulus remove <pack>` | Packs of agents, flows and node types. |
+| `modulus config <flow>` | The browser node editor (for people). |
+
+Live model runs cost money. Prefer `--max-cost`, and ask before starting long or expensive runs.
+
+## Changing Modulus itself
+
+To change the Modulus codebase (not a project built with it), work in its repository and follow its
+AGENTS.md and the `modulus-contributor` skill there.

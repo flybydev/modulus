@@ -29,6 +29,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import RichLog, Static
 
+from modulus.core.resources.human import question_kind
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
 from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
 from modulus.core.resources.runtime.terminal.activity import Activity
@@ -573,7 +574,7 @@ class ModulusTerminalApp(App[bool]):
     @staticmethod
     def _question_info(asked: dict[str, Any], task_id: int | None) -> dict[str, Any]:
         return {"id": asked.get("id"), "task_id": task_id, "question": asked.get("question", ""),
-                "choices": asked.get("choices")}
+                "choices": asked.get("choices"), "kind": question_kind(asked.get("choices"))}
 
     def pending_question_infos(self) -> list[dict[str, Any]]:
         """Unanswered questions of every task, for the attach snapshot."""

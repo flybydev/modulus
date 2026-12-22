@@ -249,6 +249,11 @@ def steering(drain: Callable[[], list[str]] | None,
         _steerer.reset(token)
 
 
+def question_kind(choices: list[str] | None) -> str:
+    """"approval" when the choices are yes or no (a tool asking permission), else "question"."""
+    return "approval" if choices and any(c.lower().startswith("yes") for c in choices) else "question"
+
+
 def pick(answer: str, choices: list[str] | None) -> str:
     """
     Read a typed answer against the choices: a number ("2"), a choice ("yes"), or the start of one

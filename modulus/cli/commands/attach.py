@@ -2,12 +2,17 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import json
+import os
 import sys
 import time
 from collections.abc import Callable
+from pathlib import Path
+from typing import TextIO
 
 import typer
 
+from modulus.core.resources.human import pick
 from modulus.core.session_bus import AttachConnection, find_live_session, list_live_sessions
 
 
@@ -56,3 +61,117 @@ def attach(session: str | None = None, ask: Callable[[str], str] = input, intera
     AttachApp(conn, read_only=read_only).run()
     conn.close()
     return True
+
+
+# `modulus events` and `modulus answer` are attach for programs: a supervising agent reads the
+# session's events as JSON lines and answers a question by its id, instead of reading the terminal
+# and typing into it (which races whatever the screen shows next).
+
+def _print_json(payload: dict, out: TextIO | None = None) -> None:
+    line = json.dumps(payload, default=str)
+    if out is None:
+        typer.echo(line)
+    else:
+        out.write(line + "\n")
+        out.flush()
+
+
+def _pick_live_session(session: str | None) -> tuple[dict | None, int]:
+    """The session named by id or prefix, or the only live one; an exit code when there isn't one."""
+    if session is None:
+        sessions = list_live_sessions()
+        if len(sessions) == 1:
+            return sessions[0], 0
+        if not sessions:
+            typer.echo("No live sessions. Start one with `modulus` and try again.")
+            return None, 1
+        typer.echo("Several sessions are live: name one by id or prefix.")
+        for entry in sessions:
+            typer.echo(f"  {_describe(entry)}")
+        return None, 2
+    entry, error = find_live_session(session)
+    if entry is None:
+        typer.echo(error)
+        return None, 1
+    return entry, 0
+
+
+def events(session: str | None = None, output: str | None = None, transcripts: bool = False,
+           list_only: bool = False) -> int:
+    """Print a live session's events as JSON lines until it ends; the exit code to use."""
+    if list_only:
+        for entry in list_live_sessions():
+            _print_json(entry)
+        return 0
+    entry, code = _pick_live_session(session)
+    if entry is None:
+        return code
+    try:
+        conn = AttachConnection(str(entry["session_id"]), interactive=False)
+    except OSError as exc:
+        typer.echo(f"Could not attach: {exc}")
+        return 1
+    out: TextIO | None = None
+    if output:
+        path = Path(output)
+        if not path.is_absolute():
+            path = Path(os.environ.get("MODULUS_CWD") or os.getcwd()) / path
+        out = path.open("a", encoding="utf-8")
+    ended = 0
+    try:
+        snapshot = dict(conn.snapshot)
+        if not transcripts:
+            # The transcript is ANSI text drawn for people; a program reads the events
+            snapshot.pop("transcript", None)
+            snapshot.pop("transcripts", None)
+        _print_json(snapshot, out)
+        for msg in conn.messages():
+            _print_json(msg, out)
+            if msg.get("type") == "closed" and "dropped" in str(msg.get("message", "")):
+                ended = 1
+    except KeyboardInterrupt:
+        pass
+    finally:
+        conn.close()
+        if out is not None:
+            out.close()
+    return ended
+
+
+def answer_question(session: str, question_id: str | None = None, text: str | None = None) -> int:
+    """Answer a session's pending question by id (or list them); prints JSON; the exit code to use."""
+    entry, code = _pick_live_session(session)
+    if entry is None:
+        return code
+    try:
+        conn = AttachConnection(str(entry["session_id"]), interactive=question_id is not None)
+    except OSError as exc:
+        typer.echo(f"Could not attach: {exc}")
+        return 1
+    try:
+        pending = [q for q in conn.snapshot.get("questions") or [] if isinstance(q, dict)]
+        if question_id is None:
+            for asked in pending:
+                _print_json(asked)
+            return 0
+        asked = next((q for q in pending if q.get("id") == question_id), None)
+        if asked is None:
+            _print_json({"id": question_id, "accepted": False,
+                         "error": f"no pending question with id {question_id} (already answered, or never asked)"})
+            return 1
+        if text is None:
+            _print_json({"id": question_id, "accepted": False, "error": "give the answer after the question id"})
+            return 2
+        picked = pick(text, asked.get("choices"))
+        try:
+            accepted = conn.answer_and_wait(question_id, picked)
+        except OSError as exc:
+            _print_json({"id": question_id, "accepted": False, "error": str(exc)})
+            return 1
+        result: dict = {"id": question_id, "answer": picked, "accepted": accepted}
+        if not accepted:
+            result["error"] = "someone else answered it first"
+        _print_json(result)
+        return 0 if accepted else 1
+    finally:
+        conn.close()

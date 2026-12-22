@@ -3,13 +3,14 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from .apply import apply
-from .attach import attach
+from .attach import answer_question, attach, events
 from .budget import budget
 from .code import code
 from .config import config
 from .destroy import destroy
 from .eval import eval_command
 from .flow import flow
+from .guide import guide
 from .init import create_example, init_home
 from .migrate import migrate
 from .new import new_flow
@@ -23,6 +24,7 @@ from .update import update
 from .verify import verify
 
 __all__ = [
+    "answer_question",
     "apply",
     "attach",
     "budget",
@@ -30,7 +32,9 @@ __all__ = [
     "config",
     "destroy",
     "eval_command",
+    "events",
     "flow",
+    "guide",
     "create_example",
     "init_home",
     "install",
