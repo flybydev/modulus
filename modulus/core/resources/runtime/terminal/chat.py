@@ -1004,7 +1004,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         """Run start(activity) while hosted inside ModulusTerminalApp."""
         app = self._textual_app
         activity = Activity(self.console, self.show_thinking, self.reports, input_box=app._snapshot_input)
-        self._active_activity = activity
+        # The task this request runs in, held on to: the person can focus another task while it runs, and clearing
+        # whichever task is focused at the end would wipe that one's status line and leave this one's behind
+        owner = self.tasks.current
+        owner.activity = activity
         app._active_event = event
         with self._input_lock:
             self._in_watch = True
@@ -1026,7 +1029,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 start(activity)
         finally:
             app._active_event = None
-            self._active_activity = None
+            if owner.activity is activity:
+                owner.activity = None
             with self._input_lock:
                 self._in_watch = False
                 if self._selected_queued is not None:
@@ -1060,7 +1064,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
         input_box = _snapshot_input if self.console.is_terminal else None
         activity = Activity(self.console, self.show_thinking, self.reports, input_box=input_box)
-        self._active_activity = activity
+        owner = self.tasks.current
+        owner.activity = activity
         with self._input_lock:
             self._in_watch = True
         self.reports.status("working", "Working", force=True)
@@ -1176,7 +1181,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         finally:
             if prev_sigwinch is not None:
                 signal.signal(signal.SIGWINCH, prev_sigwinch)
-            self._active_activity = None
+            if owner.activity is activity:
+                owner.activity = None
             with self._input_lock:
                 self._in_watch = False
                 if self._selected_queued is not None:

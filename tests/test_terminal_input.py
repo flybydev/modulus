@@ -924,3 +924,24 @@ def test_legacy_prompt_toolkit_does_not_duplicate_history(monkeypatch):
     assert content.count("+hello legacy") == 1
 
 
+
+
+def test_switching_tasks_during_a_request_keeps_each_tasks_status_line():
+    """The request's own task loses its status line when it ends, not whichever task is focused by then."""
+    from modulus.core.resources.deployment import Event
+
+    chat, _ = _chat()
+    first = chat.tasks.current
+    other = chat.tasks.new()
+    others_status = Activity(chat.console, False, chat.reports)
+    seen = {}
+
+    def start(activity):
+        seen["first"] = first.activity
+        chat.tasks.focus(other.id)               # the person switches to another task, which is working too
+        other.activity = others_status
+
+    chat._watch(Event(origin="chat"), start)
+    assert seen["first"] is not None and seen["first"] is not others_status
+    assert first.activity is None                # the finished request's status is gone
+    assert other.activity is others_status       # the other task still shows it's working
