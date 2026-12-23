@@ -82,11 +82,17 @@ def crashes_dir(project_root: Path | None = None) -> Path:
     return home() / CRASHES_SUBDIR
 
 
-def _modulus_version() -> str:
-    try:
-        return importlib.metadata.version("modulus")
-    except importlib.metadata.PackageNotFoundError:
-        return "unknown"
+def modulus_version() -> str:
+    """The installed version: the distribution is flyby-modulus on PyPI."""
+    for name in ("flyby-modulus", "modulus"):
+        try:
+            return importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    return "unknown"
+
+
+_modulus_version = modulus_version
 
 
 def _prune(directory: Path) -> None:

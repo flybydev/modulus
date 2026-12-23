@@ -42,7 +42,7 @@ def main(ctx: typer.Context,
     if ctx.invoked_subcommand in ("skill", "update"):
         ctx.obj = project
         return
-    if ctx.invoked_subcommand in ("code", "attach", "events", "answer", "send", "guide", "start", "stop"):
+    if ctx.invoked_subcommand in ("code", "attach", "events", "answer", "send", "guide", "start", "stop", "mcp"):
         return
     if ctx.invoked_subcommand is None:
         # `modulus` with no subcommand is an alias for `modulus run code` in the home project
@@ -135,6 +135,14 @@ def start(text: str | None = typer.Argument(None, help="The first message: the t
     code = commands.start(text, folder=folder, profile=profile)
     if code:
         raise typer.Exit(code)
+
+
+@app.command()
+def mcp() -> None:
+    """Serve the session commands (start, events, answer, send, stop) as an MCP server over stdio, for agents
+    like Claude Code: claude mcp add modulus -- modulus mcp"""
+    import importlib
+    importlib.import_module("modulus.cli.commands.mcp_server").serve()
 
 
 @app.command()

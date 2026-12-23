@@ -54,6 +54,7 @@ Never screen-scrape its terminal or type into it; use these instead (same machin
 modulus start "the task" --profile <name>   # start a chat with no terminal: prints its session_id as JSON
 modulus -m "the task" --profile <name>      # or start one in a terminal pane you can see, with its first message
 modulus stop <session>                      # end it (running requests are paused; --resume carries them on)
+modulus mcp                                 # the same as MCP tools over stdio (claude mcp add modulus -- modulus mcp)
 modulus events --list                       # live sessions as JSON lines: session_id, deployment (flow), folder, pid, tasks
 modulus events <session> -o events.jsonl    # stream its events as JSON lines until it ends (run in the background)
 modulus answer <session>                    # the pending questions, as JSON lines

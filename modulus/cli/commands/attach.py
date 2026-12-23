@@ -143,7 +143,7 @@ def events(session: str | None = None, output: str | None = None, transcripts: b
     return ended
 
 
-def answer_question(session: str, question_id: str | None = None, text: str | None = None) -> int:
+def answer_question(session: str | None, question_id: str | None = None, text: str | None = None) -> int:
     """Answer a session's pending question by id (or list them); prints JSON; the exit code to use."""
     entry, code = _pick_live_session(session)
     if entry is None:
@@ -182,7 +182,7 @@ def answer_question(session: str, question_id: str | None = None, text: str | No
         conn.close()
 
 
-def send(session: str, text: str, task: int | None = None) -> int:
+def send(session: str | None, text: str, task: int | None = None) -> int:
     """Send a session a message, or a command like /budget off, as the person's own; prints JSON; the exit code."""
     entry, code = _pick_live_session(session)
     if entry is None:
