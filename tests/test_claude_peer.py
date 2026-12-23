@@ -28,9 +28,9 @@ from modulus.core import claude_peer as cp
 # The frame Claude Code 2.1.345 wrote when one of its sessions messaged another (captured live).
 CAPTURED = (
     '{"msgV":1,"msg_id":"dbd8cd39-8a7e-4a34-8b8f-7b8034932233","type":"user","message":{"role":"user",'
-    '"content":"<cross-session-message from=\\"uds:/tmp/cc-socks/19491.sock\\" from-name=\\"Current repo context\\" '
+    '"content":"<cross-session-message from=\\"uds:/tmp/cc-socks/4242.sock\\" from-name=\\"Docs session\\" '
     'from-mode=\\"prompting\\">\\nhello\\n</cross-session-message>"},"priority":"next",'
-    '"from":"uds:/tmp/cc-socks/19491.sock"}'
+    '"from":"uds:/tmp/cc-socks/4242.sock"}'
 )
 
 
@@ -139,8 +139,8 @@ def test_parses_a_frame_captured_from_claude_code():
     msg = cp.parse_frame(CAPTURED)
     assert msg is not None
     assert msg.text == "hello"
-    assert msg.sender == "uds:/tmp/cc-socks/19491.sock"
-    assert msg.sender_name == "Current repo context"
+    assert msg.sender == "uds:/tmp/cc-socks/4242.sock"
+    assert msg.sender_name == "Docs session"
 
 
 def test_frame_without_a_sender_has_no_from():
@@ -185,9 +185,9 @@ def test_incoming_message_is_marked_as_from_a_claude_session():
     msg = cp.parse_frame(CAPTURED)
     assert msg is not None
     shown = cp.format_incoming(msg)
-    assert shown.startswith('[automatic] message from Claude Code session "Current repo context" '
-                            "(uds:/tmp/cc-socks/19491.sock), not from the person.")
-    assert 'send_to_claude("uds:/tmp/cc-socks/19491.sock", text)' in shown
+    assert shown.startswith('[automatic] message from Claude Code session "Docs session" '
+                            "(uds:/tmp/cc-socks/4242.sock), not from the person.")
+    assert 'send_to_claude("uds:/tmp/cc-socks/4242.sock", text)' in shown
     assert shown.endswith("\nhello")
 
 
@@ -314,7 +314,7 @@ def test_listener_receives_what_claude_code_sends(listener):
     assert oct(os.stat(lst.socket_path).st_mode & 0o777) == "0o600"
     _raw_send(lst.socket_path, CAPTURED.encode() + b"\n")
     assert _wait(lambda: len(got) == 1)
-    assert got[0].text == "hello" and got[0].sender_name == "Current repo context"
+    assert got[0].text == "hello" and got[0].sender_name == "Docs session"
 
 
 def test_listener_round_trip_with_send_frame(listener):
