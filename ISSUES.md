@@ -8,6 +8,13 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
 
 ## Warnings
 
+- **The Claude Code messaging tools rely on an undocumented protocol.** `send_to_claude` and
+  `listen_for_claude` (modulus/core/claude_peer.py) speak the frame format Claude Code 2.1.345 uses
+  between its sessions, worked out by observation. A Claude Code release can change it without
+  notice. Claude Code's binary also names an authentication step (a per-session `peerToken` in
+  `~/.claude/sessions/<pid>.<hash>.key`) that 2.1.345 did not ask for; if a release starts
+  requiring it, sends will be dropped silently on the Claude side.
+
 - **In `modulus -p`, the code agent can't run `scripts/check.sh`.** The command isn't on the list of
   commands that run without approval, and a `-p` request has no one to ask, so the agent reports
   that it couldn't run the full checks (seen on 2026-12-16 in the state store task). Either let a
@@ -174,6 +181,11 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   - `tests`: ~290 errors (fakes, mocks, and dynamic fixtures).
 
 ## Missing features
+
+- **A listening Modulus task isn't in Claude Code's session list.** Claude sessions find each other
+  through `~/.claude/sessions/<pid>.json`; `listen_for_claude` doesn't write an entry there, so a
+  Claude session reaches Modulus only when given its `uds:` address or after Modulus messaged it
+  first.
 
 - **The Dockerfile can't build: `docker/entrypoint.sh` isn't in the repository.** The Dockerfile
   copies it to /usr/local/bin/modulus-entrypoint, and AGENTS.md lists it, but the folder is gone
