@@ -658,3 +658,20 @@ def test_inline_markdown_draws_code_and_bold_without_the_marks():
     styles = {text.plain[s.start:s.end]: str(s.style) for s in text.spans}
     assert styles["pkg/calc.py:2"] == CODE_STYLE and styles["add"] == "bold"
     assert inline_markdown("a ` b").plain == "a ` b"
+
+
+def test_the_agents_notes_between_tool_calls_are_drawn_as_markdown():
+    from modulus.core.resources.runtime.terminal.activity import Activity
+
+    out = io.StringIO()
+    console = Console(file=out, width=80, color_system=None)
+    act = Activity(console, show_thinking=True, reports=None)
+    printed = []
+    act._emit = lambda *r: printed.extend(r)
+    act.on_event({"event": "step", "flow": "code", "step": "coder", "agent": "coder", "depth": 0})
+    act.on_event({"event": "turn_done", "flow": "code", "step": "coder",
+                  "text": "The bug is in `pkg/calc.py:2`: **add** subtracts.", "input_tokens": 1, "output_tokens": 1})
+    for r in printed:
+        console.print(r)
+    text = out.getvalue()
+    assert "• The bug is in pkg/calc.py:2: add subtracts." in text and "`" not in text and "**" not in text

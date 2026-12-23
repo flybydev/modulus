@@ -313,3 +313,13 @@ def inline_markdown(text: str, style: str = "") -> Text:
         last = m.end()
     out.append(text[last:])
     return out
+
+
+def chat_theme():
+    """
+    Styles the chat's Markdown uses: inline code in the code color rather than Rich's bold, which reads as
+    emphasis, and headings without Rich's centering, which looks odd in a narrow column.
+    """
+    from rich.theme import Theme
+    return Theme({"markdown.code": CODE_STYLE, "markdown.h1": "bold", "markdown.h2": "bold underline",
+                  "markdown.h3": "bold", "markdown.link": CODE_STYLE, "markdown.link_url": "dim underline"})

@@ -41,6 +41,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
     CODE_STYLE,
     _match_slash_commands,
+    chat_theme,
     inline_markdown,
 )
 
@@ -399,6 +400,12 @@ class ModulusTerminalApp(App[bool]):
 
     def on_mount(self) -> None:
         self._main_thread_id = threading.get_ident()
+        # Every console that draws the transcript gets the chat's Markdown styles (inline code colored, not bold)
+        for console in {id(c): c for c in (self.console, self._proxy_console, self._orig_console)}.values():
+            try:
+                console.push_theme(chat_theme())
+            except Exception:
+                pass
         self.chat.console = self._proxy_console
         self.chat._textual_app = self
         self._last_reflow_width = self.size.width

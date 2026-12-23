@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import Any
 
 from rich.console import Console, Group
+from rich.markdown import Markdown
 from rich.padding import Padding
 from rich.panel import Panel
 from rich.rule import Rule
@@ -224,7 +225,11 @@ class Activity:
         if text:
             # What the model wrote next to its tool calls: its reasoning, for models that don't think out loud
             self._emit()
-            self._print(state.depth + 1, ("• ", "dim"), (text, ""))
+            grid = Table.grid(padding=0)
+            grid.add_column(no_wrap=True)
+            grid.add_column()
+            grid.add_row(Text("• ", style="dim"), Markdown(text, code_theme="ansi_dark"))
+            self._emit(Padding(grid, (0, 0, 0, (state.depth + 1) * 2)))
             self._emit()
             state.text = ""
 
