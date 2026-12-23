@@ -358,7 +358,16 @@ def deployment_runner(root: Path = Path("."), profile: str | None = None) -> Run
 
 
 def _turns(trace: list[dict[str, Any]]) -> int:
-    return sum(len(step.get("turns") or []) for node in trace for step in node.get("steps") or [])
+    """Model turns anywhere in a trace: a flow's steps, its subflows' and its helpers'."""
+    def count(steps: list[dict[str, Any]]) -> int:
+        total = 0
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            total += len(step.get("turns") or [])
+            total += count(step.get("trace") or []) + count(step.get("subagents") or []) + count(step.get("steps") or [])
+        return total
+    return count(trace)
 
 
 def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> dict[str, Any]:

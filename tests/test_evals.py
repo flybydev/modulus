@@ -345,3 +345,10 @@ def test_each_result_records_how_the_work_was_done(tmp_path):
     # The summary adds them up, so two runs of an eval can be compared on behaviour too
     assert result["summary"]["patterns"] == {"head/tail pipe": 1, "nohup": 1, "background with &": 1}
     assert result["summary"]["denied"] == 1 and result["summary"]["commands"] == 3
+
+
+def test_turns_are_counted_in_subflows_and_helpers():
+    from modulus.core.evals import _turns
+
+    trace = [{"steps": [{"turns": [1, 2], "trace": [{"steps": [{"turns": [3], "subagents": [{"turns": [4, 5]}]}]}]}]}]
+    assert _turns(trace) == 5
