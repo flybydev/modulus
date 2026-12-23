@@ -101,9 +101,17 @@ first (the code agent is an application of Modulus, not part of it), then used f
   workarounds among it (`nohup`, `sleep`, `| tail`, `ssh` by hand); evals fail a case on how it was done
   (`forbid_command`, `expect_command`, `forbid_tool`, `max_seconds`), record behaviour per run, and take `--profile`;
   `evals/behaviour.toml` holds the cases. Tools' images work on every backend.
-- [ ] **Tuning the code agent:** use those measurements to steer it to built-in ways (background commands with
-  wake-ups, saved output, edit tools), start the coding worktree from the working tree as it is (uncommitted and
-  untracked files included), and the rest of IDEAS.md.
+- [x] **Tuning the code agent (0.26.1, 0.27):** the coding worktree starts from the working tree as it is;
+  `run_command` refuses `nohup`, `&`, long `sleep` and file-writing shell scripts and names the tool to use;
+  background output is logged and long output saved whole; `list_processes`; worktree helpers say when nothing
+  reached the workspace; model calls retry with backoff; the todo list survives restarts; new caches, binaries, large
+  files, dotfiles and secrets stay out of commits.
+- [x] **Sessions for programs (0.27):** `modulus start` and `modulus stop` (a chat with no terminal),
+  `modulus -m` (a first message), `modulus mcp` (the session commands as MCP tools), per-agent cost in `task_done`,
+  one-line question summaries, and the session picked from the current folder.
+- [ ] **Tuning the code agent, the rest:** a before-and-after eval on a free local model, per-model prompts,
+  routing by measured results, an undo tool for the agent, hosts and resource checks for remote work, batched
+  approvals, and the rest of IDEAS.md.
 - [ ] **Unattended supervision, the rest:** a permission policy for unattended runs (allow read-only commands, deny
   writes except named output files, fail fast instead of waiting), `modulus -p` with that policy, per-run state in
   `modulus runs --json` (running, waiting for approval, finished, failed), notification hooks on approval needed and
