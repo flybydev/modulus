@@ -134,11 +134,12 @@ def upgrade_command() -> tuple[list[str] | None, str]:
     if checkout is not None:
         return ["git", "-C", str(checkout), "pull", "--ff-only"], f"a git checkout ({checkout})"
     prefix = sys.prefix.replace(os.sep, "/")
+    # Each without its download cache: a cached copy of PyPI's index can miss a release minutes old
     if "/uv/tools/" in prefix and shutil.which("uv"):
-        return ["uv", "tool", "upgrade", PACKAGE], "a uv tool"
+        return ["uv", "tool", "upgrade", "--refresh", PACKAGE], "a uv tool"
     if "/pipx/venvs/" in prefix and shutil.which("pipx"):
-        return ["pipx", "upgrade", PACKAGE], "a pipx install"
-    command = [sys.executable, "-m", "pip", "install", "--upgrade", PACKAGE]
+        return ["pipx", "upgrade", "--pip-args=--no-cache-dir", PACKAGE], "a pipx install"
+    command = [sys.executable, "-m", "pip", "install", "--upgrade", "--no-cache-dir", PACKAGE]
     # A system Python (Homebrew's) refuses pip installs unless told this one is meant (PEP 668)
     if Path(sysconfig.get_path("stdlib"), "EXTERNALLY-MANAGED").is_file():
         command.append("--break-system-packages")
@@ -158,5 +159,10 @@ def upgrade() -> tuple[bool, str]:
     after = subprocess.run([sys.executable, "-c", "from modulus.core.updates import installed; print(installed()[0])"],
                            capture_output=True, text=True).stdout.strip() or before
     if after == before:
+        latest = latest_known()
+        if latest and before and _key(latest) > _key(before):
+            # PyPI's own answer named a newer one: its file servers can lag a few minutes behind a release
+            return True, (f"Modulus {before} is still installed, though PyPI lists {latest}: it can take a few "
+                          f"minutes to reach the download servers, so try `modulus update` again soon ({how})")
         return True, f"Modulus {before} is the newest ({how})"
     return True, f"Updated Modulus from {before} to {after} ({how})"

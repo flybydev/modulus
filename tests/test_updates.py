@@ -69,13 +69,13 @@ def test_an_upgrade_uses_what_installed_modulus(monkeypatch, tmp_path):
     monkeypatch.setattr(updates, "installed", lambda: ("0.33.0", None))
     monkeypatch.setattr(updates.sys, "prefix", "/Users/me/.local/share/uv/tools/flyby-modulus")
     monkeypatch.setattr(updates.shutil, "which", lambda name: f"/usr/bin/{name}")
-    assert updates.upgrade_command()[0] == ["uv", "tool", "upgrade", "flyby-modulus"]
+    assert updates.upgrade_command()[0] == ["uv", "tool", "upgrade", "--refresh", "flyby-modulus"]
 
     monkeypatch.setattr(updates.sys, "prefix", "/opt/homebrew/opt/python@3.15")
     monkeypatch.setattr(updates.sysconfig, "get_path", lambda name: str(tmp_path))
     (tmp_path / "EXTERNALLY-MANAGED").write_text("")
     command = updates.upgrade_command()[0]
-    assert command[:5] == [sys.executable, "-m", "pip", "install", "--upgrade"]
+    assert command[:6] == [sys.executable, "-m", "pip", "install", "--upgrade", "--no-cache-dir"]
     assert command[-1] == "--break-system-packages"
 
 
@@ -88,6 +88,20 @@ def test_a_failed_upgrade_says_what_failed(monkeypatch):
                         lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="no network"))
     ok, said = updates.upgrade()
     assert not ok and "failed" in said and "no network" in said
+
+
+def test_an_upgrade_that_finds_nothing_newer_says_when_pypi_knows_better(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(updates, "installed", lambda: ("0.35.0", None))
+    monkeypatch.setattr(updates, "upgrade_command", lambda: (["pip", "install"], "pip"))
+    monkeypatch.setattr(updates.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="0.35.0\n",
+                                                                                 stderr=""))
+    monkeypatch.setattr(updates, "latest_known", lambda: "0.36.0")
+    ok, said = updates.upgrade()
+    assert ok and "PyPI lists 0.36.0" in said and "try `modulus update` again" in said
+    monkeypatch.setattr(updates, "latest_known", lambda: "0.35.0")
+    assert updates.upgrade()[1].startswith("Modulus 0.35.0 is the newest")
 
 
 def test_version_option_prints_the_version_without_touching_a_project(tmp_path, monkeypatch):
