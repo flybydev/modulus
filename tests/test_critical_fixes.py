@@ -142,3 +142,53 @@ def test_editor_server_rejects_bad_content_length_and_json(tmp_path):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_interjecting_while_tools_run_one_at_a_time_skips_the_rest():
+    """The skipped calls' results used to leave out the tool's name, which raised TypeError."""
+    from modulus.core.resources.tool import Function
+
+    pending: list[str] = []
+    steer_event = threading.Event()
+
+    def write(text: str) -> str:
+        pending.append("stop, do something else")
+        steer_event.set()
+        return f"wrote {text}"
+
+    two = LLMResponse(text="", tool_calls=[ToolCall(id="1", name="write", arguments={"text": "a"}),
+                                           ToolCall(id="2", name="write", arguments={"text": "b"})])
+    agent = Agent("a", ScriptedLLM(two, "changed course"), tools={"write": Function("write", write)})
+
+    def drain():
+        out = list(pending)
+        pending.clear()
+        steer_event.clear()
+        return out
+
+    with steering(drain, steer_event):
+        assert agent.message("go") == "changed course"
+    first, second = agent.last_tool_calls[:2]
+    assert first.result == "wrote a" and second.is_error and "interjected" in second.result
+
+
+def test_a_kept_conversation_with_an_unparsable_load_tools_call_still_runs():
+    from modulus.core.resources.llm.messages import Message, ToolResult
+    from modulus.core.resources.tool import Function
+
+    agent = Agent("a", ScriptedLLM("ok"), tools={"hi": Function("hi", lambda: "hi")}, deferred_tools=["hi"])
+    messages = [Message(role="user", content="earlier"),
+                Message(role="assistant", content="", tool_calls=[ToolCall(id="1", name="load_tools", arguments=None)]),
+                Message(role="tool", tool_results=[ToolResult("1", "load_tools", "Error: invalid JSON", is_error=True)]),
+                Message(role="user", content="now")]
+    assert agent._loop(messages, None, 3)[0] == "ok"
+
+
+def test_routes_answer_a_body_that_isnt_json_and_a_fixed_deployment_with_4xx():
+    from modulus.core.live import RELOAD_ROUTE, TEST_ROUTE
+
+    flow = Flow(FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}), {"a": Agent("a", ScriptedLLM("hi"))})
+    client = TestClient(build_app(Deployment(DeploymentConfig(name="d", nodes={}), {"f": flow}), token="t"))
+    headers = {TOKEN_HEADER: "t"}
+    assert client.post(RELOAD_ROUTE, headers=headers).status_code == 409
+    assert client.post(TEST_ROUTE, headers=headers, content="not json").status_code == 400

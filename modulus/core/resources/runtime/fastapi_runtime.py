@@ -55,7 +55,9 @@ class _Fixed:
 
     def summary(self):
         from modulus.core.live import LiveDeployment
-        return LiveDeployment.summary(self)
+        # Borrows LiveDeployment's summary: it reads only the attributes this class also has
+        fixed: Any = self
+        return LiveDeployment.summary(fixed)
 
 
 def build_app(source, token: str | None = None, hub: dict[str, Any] | None = None,
@@ -264,7 +266,11 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
         async def reload(request: Request):
             if not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
                 raise HTTPException(403, "Reloading needs the token in .modulus/run/<deployment>.json")
-            result = await run_in_threadpool(live.reload)
+            reload = getattr(live, "reload", None)
+            if reload is None:
+                # build_app(deployment) serves a fixed deployment: nothing to reload from
+                return JSONResponse({"ok": False, "problems": ["this deployment doesn't reload"]}, status_code=409)
+            result = await run_in_threadpool(reload)
             return JSONResponse(result, status_code=200 if result.get("ok") else 422)
 
     if token:
@@ -278,6 +284,8 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
             if not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
                 raise HTTPException(403, "Testing needs the token in .modulus/run/<deployment>.json")
             body = await _read_body(request) or {}
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "send a JSON object"}, status_code=400)
             return StreamingResponse(_test_lines(live.deployment.root, body, request),
                                      media_type="application/x-ndjson")
 
@@ -286,7 +294,10 @@ def build_app(source, token: str | None = None, hub: dict[str, Any] | None = Non
         async def start(request: Request):
             if not secrets.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
                 raise HTTPException(403, "Starting a deployment needs the token in .modulus/run/<deployment>.json")
-            name = str((await _read_body(request) or {}).get("deployment", ""))
+            body = await _read_body(request) or {}
+            if not isinstance(body, dict):
+                return JSONResponse({"error": "send a JSON object"}, status_code=400)
+            name = str(body.get("deployment", ""))
             result = await run_in_threadpool(starter, name)
             return JSONResponse(result, status_code=200 if result.get("ok") else 422)
 
@@ -397,7 +408,9 @@ async def _test_lines(root: Path, body: dict[str, Any], request: Request):
         cancel.set()
 
 
-def add_memory_routes(app: FastAPI, memories, token: str | None = None) -> None:
+def add_memory_routes(app: FastAPI,
+                      memories: dict[str, dict[str, Memory]] | Callable[[], dict[str, dict[str, Memory]]],
+                      token: str | None = None) -> None:
     """
         GET    /_modulus/memory                             every memory's summary
         GET    /_modulus/memory/<agent>/<name>?q=&offset=   vector: newest items, or search results for q
@@ -439,6 +452,8 @@ def add_memory_routes(app: FastAPI, memories, token: str | None = None) -> None:
                     for n in notes
                 ],
             }
+        # The only memory types left (see modulus.core.resources.memory)
+        assert isinstance(memory, VectorMemory)
         if q.strip():
             # min_score=-1: show every match with its score, so it's clear why something isn't recalled
             hits = await run_in_threadpool(memory.search, q, max(1, min(limit, 50)), -1.0)
@@ -462,7 +477,12 @@ def add_memory_routes(app: FastAPI, memories, token: str | None = None) -> None:
     async def delete_from_memory(agent: str, name: str, item_id: str, request: Request):
         require_token(request)
         memory = get(agent, name)
-        removed = memory.clear(item_id) if isinstance(memory, ConversationMemory) else memory.delete(item_id)
+        if isinstance(memory, ConversationMemory):
+            removed = memory.clear(item_id)
+        else:
+            # The only memory types left (see modulus.core.resources.memory)
+            assert isinstance(memory, (VectorMemory, NotesMemory))
+            removed = memory.delete(item_id)
         if not removed:
             raise HTTPException(404, f"Nothing with id '{item_id}' in memory '{name}'")
         return {"deleted": item_id}

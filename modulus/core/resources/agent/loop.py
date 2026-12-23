@@ -36,6 +36,7 @@ from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import (
     SYSTEM_BOUNDARY,
     Image,
+    LLMResponse,
     Message,
     ToolCall,
     ToolResult,
@@ -136,7 +137,8 @@ def sign_in_refused(error: BaseException) -> bool:
 def _sign_in_hint(llm: Any) -> str:
     provider = getattr(llm, "provider", None)
     hint = getattr(provider, "sign_in_hint", None)
-    return hint() if callable(hint) else "check the provider's credentials"
+    # str(): a provider's hint is untyped here, and it ends up in a message either way
+    return str(hint()) if callable(hint) else "check the provider's credentials"
 
 
 def _reset_client(llm: Any) -> None:
@@ -322,7 +324,7 @@ def _check_tool_call_results(messages: list[Message]) -> None:
             continue
         next_msg = messages[idx + 1] if idx + 1 < len(messages) else None
         has_tool_msg = next_msg is not None and next_msg.role == "tool"
-        results = (next_msg.tool_results or []) if has_tool_msg else []
+        results = (next_msg.tool_results or []) if has_tool_msg and next_msg is not None else []
         ok = (
             has_tool_msg
             and len(results) == len(msg.tool_calls)
@@ -340,8 +342,8 @@ _PROCESS = uuid.uuid4().hex
 
 
 class Agent:
-    def __init__(self, name: str, llm: LLM, prompt: str = None, tools: dict[str, Tool] = None,
-                 max_iter: int = DEFAULT_MAX_ITER, memories: list[Memory] = None, remember: str = "exchanges",
+    def __init__(self, name: str, llm: LLM, prompt: str | None = None, tools: dict[str, Tool] | None = None,
+                 max_iter: int = DEFAULT_MAX_ITER, memories: list[Memory] | None = None, remember: str = "exchanges",
                  today: bool = True, max_cost: float | None = None,
                  context: Callable[[], str] | None = None, compact_at: int | None = None,
                  compact_llm: LLM | None = None, turn_context: Callable[[], str] | None = None,
@@ -685,7 +687,7 @@ class Agent:
         finally:
             _running.reset(token)
 
-    def message(self, input_text: str, injected_prompt: str = None, session_id: str | None = None,
+    def message(self, input_text: str, injected_prompt: str | None = None, session_id: str | None = None,
                 query: str | None = None, save: bool = True, timeout: float | None = None,
                 resume: Conversation | None = None, checkpoint: Any = None) -> str:
         """
@@ -858,7 +860,7 @@ class Agent:
                                                  continuing=True)
         return reply
 
-    def _compact(self, messages: list[Message], start: int, cleared: bool, chat_raw, warn, tokens: int,
+    def _compact(self, messages: list[Message], start: int, cleared: bool, chat_raw, warn, tokens: int | None,
                  run_guarded: Callable | None = None, touch: Callable[[str | None], None] | None = None,
                  effective_cancel: Any = None) -> bool:
         """
@@ -931,6 +933,9 @@ class Agent:
                 lines.append(f"### You\n{message.content}{calls}")
             else:
                 lines += [f"### Result of {r.name}\n{_clip(r.content, SUMMARY_RESULT_CHARS)}" for r in message.tool_results]
+        compact_llm = self.compact_llm
+        # Only called when the agent has a compact_llm (see _compact)
+        assert compact_llm is not None
         if touch is not None:
             touch("compaction")
         call: dict[str, Any] = {}
@@ -939,12 +944,12 @@ class Agent:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError(f"timed out after {self._timeout:g}s")
-            if _accepts(self.compact_llm.chat, "timeout"):
+            if _accepts(compact_llm.chat, "timeout"):
                 call["timeout"] = remaining
-        if effective_cancel is not None and _accepts(self.compact_llm.chat, "cancel"):
+        if effective_cancel is not None and _accepts(compact_llm.chat, "cancel"):
             call["cancel"] = effective_cancel
         def invoke():
-            return self.compact_llm.chat(
+            return compact_llm.chat(
                 [Message(role="user", content=SUMMARY_REQUEST + "\n\n" + "\n\n".join(lines))], **call
             )
         try:
@@ -952,7 +957,7 @@ class Agent:
         finally:
             if touch is not None:
                 touch("processing")
-        dollars = self._record_call_cost(self.compact_llm, response)
+        dollars = self._record_call_cost(compact_llm, response)
         if dollars:
             if self.on_event:
                 self.on_event({"event": "turn_done", "turn": len(self.last_turns), "max": 0, "elapsed": 0,
@@ -1050,8 +1055,10 @@ class Agent:
         # A kept conversation already loaded some tools in earlier rounds: send them again.
         for message in messages:
             for call in message.tool_calls:
-                if call.name == "load_tools" and isinstance(call.arguments.get("names"), list):
-                    self.load_tools([n for n in call.arguments["names"] if isinstance(n, str)])
+                # A call whose JSON was invalid has no arguments
+                names = call.arguments.get("names") if isinstance(call.arguments, dict) else None
+                if call.name == "load_tools" and isinstance(names, list):
+                    self.load_tools([n for n in names if isinstance(n, str)])
         emit = self.on_event or (lambda event: None)
         context = self.llm.context_window() if hasattr(self.llm, "context_window") else None
         max_turns = self.max_iter + 1
@@ -1113,8 +1120,9 @@ class Agent:
 
         tool_timeout = self.tool_timeout if (self.tool_timeout and self.tool_timeout > 0) else None
 
+        # Any: it returns whatever fn returns (or a ToolResult when a tool call times out)
         def run_guarded(fn: Callable, *args, timeout_limit: float | None = None,
-                        tool_call: ToolCall | None = None):
+                        tool_call: ToolCall | None = None) -> Any:
             """Run fn(*args) in a daemon thread when a watchdog or timeout_limit is active,
             polling check() so a hung LLM SDK or deadlocked tool cannot hang the agent."""
             if timeout_limit is not None and timeout_limit <= 0:
@@ -1172,7 +1180,7 @@ class Agent:
             emit({"event": "interject", "text": text})
             return True
 
-        def chat():
+        def chat() -> LLMResponse:
             check()
             turn = {"turn": len(self.last_turns) + 1, "text": "", "calls": []}
             self.last_turns.append(turn)
@@ -1330,7 +1338,7 @@ class Agent:
                      f"({response.input_tokens} of num_ctx = {context} tokens): it may lose track of the start")
             return response
 
-        def chat_raw(history: list[Message]):
+        def chat_raw(history: list[Message]) -> LLMResponse:
             check()
             touch("compaction")
             call: dict[str, Any] = {}
@@ -1483,7 +1491,8 @@ class Agent:
                 if together:
                     result = ran[i]
                 elif steer_requested():
-                    result = ToolResult(tool_call_id=call.id, content="Skipped: user interjected with a new message.", is_error=True)
+                    result = ToolResult(tool_call_id=call.id, name=call.name,
+                                        content="Skipped: user interjected with a new message.", is_error=True)
                 else:
                     touch(f"tool:{call.name}")
                     emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, arguments)})
@@ -1573,7 +1582,6 @@ class Agent:
                 break
             except _SteerNow:
                 if not interject():
-                    from modulus.core.resources.llm.messages import LLMResponse
                     response = LLMResponse(text="")
                     break
         text = response.text or (f"[{self.name} stopped: it kept making the same {stuck} call]" if stuck else
