@@ -1907,3 +1907,16 @@ def test_a_quick_change_is_checked_by_its_modules_tests_alone_when_they_pass(rep
     code("baseline")("tidy two again", lead)
     (repo / "pkg/other.py").write_text("def two():\n    return 4 // 2\n")
     assert "the whole suite wasn't run" not in json.loads(code("check")("", lead))["summary"]
+
+
+def test_a_project_with_only_loose_test_files_runs_pytest(tmp_path, monkeypatch):
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+
+    (tmp_path / "app.py").write_text("def greet(n):\n    return f'Hello, {n}!'\n")
+    (tmp_path / "test_app.py").write_text("from app import greet\n\n\ndef test_greet():\n    assert greet('a') == 'Hello, a!'\n")
+    token = WORKSPACE_OVERRIDE.set(str(tmp_path))
+    try:
+        command = code("test_command")()
+    finally:
+        WORKSPACE_OVERRIDE.reset(token)
+    assert command and "pytest" in command

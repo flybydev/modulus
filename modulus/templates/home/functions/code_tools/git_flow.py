@@ -46,8 +46,10 @@ def test_command() -> str | None:
     if configured:
         return configured
     root = workspace()
+    # Test files at the top or one folder down count too: a small project often has test_app.py and nothing else
+    loose_tests = any(root.glob("test_*.py")) or any(root.glob("*/test_*.py")) or any(root.glob("*_test.py"))
     if (root / "pyproject.toml").is_file() or (root / "pytest.ini").is_file() or (root / "tests").is_dir() \
-            or (root / "setup.py").is_file():
+            or (root / "setup.py").is_file() or loose_tests:
         # The repository's own virtualenv (or its origin checkout's when running in a git worktree),
         # else pytest on the PATH, else the Python that runs Modulus
         from modulus.core.resources.agent import ORIGIN_WORKSPACE
@@ -1496,7 +1498,8 @@ def merge(text: str, ctx) -> str:
     _hand_over(held, caches, orig_ws)
     merged_line = msg if msg.startswith("Applied") else f"Merged {branch} into {orig_br}."
     if evidence:
-        merged_line += f"\n{evidence}"
+        # Paragraphs of their own: the answer is shown as Markdown, which would run single lines together
+        merged_line += "\n\n" + evidence.replace("\n", "\n\n")
     merged_answer = f"{answer}\n\n{merged_line}" if answer else merged_line
     return json.dumps({"verdict": "merged", "answer": merged_answer})
 

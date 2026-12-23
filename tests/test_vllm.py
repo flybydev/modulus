@@ -472,3 +472,31 @@ def test_vllm_llm_accepts_raw_newlines_in_arguments_and_replays_them_escaped():
               Message(role="tool", tool_results=[ToolResult("c1", "write_file", "ok")])])
     replayed = client.chat_calls[1]["messages"][1]["tool_calls"][0]["function"]["arguments"]
     assert json.loads(replayed) == {"path": "a.py", "content": "line one\nline two"}
+
+
+def test_a_server_that_refuses_images_gets_the_request_again_without_them():
+    import openai
+
+    response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="It's a square", tool_calls=None), finish_reason="stop")],
+        usage=None,
+    )
+
+    class Refusing(_FakeClient):
+        def _create_chat(self, **kwargs):
+            self.chat_calls.append(kwargs)
+            if any(isinstance(m.get("content"), list) for m in kwargs["messages"]):
+                import httpx
+                raw = httpx.Response(400, request=httpx.Request("POST", "http://localhost:8000/v1/chat/completions"))
+                raise openai.BadRequestError("Error code: 400 - unsupported content part", response=raw, body=None)
+            return self._chat_response
+
+    client = Refusing(chat_response=response)
+    llm = VLLMLLM(_provider_with(client), model="text-only")
+    img = Image(data=b"pngbytes", media_type="image/png")
+    out = llm.chat([Message(role="user", content="What is it?", images=[img])])
+    assert out.text == "It's a square" and len(client.chat_calls) == 2
+    assert "image" in str(client.chat_calls[1]["messages"]).lower()      # the note saying it was left out
+    assert not llm.accepts_images()
+    llm.chat([Message(role="user", content="And this?", images=[img])])
+    assert len(client.chat_calls) == 3                                   # no second try needed now

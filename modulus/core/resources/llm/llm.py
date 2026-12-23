@@ -39,8 +39,22 @@ class LLM(ABC):
         """
 
     def accepts_images(self) -> bool:
-        """Whether the model can take images; `images = false` in the [llm.*] block says it can't."""
+        """Whether the model can take images; `images = false` in the [llm.*] block says it can't, and so does a
+        server that refused them once (see images_refused)."""
+        if getattr(self, "_images_refused", False):
+            return False
         return (getattr(self, "params", None) or {}).get("images", True) is not False
+
+    def images_refused(self, error: BaseException) -> bool:
+        """
+        Whether a provider's error says the model can't take images (a text-only model on a local server): if so,
+        it isn't sent images again, and the caller can retry the request without them.
+        """
+        text = str(error).lower()
+        if self.accepts_images() and any(w in text for w in ("content part", "image", "vision", "multimodal")):
+            self._images_refused = True
+            return True
+        return False
 
     def without_unsupported_images(self, messages: list[Message]) -> list[Message]:
         """
@@ -63,7 +77,11 @@ class LLM(ABC):
             results = [dataclasses.replace(r, images=[], content=f"{r.content}\n[{len(r.images)} image(s) left out: "
                                            "this model can't take images]") if r.images else r
                        for r in m.tool_results]
-            out.append(dataclasses.replace(m, images=[], tool_results=results))
+            content = m.content
+            if m.images:
+                note = f"[{len(m.images)} image(s) attached but left out: this model can't take images]"
+                content = f"{content}\n{note}" if content else note
+            out.append(dataclasses.replace(m, images=[], tool_results=results, content=content))
         return out
 
     def context_window(self) -> int | None:

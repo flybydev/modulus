@@ -184,7 +184,15 @@ class VLLMLLM(LLM):
     ) -> LLMResponse:
         kwargs = self._build_kwargs(messages, system, tools, timeout)
         client = self.provider.get_client()
+        try:
+            return self._chat(client, kwargs, on_delta)
+        except Exception as e:
+            # A text-only model refuses images: ask again without them (with a note saying so), and don't send any again
+            if getattr(e, "status_code", None) == 400 and self.images_refused(e):
+                return self._chat(client, self._build_kwargs(messages, system, tools, timeout), on_delta)
+            raise
 
+    def _chat(self, client: Any, kwargs: dict[str, Any], on_delta) -> LLMResponse:
         if on_delta is None:
             response = client.chat.completions.create(**kwargs)
             choice = response.choices[0]
