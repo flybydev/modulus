@@ -69,7 +69,7 @@ have a `type`:
 - `snapshot` (first line): `session_id`, `folder`, `tasks`, `focused`, `questions` (pending ones).
 - `event`: `task` and `event`, the progress the chat shows: `turn`, `tool` (`name`, `arguments`),
   `turn_done` (tokens, `context`, `cost`), `step`, `warning`, `error`.
-- `question`: `id`, `task_id`, `question`, `choices`, `kind` (`approval` for yes/no permission
+- `question`: `id`, `task_id`, `question` (in full), `summary` (one line, for listing; read the full question before approving), `choices`, `kind` (`approval` for yes/no permission
   questions such as running a command, else `question`). A model call that failed is also asked as a
   question. `task_title`, `agent`, `role` (and `helper_task`, `caller` for a helper) say who asks. A command
   that deletes, kills or overwrites something has `destructive` (true) and `danger` (why): read those twice.

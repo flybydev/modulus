@@ -22,7 +22,7 @@ from typer.testing import CliRunner
 
 import modulus.cli.commands  # noqa: F401
 from modulus.cli import main as cli_main
-from modulus.core.resources.human import question_kind
+from modulus.core.resources.human import question_kind, question_summary
 from modulus.core.session_bus import SessionBusServer
 
 APPROVAL = {"id": "q1", "task_id": 1, "question": "Run this command?\n$ rm -rf build",
@@ -86,6 +86,14 @@ def test_question_kind_tells_approvals_from_questions():
     assert question_kind(["yes, always", "no"]) == "approval"
     assert question_kind(["Retry", "Stop"]) == "question"
     assert question_kind(None) == "question"
+
+
+def test_a_long_question_has_a_one_line_summary():
+    script = "\n".join(f"line {n}" for n in range(300))
+    asked = f"Run this command in /repo?\n\n  $ python3 - <<'EOF'\n{script}\nEOF\n\nNeeds your approval: `python3`"
+    assert question_summary(asked) == "Run this command in /repo? $ python3 - <<'EOF' (+301 more lines)"
+    assert question_summary("Which database?") == "Which database?"
+    assert len(question_summary("x" * 1000)) <= 200
 
 
 def test_events_streams_json_lines_until_the_session_ends():

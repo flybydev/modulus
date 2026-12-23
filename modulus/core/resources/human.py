@@ -291,6 +291,26 @@ def question_kind(choices: list[str] | None) -> str:
     return "approval" if choices and any(c.lower().startswith("yes") for c in choices) else "question"
 
 
+def question_summary(question: str, limit: int = 200) -> str:
+    """
+    A question in one line, for a program listing many (an approval's question holds the whole command, which
+    can be a long script): its first line, and for an approval the command's first line, then how many more.
+    The full question is always there too: nothing is approved unseen.
+    """
+    lines = [line.strip() for line in (question or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    shown = [lines[0]]
+    if len(lines) > 1 and lines[1].startswith("$ "):
+        shown.append(lines[1])
+    command_lines = next((i for i, line in enumerate(lines) if line.startswith(("Needs your approval",
+                                                                                 "Destructive:", "Warning:"))),
+                         len(lines))
+    rest = max(0, command_lines - len(shown))
+    text = " ".join(shown) + (f" (+{rest} more lines)" if rest else "")
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
 def pick(answer: str, choices: list[str] | None) -> str:
     """
     Read a typed answer against the choices: a number ("2"), a choice ("yes"), or the start of one

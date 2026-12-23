@@ -33,7 +33,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import RichLog, Static
 
-from modulus.core.resources.human import question_kind
+from modulus.core.resources.human import question_kind, question_summary
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
 from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
 from modulus.core.resources.runtime.terminal.activity import Activity
@@ -608,6 +608,7 @@ class ModulusTerminalApp(App[bool]):
         chat = getattr(self, "chat", None)
         task = chat.tasks.tasks.get(task_id) if chat is not None and task_id is not None else None
         return {"id": asked.get("id"), "task_id": task_id, "question": asked.get("question", ""),
+                "summary": question_summary(asked.get("question", "")),
                 "choices": asked.get("choices"), "kind": question_kind(asked.get("choices")),
                 "task_title": task.title if task is not None else "", "agent": None, "role": None,
                 "destructive": False, **(asked.get("from") or {})}
