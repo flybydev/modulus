@@ -230,9 +230,10 @@ def eval_(file: str = typer.Argument(..., help="The eval file (TOML), relative t
                                                    "(default: the eval's max_cost, else $2)"),
           compare_last: bool = typer.Option(True, "--compare/--no-compare", help="Compare with the last saved run"),
           baseline: str | None = typer.Option(None, "--baseline", help="Compare with this saved results file instead"),
-          output_format: str = typer.Option("text", "--output-format", help="text or json")) -> None:
+          output_format: str = typer.Option("text", "--output-format", help="text or json"),
+          profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml")) -> None:
     """Run an eval's cases through its flow, check the answers, and compare with the last run."""
-    if not commands.eval_command(file, case, runs, max_cost, compare_last, baseline, output_format):
+    if not commands.eval_command(file, case, runs, max_cost, compare_last, baseline, output_format, profile=profile):
         raise typer.Exit(1)
 
 

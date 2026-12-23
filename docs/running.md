@@ -275,6 +275,7 @@ With `workspace = "clone"`, each case runs in a fresh clone of the git repositor
 | `--case <name>` | Only this case (repeatable). |
 | `--runs 3` | Each case several times: models vary from run to run. |
 | `--max-cost` | What each case may spend (default: the eval's `max_cost`, else $2). |
+| `--profile <name>` | Run with a `[profile.<name>]` from modulus.toml, as `modulus --profile` does. A run is compared only with earlier runs of the same profile. |
 | `--baseline <file>` | Compare with a particular saved run instead of the last. |
 | `--no-compare` | Don't compare. |
 | `--output-format json` | Everything, answers and diffs included. |

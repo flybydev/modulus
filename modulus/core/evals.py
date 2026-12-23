@@ -327,11 +327,11 @@ def grade(case: Case, answer: str | None, folder: Path | None,
 Runner = Callable[[str, str, float | None], dict[str, Any]]
 
 
-def deployment_runner(root: Path = Path(".")) -> Runner:
+def deployment_runner(root: Path = Path("."), profile: str | None = None) -> Runner:
     """
     Runs requests through the project's flows in this process, each built once: in through the
     flow's first chat trigger (or first trigger), with reply nodes holding back what they'd send
-    (see `modulus run <flow> -p`).
+    (see `modulus run <flow> -p`). `profile` picks a [profile.<name>] from modulus.toml, as `--profile` does.
     """
     from modulus.core.live import LiveDeployment
     from modulus.core.reply import without_replies
@@ -340,7 +340,7 @@ def deployment_runner(root: Path = Path(".")) -> Runner:
 
     def run(flow: str, text: str, max_cost: float | None) -> dict[str, Any]:
         if flow not in built:
-            built[flow] = LiveDeployment(flow, root).start()
+            built[flow] = LiveDeployment(flow, root, profile=profile).start()
         live = built[flow]
         chats = live.nodes_of("terminal", "web", "api")
         node = chats[0].name if chats else next((n.name for n in live.source_nodes()), None)
@@ -449,22 +449,28 @@ def save_results(result: dict[str, Any], root: Path = Path(".")) -> Path:
     return path
 
 
-def last_results(name: str, root: Path = Path("."), before: Path | None = None) -> dict[str, Any] | None:
+def last_results(name: str, root: Path = Path("."), before: Path | None = None,
+                 profile: str | None = None) -> dict[str, Any] | None:
     """
     Each case's newest saved results (from runs older than `before`, when given), gathered as one result: a run
     of only some cases (--case) leaves the others' last results as they were. Its "started" is the newest run's.
+    Only runs with the same profile count: models differ more than prompts do.
     """
     folder = root / RESULTS_DIR / name
     files = sorted(p for p in folder.glob("*.json") if before is None or p.name < before.name) if folder.is_dir() else []
-    if not files:
-        return None
-    newest = json.loads(files[-1].read_text(encoding="utf-8"))
-    cases: dict[str, list[dict[str, Any]]] = {}
-    for file in reversed(files):
+    saved: list[dict[str, Any]] = []
+    for file in files:
         try:
             data = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        if data.get("profile") == profile:
+            saved.append(data)
+    if not saved:
+        return None
+    newest = saved[-1]
+    cases: dict[str, list[dict[str, Any]]] = {}
+    for data in reversed(saved):
         for case in {r["case"] for r in data.get("results", [])} - set(cases):
             cases[case] = [r for r in data["results"] if r["case"] == case]
     results = [r for rows in cases.values() for r in rows]

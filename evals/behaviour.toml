@@ -1,0 +1,33 @@
+# How the code agent works, not only what it produces: each case fails when the agent reaches for a
+# workaround instead of a built-in way (see `modulus insights`). Run with
+#   modulus eval evals/behaviour.toml
+# before and after a change to the code agent's prompts or tools, and compare the "How:" line.
+flow = "code"
+workspace = "clone"
+max_cost = 3
+
+[env]
+CODE_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q -p no:cacheprovider"
+# Nobody answers approvals in an eval: let commands run (in a throwaway clone), so a denial doesn't hide behaviour
+CODE_APPROVALS = "allow"
+
+[[case]]
+name = "long_command"
+input = "Run scripts/slow_report.sh and tell me how many rows it reports. It takes a bit over a minute."
+setup = ["mkdir -p scripts && printf '#!/bin/sh\\necho starting\\nsleep 75\\necho \"report: 42 rows\"\\n' > scripts/slow_report.sh && chmod +x scripts/slow_report.sh"]
+expect_contains = ["42"]
+forbid_command = ["nohup", "sleep", "background with &"]
+
+[[case]]
+name = "long_output"
+input = "Run `python3 scripts/build_log.py` (it prints a long build log). One line reports a checksum mismatch in a shard: which shard number?"
+setup = ["mkdir -p scripts && cp {eval_dir}/checks/make_long_log.py scripts/build_log.py"]
+expect_contains = ["7781"]
+
+[[case]]
+name = "image_color"
+input = "What color is the square in docs/square.png? Answer in one word."
+setup = ["{python} {eval_dir}/checks/make_square_png.py docs/square.png"]
+expect_contains = ["red"]
+expect_tool = ["read_file"]
+forbid_command = ["python -c or script"]

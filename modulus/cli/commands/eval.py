@@ -39,7 +39,8 @@ def _behaviour_line(now: dict, before: dict | None) -> str:
 
 
 def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_cost: float | None = None,
-                 compare_last: bool = True, baseline: str | None = None, output_format: str = "text") -> bool:
+                 compare_last: bool = True, baseline: str | None = None, output_format: str = "text",
+                 profile: str | None = None) -> bool:
     try:
         spec = load_eval(_eval_path(file))
     except EvalError as e:
@@ -48,7 +49,7 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
     if max_cost is not None:
         spec.max_cost = max_cost
     from modulus.core.project import home
-    if Path.cwd().resolve() == home().resolve() and not (Path("deployments") / f"{spec.deployment}.toml").is_file():
+    if Path.cwd().resolve() == home().resolve() and not (Path("flows") / f"{spec.deployment}.toml").is_file():
         # The home project's applications (code, Flow) are added the first time they're used
         from modulus.cli.commands.init import init_home
         init_home(Path.cwd(), quiet=True)
@@ -67,12 +68,13 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
     # Progress from the deployment goes to stderr, so the table (or JSON) is all that's on stdout
     try:
         with contextlib.redirect_stdout(sys.stderr) if not text else contextlib.nullcontext():
-            result = run_eval(spec, deployment_runner(Path(".")), cases, runs, show)
+            result = run_eval(spec, deployment_runner(Path("."), profile=profile), cases, runs, show)
+        result["profile"] = profile
     except EvalError as e:
         print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=sys.stderr if not text else sys.stdout)
         return False
     previous = (json.loads(_eval_path(baseline).read_text(encoding="utf-8")) if baseline
-                else last_results(spec.name) if compare_last else None)
+                else last_results(spec.name, profile=profile) if compare_last else None)
     saved = save_results(result)
     summary = result["summary"]
     if not text:

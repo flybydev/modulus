@@ -157,6 +157,12 @@ def test_results_are_saved_and_compared_with_the_last_run(tmp_path):
     assert compare(run_eval(two, lambda d, t, m: {"response": "yes", "cost": 0.1, "trace": []}), gathered)[0]["before"]
     with pytest.raises(EvalError, match="no case named b"):
         run_eval(spec, lambda d, t, m: {}, cases=["b"])
+    # Runs are compared only with runs of the same profile
+    other = {**run_eval(spec, lambda d, t, m: {"response": "no", "cost": 9.0, "trace": []}), "profile": "local"}
+    save_results(other, tmp_path)
+    assert last_results("e", tmp_path, profile="local")["summary"]["cost"] == 9.0
+    assert last_results("e", tmp_path)["summary"]["cost"] != 9.0
+    assert last_results("e", tmp_path, profile="missing") is None
 
 
 PROJECT = {
@@ -264,6 +270,12 @@ expect_tool = "ask_user"
     sub_case = Case("sub", "x", expect_tool=["ask_user"])
     sub_trace = [{"steps": [{"subagents": [{"tool_calls": [{"name": "ask_user"}]}]}]}]
     assert grade(sub_case, "ok", None, sub_trace)["passed"]
+
+
+def test_the_behaviour_eval_in_this_repository_loads():
+    spec = load_eval(Path(__file__).parent.parent / "evals" / "behaviour.toml")
+    assert {c.name for c in spec.cases} >= {"long_command", "long_output", "image_color"}
+    assert spec.env["CODE_APPROVALS"] == "allow"
 
 
 def test_the_code_eval_in_this_repository_loads():
