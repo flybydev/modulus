@@ -967,6 +967,11 @@ def changes(since: float, session_id: str | None = None) -> str:
     return shown or "No files changed since then."
 
 
+def revert(patch: str) -> str:
+    """/review in the terminal chat: take back the hunks you chose of what the last request changed."""
+    return rewind.revert(patch)
+
+
 def undo(since: float, session_id: str | None = None) -> str:
     """
     /undo in the terminal chat: put the files back as they were before the last request, if it was one

@@ -1,4 +1,3 @@
-  /diff      what the focused task's last request changed, file by file
   /context   what fills each agent's context: system prompt, tool definitions,
 conversation (estimated)
   /undo      take back the focused task's last request: agents forget it, and
@@ -6,7 +5,8 @@ files it changed are put back (when the deployment can)
   /image     attach the clipboard image or /image <path>; Ctrl+V pastes it
   /help      this list
   /quit      leave (or Ctrl+D)
-  /review    lines of change from which the reviewer reads it (off: never)
+  /review    on its own: go through the last change hunk by hunk; with a
+number: lines of change from which the reviewer reads it (off: never)
 (REVIEW_LINES: a number; this chat)
   /tests     which tests a change runs (TEST_SCOPE: auto | related | full; this
 chat)

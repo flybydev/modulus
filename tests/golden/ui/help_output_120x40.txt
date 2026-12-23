@@ -1,4 +1,3 @@
-  /rename    name the focused task (/rename <name>; also renames task 1's saved session), or another session (/sessions
 rename <number or id> <name>)
   !command   run a shell command directly in this folder without a model turn (output goes to the focused task)
   /trace     every step of the focused task's last reply: inputs, tool calls, outputs and routes
@@ -27,7 +26,8 @@ deployment can)
   /image     attach the clipboard image or /image <path>; Ctrl+V pastes it
   /help      this list
   /quit      leave (or Ctrl+D)
-  /review    lines of change from which the reviewer reads it (off: never) (REVIEW_LINES: a number; this chat)
+  /review    on its own: go through the last change hunk by hunk; with a number: lines of change from which the
+reviewer reads it (off: never) (REVIEW_LINES: a number; this chat)
   /tests     which tests a change runs (TEST_SCOPE: auto | related | full; this chat)
   /sandbox   run commands in the system's sandbox (SANDBOX: on | off; this chat)
   /approvals how commands are approved (CODE_APPROVALS: ask | classifier | allow; this chat)

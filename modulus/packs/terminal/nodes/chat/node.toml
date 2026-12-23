@@ -27,6 +27,13 @@ function_path = true
 hint = "A function /diff calls with the time the last request started, returning what it changed as a unified diff"
 
 [[field]]
+key = "revert"
+kind = "string"
+placeholder = "functions/file.fn"
+function_path = true
+hint = "A function /review calls with a unified diff of hunks (from /diff) to take back in the files, returning what it did"
+
+[[field]]
 key = "settings"
 kind = "dict"
 hint = "Setting commands for the chat: {review = {var = \"REVIEW_LINES\", number = true, help = \"...\"}} adds /review"

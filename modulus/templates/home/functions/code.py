@@ -194,6 +194,9 @@ from code_tools.git_flow import (
     related_tests as related_tests,
 )
 from code_tools.git_flow import (
+    revert as revert,
+)
+from code_tools.git_flow import (
     route as route,
 )
 from code_tools.git_flow import (

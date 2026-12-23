@@ -86,6 +86,8 @@ class CommandsMixin(ChatHost):
                     out.print(Text("  New conversation", style="dim"))
                 else:
                     out.print(Text(f"  New conversation for task #{target.id}", style="dim"))
+            elif command == "/review" and len(text.split()) == 1 and self._hook("revert") is not None:
+                self.review_hunks(task=target)
             elif settings_commands.handles(self, command) and (command != "/compact" or len(text.split()) > 1):
                 settings_commands.run(self, command, text.split()[1:])
             elif command == "/compact":
@@ -292,12 +294,78 @@ class CommandsMixin(ChatHost):
 
     def _changes_hook(self) -> Any:
         """The terminal node's `diff` function (what a request changed), or None when the deployment has none."""
+        return self._hook("diff")
+
+    def _hook(self, name: str) -> Any:
+        """A function the terminal node names (`diff`, `revert`, ...), or None when it names none."""
         node = self.deployment.config.nodes.get(self.node)
-        hook = node.params.get("diff") if node is not None else None
+        hook = node.params.get(name) if node is not None else None
         if not hook:
             return None
         from modulus.core.build import load_function
         return load_function(str(hook))
+
+    def review_hunks(self, task: Any = None) -> None:
+        """
+        /review: what the last request changed, one hunk at a time, keeping or taking back each. The ones taken
+        back go to the terminal node's `revert` function, which puts them back in the files.
+        """
+        from modulus.core import hunks
+        from modulus.core.resources.runtime.terminal.formatting import DONE, diff_lines
+        from modulus.core.session_bus import with_session_context
+
+        target = self._active_task(task)
+        out = self._task_console(target)
+        requests = target.requests if target is not None else []
+        diff_fn, revert_fn = self._changes_hook(), self._hook("revert")
+        if not requests or diff_fn is None or revert_fn is None:
+            out.print(Text("  Nothing to review yet" if not requests else "  This deployment can't review changes",
+                           style="dim"))
+            return
+        sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
+        context = (self.session_id, target.id if target is not None else 1,
+                   os.environ.get("MODULUS_CWD") or os.getcwd())
+        with with_session_context(*context):
+            files = hunks.parse(str(diff_fn(float(requests[-1]["started"]), sid) or ""))
+        total = sum(len(f.hunks) for f in files)
+        if not total:
+            out.print(Text("  The last request changed no files that are still changed", style="dim"))
+            return
+        width = max(20, self.console.width - 4)
+        choices = ["keep", "take back", "keep the rest", "take back the rest"]
+        undo: list[hunks.FileDiff] = []
+        rest: str | None = None
+        n = 0
+        try:
+            for f in files:
+                chosen = hunks.FileDiff(f.old_path, f.new_path)
+                for hunk in f.hunks:
+                    n += 1
+                    if rest is None:
+                        rows, added, removed = diff_lines(hunks.patch([hunks.FileDiff(f.old_path, f.new_path,
+                                                                                      [hunk])]), width)
+                        out.print(Text.assemble(("⏺ ", "bold"), (f.path, "bold"), f"  hunk {n} of {total}  ",
+                                                (f"+{added}", f"bold {DONE}"), " ", (f"-{removed}", "bold red")))
+                        for row in rows:
+                            out.print(Padding(row, (0, 0, 0, 2)))
+                        picked = self._choose(choices, allow_other=False) or "keep"
+                        if picked.endswith("the rest"):
+                            rest = picked
+                        take = picked.startswith("take back")
+                    else:
+                        take = rest.startswith("take back")
+                    if take:
+                        chosen.hunks.append(hunk)
+                undo.append(chosen)
+        except KeyboardInterrupt:
+            out.print(Text("  Review stopped: nothing was taken back", style="dim"))
+            return
+        if not any(f.hunks for f in undo):
+            out.print(Text(f"  Kept all {total} hunks", style="dim"))
+            return
+        with with_session_context(*context):
+            said = str(revert_fn(hunks.patch(undo)) or "")
+        out.print(Text("  " + said.replace("\n", "\n  "), style="dim"))
 
     def show_diff(self, task: Any = None) -> None:
         """/diff: what the focused task's last request changed, file by file, as the chat shows a tool's edits."""

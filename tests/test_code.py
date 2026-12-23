@@ -2044,3 +2044,27 @@ def test_commands_run_with_the_repositorys_own_virtualenv(repo):
     from code_tools.state import project_env
     assert project_env(repo)["VIRTUAL_ENV"] == str(repo / ".venv")
     assert project_env(repo / "pkg") == {}               # nothing to activate there
+
+
+def test_revert_takes_back_chosen_hunks_in_the_checkout(repo):
+    """/review's revert: chosen hunks of what a request changed go back, and a created file left empty is deleted."""
+    import difflib
+
+    from modulus.core import hunks
+
+    before = "".join(f"x{i} = {i}\n" for i in range(30))
+    (repo / "pkg/many.py").write_text(before)
+    after = before.replace("x1 = 1\n", "x1 = 100\n").replace("x28 = 28\n", "x28 = 2800\n")
+    (repo / "pkg/many.py").write_text(after)
+    (repo / "pkg/new.py").write_text("made = True\n")
+    patch = "".join(difflib.unified_diff(before.splitlines(True), after.splitlines(True), "a/pkg/many.py",
+                                         "b/pkg/many.py"))
+    patch += "".join(difflib.unified_diff([], ["made = True\n"], "/dev/null", "b/pkg/new.py"))
+    files = hunks.parse(patch)
+    files[0].hunks = files[0].hunks[1:]          # keep the first change, take back the second
+    said = code("revert")(hunks.patch(files))
+    assert "Took back hunks in 2 file(s)" in said
+    assert (repo / "pkg/many.py").read_text() == before.replace("x1 = 1\n", "x1 = 100\n")
+    assert not (repo / "pkg/new.py").exists()
+    # Nothing left to match: it says so instead of writing
+    assert "changed since" in code("revert")(hunks.patch(files[:1]))

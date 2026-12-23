@@ -544,6 +544,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             raise ValueError("shell escapes are not allowed from an attached viewer")
         command = text.split()[0].lower() if text.startswith("/") else ""
         flow_command = bool(command) and command in settings_commands.flow_commands(self)
+        if command == "/review" and len(text.split()) == 1:
+            # The hunk-by-hunk review asks in the chat's own terminal, which a viewer doesn't see
+            raise ValueError("/review on its own runs in the chat itself; /review <lines> sets the threshold")
         if command and command not in self.ATTACH_COMMANDS and not flow_command:
             raise ValueError(f"command not allowed from an attached viewer: {text.split()[0]}")
         if command and (command in self.LIVE_COMMANDS or flow_command):

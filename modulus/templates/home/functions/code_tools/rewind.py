@@ -442,3 +442,43 @@ def changes(since: float, session: str | None = None) -> str:
         parts.append("".join(difflib.unified_diff(old, new, f"a/{rel}" if before is not None else "/dev/null",
                                                   f"b/{rel}" if after is not None else "/dev/null")))
     return "\n".join(p.rstrip("\n") for p in parts if p)
+
+
+def revert(patch: str) -> str:
+    """
+    Take back the hunks of `patch` (a unified diff from changes(), before to now) in the origin checkout, where
+    the files still hold what those hunks wrote. A created file left empty is deleted, and a deleted one comes
+    back. Files are written in place, uncommitted: a merged change keeps its commit, and git shows the rest.
+    """
+    from modulus.core import hunks
+
+    root = _origin()
+    taken, missed = [], []
+    for diff in hunks.parse(patch):
+        file = root / diff.path
+        if diff.path.startswith("/") or ".." in Path(diff.path).parts:
+            missed.append(diff.path)
+            continue
+        try:
+            current = file.read_text(encoding="utf-8") if file.is_file() else ""
+        except (OSError, UnicodeDecodeError):
+            missed.append(diff.path)
+            continue
+        text, failed = hunks.take_back(current, diff.hunks)
+        if failed:
+            missed.append(f"{diff.path} ({len(failed)} of {len(diff.hunks)} hunks changed since)")
+        if len(failed) == len(diff.hunks):
+            continue
+        if diff.old_path is None and not text.strip():
+            file.unlink(missing_ok=True)
+        else:
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text, encoding="utf-8")
+        taken.append(diff.path)
+    lines = []
+    if taken:
+        lines.append(f"Took back hunks in {len(taken)} file(s): {', '.join(taken[:10])}. They're uncommitted changes "
+                     f"in your working tree now.")
+    if missed:
+        lines.append(f"Left alone, because the file changed since: {', '.join(missed[:10])}")
+    return "\n".join(lines) or "Nothing to take back."

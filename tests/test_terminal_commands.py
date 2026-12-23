@@ -804,3 +804,40 @@ def test_the_context_command_wraps_under_its_column_on_a_narrow_screen():
     wrapped = lines[start + 1]
     assert wrapped[:column].strip() == "" and wrapped[column:].strip()   # continues under the details column
     assert all(line.startswith("  ") for line in lines)                  # nothing wraps to the left edge
+
+
+TWO_HUNKS = ("--- a/pkg/calc.py\n+++ b/pkg/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n"
+             "+    return a + b\n@@ -10,2 +10,2 @@\n def mul(a, b):\n-    return a\n+    return a * b\n")
+
+
+def test_review_goes_hunk_by_hunk_and_takes_back_the_chosen_ones(monkeypatch):
+    from tests.tui_helpers import _chat
+
+    chat, buf = _chat()
+    task = chat.tasks.current
+    task.requests.append({"started": 100.0, "text": "fix add", "at": 100.0})
+    reverted = []
+    hooks = {"diff": lambda since, sid=None: TWO_HUNKS, "revert": lambda patch: reverted.append(patch) or "Took back 1"}
+    monkeypatch.setattr(chat, "_hook", lambda name: hooks.get(name))
+    monkeypatch.setattr(chat, "_changes_hook", lambda: hooks["diff"])
+    answers = iter(["keep", "take back"])
+    monkeypatch.setattr(chat, "_choose", lambda choices, **kw: next(answers))
+    chat.handle("/review", task=task)
+    out = buf.getvalue()
+    assert "hunk 1 of 2" in out and "hunk 2 of 2" in out and "Took back 1" in out
+    assert len(reverted) == 1 and "return a * b" in reverted[0] and "return a + b" not in reverted[0]
+
+
+def test_review_with_a_number_still_sets_the_threshold(monkeypatch):
+    from tests.tui_helpers import _chat
+
+    chat, _ = _chat()
+    called = []
+    monkeypatch.setattr(chat, "_hook", lambda name: (lambda *a: "") if name == "revert" else None)
+    monkeypatch.setattr(chat, "review_hunks", lambda task=None: called.append("review"))
+    from modulus.core.resources.runtime.terminal import settings_commands
+    monkeypatch.setattr(settings_commands, "handles", lambda chat, command: command == "/review")
+    monkeypatch.setattr(settings_commands, "run", lambda chat, command, args: called.append(("set", args)))
+    chat.handle("/review 200")
+    chat.handle("/review")
+    assert called == [("set", ["200"]), "review"]

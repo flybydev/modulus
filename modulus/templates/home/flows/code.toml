@@ -10,13 +10,15 @@ title = "Code"
 undo = "functions/code.undo"
 # /diff shows what the last request changed
 diff = "functions/code.changes"
+# /review goes through it hunk by hunk, and takes back the ones you choose
+revert = "functions/code.revert"
 resume_command = "modulus --resume {session}"
 next = ["coding"]
 
 # Settings the chat can change for itself, each with its own command (/review 100, /tests related, /sandbox on):
 # /settings lists them, and /set changes any other
 [node.chat.settings]
-review = { var = "REVIEW_LINES", number = true, off = "0", help = "lines of change from which the reviewer reads it (off: never)" }
+review = { var = "REVIEW_LINES", number = true, off = "0", help = "on its own: go through the last change hunk by hunk; with a number: lines of change from which the reviewer reads it (off: never)" }
 tests = { var = "TEST_SCOPE", values = ["auto", "related", "full"], help = "which tests a change runs" }
 sandbox = { var = "SANDBOX", values = ["on", "off"], help = "run commands in the system's sandbox" }
 approvals = { var = "CODE_APPROVALS", values = ["ask", "classifier", "allow"], help = "how commands are approved" }
