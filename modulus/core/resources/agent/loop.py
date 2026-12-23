@@ -20,7 +20,16 @@ from modulus.core.invariants import invariant
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 from modulus.core.resources.attachments import take_images
-from modulus.core.resources.human import Waiting, ask_user, can_ask, drain_interjections, pause_on_ask, steer_requested
+from modulus.core.resources.human import (
+    NoOneToAsk,
+    Waiting,
+    ask_user,
+    can_ask,
+    can_ask_now,
+    drain_interjections,
+    pause_on_ask,
+    steer_requested,
+)
 from modulus.core.resources.llm.llm import LLM
 from modulus.core.resources.llm.messages import (
     SYSTEM_BOUNDARY,
@@ -116,9 +125,12 @@ def report_progress(text: str = "", *, agent: Optional["Agent"] = None) -> None:
     target = agent if agent is not None else _running.get()
     if target is None:
         return
-    watchdog = target._watchdog
-    if watchdog is not None:
-        watchdog.touch()
+    # The agents waiting on this one are making progress too
+    agent = target
+    while agent is not None:
+        if (watchdog := agent._watchdog) is not None:
+            watchdog.touch()
+        agent = agent.caller
     if text and target.on_event is not None:
         target.on_event({"event": "log", "text": text})
 
@@ -296,6 +308,8 @@ class Agent:
         # so an agent tool can't hand a task to an agent that's waiting on it (a loop)
         self.depth = 0
         self.chain: tuple[str, ...] = ()
+        # The agent waiting for this one's answer, when it's working on a task from it
+        self.caller: Agent | None = None
         # True while a request runs
         self.busy = False
         # Dollars one request may spend, including what agents it hands tasks to spend; None: no limit
@@ -324,7 +338,7 @@ class Agent:
         twin.last_answered, twin.last_stop_reason, twin.last_conversation = False, None, None
         twin.on_event, twin.cancel, twin.parent_budget = None, None, None
         twin._watchdog, twin._effective_cancel = None, None
-        twin.depth, twin.chain, twin.busy = 0, (), False
+        twin.depth, twin.chain, twin.caller, twin.busy = 0, (), None, False
         twin._loaded, twin._tool_specs = [], []
         twin.budget = Budget()
         return twin
@@ -566,7 +580,7 @@ class Agent:
         saved = self._checkpoint.load() if self._checkpoint is not None else None
         saved = saved if saved and not saved.get("done") and saved.get("input") == input_text else None
         self._original_input = input_text
-        self.budget = Budget(self.max_cost, self.parent_budget)
+        self.budget = Budget(self.max_cost, self.parent_budget, owner=f"the agent {self.name}")
         self.last_tool_calls = []
         self.last_memory_events = []
         self.last_thinking = []
@@ -799,6 +813,46 @@ class Agent:
         if dollars:
             self.budget.charge(dollars)
         return dollars
+
+    def _used_up(self) -> Budget | None:
+        """
+        The budget that stops this request, or None. When one is used up and a person is watching, they're
+        asked whether to raise it first, so a cap pauses long work instead of ending it.
+        """
+        while (broke := self.budget.exceeded()) is not None:
+            if not can_ask_now():
+                return broke
+            # Agents working side by side can run into the same limit: the first one asks, the others wait
+            while not broke.ask_lock.acquire(timeout=0.1):
+                report_progress(agent=self)
+                if self.cancel is not None and self.cancel.is_set():
+                    raise Stopped()
+            try:
+                if broke.declined:
+                    return broke
+                if self.budget.exceeded() is not broke:
+                    continue
+                if self.cancel is not None and self.cancel.is_set():
+                    raise Stopped()
+                more = f"Raise it by {money(broke.step)}"
+                try:
+                    answer = ask_user(f"The budget of {broke.owner} ({money(broke.limit)}) is used up: "
+                                      f"{money(broke.spent)} spent, and {self.name} isn't done. Raise the limit?",
+                                      [more, "No limit for this request", "Stop here"]).strip().lower()
+                except NoOneToAsk:
+                    answer = ""
+                if self.cancel is not None and self.cancel.is_set():
+                    raise Stopped()
+                if answer.startswith(("raise", "yes")):
+                    broke.raise_limit()
+                elif answer.startswith("no limit"):
+                    broke.root().lift()
+                else:
+                    broke.declined = True
+                    return broke
+            finally:
+                broke.ask_lock.release()
+        return None
 
     @property
     def last_cost(self) -> float:
@@ -1083,7 +1137,7 @@ class Agent:
             return response
 
         # Nothing left to spend before it starts (the flow, or the agent that handed it this task, used it up)
-        spent = self.budget.exceeded()
+        spent = self._used_up()
         if spent is not None:
             return (f"[{self.name} didn't start: the budget of {money(spent.limit)} is used up "
                     f"({money(spent.spent)} spent)]"), False
@@ -1268,7 +1322,7 @@ class Agent:
             if stuck:
                 warn(f"stopped calling tools: it made the same {stuck} call {REPEAT_STOP} times with the same result")
                 break
-            broke = self.budget.exceeded()
+            broke = self._used_up()
             if broke is not None:
                 warn(f"stopped calling tools: spent {money(broke.spent)} of its {money(broke.limit)} budget (max_cost)")
                 break

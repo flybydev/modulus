@@ -83,7 +83,7 @@ def test_budget_replaces_the_flows_limit_and_the_session_cap_stops_new_requests(
     assert c.send("ok now").response == "three"
 
 
-def test_budget_off_lifts_the_flows_limit_and_default_brings_it_back():
+def test_budget_off_lifts_the_flows_limit_and_default_brings_it_back(monkeypatch):
     # Each model call costs $1.55; the flow allows $1 a run, so a second call in one reply is stopped
     from tests.test_cost import call
 
@@ -101,8 +101,10 @@ def test_budget_off_lifts_the_flows_limit_and_default_brings_it_back():
     assert "stopped calling tools" not in out.getvalue()
     c.handle("/budget default")
     assert "the flow's own max_cost" in out.getvalue().strip().splitlines()[-1]
+    # Past the flow's $1, the person is asked; when they say stop, the agent answers with what it has
+    monkeypatch.setattr("sys.stdin", io.StringIO("3\n"))
     c.send("again")
-    # Past the flow's $1, the agent stops calling tools and answers with what it has
+    assert "The budget of the flow f ($1.00) is used up" in out.getvalue()
     assert "stopped calling tools" in out.getvalue()
 
 

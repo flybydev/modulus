@@ -14,7 +14,7 @@ from typing import Any
 from modulus.core.crash import scrub_secrets, scrub_value
 from modulus.core.resources.agent.helpers import HelperHandle, next_helper_id, register_helper
 from modulus.core.resources.agent.loop import MAX_AGENT_DEPTH, WORKSPACE_OVERRIDE, Agent
-from modulus.core.resources.human import steering
+from modulus.core.resources.human import asking_as, steering
 from modulus.core.resources.inbox import current_inbox
 from modulus.core.resources.tool import Tool, ToolSpec
 from modulus.core.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tree
@@ -110,6 +110,7 @@ class AgentTool(Tool):
             agent.on_event = None
         agent.cancel = (getattr(caller, "_effective_cancel", None) or caller.cancel) if caller is not None else None
         agent.depth = depth
+        agent.caller = caller
         agent.chain = (*caller.chain, caller.name) if caller is not None else ()
         # It spends from the caller's budget, and the caller's sees what it spent
         agent.parent_budget = caller.budget if caller is not None else None
@@ -119,7 +120,7 @@ class AgentTool(Tool):
         error = None
         reply: str | None = None
         try:
-            with steering(None):
+            with steering(None), self._working_as(agent, task, caller):
                 if self.isolation == "worktree":
                     reply = self._run_in_worktree(agent, task, remaining)
                 else:
@@ -135,6 +136,11 @@ class AgentTool(Tool):
             if emit:
                 emit({"event": "step_done", **where, "depth": 1, "elapsed": elapsed,
                       "route": None, "next": [], "cost": agent.last_cost or None, **({"error": error} if error else {})})
+
+    def _working_as(self, agent: Agent, task: str, caller: Agent | None):
+        first = next((line.strip() for line in task.splitlines() if line.strip()), "")
+        return asking_as(agent.name, self.name, helper_task=scrub_secrets(first[:160]),
+                         caller=caller.name if caller is not None else None)
 
     def _record_subagent_entry(
         self,
@@ -263,7 +269,8 @@ class AgentTool(Tool):
             try:
                 from modulus.core.resources.human import unattended
 
-                with steering(handle.drain_interjections, handle.steer_now), unattended():
+                with (steering(handle.drain_interjections, handle.steer_now), unattended(),
+                      self._working_as(agent, task, caller)):
                     if self.isolation == "worktree":
                         reply = self._run_in_worktree(agent, task, timeout)
                     else:

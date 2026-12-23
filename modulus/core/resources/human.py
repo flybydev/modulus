@@ -30,7 +30,7 @@ import contextvars
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import Protocol
+from typing import Any, Protocol
 
 # (question, choices or None) -> the answer: one of the choices, or what the person typed instead
 Asker = Callable[[str, list[str] | None], str]
@@ -56,6 +56,12 @@ _unattended: contextvars.ContextVar[bool] = contextvars.ContextVar("modulus_unat
 _unattended_reporter: contextvars.ContextVar[Callable[[str], None] | None] = contextvars.ContextVar(
     "modulus_unattended_reporter", default=None
 )
+
+
+# Who is working, for the questions and events that reach the person: {"agent", "role", ...} (see asking_as)
+_worker: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("modulus_worker", default=None)
+# Why what the question approves is destructive, while it's being asked
+_danger: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_danger", default=None)
 
 
 class NoOneToAsk(Exception):
@@ -112,14 +118,43 @@ def can_ask() -> bool:
     return not _unattended.get() and (_asker.get() is not None or _waiter.get() is not None)
 
 
-def ask_user(question: str, choices: list[str] | None = None) -> str:
+def can_ask_now() -> bool:
+    """Whether a person is watching live, so a question can wait in place (no durable `Waiting`)."""
+    return not _unattended.get() and _asker.get() is not None
+
+
+@contextmanager
+def asking_as(agent: str | None, role: str | None, **more: Any) -> Iterator[None]:
+    """
+    Questions and events from the code inside come from `agent` in `role`: the flow step it runs, or the
+    tool another agent called it by. A helper also has `helper_task` (what it was asked) and `caller`.
+    """
+    token = _worker.set({"agent": agent, "role": role, **more})
+    try:
+        yield
+    finally:
+        _worker.reset(token)
+
+
+def worker_info() -> dict[str, Any]:
+    """Who is working here: `agent` and `role`, and for a helper `helper_task` and `caller` ({} when unknown)."""
+    return dict(_worker.get() or {})
+
+
+def question_info() -> dict[str, Any]:
+    """For an asker: who asks (`worker_info`), and `destructive` with `danger` (why) for what can't be undone."""
+    danger = _danger.get()
+    return {**worker_info(), "destructive": danger is not None, **({"danger": danger} if danger else {})}
+
+
+def ask_user(question: str, choices: list[str] | None = None, danger: str | None = None) -> str:
     """
     Ask the person running this request, and wait for the answer. With `choices`, the answer is
     one of them, unless they typed something else (an explanation, "no, do X instead"), which
     comes back as typed. When no live asker is set but a durable waiter is (a deployment run with
     a sink that defines ask()), sends the question and raises Waiting so the run checkpoints and
     stops until the answer arrives. Raises NoOneToAsk when no one is there (or Unattended in
-    automatic turns).
+    automatic turns). `danger` says why the action it approves is destructive, which marks the question.
     """
     if _unattended.get():
         report_unattended(question)
@@ -129,9 +164,11 @@ def ask_user(question: str, choices: list[str] | None = None) -> str:
         hooks = _pause_hooks.get()
         for hook in hooks:
             hook.pause()
+        token = _danger.set(danger)
         try:
             return asker(question, list(choices) if choices else None)
         finally:
+            _danger.reset(token)
             for hook in reversed(hooks):
                 hook.resume()
     waiter = _waiter.get()

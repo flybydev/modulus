@@ -38,7 +38,7 @@ def main(ctx: typer.Context,
     if ctx.invoked_subcommand in ("skill", "update"):
         ctx.obj = project
         return
-    if ctx.invoked_subcommand in ("code", "attach", "events", "answer", "guide"):
+    if ctx.invoked_subcommand in ("code", "attach", "events", "answer", "send", "guide"):
         return
     if ctx.invoked_subcommand is None:
         # `modulus` with no subcommand is an alias for `modulus run code` in the home project
@@ -98,6 +98,16 @@ def events(session: str | None = typer.Argument(None, help="Session id or prefix
            list_only: bool = typer.Option(False, "--list", help="Print the live sessions as JSON lines and exit")) -> None:
     """Print a live chat session's events as JSON lines, for programs that supervise it."""
     code = commands.events(session, output=output, transcripts=transcripts, list_only=list_only)
+    if code:
+        raise typer.Exit(code)
+
+
+@app.command()
+def send(session: str = typer.Argument(..., help="Session id or prefix"),
+         text: str = typer.Argument(..., help="The message, or a command like '/budget off'"),
+         task: int | None = typer.Option(None, "--task", "-t", help="The task's number (default: the one on screen)")) -> None:
+    """Send a live chat session a message or a command, as if typed there; it never answers an open question."""
+    code = commands.send(session, text, task=task)
     if code:
         raise typer.Exit(code)
 

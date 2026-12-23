@@ -10,11 +10,15 @@ running in Textual's alternate screen with smooth scrolling and resize handling.
 """
 from __future__ import annotations
 
+import contextvars
+import io
 import os
 import threading
 import time
 import uuid
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from rich.console import Console, Group
@@ -115,6 +119,23 @@ class _SelectableRichLog(RichLog):
         return line
 
 
+# What a command prints, kept as text too for a program that sent it (`modulus send`)
+_captured: contextvars.ContextVar[list[io.StringIO] | None] = contextvars.ContextVar("modulus_captured", default=None)
+
+
+@contextmanager
+def capture_output() -> Iterator[io.StringIO]:
+    """Also collect, as plain text, what the code inside prints to the chat's console."""
+    buf = io.StringIO()
+    held = [buf]
+    token = _captured.set(held)
+    try:
+        yield buf
+    finally:
+        held.clear()    # a task the command started has a copy of this context: it stops collecting
+        _captured.reset(token)
+
+
 class _TextualConsoleProxy:
     """Routes TerminalChat.console.print() into Textual's RichLog transcript."""
 
@@ -168,6 +189,8 @@ class _TextualConsoleProxy:
             renderable = Text.assemble(*parts)
             if style:
                 renderable.stylize(style)
+        for captured in _captured.get() or []:
+            Console(file=captured, force_terminal=False, color_system=None, width=200).print(renderable)
         self._app.write_transcript(renderable)
 
     def clear(self) -> None:
@@ -571,10 +594,13 @@ class ModulusTerminalApp(App[bool]):
             except Exception:
                 pass
 
-    @staticmethod
-    def _question_info(asked: dict[str, Any], task_id: int | None) -> dict[str, Any]:
+    def _question_info(self, asked: dict[str, Any], task_id: int | None) -> dict[str, Any]:
+        chat = getattr(self, "chat", None)
+        task = chat.tasks.tasks.get(task_id) if chat is not None and task_id is not None else None
         return {"id": asked.get("id"), "task_id": task_id, "question": asked.get("question", ""),
-                "choices": asked.get("choices"), "kind": question_kind(asked.get("choices"))}
+                "choices": asked.get("choices"), "kind": question_kind(asked.get("choices")),
+                "task_title": task.title if task is not None else "", "agent": None, "role": None,
+                "destructive": False, **(asked.get("from") or {})}
 
     def pending_question_infos(self) -> list[dict[str, Any]]:
         """Unanswered questions of every task, for the attach snapshot."""
@@ -847,7 +873,12 @@ class ModulusTerminalApp(App[bool]):
         lines: list[Any] = [self._fit_question(q, tail_lines)] + tail_lines
         with self._question_lock:
             waiting = len(self._question_queue)
-        title = f"Question (1 of {waiting + 1})" if waiting else "Question"
+        who = asked.get("from") or {}
+        title = "Destructive command" if who.get("destructive") else "Question"
+        if who.get("agent"):
+            title += f" from {who['agent']}" + (f" ({who['role']})" if who.get("caller") else "")
+        if waiting:
+            title += f" (1 of {waiting + 1})"
         return Panel(Group(*lines), border_style=ACCENT, title=title, padding=(0, 1))
 
     def _render_idle_bottom(self) -> Any:

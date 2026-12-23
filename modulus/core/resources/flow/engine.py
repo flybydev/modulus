@@ -47,7 +47,6 @@ from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.reply import current_reply_to
 from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
-from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.flow.graph import (
     back_edges,
     edge_targets,
@@ -56,7 +55,7 @@ from modulus.core.resources.flow.graph import (
     take_edges,
 )
 from modulus.core.resources.flow.routing import pick_route, route_prompt
-from modulus.core.resources.human import Waiting, replaying
+from modulus.core.resources.human import Waiting, asking_as, replaying
 from modulus.core.worktree import _flow_worktree, in_flow_worktree
 
 MAX_STEP_RUNS = 200
@@ -220,7 +219,7 @@ class Flow:
                   budget: Budget | None = None, max_cost: float | None = None) -> FlowResult:
         query = query if query is not None else input_text
         limit = self.config.params.get("max_cost") if max_cost is None else max_cost
-        budget = Budget(None if limit == NO_LIMIT else limit, budget)
+        budget = Budget(limit, budget, owner=f"the flow {self.name}")
         self.last_budget = budget
         emit = on_event or (lambda event: None)
         if not self.starts:
@@ -328,7 +327,7 @@ class Flow:
                 # already paid for, or a function, still runs
                 if step.is_agent or step.is_flow:
                     check_step_budget(name)
-                with lock_cm:
+                with lock_cm, asking_as(where["agent"], name):
                     while True:
                         attempts += 1
                         try:

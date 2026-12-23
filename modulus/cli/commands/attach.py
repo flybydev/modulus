@@ -63,8 +63,8 @@ def attach(session: str | None = None, ask: Callable[[str], str] = input, intera
     return True
 
 
-# `modulus events` and `modulus answer` are attach for programs: a supervising agent reads the
-# session's events as JSON lines and answers a question by its id, instead of reading the terminal
+# `modulus events`, `modulus answer` and `modulus send` are attach for programs: a supervising agent reads the
+# session's events as JSON lines, answers a question by its id and sends messages, instead of reading the terminal
 # and typing into it (which races whatever the screen shows next).
 
 def _print_json(payload: dict, out: TextIO | None = None) -> None:
@@ -173,5 +173,28 @@ def answer_question(session: str, question_id: str | None = None, text: str | No
             result["error"] = "someone else answered it first"
         _print_json(result)
         return 0 if accepted else 1
+    finally:
+        conn.close()
+
+
+def send(session: str, text: str, task: int | None = None) -> int:
+    """Send a session a message, or a command like /budget off, as the person's own; prints JSON; the exit code."""
+    entry, code = _pick_live_session(session)
+    if entry is None:
+        return code
+    try:
+        conn = AttachConnection(str(entry["session_id"]), interactive=True)
+    except OSError as exc:
+        typer.echo(f"Could not attach: {exc}")
+        return 1
+    try:
+        target = task if task is not None else int(conn.snapshot.get("focused") or 1)
+        try:
+            done = conn.send_and_wait(target, text)
+        except OSError as exc:
+            _print_json({"task": target, "accepted": False, "error": str(exc)})
+            return 1
+        _print_json({"task": target, "accepted": True, **done})
+        return 0
     finally:
         conn.close()

@@ -23,8 +23,9 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
+from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.attachments import ImageStore, with_images
-from modulus.core.resources.human import asking, steering
+from modulus.core.resources.human import asking, steering, worker_info
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.ask import AskMixin
@@ -457,12 +458,17 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
     ATTACH_COMMANDS = frozenset({"/new", "/compact", "/undo", "/rewind", "/budget", "/watchers",
                                  "/cost", "/profile", "/hooks", "/parallel"})
 
-    def deliver_attached_input(self, task_id: int, text: str) -> None:
-        """Input typed in an attached viewer: the person's own input (not session data), marked as attached.
+    # The ones that only read or set what the chat holds: they run at once, while a request runs too
+    LIVE_COMMANDS = frozenset({"/budget", "/cost", "/watchers", "/hooks", "/profile", "/parallel"})
 
-        Only plain text and an allow-list of commands are accepted; stop is `/parallel stop #id`.
+    def deliver_attached_input(self, task_id: int, text: str) -> dict[str, Any]:
+        """Input from an attached viewer or `modulus send`: the person's own input (not session data), marked as attached.
+
+        Only plain text and an allow-list of commands are accepted; stop is `/parallel stop #id`. It never
+        answers an open question: a message for a busy task waits its turn. Returns `queued` (it waits), and
+        `output` for a command that ran at once.
         """
-        from modulus.core.resources.runtime.terminal.textual_app import AttachedText
+        from modulus.core.resources.runtime.terminal.textual_app import AttachedText, capture_output
 
         app = self._textual_app
         text = text.strip()
@@ -472,24 +478,33 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             raise ValueError("shell escapes are not allowed from an attached viewer")
         if text.startswith("/") and text.split()[0].lower() not in self.ATTACH_COMMANDS:
             raise ValueError(f"command not allowed from an attached viewer: {text.split()[0]}")
-        is_command = text.startswith("/")
+        if text.startswith("/") and text.split()[0].lower() in self.LIVE_COMMANDS:
+            with self._input_lock:
+                task = self.tasks.tasks.get(task_id)
+            if task is None:
+                raise ValueError(f"unknown task #{task_id}")
+            _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
+            with capture_output() as printed:
+                self.handle(text, task=task)
+            return {"queued": False, "output": printed.getvalue().strip()}
         with self._input_lock:
             task = self.tasks.tasks.get(task_id)
             if task is None:
                 raise ValueError(f"unknown task #{task_id}")
             busy = task.id in app._busy_tasks or task.status in ("running", "waiting")
-            if busy and not is_command:
+            if busy:
                 task.queued.append(AttachedText(text))
-            elif not busy:
+            else:
                 # Claim the task in the same block that saw it idle, so a second dispatch can't slip in.
                 app._busy_tasks.add(task.id)
-        if busy and not is_command:
+        if busy:
             hook = self._on_inbox_deliver
             if hook is not None:
                 hook(task)
-            return
+            return {"queued": True}
         _TaskConsole(self, task).print(app._format_queued_transcript(AttachedText(text)))
         app._dispatch_text(text, task=task)
+        return {"queued": False}
 
     def _session_bus_tasks(self) -> list[dict[str, Any]]:
         with self._input_lock:
@@ -589,7 +604,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
-        from modulus.core.resources.human import NoOneToAsk
+        from modulus.core.resources.human import NoOneToAsk, question_info
 
         app = self._textual_app
 
@@ -603,6 +618,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 "answer": None,
                 "done": threading.Event(),
                 "task_id": task.id,
+                "from": question_info(),
             }
             with self._input_lock:
                 prev_status = task.status
@@ -734,6 +750,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             rem = auto_inbox.remaining_auto_cost()
             if rem is not None:
                 event.max_cost = rem if event.max_cost is None else min(event.max_cost, rem)
+                # Above the chat's own budget, so /budget off while it runs doesn't lift this one
+                event.budget.parent = Budget(rem, owner="automatic work")
 
         reporter = self._make_unattended_reporter(task, task_console)
         auto_ctx = unattended() if is_auto_turn else nullcontext()
@@ -785,7 +803,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
         def on_event(ev: dict[str, Any]) -> None:
             activity.on_event(ev)
-            self.publish_attach({"type": "event", "task": task.id, "event": ev})
+            who = {"task_title": task.title, **worker_info()} if ev.get("event") in ("tool", "tool_done") else {}
+            self.publish_attach({"type": "event", "task": task.id, **who, "event": ev})
             kind = ev.get("event")
             if kind == "tool":
                 name = ev.get("name") or ev.get("tool") or "tool"
@@ -866,9 +885,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
     def _limit(self, event, console=None) -> bool:
         """Put this chat's limits on a request. False (and why) when the session's budget is used up."""
-        from modulus.core.resources.agent import Budget
-
         out = console or self.console
+        left = None
         if self.session_limit is not None:
             with self._input_lock:
                 left = self.session_limit - self.spent["cost"]
@@ -878,9 +896,15 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                                f"or /budget session off", style="yellow"))
                 out.print()
                 return False
-            event.budget = Budget(left)
+        event.budget = Budget(left, owner="this chat", step=self.session_limit, on_raise=self._raise_session_limit)
         event.max_cost = self.request_limit
         return True
+
+    def _raise_session_limit(self, added: float) -> None:
+        """The person raised the chat's budget in the middle of a request: it holds for the next ones too."""
+        with self._input_lock:
+            if self.session_limit is not None:
+                self.session_limit += added
 
     def _count(self, activity: "Activity", task: Task | None = None) -> None:
         with self._input_lock:

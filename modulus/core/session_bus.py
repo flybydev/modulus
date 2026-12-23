@@ -25,6 +25,7 @@ import json
 import os
 import queue
 import re
+import secrets
 import select
 import socket
 import stat
@@ -202,7 +203,7 @@ class SessionBusServer:
         max_bytes: int = MAX_MESSAGE_BYTES,
         snapshot: Callable[[], dict[str, Any]] | None = None,
         attach_queue_size: int = ATTACH_QUEUE_SIZE,
-        on_input: Callable[[int, str], None] | None = None,
+        on_input: Callable[[int, str], dict[str, Any] | None] | None = None,
         on_answer: Callable[[str, str], bool] | None = None,
     ) -> None:
         self._on_input = on_input
@@ -360,15 +361,17 @@ class SessionBusServer:
                 task = req.get("task")
                 if not isinstance(task, int) or isinstance(task, bool) or self._on_input is None:
                     return {"type": "error", "error": "invalid input request"}
-                self._on_input(task, text)
-                return None
+                done = self._on_input(task, text)
+                if not req.get("ack"):
+                    return None
+                return {"type": "input_result", "ack": req["ack"], "task": task, "accepted": True, **(done or {})}
             if kind == "answer":
                 qid = req.get("id")
                 if not isinstance(qid, str) or self._on_answer is None:
                     return {"type": "error", "error": "invalid answer request"}
                 return {"type": "answer_result", "id": qid, "accepted": bool(self._on_answer(qid, text))}
         except Exception as exc:
-            return {"type": "error", "error": str(exc)}
+            return {"type": "error", "error": str(exc), **({"ack": req["ack"]} if req.get("ack") else {})}
         return {"type": "error", "error": f"unknown request type: {kind!r}"}
 
     def _serve_attach(self, conn: socket.socket, interactive: bool = False) -> None:
@@ -706,6 +709,25 @@ class AttachConnection:
     def send_input(self, task_id: int, text: str) -> None:
         """Type `text` into a task as the person's own input (plain text or an allowed command)."""
         self._send({"type": "input", "task": task_id, "text": text})
+
+    def send_and_wait(self, task_id: int, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS) -> dict[str, Any]:
+        """Send `text` to a task and wait for the session to take it: {"queued", "output"?}. OSError if it doesn't."""
+        ack = secrets.token_hex(8)
+        self._send({"type": "input", "task": task_id, "text": text, "ack": ack})
+        self._sock.settimeout(timeout)
+        try:
+            while (msg := self._read_line()) is not None:
+                if msg.get("ack") == ack:
+                    if msg.get("type") == "error":
+                        raise OSError(str(msg.get("error") or "the session refused the message"))
+                    return {k: v for k, v in msg.items() if k in ("queued", "output")}
+                if msg.get("type") == "closed":
+                    break
+        except TimeoutError as exc:
+            raise OSError("the session did not confirm the message in time") from exc
+        finally:
+            self._sock.settimeout(None)
+        raise OSError("the session closed the connection")
 
     def answer(self, question_id: str, text: str) -> None:
         """Answer a pending question; an `answer_result` message says whether this answer won."""

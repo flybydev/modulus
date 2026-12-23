@@ -7,9 +7,12 @@ through its session socket, without reading or typing into its terminal."""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +26,13 @@ from modulus.core.session_bus import SessionBusServer
 
 APPROVAL = {"id": "q1", "task_id": 1, "question": "Run this command?\n$ rm -rf build",
             "choices": ["Yes", "Yes, and always allow", "No"], "kind": "approval"}
+
+
+@pytest.fixture
+def short_home() -> Iterator[Path]:
+    """Short temp directory so AF_UNIX socket paths stay under macOS's 104-byte limit."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="mev-") as d:
+        yield Path(d)
 
 
 class FakeSession:
@@ -240,3 +250,106 @@ def test_a_live_chat_streams_the_question_kind_and_task_done(tmp_path: Path, mon
     assert any(m.get("type") == "question_answered" for m in seen)
     done = seen[-1]
     assert done["type"] == "task_done" and done["status"] == "done" and done["result"] == "you said Yes"
+
+
+# --- modulus send, and who is asking ---
+
+
+def _send_from_a_program(name: str, *args: str) -> Any:
+    return _invoke(["send", name, *args])
+
+
+def _asking_chat(ask, answers: list[str], sent: list[str]):
+    from tests.test_session_bus import make_chat
+
+    def responder(text: str) -> str:
+        sent.append(text)
+        if text == "work":
+            answers.append(ask())
+        return "ok"
+    return make_chat(responder=responder)
+
+
+def test_send_waits_its_turn_and_never_answers_an_open_question(short_home: Path, monkeypatch: pytest.MonkeyPatch):
+    from modulus.core.resources.human import ask_user, asking_as
+    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from tests.test_session_bus import _attach_live, _wait_for
+
+    answers: list[str] = []
+    sent: list[str] = []
+
+    def ask() -> str:
+        with asking_as("code_worker", "delegate", helper_task="Fix the parser", caller="code"):
+            return ask_user("Run this command?\n\n  $ rm -rf build", ["yes", "no"], danger="deletes files (rm)")
+    chat = _asking_chat(ask, answers, sent)
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    _attach_live(chat, short_home, monkeypatch, "live-send-1")
+
+    async def _run() -> None:
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            app._dispatch_text("work")
+            task = chat.tasks.current
+            assert await _wait_for(lambda: task.questions)
+            result = await asyncio.to_thread(_send_from_a_program, "live-send-1", "yes")
+            assert result.exit_code == 0, result.output
+            assert _lines(result.output) == [{"task": 1, "accepted": True, "queued": True}]
+            assert not answers and task.questions
+
+            # A command runs at once, and says what it printed
+            result = await asyncio.to_thread(_send_from_a_program, "live-send-1", "/budget off", "--task", "1")
+            line = _lines(result.output)[0]
+            assert line["queued"] is False and "Each reply may cost any amount" in line["output"]
+            assert not answers and task.questions
+
+            listed = await asyncio.to_thread(_invoke, ["answer", "live-send-1"])
+            asked = _lines(listed.output)[0]
+            assert {k: asked[k] for k in ("agent", "role", "helper_task", "caller", "destructive", "danger", "kind")} == {
+                "agent": "code_worker", "role": "delegate", "helper_task": "Fix the parser", "caller": "code",
+                "destructive": True, "danger": "deletes files (rm)", "kind": "approval"}
+            assert asked["task_title"] == task.title and asked["task_title"]
+
+            await asyncio.to_thread(_invoke, ["answer", "live-send-1", asked["id"], "no"])
+            assert await _wait_for(lambda: answers == ["no"])
+            assert await _wait_for(lambda: sent == ["work", "yes"])   # then the message, as the next request
+    asyncio.run(_run())
+
+
+def test_send_reports_what_the_session_refuses(short_home: Path, monkeypatch: pytest.MonkeyPatch):
+    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from tests.test_session_bus import _attach_live, make_chat
+
+    chat = make_chat()
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    _attach_live(chat, short_home, monkeypatch, "live-send-2")
+
+    async def _run() -> None:
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            for args, error in ((("/quit",), "not allowed"), (("hi", "--task", "9"), "unknown task")):
+                result = await asyncio.to_thread(_send_from_a_program, "live-send-2", *args)
+                line = _lines(result.output)[0]
+                assert result.exit_code == 1 and line["accepted"] is False and error in line["error"]
+    asyncio.run(_run())
+    assert _send_from_a_program("nope", "hi").exit_code == 1
+
+
+def test_tool_events_say_which_agent_and_task(short_home: Path, monkeypatch: pytest.MonkeyPatch):
+    from modulus.core.models import FlowConfig, StepConfig
+    from modulus.core.resources.agent import Agent, AgentTool
+    from modulus.core.resources.flow import Flow
+    from modulus.core.resources.human import worker_info
+    from modulus.core.resources.tool import Function
+    from tests.fakes import ScriptedLLM, tool_call
+
+    seen: list[dict[str, Any]] = []
+    look = Function("look", lambda: seen.append(worker_info()) or "seen")
+    helper = Agent("code_worker", ScriptedLLM(tool_call("look"), "done"), tools={"look": look})
+    delegate = AgentTool("delegate", "code_worker")
+    delegate.agent = helper
+    lead = Agent("code", ScriptedLLM(tool_call("look"), tool_call("delegate", task="Fix the parser\nin a.py"), "ok"),
+                 tools={"look": look, "delegate": delegate})
+    flow = Flow(FlowConfig(name="f", steps={"lead": StepConfig("lead", "code")}), {"code": lead})
+    flow.run("go")
+    assert seen == [{"agent": "code", "role": "lead"},
+                    {"agent": "code_worker", "role": "delegate", "helper_task": "Fix the parser", "caller": "code"}]

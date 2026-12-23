@@ -562,10 +562,15 @@ class CommandsMixin:
             elif args and args[0].lower() in ("default", "reset"):
                 self.request_limit = None
             elif args and args[0].lower() in ("off", "none", "0"):
-                # Off is off: no cap on a reply (not even the flow's max_cost) and none on the chat.
-                # Agents' own max_cost and the project's monthly [budget] still apply.
+                # Off is off: no cap on a reply (not the flows' max_cost, nor their agents') and none on the
+                # chat, for replies that are running too. AUTO_MAX_COST and the monthly [budget] still apply.
                 self.request_limit = NO_LIMIT
                 self.session_limit = None
+                with self._input_lock:
+                    running = [t.event for t in self.tasks.tasks.values() if t.event is not None]
+                for event in running:
+                    if event.budget is not None:
+                        event.budget.lift()
             elif args:
                 self.request_limit = amount(args[0])
         except ValueError:
@@ -582,6 +587,15 @@ class CommandsMixin:
                    if self.session_limit is not None else f"no limit ({money(self.spent['cost'])} spent so far)")
         self.console.print(Text.assemble(("  Each reply may cost ", "dim"), (per, "bold"), (" · this chat: ", "dim"),
                                          (session, "bold")))
+        if self.request_limit == NO_LIMIT:
+            from modulus.core.budget import load_budget_config
+            monthly = load_budget_config(getattr(self.deployment, "root", None))
+            auto = self._auto_limits()[1]
+            caps = [*([f"automatic turns' AUTO_MAX_COST ({money(auto)})"] if auto > 0 else []),
+                    *([f"the project's monthly [budget] ({money(monthly.monthly)})"] if monthly else [])]
+            if caps:
+                self.console.print(Text(f"  Lifted for every flow and agent. Still in force: {', '.join(caps)}",
+                                        style="dim"))
 
     def _notes_memories(self) -> list[NotesMemory]:
         """Return unique NotesMemory instances across the deployment (deduplicated by resolved folder)."""

@@ -3,12 +3,16 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """What model calls cost: prices, cost per call and per step, and budgets (max_cost) that stop a request."""
+from types import SimpleNamespace
+
 import pytest
 
 from modulus.core.models import FlowConfig, StepConfig
 from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent, AgentTool, Budget
+from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.flow import Flow
+from modulus.core.resources.human import asking
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.llm.prices import cost, money, price_for
 from modulus.core.resources.tool import Function
@@ -221,3 +225,94 @@ def test_monthly_budget_notify_falls_back_to_stderr_without_sink(tmp_path, capsy
     dep._notify_sinks([], None, "Monthly budget is spent.")
     err = capsys.readouterr().err
     assert "[modulus] warning: Monthly budget is spent." in err
+
+
+def _lead_and_worker(worker_calls, worker_cap, lead_cap=None):
+    look = {"look": Function("look", lambda: "seen")}
+    worker = Agent("worker", PricedLLM(*[call()] * worker_calls, "worked"), tools=look, max_cost=worker_cap, max_iter=20)
+    tool = AgentTool("delegate", "worker")
+    tool.agent = worker
+    lead = Agent("lead", PricedLLM(LLMResponse(text="", tool_calls=[ToolCall("1", "delegate", {"task": "t"})]), "finished"),
+                 tools={"delegate": tool}, max_cost=lead_cap)
+    return lead, worker
+
+
+def test_a_lifted_budget_lifts_every_cap_under_it_but_none_above():
+    top = Budget(5.0)
+    lifted = Budget(NO_LIMIT, top)
+    under = Budget(1.0, lifted)
+    under.charge(2.0)
+    assert under.exceeded() is None and under.has_limit()
+    under.charge(4.0)
+    assert under.exceeded() is top
+    assert not Budget(1.0, Budget(NO_LIMIT)).has_limit()
+
+
+def test_lifting_a_running_request_lifts_the_agents_caps_too():
+    lead, _ = _lead_and_worker(3, 1.0, lead_cap=1.0)
+    lead.parent_budget = Budget(NO_LIMIT)
+    assert lead.message("go") == "finished"
+    assert not lead.last_warnings and lead.last_cost == pytest.approx(1.55 * 6)
+
+
+def test_a_used_up_cap_asks_and_a_raise_carries_on():
+    lead, _ = _lead_and_worker(3, 2.0)
+    asked = []
+
+    def person(question, choices):
+        asked.append((question, choices))
+        return choices[0]
+    with asking(person):
+        assert lead.message("go") == "finished"
+    # $3.10 passes the worker's $2: raised to $5.10, which its fourth call ($6.20) only passes with the answer
+    assert len(asked) == 1
+    assert "The budget of the agent worker ($2.00) is used up: $3.10 spent" in asked[0][0]
+    assert asked[0][1] == ["Raise it by $2.00", "No limit for this request", "Stop here"]
+
+
+def test_a_used_up_cap_can_be_dropped_or_kept():
+    lead, _ = _lead_and_worker(6, 1.0)
+    asked = []
+    with asking(lambda q, c: asked.append(q) or c[1]):
+        assert lead.message("go") == "finished"
+    assert len(asked) == 1
+
+    lead, worker = _lead_and_worker(6, 1.0)
+    asked.clear()
+    with asking(lambda q, c: asked.append(q) or c[2]):
+        lead.message("go")
+    # Told to wrap up after its first call: its second is the answer
+    assert len(asked) == 1 and len(worker.llm.messages) == 2
+
+
+def test_an_agent_that_cant_start_asks_first():
+    agent = Agent("a", PricedLLM("done"))
+    agent.parent_budget = Budget(1.0, owner="the flow f")
+    agent.parent_budget.charge(1.0)
+    with asking(lambda q, c: c[0]):
+        assert agent.message("go") == "done"
+    agent = Agent("a", PricedLLM("done"))
+    agent.parent_budget = Budget(1.0)
+    agent.parent_budget.charge(1.0)
+    assert "didn't start" in agent.message("go")
+
+
+def test_raising_the_chats_budget_adds_its_whole_size_and_lasts():
+    from tests.test_session_bus import make_chat
+
+    chat = make_chat()
+    chat.session_limit, chat.spent["cost"] = 10.0, 9.99
+    event = SimpleNamespace(budget=None, max_cost=None)
+    assert chat._limit(event)
+    event.budget.charge(0.5)
+    event.budget.raise_limit()
+    assert event.budget.limit == pytest.approx(10.5)
+    chat.spent["cost"] += 0.5
+    # What's left for the next message is what this one could still have spent
+    assert chat.session_limit - chat.spent["cost"] == pytest.approx(10.0)
+
+
+def test_raising_a_limit_of_nothing_allows_something():
+    budget = Budget(0.0)
+    budget.raise_limit()
+    assert budget.exceeded() is None
