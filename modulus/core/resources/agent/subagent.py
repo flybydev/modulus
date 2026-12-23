@@ -19,6 +19,20 @@ from modulus.core.resources.inbox import current_inbox
 from modulus.core.resources.tool import Tool, ToolSpec
 from modulus.core.worktree import _WORKTREE_APPLY_LOCK, _snapshot_working_tree
 
+# Folders tools fill on their own (caches, environments): not the helper's work, so not worth reporting
+_NOISE = ("__pycache__/", ".pytest_cache/", ".ruff_cache/", ".mypy_cache/", "node_modules/", ".venv/", "venv/")
+
+
+def _ignored_files(folder: str, timeout: float) -> list[str]:
+    """Files git ignores in a worktree, caches and environments left out."""
+    try:
+        out = subprocess.run(["git", "-C", folder, "status", "--porcelain", "--ignored", "--untracked-files=all"],
+                             capture_output=True, text=True, timeout=timeout).stdout
+    except subprocess.TimeoutExpired:
+        return []
+    names = [line[3:] for line in out.splitlines() if line.startswith("!! ")]
+    return [n for n in names if not any(part in f"/{n}" for part in (f"/{x}" for x in _NOISE))]
+
 
 class AgentTool(Tool):
     """
@@ -194,6 +208,7 @@ class AgentTool(Tool):
         token = WORKSPACE_OVERRIDE.set(wt_dir)
         diff_bytes = b""
         changed_files: list[str] = []
+        ignored: list[str] = []
         try:
             reply = agent.message(task, save=False, timeout=remaining)
             subprocess.run(["git", "-C", wt_dir, "add", "-N", "."],
@@ -204,6 +219,8 @@ class AgentTool(Tool):
                                    capture_output=True, text=True, timeout=git_timeout).stdout.strip()
             if names:
                 changed_files = [line for line in names.splitlines() if line.strip()]
+            # The snapshot holds no ignored files, so any there now were written by the helper, and are lost
+            ignored = _ignored_files(wt_dir, git_timeout)
         finally:
             WORKSPACE_OVERRIDE.reset(token)
             try:
@@ -212,14 +229,17 @@ class AgentTool(Tool):
             except subprocess.TimeoutExpired:
                 pass
             shutil.rmtree(wt_dir, ignore_errors=True)
+        lost = (f"\n[files it wrote that git ignores were not applied: {', '.join(ignored[:10])}"
+                f"{f' and {len(ignored) - 10} more' if len(ignored) > 10 else ''}]") if ignored else ""
         if not diff_bytes.strip():
-            return reply
+            # Said plainly, so the caller doesn't take the helper's "done" for changes in the workspace
+            return f"{reply}\n\n[no changes reached the workspace: the helper changed no tracked or new files]{lost}"
         with _WORKTREE_APPLY_LOCK:
             applied = subprocess.run(["git", "-C", repo_root, "apply", "--binary"],
                                      input=diff_bytes, capture_output=True, timeout=git_timeout)
         if applied.returncode == 0:
             files_note = ", ".join(changed_files) if changed_files else "workspace"
-            return f"{reply}\n\n[worktree changes applied: {files_note}]"
+            return f"{reply}\n\n[worktree changes applied: {files_note}]{lost}"
         err = (applied.stderr or applied.stdout).decode("utf-8", errors="replace").strip()
         diff_text = diff_bytes.decode("utf-8", errors="replace").strip()
         return f"{reply}\n\n[worktree patch failed to apply: {err}]\n```diff\n{diff_text}\n```"

@@ -553,3 +553,38 @@ def test_background_helper_costs_land_in_caller_budget():
     helper_result(hid, wait=5.0)
     assert lead.budget is not None
     assert abs(lead.budget.spent - 4.0) < 1e-6
+
+
+def test_a_worktree_helper_says_plainly_when_nothing_reached_the_workspace(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    from modulus.core.resources.tool import Function
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"]):
+        subprocess.run(["git", "-C", str(repo), *args], check=True)
+    (repo / ".gitignore").write_text("build/\n*.log\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+
+    def write(filename: str) -> str:
+        path = Path(WORKSPACE_OVERRIDE.get()) / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x\n")
+        return f"wrote {filename}"
+
+    worker = Agent("worker", ScriptedLLM(tool_call("write", filename="build/out.bin"),
+                                         tool_call("write", filename="run.log"), "All done, files written"),
+                   tools={"write": Function("write", write)})
+    tool = AgentTool("delegate", "worker", isolation="worktree")
+    tool.agent = worker
+    lead = Agent("lead", ScriptedLLM(tool_call("delegate", task="build it"), "ok"), tools={"delegate": tool})
+    lead.message("go")
+    result = lead.last_tool_calls[0].result
+    assert "[no changes reached the workspace" in result
+    assert "build/out.bin" in result and "run.log" in result and "git ignores" in result
+    assert not (repo / "build").exists()
