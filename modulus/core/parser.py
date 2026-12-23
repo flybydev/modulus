@@ -361,7 +361,7 @@ class TomlParser:
                 # Flow files before 0.23 called their nodes steps
                 first = next(iter(blocks), "<name>") if isinstance(blocks, dict) else "<name>"
                 raise ValueError(f"[step.{first}] blocks are now [node.{first}] (Modulus 0.23): run "
-                                 f"`modulus migrate`, or see MIGRATION.md")
+                                 f"`modulus migrate`")
             elif section != "flow":
                 _warn_unknown(section, ("flow", "node"), path)
 

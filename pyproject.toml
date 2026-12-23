@@ -81,7 +81,7 @@ exclude = [
     # Its code_tools imports resolve only at run time via sys.path
     "modulus/templates/home/functions",
     "nodes/code/functions",
-    # Deferred areas (tracked in ISSUES.md under Pyright excludes)
+    # Deferred areas
     "modulus/core/resources/runtime/terminal",
     "modulus/core/resources/runtime/fastapi_runtime.py",
     "modulus/core/resources/agent/loop.py",

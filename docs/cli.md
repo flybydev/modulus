@@ -15,7 +15,7 @@ Every command works on the project in the current folder when it has a `modulus.
 | `modulus remove <name>` | Remove an installed pack from `packs/<name>/`, `[packs]` in `modulus.toml`, and `modulus.lock`. |
 | `modulus pack setup <name>` | Run an installed pack's setup hook (`packs/<name>/setup.py`'s `setup(project, log)`). |
 | `modulus show` | List the project's agents and flows. |
-| `modulus migrate` | Move a project made for Modulus 0.22 or earlier to 0.23: turn deployments into flows with triggers and replies, `[step.*]` blocks into `[node.*]`, and the old node kinds and eval keys into the new ones. `--check` only says what it would change. See [MIGRATION.md](../MIGRATION.md). |
+| `modulus migrate` | Move a project made for Modulus 0.22 or earlier to 0.23: turn deployments into flows with triggers and replies, `[step.*]` blocks into `[node.*]`, and the old node kinds and eval keys into the new ones. `--check` only says what it would change. |
 
 ## Running
 

@@ -22,25 +22,24 @@ skills/<name>/SKILL.md  # Reusable instruction packs agents can load on demand
 ## Common CLI Commands
 
 - `modulus update` — Refresh the built-in templates in `~/.modulus` (`modulus example <dir>` creates a new example project).
-- `modulus setup` — Interactive wizard to configure LLM providers and credentials.
+- `modulus flow --setup` — Ask the setup questions again: LLM providers, credentials and models.
 - `modulus verify` — Validate project TOML files, references, and provider settings.
 - `modulus run [flow]` — Run a flow's triggers (terminal chat, HTTP server), or one request with `-p`.
 - `modulus flow` — Launch the built-in Modulus Flow assistant to design or edit Modulus projects.
 - `modulus` — Launch the built-in coding agent in the current git repository.
 - `modulus config [flow]` — Edit a flow and its agents as node graphs.
 - `modulus eval` — Run evaluations defined in the project.
-- `modulus doctor` — Diagnose environment, provider credentials, and setup issues.
 
 ## Configuration & Providers
 
 - Settings and secrets live in `modulus.toml` under `[vars]` (or in environment variables).
 - Reference variables in agent/provider configs with `@var:NAME` or `@env:NAME`.
-- Supported providers include `anthropic`, `openai`, `gemini`, `ollama`, `grok`, and `vertexai`.
+- Supported providers are `anthropic`, `anthropic-vertex`, `openai`, `gemini`, `vertex`, `ollama`, and `vllm`.
 - `modulus update` updates built-in `flow` and `code` files in `~/.modulus` while preserving your `modulus.toml` settings.
 
 ## Getting Started (For Users & Agents)
 
-1. Run `modulus doctor` or `modulus verify` to check the current setup and any missing credentials.
+1. Run `modulus verify` to check the current setup and any missing credentials.
 2. Inspect `modulus.toml` to see configured `[vars]` and model pricing.
 3. Browse `agents/` and `flows/` to see how workflows are wired together.
 4. Run `modulus run <flow>` to serve a flow with triggers, or `modulus` / `modulus flow` for interactive assistance.

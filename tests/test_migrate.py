@@ -254,4 +254,4 @@ def test_the_command_prints_what_it_did(project, capsys):
     from modulus.cli.commands.migrate import migrate
     assert migrate(".") is True
     out = capsys.readouterr().out
-    assert "flows/main.toml" in out and "MIGRATION.md" in out
+    assert "flows/main.toml" in out and "modulus verify" in out

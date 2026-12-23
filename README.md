@@ -352,7 +352,7 @@ Follow-ups build on what it made ("now give it a chat page too"), and everything
 | [The editor](docs/editor.md) | Editing projects as node graphs, the Test pane, shortcuts. |
 | [Command line](docs/cli.md) | Every command and option. |
 
-Upgrading a project from Modulus 0.22 or earlier? [MIGRATION.md](MIGRATION.md) explains what changed and how to move it. Working on Modulus itself? [AGENTS.md](AGENTS.md) explains how the code is organized, how to test it and the conventions it follows, for people and coding agents alike. [ROADMAP.md](ROADMAP.md) has the open work, with design sketches.
+Upgrading a project from Modulus 0.22 or earlier? Run `modulus migrate --check` to see what would change, then `modulus migrate`. Working on Modulus itself? [AGENTS.md](AGENTS.md) explains how the code is organized, how to test it and the conventions it follows, for people and coding agents alike.
 
 ## Design principles
 
@@ -379,8 +379,6 @@ Upgrading a project from Modulus 0.22 or earlier? [MIGRATION.md](MIGRATION.md) e
 - [x] `modulus` and `modulus flow`, built from all of the above
 - [ ] A repository of nodes and flows to download
 - [ ] More triggers and replies that pull and push data outside Modulus (schedules, webhooks, MQTT)
-
-See [ROADMAP.md](ROADMAP.md) for each open item, with design sketches and where to start in the code.
 
 ## License
 
