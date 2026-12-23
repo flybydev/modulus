@@ -297,3 +297,19 @@ def test_an_unpriced_model_is_one_warning_and_a_local_one_none(tmp_path):
         '[agent]\nllm = "main"\nmax_cost = 1\n[provider.p]\ntype = "vllm"\n[llm.main]\nprovider = "p"\nmodel = "qwen4-35b-a3b"\n')
     problems = [p for p in verify_project(load_project(tmp_path)) if "has no price" in p]
     assert len(problems) == 1 and "claude-imaginary-9" in problems[0] and "and 1 more" in problems[0]
+
+
+def test_an_unpriced_model_warns_but_does_not_stop_a_flow(tmp_path, capsys, monkeypatch):
+    from modulus.cli.commands.run import _problems
+    from modulus.core.project import load_project
+
+    (tmp_path / "modulus.toml").write_text("[vars]\n\n[budget]\nmonthly = 50\n")
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "flows").mkdir()
+    (tmp_path / "agents" / "a.toml").write_text(
+        '[agent]\nllm = "main"\n[provider.p]\ntype = "anthropic"\n[llm.main]\nprovider = "p"\nmodel = "claude-imaginary-9"\n')
+    (tmp_path / "flows" / "f.toml").write_text('[node.a]\nagent = "a"\n')
+    monkeypatch.setattr("modulus.core.live.used_files", lambda project, config: ["agents/a.toml", "flows/f.toml"])
+    project = load_project(tmp_path)
+    assert _problems(project, None, ["f"]) == []
+    assert "has no price" in capsys.readouterr().out

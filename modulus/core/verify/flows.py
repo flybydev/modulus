@@ -375,6 +375,13 @@ def verify_project(project: Project) -> list[str]:
 
 # Providers that run on the person's own machine or network: their calls cost nothing
 LOCAL_PROVIDERS = {"ollama", "vllm"}
+# Problems that are advice rather than errors: the flow still works (budgets count an unpriced model as free)
+ADVISORY = (" has no price, ",)
+
+
+def is_advisory(problem: str) -> bool:
+    """Whether a problem verify reports is advice that shouldn't stop a flow from starting."""
+    return any(mark in problem for mark in ADVISORY)
 
 
 def verify_ollama_online(project: Project) -> list[str]:

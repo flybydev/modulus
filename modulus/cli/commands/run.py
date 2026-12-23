@@ -478,7 +478,13 @@ def _problems(project, config, flow_names) -> list[str]:
     # Imported here: verify imports the CLI's other commands' modules
     from modulus.cli.commands.verify import verify_project
     from modulus.core.live import used_files
+    from modulus.core.verify import is_advisory
 
     used = set(used_files(project, config))
     used |= {relative_path("agent", name) for name in project.flow_agents(flow_names)}
-    return [p for p in verify_project(project) if p.split(": ", 1)[0] in used]
+    found = verify_project(project)
+    # Advice (a model with no price) is said once and doesn't stop the flow
+    for problem in found:
+        if is_advisory(problem) and any(file in problem for file in used):
+            print(f"[modulus] warning: {problem}")
+    return [p for p in found if not is_advisory(p) and p.split(": ", 1)[0] in used]

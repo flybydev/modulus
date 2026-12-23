@@ -12,6 +12,7 @@ from modulus.core.verify.agents import (
 )
 from modulus.core.verify.flows import (
     flow_path,
+    is_advisory,
     verify_condition,
     verify_flow,
     verify_flow_step,
@@ -35,6 +36,7 @@ from modulus.core.verify.resources import (
 )
 
 __all__ = [
+    "is_advisory",
     "AGENT_CHECKS",
     "MEMORY_NUMBERS",
     "_setting",
