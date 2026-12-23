@@ -103,3 +103,45 @@ def test_the_command_prints_a_summary_and_json(tmp_path, monkeypatch):
 def test_every_pattern_has_a_hint():
     for name, (_, hint) in PATTERNS.items():
         assert hint, name
+
+
+def test_commands_helpers_ran_are_saved_with_the_turn_and_counted(tmp_path):
+    from modulus.core.insights import Report
+    from modulus.core.resources.memory.memory import Turn
+
+    turn = Turn("rename it", "done", tools=[{"name": "delegate", "arguments": {"task": "rename"},
+                                              "result": "renamed", "is_error": False}], at=1.0,
+                helpers=[{"agent": "code_worker", "tool": "delegate",
+                          "calls": [{"name": "run_command", "arguments": {"command": "sleep 30 && ls"},
+                                     "result": "exit code 0", "is_error": False}]}])
+    saved = turn.to_dict()
+    assert saved["helpers"][0]["calls"][0]["arguments"]["command"] == "sleep 30 && ls"
+    report = Report()
+    report.add_turns([saved])
+    assert report.commands == 1 and report.patterns["sleep"] == 1
+    # A turn without helpers is saved as before
+    assert "helpers" not in Turn("hi", "hello").to_dict()
+
+
+def test_an_agent_saves_what_its_helpers_did(tmp_path):
+    from modulus.core.resources.agent import Agent, AgentTool
+    from modulus.core.resources.memory.conversation import LocalConversationMemory
+    from modulus.core.resources.tool import Function
+    from tests.fakes import ScriptedLLM, tool_call
+
+    def run_command(command: str) -> str:
+        return "exit code 0"
+
+    worker = Agent("worker", ScriptedLLM(tool_call("run_command", command="nohup make &"), "built"),
+                   tools={"run_command": Function("run_command", run_command)})
+    helper = AgentTool("delegate", "worker")
+    helper.agent = worker
+    memory = LocalConversationMemory("chat")
+    lead = Agent("lead", ScriptedLLM(tool_call("delegate", task="build it"), "done"), tools={"delegate": helper},
+                 memories=[memory])
+    lead.message("build", session_id="s")
+    [turn] = memory.turns("s", "lead") if hasattr(memory, "turns") else memory.history("s", "lead")
+    assert turn.helpers and turn.helpers[0]["agent"] == "worker"
+    assert turn.helpers[0]["calls"][0]["arguments"]["command"] == "nohup make &"
+    # The lead's own history holds only its own call
+    assert [t["name"] for t in turn.tools] == ["delegate"]

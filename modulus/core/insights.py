@@ -104,6 +104,8 @@ class Report:
         for turn in turns:
             self.turns += 1
             self.add_tools(turn.get("tools") or [])
+            for helper in turn.get("helpers") or []:
+                self.add_tools(helper.get("calls") or [])
 
     def to_dict(self) -> dict[str, Any]:
         per = {name: round(100 * n / self.commands, 1) for name, n in self.patterns.items()} if self.commands else {}

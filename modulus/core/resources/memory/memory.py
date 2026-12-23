@@ -43,9 +43,15 @@ class Turn:
     at: float = 0.0
     # Images the person attached to the request
     images: list[Image] = field(default_factory=list)
+    # What helper agents did for this turn ({"agent", "tool", "calls"}): kept for looking back (modulus
+    # insights), never replayed to the model, whose history holds only its own calls
+    helpers: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"user": self.user, "reply": self.reply, "tools": self.tools, "at": self.at}
+        out = {"user": self.user, "reply": self.reply, "tools": self.tools, "at": self.at}
+        if self.helpers:
+            out["helpers"] = self.helpers
+        return out
 
 
 class Memory(ABC):

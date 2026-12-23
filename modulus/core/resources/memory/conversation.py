@@ -88,7 +88,7 @@ class LocalConversationMemory(ConversationMemory):
         except (OSError, ValueError):
             return
         turns = [Turn(t.get("user", ""), t.get("reply", ""), t.get("tools", []), t.get("at", 0.0),
-                      self._read_images(t.get("images", [])))
+                      self._read_images(t.get("images", [])), t.get("helpers", []))
                  for t in data.get("turns", [])]
         if turns and turns[-1].at >= time.time() - self.ttl:
             self._turns[key] = deque(turns, maxlen=self.max_turns)

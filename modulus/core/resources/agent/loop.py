@@ -487,8 +487,13 @@ class Agent:
                     if session_id:
                         chars = getattr(memory, "tool_result_chars", TOOL_RESULT_CHARS)
                         tools = [record.to_dict(chars) for record in self.last_tool_calls]
+                        helpers = [{"agent": sub.get("agent"), "tool": sub.get("tool"),
+                                    "calls": [{**call, "result": str(call.get("result") or "")[:chars]}
+                                              for call in sub.get("tool_calls") or []]}
+                                   for sub in self.last_subagents]
                         memory.append(session_id, self.name,
-                                      Turn(query, reply, tools, time.time(), getattr(self, "last_images", [])))
+                                      Turn(query, reply, tools, time.time(), getattr(self, "last_images", []),
+                                           helpers))
                         self.last_memory_events.append(MemoryEvent(memory.name, "save", "saved turn"))
                 elif isinstance(memory, VectorMemory) and self.remember == "exchanges" and not memory.read_only:
                     # Failed exchanges ("the gimbal didn't respond") would be recalled later as if
