@@ -224,6 +224,9 @@ from code_tools.meta import (
     ask_user as ask_user,
 )
 from code_tools.meta import (
+    checkpoint as checkpoint,
+)
+from code_tools.meta import (
     environment as environment,
 )
 from code_tools.meta import (
@@ -240,6 +243,9 @@ from code_tools.meta import (
 )
 from code_tools.meta import (
     todo_write as todo_write,
+)
+from code_tools.meta import (
+    undo_to_checkpoint as undo_to_checkpoint,
 )
 from code_tools.repomap import (
     repo_map as repo_map,

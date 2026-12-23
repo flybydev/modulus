@@ -53,6 +53,23 @@
       }
     },
     {
+      "description": "Mark a checkpoint you can come back to with undo_to_checkpoint, before trying something you may want to take back (a risky refactor, an approach you're not sure of). Cheap: nothing is copied until a file changes.",
+      "name": "checkpoint",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "A short name for this point, like \"before-refactor\"",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Close a Rex terminal pane. Panes opened in this session close straight away; closing any other pane asks first.",
       "name": "close_terminal",
       "parameters": {
@@ -924,6 +941,22 @@
         "required": [
           "items"
         ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Put back every file you (or your commands) changed since a checkpoint, or since this request began when no name is given, and delete files created since. For abandoning an attempt; edits before the checkpoint stay.",
+      "name": "undo_to_checkpoint",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "default": "",
+            "description": "The checkpoint's name; empty for the start of this request",
+            "type": "string"
+          }
+        },
+        "required": [],
         "type": "object"
       }
     },

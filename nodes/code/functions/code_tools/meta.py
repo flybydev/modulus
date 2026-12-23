@@ -7,6 +7,7 @@ import re
 from datetime import UTC
 from typing import Annotated
 
+from code_tools import rewind
 from code_tools.git_flow import APPROVALS, test_command
 from code_tools.repomap import repo_map_brief
 from code_tools.rex import _rex_available
@@ -46,6 +47,24 @@ def todo_write(items: Annotated[list[str], "Every item, like \"[x] Read the pars
     now = next((text for mark, text in parsed if mark == ">"), None)
     head = f"{done}/{len(parsed)} done" + (f" · now: {now}" if now else "")
     return head + "\n" + "\n".join(_todos[workspace()])
+
+
+@function("Mark a checkpoint you can come back to with undo_to_checkpoint, before trying something you may want "
+          "to take back (a risky refactor, an approach you're not sure of). Cheap: nothing is copied until a file "
+          "changes.")
+def checkpoint(name: Annotated[str, "A short name for this point, like \"before-refactor\""]) -> str:
+    label = " ".join((name or "").split())[:60]
+    if not label:
+        raise ValueError("give the checkpoint a name")
+    rewind.checkpoint(label)
+    return f"Checkpoint '{label}' set: undo_to_checkpoint('{label}') puts back every file changed after this point."
+
+
+@function("Put back every file you (or your commands) changed since a checkpoint, or since this request began "
+          "when no name is given, and delete files created since. For abandoning an attempt; edits before the "
+          "checkpoint stay.")
+def undo_to_checkpoint(name: Annotated[str, "The checkpoint's name; empty for the start of this request"] = "") -> str:
+    return rewind.undo_to(" ".join((name or "").split())[:60])
 
 
 @function("Ask the person a question and wait for the answer: for a decision only they can make, or when the "
