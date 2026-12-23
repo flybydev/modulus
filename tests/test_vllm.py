@@ -204,9 +204,11 @@ def test_vllm_llm_message_translation_with_tool_results_and_images():
     assert sent_msgs[1]["tool_calls"][0]["function"]["name"] == "snap"
     assert sent_msgs[2]["role"] == "tool"
     assert sent_msgs[2]["tool_call_id"] == "c1"
-    assert sent_msgs[2]["content"][0] == {"type": "text", "text": "ok"}
-    assert sent_msgs[2]["content"][1]["type"] == "image_url"
-    assert sent_msgs[2]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+    # A tool message takes only text in Chat Completions: the images follow in a user turn
+    assert sent_msgs[2]["content"] == "ok"
+    assert sent_msgs[3]["role"] == "user"
+    assert sent_msgs[3]["content"][1]["type"] == "image_url"
+    assert sent_msgs[3]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
 def test_vllm_llm_streaming_text_thinking_and_tool_calls():

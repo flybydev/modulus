@@ -44,15 +44,27 @@ class LLM(ABC):
 
     def without_unsupported_images(self, messages: list[Message]) -> list[Message]:
         """
-        The messages as they are when the model takes images, else copies without the user turns' images,
-        with a one-line warning (once per model). The conversation itself keeps them.
+        The messages as they are when the model takes images, else copies without them, with a one-line warning
+        (once per model). A tool's images become a note in its result, so the model knows it didn't see them.
+        The conversation itself keeps them.
         """
-        if self.accepts_images() or not any(m.images for m in messages):
+        def has_images(m: Message) -> bool:
+            return bool(m.images) or any(r.images for r in m.tool_results)
+        if self.accepts_images() or not any(has_images(m) for m in messages):
             return messages
         if not getattr(self, "_warned_images", False):
             self._warned_images = True
             print(f"[modulus] warning: model {self.get_model()} can't take images, so attached images are left out")
-        return [dataclasses.replace(m, images=[]) if m.images else m for m in messages]
+        out = []
+        for m in messages:
+            if not has_images(m):
+                out.append(m)
+                continue
+            results = [dataclasses.replace(r, images=[], content=f"{r.content}\n[{len(r.images)} image(s) left out: "
+                                           "this model can't take images]") if r.images else r
+                       for r in m.tool_results]
+            out.append(dataclasses.replace(m, images=[], tool_results=results))
+        return out
 
     def context_window(self) -> int | None:
         """How many tokens the model can see at once, when the configuration says (Ollama's num_ctx)."""

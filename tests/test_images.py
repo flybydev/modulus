@@ -21,7 +21,7 @@ from modulus.core.resources.attachments import (
     take_images,
     with_images,
 )
-from modulus.core.resources.llm.messages import Image, Message
+from modulus.core.resources.llm.messages import Image, Message, ToolCall, ToolResult
 from modulus.core.resources.memory import LocalConversationMemory, Turn
 from tests.test_llm_golden import _capture_request
 
@@ -212,3 +212,41 @@ def test_clipboard_image_on_a_mac_reads_the_file_osascript_writes(monkeypatch):
     monkeypatch.setattr(attachments, "_run", lambda command: None)
     with pytest.raises(ImageError):
         attachments.clipboard_image()
+
+
+TOOL_TURNS = [
+    Message(role="user", content="check the plot"),
+    Message(role="assistant", content="", tool_calls=[ToolCall("c1", "read_file", {"path": "plot.png"})]),
+    Message(role="tool", tool_results=[ToolResult("c1", "read_file", "plot.png (image)", images=[Image("image/png", PNG, "plot.png")])]),
+]
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini", "ollama"])
+def test_images_false_also_leaves_out_a_tools_images_with_a_note(provider, monkeypatch, capsys):
+    from modulus.core.resources.llm.llm import LLM
+
+    monkeypatch.setattr(LLM, "accepts_images", lambda self: False)
+    text = json.dumps(_capture_request(provider, "", TOOL_TURNS, None), default=repr)
+    assert base64.b64encode(PNG).decode() not in text
+    assert "can't take images" in text
+    assert TOOL_TURNS[2].tool_results[0].images
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini", "ollama"])
+def test_a_tools_images_reach_a_model_that_takes_them(provider):
+    text = json.dumps(_capture_request(provider, "", TOOL_TURNS, None), default=repr)
+    assert base64.b64encode(PNG).decode() in text or repr(PNG) in text or PNG.decode("latin-1") in text
+
+
+def test_vllm_sends_a_tools_images_in_a_user_turn_after_the_results():
+    from modulus.core.resources.llm.vllm_llm import VLLMLLM
+
+    items = VLLMLLM._to_messages(TOOL_TURNS)
+    tool = next(i for i in items if i["role"] == "tool")
+    # Chat Completions takes only text in a tool message
+    assert isinstance(tool["content"], str) and "plot.png" in tool["content"]
+    after = items[items.index(tool) + 1]
+    assert after["role"] == "user"
+    assert any(part.get("type") == "image_url" for part in after["content"])
+    assert any("c1" in part.get("text", "") or "read_file" in part.get("text", "") or "plot.png" in part.get("text", "")
+               for part in after["content"] if part.get("type") == "text")

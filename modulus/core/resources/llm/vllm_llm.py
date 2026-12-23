@@ -106,21 +106,22 @@ class VLLMLLM(LLM):
                 items.append(entry)
             elif msg.role == "tool":
                 for result in msg.tool_results:
-                    if result.images:
-                        content: Any = [{"type": "text", "text": result.content}] + [
-                            {
-                                "type": "image_url",
-                                "image_url": {"url": f"data:{img.media_type};base64,{img.base64()}"},
-                            }
-                            for img in result.images
-                        ]
-                    else:
-                        content = result.content
                     items.append({
                         "role": "tool",
                         "tool_call_id": result.tool_call_id,
-                        "content": content,
+                        "content": result.content,
                     })
+                # Chat Completions takes only text in a tool message, so a tool's images follow the results
+                # in a user turn that says which call they came from
+                shown = [r for r in msg.tool_results if r.images]
+                if shown:
+                    parts: list[dict[str, Any]] = []
+                    for result in shown:
+                        parts.append({"type": "text", "text": f"Images from tool call {result.tool_call_id}:"})
+                        parts += [{"type": "image_url",
+                                   "image_url": {"url": f"data:{img.media_type};base64,{img.base64()}"}}
+                                  for img in result.images]
+                    items.append({"role": "user", "content": parts})
         return items
 
     @staticmethod
