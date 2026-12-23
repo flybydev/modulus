@@ -271,3 +271,31 @@ def test_every_task_in_a_chat_starts_with_the_files_as_they_are(tmp_path, monkey
     assert background.id != chat.tasks.focused
     chat.run_request(background, "hi")
     assert reloads == [1]
+
+
+def test_a_reload_brings_in_new_tools_and_deferred_tools_and_keeps_the_conversation(tmp_path, monkeypatch):
+    """Editing an agent's tools or deferred_tools in a running chat applies at its next request, no restart."""
+    root = project(tmp_path, monkeypatch)
+    (root / "functions").mkdir()
+    (root / "functions/tools.py").write_text(
+        "from modulus.core.resources.tool import function\n\n\n"
+        "@function(description='Say hi')\ndef hi() -> str:\n    return 'hi'\n\n\n"
+        "@function(description='Say bye')\ndef bye() -> str:\n    return 'bye'\n")
+    tools = ('\n[tool.hi]\ntype = "function"\nfunction = "functions/tools.hi"\n'
+             '\n[tool.bye]\ntype = "function"\nfunction = "functions/tools.bye"\n')
+    agent_file = root / "agents/helper.toml"
+    agent_file.write_text(AGENT.replace('memory = "session"', 'memory = "session"\ntools = ["hi"]') + tools)
+    live = LiveDeployment("default", root)
+    first = live.start()
+    session = first.memories["helper"]["session"]
+    helper = first.flows["f"].agents["helper"]
+    assert set(helper.tools) == {"hi"} and helper.deferred == []
+
+    agent_file.write_text(AGENT.replace('memory = "session"', 'memory = "session"\ntools = ["hi", "bye"]\n'
+                                        'deferred_tools = ["bye"]') + tools)
+    result = live.reload()
+    assert result["ok"] and result["changed"] == ["agents/helper.toml"]
+    helper = live.deployment.flows["f"].agents["helper"]
+    assert {"hi", "bye", "load_tools"} <= set(helper.tools) and helper.deferred == ["bye"]
+    # Tool lists aren't memory settings: the conversation carries on
+    assert live.deployment.memories["helper"]["session"] is session
