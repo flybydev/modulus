@@ -72,7 +72,7 @@ A terminal chat can hold several tasks at once. Every task is identical: each ha
 - **Start a task:** `/parallel <prompt>` starts a new task right away with that prompt; `/task new [title]` opens an idle task ready for your next message.
 - **Switch tasks:** press `Alt+Left` or `Alt+Right`, press `Down` to highlight a task in the task list then `Enter` to focus it, or run `/task <n>` (or `/parallel #n`).
 - **Approvals and follow-ups:** when a tool asks a question or waits for approval in any task, switch to that task and answer as usual; typing while a task is running queues follow-ups for that task.
-- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/diff`, `/undo`, `/rewind`, `/resume`, `/image`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/watchers`, `/help`, and `/quit` apply to the whole chat.
+- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/diff`, `/context`, `/undo`, `/rewind`, `/resume`, `/image`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/watchers`, `/help`, and `/quit` apply to the whole chat.
 - **Resume:** `--resume` and `--continue` bring back every task from the session, with its transcript and any unfinished runs.
 
 ### What the chat shows

@@ -401,6 +401,36 @@ class Agent:
                 self.on_event({"event": "warning", "text": self.last_warnings[-1]})
             return None
 
+    def context_report(self, session_id: str | None = None) -> dict[str, Any]:
+        """
+        Roughly what fills this agent's context before a request's own work: its system prompt, its tools'
+        definitions (deferred ones are sent only once loaded), and the conversation it carries for `session_id`,
+        in tokens estimated at four characters each. For /context: the place to look when requests grow large.
+        """
+        import json as _json
+
+        def tokens(chars: int) -> int:
+            return chars // 4
+
+        try:
+            system = self._system_prompt(None) or ""
+        except Exception:
+            system = self.prompt or ""
+        sent = [t for name, t in self.tools.items() if name not in self.deferred]
+        tool_chars = sum(len(_json.dumps(t.spec().__dict__, default=str)) for t in sent)
+        history = 0
+        if session_id:
+            for memory in self.memories:
+                if isinstance(memory, ConversationMemory):
+                    try:
+                        turns = memory.history(session_id, self.name)
+                    except Exception:
+                        continue
+                    history += sum(len(t.user) + len(t.reply) + len(_json.dumps(t.tools, default=str))
+                                   for t in turns)
+        return {"system": tokens(len(system)), "tools": tokens(tool_chars), "tool_count": len(sent),
+                "deferred": len(self.deferred), "history": tokens(history), "compact_at": self.compact_at}
+
     def _system_prompt(self, injected_prompt: str | None, memory_context: str | None = None) -> str | None:
         # The date only, not the time, so the prompt (and a provider's prompt cache) changes once a day
         date = f"Today is {datetime.date.today():%A, %-d %B %Y (%Y-%m-%d)}." if self.today else None

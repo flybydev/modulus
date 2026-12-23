@@ -114,6 +114,8 @@ class CommandsMixin:
                 self.undo(task=target)
             elif command == "/diff":
                 self.show_diff(task=target)
+            elif command == "/context":
+                self.show_context(task=target)
             elif command == "/image":
                 from modulus.core.resources import attachments
                 out = self._task_console(target)
@@ -243,6 +245,38 @@ class CommandsMixin:
             return
         for problem in result.get("problems", ["couldn't switch profile"]):
             self.console.print(Text(f"  {problem}", style="yellow"))
+
+    def show_context(self, task: Any = None) -> None:
+        """/context: roughly what fills each agent's context (system prompt, tool definitions, conversation)."""
+        from modulus.core.resources.runtime.terminal.formatting import tokens
+
+        target = self._active_task(task)
+        out = self._task_console(target)
+        sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
+        agents: dict[str, Any] = {}
+        for flow in (getattr(self.deployment, "flows", None) or {}).values():
+            for name, agent in (getattr(flow, "agents", None) or {}).items():
+                agents.setdefault(name, agent)
+        rows = []
+        for name, agent in agents.items():
+            try:
+                rows.append((name, agent.context_report(sid)))
+            except Exception:
+                continue
+        if not rows:
+            out.print(Text("  No agents to report on", style="dim"))
+            return
+        out.print(Text("  What each agent's requests start with (estimated, about 4 characters a token):", style="dim"))
+        width = max(len(n) for n, _ in rows)
+        for name, r in sorted(rows, key=lambda nr: -(nr[1]["system"] + nr[1]["tools"] + nr[1]["history"])):
+            deferred = f", {r['deferred']} more on demand" if r.get("deferred") else ""
+            line = (f"  {name.ljust(width)}  system {tokens(r['system'])} · tools {tokens(r['tools'])} "
+                    f"({r['tool_count']} tools{deferred}) · conversation {tokens(r['history'])}")
+            if r.get("compact_at"):
+                line += f" · compacts at {tokens(r['compact_at'])}"
+            out.print(Text(line))
+        out.print(Text("  Every model call sends all of it again, with the request's work so far: /cost shows what that "
+                       "came to", style="dim"))
 
     def _changes_hook(self) -> Any:
         """The terminal node's `diff` function (what a request changed), or None when the deployment has none."""

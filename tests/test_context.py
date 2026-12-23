@@ -170,3 +170,24 @@ def test_a_conversation_is_replayed_up_to_its_history_budget():
     tight = LocalConversationMemory("chat", max_history_chars=10)
     tight.append("s", "a", kept[-1])
     assert len(tight.history("s", "a")) == 1
+
+
+def test_an_agent_reports_what_fills_its_context():
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.memory.conversation import LocalConversationMemory
+    from modulus.core.resources.memory.memory import Turn
+    from modulus.core.resources.tool import Function
+    from tests.fakes import ScriptedLLM
+
+    def look(path: str) -> str:
+        """Read a file."""
+        return path
+
+    memory = LocalConversationMemory("chat")
+    memory.append("s", "a", Turn("fix it " * 200, "done " * 100, [], 1.0))
+    agent = Agent("a", ScriptedLLM("ok"), "You fix code. " * 100, tools={"look": Function("look", look)},
+                  memories=[memory], compact_at=60000)
+    report = agent.context_report("s")
+    assert report["system"] >= 300 and report["tools"] > 10 and report["history"] >= 400
+    assert report["tool_count"] == 1 and report["compact_at"] == 60000
+    assert agent.context_report("other")["history"] == 0

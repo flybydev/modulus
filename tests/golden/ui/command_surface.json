@@ -1257,6 +1257,10 @@
       "help": "what the focused task's last request changed, file by file"
     },
     {
+      "command": "/context",
+      "help": "what fills each agent's context: system prompt, tool definitions, conversation (estimated)"
+    },
+    {
       "command": "/undo",
       "help": "take back the focused task's last request: agents forget it, and files it changed are put back (when the deployment can)"
     },

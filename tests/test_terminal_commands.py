@@ -770,3 +770,18 @@ def test_a_diff_of_code_is_highlighted_and_keeps_its_change_colors():
     assert any("on #1e4d2b" in c for c in colors)                 # the added line's background is kept
     plain = diff_lines(diff.replace("calc.py", "notes.unknownext"), 80)[0]
     assert len({str(s.style) for s in plain[2].spans}) <= 2       # no lexer: as before
+
+
+def test_the_context_command_shows_what_fills_each_agents_context():
+    from types import SimpleNamespace
+
+    from tests.tui_helpers import _chat
+
+    chat, buf = _chat()
+    report = {"system": 6100, "tools": 9800, "tool_count": 42, "deferred": 19, "history": 3200, "compact_at": 60000}
+    agent = SimpleNamespace(name="code", context_report=lambda session=None: report)
+    chat.deployment.flows = {"coding": SimpleNamespace(agents={"code": agent})}
+    chat.handle("/context", task=chat.tasks.current)
+    out = buf.getvalue()
+    assert "code" in out and "6.1k" in out and "9.8k" in out and "42 tools" in out and "3.2k" in out
+    assert "60.0k" in out or "60k" in out
