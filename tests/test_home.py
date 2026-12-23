@@ -569,7 +569,9 @@ def test_a_change_shows_as_a_diff_with_line_numbers():
     assert "⎿  Edited calc.py  +2 -1" in text and "   2 +     return a + b" in text
 
 
-def test_the_status_line_says_what_is_happening_and_the_steps_so_far():
+def test_the_status_line_says_what_is_happening_and_the_steps_so_far(monkeypatch):
+    # Every step, plumbing too, as /trace and MODULUS_SHOW_STEPS=1 show them
+    monkeypatch.setenv("MODULUS_SHOW_STEPS", "1")
     from modulus.core.resources.runtime.terminal import Activity
 
     out = io.StringIO()

@@ -2,6 +2,9 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import json
+import os
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -30,12 +33,17 @@ from modulus.core.resources.runtime.terminal.formatting import (
     clip,
     diff_lines,
     duration,
+    inline_markdown,
     short_args,
     tokens,
     without_route,
 )
 from modulus.core.resources.runtime.terminal.state import Running
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports
+
+# Words in a result's last line that say how it went
+VERDICT_BAD = re.compile(r"\b(failed|failures?|errors?|error:|exit code [1-9]|FAIL)\b", re.IGNORECASE)
+VERDICT_GOOD = re.compile(r"\b(passed|ok|success(ful)?|done)\b", re.IGNORECASE)
 
 
 class Activity:
@@ -59,6 +67,12 @@ class Activity:
         # The request's top-level steps so far, for the line of steps above the status: [name, "running" |
         # "done" | "error"]
         self.trail: list[list[str]] = []
+        # Steps that aren't agents (a flow's functions, templates and replies) are plumbing: people follow the
+        # agents, and the answer comes at the end. /trace shows every step; MODULUS_SHOW_STEPS=1 prints them here
+        self.show_steps = os.environ.get("MODULUS_SHOW_STEPS") == "1"
+        # The start of an answer that went on to another step, printed only if an agent picks it up next (an
+        # answer that goes on to plumbing comes back whole at the end)
+        self._held_preview: tuple[int, str] | None = None
         self.started = time.monotonic()
         self.steps = 0
         self.output_tokens = 0
@@ -161,9 +175,18 @@ class Activity:
         depth = e.get("depth", 0)
         is_agent = bool(e.get("agent"))
         name = e.get("agent") or e.get("step")
-        state = Running(e.get("flow"), e.get("step"), name, is_agent, depth, time.monotonic())
+        hidden = not is_agent and not e.get("subflow") and not self.show_steps
+        state = Running(e.get("flow"), e.get("step"), name, is_agent, depth, time.monotonic(), hidden=hidden)
         self.running.append(state)
         self.steps += 1
+        if hidden:
+            if depth == 0:
+                self.trail.append([e.get("step") or name, "running"])
+            return
+        if self._held_preview is not None and is_agent:
+            held_depth, held = self._held_preview
+            self._print(held_depth, (clip(held, 110), "dim italic"))
+        self._held_preview = None
         details = []
         if is_agent and e.get("step") != e.get("agent"):
             details.append(f"as {e['step']}")
@@ -252,11 +275,19 @@ class Activity:
         if e.get("diff") and not e.get("is_error"):
             self._print_diff(depth, lines[0] if lines else "Changed", e["diff"])
             return
-        more = f"  … +{len(lines) - 1} lines" if len(lines) > 1 else ""
+        # The first line, and the last: test runners, builds and most commands end with their verdict
+        # ("1 failed, 2 passed"), which the first line alone would hide
+        meaningful = [line for line in lines if line.strip()]
+        last = meaningful[-1].strip() if len(meaningful) > 1 else ""
+        folded = len(meaningful) - 1 - (1 if last else 0)
+        more = f"  … +{folded} lines" if folded > 0 else ""
         room = max(20, self.console.width - (depth + 2) * 2 - 3 - len(more))
         first = clip(lines[0], room) if lines else "(nothing)"
         style = "red" if e.get("is_error") else "dim"
         self._print(depth + 2, ("⎿  ", "dim"), (first, style), (more, "dim"))
+        if last:
+            verdict = "red" if VERDICT_BAD.search(last) else DONE if VERDICT_GOOD.search(last) else "dim"
+            self._print(depth + 2, ("   ", ""), (clip(last, room), verdict))
 
     def _print_diff(self, depth: int, said: str, diff: str) -> None:
         """A change a tool made: what it said, how many lines it added and removed, and the lines themselves."""
@@ -286,6 +317,21 @@ class Activity:
         if state is not None:
             state.log = e.get("text")
 
+    def _hidden_step_done(self, state: Running, e: dict[str, Any]) -> None:
+        """A plumbing step ended: say so only when it failed, or when it reports checks (tests, linters)."""
+        if e.get("error"):
+            self._print(state.depth, ("⏺ ", NODE), (state.name, "bold"),
+                        (f"  {e.get('type') or 'step'}", "dim"))
+            self._print(state.depth + 1, ("⎿  ", "dim"), ("✕ " + clip(str(e["error"]), 120), "red"))
+            return
+        try:
+            data = json.loads(str(e.get("preview") or ""))
+        except ValueError:
+            return
+        if isinstance(data, dict) and isinstance(data.get("passed"), bool) and data.get("summary"):
+            mark, style = ("✓", DONE) if data["passed"] else ("✕", "red")
+            self._print(state.depth + 1, ("⎿  ", "dim"), (f"{mark} checks: {clip(str(data['summary']), 100)}", style))
+
     def _on_step_done(self, e):
         state = self._find(e)
         depth = state.depth if state else e.get("depth", 0)
@@ -299,6 +345,9 @@ class Activity:
                     break
         route = e.get("route")
         targets = e.get("next") or []
+        if state is not None and state.hidden:
+            self._hidden_step_done(state, e)
+            return
         if e.get("error"):
             where = " → ended the flow" if e.get("exit") else (f" → {', '.join(targets)}" if targets else "")
             summary = [("✕ " + clip(e["error"], 120) + where, "red")]
@@ -331,7 +380,7 @@ class Activity:
         passed_on = targets or (route and route.get("to") != "@exit")
         if state is not None and state.is_agent and passed_on and without_route(state.text):
             preview = without_route(state.text).splitlines()[0]
-            self._print(depth + 2, (clip(preview, 110), "dim italic"))
+            self._held_preview = (depth + 2, inline_markdown(preview).plain)
 
     # ---------- the status line ----------
 

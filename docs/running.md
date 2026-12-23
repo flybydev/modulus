@@ -75,6 +75,10 @@ A terminal chat can hold several tasks at once. Every task is identical: each ha
 - **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/undo`, `/rewind`, `/resume`, `/image`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/watchers`, `/help`, and `/quit` apply to the whole chat.
 - **Resume:** `--resume` and `--continue` bring back every task from the session, with its transcript and any unfinished runs.
 
+### What the chat shows
+
+The chat follows the agents: each one's steps, tool calls (with the first and last line of what they returned, where test runners and builds put their verdict), changes as diffs, and its notes between calls, drawn as Markdown. A flow's plumbing (function, template and reply steps) is left out unless a step fails or reports checks, which show as one line (`✓ checks: 2 passed`). `/trace` shows every step of the last reply; set `MODULUS_SHOW_STEPS=1` to print them all as they run. An approval shows where the command runs (the repository's name), the command as highlighted shell code, and what needs approving. The chat redraws on every resize, down to a phone's width, where the status line drops its token counts.
+
 ### Background watching and automatic wake-ups
 
 In an interactive terminal chat, agents can arm background watchers, end their reply, and be woken automatically when something finishes or a timer fires:
