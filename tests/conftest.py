@@ -79,6 +79,14 @@ def a_google_cloud_project(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def no_model_retry_waits(monkeypatch):
+    """Model errors aren't retried in tests unless a test asks for it: a retry waits seconds, and most tests that
+    raise a provider error check what happens next (the fallback, the question, the failure)."""
+    from modulus.core.resources.agent import loop
+    monkeypatch.setattr(loop, "MODEL_RETRY_DELAYS", ())
+
+
+@pytest.fixture(autouse=True)
 def clean_modulus_cwd(monkeypatch):
     """
     Tests must not inherit settings from a parent `modulus` process: the folder it started in, and the code

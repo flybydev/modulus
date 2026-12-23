@@ -137,6 +137,8 @@ model = "claude-sonnet-5-5"
 
 A request the provider refuses as wrong (an HTTP 400, say) isn't retried on the fallback: it would fail there too.
 
+Without a fallback, the same errors are retried on the same model, after waiting 2, 5, 15 and 30 seconds (or the provider's `retry-after`, up to two minutes), with a warning in the trace each time. Stopping the request ends the wait. Only after the last retry does a terminal chat ask whether to try again or stop; a request with no one to ask (`-p`, an eval, an automatic wake-up) fails then. So a moment's outage doesn't end a long request and lose its work.
+
 ## What it costs
 
 Every model call is priced, for models whose price Modulus knows. Claude's prices are built in. Others come from `[prices]` in `modulus.toml`, in dollars per million tokens (the home project lists Gemini's), or from `price_input` and `price_output` on an `[llm]` block:

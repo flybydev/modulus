@@ -316,3 +316,61 @@ def test_raising_a_limit_of_nothing_allows_something():
     budget = Budget(0.0)
     budget.raise_limit()
     assert budget.exceeded() is None
+
+
+class Flaky:
+    """A model that fails its first calls with the given error, then answers."""
+
+    def __init__(self, error, failures, answer="ok"):
+        self.error, self.failures, self.answer, self.calls, self.price = error, failures, answer, 0, None
+
+    def get_model(self):
+        return "flaky"
+
+    def chat(self, *args, **kwargs):
+        from modulus.core.resources.llm import LLMResponse
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise self.error
+        return LLMResponse(text=self.answer)
+
+
+def test_a_model_that_fails_for_a_moment_is_retried_with_backoff(monkeypatch):
+    from modulus.core.resources.agent import Agent, loop
+
+    waits = []
+    monkeypatch.setattr(loop, "MODEL_RETRY_DELAYS", (0.01, 0.02, 0.03))
+    monkeypatch.setattr(loop, "_wait_to_retry", lambda seconds, cancel: waits.append(seconds) or False)
+    llm = Flaky(Overloaded("overloaded"), failures=2)
+    agent = Agent("a", llm)
+    assert agent.message("hi") == "ok"
+    assert llm.calls == 3 and waits == [0.01, 0.02]
+    assert any("retrying in" in w for w in agent.last_warnings)
+
+    # It gives up after the last delay, and never retries a request the provider refused as wrong
+    with pytest.raises(Overloaded):
+        Agent("a", Flaky(Overloaded("overloaded"), failures=9)).message("hi")
+    refused = Flaky(BadRequest("bad request"), failures=1)
+    with pytest.raises(BadRequest):
+        Agent("a", refused).message("hi")
+    assert refused.calls == 1
+
+
+def test_a_retry_wait_honours_retry_after_and_stops_when_cancelled(monkeypatch):
+    import threading
+
+    from modulus.core.resources.agent import Agent, Stopped, loop
+
+    class Limited(Exception):
+        status_code = 429
+        response = type("R", (), {"status_code": 429, "headers": {"retry-after": "7"}})()
+
+    monkeypatch.setattr(loop, "MODEL_RETRY_DELAYS", (0.01, 0.02))
+    assert loop._retry_delay(Limited("slow down"), 0) == 7
+    assert loop._retry_delay(Overloaded("x"), 1) == loop.MODEL_RETRY_DELAYS[1]
+
+    agent = Agent("a", Flaky(Overloaded("overloaded"), failures=9))
+    agent.cancel = threading.Event()
+    monkeypatch.setattr(loop, "_wait_to_retry", lambda seconds, cancel: True)   # stopped while waiting
+    with pytest.raises(Stopped):
+        agent.message("hi")

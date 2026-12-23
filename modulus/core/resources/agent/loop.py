@@ -97,6 +97,37 @@ def worth_retrying(error: BaseException) -> bool:
     return False
 
 
+# Waits before calling a model again after an error that's the provider's trouble (overloaded, rate limited, a
+# dropped connection), when it has no fallback: a moment's outage shouldn't end a request, and with no one to
+# ask (-p, evals, unattended sessions) it would lose the work done so far
+MODEL_RETRY_DELAYS = (2.0, 5.0, 15.0, 30.0)
+# The most a provider's retry-after may make it wait
+MAX_RETRY_AFTER = 120.0
+
+
+def _retry_delay(error: BaseException, attempt: int) -> float:
+    """Seconds to wait before retry number `attempt` (0 first): the provider's retry-after, else the next delay."""
+    for e in (error, error.__cause__):
+        headers = getattr(getattr(e, "response", None), "headers", None)
+        if headers is None:
+            continue
+        try:
+            value = headers.get("retry-after")
+            if value is not None:
+                return min(MAX_RETRY_AFTER, max(0.0, float(value)))
+        except (TypeError, ValueError, AttributeError):
+            pass
+    return MODEL_RETRY_DELAYS[min(attempt, len(MODEL_RETRY_DELAYS) - 1)]
+
+
+def _wait_to_retry(seconds: float, cancel: "threading.Event | None") -> bool:
+    """Wait before a retry; True when the request was stopped meanwhile."""
+    if cancel is None:
+        time.sleep(seconds)
+        return False
+    return cancel.wait(seconds)
+
+
 # How deep agents may hand tasks to agents (lead -> worker -> helper ...)
 MAX_AGENT_DEPTH = 4
 # Compacting a long request (compact_at): tool results older than the last few rounds are cleared first,
@@ -1045,6 +1076,7 @@ class Agent:
                 extra["on_delta"] = on_delta
             _check_tool_call_results(messages)
             llm = self.llm
+            retries = 0
             while True:
                 call = dict(extra)
                 if effective_cancel is not None and _accepts(llm.chat, "cancel"):
@@ -1072,6 +1104,23 @@ class Agent:
                             _rebuild(messages)
                         llm = fallback
                         continue
+                    if worth_retrying(e) and retries < len(MODEL_RETRY_DELAYS):
+                        delay = _retry_delay(e, retries)
+                        if deadline is None or time.monotonic() + delay < deadline:
+                            retries += 1
+                            warn(f"{llm.get_model() if hasattr(llm, 'get_model') else self.name} failed "
+                                 f"({type(e).__name__}: {str(e)[:120]}): retrying in {delay:g}s "
+                                 f"({retries} of {len(MODEL_RETRY_DELAYS)})")
+                            if watchdog is not None:
+                                watchdog.pause()
+                            try:
+                                stopped = _wait_to_retry(delay, effective_cancel or self.cancel)
+                            finally:
+                                if watchdog is not None:
+                                    watchdog.resume()
+                            if stopped:
+                                raise Stopped() from e
+                            continue
                     if can_ask():
                         detail = str(e).strip()
                         if len(detail) > 200:
