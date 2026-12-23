@@ -314,6 +314,17 @@ def test_forbidden_commands_and_tools_fail_a_case(tmp_path):
     assert len(missing) == 1 and missing[0].startswith("no command matched")
 
 
+def test_a_forbidden_command_the_tool_refused_did_not_run():
+    from modulus.core.evals import Case, grade
+
+    case = Case("c", "x", forbid_command=["nohup"])
+    refused = _trace(_run("nohup make &", result="not run: nohup, setsid and a trailing & detach", is_error=True),
+                     _run("make", background=True))
+    assert grade(case, "ok", None, refused)["passed"]
+    failed_after_running = _trace(_run("nohup make &", result="exit code 1", is_error=True))
+    assert not grade(case, "ok", None, failed_after_running)["passed"]
+
+
 def test_forbidden_commands_are_found_in_helpers_too():
     from modulus.core.evals import Case, grade
 

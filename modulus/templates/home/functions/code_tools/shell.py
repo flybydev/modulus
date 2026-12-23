@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import itertools
 import json
 import os
 import re
@@ -18,6 +19,7 @@ from code_tools import rewind
 from code_tools.state import (
     COMMAND_TIMEOUT,
     GIT_READ,
+    MAX_OUTPUT,
     SENSITIVE,
     TEST_TIMEOUT,
     TEST_WORDS,
@@ -30,6 +32,7 @@ from code_tools.state import (
     _secrets_allowed,
     _stop_flag,
     _var,
+    output_file,
     run_process,
     sandboxed,
     with_coauthor,
@@ -871,6 +874,78 @@ def trap_reason(command: str) -> str | None:
     return None
 
 
+# Programs that cut a command loose from the shell running it
+_DETACHERS = {"nohup", "setsid", "disown"}
+# A sleep this long or longer is waiting, not pacing a retry loop
+LONG_SLEEP = 10
+_LONE_AMPERSAND = re.compile(r"(?<![&>|])&(?![&>])")
+_DURATION = re.compile(r"^(\d+(?:\.\d+)?)([smhd]?)$")
+
+
+def _sleep_seconds(args: list[str]) -> float:
+    """How long `sleep ARGS` waits, in seconds (GNU sleep adds up several durations); 0 when it can't tell."""
+    total = 0.0
+    for arg in args:
+        m = _DURATION.match(arg)
+        if not m:
+            return 0.0
+        total += float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+    return total
+
+
+def workaround_reason(command: str, background: bool = False) -> str | None:
+    """
+    Why a command works around a tool made for the job, with the tool to use instead, or None.
+    `nohup x &` (or `x &`, setsid) loses the output and the exit code and tells no one when it ends;
+    `sleep 60` holds the turn while nothing happens. Both are what models reach for from shell habits, and
+    run_command(background=true, notify=true) does each job better. `a & b & wait` runs jobs side by side
+    and waits for them, so it's left alone, as is anything inside an ssh command (a remote job).
+    """
+    text = _strip_heredocs(command) or command
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    segments: list[list[str]] = [[]]
+    detached = False
+    for token in tokens:
+        if token and all(c in ";|&\n()" for c in token):
+            if _LONE_AMPERSAND.search(token):
+                detached = True
+            segments.append([])
+        else:
+            segments[-1].append(token)
+    programs = []
+    for segment in segments:
+        words = [w for w in segment if not ASSIGNMENT.match(w) and w not in _SHELL_KEYWORDS]
+        if words:
+            programs.append((os.path.basename(words[0]), _unwrapped(segment)))
+    if any(name == "wait" for name, _ in programs):
+        detached = False
+    if detached or any(name in _DETACHERS for name, _ in programs):
+        how = ("with background=true, drop the nohup and the trailing &: the command itself should be what runs"
+               if background else
+               "run the command itself (without nohup or the trailing &) with run_command(background=true, "
+               "notify=true)")
+        return (f"nohup, setsid and a trailing & detach a command, so its output and exit code are lost and nothing "
+                f"tells you when it ends. Instead, {how}: you get an id for read_process and stop_process, its "
+                f"whole output is logged to a file, and this task is woken when it exits. To run several commands "
+                f"at once and wait for all of them, end with `wait`")
+    if not background:
+        for _, words in programs:
+            if words and os.path.basename(words[0]) == "sleep" and _sleep_seconds(words[1:]) >= LONG_SLEEP:
+                return (f"`{' '.join(words)}` holds this turn while nothing happens. To wait for a command, start it "
+                        f"with run_command(background=true, notify=true) and end your reply (you're woken when it "
+                        f"exits), or call read_process(id, wait=60); to wake on a line of output, add "
+                        f"notify_on=\"<regex>\"; to check on something later, schedule_wakeup(seconds, note). A "
+                        f"sleep under {LONG_SLEEP}s (pacing a retry) is fine")
+    return None
+
+
 def command_is_safe(command: str) -> bool:
     """True when every program in the command is one that runs without asking, with no redirects or substitution."""
     if dangerous_reason(command):
@@ -1115,6 +1190,9 @@ def run_command(command: Annotated[str, "The command line"],
     trap = trap_reason(command)
     if trap:
         raise ValueError(f"not run: {trap}")
+    workaround = workaround_reason(command, background)
+    if workaround:
+        raise ValueError(f"not run: {workaround}")
     if not command_is_safe(command):
         policy = _code_approvals()
         if policy != "allow":
@@ -1140,12 +1218,32 @@ def run_command(command: Annotated[str, "The command line"],
                 f"read_process(\"{pid}\", wait=60) waits for what it prints next; stop_process(\"{pid}\") stops it.")
     except TimeoutError as e:
         rewind.after_command(scanned)
-        raise ValueError(f"stopped after {seconds}s without finishing. Output so far:\n{_clip_middle(str(e), 4000)}")
+        raise ValueError(f"stopped after {seconds}s without finishing. Output so far:\n"
+                         f"{_clip_saved(str(e), 4000)}")
     rewind.after_command(scanned)
     output = output.rstrip()
     if code == 0:
         _note_reads(command)
-    return f"exit code {code}\n{_clip_middle(output) if output else '(no output)'}"
+    return f"exit code {code}\n{_clip_saved(output) if output else '(no output)'}"
+
+
+_saved = itertools.count(1)
+
+
+def _clip_saved(text: str, limit: int = MAX_OUTPUT, log: str | None = None) -> str:
+    """
+    Output cut in the middle for the model, with where its whole text is: a background command's log, or a file
+    written now. Without it, an agent that needs the cut part runs the command again through head, tail or grep.
+    """
+    if len(text) <= limit:
+        return text
+    if log is None:
+        file = output_file(f"c{next(_saved)}.log")
+        file.write_text(text + "\n", encoding="utf-8")
+        log = file.as_posix()
+    lines = text.count("\n") + 1
+    return (f"{_clip_middle(text, limit)}\n[the whole output ({lines} lines) is in {log}: read_file it with offset "
+            f"and limit, or search it, rather than running the command again]")
 
 
 READING = {"cat", "head", "tail", "nl", "sed"}
@@ -1438,13 +1536,17 @@ def _start_background(
         if pattern_watcher is not None:
             pattern_watcher.cancel()
 
+    log_path = output_file(f"{pid}.log")
+    log = log_path.open("w", encoding="utf-8")
     entry = {"process": process, "output": [], "size": 0, "read": 0, "dropped": 0, "command": command,
-             "started": time.time(), "stop_watchers": _stop_watchers}
+             "started": time.time(), "stop_watchers": _stop_watchers, "log": log_path.as_posix()}
 
     def read() -> None:
         try:
             assert process.stdout is not None
             for line in process.stdout:
+                log.write(line)
+                log.flush()
                 entry["output"].append(line)
                 entry["size"] += len(line)
                 while entry["size"] > BACKGROUND_OUTPUT and len(entry["output"]) > 1:
@@ -1455,6 +1557,7 @@ def _start_background(
                 if pattern_watcher is not None:
                     pattern_watcher.on_line(line, entry["output"])
         finally:
+            log.close()
             if pattern_watcher is not None:
                 pattern_watcher.on_eof()
 
@@ -1474,7 +1577,8 @@ def _start_background(
                 code = process.returncode
                 tail = "".join(entry["output"][-30:]).rstrip()
                 tail_text = _clip_middle(tail, 4000) if tail else "(no output)"
-                msg = f"[automatic] background {pid} ({command}) exited {code}; last 30 lines:\n{tail_text}"
+                msg = (f"[automatic] background {pid} ({command}) exited {code}; last 30 lines:\n{tail_text}\n"
+                       f"[its whole output is in {entry['log']}]")
                 inbox.deliver(msg, generation=gen)
             finally:
                 unregister()
@@ -1492,7 +1596,8 @@ def _start_background(
     notify_note = (" " + " ".join(notes)) if notes else ""
     return (f"Started {pid} in the background ({status}): {command}{notify_note}\n"
             f"{_clip_middle(first, 4000) if first else '(no output yet)'}\n"
-            f"read_process(\"{pid}\") shows what it prints next; stop_process(\"{pid}\") stops it.")
+            f"Its output is logged to {entry['log']}; read_process(\"{pid}\") shows what it prints next; "
+            f"stop_process(\"{pid}\") stops it.")
 
 
 @function("Schedule an automatic wake-up for this task after a delay, so you can end your reply now and be woken "
@@ -1561,7 +1666,26 @@ def read_process(id: Annotated[str, "The id run_command gave, like p1"],
     if process.poll() is not None:
         entry["reader"].join(1)
     output = _new_output(entry)
-    return f"{id} ({status}): {entry['command']}\n{_clip_middle(output) if output else '(no new output)'}"
+    shown = _clip_saved(output, log=entry.get("log")) if output else "(no new output)"
+    return f"{id} ({status}): {entry['command']}\n{shown}"
+
+
+@function("List the commands running in the background (started with run_command(background=true), or moved there "
+          "when they went quiet): id, status, how long they've run, the command, and the file their output is "
+          "logged to.", read_only=True)
+def list_processes() -> str:
+    if not _processes:
+        return "No commands are running in the background."
+    lines = []
+    for pid, entry in _processes.items():
+        code = entry["process"].poll()
+        status = "running" if code is None else f"exited with code {code}"
+        minutes, seconds = divmod(int(time.time() - entry["started"]), 60)
+        log = f" (output: {entry['log']})" if entry.get("log") else ""
+        command = " ".join(entry["command"].split())
+        command = command if len(command) <= 120 else command[:117] + "..."
+        lines.append(f"{pid} {status}, {minutes}m{seconds:02d}s: {command}{log}")
+    return "\n".join(lines)
 
 
 @function("Stop a command started with run_command(background=true), and everything it started.")

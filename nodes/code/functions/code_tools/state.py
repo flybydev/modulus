@@ -75,6 +75,38 @@ def _resolve(path: str) -> Path:
     return full
 
 
+def output_root() -> Path:
+    """Where the whole output of commands is kept for every modulus process of this user (a temporary folder)."""
+    import tempfile
+    uid = getattr(os, "getuid", lambda: 0)()
+    return Path(tempfile.gettempdir()).resolve() / f"modulus-output-{uid}"
+
+
+def output_file(name: str) -> Path:
+    """A new file for a command's whole output, in this process's folder: long output is cut in the middle for the
+    model, and an agent that needs the cut part reads or searches this file instead of running the command again."""
+    folder = output_root() / str(os.getpid())
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return folder / name
+
+
+def _resolve_read(path: str) -> Path:
+    """A path to read: one inside the workspace, or a saved command output (which lives outside it)."""
+    try:
+        return _resolve(path)
+    except ValueError:
+        full = Path(os.path.expanduser(path)).resolve()
+        if output_root() in full.parents:
+            return full
+        raise
+
+
+def _shown(path: Path) -> str:
+    """A path as tools show it: relative inside the workspace, absolute outside it (saved output)."""
+    root = workspace()
+    return _rel(path) if path == root or root in path.parents else path.as_posix()
+
+
 # Files that hold secrets: reading one sends it to the model's provider, so the person is asked first
 SENSITIVE = re.compile(r"(^|/)(\.secrets|\.ssh|\.aws|\.gnupg|\.azure|\.kube|\.docker|\.config/gcloud|\.config/anthropic)(/|$)"
                        r"|(^|/)\.(env|netrc|pgpass|npmrc|pypirc)(\.[^/]*)?$|application_default_credentials"

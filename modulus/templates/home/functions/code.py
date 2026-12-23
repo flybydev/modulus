@@ -389,6 +389,9 @@ from code_tools.shell import (
     destructive_reason as destructive_reason,
 )
 from code_tools.shell import (
+    list_processes as list_processes,
+)
+from code_tools.shell import (
     read_process as read_process,
 )
 from code_tools.shell import (
@@ -411,6 +414,9 @@ from code_tools.shell import (
 )
 from code_tools.shell import (
     trap_reason as trap_reason,
+)
+from code_tools.shell import (
+    workaround_reason as workaround_reason,
 )
 from code_tools.state import (
     COMMAND_TIMEOUT as COMMAND_TIMEOUT,

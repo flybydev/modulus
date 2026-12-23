@@ -510,7 +510,7 @@ def test_stopping_the_request_kills_a_running_command(repo):
     started = time.monotonic()
     try:
         with asking(lambda q, c: "yes"), pytest.raises(Stopped):
-            code("run_command")("sleep 30", timeout=60)
+            code("run_command")(f"{sys.executable} -c 'import time; time.sleep(30)'", timeout=60)
     finally:
         _running.reset(token)
     assert time.monotonic() - started < 3
@@ -1702,3 +1702,76 @@ def test_without_read_process_a_silent_command_runs_to_its_own_timeout(repo, mon
     del agent.tools["read_process"]
     assert agent.message("go") == "ok"
     assert "built" in results[0]
+
+
+# Workarounds the agent reaches for instead of the tools made for them: detaching with nohup or &, and
+# waiting with sleep. run_command refuses them and says which tool does the job.
+@pytest.mark.parametrize("command, background, refused", [
+    ("nohup python train.py > train.log 2>&1 &", False, "detach"),
+    ("python train.py &", False, "detach"),
+    ("(./server &)", False, "detach"),
+    ("setsid ./server", False, "detach"),
+    ("python a.py & python b.py & wait", False, None),
+    ("make build && sleep 30 && cat out.txt", False, "sleep"),
+    ("while ! curl -s localhost:8000; do sleep 60; done", False, "sleep"),
+    ("sleep 1m; ls", False, "sleep"),
+    ("sleep 2; echo hi", False, None),
+    ("ssh h 'nohup ./train.sh > log 2>&1 &'", False, None),
+    ("echo 'a & b; sleep 99'", False, None),
+    ("pytest -q 2>&1 | tee out.txt", False, None),
+    ("ls &> out.txt", False, None),
+    ("sleep 30; ./check.sh", True, None),
+    ("./server &", True, "detach"),
+])
+def test_workarounds_for_background_jobs_and_waiting_are_refused_with_the_right_tool(repo, command, background,
+                                                                                      refused):
+    reason = code("workaround_reason")(command, background)
+    if refused is None:
+        assert reason is None
+        return
+    assert refused in reason
+    assert "background=true" in reason
+    with asking(lambda q, c: pytest.fail("asked")), pytest.raises(ValueError, match="not run"):
+        code("run_command")(command, background=background)
+
+
+def test_long_output_is_saved_whole_to_a_file_the_agent_can_read_and_search(repo):
+    printer = f"{sys.executable} -c \"[print(f'line {{n}}') for n in range(5000)]\""
+    with asking(lambda q, c: "yes"):
+        result = code("run_command")(printer)
+    assert "characters cut" in result
+    path = re.search(r"whole output \(5000 lines\) is in (\S+?):", result).group(1)
+    assert Path(path).read_text().count("\n") == 5000
+    assert "line 2500" in code("read_file")(path, offset=2500, limit=3)
+    assert "line 4321" in code("search")("line 4321$", path=path)
+    with pytest.raises(ValueError, match="outside the workspace"):
+        code("write_file")(path, "x")
+
+
+def test_short_output_is_not_saved(repo):
+    assert "whole output" not in code("run_command")("git status")
+
+
+def test_background_output_goes_to_a_log_and_processes_are_listed(repo):
+    printer = (f"{sys.executable} -u -c \"import time\nfor n in range(3): print(f'step {{n}}', flush=True)\n"
+               f"time.sleep(30)\"")
+    with asking(lambda q, c: "yes"):
+        started = code("run_command")(printer, background=True)
+    pid = re.search(r"Started (p\d+)", started).group(1)
+    log = re.search(r"logged to (\S+\.log)", started).group(1)
+    assert "step 2" in code("read_process")(pid, wait=5) or "step 2" in Path(log).read_text()
+    listed = code("list_processes")()
+    assert f"{pid} running" in listed and log in listed and "step 0" not in listed
+    code("stop_process")(pid)
+    assert "step 0\nstep 1\nstep 2" in Path(log).read_text()
+    assert pid not in code("list_processes")()
+
+
+def test_every_agent_that_runs_commands_can_read_and_stop_them(repo):
+    import tomllib
+    for file in sorted(Path(HOME_TEMPLATE, "agents").glob("code*.toml")):
+        tools = tomllib.loads(file.read_text())["agent"].get("tools", [])
+        if "run_command" not in tools:
+            continue
+        for needed in ("read_process", "stop_process", "list_processes"):
+            assert needed in tools, f"{file.name} runs commands without {needed}"

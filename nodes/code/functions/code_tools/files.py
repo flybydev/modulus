@@ -20,8 +20,10 @@ from code_tools.state import (
     _read,
     _rel,
     _resolve,
+    _resolve_read,
     _run,
     _secrets_allowed,
+    _shown,
     workspace,
 )
 from modulus.core.resources.human import NoOneToAsk
@@ -39,7 +41,7 @@ MAX_IMAGE_BYTES = 5_000_000
 def read_file(path: Annotated[str, "File, relative to the workspace"],
               offset: Annotated[int, "First line to read (1 is the first line)"] = 1,
               limit: Annotated[int, f"How many lines to read (0: up to {MAX_READ_LINES})"] = 0) -> str:
-    file = _resolve(path)
+    file = _resolve_read(path)
     if file.is_dir():
         raise ValueError(f"{path} is a folder: use list_files")
     if not file.is_file():
@@ -145,8 +147,12 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
            ignore_case: Annotated[bool, "Match regardless of case"] = False,
            context: Annotated[int, "Lines to show before and after each match (content mode)"] = 0,
            output_mode: Annotated[Literal["content", "files", "count"], "What to return for each match"] = "content") -> str:
-    target = _resolve(path)
+    target = _resolve_read(path)
     re.compile(pattern)   # a bad pattern fails here, with Python's message
+    if target.is_file() and target != workspace() and workspace() not in target.parents:
+        # A saved command output: outside the workspace, so the git and ripgrep paths below don't apply
+        code, out = _python_search(pattern, target, "", ignore_case)
+        return out if code == 0 else "No matches."
     rel = _rel(target)
     mode = {"files": ["-l"], "count": ["-c"]}.get(output_mode, [])
     if shutil.which("rg"):
@@ -187,7 +193,7 @@ def _python_search(pattern: str, target: Path, glob: str, ignore_case: bool) -> 
         try:
             for n, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
                 if regex.search(line):
-                    out.append(f"{_rel(file)}:{n}:{line[:400]}")
+                    out.append(f"{_shown(file)}:{n}:{line[:400]}")
         except (UnicodeDecodeError, OSError):
             continue
     return (0 if out else 1), "\n".join(out)

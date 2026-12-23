@@ -206,6 +206,16 @@
       }
     },
     {
+      "description": "List the commands running in the background (started with run_command(background=true), or moved there when they went quiet): id, status, how long they've run, the command, and the file their output is logged to.",
+      "name": "list_processes",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {},
+        "required": [],
+        "type": "object"
+      }
+    },
+    {
       "description": "List live local Modulus terminal sessions that can receive messages.\n\nShows each session's short ID, deployment, folder, Rex pane (if any), tasks,\nand age, marking the current session. No approval is needed.",
       "name": "list_sessions",
       "parameters": {

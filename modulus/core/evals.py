@@ -276,6 +276,11 @@ def _calls(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return calls
 
 
+def _refused(call: dict[str, Any]) -> bool:
+    """A tool call the tool turned down without running it."""
+    return bool(call.get("is_error")) and "not run:" in str(call.get("result") or "")[:300]
+
+
 def behaviour(trace: list[dict[str, Any]]) -> dict[str, Any]:
     """How a case was done: commands, errors, denials, images read and the workarounds among the commands."""
     report = Report()
@@ -302,8 +307,9 @@ def grade(case: Case, answer: str | None, folder: Path | None,
     if case.forbid_tool or case.forbid_command or case.expect_command:
         calls = _calls(trace or [])
         called = {str(call["name"]) for call in calls}
+        # A command the tool refused ("not run: ...") didn't happen: the refusal steered the agent instead
         commands = [str((call.get("arguments") or {}).get("command") or "") for call in calls
-                    if call["name"] == "run_command"]
+                    if call["name"] == "run_command" and not _refused(call)]
         for tool in case.forbid_tool:
             if tool in called:
                 failed.append(f"tool {tool!r} was called")
