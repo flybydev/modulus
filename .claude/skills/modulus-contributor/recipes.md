@@ -62,6 +62,25 @@ used tools out of every call; the agent loads them with `load_tools`, so a promp
 submitting to `ThreadPoolExecutor` so worker threads inherit `WORKSPACE_OVERRIDE`, `Budget`, and
 `asking()`.
 
+## Tune the code agent
+
+Change how the code agent works by measurement, not by hunch: find what goes wrong in real sessions, fix the
+cause where it lives, and show the difference on the same cases.
+
+1. **Find it.** `modulus insights` counts workarounds in saved sessions (`nohup`, `sleep`, `| tail`, heredoc
+   scripts, `ssh` by hand). Eval traces show the rest: read the run records an eval saved
+   (`.modulus/runs/<flow>/<run_id>.json`, the `run_id` is in the results) for failed tool calls and slow steps.
+2. **Fix the cause, in this order.** A tool that refuses the workaround and names the right tool
+   (`workaround_reason` in `code_tools/shell.py`), or accepts what models send (`_validate` in
+   `core/resources/tool.py` reads `"True"` and `'["a.py"]'`); then the flow (a step that does too much); then
+   the prompt; and for one model family only, a prompt addendum (`prompts/code.<family>.prompt`).
+3. **Add a case.** A case in `evals/behaviour.toml` that fails on the old behavior: `forbid_command`,
+   `expect_command`, `max_seconds`, or a `check` script (see `evals/checks/`; clear `__pycache__` before running
+   tests, since a fix that keeps a file's size can run the old code).
+4. **Measure.** Run the eval before and after on the free local model, each from its own worktree:
+   `modulus eval evals/behaviour.toml --profile local --no-compare`, then `modulus eval evals/behaviour.toml
+   --scoreboard`. Put the before and after numbers in the commit message.
+
 ## Add a config key or block type
 
 Dataclass in `core/models/`, parsing in `core/parser.py` (unknown sections print a warning, so add
