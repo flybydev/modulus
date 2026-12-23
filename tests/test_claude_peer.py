@@ -241,6 +241,7 @@ def test_resolve_by_address_pid_id_and_name():
     assert cp.resolve_session("uds:/s/22.sock", live) is b
     assert cp.resolve_session("/s/11.sock", live) is a
     assert cp.resolve_session("22", live) is b
+    assert cp.resolve_session("pid 22", live) is b
     assert cp.resolve_session("aaaa", live) is a
     assert cp.resolve_session("parser docs", live) is b
     with pytest.raises(cp.ClaudePeerError, match="more than one"):

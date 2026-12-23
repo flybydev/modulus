@@ -785,3 +785,22 @@ def test_the_context_command_shows_what_fills_each_agents_context():
     out = buf.getvalue()
     assert "code" in out and "6.1k" in out and "9.8k" in out and "42 tools" in out and "3.2k" in out
     assert "60.0k" in out or "60k" in out
+
+
+def test_the_context_command_wraps_under_its_column_on_a_narrow_screen():
+    from types import SimpleNamespace
+
+    from tests.tui_helpers import _chat
+
+    chat, buf = _chat()
+    chat.console.width = 50
+    report = {"system": 6100, "tools": 9800, "tool_count": 42, "deferred": 19, "history": 3200, "compact_at": 60000}
+    agent = SimpleNamespace(name="code_review", context_report=lambda session=None: report)
+    chat.deployment.flows = {"coding": SimpleNamespace(agents={"code_review": agent})}
+    chat.handle("/context", task=chat.tasks.current)
+    lines = [line for line in buf.getvalue().splitlines() if line.strip()]
+    start = next(i for i, line in enumerate(lines) if "code_review" in line)
+    column = lines[start].index("system")
+    wrapped = lines[start + 1]
+    assert wrapped[:column].strip() == "" and wrapped[column:].strip()   # continues under the details column
+    assert all(line.startswith("  ") for line in lines)                  # nothing wraps to the left edge

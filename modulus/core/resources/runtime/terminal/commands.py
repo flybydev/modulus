@@ -266,17 +266,25 @@ class CommandsMixin:
         if not rows:
             out.print(Text("  No agents to report on", style="dim"))
             return
-        out.print(Text("  What each agent's requests start with (estimated, about 4 characters a token):", style="dim"))
-        width = max(len(n) for n, _ in rows)
+        from rich.padding import Padding
+        from rich.table import Table
+
+        # A grid, so a line too long for the terminal wraps under its own column instead of at the left edge
+        out.print(Padding(Text("What each agent's requests start with (estimated, about 4 characters a token):",
+                               style="dim"), (0, 0, 0, 2)))
+        grid = Table.grid(padding=(0, 2))
+        grid.add_column(no_wrap=True)
+        grid.add_column()
         for name, r in sorted(rows, key=lambda nr: -(nr[1]["system"] + nr[1]["tools"] + nr[1]["history"])):
             deferred = f", {r['deferred']} more on demand" if r.get("deferred") else ""
-            line = (f"  {name.ljust(width)}  system {tokens(r['system'])} · tools {tokens(r['tools'])} "
+            line = (f"system {tokens(r['system'])} · tools {tokens(r['tools'])} "
                     f"({r['tool_count']} tools{deferred}) · conversation {tokens(r['history'])}")
             if r.get("compact_at"):
                 line += f" · compacts at {tokens(r['compact_at'])}"
-            out.print(Text(line))
-        out.print(Text("  Every model call sends all of it again, with the request's work so far: /cost shows what that "
-                       "came to", style="dim"))
+            grid.add_row(name, Text(line))
+        out.print(Padding(grid, (0, 0, 0, 2)))
+        out.print(Padding(Text("Every model call sends all of it again, with the request's work so far: /cost shows "
+                               "what that came to", style="dim"), (0, 0, 0, 2)))
 
     def _changes_hook(self) -> Any:
         """The terminal node's `diff` function (what a request changed), or None when the deployment has none."""

@@ -226,6 +226,8 @@ def resolve_session(target: str, sessions: list[ClaudeSession] | None = None) ->
     query = (target or "").strip()
     if not query:
         raise ClaudePeerError("no Claude session given")
+    # "pid 19491" is how list_claude_sessions shows a session, so a model often hands it back that way
+    query = re.sub(r"^pid\s+(?=\d+$)", "", query, flags=re.IGNORECASE)
     live = list_claude_sessions() if sessions is None else sessions
     path = query[len(ADDRESS_PREFIX):] if query.startswith(ADDRESS_PREFIX) else query
     for s in live:
