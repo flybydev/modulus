@@ -39,6 +39,7 @@ MAX_MESSAGE_BYTES = 32 * 1024
 _MAX_UNIX_PATH_BYTES = 100  # macOS sun_path limit is 104 bytes including NUL
 _ACCEPT_POLL_SECONDS = 0.2
 _CLIENT_TIMEOUT_SECONDS = 5.0
+_MAYBE_SENT = "the message may have been delivered, so check `modulus events` before sending it again"
 # What the attach stream sends: a line above this is skipped, and a client reads up to it
 MAX_STREAM_BYTES = 1024 * 1024
 ATTACH_QUEUE_SIZE = 512
@@ -674,8 +675,15 @@ class AttachConnection:
         self.snapshot: dict[str, Any] = first
         self._sock.settimeout(None)
 
-    def _read_line(self) -> dict[str, Any] | None:
+    def _read_line(self, deadline: float | None = None) -> dict[str, Any] | None:
+        """The next message, or None when the session closed; TimeoutError at `deadline` (time.monotonic())."""
         while b"\n" not in self._buf:
+            if deadline is not None:
+                # The time left, not a new timeout: a busy session's events would restart that each time
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError
+                self._sock.settimeout(left)
             if len(self._buf) > MAX_STREAM_BYTES:
                 return None
             chunk = self._sock.recv(65536)
@@ -713,10 +721,11 @@ class AttachConnection:
     def send_and_wait(self, task_id: int, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS) -> dict[str, Any]:
         """Send `text` to a task and wait for the session to take it: {"queued", "output"?}. OSError if it doesn't."""
         ack = secrets.token_hex(8)
-        self._send({"type": "input", "task": task_id, "text": text, "ack": ack})
+        deadline = time.monotonic() + timeout
         self._sock.settimeout(timeout)
         try:
-            while (msg := self._read_line()) is not None:
+            self._send({"type": "input", "task": task_id, "text": text, "ack": ack})
+            while (msg := self._read_line(deadline)) is not None:
                 if msg.get("ack") == ack:
                     if msg.get("type") == "error":
                         raise OSError(str(msg.get("error") or "the session refused the message"))
@@ -724,10 +733,11 @@ class AttachConnection:
                 if msg.get("type") == "closed":
                     break
         except TimeoutError as exc:
-            raise OSError("the session did not confirm the message in time") from exc
+            raise OSError(f"the session did not confirm the message in time (one started before 0.25 never does); "
+                          f"{_MAYBE_SENT}") from exc
         finally:
             self._sock.settimeout(None)
-        raise OSError("the session closed the connection")
+        raise OSError(f"the session closed the connection; {_MAYBE_SENT}")
 
     def answer(self, question_id: str, text: str) -> None:
         """Answer a pending question; an `answer_result` message says whether this answer won."""
@@ -735,11 +745,12 @@ class AttachConnection:
 
     def answer_and_wait(self, question_id: str, text: str, timeout: float = _CLIENT_TIMEOUT_SECONDS) -> bool:
         """Answer a pending question and wait for the session to say whether this answer won."""
-        self.answer(question_id, text)
+        deadline = time.monotonic() + timeout
         self._sock.settimeout(timeout)
         try:
+            self.answer(question_id, text)
             # Other stream messages arrive in between; only the reply to this answer matters
-            while (msg := self._read_line()) is not None:
+            while (msg := self._read_line(deadline)) is not None:
                 if msg.get("type") == "answer_result" and msg.get("id") == question_id:
                     return bool(msg.get("accepted"))
                 if msg.get("type") == "error":
@@ -747,7 +758,7 @@ class AttachConnection:
                 if msg.get("type") == "closed":
                     break
         except TimeoutError as exc:
-            raise OSError("the session did not confirm the answer in time") from exc
+            raise OSError("the session did not confirm the answer in time; it may have been taken") from exc
         finally:
             self._sock.settimeout(None)
         raise OSError("the session closed the connection")

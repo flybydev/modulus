@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import tempfile
 import threading
 import time
@@ -353,3 +354,34 @@ def test_tool_events_say_which_agent_and_task(short_home: Path, monkeypatch: pyt
     flow.run("go")
     assert seen == [{"agent": "code", "role": "lead"},
                     {"agent": "code_worker", "role": "delegate", "helper_task": "Fix the parser", "caller": "code"}]
+
+
+@pytest.mark.parametrize("wait", ["send", "answer"])
+def test_a_busy_session_that_never_confirms_doesnt_hold_the_sender(wait: str):
+    """A chat of an older version ignores the request to confirm, while its events keep coming."""
+    from modulus.core.session_bus import AttachConnection
+
+    ours, theirs = socket.socketpair()
+    conn = object.__new__(AttachConnection)
+    conn._sock, conn._buf, conn._send_lock = ours, b"", threading.Lock()
+    stop = threading.Event()
+
+    def stream() -> None:
+        # Whole events and half ones: neither restarts the clock
+        until = time.monotonic() + 3
+        while not stop.wait(0.02) and time.monotonic() < until:
+            theirs.sendall(b'{"type": "event"}\n{"type": ')
+            theirs.sendall(b'"event"}\n')
+        theirs.close()
+    streamer = threading.Thread(target=stream, daemon=True)
+    streamer.start()
+    try:
+        with pytest.raises(OSError, match="may have been (delivered|taken)"):
+            if wait == "send":
+                conn.send_and_wait(1, "hello", timeout=0.3)
+            else:
+                conn.answer_and_wait("q1", "yes", timeout=0.3)
+    finally:
+        stop.set()
+        streamer.join(5)
+        conn.close()

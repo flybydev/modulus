@@ -272,9 +272,6 @@ from code_tools.sessions import (
     send_to_session as send_to_session,
 )
 from code_tools.shell import (
-    _ENV_ARG_FLAGS as _ENV_ARG_FLAGS,
-)
-from code_tools.shell import (
     _FORK_BOMB as _FORK_BOMB,
 )
 from code_tools.shell import (
@@ -288,9 +285,6 @@ from code_tools.shell import (
 )
 from code_tools.shell import (
     _SUBSHELL_CMD as _SUBSHELL_CMD,
-)
-from code_tools.shell import (
-    _SUDO_ARG_FLAGS as _SUDO_ARG_FLAGS,
 )
 from code_tools.shell import (
     ASSIGNMENT as ASSIGNMENT,

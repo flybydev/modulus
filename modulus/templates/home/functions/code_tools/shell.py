@@ -511,8 +511,23 @@ _RAW_DEVICE_WRITE = re.compile(r">\s*/dev/(sd|hd|nvme|disk|vd|xvd|mmcblk)[a-z0-9
 _PIPE_TO_SHELL = re.compile(r"\b(curl|wget)\b[^|]*\|\s*(sudo\s+)?(ba|z|da|k|c)?sh\b")
 
 
-_SUDO_ARG_FLAGS = {"-u", "-g", "-C", "-D", "-R", "-T", "-h", "-p", "-r", "-t"}
-_ENV_ARG_FLAGS = {"-u", "-C", "-S"}
+# Programs that run the command after them: their one-letter options that take a value, and their long ones
+_WRAPPERS: dict[str, tuple[str, set[str]]] = {
+    "sudo": ("ugCDRThprtU", {"--user", "--group", "--close-from", "--chdir", "--chroot", "--command-timeout", "--host",
+                             "--prompt", "--role", "--type", "--other-user"}),
+    "doas": ("uC", set()),
+    "env": ("uCSP", {"--unset", "--chdir", "--split-string"}),
+    "xargs": ("nILPsEdaJRS", {"--max-args", "--max-procs", "--max-chars", "--delimiter", "--arg-file",
+                              "--process-slot-var"}),
+    "timeout": ("sk", {"--signal", "--kill-after"}),
+    "nice": ("n", {"--adjustment"}),
+    "time": ("of", {"--output", "--format"}),
+    "stdbuf": ("ioe", {"--input", "--output", "--error"}),
+    "exec": ("a", set()),
+    "command": ("", set()), "nohup": ("", set()), "setsid": ("", set()),
+}
+# Shell words a command can follow in the same segment
+_SHELL_KEYWORDS = {"do", "then", "else", "elif", "if", "while", "until", "{", "!"}
 _REDIRECT_OPS = {">", ">>", ">|", "&>", ">&", "<", "<<", "<<<", "<>"}
 _SUBSHELL_CMD = re.compile(r"\$\(([^()]+)\)|`([^`]+)`")
 
@@ -589,23 +604,51 @@ def _split_for_danger(command: str) -> list[list[str]]:
     return [s for s in segments if s]
 
 
+def _unwrapped(tokens: list[str]) -> list[str]:
+    """The command a segment really runs, without settings, shell keywords and wrappers (sudo -u x, timeout 60)."""
+    while tokens:
+        name = os.path.basename(tokens[0])
+        if ASSIGNMENT.match(tokens[0]) or name in _SHELL_KEYWORDS:
+            tokens = tokens[1:]
+            continue
+        if name not in _WRAPPERS:
+            break
+        letters, words = _WRAPPERS[name]
+        tokens = tokens[1:]
+        while tokens and tokens[0].startswith("-"):
+            flag, tokens = tokens[0], tokens[1:]
+            if flag == "--":
+                break
+            if name == "command" and flag in ("-v", "-V"):
+                return []    # only says where a program is
+            option, value = flag, None
+            if flag.startswith("--"):
+                option, _, joined = flag.partition("=")
+                takes, value = option in words, joined or None
+            else:
+                # In a group (-nu www) the first letter that takes a value takes the rest of it, or the next word
+                at = next((i for i, c in enumerate(flag) if i and c in letters), None)
+                takes = at is not None
+                if at is not None:
+                    option, value = "-" + flag[at], flag[at + 1:] or None
+            if takes and value is None:
+                value, tokens = (tokens[0], tokens[1:]) if tokens else ("", [])
+            if name == "env" and option in ("-S", "--split-string") and value:
+                try:
+                    tokens = shlex.split(value) + tokens
+                except ValueError:
+                    tokens = value.split() + tokens
+                break
+        if name == "timeout":
+            tokens = tokens[1:]    # how long
+    return tokens
+
+
 def _segment_dangerous_reason(tokens: list[str], _depth: int = 0) -> str | None:
     """Why a single command segment is dangerous, or None."""
     if _depth > 4:
         return None
-    while tokens and ASSIGNMENT.match(tokens[0]):
-        tokens = tokens[1:]
-    while tokens and os.path.basename(tokens[0]) in ("sudo", "env", "command", "nohup"):
-        wrapper = os.path.basename(tokens[0])
-        arg_flags = _SUDO_ARG_FLAGS if wrapper == "sudo" else (_ENV_ARG_FLAGS if wrapper == "env" else set())
-        tokens = tokens[1:]
-        while tokens:
-            if tokens[0] in arg_flags:
-                tokens = tokens[2:]
-            elif tokens[0].startswith("-") or ASSIGNMENT.match(tokens[0]):
-                tokens = tokens[1:]
-            else:
-                break
+    tokens = _unwrapped(tokens)
     if not tokens:
         return None
     program = os.path.basename(tokens[0])
@@ -733,18 +776,14 @@ def dangerous_reason(command: str, _depth: int = 0) -> str | None:
 
 
 def _inner_commands(command: str) -> Iterator[tuple[list[str], str | None]]:
-    """Every part of a command, with the ones it runs through ssh, a shell, sudo or $(...), and the ssh host."""
+    """Every part of a command, with the ones it runs through ssh, a shell, sudo, xargs or $(...), and the ssh host."""
     def walk(text: str, host: str | None, depth: int) -> Iterator[tuple[list[str], str | None]]:
         if depth > 4:
             return
         for match in _SUBSHELL_CMD.finditer(text):
             yield from walk(match.group(1) or match.group(2), host, depth + 1)
         for tokens in _split_for_danger(_strip_heredocs(text) or text):
-            while tokens and (ASSIGNMENT.match(tokens[0])
-                              or os.path.basename(tokens[0]) in ("sudo", "env", "command", "nohup", "xargs", "exec")):
-                tokens = tokens[1:]
-                while tokens and tokens[0].startswith("-"):
-                    tokens = tokens[1:]
+            tokens = _unwrapped(tokens)
             if not tokens:
                 continue
             program, args = os.path.basename(tokens[0]), tokens[1:]
@@ -752,6 +791,8 @@ def _inner_commands(command: str) -> Iterator[tuple[list[str], str | None]]:
             if program == "ssh":
                 there, remote, _ = _ssh_parts(args)
                 yield from walk(remote, there or "another host", depth + 1)
+            elif program == "eval":
+                yield from walk(" ".join(args), host, depth + 1)
             elif program in SHELLS:
                 at = next((i for i, a in enumerate(args) if _has_short_flag(a, "c")), len(args))
                 yield from walk(" ".join(args[at + 1:at + 2]), host, depth + 1)

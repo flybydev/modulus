@@ -1608,7 +1608,18 @@ def test_allowing_a_host_for_good_saves_the_scoped_rule(repo, tmp_path, monkeypa
     ("git restore a.py", "git restore"), ("git checkout -- a.py", "git checkout"), ("git stash drop", "stashed"),
     ("git -C sub branch -D x", "git branch"), ("find . -name x | xargs rm", "deletes files"),
     ("ssh h 'cd /srv && rm -r out'", "on h: deletes files"), ("bash -c 'kill 1'", "stops running"),
-    ("sudo rm x", "deletes files"), ("git reset --hard", "git reset"), ("find . -delete", "deletes"),
+    ("sudo rm x", "deletes files"), ("sudo -u www rm -r out", "deletes files"),
+    ("sudo -nu www rm x", "deletes files"), ("sudo --user www rm x", "deletes files"),
+    ("sudo -u www env -u HOME A=1 rm x", "deletes files"), ("env -S 'rm x'", "deletes files"),
+    ("pgrep x | xargs -n 1 kill", "stops running"), ("ls | xargs -I{} -P 4 rm {}", "deletes files"),
+    ("for f in *.log; do rm \"$f\"; done", "deletes files"), ("if true; then rm x; fi", "deletes files"),
+    ("if ls; then ls; else rm x; fi", "deletes files"), ("while rm x; do ls; done", "deletes files"),
+    ("{ rm x; }", "deletes files"), ("! rm x", "deletes files"), ("time -p rm x", "deletes files"),
+    ("timeout 60 rm x", "deletes files"), ("timeout -s KILL -k 5 60 rm x", "deletes files"),
+    ("nice -n 10 rm x", "deletes files"), ("eval 'rm x'", "deletes files"),
+    ("ssh h 'sudo -u x kill 1'", "on h: stops running"),
+    ("sudo -u rm ls", None), ("command -v rm", None), ("timeout 60 make", None), ("xargs -n 1 echo", None),
+    ("for rm in a b; do echo x; done", None), ("git reset --hard", "git reset"), ("find . -delete", "deletes"),
     ("ls", None), ("git restore --staged a.py", None), ("make install", None), ("git checkout main", None),
     ("echo 'rm -rf x'", None), ("git commit --trailer 'Co-authored-by: Modulus <modulus@flybyrobotics.com>' -m 'kill it'", None), ("kill -l", None), ("ssh h ls", None),
 ])
@@ -1635,6 +1646,7 @@ def test_a_destructive_approval_is_marked(repo):
 @pytest.mark.parametrize("command, trap", [
     ("ssh h 'pkill -f \"train.py\"'", True), ("ssh h pkill -f train.py", True),
     ("ssh h 'kill $(pgrep -f train.py)'", True), ("ssh u@h 'cd x; pkill -9 -f train && ls'", True),
+    ("ssh h 'sudo -u x pkill -f train'", True), ("ssh h 'if true; then timeout 5 pkill -f train; fi'", True),
     ("ssh h \"pkill -f '[t]rain.py'\"", False), ("ssh h 'pkill train'", False), ("ssh h 'pgrep -f train'", False),
     ("pkill -f train.py", False),
 ])

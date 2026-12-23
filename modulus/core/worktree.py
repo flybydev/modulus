@@ -304,6 +304,23 @@ def has_work(info: dict) -> bool:
     return ahead != "0" or bool(path and os.path.isdir(path) and git(path, "status", "--porcelain"))
 
 
+def _commit_leftovers(wt_dir: str, branch: str, message: str) -> str | None:
+    """Commit every changed and new file in a flow's worktree to its branch: git's error if that failed, or None."""
+    # If merge_flow_branch(..., delete_branch=True) detached HEAD, reattach to `branch`
+    # before committing so dirty files are not orphaned on a detached HEAD.
+    head_ref = subprocess.run(["git", "-C", wt_dir, "symbolic-ref", "--short", "-q", "HEAD"],
+                              capture_output=True, text=True)
+    if head_ref.returncode != 0 or head_ref.stdout.strip() != branch:
+        subprocess.run(["git", "-C", wt_dir, "checkout", "-B", branch], capture_output=True)
+    subprocess.run(["git", "-C", wt_dir, "add", "-A"], capture_output=True)
+    commit = subprocess.run(["git", "-C", wt_dir, "commit", "--no-verify", "-m", message],
+                            capture_output=True, text=True)
+    if commit.returncode != 0:
+        commit = subprocess.run(["git", "-C", wt_dir, "-c", "user.name=Modulus", "-c", "user.email=modulus@local",
+                                 "commit", "--no-verify", "-m", message], capture_output=True, text=True)
+    return None if commit.returncode == 0 else commit.stderr.strip() or commit.stdout.strip() or "git commit --trailer 'Co-authored-by: Modulus <modulus@flybyrobotics.com>' failed"
+
+
 @contextmanager
 def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], None] | None = None):
     """
@@ -397,6 +414,17 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         })
 
     assert repo_root is not None and branch is not None and wt_dir is not None
+    if carried:
+        # A killed request leaves files it never committed. As commits they're seen to be ahead of the origin
+        # branch, so they're checked as part of this change instead of passing for what was there before it
+        dirty = subprocess.run(["git", "-C", wt_dir, "status", "--porcelain"], capture_output=True, text=True)
+        error = dirty.stderr.strip() or "git status failed" if dirty.returncode != 0 else None
+        if dirty.stdout.strip():
+            error = _commit_leftovers(wt_dir, branch, "modulus: uncommitted work of an earlier request")
+        if error:
+            raise RuntimeError(f"couldn't commit the work an earlier request left in {wt_dir} (branch {branch}), so "
+                               f"it can't be checked: {error}. Fix that and send the message again, or start "
+                               f"afresh with /new")
     if on_event is not None:
         if carried:
             on_event({"event": "warning", "flow": flow_name,
@@ -422,28 +450,8 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
             capture_output=True, text=True,
         )
         if status.returncode == 0 and status.stdout.strip():
-            # If merge_flow_branch(..., delete_branch=True) detached HEAD, reattach to `branch`
-            # before committing so dirty files are not orphaned on a detached HEAD.
-            head_ref = subprocess.run(
-                ["git", "-C", wt_dir, "symbolic-ref", "--short", "-q", "HEAD"],
-                capture_output=True, text=True,
-            )
-            if head_ref.returncode != 0 or head_ref.stdout.strip() != branch:
-                subprocess.run(["git", "-C", wt_dir, "checkout", "-B", branch], capture_output=True)
-            subprocess.run(["git", "-C", wt_dir, "add", "-A"], capture_output=True)
             run_id = checkpoint.record.id if checkpoint is not None else "unknown"
-            msg = f"modulus: uncommitted work from run {run_id}"
-            commit = subprocess.run(
-                ["git", "-C", wt_dir, "commit", "--no-verify", "-m", msg],
-                capture_output=True, text=True,
-            )
-            if commit.returncode != 0:
-                commit = subprocess.run(
-                    ["git", "-C", wt_dir, "-c", "user.name=Modulus", "-c", "user.email=modulus@local",
-                     "commit", "--no-verify", "-m", msg],
-                    capture_output=True, text=True,
-                )
-            if commit.returncode == 0:
+            if _commit_leftovers(wt_dir, branch, f"modulus: uncommitted work from run {run_id}") is None:
                 preserved = True
                 print(
                     f"[modulus] warning: preserved uncommitted work on branch {branch}",

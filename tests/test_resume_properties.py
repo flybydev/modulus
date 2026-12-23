@@ -977,3 +977,27 @@ def test_an_isolated_flow_doesnt_start_on_anothers_unmerged_branch(tmp_path, mon
         (Path(WORKSPACE_OVERRIDE.get()) / "rejected.txt").write_text("x")
     with _flow_worktree("b", checkpoint=record.checkpoint("b")):
         assert not (Path(WORKSPACE_OVERRIDE.get()) / "rejected.txt").exists()
+
+
+def test_leftover_work_that_cant_be_committed_stops_the_request_and_is_kept(tmp_path, monkeypatch):
+    """Such as a lock file of the git command that was killed too: unseen work must not reach the checks as old."""
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+    kept = tmp_path / "kept"
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "modulus/main-dead", str(kept)], cwd=repo, check=True)
+    (kept / "draft.txt").write_text("half done")
+    lock = Path(_git_out(kept, "rev-parse", "--absolute-git-dir")) / "index.lock"
+    lock.write_text("")
+    left = {"path": str(kept), "branch": "modulus/main-dead", "repo_root": str(repo.resolve()),
+            "origin_branch": "main", "carried": True}
+    record = RunStore(tmp_path, "d").create("r", "chat", "go", "s")
+    record.set(worktree=left)
+    with pytest.raises(RuntimeError, match="earlier request left"), _flow_worktree("main", record.checkpoint("main")):
+        pytest.fail("the request ran")
+    assert (kept / "draft.txt").read_text() == "half done"
+    assert record.data["worktree"]["path"] == str(kept)
+    lock.unlink()
+    record.set(worktree=left)
+    with _flow_worktree("main", record.checkpoint("main")):
+        assert _git_out(kept, "status", "--porcelain") == ""

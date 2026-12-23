@@ -334,6 +334,29 @@ def test_the_next_request_carries_on_from_unmerged_work_and_checks_it(gated, rep
     assert _flow_branches(repo) == []
 
 
+@pytest.mark.parametrize("replies", [
+    ["Nothing to change", "Still nothing", "Still nothing"],
+    [tool_call("write_file", path="pkg/other.py", content="x = 1\n"), "Added a file", "Done", "Done"],
+])
+def test_uncommitted_work_of_a_killed_request_is_checked_before_it_is_merged(gated, repo, tmp_path, replies):
+    script, _ = gated
+    store = RunStore(tmp_path, "code")
+    kept = tmp_path / "kept"
+    _git(repo, "worktree", "add", "-q", "-b", "modulus/coding-dead", str(kept))
+    (kept / "tests" / "test_x.py").write_text(FAILING_TEST)
+    killed = store.create("killed", "chat", "@task add a test", "s")
+    killed.data.update(pid=2 ** 22 + 1, worktree={
+        "path": str(kept), "branch": "modulus/coding-dead", "repo_root": _git(repo, "rev-parse", "--show-toplevel"),
+        "origin_branch": _git(repo, "branch", "--show-current")})
+    killed.save()
+    before = _git(repo, "rev-parse", "HEAD")
+    result = _request(script(code=replies), store, "next", "@task carry on")
+    assert _git(repo, "rev-parse", "HEAD") == before, result.output
+    assert "tests/test_x.py::test_broken" in result.output
+    # Still there for the request after this one
+    assert _git(repo, "show", "modulus/coding-dead:tests/test_x.py") == FAILING_TEST.strip()
+
+
 def test_uncommitted_files_the_worktree_doesnt_have_are_announced(gated, repo):
     script, agents = gated
     (repo / "wip.py").write_text("x = 1\n")
