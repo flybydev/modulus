@@ -48,6 +48,49 @@ _read: dict[Path, int] = {}
 _edits_allowed: dict[Path, bool] = {}
 # The todo list, one per workspace
 _todos: dict[Path, list[str]] = {}
+
+
+def _todo_file(root: Path) -> Path | None:
+    """Where a workspace's todo list is kept on disk: in its git folder, which lasts exactly as long as the
+    workspace (a flow's worktree included) and is never committed. None outside a git repository."""
+    try:
+        out = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=root, capture_output=True, text=True,
+                             timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    folder = out.stdout.strip()
+    return Path(folder) / "modulus-todos.json" if out.returncode == 0 and folder else None
+
+
+def save_todos(root: Path, items: list[str]) -> None:
+    """Keep a workspace's todo list in memory and on disk, so a resumed or restarted request still has it."""
+    import json
+    _todos[root] = items
+    file = _todo_file(root)
+    if file is None:
+        return
+    try:
+        if items:
+            file.write_text(json.dumps(items), encoding="utf-8")
+        else:
+            file.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def load_todos(root: Path) -> list[str]:
+    """A workspace's todo list: from memory, or from disk after a restart."""
+    import json
+    if root in _todos:
+        return _todos[root]
+    file = _todo_file(root)
+    try:
+        items = json.loads(file.read_text(encoding="utf-8")) if file is not None and file.is_file() else []
+    except (OSError, ValueError):
+        items = []
+    items = [str(i) for i in items] if isinstance(items, list) else []
+    _todos[root] = items
+    return items
 # A @plan request's plan: "pending" until the person approves it (files can't change before), then "approved"
 _plans: dict[Path, str] = {}
 # Test results before the current change: workspace -> {"state", "failing", "summary", ...}

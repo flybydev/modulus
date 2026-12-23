@@ -1775,3 +1775,16 @@ def test_every_agent_that_runs_commands_can_read_and_stop_them(repo):
             continue
         for needed in ("read_process", "stop_process", "list_processes"):
             assert needed in tools, f"{file.name} runs commands without {needed}"
+
+
+def test_the_todo_list_survives_a_restart(repo):
+    from code_tools import state
+
+    code("todo_write")(["[x] Read the parser", "[>] Add the check", "[ ] Run the tests"])
+    state._todos.clear()      # a new process: nothing in memory
+    shown = code("now")()
+    assert "[>] Add the check" in shown and "[ ] Run the tests" in shown
+    # A new task starts with no list
+    code("todo_write")([])
+    state._todos.clear()
+    assert "todo list" not in code("now")()

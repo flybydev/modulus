@@ -28,11 +28,11 @@ from code_tools.state import (
     _run,
     _step_log,
     _stop_flag,
-    _todos,
     _tree_state,
     _var,
     _var_raw,
     run_process,
+    save_todos,
     workspace,
 )
 from modulus.core.resources.human import ask_user
@@ -653,7 +653,7 @@ def baseline(text: str, ctx) -> str:
     if ctx is not None and hasattr(ctx, "log"):
         _step_log["now"] = ctx.log
     # A new task: the last one's todo list and plan don't apply to it
-    _todos.pop(root, None)
+    save_todos(root, [])
     _plans.pop(root, None)
     if route == "plan":
         _plans[root] = "pending"

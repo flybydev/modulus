@@ -66,6 +66,7 @@ Only do one-line or tightly coupled edits yourself when writing a delegation bri
 You have persistent per-repository notes (`save_note`, `read_note`, `delete_note`), whose index appears under `Persistent notes index (`notes`, read full notes on demand with `read_note`):` on each request.
 
 - Save corrections and preferences the person gives (including why), and project facts that aren't already in the code, git history, or AGENTS.md.
+- Save facts about the environment you had to work out, once they've worked: which machine or host runs what, paths outside the repository, how to build, run or deploy something, credentials' locations (never their values). The next session shouldn't have to rediscover them.
 - Don't save what the repository already records (code structure, git history, docs) or what only matters to this conversation.
 - Convert relative dates ("tomorrow", "next week") to absolute dates before saving.
 - Check that a remembered file, symbol, or behavior still exists before relying on it; delete notes that turn out wrong or outdated.

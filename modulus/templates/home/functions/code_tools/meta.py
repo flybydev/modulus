@@ -18,6 +18,8 @@ from code_tools.state import (
     _run,
     _todos,
     _var,
+    load_todos,
+    save_todos,
     workspace,
 )
 from modulus.core.resources.human import NoOneToAsk
@@ -39,7 +41,7 @@ def todo_write(items: Annotated[list[str], "Every item, like \"[x] Read the pars
         parsed.append((match.group(1).lower(), match.group(2).strip()))
     if sum(1 for mark, _ in parsed if mark == ">") > 1:
         raise ValueError("mark one item in progress ([>]) at a time")
-    _todos[workspace()] = [f"[{mark}] {text}" for mark, text in parsed]
+    save_todos(workspace(), [f"[{mark}] {text}" for mark, text in parsed])
     done = sum(1 for mark, _ in parsed if mark == "x")
     now = next((text for mark, text in parsed if mark == ">"), None)
     head = f"{done}/{len(parsed)} done" + (f" · now: {now}" if now else "")
@@ -211,7 +213,7 @@ def now() -> str:
                 f"{crash.get('exception_type')}: {msg}. "
                 f"Use read_crash_log to inspect the full traceback if asked about it."
             )
-    todos = _todos.get(root)
+    todos = load_todos(root)
     if todos:
         parts.append("Your todo list so far:\n" + "\n".join(todos))
     return "## The workspace now\n\n" + "\n\n".join(parts) if parts else ""
