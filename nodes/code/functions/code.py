@@ -392,6 +392,9 @@ from code_tools.shell import (
     denied_by as denied_by,
 )
 from code_tools.shell import (
+    destructive_reason as destructive_reason,
+)
+from code_tools.shell import (
     read_process as read_process,
 )
 from code_tools.shell import (
@@ -411,6 +414,9 @@ from code_tools.shell import (
 )
 from code_tools.shell import (
     stop_process as stop_process,
+)
+from code_tools.shell import (
+    trap_reason as trap_reason,
 )
 from code_tools.state import (
     COMMAND_TIMEOUT as COMMAND_TIMEOUT,

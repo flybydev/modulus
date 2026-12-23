@@ -8,6 +8,7 @@ scripted models in place of real ones.
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1532,3 +1533,160 @@ def test_hooks_gate_and_follow_the_coders_real_tools(repo, tmp_path):
     assert "blocked by a hook" in str(llm.messages[1][-1])
     assert "return a + b" in (repo / "pkg/calc.py").read_text()
     assert "Edited pkg/calc.py" in str(llm.messages[3][-1]) and "lint-diagnostics" in str(llm.messages[3][-1])
+
+
+# --- Commands on other hosts, destructive commands, and quiet ones ---
+
+
+READ_BUILD1 = "yes, and don't ask again for `ssh build1: read-only commands`"
+
+
+def test_a_host_is_approved_once_for_read_only_commands(repo):
+    asked = []
+
+    def person(question, choices):
+        asked.append(choices)
+        return choices[1] if len(choices) > 2 else "no"
+    safe = code("command_is_safe")
+    # An unknown host asks, even for ls: connecting to it sends something there
+    assert not safe("ssh build1 'ls -la /tmp'")
+    with asking(person), pytest.raises(ValueError):
+        code("_approve")("ssh build1 'ls -la /tmp'")
+        assert asked[0][1] == READ_BUILD1
+        for command in ("ssh build1 'tail -50 /var/log/x.log | grep error'", "ssh -o BatchMode=yes build1 ps aux",
+                        "ssh build1 'cd /srv && cat out.txt 2>/dev/null'", "ssh build1 'ls' && git status",
+                        "ssh build1 'date +%s'", "ssh build1 'sed -n 10,20p x'", "ssh build1 'sort x | uniq -c'",
+                        "ssh build1 'find . -name x'", "ssh build1 'cd app && git log -3'"):
+            assert safe(command), command
+        # Not on another host, as another user, or for anything that isn't read-only
+        for command in ("ssh build2 ls", "ssh root@build1 ls", "ssh -l root build1 ls", "ssh -p 2222 build1 ls",
+                        "ssh build1 'rm x'", "ssh build1 'ls; rm x'", "ssh build1 'ls\nrm x'", "ssh build1 'ls > out'",
+                        "ssh build1", "ssh build1 'python x.py'", "ssh -o ProxyCommand=evil build1 ls",
+                        "ssh -oProxyCommand=evil build1 ls", "ssh -F cfg build1 ls", "ssh -R 1:h:1 build1 ls",
+                        "ssh build1 -o ProxyCommand=evil ls", "ssh build1 'cat $(touch x)'", "ssh build1 'ssh build2 ls'",
+                        "ssh build1 'ls # it\nrm x'", "ssh build1 'ls & rm x'", "ssh build1 'ps eww'",
+                        "ssh build1 'sort -o /etc/hosts x'", "ssh build1 'sort -uo x y'", "ssh build1 'uniq a b'",
+                        "ssh build1 'date -s 2020-01-01'", "ssh build1 'date 01020304'",
+                        "ssh build1 'sed -Ei s/a/b/ x'", "ssh build1 'sed -n \"w x\" y'",
+                        "ssh build1 'find / -fprintf x y'", "ssh build1 'tree -o x'", "ssh build1 'rg --pre sh x'",
+                        "ssh build1 'git diff --output=x'", "ssh build1 'cd app && python -m pytest'",
+                        "ssh build1 'npm test'", "ssh build1 'cargo build'", "ssh build1 'pytest'"):
+            assert not safe(command), command
+        raise ValueError("done")
+
+
+def test_a_comment_doesnt_hide_the_next_line():
+    assert not code("command_is_safe")("ls # list\nrm -rf pkg")
+
+
+def test_a_program_is_allowed_per_host(repo):
+    from code_tools import shell
+    with asking(lambda q, c: c[1]):
+        assert code("_approve")("ssh build1 'cd src && make -j4'") is None
+    assert shell._approved >= {"ssh build1: make"}
+    safe = code("command_is_safe")
+    assert safe("ssh build1 'make -j8'") and safe("ssh build1 ls")
+    assert not safe("make") and not safe("ssh build2 make")
+    # What's allowed on this machine isn't on the host
+    shell._approved.add("touch x")
+    assert safe("touch x") and not safe("ssh build1 'touch x'")
+
+
+def test_allowing_a_host_for_good_saves_the_scoped_rule(repo, tmp_path, monkeypatch):
+    (tmp_path / "home").mkdir()
+    monkeypatch.chdir(tmp_path / "home")
+    with asking(lambda q, c: c[2]):
+        assert code("_approve")("ssh build1 uptime") is None
+    assert "ssh build1: read-only commands" in Path("permissions.toml").read_text()
+    from code_tools import shell
+    shell._approved.clear()
+    assert code("command_is_safe")("ssh build1 uptime") and not code("command_is_safe")("ssh build1 reboot")
+
+
+@pytest.mark.parametrize("command, words", [
+    ("rm -rf build", "deletes files"), ("kill 123", "stops running"), ("pkill -f server", "stops running"),
+    ("git restore a.py", "git restore"), ("git checkout -- a.py", "git checkout"), ("git stash drop", "stashed"),
+    ("git -C sub branch -D x", "git branch"), ("find . -name x | xargs rm", "deletes files"),
+    ("ssh h 'cd /srv && rm -r out'", "on h: deletes files"), ("bash -c 'kill 1'", "stops running"),
+    ("sudo rm x", "deletes files"), ("git reset --hard", "git reset"), ("find . -delete", "deletes"),
+    ("ls", None), ("git restore --staged a.py", None), ("make install", None), ("git checkout main", None),
+    ("echo 'rm -rf x'", None), ("git commit --trailer 'Co-authored-by: Modulus <modulus@flybyrobotics.com>' -m 'kill it'", None), ("kill -l", None), ("ssh h ls", None),
+])
+def test_destructive_commands_say_what_they_do(command, words):
+    reason = code("destructive_reason")(command)
+    assert reason is None if words is None else reason and words in reason
+
+
+def test_a_destructive_approval_is_marked(repo):
+    from modulus.core.resources.human import question_info
+    seen = []
+
+    def person(question, choices):
+        seen.append((question, question_info()))
+        return "no"
+    with asking(person):
+        code("_approve")("rm old.txt")
+        code("_approve")("mkdir new")
+    assert "Destructive: deletes files (rm)" in seen[0][0]
+    assert seen[0][1]["destructive"] is True and "deletes files" in seen[0][1]["danger"]
+    assert seen[1][1]["destructive"] is False and "danger" not in seen[1][1]
+
+
+@pytest.mark.parametrize("command, trap", [
+    ("ssh h 'pkill -f \"train.py\"'", True), ("ssh h pkill -f train.py", True),
+    ("ssh h 'kill $(pgrep -f train.py)'", True), ("ssh u@h 'cd x; pkill -9 -f train && ls'", True),
+    ("ssh h \"pkill -f '[t]rain.py'\"", False), ("ssh h 'pkill train'", False), ("ssh h 'pgrep -f train'", False),
+    ("pkill -f train.py", False),
+])
+def test_pkill_over_ssh_that_would_end_its_own_session(repo, command, trap):
+    reason = code("trap_reason")(command)
+    assert bool(reason) is trap
+    if trap:
+        assert "[t]rain" in reason
+        with asking(lambda q, c: pytest.fail("asked")), pytest.raises(ValueError, match="end its own session"):
+            code("run_command")(command)
+
+
+def _agent_running(command, **settings):
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.tool import Function
+    from tests.fakes import ScriptedLLM
+
+    run = code("run_command")
+    results = []
+
+    def tool() -> str:
+        results.append(run(command, timeout=20))
+        return results[-1]
+    tools = {"run": Function("run", tool), "read_process": Function("read_process", code("read_process"))}
+    agent = Agent("a", ScriptedLLM(tool_call("run"), "ok"),
+                  tools=tools, **settings)
+    return agent, results
+
+
+def test_a_silent_command_moves_to_the_background_instead_of_ending_the_request(repo, monkeypatch):
+    from code_tools import shell
+    monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
+    agent, results = _agent_running("sleep 1.5; echo built", stall_timeout=0.4)
+    assert agent.message("go") == "ok"
+    pid = re.search(r"moved to the background as (p\d+)", results[0]).group(1)
+    assert "built" in code("read_process")(pid, wait=5)
+    code("stop_process")(pid)
+
+
+def test_a_command_using_the_cpu_is_left_to_finish(repo, monkeypatch):
+    from code_tools import shell
+    monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
+    busy = f"{sys.executable} -c 'import time; end = time.time() + 5\nwhile time.time() < end: pass'; echo built"
+    agent, results = _agent_running(busy, stall_timeout=2.2)
+    assert agent.message("go") == "ok"
+    assert results[0].startswith("exit code 0") and "built" in results[0]
+
+
+def test_without_read_process_a_silent_command_runs_to_its_own_timeout(repo, monkeypatch):
+    from code_tools import shell
+    monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
+    agent, results = _agent_running("sleep 2; echo built", stall_timeout=0.3)
+    del agent.tools["read_process"]
+    assert agent.message("go") == "ok"
+    assert "built" in results[0]

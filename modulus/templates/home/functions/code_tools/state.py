@@ -176,14 +176,34 @@ def _progress() -> Callable[[str], None] | None:
 _step_log: dict[str, Callable[[str], None]] = {}
 
 
+class StillRunning(Exception):
+    """A command that went quiet and was left running, for the caller to keep in the background."""
+
+    def __init__(self, process: subprocess.Popen, output: list[str], reader, elapsed: float, quiet: float):
+        super().__init__("the command is still running")
+        self.process, self.output, self.reader = process, output, reader
+        self.elapsed, self.quiet = elapsed, quiet
+
+
+def _cpu_time(pgid: int) -> str:
+    """The CPU time each process of a group has used, as ps prints it: it changes while one of them works."""
+    try:
+        listed = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,time="], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return "\n".join(line for line in listed.stdout.splitlines() if line.split()[:1] == [str(pgid)])
+
+
 def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[], bool] | None = None,
                 env: dict[str, str] | None = None, progress: Callable[[str], None] | None = None,
-                sandbox: bool | None = None) -> tuple[int, str]:
+                sandbox: bool | None = None, quiet: float | None = None) -> tuple[int, str]:
     """
     Run a shell command in its own process group, so it and everything it starts can be stopped at once:
     when `stopped()` turns true (the request was stopped) or it runs past `timeout` seconds. Returns the
     exit code and output (stdout and stderr together). Raises Stopped, or TimeoutError with the output so far.
     `progress` gets the latest line of output now and then (at most twice a second), for the person watching.
+    While it runs, the agent isn't stalled: `timeout` bounds it. With `quiet`, a command that neither prints
+    nor uses the CPU for that many seconds raises StillRunning and is left alone (it may wait on another host).
     """
     import signal
     import threading
@@ -224,14 +244,28 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
         process.wait()
         reader.join(1)
 
-    deadline = time.monotonic() + timeout
+    began = active = beat = looked = time.monotonic()
+    lines, cpu = 0, ""
     while process.poll() is None:
         if stopped is not None and stopped():
             kill()
             raise Stopped()
-        if time.monotonic() > deadline:
+        now = time.monotonic()
+        if now > began + timeout:
             kill()
             raise TimeoutError("".join(output))
+        if agent is not None and now - beat >= 0.5:
+            beat = now
+            report_progress("", agent=agent)
+        if quiet is not None:
+            if len(output) != lines:
+                lines, active = len(output), now
+            elif now - active >= quiet / 2 and now - looked >= min(5.0, quiet / 4):
+                looked, used = now, _cpu_time(process.pid)
+                if used != cpu:
+                    cpu, active = used, now
+                elif now - active >= quiet:
+                    raise StillRunning(process, output, reader, now - began, now - active)
         time.sleep(0.1)
     reader.join(5)
     return process.returncode, "".join(output)

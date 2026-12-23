@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -21,6 +21,7 @@ from code_tools.state import (
     SENSITIVE,
     TEST_TIMEOUT,
     TEST_WORDS,
+    StillRunning,
     _approved,
     _clip_middle,
     _processes,
@@ -63,7 +64,10 @@ def _python_safe(args: list[str]) -> bool:
 SAFE_COMMANDS = {
     **{name: None for name in ("ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "rg", "diff", "sort", "uniq",
                                "cut", "tr", "which", "file", "stat", "tree", "du", "true", "basename", "dirname",
-                               "pytest", "ruff", "mypy", "pyright", "tsc", "eslint", "date", "cd", "nl")},
+                               "pytest", "ruff", "mypy", "pyright", "tsc", "eslint", "date", "cd", "nl",
+                               "pgrep", "df", "free", "uptime", "uname", "whoami", "id", "nproc")},
+    # `ps e` and `ps -E` print other programs' environments, which can hold secrets
+    "ps": lambda a: not any("E" in x or (not x.startswith("-") and "e" in x) for x in a),
     "find": lambda a: not {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fls"} & set(a),
     "sed": lambda a: not any(x == "-i" or x.startswith("-i") or x.startswith("--in-place") for x in a),
     "git": _git_safe,
@@ -118,6 +122,119 @@ def _approval_key(program: str, args: list[str]) -> str:
     return f"{program} {sub}" if re.fullmatch(r"[a-z][a-z0-9-]*", sub) else program
 
 
+def _date_reads(args: list[str]) -> bool:
+    """Whether a `date` command only prints: setting the clock takes -s, or a bare number (date 01020304)."""
+    return all(a.startswith("+") or a in ("-u", "-R", "--utc", "--iso-8601") or a.startswith("-I") for a in args)
+
+
+# What only reads, for the commands an ssh host is approved for as a whole. Stricter than SAFE_COMMANDS, which
+# lets tests and builds run here: there they'd run that machine's code, and a file they write has no git to undo it
+REMOTE_READS = {
+    **{name: None for name in ("ls", "cat", "head", "tail", "wc", "pwd", "echo", "grep", "diff", "cut", "tr", "which",
+                               "stat", "du", "true", "basename", "dirname", "cd", "nl", "pgrep", "df", "free",
+                               "uptime", "uname", "whoami", "id", "nproc")},
+    "ps": SAFE_COMMANDS["ps"],
+    "date": _date_reads,
+    "rg": lambda a: not any(x.startswith(("--pre", "--hostname-bin")) for x in a),
+    "sort": lambda a: not any(_has_short_flag(x, "o") or x.startswith(("--o", "--co")) for x in a),
+    "uniq": lambda a: all(re.fullmatch(r"-[cdiuz]+", x) for x in a),
+    "tree": lambda a: not any(_has_short_flag(x, "o") or x.startswith("--o") for x in a),
+    "find": lambda a: not any(x.startswith(("-delete", "-exec", "-ok", "-fprint", "-fls")) for x in a),
+    # Only printing lines (sed -n '10,20p' file): a script can also write files and run commands
+    "sed": lambda a: len(a) > 1 and a[0] == "-n" and bool(re.fullmatch(r"(\d+|\$)?(,(\d+|\$))?p", a[1]))
+        and not any(x.startswith("-") for x in a[2:]),
+    "git": lambda a: _git_safe(a) and not any(x.startswith("--o") or x.startswith("--ext-diff") for x in a),
+}
+
+
+# ssh's options without a value, and with one, that don't run anything here or open a tunnel
+_SSH_FLAGS = set("46anqTtvxCk")
+_SSH_VALUES = set("pli")
+_SSH_SETTINGS = {"batchmode", "connecttimeout", "connectionattempts", "loglevel", "requesttty",
+                 "serveraliveinterval", "serveralivecountmax"}
+_SSH_HOST = re.compile(r"[A-Za-z0-9_][\w.@:-]*")
+# What "don't ask again" covers for the read-only commands on one host (in permissions.toml too)
+READ_ONLY = "read-only commands"
+
+
+def _ssh_parts(args: list[str]) -> tuple[str | None, str, bool]:
+    """
+    An ssh command's host (with the user and port, which it's approved for), the command it runs there, and
+    whether every option is one that's fine to allow. The remote command is "" for a login shell.
+    """
+    plain, user, port = True, "", ""
+    i = 0
+    while i < len(args) and args[i].startswith("-") and args[i] != "--":
+        letters = args[i][1:]
+        i += 1
+        while letters and letters[0] in _SSH_FLAGS:
+            letters = letters[1:]
+        if not letters:
+            continue
+        option, value = letters[0], letters[1:]
+        if option not in "BbcDEeFIiJLlmOopQRSWw":
+            plain = False    # an option this doesn't know, taken as one without a value
+            continue
+        if not value and i < len(args):
+            value = args[i]
+            i += 1
+        if option == "o":
+            name = re.split(r"[=\s]", value.strip(), maxsplit=1)[0].lower()
+            plain = plain and name in _SSH_SETTINGS
+        elif option in _SSH_VALUES:
+            user = value if option == "l" else user
+            port = value if option == "p" else port
+        else:
+            plain = False
+    if i < len(args) and args[i] == "--":
+        i += 1
+    if i >= len(args) or not _SSH_HOST.fullmatch(args[i]):
+        return None, " ".join(args[i + 1:]), False
+    host = f"{user}@{args[i]}" if user else args[i]
+    rest = args[i + 1:]
+    if rest and rest[0].startswith("-"):
+        plain = False    # ssh reads options after the host too
+    return host + (f":{port}" if port else ""), " ".join(rest), plain
+
+
+def _remote_segments(command: str) -> list[list[str]] | None:
+    """The parts of a command that runs on another host, or None when it can't be read or writes a file there."""
+    cleaned = _prepare(command)
+    if cleaned is None or "`" in cleaned or "$(" in cleaned:
+        return None
+    return _segments(cleaned, files=False)
+
+
+def _ssh_keys(args: list[str], allow: list[str]) -> list[str] | None:
+    """
+    The approvals an ssh command still needs, each for its host alone: `ssh HOST: read-only commands` until the
+    host is approved, and `ssh HOST: PROGRAM` for a program that isn't read-only. None when only this once can
+    be approved (a login shell, a tunnel, a redirect). What's approved for this machine doesn't count there.
+    """
+    host, remote, plain = _ssh_parts(args)
+    segments = _remote_segments(remote) if host and plain and remote.strip() else None
+    if not segments:
+        return None
+    prefix = f"ssh {host}: "
+
+    def approved(key: str) -> bool:
+        return key in _approved or any(_matches(key, rule) for rule in allow)
+
+    keys: list[str] = []
+    for tokens in segments:
+        program, rest = _program(tokens)
+        if program is None:
+            return None
+        rule = REMOTE_READS.get(program, False)
+        if rule is None or (rule is not False and rule(rest)):
+            continue
+        key = prefix + _approval_key(program, rest)
+        if not approved(key) and key not in keys:
+            keys.append(key)
+    trusted = approved(prefix + READ_ONLY) or any(k.startswith(prefix) for k in (*_approved, *allow))
+    return keys if keys or trusted else [prefix + READ_ONLY]
+
+
 # ---------------------------------------------------------------------------
 # Permission rules that last: permissions.toml
 # ---------------------------------------------------------------------------
@@ -126,6 +243,8 @@ def _approval_key(program: str, args: list[str]) -> str:
 # team can keep in the repository):
 #   allow = ["npm install", "make *"]          deny = ["git push --force*"]
 #   [workspace."/path/to/repo"]  allow = [...]
+# "ssh HOST: read-only commands" lets commands that only read (REMOTE_READS) run on HOST, and
+# "ssh HOST: make install" a program there; "ssh HOST" is every command on it.
 # A pattern without * matches the command and the command followed by more arguments ("npm install"
 # covers "npm install left-pad"); * matches anything. A program is matched by its last path part, so
 # "check.sh" covers "scripts/check.sh --fast" too; write a path in the pattern to match only that path.
@@ -288,17 +407,19 @@ def _redirect_target_ok(target: str, writing: bool) -> bool:
     return not (writing and {".git", ".modulus"} & set(inside.parts))
 
 
-def _segments(command: str) -> list[list[str]] | None:
+def _segments(command: str, files: bool = True) -> list[list[str]] | None:
     """
     The command's parts between &&, ||, ;, | and line breaks, as tokens (None when it can't be split, or has
     a redirect to or from anywhere but /dev/null or a file in the workspace). A line break outside quotes ends
     a command for the shell, so it ends a part here too; inside quotes (a commit message's body) it's text.
     A part that only sets a variable to a literal value is dropped, and `$NAME` as a program becomes the value.
+    Without `files` (the command runs on another host) only /dev/null can be redirected to.
     """
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
         lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
+        lexer.commenters = ""    # else a comment takes its line break with it, and hides the next command
         tokens = list(lexer)
     except ValueError:
         return None
@@ -312,7 +433,8 @@ def _segments(command: str) -> list[list[str]] | None:
             segments.append([])
             continue
         if token in (">", ">>", "<"):
-            if i >= len(tokens) or not _redirect_target_ok(tokens[i], token != "<"):
+            if i >= len(tokens) or not (_redirect_target_ok(tokens[i], token != "<") if files
+                                        else tokens[i] == "/dev/null"):
                 return None
             i += 1
             if segments[-1] and segments[-1][-1].isdigit():
@@ -372,6 +494,8 @@ def _segment_safe(tokens: list[str], allow: list[str] | None = None) -> bool:
         return True
     if allow and any(_matches(" ".join(tokens), rule) for rule in allow):
         return True
+    if program == "ssh":
+        return _ssh_keys(args, allow or []) == []
     rule = SAFE_COMMANDS.get(program, False)
     if rule is False:
         return False
@@ -432,6 +556,7 @@ def _split_for_danger(command: str) -> list[list[str]]:
         lexer = shlex.shlex(cleaned, posix=True, punctuation_chars="();<>|&\n")
         lexer.whitespace = " \t\r"
         lexer.whitespace_split = True
+        lexer.commenters = ""    # else a comment takes its line break with it, and hides the next command
         tokens = list(lexer)
     except ValueError:
         out: list[list[str]] = []
@@ -496,6 +621,11 @@ def _segment_dangerous_reason(tokens: list[str], _depth: int = 0) -> str | None:
                 if reason:
                     return reason
                 break
+
+    if program == "ssh":
+        host, remote, _ = _ssh_parts(args)
+        reason = dangerous_reason(remote, _depth=_depth + 1)
+        return f"on {host or 'another host'}: {reason}" if reason else None
 
     if program in ("rm", "shred", "unlink", "rmdir"):
         targets: list[str] = []
@@ -602,6 +732,104 @@ def dangerous_reason(command: str, _depth: int = 0) -> str | None:
     return None
 
 
+def _inner_commands(command: str) -> Iterator[tuple[list[str], str | None]]:
+    """Every part of a command, with the ones it runs through ssh, a shell, sudo or $(...), and the ssh host."""
+    def walk(text: str, host: str | None, depth: int) -> Iterator[tuple[list[str], str | None]]:
+        if depth > 4:
+            return
+        for match in _SUBSHELL_CMD.finditer(text):
+            yield from walk(match.group(1) or match.group(2), host, depth + 1)
+        for tokens in _split_for_danger(_strip_heredocs(text) or text):
+            while tokens and (ASSIGNMENT.match(tokens[0])
+                              or os.path.basename(tokens[0]) in ("sudo", "env", "command", "nohup", "xargs", "exec")):
+                tokens = tokens[1:]
+                while tokens and tokens[0].startswith("-"):
+                    tokens = tokens[1:]
+            if not tokens:
+                continue
+            program, args = os.path.basename(tokens[0]), tokens[1:]
+            yield [program, *args], host
+            if program == "ssh":
+                there, remote, _ = _ssh_parts(args)
+                yield from walk(remote, there or "another host", depth + 1)
+            elif program in SHELLS:
+                at = next((i for i, a in enumerate(args) if _has_short_flag(a, "c")), len(args))
+                yield from walk(" ".join(args[at + 1:at + 2]), host, depth + 1)
+    return walk(command, None, 0)
+
+
+def destructive_reason(command: str) -> str | None:
+    """
+    What `command` deletes, stops or throws away, or None: its approval is marked destructive, so it stands out
+    from the others. Wider than `dangerous_reason`: these may be allowed for good like any other command.
+    """
+    danger = dangerous_reason(command)
+    if danger:
+        return danger
+    for (program, *args), host in _inner_commands(command):
+        what = None
+        words = [a for a in args if not a.startswith("-")]
+        flags = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
+        if program in ("rm", "rmdir", "unlink", "shred", "truncate"):
+            what = f"deletes files ({program})"
+        elif program == "find" and ("-delete" in args or {"rm", "unlink", "shred"} & {os.path.basename(a) for a in args}):
+            what = "deletes files (find)"
+        elif program in ("kill", "pkill", "killall") and not {"-l", "-0"} & set(args):
+            what = f"stops running processes ({program})"
+        elif program == "git" and words:
+            sub = next((w for w in words if w in ("restore", "checkout", "reset", "clean", "stash", "branch", "push",
+                                                  "worktree")), "")
+            rest = words[words.index(sub) + 1:] if sub else []
+            if sub == "restore" and not ("--staged" in args and "--worktree" not in args):
+                what = "discards uncommitted changes (git restore)"
+            elif sub == "checkout" and ("--" in args or "--force" in args or "f" in flags):
+                what = "discards uncommitted changes (git checkout)"
+            elif sub == "reset" and "--hard" in args:
+                what = "discards uncommitted changes (git reset --hard)"
+            elif sub == "clean" and ("--force" in args or "f" in flags):
+                what = "deletes untracked files (git clean)"
+            elif sub == "stash" and rest[:1] in (["drop"], ["clear"]):
+                what = f"deletes stashed changes (git stash {rest[0]})"
+            elif sub == "branch" and ("D" in flags or ("--delete" in args and "--force" in args)):
+                what = "deletes a branch, merged or not (git branch -D)"
+            elif sub == "worktree" and rest[:1] == ["remove"]:
+                what = "deletes a worktree (git worktree remove)"
+            elif sub == "push" and ("--delete" in args or any(a.startswith(("--force", "+", ":")) for a in args)):
+                what = "deletes or overwrites pushed commits (git push)"
+        if what:
+            return f"on {host}: {what}" if host else what
+    return None
+
+
+def trap_reason(command: str) -> str | None:
+    """
+    Why a command would do something other than it looks like, with what to run instead, or None.
+    `ssh host 'pkill -f "name"'`: the remote shell running it has "name" in its own command line, so it's
+    stopped too and the connection drops (exit code 255) before the rest runs.
+    """
+    for (program, *args), host in _inner_commands(command):
+        if program != "ssh":
+            continue
+        remote = _ssh_parts(args)[1]
+        inner = [(p, a) for (p, *a), _ in _inner_commands(remote)]
+        kills = any(p in ("kill", "pkill", "killall") for p, _ in inner)
+        for name, rest in inner:
+            if name not in ("pkill", "pgrep") or not kills or not any(
+                    a == "--full" or _has_short_flag(a, "f") for a in rest):
+                continue
+            pattern = next((a for a in reversed(rest) if not a.startswith("-")), "")
+            try:
+                matches = bool(pattern) and re.search(pattern, remote) is not None
+            except re.error:
+                matches = False
+            if matches:
+                fixed = next((f"{pattern[:i]}[{c}]{pattern[i + 1:]}" for i, c in enumerate(pattern) if c.isalnum()), "")
+                return (f"{name} -f {pattern!r} over ssh also matches the remote shell running this command (the "
+                        f"pattern is in its command line), so it would end its own session"
+                        + (f". Write the pattern so it doesn't match itself: {name} -f '{fixed}'" if fixed else ""))
+    return None
+
+
 def command_is_safe(command: str) -> bool:
     """True when every program in the command is one that runs without asking, with no redirects or substitution."""
     if dangerous_reason(command):
@@ -636,9 +864,10 @@ def _unapproved_keys(command: str) -> list[str] | None:
         program, args = _program(segment)
         if program is None:
             return None    # a risky environment setting: never approved for good
-        key = _approval_key(program, args)
-        if key not in keys:
-            keys.append(key)
+        found = [_approval_key(program, args)] if program != "ssh" else _ssh_keys(args, allow)
+        if found is None:
+            return None
+        keys += [key for key in found if key not in keys]
     return keys
 
 
@@ -774,14 +1003,17 @@ def _approve(command: str, force_classifier: bool = False) -> str | None:
     named = ", ".join(f"`{k}`" for k in keys)
     choices = (["yes", f"yes, and don't ask again for {named}", f"yes, and always allow {named} in this workspace", "no"]
                if keys else ["yes", "no"])
+    destroys = destructive_reason(command)
     if danger:
         needs = f"\n\nWarning: {danger}. This command always requires one-time approval."
+    elif destroys:
+        needs = f"\n\nDestructive: {destroys}." + (f"\nNeeds your approval: {named}" if keys else "")
     elif keys:
         needs = f"\n\nNeeds your approval: {named}"
     else:
         needs = ""
     try:
-        answer = ask_person(f"Run this command in {workspace()}?\n\n  $ {command}{needs}", choices)
+        answer = ask_person(f"Run this command in {workspace()}?\n\n  $ {command}{needs}", choices, danger=destroys)
     except NoOneToAsk:
         return ("this command needs a person's approval, and no one can approve it here. Allowed without "
                 "asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)")
@@ -839,6 +1071,9 @@ def run_command(command: Annotated[str, "The command line"],
     if touched:
         # Even an otherwise safe command (cat) would send a secret file to the model's provider
         _secrets_allowed(", ".join(touched[:3]))
+    trap = trap_reason(command)
+    if trap:
+        raise ValueError(f"not run: {trap}")
     if not command_is_safe(command):
         policy = _code_approvals()
         if policy != "allow":
@@ -852,7 +1087,16 @@ def run_command(command: Annotated[str, "The command line"],
     scanned = rewind.before_command()
     try:
         use_sandbox = (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
-        code, output = run_process(command, workspace(), seconds, _stop_flag(), sandbox=use_sandbox)
+        code, output = run_process(command, workspace(), seconds, _stop_flag(), sandbox=use_sandbox,
+                                   quiet=_quiet_limit())
+    except StillRunning as e:
+        rewind.after_command(scanned)
+        pid = _keep_in_background(command, e)
+        so_far = "".join(e.output).rstrip()
+        return (f"Still running after {e.elapsed:.0f}s, the last {e.quiet:.0f}s without output or using the CPU here, "
+                f"so it was moved to the background as {pid} (nothing was stopped).\n"
+                f"{_clip_middle(so_far, 4000) if so_far else '(no output yet)'}\n"
+                f"read_process(\"{pid}\", wait=60) waits for what it prints next; stop_process(\"{pid}\") stops it.")
     except TimeoutError as e:
         rewind.after_command(scanned)
         raise ValueError(f"stopped after {seconds}s without finishing. Output so far:\n{_clip_middle(str(e), 4000)}")
@@ -1024,6 +1268,30 @@ def _next_process_id() -> str:
     with _process_seq_lock:
         _process_seq += 1
         return f"p{_process_seq}"
+
+
+def _quiet_limit() -> float | None:
+    """
+    How long a command may be silent and idle before it's moved to the background: the agent's stall_timeout, for
+    an agent that has read_process to follow it with. None: it runs until its own timeout.
+    """
+    from modulus.core.resources.agent import running_agent
+    agent = running_agent()
+    if agent is None or "read_process" not in agent.tools:
+        return None
+    return agent.stall_timeout or None
+
+
+def _keep_in_background(command: str, running: StillRunning) -> str:
+    """Carry on with a command run_process handed over, as one started in the background."""
+    import atexit
+    if not _processes:
+        atexit.register(stop_all)
+    pid = _next_process_id()
+    _processes[pid] = {"process": running.process, "output": running.output, "read": len(running.output),
+                       "size": 0, "dropped": 0, "command": command, "started": time.time() - running.elapsed,
+                       "stop_watchers": None, "reader": running.reader}
+    return pid
 
 
 def _start_background(

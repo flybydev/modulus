@@ -4,11 +4,12 @@
 
 """
 A long tool that keeps producing output is making progress: the stall watchdog must not abort it,
-whether or not anyone is watching the agent's events. A tool that is silent past the limit still
-stalls. (The code agent's run_tests over a full suite took longer than 2 x stall_timeout and was
+whether or not anyone is watching the agent's events. A command that is silent is bounded by its
+own timeout, not the watchdog (it may wait on another host); any other tool silent past the limit still stalls. (The code agent's run_tests over a full suite took longer than 2 x stall_timeout and was
 aborted mid-run, twice, while pytest was printing all along.)
 """
 import sys
+import threading
 
 import pytest
 
@@ -43,8 +44,15 @@ def test_a_tool_that_keeps_printing_is_not_a_stall(repo, monkeypatch, watching):
         assert any(e.get("event") == "log" for e in events)
 
 
-def test_a_silent_tool_still_stalls(repo, monkeypatch):
+def test_a_silent_command_runs_to_the_end(repo, monkeypatch):
     monkeypatch.setenv("CODE_TEST_COMMAND", SILENT)
-    agent = _agent()
+    assert _agent().message("run the tests") == "done"
+
+
+def test_a_silent_tool_still_stalls():
+    hung = threading.Event()
+    agent = Agent("a", ScriptedLLM(tool_call("hang"), "done"),
+                  tools={"hang": Function("hang", lambda: hung.wait(5) and "")}, stall_timeout=0.3)
     with pytest.raises(StallError):
-        agent.message("run the tests")
+        agent.message("go")
+    hung.set()
