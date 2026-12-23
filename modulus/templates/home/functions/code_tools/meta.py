@@ -70,8 +70,9 @@ def undo_to_checkpoint(name: Annotated[str, "The checkpoint's name; empty for th
 @function("Ask the person a question and wait for the answer: for a decision only they can make, or when the "
           "request is unclear in a way that changes what you'd do. Not for things you can find out yourself.")
 def ask_user(question: Annotated[str, "The question, with the context needed to answer it"],
+             # A None default with a plain list type keeps the tool's schema a plain array
              choices: Annotated[list[str], "Answers to pick from, if it's a choice (they can still type something else)"]
-             = None) -> str:
+             = None) -> str:  # type: ignore[assignment]
     root = workspace()
     try:
         answer = ask_person(question, choices or None)
@@ -348,8 +349,11 @@ def _get_fallback_notifier():
         parse_max_per_hour,
     )
 
-    enabled = parse_enabled(_var("NOTIFY_PERSON", "on"))
-    max_per_hour = parse_max_per_hour(_var("NOTIFY_PERSON_MAX_PER_HOUR", "10"))
+    # _var's second argument is keep_empty, not a default. Harmless here: parse_enabled and parse_max_per_hour
+    # give these same defaults for None and for an empty value.
+    # Unset gives the defaults ("on", 10)
+    enabled = parse_enabled(_var("NOTIFY_PERSON"))
+    max_per_hour = parse_max_per_hour(_var("NOTIFY_PERSON_MAX_PER_HOUR"))
     subtitle = default_subtitle(workspace())
     if _fallback_notifier is None:
         _fallback_notifier = Notifier(

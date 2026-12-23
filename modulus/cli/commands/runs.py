@@ -226,6 +226,8 @@ def runs(deployment: str | None = None, run_id: str | None = None, all_: bool = 
             return export_run_test(*found, export_test)
         return show_run(*found, output_format=output_format)
     if run_id is not None:
+        # The command line takes the run after the flow, so a run id always comes with one
+        assert deployment is not None
         store = _store(project, deployment)
         record = store.lookup(run_id, _listed(store, all_, failed))
         if record is None and not (run_id.isdigit() and len(run_id) < 4):
@@ -350,6 +352,11 @@ def replay(run_id: str, deployment: str | None = None) -> bool:
         node = next((n.name for n in live.nodes_of("terminal", "web", "api")), None)
     print(f"Replaying run {record.id[:8]} of {name}: {' '.join(record.data.get('text', '').split())[:80]}")
     started = time.monotonic()
+    if node is None:
+        node = next((n.name for n in live.source_nodes()), None)
+    if node is None:
+        print(f"{Fore.RED}Flow {name} has no trigger to replay run {record.id[:8]} through{Style.RESET_ALL}")
+        return False
     event = live.new_event(node)
     # A conversation of its own: it shouldn't add to (or depend on) the chat the run came from
     live.push(node, record.data.get("text", ""), f"replay-{event.id}", None, event)

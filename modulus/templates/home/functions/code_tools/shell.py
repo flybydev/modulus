@@ -13,7 +13,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 from code_tools import rewind
 from code_tools.state import (
@@ -44,6 +44,9 @@ from code_tools.state import (
 from modulus.core.resources.human import NoOneToAsk
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.tool import function
+
+if TYPE_CHECKING:
+    from modulus.core.resources.llm.llm import LLM
 
 
 def _git_safe(args: list[str]) -> bool:
@@ -105,8 +108,8 @@ SHELL_BEHAVIOR_VARS = {"IFS", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PS
 
 def _program(tokens: list[str]) -> tuple[str | None, list[str]]:
     """The program a command segment runs and its arguments, after any VAR=value settings (None: risky ones)."""
-    while tokens and ASSIGNMENT.match(tokens[0]):
-        if ASSIGNMENT.match(tokens[0]).group(1) not in SAFE_ENV:
+    while tokens and (assignment := ASSIGNMENT.match(tokens[0])):
+        if assignment.group(1) not in SAFE_ENV:
             return None, []
         tokens = tokens[1:]
     return (os.path.basename(tokens[0]), tokens[1:]) if tokens else (None, [])
@@ -1036,7 +1039,7 @@ def _code_approvals() -> str:
     return "ask"
 
 
-_CLASSIFIER_CACHE: tuple[Path, object] | None = None
+_CLASSIFIER_CACHE: tuple[Path, "LLM"] | None = None
 _CLASSIFIER_CACHE_LOCK = threading.Lock()
 _CLASSIFIER_TIMEOUT = 30.0
 

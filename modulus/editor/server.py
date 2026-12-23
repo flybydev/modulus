@@ -100,7 +100,7 @@ def check(root: Path, kind: str, name: str, text: str | None = None) -> list[str
     # Imported here so the editor doesn't pull in the CLI package at import time
     from modulus.core.verify import verify_project
 
-    overrides = {} if text is None else {(kind, name): text}
+    overrides: dict[tuple[str, str], str | None] = {} if text is None else {(kind, name): text}
     prefix = relative_path(kind, name) + ": "
     return [p[len(prefix):] for p in verify_project(load_project(root, overrides)) if p.startswith(prefix)]
 
@@ -337,7 +337,9 @@ class Project:
         except ParseError:
             return text
         agent = next((b for b in blocks if b["section"] == "agent"), None)
-        prompt = agent and agent["values"].get("prompt")
+        if agent is None:
+            return text
+        prompt = agent["values"].get("prompt")
         if not isinstance(prompt, str) or not prompt.startswith("@file:"):
             return text
         source = self.text_file(prompt[len("@file:"):].strip())
@@ -399,7 +401,7 @@ class Project:
 
 
 def make_handler(project: Project, host_check: HostCheck):
-    def doc_key(data: dict[str, Any]):
+    def doc_key(data: dict[str, Any]) -> tuple[str, str]:
         kind = data.get("kind", "")
         name = data.get("name", "") if kind != "project" else ""
         if kind != "project" and (kind not in KINDS or not NAME_PATTERN.match(name or "")):
@@ -523,8 +525,9 @@ def make_handler(project: Project, host_check: HostCheck):
             if body is None:
                 return
             try:
+                # Only the paths that name a file use `name`; the others get an empty one.
                 kind, name = doc_key(body) if self.path in ("/api/preview", "/api/save", "/api/create",
-                                                            "/api/delete") else (body.get("kind"), None)
+                                                            "/api/delete") else (body.get("kind"), "")
             except ValueError:
                 return self._json({"error": "bad file"}, HTTPStatus.BAD_REQUEST)
 

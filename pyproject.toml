@@ -76,16 +76,12 @@ ignore = ["E501"]
 [tool.pyright]
 typeCheckingMode = "basic"
 pythonVersion = "3.11"
-include = ["modulus", "tests"]
+include = ["modulus", "tests", "evals"]
+# The code agent's tools import each other as `code_tools`, from the folder modulus adds to sys.path
+extraPaths = ["modulus/templates/home/functions"]
 exclude = [
-    # Its code_tools imports resolve only at run time via sys.path
-    "modulus/templates/home/functions",
-    # Not yet type-clean: excluded until their pyright errors are fixed
-    "modulus/core/resources/runtime/terminal",
-    "modulus/core/resources/runtime/fastapi_runtime.py",
-    "modulus/core/resources/agent/loop.py",
-    "modulus/core/pdf",
-    "modulus/cli",
-    "modulus/editor",
+    "**/__pycache__",
+    # Not yet type-clean: most of its errors are test doubles standing in for real classes
     "tests",
 ]
+

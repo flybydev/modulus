@@ -6,7 +6,7 @@ import os
 
 from modulus.cli.pick import runnable_flows
 from modulus.core.live import flow_files
-from modulus.core.project import PROJECT_FILE, load_project
+from modulus.core.project import PROJECT_FILE, load_project, relative_path
 from modulus.core.verify import (
     AGENT_CHECKS as AGENT_CHECKS,
 )
@@ -96,7 +96,8 @@ def verify(online: bool = False, flow: str | None = None) -> bool:
     problems = verify_project(project)
     if flow is not None:
         if flow not in project.flows:
-            print(project.errors.get(flow_path(flow)) or f"There is no flow called {flow}{one_of(project.flows)}")
+            # A flow file that didn't parse isn't in project.flows: say why, else that there's none
+            print(project.errors.get(relative_path("flow", flow)) or f"There is no flow called {flow}{one_of(project.flows)}")
             return False
         used = set(flow_files(project, flow))
         problems = [p for p in problems if p.split(": ", 1)[0] in used]

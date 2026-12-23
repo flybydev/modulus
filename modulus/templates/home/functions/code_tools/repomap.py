@@ -371,7 +371,8 @@ def build_map(max_tokens: int, focus: list[str] | None = None, brief: bool = Fal
           "methods with signatures, within a token cap. Files that many others use come first. Use it to find where "
           "code lives before searching. Pass focus (file paths, folders or symbol names) to rank those and the files "
           "that use or are used by them higher.", read_only=True)
-def repo_map(focus: Annotated[list[str], "Paths, folders or symbol names to centre the map on"] = None,
+# A None default with a plain list type keeps the tool's schema a plain array
+def repo_map(focus: Annotated[list[str], "Paths, folders or symbol names to centre the map on"] = None,  # type: ignore[assignment]
              max_tokens: Annotated[int, "Roughly how many tokens the map may take"] = 2000) -> str:
     return build_map(max_tokens, focus)
 

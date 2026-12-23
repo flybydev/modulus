@@ -167,10 +167,10 @@ class Report:
 
 
 class _Layout:
-    def __init__(self, report: Report, toc_pages: dict[int, int] | None):
+    def __init__(self, report: Report, toc_pages: dict[str, int] | None):
         self.report = report
         self.pages: list[Page] = []
-        self.heading_pages: dict[int, int] = {}
+        self.heading_pages: dict[str, int] = {}
         self.toc_pages = toc_pages
         self.y = 0.0
         self.figure_number = 0

@@ -19,7 +19,8 @@ def _public_host(host: str) -> None:
     import ipaddress
     import socket
     try:
-        addresses = {info[4][0] for info in socket.getaddrinfo(host, None)}
+        # The address is always a str for the IPv4 and IPv6 families getaddrinfo returns here
+        addresses = {str(info[4][0]) for info in socket.getaddrinfo(host, None)}
     except socket.gaierror as e:
         raise ValueError(f"can't find {host}: {e}")
     for address in addresses:

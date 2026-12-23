@@ -209,9 +209,10 @@ def _reply(request: dict) -> dict | None:
 
 def serve(stdin: TextIO | None = None, stdout: TextIO | None = None) -> None:
     """Answer MCP requests, one JSON object per line, until stdin ends."""
-    stdin = stdin or sys.stdin
-    stdout = stdout or sys.stdout
-    for line in stdin:
+    # New names: assigning sys.stdin (typed partly Any) back to the Optional parameters keeps them Optional
+    reader: TextIO = stdin or sys.stdin
+    writer: TextIO = stdout or sys.stdout
+    for line in reader:
         if not line.strip():
             continue
         try:
@@ -221,5 +222,5 @@ def serve(stdin: TextIO | None = None, stdout: TextIO | None = None) -> None:
         else:
             reply = _reply(request) if isinstance(request, dict) else None
         if reply is not None:
-            stdout.write(json.dumps(reply) + "\n")
-            stdout.flush()
+            writer.write(json.dumps(reply) + "\n")
+            writer.flush()

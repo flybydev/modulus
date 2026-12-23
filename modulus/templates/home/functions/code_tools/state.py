@@ -96,7 +96,7 @@ _plans: dict[Path, str] = {}
 # Test results before the current change: workspace -> {"state", "failing", "summary", ...}
 _baseline: dict[Path, dict] = {}
 # The last test results, by the state of the files they ran on: a baseline that's already known
-_results: dict[tuple[Path, str], dict] = {}
+_results: dict[tuple[Path, str | None], dict] = {}
 
 
 def workspace() -> Path:
@@ -327,9 +327,13 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
     output: list[str] = []
     progress = progress if progress is not None else _progress()
 
+    # Popen was given stdout=PIPE
+    stdout = process.stdout
+    assert stdout is not None
+
     def read() -> None:
         shown = 0.0
-        for line in process.stdout:
+        for line in stdout:
             output.append(line)
             stripped = line.strip()
             if not stripped:
@@ -404,6 +408,7 @@ _rex_panes: set = set()
 def _var_raw(name: str):
     """The raw value from [vars] in modulus.toml (falling back to pack.toml when installed as a pack), or None if unset."""
     import tomlkit
+    import tomlkit.exceptions
 
     from modulus.core import settings
 

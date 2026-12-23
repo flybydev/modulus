@@ -88,14 +88,14 @@ class Page:
     def __init__(self):
         self.ops: list[str] = []
 
-    def text(self, x, y, text, font=REGULAR, size=10, color=BLACK):
+    def text(self, x, y, text, font=REGULAR, size: float = 10, color=BLACK):
         """Text whose baseline is at y."""
         self.ops.append(f"BT /{font} {size:.2f} Tf {_rgb(color)} {x:.2f} {PAGE_H - y:.2f} Td {_literal(text)} Tj ET")
 
-    def text_right(self, x_right, y, text, font=REGULAR, size=10, color=BLACK):
+    def text_right(self, x_right, y, text, font=REGULAR, size: float = 10, color=BLACK):
         self.text(x_right - text_width(clean(text), font, size), y, text, font, size, color)
 
-    def text_center(self, x_center, y, text, font=REGULAR, size=10, color=BLACK):
+    def text_center(self, x_center, y, text, font=REGULAR, size: float = 10, color=BLACK):
         self.text(x_center - text_width(clean(text), font, size) / 2, y, text, font, size, color)
 
     def rect(self, x, y, w, h, fill=None, stroke=None, width=0.6):
@@ -121,7 +121,7 @@ class Page:
                         f"{right[0]:.2f} {PAGE_H - right[1]:.2f} l f Q")
 
 
-def wrap(text: str, width: float, font=REGULAR, size=10) -> list[str]:
+def wrap(text: str, width: float, font=REGULAR, size: float = 10) -> list[str]:
     """Lines of `text` that fit in `width` (long words are broken)."""
     lines: list[str] = []
     for paragraph in clean(text).split("\n"):
@@ -144,7 +144,7 @@ def wrap(text: str, width: float, font=REGULAR, size=10) -> list[str]:
     return lines
 
 
-def _rich_words(text: str) -> list[tuple[str, str]]:
+def _rich_words(text: str) -> list[tuple[str, str, bool]]:
     """Words with their font: **bold**, *italic* and `code` in a line of text."""
     words = []
     for part in re.split(r"(\*\*[^*]+\*\*|`[^`]+`|(?<![*\w])\*[^*\s][^*]*\*(?![*\w]))", clean(text)):
@@ -164,7 +164,7 @@ def _rich_words(text: str) -> list[tuple[str, str]]:
     return words
 
 
-def wrap_rich(text: str, width: float, size=10) -> list[list[tuple[str, str]]]:
+def wrap_rich(text: str, width: float, size: float = 10) -> list[list[tuple[str, str]]]:
     """Lines of (text, font) runs, wrapped to `width`."""
     lines: list[list[tuple[str, str]]] = []
     for paragraph in str(text).split("\n"):

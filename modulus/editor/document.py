@@ -21,6 +21,7 @@ from typing import Any
 
 import tomlkit
 from tomlkit.exceptions import ParseError
+from tomlkit.items import Item
 
 # Sections the editor manages in each kind of file, in the order new sections are placed in it
 KIND_SECTIONS = {
@@ -166,7 +167,8 @@ def to_json(value: Any) -> Any:
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float, datetime.date, datetime.time)):
-        literal = value.as_string() if hasattr(value, "as_string") else tomlkit.item(value).as_string()
+        # tomlkit's own Integer, Float, Date ... are Items that keep the literal as written
+        literal = value.as_string() if isinstance(value, Item) else tomlkit.item(value).as_string()
         return {"$toml": literal.strip()}
     if isinstance(value, str):
         return str(value)
@@ -207,9 +209,12 @@ def _plain(value: Any) -> Any:
 # Reading
 # ----------------------------
 
-def _block_table(block_text: str, section: str, name: str, kind: str):
+# The table is a tomlkit Table (or the document itself for singletons): typed Any because
+# tomlkit's indexing returns Item, which doesn't declare the mapping methods tables have.
+def _block_table(block_text: str, section: str, name: str, kind: str) -> tuple[tomlkit.TOMLDocument, Any]:
     doc = tomlkit.parse(block_text)
-    return doc, (doc[section] if section in SINGLETONS[kind] else doc[section][name])
+    outer: Any = doc[section]
+    return doc, (outer if section in SINGLETONS[kind] else outer[name])
 
 
 def read_blocks(text: str, kind: str) -> list[dict[str, Any]]:
@@ -374,7 +379,7 @@ def update_table(text: str, section: str, values: dict[str, Any]) -> str:
             _collapse_blanks(lines, h)
         else:
             doc = tomlkit.parse("\n".join(lines[h:end]))
-            table = doc[section]
+            table: Any = doc[section]
             current = table.unwrap()
             changed = False
             for key in list(current):

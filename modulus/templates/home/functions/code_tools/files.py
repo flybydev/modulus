@@ -6,7 +6,7 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 from code_tools import diagnostics, rewind
 from code_tools.state import (
@@ -29,6 +29,11 @@ from code_tools.state import (
 from modulus.core.resources.human import NoOneToAsk
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.tool import function
+
+if TYPE_CHECKING:
+    import ast
+
+    Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
                ".webp": "image/webp"}
@@ -213,11 +218,11 @@ OUTLINE_PATTERNS = re.compile(
     r"|^\[[^\]]+\]\s*$")                                                                      # TOML tables
 
 
-def python_definitions(tree) -> list[tuple[int, object]]:
+def python_definitions(tree) -> list[tuple[int, "Definition"]]:
     """The classes, functions and methods of a parsed Python module, in order, as (depth, node): what outline and repo_map list."""
     import ast as python_ast
 
-    found: list[tuple[int, object]] = []
+    found: list[tuple[int, Definition]] = []
 
     def walk(nodes, depth: int) -> None:
         for node in nodes:

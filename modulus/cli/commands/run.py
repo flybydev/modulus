@@ -21,6 +21,7 @@ from modulus.cli.pick import choose_flow, runnable_flows
 from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, runnable, write_run_file
 from modulus.core.project import CHAT_TRIGGERS, PROJECT_FILE, load_project, relative_path
 from modulus.core.resources.attachments import ImageError, load_image, with_images
+from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
 from modulus.core.sessions import (
     SESSIONS as SESSIONS,
@@ -51,6 +52,12 @@ from modulus.core.sessions import (
 colorama_init()
 
 
+def _running(live: LiveDeployment) -> Deployment:
+    """The deployment of a flow the Runner started: start() builds it before the flow joins `lives`."""
+    assert live.deployment is not None
+    return live.deployment
+
+
 class Runner:
     """
     The flows one `modulus run` serves. It can start more while it runs: `modulus apply` and
@@ -66,7 +73,7 @@ class Runner:
         self.lock = threading.Lock()
 
     def ports(self) -> dict[int, str]:
-        return {port: name for name, live in self.lives.items() for port in live.deployment.ports()}
+        return {port: name for name, live in self.lives.items() for port in _running(live).ports()}
 
     def start(self, name: str) -> dict[str, Any]:
         """
@@ -81,7 +88,7 @@ class Runner:
                 print(f"  {problem}")
             return result
         live = self.lives[name]
-        for node in live.deployment.nodes_of("api"):
+        for node in _running(live).nodes_of("api"):
             port = next((p for p, nodes in live.ports().items() if node.name in nodes), result["port"])
             print(f"{Fore.GREEN}  {name}: POST http://localhost:{port}{node.path}{Style.RESET_ALL}  ({node.name})")
         return result
@@ -154,7 +161,7 @@ class Runner:
                 print(f"{Fore.GREEN}  {name}: port {port} serves {', '.join(live.ports().get(port, []))}"
                       f"{Style.RESET_ALL}")
         else:
-            live.deployment.start_sweeper()
+            _running(live).start_sweeper()
         self.lives[name] = live
         result.update(ok=True, port=wanted[0] if wanted else None)
         return result
@@ -168,7 +175,7 @@ class Runner:
         for _, server in self.servers:
             server.stop()
         for live in self.lives.values():
-            live.deployment.stop_sweeper()
+            _running(live).stop_sweeper()
         for name, _ in self.servers:
             remove_run_file(Path("."), name)
 
@@ -382,6 +389,9 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             print("Name the flow to send the request to: modulus run <flow> -p \"...\"", file=sys.stderr)
             return False
     if prompt is not None:
+        if deployment_name is None:
+            print("Name the flow to send the request to: modulus run <flow> -p \"...\"", file=sys.stderr)
+            return False
         if deployment_name not in project.flows:
             error = project.errors.get(relative_path("flow", deployment_name))
             print(error or f"There's no flow {deployment_name} (flows/{deployment_name}.toml)", file=sys.stderr)
@@ -426,8 +436,8 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         print("Fix the problems above (in `modulus config`, or the files), then press Apply or run "
               "`modulus apply` to start the rest.")
 
-    chat_port = next((port for live in runner.lives.values() for port, nodes in live.deployment.ports().items()
-                      if any(n.name in nodes for n in live.deployment.nodes_of("web"))), None)
+    chat_port = next((port for live in runner.lives.values() for port, nodes in _running(live).ports().items()
+                      if any(n.name in nodes for n in _running(live).nodes_of("web"))), None)
     if chat_port is not None:
         chat_url = f"http://localhost:{chat_port}/"
         print(f"{Fore.GREEN}  chat: {chat_url}{Style.RESET_ALL}  (switch between flows at the top left)")
@@ -438,7 +448,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
               "`modulus apply`) to update them without restarting.")
 
     # A terminal node: chat here, while any api and web nodes are served in the background
-    terminals = [(name, node.name) for name in started for node in runner.lives[name].deployment.nodes_of("terminal")]
+    terminals = [(name, node.name) for name in started for node in _running(runner.lives[name]).nodes_of("terminal")]
     if not runner.servers and not terminals:
         return True
 

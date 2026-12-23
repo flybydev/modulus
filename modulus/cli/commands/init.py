@@ -228,6 +228,8 @@ def merge_settings(current: str, template: str) -> tuple[str, list[str]] | None:
     for table in ("prices", "setup"):
         if table in want and table not in have:
             span = _section(template, table)
+            # The template has both tables (the index() below would fail without them too)
+            assert span is not None
             header = template_lines.index(f"[{table}]")
             first = header
             while first > 0 and template_lines[first - 1].lstrip().startswith("#"):

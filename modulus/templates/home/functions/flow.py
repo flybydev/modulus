@@ -14,6 +14,7 @@ import ast
 import json
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -205,7 +206,7 @@ def _write(relative: str, content: str) -> str:
     return result
 
 
-def _where(content: str, line: int) -> str:
+def _where(content: str, line: int | None) -> str:
     """'on line 16 (`code`)', to show which line a problem is on."""
     lines = content.splitlines()
     code = lines[line - 1].strip() if line and 0 < line <= len(lines) else ""
@@ -239,12 +240,14 @@ def _load(relative: str):
     import importlib.util
     path = ROOT / relative
     spec = importlib.util.spec_from_file_location(f"_flow_{path.stem}", path)
+    # A path ending in .py always gets a spec with a loader
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def _tools_in(module) -> dict[str, object]:
+def _tools_in(module) -> dict[str, Callable[..., Any]]:
     """The functions a module marks as tools (@function), and the ones agents' tools refer to."""
     tools = {name: fn for name, fn in vars(module).items()
              if callable(fn) and hasattr(fn, "_tool_description") and getattr(fn, "__module__", None) == module.__name__}
@@ -532,10 +535,13 @@ def try_flow(flow: Annotated[str, "The flow, e.g. weather"],
     # Spent from Flow's own budget too, and shown nested under it, like an agent it hands work to
     caller = running_agent()
     budget = Budget(TRY_FLOW_COST, caller.budget if caller is not None else None)
-    nested = None
+    nested: Callable[[dict], Any] | None = None
     if caller is not None and caller.on_event:
-        def nested(event):
-            return caller.on_event({**event, "depth": event.get("depth", 0) + 1})
+        parent_events = caller.on_event
+
+        def nested_events(event):
+            return parent_events({**event, "depth": event.get("depth", 0) + 1})
+        nested = nested_events
     try:
         with without_replies():
             result = flows[key].run(message, session_id="flow-try", budget=budget, on_event=nested)

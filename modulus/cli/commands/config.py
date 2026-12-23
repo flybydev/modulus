@@ -19,7 +19,7 @@ colorama_init()
 
 
 def config(port: int = 4815, open_browser: bool = True, host: str = "127.0.0.1", allow_hosts=(),
-           deployment: str = None, everything: bool = False):
+           deployment: str | None = None, everything: bool = False):
     """
     Serve the editor. It works on one flow (one the user picks from those with triggers, unless it's
     named): the sidebar shows it, the flows it runs and their agents, and the rest of the project

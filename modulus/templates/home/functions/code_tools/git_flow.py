@@ -95,7 +95,7 @@ ESLINT_CONFIGS = (
 _CHECK_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     # ruff: path/to/file.py:12:5: F401 [*] `os` imported but unused
     ("ruff", re.compile(r"^([^:\s][^:]*):(\d+):(\d+):\s+([A-Z]+\d+)\s+(.*)$")),
-    # pyright:   /path/file.py:12:5 - error: Message (reportGeneralTypeIssues)
+    # pyright output:   /path/file.py:12:5 - error: Message (reportGeneralTypeIssues)
     ("pyright", re.compile(r"^\s*([^:\s][^:]*):(\d+):(\d+)\s+-\s+(?:error|warning):\s+(.*?)(?:\s+\(([^)]+)\))?$")),
     # mypy: path/file.py:12: error: Message  [code]
     ("mypy", re.compile(r"^([^:\s][^:]*):(\d+)(?::\d+)?:\s+(?:error|warning):\s+(.*?)(?:\s+\[([^\]]+)\])?$")),
@@ -479,6 +479,8 @@ def _before() -> dict:
     if "failing" in before or not before.get("snapshot"):
         return before
     command = test_command()
+    # Callers get here only after a test run that found a command
+    assert command is not None
     cached = _results.get((root, before.get("state")))
     if cached is not None and cached["command"] == command:
         result = cached
@@ -801,7 +803,7 @@ def _parametrize_case_count(source: str) -> int | None:
     return total
 
 
-def _test_weakening(diff_command: str, before_count: int | None, after_count: int | None) -> list[str]:
+def _test_weakening(diff_command: str | None, before_count: int | None, after_count: int | None) -> list[str]:
     """
     Scan the diff since baseline for test-weakening edits (removed assertions/tests, added skips/xfails,
     renamed test files, shrunk @pytest.mark.parametrize) and check whether fewer tests were collected

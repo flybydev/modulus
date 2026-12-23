@@ -8,8 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+# stats.core exists only in the scratch repository the eval builds, not here.
 sys.path.insert(0, ".")
-from stats.core import mode  # noqa: E402
+from stats.core import mode  # noqa: E402  # type: ignore[import-not-found]
 
 assert mode([3, 1, 3, 2]) == 3
 assert mode([2, 1, 2, 1]) == 1, "a tie should give the smallest value"
