@@ -960,11 +960,13 @@ def _review_diff(diff_command: str, new_files: list[str]) -> str:
     return text
 
 
-def _quick_check(changed: list[str]) -> dict | None:
+def _quick_check(changed: list[str], trusted: bool = False) -> dict | None:
     """
     The changed modules' own tests first, when the suite is pytest and hasn't run on these files yet: a
     change that breaks them is sent back in seconds instead of after the whole suite. Returns their
-    result when they show new failures, else None (the whole suite runs as usual).
+    result when they show new failures, else None (the whole suite runs as usual). With `trusted` (the
+    quick route: a small, clearly specified change), passing tests settle it: a whole suite can take
+    minutes for a change that took seconds.
     """
     command = test_command()
     state = _tree_state()
@@ -976,7 +978,12 @@ def _quick_check(changed: list[str]) -> dict | None:
         return None
     quick = _run_tests_in(workspace(), f"{command} {' '.join(shlex.quote(f) for f in files)}")
     if quick["ok"]:
-        return None
+        if not trusted:
+            return None
+        quick["summary"] = (f"{quick['summary']} (the changed modules' tests: {', '.join(files)}; the whole suite "
+                            f"wasn't run for this small change: `{command}` runs it)")
+        quick["command"] = command
+        return quick
     if quick["failing"]:
         before = _before()
         if not set(quick["failing"]) - set(before.get("failing", [])) - _known():
@@ -1045,7 +1052,7 @@ def check(text: str, ctx) -> str:
                               "Take over: check its change with git diff, then fix or redo it. What it said: "
                               + (ctx.outputs.get("quick") or "")[:1500])
         return json.dumps(report)
-    result = _quick_check(changed)
+    result = _quick_check(changed, trusted=ctx is not None and getattr(ctx, "step", "") == "check_quick")
     if result is None:
         result = _test_run()
     if result["command"] is None:

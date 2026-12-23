@@ -1885,3 +1885,25 @@ def test_the_sandbox_can_cut_the_network_but_keeps_localhost(repo, monkeypatch):
         assert needle not in " ".join(state.sandboxed("ls", repo, sandbox=True, network=True))
     monkeypatch.setattr(state.sys, "platform", "darwin")
     assert 'localhost' in " ".join(state.sandboxed("ls", repo, sandbox=True, network=False))
+
+
+def test_a_quick_change_is_checked_by_its_modules_tests_alone_when_they_pass(repo):
+    from types import SimpleNamespace
+
+    (repo / "pkg/other.py").write_text("def two():\n    return 2\n")
+    (repo / "tests/test_other.py").write_text("from pkg.other import two\n\n\ndef test_two():\n    assert two() == 2\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other"], cwd=repo, check=True)
+
+    quick = SimpleNamespace(outputs={"route": '{"route": "quick"}', "quick": "done"}, step="check_quick")
+    code("baseline")("tidy two", quick)
+    (repo / "pkg/other.py").write_text("def two():\n    return 1 + 1\n")
+    report = json.loads(code("check")("", quick))
+    assert report["passed"] and "the whole suite wasn't run" in report["summary"]
+    assert "test_calc" not in json.dumps(report)
+
+    # The lead's route still runs the whole suite
+    lead = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
+    code("baseline")("tidy two again", lead)
+    (repo / "pkg/other.py").write_text("def two():\n    return 4 // 2\n")
+    assert "the whole suite wasn't run" not in json.loads(code("check")("", lead))["summary"]

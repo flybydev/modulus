@@ -267,6 +267,19 @@ def _validate(value: Any, schema: dict[str, Any], path: str) -> Any:
                     return _validate(coerced, schema, path)
                 except ValueError:
                     pass
+            # ...and lists or objects as their JSON text (["a.py"] sent as the string '["a.py"]'), and a lone
+            # value where a list is expected: both are unambiguous, and smaller models do them often
+            if isinstance(value, str) and ("array" in allowed or "object" in allowed):
+                text = value.strip()
+                if text[:1] in "[{":
+                    try:
+                        parsed = json.loads(text)
+                    except ValueError:
+                        parsed = None
+                    if parsed is not None and not isinstance(parsed, str):
+                        return _validate(parsed, schema, path)
+                if "array" in allowed and text and text[:1] not in "[{":
+                    return _validate([value], schema, path)
             raise ToolArgumentError(f"{path}: expected {' or '.join(allowed)}, got {type(value).__name__} ({value!r})")
 
     if "enum" in schema and value not in schema["enum"]:

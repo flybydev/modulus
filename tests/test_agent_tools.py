@@ -588,3 +588,20 @@ def test_a_worktree_helper_says_plainly_when_nothing_reached_the_workspace(tmp_p
     assert "[no changes reached the workspace" in result
     assert "build/out.bin" in result and "run.log" in result and "git ignores" in result
     assert not (repo / "build").exists()
+
+
+def test_arguments_a_smaller_model_sends_as_text_are_read_as_what_the_schema_wants():
+    from modulus.core.resources.tool import ToolArgumentError, validate_arguments
+
+    schema = {"type": "object", "properties": {
+        "paths": {"type": "array", "items": {"type": "string"}},
+        "options": {"type": "object"},
+        "count": {"type": "integer"}}}
+    assert validate_arguments({"paths": '["tests/test_ledger.py"]'}, schema) == {"paths": ["tests/test_ledger.py"]}
+    assert validate_arguments({"paths": "tests/test_ledger.py"}, schema) == {"paths": ["tests/test_ledger.py"]}
+    assert validate_arguments({"options": '{"verbose": true}'}, schema) == {"options": {"verbose": True}}
+    assert validate_arguments({"count": "3"}, schema) == {"count": 3}
+    with pytest.raises(ToolArgumentError):
+        validate_arguments({"paths": '[1, 2]'}, schema)           # still checked against the items' type
+    with pytest.raises(ToolArgumentError):
+        validate_arguments({"options": "verbose"}, schema)        # not JSON: no guessing for objects
