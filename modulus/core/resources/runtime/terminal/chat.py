@@ -48,8 +48,12 @@ from modulus.core.resources.runtime.terminal_protocols import TerminalReports, r
 
 class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixin):
     def __init__(self, source, node: str, console: Console | None = None,
-                 read: Callable[[], str | None] | None = None, session_id: str | None = None):
+                 read: Callable[[], str | None] | None = None, session_id: str | None = None,
+                 first_message: str | None = None):
         self.source = source
+        # Sent as if typed, once the chat is up (`modulus --message`): a session started from a script or another
+        # agent gets its task without anyone typing it
+        self.first_message = (first_message or "").strip() or None
         self.node = node
         self.console = console or Console(highlight=False)
         self.read = read or self._read
@@ -211,6 +215,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                     self.console.clear()
                     self.banner()
                     self._restore_tasks()
+                    if self.first_message:
+                        self._queued.append(self.first_message)
+                        self.first_message = None
                     left_on_purpose = self._loop()
                 finally:
                     self._in_legacy_loop = False

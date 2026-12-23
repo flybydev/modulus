@@ -51,6 +51,7 @@ An interactive chat (`modulus`, `modulus run <flow>` with a terminal chat) liste
 Never screen-scrape its terminal or type into it; use these instead (same machine only):
 
 ```bash
+modulus -m "the task" --profile <name>      # start a chat (in its own terminal pane) with its first message
 modulus events --list                       # live sessions as JSON lines: session_id, deployment (flow), folder, pid, tasks
 modulus events <session> -o events.jsonl    # stream its events as JSON lines until it ends (run in the background)
 modulus answer <session>                    # the pending questions, as JSON lines
@@ -59,7 +60,7 @@ modulus send <session> "text"               # a message as the person's own; it 
 modulus send <session> "/budget off"        # a chat command, at once even while a request runs
 ```
 
-The session can be an id prefix, or left out of `modulus events` when only one is live. Event lines
+The session can be an id prefix, or left out of `modulus events` when only one is live or only one was started in this folder. Event lines
 have a `type`:
 
 - `snapshot` (first line): `session_id`, `folder`, `tasks`, `focused`, `questions` (pending ones).

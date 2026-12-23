@@ -385,3 +385,21 @@ def test_a_busy_session_that_never_confirms_doesnt_hold_the_sender(wait: str):
         stop.set()
         streamer.join(5)
         conn.close()
+
+
+def test_with_several_live_sessions_the_one_in_this_folder_is_picked(tmp_path, monkeypatch):
+    import importlib
+
+    attach = importlib.import_module("modulus.cli.commands.attach")
+
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    sessions = [{"session_id": "aaa", "folder": str(there)}, {"session_id": "bbb", "folder": str(here)}]
+    monkeypatch.setattr(attach, "list_live_sessions", lambda: sessions)
+    monkeypatch.setenv("MODULUS_CWD", str(here))
+    entry, code = attach._pick_live_session(None)
+    assert code == 0 and entry["session_id"] == "bbb"
+    sessions.append({"session_id": "ccc", "folder": str(here)})
+    entry, code = attach._pick_live_session(None)
+    assert entry is None and code == 2

@@ -85,6 +85,11 @@ def _pick_live_session(session: str | None) -> tuple[dict | None, int]:
         if not sessions:
             typer.echo("No live sessions. Start one with `modulus` and try again.")
             return None, 1
+        # Several: the one started in this folder is almost always the one meant
+        here = Path(os.environ.get("MODULUS_CWD") or os.getcwd()).resolve()
+        local = [e for e in sessions if e.get("folder") and Path(str(e["folder"])).resolve() == here]
+        if len(local) == 1:
+            return local[0], 0
         typer.echo("Several sessions are live: name one by id or prefix.")
         for entry in sessions:
             typer.echo(f"  {_describe(entry)}")

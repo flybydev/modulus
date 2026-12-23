@@ -28,7 +28,9 @@ def main(ctx: typer.Context,
                                                "in dollars"),
          profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
          image: list[str] | None = typer.Option(None, "--image", help="With --print: attach an image file "
-                                                "(repeatable)")) -> None:
+                                                "(repeatable)"),
+         message: str | None = typer.Option(None, "--message", "-m", help="Start the chat with this message, as if "
+                                            "typed")) -> None:
     """Agents and flows, defined in TOML files. Run `modulus` with no command to open Modulus code."""
     if ctx.invoked_subcommand in ("init", "example"):
         return
@@ -46,7 +48,7 @@ def main(ctx: typer.Context,
         root.mkdir(parents=True, exist_ok=True)
         os.chdir(root)
         if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile,
-                         images=image or []):
+                         images=image or [], message=message):
             raise typer.Exit(1)
         return
     if ctx.invoked_subcommand == "flow":
@@ -102,7 +104,7 @@ def insights(since: float | None = typer.Option(None, "--since", help="Only sess
 
 
 @app.command()
-def events(session: str | None = typer.Argument(None, help="Session id or prefix (default: the only live session)"),
+def events(session: str | None = typer.Argument(None, help="Session id or prefix (default: the only live session, or the only one started in this folder)"),
            output: str | None = typer.Option(None, "--output", "-o", help="Append the lines to this file instead of printing them"),
            transcripts: bool = typer.Option(False, "--transcripts", help="Keep the ANSI transcripts in the first line"),
            list_only: bool = typer.Option(False, "--list", help="Print the live sessions as JSON lines and exit")) -> None:
@@ -261,11 +263,14 @@ def run(
     setup: bool = typer.Option(False, "--setup", help="Ask the project's setup questions ([setup] in modulus.toml) again"),
     profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
     image: list[str] | None = typer.Option(None, "--image", help="With -p: attach an image file (repeatable)"),
+    message: str | None = typer.Option(None, "--message", "-m", help="Start the terminal chat with this message, "
+                                       "as if typed"),
 ) -> None:
     """Run a flow: serve its triggers (API endpoints, chat pages, Discord, ...) and chat in the terminal.
     With -p, send it one request and print the answer."""
     if not commands.run(deployment, open_browser, pull, all_, prompt=prompt, output_format=output_format,
-                        max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume, profile=profile, images=image or []):
+                        max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume, profile=profile, images=image or [],
+                        message=message):
         raise typer.Exit(1)
 
 

@@ -1616,3 +1616,20 @@ def test_textual_transcript_text_selection_and_copy():
             )
 
     _run_with_timeout(_run, timeout=10.0)
+
+
+def test_textual_chat_sends_its_first_message_once_mounted(monkeypatch):
+    sent = []
+
+    async def _run():
+        chat = _make_demo_chat(100, 36)
+        chat.first_message = "fix the flaky test"
+        app = ModulusTerminalApp(chat)
+        monkeypatch.setattr(app, "_dispatch_text", lambda text, task=None: sent.append(text))
+        async with app.run_test(size=(100, 36)) as pilot:
+            await pilot.pause(0.2)
+            assert sent == ["fix the flaky test"]
+            assert chat.first_message is None
+            assert "> fix the flaky test" in _export_screen_text(app)
+
+    asyncio.run(_run())

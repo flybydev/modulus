@@ -134,6 +134,7 @@ It's also an ordinary Modulus application. `modulus` is `modulus run code` in yo
 ```bash
 cd ~/code/my-project
 modulus                               # chat with the code agent about this repository
+modulus -m "fix the flaky auth test"  # open the chat and start it with this message (--message)
 modulus --continue                    # carry on the last conversation in this folder (-c)
 modulus --resume <session_id>         # resume a specific conversation by ID (-r)
 modulus -p "fix the flaky auth test"                            # one request, then print the answer and exit

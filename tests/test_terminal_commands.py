@@ -620,3 +620,31 @@ def test_image_command_holds_a_file_or_the_clipboard_for_the_next_message(tmp_pa
     buf.seek(0)
     assert chat.handle("/image") is True
     assert "no image on the clipboard" in buf.getvalue()
+
+
+def test_a_chat_can_start_with_a_first_message():
+    import io
+
+    from rich.console import Console
+
+    from modulus.core.parser import TomlParser
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.deployment import Deployment
+    from modulus.core.resources.flow import Flow
+    from modulus.core.resources.runtime.terminal import TerminalChat
+    from tests.fakes import ScriptedLLM
+
+    llm = ScriptedLLM("Started on it")
+    parser = TomlParser()
+    flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), {"a": Agent("a", llm)})}
+    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+
+    class Source:
+        deployment = Deployment(config, flows)
+
+    out = io.StringIO()
+    chat = TerminalChat(Source(), "t", console=Console(file=out, width=100, color_system=None),
+                        read=lambda: None, first_message="fix the flaky test")
+    chat.run()
+    assert "fix the flaky test" in str(llm.messages[0])
+    assert "Started on it" in out.getvalue()

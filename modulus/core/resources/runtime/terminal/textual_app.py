@@ -402,6 +402,16 @@ class ModulusTerminalApp(App[bool]):
         self._start_session_bus()
         self._refresh_bottom()
         self.set_interval(0.08, self._tick)
+        if self.chat.first_message:
+            first, self.chat.first_message = self.chat.first_message, None
+            self.call_after_refresh(self._send_first_message, first)
+
+    def _send_first_message(self, text: str) -> None:
+        """The message the chat was started with, sent as if the person had typed it."""
+        self.chat._record_history(text)
+        self.write_transcript(Text("> " + "\n  ".join(text.splitlines() or [text]), style="bold"))
+        self._refresh_bottom()
+        self._dispatch_text(text, task=self.chat.tasks.current)
 
     def on_unmount(self) -> None:
         self._stop_session_bus()

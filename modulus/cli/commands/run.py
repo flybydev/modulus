@@ -345,7 +345,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         everything: bool = False, session_id: str | None = None, prompt: str | None = None,
         output_format: str = "text", max_cost: float | None = None, carry_on: bool = False,
         setup: bool = False, resume_session: bool | str | None = False, profile: str | None = None,
-        images: list[str] | None = None) -> bool:
+        images: list[str] | None = None, message: str | None = None) -> bool:
     """
     Serve a flow's triggers (the named flow, or one the user picks from those with triggers; with
     `everything`, all of them): pull the Ollama models its agents need, serve its HTTP triggers on
@@ -453,7 +453,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             name, node = terminals[0]
             if len(terminals) > 1:
                 print(f"{Fore.YELLOW}Several flows have a terminal chat; chatting with {name}.{Style.RESET_ALL}")
-            TerminalChat(runner.lives[name], node, session_id=session_id).run()
+            TerminalChat(runner.lives[name], node, session_id=session_id, first_message=message).run()
         else:
             runner.wait()
     except KeyboardInterrupt:
