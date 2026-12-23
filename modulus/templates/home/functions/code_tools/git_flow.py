@@ -1429,6 +1429,15 @@ def merge(text: str, ctx) -> str:
     if branch == orig_br:
         return json.dumps({"verdict": "nothing", "answer": answer})
 
+    decided = _merge_decision(branch, orig_br, base or orig_br)
+    if decided is not None:
+        verdict, said = decided
+        if verdict == "fix":
+            return json.dumps({"verdict": "fix", "answer": answer, "command": "merge approval",
+                               "summary": f"The person didn't merge it yet, and said: {said}", "new_failures": [],
+                               "branch": branch, "reason": said})
+        _hand_over(held, caches, orig_ws)
+        return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{said}" if answer else said})
     ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged, base=base)
     if not ok:
         return json.dumps({
@@ -1532,6 +1541,32 @@ def _hand_over(files: dict[str, str], caches: list[str], origin: str) -> list[st
     for rel in caches:
         (root / rel).unlink(missing_ok=True)
     return moved
+
+
+def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, str] | None:
+    """
+    With MERGE_APPROVAL = "ask", the person decides before a change merges into their branch: None to merge,
+    ("kept", why) to leave it on its branch, or ("fix", their words) for the lead to act on. With no one to ask,
+    it stays on its branch rather than merging unseen.
+    """
+    from modulus.core.resources.human import NoOneToAsk
+
+    if (_var("MERGE_APPROVAL") or "off").lower() != "ask":
+        return None
+    stat = _run(["git", "diff", "--stat", f"{since}..HEAD"], 30)[1].strip()
+    keep = (f"Left on branch {branch}, not merged into {origin_branch}. Look at it with `git diff "
+            f"{origin_branch}...{branch}`, and merge it with `git merge {branch}`.")
+    try:
+        choice = ask_user(f"Merge these changes into {origin_branch}?\n\n{_clip_middle(stat, 3000)}",
+                          ["merge", "keep it on its branch"])
+    except NoOneToAsk:
+        return ("kept", keep)
+    picked = choice.strip().lower()
+    if picked == "merge":
+        return None
+    if picked.startswith("keep"):
+        return ("kept", keep)
+    return ("fix", choice.strip())
 
 
 def give_up(text: str, ctx) -> str:

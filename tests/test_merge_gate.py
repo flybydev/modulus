@@ -502,3 +502,48 @@ def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is
     assert removed == ["modulus/code-merged"]
     assert "modulus/code-unmerged" in branches and "modulus/code-running" in branches and "feature/mine" in branches
     assert str(dead) not in _git(repo, "worktree", "list")
+
+
+def _merge_approval(monkeypatch, value):
+    from code_tools import git_flow
+    real = git_flow._var
+    monkeypatch.setattr(git_flow, "_var", lambda name, **kw: value if name == "MERGE_APPROVAL" else real(name, **kw))
+
+
+def test_with_merge_approval_the_person_sees_the_change_before_it_merges(gated, repo, monkeypatch):
+    _merge_approval(monkeypatch, "ask")
+    script, _ = gated
+    asked = []
+
+    def person(question, choices):
+        if "Merge" in question:
+            asked.append(question)
+            return "merge"
+        return "yes"
+    with asking(person):
+        script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 2\n"), "Added g"],
+               code_review=["No problems found\n\nROUTE: approved"], code_commit=["Add g"]).run("@task add g", session_id="s")
+    assert len(asked) == 1 and "pkg/more.py" in asked[0]
+    assert _on_origin(repo, "pkg/more.py") is not None
+
+
+def test_a_change_the_person_keeps_on_its_branch_is_not_merged(gated, repo, monkeypatch):
+    _merge_approval(monkeypatch, "ask")
+    script, _ = gated
+    with asking(lambda q, c: "keep it on its branch" if "Merge" in q else "yes"):
+        result = script(code=[tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "Added it"],
+                        code_review=["No problems found\n\nROUTE: approved"], code_commit=["Add more"]
+                        ).run("@task add more", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") is None
+    kept = _flow_branches(repo)
+    assert len(kept) == 1 and kept[0] in result.output and "git merge" in result.output
+
+
+def test_with_no_one_to_approve_a_change_stays_on_its_branch(gated, repo, monkeypatch):
+    _merge_approval(monkeypatch, "ask")
+    script, _ = gated
+    result = script(code=[tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "Added it"],
+                    code_review=["No problems found\n\nROUTE: approved"], code_commit=["Add more"]
+                    ).run("@task add more", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") is None and len(_flow_branches(repo)) == 1
+    assert "not merged" in result.output
