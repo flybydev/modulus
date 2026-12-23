@@ -240,6 +240,16 @@ class _CombinedEvent:
     def is_set(self) -> bool:
         return any(e.is_set() for e in self._events)
 
+    def wait(self, timeout: float | None = None) -> bool:
+        """Like Event.wait: True once any constituent is set, else False after `timeout` (a retry's pause uses it)."""
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left <= 0:
+                return False
+            time.sleep(0.05 if left is None else min(0.05, left))
+        return True
+
 
 class _TimerPause:
     """Tracks whether a tool is waiting on human input so tool_timeout pauses too."""

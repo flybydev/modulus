@@ -1536,6 +1536,11 @@ def merge(text: str, ctx) -> str:
         return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{said}" if answer else said})
     evidence = _evidence(base or orig_br)
     ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged, base=base)
+    if not ok and msg.startswith(PERSON_SIDE):
+        # Refused by the state of the person's checkout (another branch, their own uncommitted files in the way):
+        # nothing the lead can change fixes that, so the answer goes out now and says where the work is
+        note = f"Not merged yet: {msg}"
+        return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{note}" if answer else note})
     if not ok:
         return json.dumps({
             "verdict": "fix",
@@ -1553,6 +1558,10 @@ def merge(text: str, ctx) -> str:
         merged_line += "\n\n" + evidence.replace("\n", "\n\n")
     merged_answer = f"{answer}\n\n{merged_line}" if answer else merged_line
     return json.dumps({"verdict": "merged", "answer": merged_answer})
+
+
+# How merge_flow_branch starts a refusal that comes from the person's checkout rather than from the change
+PERSON_SIDE = ("Origin checkout (", "Could not stash", "Uncommitted changes in", "The change needs your uncommitted files")
 
 
 # New files that are never the change itself: caches and environments tools fill on their own

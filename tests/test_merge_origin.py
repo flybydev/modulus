@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """merge_to_origin (detached HEAD, checks on a moved main) and saved permission rules."""
 
+import json
 import subprocess
 
 from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
@@ -135,3 +136,26 @@ def test_a_snapshot_commit_is_never_merged_even_when_no_base_is_given(repo, tmp_
     assert (repo / "new.txt").exists()
     assert "IDEAS.md" not in _git(repo, "ls-files")         # still the person's, uncommitted
     assert SNAPSHOT_MESSAGE not in _git(repo, "log", "--format=%s")
+
+
+def test_a_merge_refused_by_the_persons_checkout_answers_instead_of_sending_the_lead_back(repo, tmp_path):
+    """The lead can't fix the person's own files in the way: the answer goes out, saying where the work is kept."""
+    (repo / "notes.md").write_text("the person's own notes\n")      # untracked in their checkout
+    wt = _worktree(repo, tmp_path)
+    tokens = [(ORIGIN_WORKSPACE, ORIGIN_WORKSPACE.set(str(repo))),
+              (ORIGIN_BRANCH, ORIGIN_BRANCH.set(_git(repo, "branch", "--show-current"))),
+              (WORKSPACE_OVERRIDE, WORKSPACE_OVERRIDE.set(str(wt)))]
+    try:
+        from types import SimpleNamespace
+
+        lead = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "Here is the analysis."}, step="check")
+        code("baseline")("write notes", lead)
+        (wt / "notes.md").write_text("the agent's notes\n")         # the change adds the same file
+        assert json.loads(code("check")("", lead))["passed"]
+        report = json.loads(code("merge")("", SimpleNamespace(outputs=lead.outputs, step="merge")))
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+    assert report["verdict"] == "nothing", report
+    assert report["answer"].startswith("Here is the analysis.") and "Not merged yet" in report["answer"]
+    assert (repo / "notes.md").read_text() == "the person's own notes\n"
