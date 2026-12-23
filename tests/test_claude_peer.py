@@ -439,9 +439,10 @@ def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(code_tools,
             listing = code_tools.list_claude_sessions()
             assert f"uds:{fake.path}" in listing and "Docs session" in listing and address in listing
 
+            # A reply to the session that wrote needs no new approval: listening approved the conversation
             sent = code_tools.send_to_claude("Docs", "please review")
             assert "Sent to Claude session" in sent and "replies arrive here" in sent
-            assert len(questions) == 2 and "Docs session" in questions[1]
+            assert len(questions) == 1
             [frame] = fake.frames()
             assert frame["from"] == address
             assert 'from-name="Modulus proj sess1234"' in frame["message"]["content"]
@@ -451,8 +452,38 @@ def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(code_tools,
             assert inbox.list_watchers() == []
             assert not Path(address[len("uds:"):]).exists()
             assert "isn't listening" in code_tools.stop_listening_for_claude()
+            # Not listening any more: messaging that session asks again
+            code_tools.send_to_claude("Docs", "one more thing")
+            assert len(questions) == 2 and "Docs session" in questions[1]
     finally:
         fake.close()
+
+
+def test_a_woken_task_replies_to_its_sender_with_no_one_to_ask(code_tools, fake_claude_dirs):
+    from modulus.core.resources.human import NoOneToAsk, asking
+    from modulus.core.resources.inbox import TaskInbox, with_inbox
+
+    socks, registry = fake_claude_dirs
+    inbox = TaskInbox(lambda text: None)
+    fake = FakeClaude(socks / f"{os.getpid()}.sock")
+    other = FakeClaude(socks / "1.sock")
+    (registry / f"{os.getpid()}.json").write_text(json.dumps({
+        "pid": os.getpid(), "name": "Docs session", "cwd": "/docs", "messagingSocketPath": fake.path}))
+    try:
+        with with_inbox(inbox), asking(lambda q, choices=None: "yes"):
+            address = code_tools.listen_for_claude().split(" at ", 1)[1].split(" ", 1)[0]
+        cp.send_frame(address[len("uds:"):], cp.build_frame("hello", from_address=f"uds:{fake.path}"))
+
+        def nobody(q, choices=None):
+            raise NoOneToAsk(q)
+        with with_inbox(inbox), asking(nobody):
+            assert _wait(lambda: "Sent to Claude session" in code_tools.send_to_claude(f"uds:{fake.path}", "hi back"))
+            refused = code_tools.send_to_claude(f"uds:{other.path}", "hi stranger")
+            assert refused.startswith("Error") and not other.got.is_set()
+            code_tools.stop_listening_for_claude()
+    finally:
+        fake.close()
+        other.close()
 
 
 def test_watchers_stop_ends_the_listener(code_tools):

@@ -87,7 +87,11 @@ def send_to_claude(
     my_sid, folder = _my_session()
     label = f"\"{target.name}\" (pid {target.pid})" if target.name else f"pid {target.pid}"
     approval_key = (my_sid, "claude:" + target.socket_path)
-    if approval_key not in state._approved_sessions:
+    # A reply to a session that wrote to this task while it listens needs no new approval: the person approved
+    # the conversation when they let it listen (and a message wakes the task with no one there to ask)
+    mine = _my_listener()
+    replying = mine is not None and _real(target.socket_path) in mine.get("senders", set())
+    if approval_key not in state._approved_sessions and not replying:
         try:
             answer = ask_person(f"Send a message to Claude Code session {label} in {target.cwd or 'unknown folder'}?",
                                 choices=["yes", "no"])
@@ -97,7 +101,6 @@ def send_to_claude(
             return f"Cancelled: user declined to send a message to Claude session {label}."
         state._approved_sessions.add(approval_key)
 
-    mine = _my_listener()
     from_address = mine["listener"].address if mine is not None else ""
     from_name = mine["name"] if mine is not None else _default_name(my_sid, folder)
     try:
@@ -108,6 +111,12 @@ def send_to_claude(
         return f"Sent to Claude session {label} (message {msg_id}); its replies arrive here while this task listens."
     return (f"Sent to Claude session {label} (message {msg_id}). This task isn't listening, so the message says "
             "it can't be replied to; call listen_for_claude first if you want an answer.")
+
+
+def _real(path: str) -> str:
+    """A socket path as the file system knows it (/tmp is /private/tmp on macOS), for comparing addresses."""
+    import os
+    return os.path.realpath(path)
 
 
 def _default_name(session_id: str, folder: str) -> str:
@@ -151,7 +160,11 @@ def listen_for_claude(
 
     gen_ref: list[int] = []
 
+    senders: set[str] = set()
+
     def on_message(msg: Any) -> None:
+        if msg.sender.startswith("uds:"):
+            senders.add(_real(msg.sender[4:]))
         inbox.deliver(format_incoming(msg), generation=gen_ref[0] if gen_ref else None)
 
     listener = ClaudePeerListener(on_message)
@@ -177,7 +190,7 @@ def listen_for_claude(
         return f"Error: {exc}"
     gen_ref.append(gen)
     with _listeners_lock:
-        _listeners[id(inbox)] = {"listener": listener, "name": shown, "unregister": unregister}
+        _listeners[id(inbox)] = {"listener": listener, "name": shown, "unregister": unregister, "senders": senders}
     return (f"Listening for Claude sessions at {listener.address} as \"{shown}\". A Claude session reaches this "
             f"task by sending to that address; messages you send with send_to_claude carry it too. "
             f"Stop with stop_listening_for_claude or /watchers stop.")
