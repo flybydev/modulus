@@ -16,6 +16,7 @@ from typing import Annotated
 
 from code_tools import rewind
 from code_tools.state import (
+    SENSITIVE,
     TEST_TIMEOUT,
     _baseline,
     _clip_middle,
@@ -1367,6 +1368,9 @@ def merge(text: str, ctx) -> str:
         return json.dumps({"verdict": "recheck", "answer": answer})
 
     branch = _run(["git", "branch", "--show-current"], 10)[1].strip()
+    held: dict[str, str] = {}
+    caches: list[str] = []
+    staged = False
     if status:
         raw_msg = ""
         if ctx is not None and not (text or "").startswith(f"Step '{commit_step}' failed:"):
@@ -1377,7 +1381,19 @@ def merge(text: str, ctx) -> str:
         if not message:
             subject = _commit_subject(getattr(ctx, "request", "") if ctx is not None else "")
             message = f"{subject}\n\n{answer}" if answer else subject
+        caches, held = _gate_new_files()
         _run(["git", "add", "-A"], 60)
+        if caches or held:
+            _run(["git", "reset", "-q", "--", *caches, *held], 60)
+        staged = _run(["git", "diff", "--cached", "--quiet"], 30)[0] != 0
+    if held:
+        note = ", ".join(f"{f} ({why})" for f, why in held.items())
+        answer += (f"\n\nNew files left out of the commit, copied to your working tree uncommitted for you to "
+                   f"decide: {note}")
+    if status and not staged and not has_commits:
+        _hand_over(held, caches, orig_ws)
+        return json.dumps({"verdict": "nothing", "answer": answer})
+    if status and staged:
         identity: list[str] = []
         if _run(["git", "config", "user.name"], 10)[0] != 0:
             identity += ["-c", "user.name=modulus"]
@@ -1424,9 +1440,98 @@ def merge(text: str, ctx) -> str:
             "branch": branch,
             "reason": msg,
         })
+    _hand_over(held, caches, orig_ws)
     merged_line = msg if msg.startswith("Applied") else f"Merged {branch} into {orig_br}."
     merged_answer = f"{answer}\n\n{merged_line}" if answer else merged_line
     return json.dumps({"verdict": "merged", "answer": merged_answer})
+
+
+# New files that are never the change itself: caches and environments tools fill on their own
+CACHE_FILES = re.compile(r"(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|node_modules|\.venv|venv|\.tox)/"
+                         r"|\.py[co]$|(^|/)\.DS_Store$")
+# Dotfiles that are ordinary project configuration
+PLAIN_DOTFILES = re.compile(r"^\.(gitignore|gitattributes|gitkeep|editorconfig|dockerignore|npmignore|prettierrc.*|"
+                            r"eslintrc.*|nvmrc|node-version|python-version|tool-versions|pre-commit-config\.ya?ml|"
+                            r"flake8|pylintrc|markdownlint.*|yamllint.*|clang-format|rustfmt\.toml)$")
+# Text that is almost always a credential
+SECRET_TEXT = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|"
+                         r"\bsk-(ant-)?[A-Za-z0-9_-]{20,}|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}\b")
+# New files at least this big are left out of a commit unless the person says otherwise (bytes)
+LARGE_NEW_FILE = 1_000_000
+
+
+def _held_back(files: list[str]) -> dict[str, str]:
+    """
+    New files a change shouldn't commit without someone deciding, with why: caches ("cache"), files that may
+    hold secrets, dotfiles, large files and binaries. Agents write these as a side effect (a test run's
+    caches, a rendered chart, a downloaded dataset, a .env to run something) and `git add -A` would commit them.
+    """
+    root = workspace()
+    held: dict[str, str] = {}
+    for rel in files:
+        path = root / rel
+        name = rel.rsplit("/", 1)[-1]
+        if CACHE_FILES.search(rel):
+            held[rel] = "cache"
+            continue
+        if SENSITIVE.search(rel):
+            held[rel] = "may hold secrets"
+            continue
+        if name.startswith(".") and not PLAIN_DOTFILES.match(name):
+            held[rel] = "a dotfile"
+            continue
+        try:
+            size = path.stat().st_size
+            if size >= LARGE_NEW_FILE:
+                held[rel] = f"{size // 1000} KB"
+                continue
+            head = path.read_bytes()
+        except OSError:
+            continue
+        if b"\0" in head[:8000] or head.startswith(b"\x89PNG"):
+            held[rel] = "binary"
+        elif SECRET_TEXT.search(head.decode("utf-8", errors="replace")):
+            held[rel] = "looks like it holds a secret"
+    return held
+
+
+def _gate_new_files() -> tuple[list[str], dict[str, str]]:
+    """
+    Which new files to leave out of this commit: caches always, and the rest of _held_back unless the person
+    (when someone can answer) says to commit them. Returns (caches, others with why).
+    """
+    from modulus.core.resources.human import can_ask_now
+
+    held = _held_back(_untracked())
+    caches = [f for f, why in held.items() if why == "cache"]
+    others = {f: why for f, why in held.items() if why != "cache"}
+    if others and can_ask_now():
+        listing = ", ".join(f"{f} ({why})" for f, why in list(others.items())[:20])
+        more = f" and {len(others) - 20} more" if len(others) > 20 else ""
+        choice = ask_user(f"This change made new files that usually aren't committed: {listing}{more}. Leave them out "
+                          f"of the commit (they're copied to your working tree, uncommitted), or commit them too?",
+                          ["leave them out", "commit them too"])
+        if choice.strip().lower().startswith("commit"):
+            others = {}
+    return caches, others
+
+
+def _hand_over(files: dict[str, str], caches: list[str], origin: str) -> list[str]:
+    """
+    Move files left out of the commit into the person's working tree (never over a file of theirs), and delete
+    the caches: the worktree is then clean, so it isn't kept for unfinished work.
+    """
+    root, moved = workspace(), []
+    for rel in files:
+        target = Path(origin) / rel
+        if target.exists() or not (root / rel).is_file():
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(root / rel), target)
+        moved.append(rel)
+    for rel in caches:
+        (root / rel).unlink(missing_ok=True)
+    return moved
 
 
 def give_up(text: str, ctx) -> str:

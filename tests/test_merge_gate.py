@@ -46,7 +46,7 @@ def _git(cwd, *args) -> str:
 
 def _on_origin(repo: Path, path: str) -> str | None:
     """The file's content at the origin branch's tip, or None when it isn't there."""
-    out = subprocess.run(["git", "show", f"HEAD:{path}"], cwd=repo, capture_output=True, text=True)
+    out = subprocess.run(["git", "show", f"HEAD:{path}"], cwd=repo, capture_output=True, text=True, errors="replace")
     return out.stdout if out.returncode == 0 else None
 
 
@@ -428,3 +428,53 @@ def test_a_change_that_only_works_with_uncommitted_files_is_not_committed_withou
     assert (repo / "tests" / "test_five.py").read_text() == test
     assert "uncommitted" in result.output
     assert _flow_branches(repo) == []
+
+
+def _write_in_worktree(files: dict) -> str:
+    """Write files where the agent works (its worktree), as a command it ran would."""
+    root = Path(WORKSPACE_OVERRIDE.get() or "")
+    for name, content in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(content if isinstance(content, bytes) else content.encode())
+    return "Added g and rendered the chart"
+
+
+RISKY = {"pkg/more.py": "def g():\n    return 2\n",
+         "chart.png": b"\x89PNG\r\n\x1a\n" + bytes(200),
+         ".env": "TOKEN=abc\n",
+         "big.csv": "x\n" * 600_000,
+         "keys.txt": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n",
+         "pkg/__pycache__/more.cpython-312.pyc": b"\x00\x01"}
+
+
+def test_risky_new_files_are_left_out_of_the_commit_but_not_lost(gated, repo):
+    script, _ = gated
+    result = script(code=[lambda: _write_in_worktree(RISKY)],
+                    code_review=["No problems found\n\nROUTE: approved"], code_commit=["Add g"]).run("@task add g", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") == RISKY["pkg/more.py"], result.output
+    for name in ("chart.png", ".env", "big.csv", "keys.txt", "pkg/__pycache__/more.cpython-312.pyc"):
+        assert _on_origin(repo, name) is None, name
+    # Copied to the person's working tree, uncommitted, for them to decide; caches are just dropped
+    for name in ("chart.png", ".env", "big.csv", "keys.txt"):
+        assert (repo / name).is_file(), name
+    assert not (repo / "pkg/__pycache__").exists()
+    out = result.output
+    assert "left out of the commit" in out
+    assert "chart.png (binary)" in out and ".env (may hold secrets)" in out and "big.csv (1200 KB)" in out
+    assert "keys.txt (looks like it holds a secret)" in out
+
+
+def test_the_person_can_have_risky_new_files_committed_too(gated, repo):
+    script, _ = gated
+    asked = []
+
+    def answer(question, choices):
+        asked.append(question)
+        return "commit them too"
+    with asking(answer):
+        script(code=[lambda: _write_in_worktree({"pkg/more.py": RISKY["pkg/more.py"], "chart.png": RISKY["chart.png"],
+                                                 "pkg/__pycache__/x.pyc": b"\x00"})],
+               code_review=["No problems found\n\nROUTE: approved"], code_commit=["Add g"]).run("@task add g", session_id="s")
+    assert len(asked) == 1 and "chart.png" in asked[0] and "pyc" not in asked[0]
+    assert _on_origin(repo, "chart.png") is not None
+    assert _on_origin(repo, "pkg/__pycache__/x.pyc") is None

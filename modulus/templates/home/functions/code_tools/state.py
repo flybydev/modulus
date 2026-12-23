@@ -174,7 +174,7 @@ def _rel(path: Path) -> str:
 
 def _run(args: list[str], timeout: float = 30) -> tuple[int, str]:
     try:
-        done = subprocess.run(args, cwd=workspace(), capture_output=True, text=True, timeout=timeout,
+        done = subprocess.run(args, cwd=workspace(), capture_output=True, text=True, errors="replace", timeout=timeout,
                               env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat"})
         return done.returncode, done.stdout + done.stderr
     except (OSError, subprocess.TimeoutExpired) as e:
