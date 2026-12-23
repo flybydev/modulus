@@ -1,0 +1,173 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Scheduled triggers (schedule.cron): when they're due, and the sweeper that starts their runs."""
+
+import datetime
+from pathlib import Path
+
+import pytest
+
+from modulus.core import schedule
+from modulus.core.live import LiveDeployment
+from modulus.core.project import load_project
+from modulus.core.verify import verify_project
+
+UTC = datetime.UTC
+
+
+def at(text: str) -> float:
+    return datetime.datetime.fromisoformat(text).replace(tzinfo=UTC).timestamp()
+
+
+def test_intervals_and_cron_fields_parse_like_cron():
+    assert schedule.parse_every("30m") == 1800 and schedule.parse_every("1.5h") == 5400
+    for bad in ("30", "10s", "soon"):
+        with pytest.raises(ValueError):
+            schedule.parse_every(bad)
+    weekdays = schedule.Cron("0 9 * * mon-fri")
+    assert weekdays.matches(datetime.datetime(2026, 12, 23, 9, 0))         # a Wednesday
+    assert not weekdays.matches(datetime.datetime(2026, 12, 26, 9, 0))     # a Saturday
+    assert not weekdays.matches(datetime.datetime(2026, 12, 23, 9, 1))
+    quarter = schedule.Cron("*/15 8-17 * * *")
+    assert quarter.minutes == {0, 15, 30, 45} and quarter.hours == set(range(8, 18))
+    # Both day fields set: either one matching is enough, as in cron
+    either = schedule.Cron("0 0 1 * 0")
+    assert either.matches(datetime.datetime(2026, 12, 1, 0, 0)) and either.matches(datetime.datetime(2026, 12, 6))
+    assert schedule.Cron("0 0 * * 7").matches(datetime.datetime(2026, 12, 27))   # 7 is Sunday too
+    for bad in ("0 9 * *", "61 * * * *", "0 9-8 * * *", "0 9 * * */0"):
+        with pytest.raises(ValueError):
+            schedule.Cron(bad)
+
+
+def test_a_schedule_is_due_once_its_time_comes_and_skips_missed_times_unless_catching_up():
+    hourly = {"every": "1h"}
+    assert not schedule.due(hourly, at("2026-12-23T09:00"), at("2026-12-23T09:59"))
+    assert schedule.due(hourly, at("2026-12-23T09:00"), at("2026-12-23T10:00"))
+    nine = {"cron": "0 9 * * *", "timezone": "UTC"}
+    assert schedule.due(nine, at("2026-12-23T08:59:30"), at("2026-12-23T09:00:10"))
+    assert not schedule.due(nine, at("2026-12-23T09:00:10"), at("2026-12-23T09:00:40"))
+    # Down from Monday to Wednesday at noon: Tuesday's 9:00 was missed
+    assert not schedule.due(nine, at("2026-12-21T10:00"), at("2026-12-23T12:00"))
+    assert schedule.due({**nine, "catch_up": True}, at("2026-12-21T10:00"), at("2026-12-23T12:00"))
+    assert schedule.check({"every": "1h", "cron": "0 9 * * *"}) and schedule.check({})
+    assert schedule.check({"cron": "0 9 * * *", "timezone": "Mars/Base"}) == [
+        "timezone = 'Mars/Base' isn't a time zone name, like \"America/New_York\""]
+
+
+AGENT = """[agent]
+llm = "m"
+prompt = "Report."
+
+[provider.p]
+type = "ollama"
+
+[llm.m]
+provider = "p"
+model = "qwen3:8b"
+"""
+
+
+def project(root: Path, trigger: str) -> Path:
+    files = {"modulus.toml": "", "agents/reporter.toml": AGENT,
+             "flows/nightly.toml": f'[node.tick]\ntype = "schedule.cron"\n{trigger}\nnext = ["report"]\n\n'
+                                   f'[node.report]\nagent = "reporter"\n'}
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text)
+    return root
+
+
+def started_runs(live: LiveDeployment, monkeypatch) -> list[tuple[str, str | None]]:
+    """Runs the deployment starts, recorded instead of run (they would call a model)."""
+    runs: list[tuple[str, str | None]] = []
+
+    class Context:
+        def start_run(self, text, reply_to=None, session_id=None, max_cost=None):
+            runs.append((text, session_id))
+            return f"run{len(runs)}"
+
+    monkeypatch.setattr(live.deployment, "_source_context", lambda node: Context())
+    return runs
+
+
+def test_a_flow_with_only_a_schedule_is_valid_and_needs_no_port(tmp_path):
+    root = project(tmp_path, 'every = "1h"\nmessage = "Write the nightly report"')
+    assert verify_project(load_project(root)) == []
+    live = LiveDeployment("nightly", root)
+    deployment = live.start()
+    assert [n.name for n in deployment.scheduled_nodes()] == ["tick"]
+    assert not deployment.serves_http and deployment.ports() == {}
+    bad = project(tmp_path / "bad", 'cron = "0 25 * * *"\nmessage = "x"')
+    assert any("hour field has '25'" in p for p in verify_project(load_project(bad)))
+
+
+def test_the_sweeper_fires_a_due_schedule_once_even_from_two_processes(tmp_path, monkeypatch):
+    root = project(tmp_path, 'every = "1h"\nmessage = "Write the nightly report"\nsession = "nightly"')
+    first, second = LiveDeployment("nightly", root), LiveDeployment("nightly", root)
+    first.start(), second.start()
+    runs = started_runs(first, monkeypatch)
+    runs_elsewhere = started_runs(second, monkeypatch)
+    now = at("2026-12-23T09:00")
+    # The first look only remembers the time
+    assert first.deployment.fire_schedules(now) == [] and second.deployment.fire_schedules(now) == []
+    assert first.deployment.fire_schedules(now + 1800) == []
+    # Due: whichever process looks first fires it, and the other sees it claimed (same state on disk)
+    assert first.deployment.fire_schedules(now + 3600) == ["run1"]
+    assert second.deployment.fire_schedules(now + 3601) == []
+    assert runs == [("Write the nightly report", "nightly")] and runs_elsewhere == []
+    # A restart (a new deployment over the same state) doesn't fire it again early
+    third = LiveDeployment("nightly", root)
+    third.start()
+    started_runs(third, monkeypatch)
+    assert third.deployment.fire_schedules(now + 3700) == []
+
+
+def test_at_start_fires_on_the_first_look(tmp_path, monkeypatch):
+    live = LiveDeployment("nightly", project(tmp_path, 'every = "1d"\nmessage = "Go"\nat_start = true'))
+    live.start()
+    runs = started_runs(live, monkeypatch)
+    assert live.deployment.fire_schedules(at("2026-12-23T09:00")) == ["run1"] and runs == [("Go", None)]
+
+
+def test_a_reload_moves_the_sweeper_to_the_new_version(tmp_path):
+    root = project(tmp_path, 'every = "1h"\nmessage = "Go"')
+    live = LiveDeployment("nightly", root)
+    old = live.start()
+    old.start_sweeper()
+    try:
+        (root / "flows/nightly.toml").write_text((root / "flows/nightly.toml").read_text().replace("1h", "2h"))
+        assert live.reload()["ok"]
+        assert not old.sweeping and live.deployment.sweeping
+    finally:
+        live.deployment.stop_sweeper()
+
+
+def test_modulus_run_stays_up_for_a_schedule_and_picks_up_edits(tmp_path, monkeypatch):
+    import importlib
+
+    # The module, not the run() function modulus.cli.commands exports under the same name
+    run_command = importlib.import_module("modulus.cli.commands.run")
+
+    root = project(tmp_path, 'every = "1h"\nmessage = "Go"')
+    monkeypatch.chdir(root)
+    runner = run_command.Runner(pull=False)
+    assert runner.start("nightly")["ok"]
+    assert runner.scheduled() == ["nightly"]
+    try:
+        (root / "flows/nightly.toml").write_text((root / "flows/nightly.toml").read_text().replace("1h", "2h"))
+        # wait() returns once there's nothing left to wait for: drop the schedule after one reload
+        reloads = []
+        real = runner.lives["nightly"].reload
+
+        def reload():
+            reloads.append(real())
+            runner.lives.clear()
+            return reloads[-1]
+
+        monkeypatch.setattr(runner.lives["nightly"], "reload", reload)
+        runner.wait(reload_every=0)
+        assert reloads and reloads[0]["changed"] == ["flows/nightly.toml"]
+    finally:
+        runner.stop()

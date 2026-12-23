@@ -1,0 +1,48 @@
+[node]
+name = "cron"
+kind = "trigger"
+version = "0.1.0"
+label = "Schedule"
+description = "Starts a run on a schedule: every so often (every), or at cron times (cron), with the same message each time."
+entry = "node.py:due"
+
+[[field]]
+key = "every"
+kind = "string"
+placeholder = "1h"
+hint = "How often: a number and s, m, h, d or w (one minute at least). Or set cron instead"
+
+[[field]]
+key = "cron"
+kind = "string"
+placeholder = "0 9 * * 1-5"
+hint = "Minute, hour, day of the month, month, day of the week (0 or 7 is Sunday)"
+
+[[field]]
+key = "message"
+kind = "text"
+required = true
+hint = "The run's input, each time"
+
+[[field]]
+key = "timezone"
+kind = "string"
+placeholder = "Europe/Berlin"
+hint = "The cron times' time zone (default: the machine's)"
+
+[[field]]
+key = "catch_up"
+kind = "bool"
+default = false
+hint = "Run once for times missed while Modulus wasn't running (within a week)"
+
+[[field]]
+key = "at_start"
+kind = "bool"
+default = false
+hint = "Also run when the flow starts"
+
+[[field]]
+key = "session"
+kind = "string"
+hint = "A conversation id to keep across runs, so each run remembers the last (default: a new one each time)"

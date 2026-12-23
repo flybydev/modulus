@@ -342,8 +342,9 @@ def verify_project(project: Project) -> list[str]:
     problems += [f"{path}: {error}" for path, error in node_types.errors.items()]
     for nt in node_types.types.values():
         try:
-            if nt.kind == "trigger" and not nt.has_callable("routes") and not nt.has_callable("run"):
-                problems.append(f"nodes/{nt.name}/node.py: trigger node type '{nt.name}' has neither routes() nor run()")
+            if nt.kind == "trigger" and not any(nt.has_callable(n) for n in ("routes", "run", "due")):
+                problems.append(f"nodes/{nt.name}/node.py: trigger node type '{nt.name}' has none of routes(), run() "
+                                f"or due()")
             elif nt.kind == "reply" and not nt.has_callable("send"):
                 problems.append(f"nodes/{nt.name}/node.py: reply node type '{nt.name}' has no send() function")
             elif nt.kind == "reply" and not nt.builtin:

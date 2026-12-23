@@ -166,10 +166,30 @@ class Runner:
         result.update(ok=True, port=wanted[0] if wanted else None)
         return result
 
-    def wait(self) -> None:
-        """Until Ctrl+C, or every server has stopped (servers started later count too)."""
-        while any(server.thread.is_alive() for _, server in self.servers):
+    def scheduled(self) -> list[str]:
+        """Flows with schedules: they run on their own, so `modulus run` stays up for them."""
+        return [name for name, live in self.lives.items() if _running(live).scheduled_nodes()]
+
+    def wait(self, reload_every: float = 5.0) -> None:
+        """Until Ctrl+C, or every server has stopped and no flow has schedules (servers started later count too)."""
+        served = {name for name, _ in self.servers}
+        last = time.monotonic()
+        said: dict[str, list[str]] = {}
+        while any(server.thread.is_alive() for _, server in self.servers) or self.scheduled():
             time.sleep(0.5)
+            if time.monotonic() - last < reload_every:
+                continue
+            last = time.monotonic()
+            # A flow no server serves can't be reached by `modulus apply`, so it picks up edited files here
+            for name, live in list(self.lives.items()):
+                if name not in served:
+                    result = live.reload()
+                    problems = [] if result.get("ok") else list(result.get("problems", []))
+                    # Said once, not every few seconds until it's fixed
+                    for problem in problems if problems != said.get(name) else []:
+                        print(f"{Fore.YELLOW}[modulus] {name} keeps running its previous version: "
+                              f"{problem}{Style.RESET_ALL}")
+                    said[name] = problems
 
     def stop(self) -> None:
         for _, server in self.servers:
@@ -449,7 +469,10 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
 
     # A terminal node: chat here, while any api and web nodes are served in the background
     terminals = [(name, node.name) for name in started for node in _running(runner.lives[name]).nodes_of("terminal")]
-    if not runner.servers and not terminals:
+    for name in runner.scheduled():
+        nodes = _running(runner.lives[name]).scheduled_nodes()
+        print(f"{Fore.GREEN}  {name}: on a schedule ({', '.join(n.name for n in nodes)}){Style.RESET_ALL}")
+    if not runner.servers and not terminals and not runner.scheduled():
         return True
 
     # Treat `kill` like Ctrl+C so the servers shut down cleanly

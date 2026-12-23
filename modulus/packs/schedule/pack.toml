@@ -1,0 +1,5 @@
+[pack]
+name = "schedule"
+version = "0.1.0"
+description = "Start runs on a schedule: every so often, or at cron times."
+modulus = ">=0.37"

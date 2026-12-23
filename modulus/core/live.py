@@ -227,7 +227,11 @@ class LiveDeployment:
             had_server = self.deployment.serves_http
             if not had_server and new.serves_http:
                 notes.append("New api, web, or source nodes need a restart: this modulus run isn't serving HTTP")
-            self.deployment = new
+            old_version, self.deployment = self.deployment, new
+            if old_version.sweeping:
+                # The sweeper resumes queued runs and fires schedules as the new version says
+                old_version.stop_sweeper()
+                new.start_sweeper()
             self.fingerprints = self._next_fingerprints
             self.version += 1
             self.updated = time.time()

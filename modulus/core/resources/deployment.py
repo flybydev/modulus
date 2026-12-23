@@ -29,7 +29,7 @@ from modulus.core.reply import with_answer, with_reply_to
 from modulus.core.resources.flow import Flow, FlowError, plain_text
 from modulus.core.resources.human import Waiting, waiting
 from modulus.core.resources.memory import Memory
-from modulus.core.state import LocalStateStore, StateStore
+from modulus.core.state import Conflict, LocalStateStore, StateStore
 
 # What a trigger may define to hear about the runs it started (see Deployment._conversation_nodes)
 CONVERSATION_HOOKS = ("ask", "progress", "failed", "notify")
@@ -157,9 +157,15 @@ class Deployment:
     def source_nodes(self) -> list[NodeConfig]:
         return [n for n in self.nodes_of("node") if (nt := self._node_type(n)) is not None and nt.kind == "trigger"]
 
+    def scheduled_nodes(self) -> list[NodeConfig]:
+        """Triggers that fire on their own (a schedule's due()), which the sweeper looks after."""
+        return [n for n in self.source_nodes() if (nt := self._node_type(n)) is not None and nt.has_callable("due")]
+
     @property
     def serves_http(self) -> bool:
-        return bool(self.nodes_of(*SERVER_NODES)) or bool(self.source_nodes())
+        # A schedule doesn't listen for anything, so a flow with only schedules needs no server
+        listening = [n for n in self.source_nodes() if n not in self.scheduled_nodes()]
+        return bool(self.nodes_of(*SERVER_NODES)) or bool(listening)
 
     def _node_config(self, node: NodeConfig, nt: NodeType) -> dict[str, Any]:
         params = {k: v for k, v in node.params.items() if k != "type"}
@@ -285,7 +291,8 @@ class Deployment:
                 result.setdefault(int(_resolve(value, self.vars)), []).append(name)
             return dict(sorted(result.items()))
         if self.serves_http and self.config.port is not None:
-            return {int(self.config.port): [n.name for n in self.nodes_of(*SERVER_NODES)] + [n.name for n in self.source_nodes()]}
+            listening = [n.name for n in self.source_nodes() if n not in self.scheduled_nodes()]
+            return {int(self.config.port): [n.name for n in self.nodes_of(*SERVER_NODES)] + listening}
         return {}
 
     def _asking_sink(self, origin: str) -> NodeConfig | None:
@@ -541,6 +548,41 @@ class Deployment:
         except Exception as e:
             print(f"[modulus] warning: sweep after lock release failed: {e}", file=sys.stderr)
 
+    def fire_schedules(self, now: float | None = None) -> list[str]:
+        """
+        Start a run for every schedule that's due (see modulus.core.schedule), returning the run ids. When each
+        last fired is kept in the state store, claimed with compare-and-swap, so a schedule fires once even
+        when several processes serve the flow, and a restart doesn't fire it again early. The first look at a
+        schedule only remembers the time, unless it says at_start.
+        """
+        now = time.time() if now is None else now
+        started: list[str] = []
+        for node in self.scheduled_nodes():
+            nt = self._node_type(node)
+            assert nt is not None
+            config = self._node_config(node, nt)
+            key = f"schedules/{self.name}/{node.name}.json"
+            entry = self.state.get(key)
+            try:
+                last = json.loads(entry.data).get("last") if entry is not None else None
+                fire = bool(config.get("at_start")) if last is None else bool(nt.module().due(config, last, now))
+            except Exception as e:
+                print(f"[modulus] warning: schedule {node.name}: {e}", file=sys.stderr)
+                continue
+            if last is not None and not fire:
+                continue
+            try:
+                # Claimed from the state as it was read: whoever writes first fires it
+                self.state.put(key, json.dumps({"last": now}).encode(),
+                               if_generation=entry.generation if entry is not None else None)
+            except Conflict:
+                continue
+            if fire:
+                session = config.get("session") or None
+                started.append(self._source_context(node).start_run(str(config.get("message", "")),
+                                                                     session_id=session))
+        return started
+
     def sweep(self) -> list[str]:
         """
         Resume, in queue order, runs waiting for a named lock that is now free (including one left
@@ -635,20 +677,27 @@ class Deployment:
             self._sweeper_stop = stop
             try:
                 self.sweep()
+                self.fire_schedules()
             except Exception as e:
                 print(f"[modulus] warning: initial sweep failed: {e}", file=sys.stderr)
 
             def _loop() -> None:
-                interval = max(0.05, self.sweep_every)
+                # Schedules are kept to the minute, so the sweeper looks at least every 30 seconds while there are any
+                interval = max(0.05, min(self.sweep_every, 30) if self.scheduled_nodes() else self.sweep_every)
                 while not stop.wait(interval):
                     try:
                         self.sweep()
+                        self.fire_schedules()
                     except Exception as e:
                         print(f"[modulus] warning: sweep failed: {e}", file=sys.stderr)
 
             t = threading.Thread(target=_loop, name=f"modulus-sweep-{self.name}", daemon=True)
             self._sweeper_thread = t
             t.start()
+
+    @property
+    def sweeping(self) -> bool:
+        return self._sweeper_thread is not None and self._sweeper_thread.is_alive()
 
     def stop_sweeper(self) -> None:
         """Stop the background sweeper thread if running."""

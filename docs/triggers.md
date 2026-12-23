@@ -97,7 +97,7 @@ With `modulus run <flow> -p "..."`, replies send nothing: what would have been s
 
 ## Bundled packs
 
-Three packs come with Modulus, so their node types work without installing anything:
+Four packs come with Modulus, so their node types work without installing anything:
 
 | Node type | Kind | Settings | |
 | --- | --- | --- | --- |
@@ -108,10 +108,31 @@ Three packs come with Modulus, so their node types work without installing anyth
 | `web.reply` | reply | | The chat page's answer. |
 | `api.request` | trigger | `path`, `port`, `input_schema`, `trace` | A JSON endpoint (`POST <path>`); each request starts a run. |
 | `api.response` | reply | | The response to the request. |
+| `schedule.cron` | trigger | `every` or `cron`, `message`, `timezone`, `catch_up`, `at_start`, `session` | Starts a run with `message` on a schedule. See [Schedules](#schedules). |
 
 `path` defaults to `/<node name>`. A terminal chat's `undo` names a function (`"functions/<file>.<fn>"`) that `/undo` and `/rewind` call with the time the last request started, to take back what it did; the code agent's puts changed files back. Agents with conversation memory forget the exchange either way. `resume_command` is the command shown when you leave the chat, to carry the session on (`{session}` is replaced with its id).
 
 An `api.request` with `trace = true` responds with `{"output": ..., "trace": [what every node did]}`. `input_schema` documents the request body.
+
+### Schedules
+
+A `schedule.cron` trigger starts a run on its own: every so often (`every = "30m"`, in `s`, `m`, `h`, `d` or `w`, one minute at least), or at the times of a five-field cron expression (`cron = "0 9 * * 1-5"`: minute, hour, day of the month, month, day of the week, with `*`, lists, ranges, steps like `*/15`, and names like `mon` or `jan`). Each run's input is `message`. With `session`, every run carries on one conversation, so it remembers the last; without it, each run starts fresh.
+
+```toml
+# flows/nightly.toml
+[node.tick]
+type = "schedule.cron"
+cron = "0 7 * * mon-fri"
+timezone = "Europe/Berlin"
+message = "Summarize yesterday's commits and open issues."
+next = ["report"]
+
+[node.report]
+agent = "reporter"
+next = ["post"]
+```
+
+`modulus run nightly` serves the flow until you stop it, and a flow with only schedules needs no port. Modulus looks at its schedules about every 30 seconds. When a schedule last fired is kept in the project's state (`.modulus/schedules/`), so a restart doesn't run it again early, and when several processes serve the same project, only one of them starts each run. Cron times are read in `timezone` (the machine's by default). A time missed while Modulus wasn't running is skipped, unless `catch_up = true`, which runs it once when Modulus is back (for times up to a week old). `at_start = true` also runs it when the flow starts.
 
 ### Requests
 
@@ -132,10 +153,11 @@ Requests in different conversations run at the same time, so two people chatting
 
 A project can define its own triggers and replies under `nodes/<type>/`, with `kind = "trigger"` or `kind = "reply"` in `node.toml`, and an installed pack can ship them (named `<pack>.<type>`). See [Packs](packs.md) for the node type format.
 
-**A trigger** defines, in `node.py`, either or both of:
+**A trigger** defines, in `node.py`, at least one of:
 
 - `routes(config, ctx)`, returning `(method, path, handler)` tuples served at `/hooks/<node name><path>` on the node's `port`. Each handler receives an `HttpRequest` (`method`, `path`, `headers`, `query`, `body`, `json()`) and returns an `HttpResponse(status, body, headers)`, or a dict, string or bytes.
 - `run(config, ctx)`, which takes over the terminal. A flow can have only one such trigger.
+- `due(config, last, now)`, for a trigger that fires on its own: Modulus asks it about every 30 seconds, with the timestamps of when it last fired and of now, and starts a run with its `message` setting when it returns true (and `session` as the run's conversation, if set). `schedule.cron` is one.
 
 `ctx.start_run(text, reply_to=..., session_id=..., max_cost=...)` starts a run in the background and returns its id at once. `reply_to` is any small JSON value saying where the run came from (a channel, a thread); it's saved with the run, so a resumed run keeps it, and nodes see it as `ctx.reply_to` and in templates as `{reply_to.<key>}`. `ctx.runs()` lists recent runs (`id`, `status`, `step`, `reply_to`, `cost`, `wait` and more), `ctx.stop(run_id)` stops one, and `ctx.resume_waiting(wait_key, answer)` answers a run waiting on a question (below).
 
