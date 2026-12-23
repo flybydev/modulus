@@ -12,6 +12,7 @@ from .eval import eval_command
 from .flow import flow
 from .guide import guide
 from .init import create_example, init_home
+from .insights import insights
 from .migrate import migrate
 from .new import new_flow
 from .packs import install, pack_setup, remove
@@ -37,6 +38,7 @@ __all__ = [
     "guide",
     "create_example",
     "init_home",
+    "insights",
     "install",
     "new_flow",
     "pack_setup",

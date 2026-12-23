@@ -92,6 +92,16 @@ def guide(install_claude: bool = typer.Option(False, "--install-claude",
 
 
 @app.command()
+def insights(since: float | None = typer.Option(None, "--since", help="Only sessions active in the last this many days"),
+             session: str | None = typer.Option(None, "--session", "-s", help="One session (id or prefix)"),
+             as_json: bool = typer.Option(False, "--json", help="Print the counts as JSON")) -> None:
+    """Count what the agents did in this project's saved sessions, and the workarounds to tune away."""
+    code = commands.insights(since=since, session=session, as_json=as_json)
+    if code:
+        raise typer.Exit(code)
+
+
+@app.command()
 def events(session: str | None = typer.Argument(None, help="Session id or prefix (default: the only live session)"),
            output: str | None = typer.Option(None, "--output", "-o", help="Append the lines to this file instead of printing them"),
            transcripts: bool = typer.Option(False, "--transcripts", help="Keep the ANSI transcripts in the first line"),

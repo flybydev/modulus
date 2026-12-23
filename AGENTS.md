@@ -109,6 +109,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `state.js` (state, `h()` helper, schema helpers), `graph.js` (graph model, history, copy and paste), `api.js` (load and save), `canvas.js` (layout, viewport, rendering), `inspector.js` (inspector, prompt and file editors), `interaction.js` (menus, pointer, keyboard, boot), `library.js` (sidebar, file cache, wiring of buttons) |
 | Home project template: the code agent and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/` (`repomap.py`: the `repo_map` tool and the prompt's map; `rewind.py`: `/undo` and `/rewind`; `git_flow.py`: flow branches and `merge_to_origin`), `functions/flow.py`, `agents/code*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/coding.toml`, `flows/flow.toml`, `flows/building.toml`, `prompts/`) |
 | Evals (`modulus eval`) and the code agent's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/code.toml` |
+| What agents did in saved sessions, and the workarounds to tune away (`modulus insights`) | `modulus/core/insights.py`, `modulus/cli/commands/insights.py` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
 | Container | `Dockerfile`, `docker/entrypoint.sh`, `docker/flyby-service/` |
 | Running an example natively on a Mac | `scripts/run-local.sh` |
@@ -144,7 +145,7 @@ env -u REX_BLOCK -u REX_SERVER CI=1 PATH="<PATH without the folder containing re
   `test_textual_ui.py`, `test_ui_contract.py` (with `tests/golden/ui/`), `test_watchdog.py`, `test_critical_fixes.py`,
   `test_crash.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
   `test_skills.py`, `test_gemini.py`, `test_anthropic.py`, `test_anthropic_vertex.py`, `test_repo_map.py`, `test_hooks.py`, `test_rewind.py`,
-  `test_step_checkpoints.py`, `test_state.py`, `test_images.py`, `test_attach_app.py`, `test_session_events.py`, `test_guide.py`, `test_merge_origin.py`, `test_merge_gate.py`, `test_packs.py`, `test_pack_flows.py`, `test_pack_discord.py`, `test_pack_code.py`, `test_pack_setup.py`, `test_conventions.py`.
+  `test_step_checkpoints.py`, `test_state.py`, `test_images.py`, `test_attach_app.py`, `test_session_events.py`, `test_guide.py`, `test_insights.py`, `test_merge_origin.py`, `test_merge_gate.py`, `test_packs.py`, `test_pack_flows.py`, `test_pack_discord.py`, `test_pack_code.py`, `test_pack_setup.py`, `test_conventions.py`.
 - UI and command-surface contract goldens live in `tests/golden/ui/` (tested by `tests/test_ui_contract.py`). Run `MODULUS_UPDATE_GOLDENS=1 .venv/bin/python -m pytest tests/test_ui_contract.py` to rewrite them after an intentional UI, command, keybinding, route, or tool-schema change. Any golden diff must be deliberate and explained in the commit message.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
