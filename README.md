@@ -327,7 +327,7 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 
 ### Making it yours
 
-The code agent is files in `~/.modulus`: `agents/code*.toml`, `flows/coding.toml` (the work), `flows/code.toml` (a terminal chat that runs `coding` and answers), `functions/code.py` (its tools and the flow nodes that run without a model) and `prompts/code*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a node to the flow; `modulus config code` opens it all as node graphs. `modulus update` brings the files up to date with a newer Modulus, keeping your `modulus.toml`.
+The code agent is files in `~/.modulus`: `agents/code*.toml`, `flows/coding.toml` (the work), `flows/code.toml` (a terminal chat that runs `coding` and answers), `functions/code.py` (its tools and the flow nodes that run without a model) and `prompts/code*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a node to the flow; `modulus config code` opens it all as node graphs. A newer Modulus updates these files itself when `modulus` starts: a file you haven't changed is replaced, one you changed gets the new version's changes merged in, and when the two collide yours is kept and the new one saved beside it as `<file>.new`. Nothing changes while another session uses the home project. `modulus update` replaces them all with this version's, keeping your `modulus.toml`.
 
 To judge a change, run the eval before and after: `modulus eval evals/code.toml --runs 3` prints pass rate, time and cost per task, compared with the last run.
 

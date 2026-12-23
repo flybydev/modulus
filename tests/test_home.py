@@ -8,6 +8,7 @@ Modulus Flow that the first run installs.
 """
 import io
 import json
+import shutil
 import tomllib
 from pathlib import Path
 
@@ -59,7 +60,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     codes = ["code", "code_ask", "code_commit", "code_explore", "code_quick", "code_review", "code_triage", "code_worker"]
     code_tools = ["__init__.py", "state.py", "files.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "claude.py", "repomap.py", "rewind.py"]
-    assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
+    assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file() and ".modulus" not in p.parts} == {
         "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/building.toml", "flows/flow.toml",
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
         "functions/code.py", "flows/code.toml", "flows/coding.toml",
@@ -916,3 +917,45 @@ def test_home_agents_that_edit_run_hooks():
             assert not agent.get("hooks"), f"{file.name} is read-only and should not run hooks"
         elif tools & {"edit_file", "write_file", "multi_edit", "run_command"}:
             assert agent.get("hooks") is True, f"{file.name} has edit or command tools but not hooks = true"
+
+
+def _template_copy(tmp_path, monkeypatch):
+    """A copy of the home template standing in for the next version's, so a test can change it."""
+    import importlib
+    init = importlib.import_module("modulus.cli.commands.init")
+    template = tmp_path / "template"
+    shutil.copytree(init.HOME_TEMPLATE, template, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(init, "HOME_TEMPLATE", template)
+    return init, template
+
+
+def test_a_new_version_reaches_the_home_project_and_keeps_the_persons_edits(tmp_path, monkeypatch):
+    init, template = _template_copy(tmp_path, monkeypatch)
+    home = tmp_path / "home"
+    init.init_home(home, quiet=True)
+    prompt, agent, flow = "prompts/code_quick.prompt", "agents/code_ask.toml", "prompts/code_review.prompt"
+    # The person edits two files; the next version changes three
+    (home / agent).write_text((home / agent).read_text().replace("max_tool_iterations", "# mine\nmax_tool_iterations", 1))
+    (home / flow).write_text("My own review prompt.\n")
+    (template / prompt).write_text((template / prompt).read_text() + "\nA new rule.\n")
+    (template / agent).write_text((template / agent).read_text() + "\n# a new setting\n")
+    (template / flow).write_text((template / flow).read_text() + "\nA new review rule.\n")
+
+    notes = init.refresh_home(home)
+    assert (home / prompt).read_text().endswith("A new rule.\n")                        # untouched: replaced
+    assert "# mine" in (home / agent).read_text() and "# a new setting" in (home / agent).read_text()  # merged
+    assert (home / flow).read_text() == "My own review prompt.\n"                       # conflict: left alone
+    assert (home / (flow + ".new")).read_text().endswith("A new review rule.\n")
+    assert any(flow in n for n in notes)
+    assert init.refresh_home(home) == []          # settled: nothing more to say on the next start
+
+
+def test_the_home_project_is_left_alone_while_another_session_uses_it(tmp_path, monkeypatch):
+    init, template = _template_copy(tmp_path, monkeypatch)
+    home = tmp_path / "home"
+    init.init_home(home, quiet=True)
+    (template / "prompts/code_quick.prompt").write_text("Changed.\n")
+    monkeypatch.setattr(init, "_live_sessions_on", lambda root: 1)
+    notes = init.refresh_home(home)
+    assert (home / "prompts/code_quick.prompt").read_text() != "Changed.\n"
+    assert notes and "another session" in notes[0]

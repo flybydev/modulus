@@ -6,7 +6,7 @@ Every command works on the project in the current folder when it has a `modulus.
 
 | Command | |
 | --- | --- |
-| `modulus update` | Bring the home project's code and Modulus Flow files up to date with this version of Modulus, keeping your `modulus.toml` and adding only new settings. `--ollama <url>` sets the Ollama server Modulus Flow's local agents use. The home project itself is created the first time any command needs it, so there is no install step. |
+| `modulus update` | Replace the home project's code and Modulus Flow files with this version's (your edits to them are lost), keeping your `modulus.toml` and adding only new settings. Without it, `modulus` updates them as it starts and keeps your edits (see the README's Modulus code section). `--ollama <url>` sets the Ollama server Modulus Flow's local agents use. The home project itself is created the first time any command needs it, so there is no install step. |
 | `modulus example <folder>` | Create a project in a folder, with a working example: a researcher, analyst and verifier in a loop (`flows/research.toml`), served over HTTP and a chat page on port 8080 (`flows/app.toml`). |
 | `modulus new <name>` | Add an empty flow to the project (`--description` for its one-line summary), to build with `modulus config <name>`. |
 | `modulus config [flow]` | Edit a flow, the flows it runs and their agents as node graphs in the browser. `--all` shows every file; `--port`, `--no-open`, `--host`, `--allow-host`. See [the editor](editor.md). |

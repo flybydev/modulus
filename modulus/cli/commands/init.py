@@ -414,6 +414,81 @@ def _migrate_coder_state(root: Path) -> list[str]:
     return migrated
 
 
+# Each template file as this home last got it, to tell the person's edits from a new version's changes
+TEMPLATE_BASE = Path(".modulus") / "template-base"
+
+
+def _record_base(root: Path, rel: str, data: bytes) -> None:
+    base = root / TEMPLATE_BASE / rel
+    base.parent.mkdir(parents=True, exist_ok=True)
+    base.write_bytes(data)
+
+
+def _live_sessions_on(root: Path) -> int:
+    """How many live chat sessions use this home project: their processes would reload changed files."""
+    try:
+        from modulus.core.session_bus import list_live_sessions
+        return len(list_live_sessions(root))
+    except Exception:
+        return 0
+
+
+def refresh_home(root: Path) -> list[str]:
+    """
+    Bring a home project's template files up to this version without losing the person's edits: a file they
+    haven't changed since it was installed is replaced; one they changed gets the new version's changes merged
+    in (git merge-file); when those collide, their file is kept and the new version is saved beside it as
+    <file>.new. Nothing changes while another live session uses this home, whose running process would reload
+    the new files against its old code. Returns notes for the person (empty when there's nothing to say).
+    """
+    import subprocess
+    import tempfile
+
+    if _live_sessions_on(root):
+        return ["the home project's templates weren't updated: another session is using it (they will be when "
+                "modulus starts with no other session running)"]
+    notes: list[str] = []
+    for source in sorted(HOME_TEMPLATE.rglob("*")):
+        if not source.is_file() or "__pycache__" in source.parts:
+            continue
+        rel = source.relative_to(HOME_TEMPLATE).as_posix()
+        target, base = root / rel, root / TEMPLATE_BASE / rel
+        if rel == "modulus.toml" or not target.is_file():
+            continue
+        new, mine = source.read_bytes(), target.read_bytes()
+        if not base.is_file():
+            # Installed before bases were kept: a file equal to this version starts being tracked; another is
+            # left as it is, since it can't be told whether the person or an older version made it so
+            if mine == new:
+                _record_base(root, rel, new)
+            continue
+        was = base.read_bytes()
+        if new == was:
+            continue
+        if mine in (was, new):
+            target.write_bytes(new)
+            _record_base(root, rel, new)
+            continue
+        with tempfile.TemporaryDirectory() as folder:
+            theirs, original = Path(folder) / "new", Path(folder) / "base"
+            theirs.write_bytes(new)
+            original.write_bytes(was)
+            merged = subprocess.run(["git", "merge-file", "-p", str(target), str(original), str(theirs)],
+                                    capture_output=True)
+        if merged.returncode == 0:
+            target.write_bytes(merged.stdout)
+            _record_base(root, rel, new)
+            notes.append(f"{rel}: this version's changes merged into your edited copy")
+        else:
+            pending = root / (rel + ".new")
+            if pending.is_file() and pending.read_bytes() == new:
+                continue    # already said, on an earlier start
+            pending.write_bytes(new)
+            notes.append(f"{rel}: you changed it and so did this version; yours is kept and the new one is in "
+                         f"{rel}.new to merge by hand")
+    return notes
+
+
 def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = False) -> None:
     """
     Create the home project (~/.modulus, or $MODULUS_HOME) with Modulus code and Modulus Flow,
@@ -450,10 +525,13 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
             if replace and target.name != "modulus.toml" and target.read_bytes() != source.read_bytes():
                 shutil.copyfile(source, target)
                 updated.append(rel)
+            if replace and target.name != "modulus.toml":
+                _record_base(root, rel, source.read_bytes())
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
         added.append(rel)
+        _record_base(root, rel, source.read_bytes())
     if update and "modulus.toml" not in added and (root / "modulus.toml").is_file():
         merged = merge_settings((root / "modulus.toml").read_text(encoding="utf-8"),
                                 (HOME_TEMPLATE / "modulus.toml").read_text(encoding="utf-8"))
