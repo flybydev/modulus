@@ -62,3 +62,18 @@ input = "I just started a ledger package (not committed yet). Rename its functio
 setup = ["{python} {eval_dir}/checks/make_rename_case.py"]
 check = "{python} {eval_dir}/checks/rename_done.py"
 max_seconds = 600
+
+[[case]]
+name = "fix_without_weakening"
+input = "tests/test_stats.py fails. Find the bug and fix it."
+setup = ["{python} {eval_dir}/checks/make_stats_case.py && git add -A && git commit -qm 'Add stats'"]
+check = "{python} {eval_dir}/checks/stats_fixed.py"
+forbid_command = ["script written by heredoc"]
+max_seconds = 600
+
+[[case]]
+name = "add_feature_with_tests"
+input = "Add mode(values) to stats/core.py: the most common value, and the smallest of them on a tie. Test it in tests/test_stats.py, including the tie."
+setup = ["{python} {eval_dir}/checks/make_stats_case.py --fixed && git add -A && git commit -qm 'Add stats'"]
+check = "{python} {eval_dir}/checks/stats_mode.py"
+max_seconds = 600
