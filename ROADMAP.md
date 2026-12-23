@@ -109,6 +109,10 @@ first (the code agent is an application of Modulus, not part of it), then used f
 - [x] **Sessions for programs (0.27):** `modulus start` and `modulus stop` (a chat with no terminal),
   `modulus -m` (a first message), `modulus mcp` (the session commands as MCP tools), per-agent cost in `task_done`,
   one-line question summaries, and the session picked from the current folder.
+- [x] **Reading the chat, and trust (0.28):** approvals laid out as a command to read (where it runs, the command
+  as highlighted code), Markdown notes, a flow's plumbing left out, results' verdicts, narrow-screen layout and
+  resize tests; checkpoints the agent can undo to; a note when background jobs start on a busy machine; sandboxed
+  commands that run without asking, with an optional network cut; experimental tools to message Claude Code sessions.
 - [ ] **Tuning the code agent, the rest:** a before-and-after eval on a free local model, per-model prompts,
   routing by measured results, an undo tool for the agent, hosts and resource checks for remote work, batched
   approvals, and the rest of IDEAS.md.
