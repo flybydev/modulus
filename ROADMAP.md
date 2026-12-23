@@ -97,6 +97,13 @@ first (the code agent is an application of Modulus, not part of it), then used f
 - [x] **Supervising a long session (0.25):** `modulus send` for messages and chat commands; questions that say which
   agent asks and whether the command is destructive; read-only commands over ssh approved per host; caps and round
   limits that ask instead of ending the task; and unmerged work carried on after a restart.
+- [x] **Tuning by measurement (0.26):** `modulus insights` counts what agents did in saved sessions and the
+  workarounds among it (`nohup`, `sleep`, `| tail`, `ssh` by hand); evals fail a case on how it was done
+  (`forbid_command`, `expect_command`, `forbid_tool`, `max_seconds`), record behaviour per run, and take `--profile`;
+  `evals/behaviour.toml` holds the cases. Tools' images work on every backend.
+- [ ] **Tuning the code agent:** use those measurements to steer it to built-in ways (background commands with
+  wake-ups, saved output, edit tools), start the coding worktree from the working tree as it is (uncommitted and
+  untracked files included), and the rest of IDEAS.md.
 - [ ] **Unattended supervision, the rest:** a permission policy for unattended runs (allow read-only commands, deny
   writes except named output files, fail fast instead of waiting), `modulus -p` with that policy, per-run state in
   `modulus runs --json` (running, waiting for approval, finished, failed), notification hooks on approval needed and
