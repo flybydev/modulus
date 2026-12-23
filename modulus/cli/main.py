@@ -150,9 +150,10 @@ def migrate(check: bool = typer.Option(False, "--check", help="Only say what wou
 
 
 @app.command()
-def verify(online: bool = typer.Option(False, help="Also check that Ollama servers are reachable and models are pulled")) -> None:
-    """Check every agent and flow in the project."""
-    if not commands.verify(online):
+def verify(flow: str | None = typer.Argument(None, help="Check only the files this flow uses (default: the whole project)"),
+           online: bool = typer.Option(False, help="Also check that Ollama servers are reachable and models are pulled")) -> None:
+    """Check every agent and flow in the project, or one flow and what it uses."""
+    if not commands.verify(online, flow):
         raise typer.Exit(1)
 
 

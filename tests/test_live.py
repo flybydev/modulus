@@ -5,6 +5,7 @@
 """
 Reloading a running deployment from the files on disk (modulus.core.live).
 """
+import sys
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -225,3 +226,48 @@ def test_the_editor_tests_an_agent_or_flow_in_the_running_deployment(tmp_path, m
         editor.shutdown()
         server.stop()
         remove_run_file(root, "default")
+
+
+STALE = '[deployment]\nport = 1\n[api.x]\npath = "/x"\n'
+
+
+def test_verify_and_apply_dont_stop_at_files_no_flow_uses(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from modulus.cli import main as cli
+
+    root = project(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys.modules["modulus.cli.commands.apply"], "apply_ollama_models", lambda project, agents: True)
+
+    def run(*args):
+        return CliRunner().invoke(cli.app, ["--project", str(root), *args])
+    (root / "deployments").mkdir()
+    (root / "deployments/weather.toml").write_text(STALE)
+    result = run("verify")
+    assert result.exit_code == 0 and "Not used: deployments/weather.toml" in result.output, result.output
+    result = run("apply")
+    assert result.exit_code == 0 and "Skipping deployments/weather.toml" in result.output, result.output
+
+    # Another flow's problem is reported for the project, but not for the flow that doesn't use it
+    (root / "flows/other.toml").write_text('[node.a]\nagent = "missing"\n')
+    assert run("verify").exit_code == 1
+    result = run("verify", "default")
+    assert result.exit_code == 0 and "The flow default is valid" in result.output, result.output
+    assert run("verify", "f").exit_code == 0
+    assert run("verify", "other").exit_code == 1 and run("verify", "nope").exit_code == 1
+
+    # One of its own files, however far down, is its problem
+    (root / "agents/helper.toml").write_text(AGENT.replace('llm = "m"', 'llm = "gone"'))
+    assert run("verify", "default").exit_code == 1
+
+
+def test_every_task_in_a_chat_starts_with_the_files_as_they_are(tmp_path, monkeypatch):
+    from tests.test_session_bus import make_chat
+
+    chat = make_chat()
+    reloads = []
+    chat.source.reload = lambda: reloads.append(1) or {"ok": True, "changed": ["agents/helper.toml"]}
+    background = chat.tasks.new("second")
+    assert background.id != chat.tasks.focused
+    chat.run_request(background, "hi")
+    assert reloads == [1]

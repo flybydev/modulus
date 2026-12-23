@@ -667,18 +667,18 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             if not task.title:
                 task.title = _clip_title(text)
         self._save_session_tasks(snippet=text if task.id == 1 else None)
-        if task.id == self.tasks.focused:
-            reload = getattr(self.source, "reload", None)
-            if reload is not None:
-                result = reload()
-                if not result.get("ok"):
-                    task_console.print(
-                        Text("  The files have problems, so this runs the previous version:", style="yellow")
-                    )
-                    for problem in result.get("problems", []):
-                        task_console.print(Text("    " + problem, style="yellow"))
-                elif result.get("changed"):
-                    task_console.print(Text(f"  Reloaded: {', '.join(result['changed'])}", style="dim"))
+        # Every request, in any task, starts with the files as they are now
+        reload = getattr(self.source, "reload", None)
+        if reload is not None:
+            result = reload()
+            if not result.get("ok"):
+                task_console.print(
+                    Text("  The files have problems, so this runs the previous version:", style="yellow")
+                )
+                for problem in result.get("problems", []):
+                    task_console.print(Text("    " + problem, style="yellow"))
+            elif result.get("changed"):
+                task_console.print(Text(f"  Reloaded: {', '.join(result['changed'])}", style="dim"))
         deployment = self.deployment
         if hasattr(deployment, "new_event"):
             event = deployment.new_event(self.node)

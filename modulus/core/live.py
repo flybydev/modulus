@@ -101,6 +101,16 @@ def used_files(project, config) -> list[str]:
     return list(dict.fromkeys(paths))
 
 
+def flow_files(project, name: str) -> list[str]:
+    """The files flow `name` depends on (see used_files), whether or not it has triggers."""
+    from modulus.core.models.deployment import DeploymentConfig, NodeConfig
+    config = project.flow_service(name)
+    if config is None:
+        config = DeploymentConfig(name=name, nodes={name: NodeConfig(name, "flow", params={"flow": name})},
+                                  params={"flow": name})
+    return used_files(project, config)
+
+
 def _fingerprint(root: Path, paths: list[str]) -> dict[str, str]:
     prints = {}
     for path in paths:

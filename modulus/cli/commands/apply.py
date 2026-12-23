@@ -9,8 +9,8 @@ from colorama import Fore, Style
 from colorama import init as colorama_init
 
 from modulus.core.build import ollama_servers
-from modulus.core.live import apply_running, running_deployments
-from modulus.core.project import load_project
+from modulus.core.live import apply_running, flow_files, running_deployments
+from modulus.core.project import PROJECT_FILE, load_project, relative_path
 
 colorama_init()
 
@@ -93,18 +93,25 @@ def apply(deployment_name: str | None = None) -> bool:
                 print(f"{Fore.YELLOW}  {note}{Style.RESET_ALL}")
         return ok
 
-    try:
-        project = load_project(".", strict=True)
-        if deployment_name is None:
-            agents = list(project.agents)
-        else:
-            agents = project.flow_agents([deployment_name])
-    except ValueError as e:
-        print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+    project = load_project(".")
+    if deployment_name is None:
+        # A file that can't be read is left out: it can't keep the others from being applied
+        agents, used = list(project.agents), None
+    elif deployment_name in project.flows:
+        agents, used = project.flow_agents([deployment_name]), flow_files(project, deployment_name)
+    else:
+        error = project.errors.get(relative_path("flow", deployment_name))
+        print(f"{Fore.RED}{error or f'There is no flow called {deployment_name}'}{Style.RESET_ALL}")
+        return False
+    errors = {path: error for path, error in project.errors.items() if used is None or path in used}
+    for path, error in errors.items():
+        print(f"{Fore.YELLOW}Skipping {path}: {error}{Style.RESET_ALL}")
+    if PROJECT_FILE in errors:
         return False
 
     # TODO: write .modulus.state.toml so `plan` can diff against applied state
-    ok = apply_ollama_models(project, agents)
+    ok = apply_ollama_models(project, agents) and not any(not p.startswith("deployments/") for p in errors)
     print(f"{Fore.GREEN}Apply complete.{Style.RESET_ALL}" if ok else f"{Fore.RED}Apply finished with errors.{Style.RESET_ALL}")
-    print("No flow is running to update; `modulus run <flow>` starts one.")
+    print("No flow is serving HTTP to update (`modulus run <flow>` starts one). A terminal chat picks up changed "
+          "files by itself, with its next request.")
     return ok
