@@ -25,12 +25,15 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import tomlkit
+
+from modulus.core.insights import PATTERNS, Report, command_patterns
 
 RESULTS_DIR = Path(".modulus") / "evals"
 # What a case may spend when the eval doesn't say
@@ -53,6 +56,11 @@ class Case:
     max_changed_lines: int | None = None
     expect_tool: list[str] = field(default_factory=list)
     answers: list[str] = field(default_factory=list)
+    # How the work must (not) be done: tools never to call, and commands never to run or that must run, each
+    # a pattern name from modulus.core.insights.PATTERNS (like "nohup" or "sleep") or a regular expression
+    forbid_tool: list[str] = field(default_factory=list)
+    forbid_command: list[str] = field(default_factory=list)
+    expect_command: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -127,12 +135,23 @@ def load_eval(path: Path) -> EvalSpec:
         if isinstance(raw_answers, str):
             raw_answers = [raw_answers]
         answers = [str(a) for a in raw_answers]
+        lists = {key: _strings(raw.get(key)) for key in ("forbid_tool", "forbid_command", "expect_command")}
+        for key in ("forbid_command", "expect_command"):
+            for pattern in lists[key]:
+                if pattern in PATTERNS:
+                    continue
+                try:
+                    re.compile(pattern)
+                except re.error as e:
+                    raise EvalError(f"{path}: case {name}'s {key} {pattern!r} is neither a pattern name "
+                                    f"({', '.join(PATTERNS)}) nor a valid regular expression: {e}") from None
         case = Case(name, raw["input"], setup, check, groups, raw.get("expect_regex"),
-                    max_changed_lines, expect_tool, answers)
+                    max_changed_lines, expect_tool, answers, **lists)
         if not (case.check or case.expect_contains or case.expect_regex or case.expect_tool
-                or case.max_changed_lines is not None):
+                or case.max_changed_lines is not None or case.forbid_tool or case.forbid_command
+                or case.expect_command):
             raise EvalError(f"{path}: case {name} checks nothing: add check, expect_contains, expect_regex, "
-                            f"expect_tool or max_changed_lines")
+                            f"expect_tool, expect_command, forbid_command, forbid_tool or max_changed_lines")
         if case.expect_regex:
             try:
                 re.compile(case.expect_regex)
@@ -210,15 +229,34 @@ def _changed_lines(folder: Path) -> int:
     return total
 
 
+def _strings(value: Any) -> list[str]:
+    """A TOML value that's one string or a list of them, as a list."""
+    if value is None:
+        return []
+    return [str(value)] if isinstance(value, str) else [str(v) for v in value]
+
+
+def _matches(command: str, pattern: str) -> bool:
+    """Whether a command matches a pattern name from insights.PATTERNS, or else a regular expression."""
+    if pattern in PATTERNS:
+        return pattern in command_patterns(command)
+    return re.search(pattern, command, re.MULTILINE) is not None
+
+
 def _tools_called(trace: list[dict[str, Any]]) -> set[str]:
     """Every tool name recorded anywhere in a deployment/flow trace (including subflows)."""
-    names: set[str] = set()
+    return {str(call["name"]) for call in _calls(trace)}
+
+
+def _calls(trace: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every tool call recorded anywhere in a trace (subflows and helpers included), in order."""
+    calls: list[dict[str, Any]] = []
 
     def walk_steps(steps: list[dict[str, Any]]) -> None:
         for step in steps:
             for call in step.get("tool_calls") or []:
                 if isinstance(call, dict) and call.get("name"):
-                    names.add(str(call["name"]))
+                    calls.append(call)
             if step.get("trace"):
                 walk_steps(step["trace"])
             if step.get("subagents"):
@@ -229,7 +267,15 @@ def _tools_called(trace: list[dict[str, Any]]) -> set[str]:
             walk_steps(node.get("steps") or [])
             if node.get("tool_calls") or node.get("trace"):
                 walk_steps([node])
-    return names
+    return calls
+
+
+def behaviour(trace: list[dict[str, Any]]) -> dict[str, Any]:
+    """How a case was done: commands, errors, denials, images read and the workarounds among the commands."""
+    report = Report()
+    report.add_tools(_calls(trace))
+    data = report.to_dict()
+    return {key: data[key] for key in ("commands", "errors", "denied", "images_read", "patterns")}
 
 
 def grade(case: Case, answer: str | None, folder: Path | None,
@@ -247,6 +293,21 @@ def grade(case: Case, answer: str | None, folder: Path | None,
         for tool in case.expect_tool:
             if tool not in called:
                 failed.append(f"tool {tool!r} was not called")
+    if case.forbid_tool or case.forbid_command or case.expect_command:
+        calls = _calls(trace or [])
+        called = {str(call["name"]) for call in calls}
+        commands = [str((call.get("arguments") or {}).get("command") or "") for call in calls
+                    if call["name"] == "run_command"]
+        for tool in case.forbid_tool:
+            if tool in called:
+                failed.append(f"tool {tool!r} was called")
+        for pattern in case.forbid_command:
+            hit = next((c for c in commands if _matches(c, pattern)), None)
+            if hit is not None:
+                failed.append(f"ran a command matching {pattern!r}: {' '.join(hit.split())[:120]}")
+        for pattern in case.expect_command:
+            if not any(_matches(c, pattern) for c in commands):
+                failed.append(f"no command matched {pattern!r}")
     if case.max_changed_lines is not None and folder is not None:
         changed = _changed_lines(folder)
         if changed > case.max_changed_lines:
@@ -342,7 +403,8 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> dict[
     return {"case": case.name, "passed": graded["passed"], "failed": graded["failed"],
             "seconds": round(seconds, 1), "cost": round(result.get("cost") or 0.0, 6),
             "turns": _turns(result.get("trace") or []), "answer": result.get("response"),
-            "error": (result.get("error") or {}).get("message"), "run_id": result.get("run_id"), "diff": diff}
+            "error": (result.get("error") or {}).get("message"), "run_id": result.get("run_id"), "diff": diff,
+            "behaviour": behaviour(result.get("trace") or [])}
 
 
 def run_eval(spec: EvalSpec, runner: Runner, cases: list[str] | None = None, runs: int = 1,
@@ -368,9 +430,15 @@ def run_eval(spec: EvalSpec, runner: Runner, cases: list[str] | None = None, run
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
+    patterns: Counter = Counter()
+    for r in results:
+        patterns.update((r.get("behaviour") or {}).get("patterns") or {})
     return {"cases": len(results), "passed": sum(r["passed"] for r in results),
             "seconds": round(sum(r["seconds"] for r in results), 1),
-            "cost": round(sum(r["cost"] for r in results), 6)}
+            "cost": round(sum(r["cost"] for r in results), 6),
+            **{key: sum((r.get("behaviour") or {}).get(key, 0) for r in results)
+               for key in ("commands", "errors", "denied", "images_read")},
+            "patterns": dict(patterns.most_common())}
 
 
 def save_results(result: dict[str, Any], root: Path = Path(".")) -> Path:

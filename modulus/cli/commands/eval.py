@@ -27,6 +27,17 @@ def _mark(passed: bool) -> str:
     return f"{Fore.GREEN}pass{Style.RESET_ALL}" if passed else f"{Fore.RED}FAIL{Style.RESET_ALL}"
 
 
+def _behaviour_line(now: dict, before: dict | None) -> str:
+    """The commands run, denied, and the workarounds among them (see `modulus insights`), with the last run's."""
+    def counts(summary: dict) -> str:
+        found = ", ".join(f"{name} {n}" for name, n in (summary.get("patterns") or {}).items()) or "no workarounds"
+        return f"{summary.get('commands', 0)} commands, {summary.get('denied', 0)} denied, {found}"
+    line = f"How: {counts(now)}"
+    if before and "commands" in before:
+        line += f"  {Style.DIM}(last run: {counts(before)}){Style.RESET_ALL}"
+    return line
+
+
 def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_cost: float | None = None,
                  compare_last: bool = True, baseline: str | None = None, output_format: str = "text") -> bool:
     try:
@@ -70,6 +81,7 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
         return summary["passed"] == summary["cases"]
     print(f"\n{summary['passed']}/{summary['cases']} passed in {duration(summary['seconds'])} for {money(summary['cost'])}"
           f"  {Style.DIM}(saved to {saved}){Style.RESET_ALL}")
+    print(_behaviour_line(summary, (previous or {}).get("summary")))
     if previous:
         print(f"\nCompared with each case's last run (the newest from {time.strftime('%b %d %H:%M', time.localtime(previous.get('started') or 0))}):")
         for row in compare(result, previous):

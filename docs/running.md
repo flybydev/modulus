@@ -257,11 +257,13 @@ input = "Which function decides whether a shell command may run without asking?"
 expect_contains = ["command_is_safe", ["segment", "each part"]]
 ```
 
-`modulus eval evals/code.toml` runs each case and prints whether it passed, how long it took, what it cost and how many model turns it used, then compares each case with the last run. A case passes when every check holds:
+`modulus eval evals/code.toml` runs each case and prints whether it passed, how long it took, what it cost and how many model turns it used, then compares each case with the last run. It also prints how the work was done, next to the last run's: the commands run, how many were denied (they needed an approval nobody gave), and the workarounds among them, counted as `modulus insights` counts them; each case's result keeps them under `behaviour`. A case passes when every check holds:
 
 - `expect_contains`: strings the answer must contain (ignoring case). A list inside the list is alternatives, any one of which will do.
 - `expect_regex`: a regular expression the answer must match.
 - `expect_tool`: a tool name (or list of tool names) that must appear in the run trace.
+- `forbid_tool`: tools that must not be called.
+- `forbid_command` and `expect_command`: commands (through `run_command`, helpers' included) that must not run, or of which at least one must run. Each is a workaround's name from `modulus insights` (`nohup`, `sleep`, `head/tail pipe`, `cut`, `ssh`, `copy to a host`, `script written by heredoc`, `python -c or script`, `background with &`, `tail of a file`) or a regular expression. They check how the work was done: `forbid_command = ["nohup", "sleep"]` fails a case that waited on a long build with `nohup` and `sleep` instead of a background command with a wake-up.
 - `max_changed_lines`: maximum added + deleted lines allowed in the cloned workspace (`workspace = "clone"`).
 - `answers`: fixed replies (a string or list of strings) supplied to `ask_user` when the agent asks a question.
 - `check`: a shell command, run in the case's workspace, that must exit 0.

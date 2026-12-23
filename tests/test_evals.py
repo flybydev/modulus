@@ -88,7 +88,8 @@ expect_contains = ["adds", ["numbers", "values"]]
     fixed, answer = result["results"]
     assert fixed["passed"] and fixed["turns"] == 2 and "calc.py" in fixed["diff"]
     assert answer["passed"] and answer["diff"] == ""
-    assert result["summary"] == {"cases": 2, "passed": 2, "seconds": result["summary"]["seconds"], "cost": 0.012}
+    assert result["summary"] == {"cases": 2, "passed": 2, "seconds": result["summary"]["seconds"], "cost": 0.012,
+                                 "commands": 0, "errors": 0, "denied": 0, "images_read": 0, "patterns": {}}
     assert seen[0][0] == "code" and seen[0][2] == str(seen[0][1]) and seen[0][3] == "set" and seen[0][4] == 2.0
     # Put back as it was, and the repository untouched
     assert "EVAL_MARK" not in os.environ and "a + b" in (repo / "calc.py").read_text()
@@ -269,3 +270,66 @@ def test_the_code_eval_in_this_repository_loads():
     spec = load_eval(Path(__file__).resolve().parents[1] / "evals" / "code.toml")
     assert spec.deployment == "code" and spec.workspace == "clone" and len(spec.cases) == 10
     assert "{python}" not in spec.env["CODE_TEST_COMMAND"]
+
+
+# --- How a case was done, not only whether it passed ---
+
+
+def _trace(*calls):
+    return [{"steps": [{"tool_calls": list(calls)}]}]
+
+
+def _run(command, background=False, result="exit code 0", is_error=False):
+    arguments = {"command": command, **({"background": True} if background else {})}
+    return {"name": "run_command", "arguments": arguments, "result": result, "is_error": is_error}
+
+
+def test_forbidden_commands_and_tools_fail_a_case(tmp_path):
+    from modulus.core.evals import Case, grade
+
+    case = Case("build", "x", forbid_command=["nohup", "sleep", r"\bkill\b"], forbid_tool=["write_file"],
+                expect_command=[r"make\b"])
+    good = _trace(_run("make -j8", background=True), {"name": "read_process", "arguments": {"id": "p1"}})
+    assert grade(case, "ok", None, good) == {"passed": True, "failed": []}
+    bad = _trace(_run("nohup make > log 2>&1 &"), _run("sleep 60; tail log"),
+                 {"name": "write_file", "arguments": {"path": "a"}})
+    failed = grade(case, "ok", None, bad)["failed"]
+    assert any("nohup" in f for f in failed) and any("sleep" in f for f in failed)
+    assert any("write_file" in f for f in failed)
+    assert not any("kill" in f for f in failed)
+    missing = grade(Case("c", "x", expect_command=[r"make\b"]), "ok", None, _trace(_run("ls")))["failed"]
+    assert len(missing) == 1 and missing[0].startswith("no command matched")
+
+
+def test_forbidden_commands_are_found_in_helpers_too():
+    from modulus.core.evals import Case, grade
+
+    nested = [{"steps": [{"tool_calls": [{"name": "delegate", "arguments": {}}],
+                          "subagents": [{"tool_calls": [_run("sleep 30")]}]}]}]
+    assert not grade(Case("c", "x", forbid_command=["sleep"]), "ok", None, nested)["passed"]
+
+
+def test_an_unknown_forbidden_pattern_must_be_a_valid_regex(tmp_path):
+    with pytest.raises(EvalError, match="forbid_command"):
+        load_eval(write(tmp_path / "e.toml", 'flow = "d"\n[[case]]\ninput = "x"\nforbid_command = ["(unclosed"]\n'))
+    spec = load_eval(write(tmp_path / "ok.toml", 'flow = "d"\n[[case]]\ninput = "x"\nforbid_command = "nohup"\n'))
+    assert spec.cases[0].forbid_command == ["nohup"]
+
+
+def test_each_result_records_how_the_work_was_done(tmp_path):
+    from modulus.core.evals import run_eval
+
+    spec = load_eval(write(tmp_path / "e.toml", 'flow = "d"\n[[case]]\nname = "c"\ninput = "x"\nexpect_regex = "ok"\n'))
+
+    def runner(deployment, text, max_cost):
+        trace = _trace(_run("pytest | tail -5"), _run("nohup x &"), _run("rm -rf y", result="not run: no", is_error=True),
+                       {"name": "read_file", "arguments": {"path": "plot.png"}})
+        return {"response": "ok", "error": None, "cost": 0.5, "trace": trace}
+
+    result = run_eval(spec, runner)
+    behaviour = result["results"][0]["behaviour"]
+    assert behaviour["commands"] == 3 and behaviour["denied"] == 1 and behaviour["images_read"] == 1
+    assert behaviour["patterns"] == {"head/tail pipe": 1, "nohup": 1, "background with &": 1}
+    # The summary adds them up, so two runs of an eval can be compared on behaviour too
+    assert result["summary"]["patterns"] == {"head/tail pipe": 1, "nohup": 1, "background with &": 1}
+    assert result["summary"]["denied"] == 1 and result["summary"]["commands"] == 3
