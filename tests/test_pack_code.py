@@ -51,7 +51,7 @@ def app_project(tmp_path, monkeypatch, repo):
 
 def _script(agents, **replies):
     for name, responses in replies.items():
-        agents[name].llm = ScriptedLLM(*responses)
+        agents[name].llm = agents[name].escalate_llm = ScriptedLLM(*responses)
 
 
 def test_the_pack_matches_the_home_templates_code_agent():

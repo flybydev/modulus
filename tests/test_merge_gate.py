@@ -73,7 +73,8 @@ def gated(tmp_path, repo, monkeypatch, _template_home):
 
     def script(**replies):
         for name, responses in replies.items():
-            agents[name].llm = Scripted(*responses)
+            # Its stronger model (escalate_llm) is the same script: a stuck round must not reach a real provider
+            agents[name].llm = agents[name].escalate_llm = Scripted(*responses)
         return flows["coding"]
     return script, agents
 

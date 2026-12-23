@@ -189,7 +189,7 @@ def code_flow(tmp_path, repo, monkeypatch, _template_home):
 
     def script(**replies):
         for name, responses in replies.items():
-            agents[name].llm = ScriptedLLM(*responses)
+            agents[name].llm = agents[name].escalate_llm = ScriptedLLM(*responses)
         return flows["coding"]
     return script, agents
 
