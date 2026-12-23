@@ -18,6 +18,8 @@ max_tool_iterations = 80
 # is summarized: every model call resends the whole request, so a small context is faster and cheaper
 # Summaries of long requests are written by the cheap tier
 compact_llm = "compact"
+# The strong tier, for a round the flow marks as stuck (escalate_after on its node in flows/coding.toml)
+escalate_llm = "strong"
 compact_at = 60000
 # Warn after 3 minutes with no progress, abort after 6 minutes so a hung call never stalls forever
 stall_timeout = 180
@@ -38,6 +40,19 @@ provider = "main"
 model = "@var:MODEL_MID"
 # How hard it thinks before acting: low, medium, high (EFFORT_MID in modulus.toml)
 effort = "@var:EFFORT_MID"
+max_tokens = 32768
+
+# The strong tier, for rounds where it's stuck (escalate_llm)
+[provider.strong]
+type = "@var:PROVIDER_STRONG"
+project = "@var:GCP_PROJECT"
+location = "@var:GCP_LOCATION"
+base_url = "@var:PROVIDER_BASE_URL_STRONG"
+
+[llm.strong]
+provider = "strong"
+model = "@var:MODEL_STRONG"
+effort = "@var:EFFORT_STRONG"
 max_tokens = 32768
 
 # The cheap tier, for summarizing long requests (compact_llm)

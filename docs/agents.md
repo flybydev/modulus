@@ -54,6 +54,7 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 | `tool_timeout` | Maximum seconds a single tool call may run before returning a timeout error to the model. Pauses automatically while waiting on `ask_user`. |
 | `compact_at` | Once a model call's prompt has this many tokens, older work in the request is shortened: old tool results are cleared first, then the work so far is summarized, keeping the last few rounds as they were (up to three, and fewer when they alone would take more than half of `compact_at`: the newest is always kept). |
 | `compact_llm` | An `[llm.<name>]` block in the file that writes those summaries, so a cheaper model does it. |
+| `escalate_llm` | An `[llm.<name>]` block in the file with a stronger model, for the rounds a flow step marks as stuck (`escalate_after` on the step): the agent carries on the same conversation on it. |
 | `context` | A function (`"functions/<file>.<fn>"`) whose text joins the system prompt on every request: what rarely changes, like a repository's guide. |
 | `turn_context` | A function whose text is added after each new message instead: what changes between requests, like uncommitted files or a todo list. Providers that cache prompts cache a conversation by its start, so changing text in the system prompt would lose the cache every time. Memory saves the message without it. |
 | `skills` | The [skills](#skills) it may load: `"all"`, or a list of names. |

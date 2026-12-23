@@ -67,9 +67,10 @@ def verify_agent(resource, config) -> Iterator[str]:
         yield "Agent has invalid 'stall_timeout': expected a positive number of seconds, like 180"
     if not positive_number(resource.params.get("tool_timeout")):
         yield "Agent has invalid 'tool_timeout': expected a positive number of seconds, like 120"
-    compact_llm = resource.params.get("compact_llm")
-    if compact_llm is not None and config.get("llm", {}).get(compact_llm) is None:
-        yield f"Agent's compact_llm = {compact_llm!r} isn't an [llm.<name>] block in its file"
+    for key in ("compact_llm", "escalate_llm"):
+        named = resource.params.get(key)
+        if named is not None and config.get("llm", {}).get(named) is None:
+            yield f"Agent's {key} = {named!r} isn't an [llm.<name>] block in its file"
 
     compact_at = resource.params.get("compact_at")
     if compact_at is not None and (not isinstance(compact_at, int) or isinstance(compact_at, bool) or compact_at < 1000):

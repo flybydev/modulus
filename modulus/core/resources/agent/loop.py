@@ -303,6 +303,7 @@ class Agent:
                  today: bool = True, max_cost: float | None = None,
                  context: Callable[[], str] | None = None, compact_at: int | None = None,
                  compact_llm: LLM | None = None, turn_context: Callable[[], str] | None = None,
+                 escalate_llm: LLM | None = None,
                  skills=None, stall_timeout: float | None = None,
                  tool_timeout: float | None = None, hooks=None, deferred_tools: list[str] | None = None):
         self.name = name
@@ -342,6 +343,9 @@ class Agent:
         # summarized by compact_llm when it has one (a cheaper model), else by its own
         self.compact_at = compact_at
         self.compact_llm = compact_llm
+        # A stronger model for a round its flow step marks as stuck (escalate_after on the node), with the same
+        # conversation: a cheaper lead does most of the work, and a hard round still gets the strong model
+        self.escalate_llm = escalate_llm
         # Watchdog: warn after stall_timeout seconds with no progress, abort after 2 * stall_timeout
         self.stall_timeout = stall_timeout
         # Optional per-tool execution limit in seconds; None relies on the tool's own timeout / watchdog

@@ -102,6 +102,8 @@ agent = "code"
 # Sent back by the tests or the reviewer, it carries on its own conversation (what it read stays, and
 # the provider's prompt cache still covers it) rather than starting over from its last summary
 keep_context = true
+# Sent back twice already: the next round runs on its strong-tier model (escalate_llm), same conversation
+escalate_after = 2
 next = ["check"]
 
 # After the lead's change: new test failures send it back (up to max_rounds), and a change of

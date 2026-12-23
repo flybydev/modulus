@@ -658,11 +658,21 @@ class Flow:
         agent.on_event = (lambda event: emit({**where, **event})) if emit else None
         agent.cancel = cancel  # type: ignore[assignment]  # Agent.cancel is initialized to None without annotation
         agent.parent_budget = budget
+        usual = agent.llm
+        after = step.params.get("escalate_after")
+        stronger = getattr(agent, "escalate_llm", None)
+        if stronger is not None and isinstance(after, int) and where.get("round", 1) > after:
+            # Sent back `after` times already: this round runs on the agent's stronger model, same conversation
+            agent.llm = stronger
+            if emit:
+                emit({**where, "event": "warning", "text": f"{agent.name}: round {where.get('round')} runs on "
+                                                          f"{stronger.get_model()} (sent back {after} times)"})
         try:
             return agent.message(message, injected_prompt=route_prompt(step.routes) or "", session_id=session_id,
                                  query=query, save=False, timeout=step.timeout, resume=resume,
                                  checkpoint=checkpoint)
         finally:
+            agent.llm = usual
             agent.on_event = None
             agent.cancel = None
             agent.parent_budget = None

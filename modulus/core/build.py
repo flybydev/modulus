@@ -448,6 +448,7 @@ def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str
                       if agent_config.params.get("turn_context") else None),
         compact_at=agent_config.params.get("compact_at"),
         compact_llm=llms.get(agent_config.params["compact_llm"]) if agent_config.params.get("compact_llm") else None,
+        escalate_llm=llms.get(agent_config.params["escalate_llm"]) if agent_config.params.get("escalate_llm") else None,
         skills=_skill_set(agent_config.params),
         stall_timeout=agent_config.params.get("stall_timeout"),
         tool_timeout=agent_config.params.get("tool_timeout"),

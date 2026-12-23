@@ -203,3 +203,27 @@ def test_rounds_too_big_to_keep_whole_are_cleared_too():
     results = [r for m in last for r in m.tool_results]
     # Only the newest round's result is kept whole; the round before it, within the last three, was cleared
     assert results[-1].content.startswith("result 4") and results[-2].content == CLEARED
+
+
+def test_a_step_sent_back_enough_times_runs_its_next_round_on_the_stronger_model():
+    """escalate_after on the node, escalate_llm on the agent: the stuck round moves up a tier, same conversation."""
+    from modulus.core.models import FlowConfig, StepConfig
+    from modulus.core.models.flow import ConditionConfig, EdgeConfig
+    from modulus.core.resources.flow import Flow
+
+    usual = ScriptedLLM("try 1", "try 2")
+    strong = ScriptedLLM("try 3, by the strong model", "try 4, still the strong model")
+    lead = Agent("lead", usual, escalate_llm=strong)
+    checks = iter(['{"passed": false}', '{"passed": false}', '{"passed": false}', '{"passed": true}'])
+    config = FlowConfig("f", start=["lead"], max_rounds=5, steps={
+        "lead": StepConfig("lead", agent="lead", next=["check"], params={"keep_context": True, "escalate_after": 2}),
+        "check": StepConfig("check", type="function", params={"function": "x"},
+                            next=[EdgeConfig("lead", condition=ConditionConfig(json="passed", value=False)),
+                                  EdgeConfig("@exit", condition=ConditionConfig(json="passed", value=True))]),
+    })
+    flow = Flow(config, {"lead": lead})
+    flow._run_node = lambda step, *a, **k: next(checks)
+    flow.run("fix the bug")
+    assert len(usual.messages) == 2 and len(strong.messages) == 2     # rounds 1 and 2; from round 3, the strong one
+    contents = [m.content for m in strong.messages[0]]
+    assert contents[0] == "fix the bug" and "try 1" in contents and "try 2" in contents   # the same conversation
