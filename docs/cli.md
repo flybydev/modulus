@@ -6,7 +6,7 @@ Every command works on the project in the current folder when it has a `modulus.
 
 | Command | |
 | --- | --- |
-| `modulus update` | Replace the home project's code and Modulus Flow files with this version's (your edits to them are lost), keeping your `modulus.toml` and adding only new settings. Without it, `modulus` updates them as it starts and keeps your edits (see the README's Modulus code section). `--ollama <url>` sets the Ollama server Modulus Flow's local agents use. The home project itself is created the first time any command needs it, so there is no install step. |
+| `modulus update` | Replace the home project's code and Modulus Flow files with this version's (your edits to them are lost), keeping your `modulus.toml` and adding only new settings. Without it, `modulus` updates them as it starts and keeps your edits (see [Modulus code: making it yours](code.md#making-it-yours)). `--ollama <url>` sets the Ollama server Modulus Flow's local agents use. The home project itself is created the first time any command needs it, so there is no install step. |
 | `modulus example <folder>` | Create a project in a folder, with a working example: a researcher, analyst and verifier in a loop (`flows/research.toml`), served over HTTP and a chat page on port 8080 (`flows/app.toml`). |
 | `modulus new <name>` | Add an empty flow to the project (`--description` for its one-line summary), to build with `modulus config <name>`. |
 | `modulus config [flow]` | Edit a flow, the flows it runs and their agents as node graphs in the browser. `--all` shows every file; `--port`, `--no-open`, `--host`, `--allow-host`. See [the editor](editor.md). |
@@ -15,20 +15,19 @@ Every command works on the project in the current folder when it has a `modulus.
 | `modulus remove <name>` | Remove an installed pack from `packs/<name>/`, `[packs]` in `modulus.toml`, and `modulus.lock`. |
 | `modulus pack setup <name>` | Run an installed pack's setup hook (`packs/<name>/setup.py`'s `setup(project, log)`). |
 | `modulus show` | List the project's agents and flows. |
-| `modulus migrate` | Move a project made for Modulus 0.22 or earlier to 0.23: turn deployments into flows with triggers and replies, `[step.*]` blocks into `[node.*]`, and the old node kinds and eval keys into the new ones. `--check` only says what it would change. |
 
 ## Running
 
 | Command | |
 | --- | --- |
 | `modulus run [flow]` | Run a flow that has [triggers](triggers.md): serve its HTTP triggers on their ports, and chat in the terminal if it has a `terminal.chat`. Without a name, choose from the flows that have triggers. `--all` runs every flow that has triggers; `--no-open` doesn't open the chat page; `--no-pull` skips pulling Ollama models; `--profile <name>` applies `[profile.<name>]` from `modulus.toml`. |
-| `modulus run <flow> -p "..."` | Send one request, print the answer and exit. A flow with triggers gets it through its first chat trigger (or its first trigger), and its replies' answer is printed instead of sent; a flow without triggers gets it directly. Text piped in is added to the request. `--output-format json` prints the answer with its error, cost, run id, session and trace; `--max-cost` limits what it may spend. |
+| `modulus run <flow> -p "..."` | Send one request, print the answer and exit. A flow with triggers gets it through its first chat trigger (or its first trigger), and its replies' answer is printed instead of sent; a flow without triggers gets it directly. Text piped in is added to the request. `--output-format json` prints the answer with its error, cost, run id, session and trace; `--max-cost` limits what it may spend, and `--image` attaches an image file (repeatable). |
 | `modulus run <flow> --continue` | Carry on the last conversation with the flow in this folder (`-c`; with or without `-p`). |
 | `modulus run <flow> --resume` | Pick from recent conversations with the flow in this folder (`-r`). |
 | `modulus run --setup` | Ask the project's setup questions (`[setup]` in `modulus.toml`) again. |
 | `modulus apply [flow]` | Update running flows from the files on disk without restarting them (node types included, installed packs' too), and start the project's flows with triggers that aren't running yet. With none running, pull the Ollama models the agents use. |
-| `modulus` | The coding agent, on the folder you're in: alias for `modulus run code` in the home project, creating it the first time. Takes `-p` (`--print`), `--output-format`, `--max-cost`, `--continue`, `--resume`, `--setup`, `--profile`, and `-m` (`--message`): open the chat and send it this first message as if typed (`modulus run` takes it too). See [Modulus code](code.md). |
-| `modulus attach [session]` | Open a live terminal chat session running on this machine from another terminal: see its tasks and transcripts, send requests and the chat's session commands (`/new`, `/compact`, `/undo`, `/rewind`, `/budget`, `/watchers`, `/cost`, `/profile`, `/hooks`, `/parallel`), and answer its questions and approvals. The session is picked by id or prefix, or from a list. Tab switches task; ctrl+c detaches and the session keeps running. Input typed here counts as the person's own, so answering an approval from the client approves it. `--read-only` only watches. |
+| `modulus` | The coding agent, on the folder you're in: alias for `modulus run code` in the home project, creating it the first time. Takes `-p` (`--print`), `--output-format`, `--max-cost`, `--continue`, `--resume`, `--setup`, `--profile`, `--open` (also open the chat page in a browser), `--image` (with `-p`: attach an image file, repeatable), and `-m` (`--message`): open the chat and send it this first message as if typed (`modulus run` takes it too). See [Modulus code](code.md). |
+| `modulus attach [session]` | Open a live terminal chat session running on this machine from another terminal: see its tasks and transcripts, send requests and the chat's session commands (`/new`, `/compact`, `/undo`, `/rewind`, `/budget`, `/watchers`, `/cost`, `/profile`, `/hooks`, `/parallel`, `/diff`, `/context`), and answer its questions and approvals. The session is picked by id or prefix, or from a list. Tab switches task; ctrl+c detaches and the session keeps running. Input typed here counts as the person's own, so answering an approval from the client approves it. `--read-only` only watches. |
 | `modulus start ["task"]` | Start the code agent's chat in the background, without a terminal, with the task as its first message, and print `{"started", "session_id", "pid", "folder", "log"}` once it's live. `--folder` (`-C`) picks the repository (default: this folder), `--profile` the models. Supervise it with `events`, `answer` and `send`, watch it with `attach`, end it with `stop`. Its output goes to the `log` file. |
 | `modulus mcp` | Serve the session commands as an MCP server over stdio, so an agent can hand work to Modulus and follow it as tool calls: `modulus_start`, `modulus_sessions`, `modulus_events` (the events since the last call, waiting up to `wait` seconds for one), `modulus_questions`, `modulus_answer`, `modulus_send` and `modulus_stop`. For Claude Code: `claude mcp add modulus -- modulus mcp`. |
 | `modulus stop [session]` | End a live chat session the way `/quit` does: running requests are paused, so `--resume` carries them on. |
@@ -38,6 +37,18 @@ Every command works on the project in the current folder when it has a `modulus.
 | `modulus insights` | Count what the agents did in this project's saved sessions: tool calls, commands, errors, and the workarounds an agent uses when it misses a built-in way (`nohup` and `sleep` instead of a background command with a wake-up, `| tail` and `cut` instead of reading saved output, `ssh` and `rsync` by hand), each with what to use instead and an example. `--since DAYS` keeps recent sessions, `--session ID` one session, `--json` prints the counts for scripts. Use it before and after changing the code agent's prompts or tools to see whether the change helped. |
 | `modulus guide` | Print the guide for agents that use Modulus: one-shot runs, supervising a live session with `modulus events` and `modulus answer`, and the commands worth knowing. `--install-claude` installs a Claude Code skill (`~/.claude/skills/modulus`, or under `$CLAUDE_CONFIG_DIR`) that runs `modulus guide`, so Claude sessions learn the installed version's commands; `--remove-claude` removes it. |
 | `modulus flow` | Modulus Flow, on the home project (`modulus run flow`, creating it the first time). Takes `--setup`, `--open`, `--continue` (`-c`), `--resume` (`-r`), `-p` (`--print`), `--output-format`, `--max-cost`. See [Modulus Flow](modulus-flow.md). |
+
+## Skills
+
+| Command | |
+| --- | --- |
+| `modulus skill add <source>` | Fetch a skill from GitHub (`owner/repo[/path]`), any git URL or a local folder, audit it for prompt injection and malicious patterns, and install it in `~/.modulus/skills/` (`--project`: this project's). `--skill` picks one from a repository with several, `--force` overwrites one of the same name, and `--allow-risky` installs despite high-severity findings. |
+| `modulus skill list` | Installed skills and where they came from. |
+| `modulus skill update [name]` | Fetch installed skills again from their recorded source. |
+| `modulus skill remove <name>` | Remove an installed skill. |
+| `modulus skill verify [name]` | Audit installed skills again. |
+
+See [Agents: skills](agents.md#skills).
 
 ## Runs
 

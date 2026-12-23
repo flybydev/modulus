@@ -32,8 +32,8 @@ then use it from the template.
 
 They live in `modulus/templates/home/`, and `modulus update` (`cli/commands/update.py`, `sync_home_files`) copies them into a home project
 (adding new `[vars]` to its modulus.toml without touching the user's values). The code agent's tools,
-permissions and test comparison are in `functions/code.py`; its routing is `flows/code.toml` plus
-`route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/code*.prompt`. Test changes
+permissions and test comparison are in `functions/code_tools/` (re-exported by `functions/code.py`); its routing is
+`flows/coding.toml` plus `route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/code*.prompt`. Test changes
 with `tests/test_code.py` (scripted models against a temporary git repository). Prompt changes also
 need a live run on a copy of a repository. It costs money, so say it's needed and run it only when the
 owner asks: `modulus eval evals/code.toml` runs the benchmark
@@ -50,7 +50,7 @@ project and hands over to `modulus run code`, which runs the setup (`cli/setup.p
 the template's modulus.toml) and keeps the last session per folder for `--continue`.
 Flows also support `isolation = "worktree"` (`core/models/flow.py`, `core/resources/flow/engine.py`),
 running top-level flows in a temporary git worktree/branch and setting `WORKSPACE_OVERRIDE`,
-`ORIGIN_WORKSPACE`, and `ORIGIN_BRANCH` contextvars (used by `flows/code.toml`). In `functions/code.py`,
+`ORIGIN_WORKSPACE`, and `ORIGIN_BRANCH` contextvars (used by `flows/coding.toml`). In `functions/code.py`,
 `merge_to_origin` serializes merges from flow worktrees back into the origin branch and safely
 stashes/restores dirty origin checkouts, `read_crash_log` inspects crash logs from `core/crash.py`,
 `dangerous_reason` forces one-time approval for destructive commands even when allowed by

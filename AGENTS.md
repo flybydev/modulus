@@ -95,7 +95,6 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Packs (manifests, SemVer ranges, hashing, local registry, lockfile, `modulus install` / `remove`) | `modulus/core/packs.py`, `modulus/cli/commands/packs.py` |
 | First-party packs (registry index and installable packs, e.g. `discord`, `code`) | `nodes/` (`nodes/index.toml`, `nodes/discord/`, `nodes/code/`) |
 | Bundled packs (no install: `terminal`, `web`, `api` triggers and replies) | `modulus/packs/` |
-| `modulus migrate` (0.22 projects to 0.23) | `modulus/cli/commands/migrate.py` |
 | Serving a flow's triggers (internal runtime), HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` (`chat.py`, `task.py`, `task_runner.py`, `textual_app.py`) |
 | Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard/` (`telemetry.py`, `inspector.py`, `view.py`, `loop.py`) |
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |

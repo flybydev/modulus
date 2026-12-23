@@ -253,7 +253,7 @@ def load_project(root: str | Path = ".", overrides: dict[tuple[str, str], str | 
                 # Deployments are gone since 0.23: their triggers and replies live in flows
                 project.errors[relative_path(kind, name)] = (
                     "deployments are gone in Modulus 0.23: a flow holds its triggers and replies now. "
-                    "Run `modulus migrate` to turn this one into a flow")
+                    "Turn this one into a flow with `modulus migrate` from Modulus 0.32 (pip install 'flyby-modulus<0.33')")
 
     # Load installed packs' agents/ and flows/ as "<pack>.<name>" and their pack.toml [vars] defaults
     _load_packs(root, project, parser, strict)

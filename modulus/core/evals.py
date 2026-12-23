@@ -100,7 +100,7 @@ def load_eval(path: Path) -> EvalSpec:
         raise EvalError(f"{path}: isn't valid TOML: {e}") from None
     if "deployment" in data and "flow" not in data:
         raise EvalError(f'{path}: evals name a flow since Modulus 0.23: write flow = "{data["deployment"]}" '
-                        f'(`modulus migrate` does it)')
+                        f'(`modulus migrate` in Modulus 0.32 does it)')
     deployment = data.get("flow")
     if not isinstance(deployment, str) or not deployment:
         raise EvalError(f'{path}: name the flow to run, e.g. flow = "code"')

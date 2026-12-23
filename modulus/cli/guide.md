@@ -1,7 +1,7 @@
 # Using Modulus from an agent
 
 This guide comes from the installed Modulus (`modulus guide` prints it), so it matches that version.
-Check the version with `pip show flyby-modulus` or `modulus --help`, and read `modulus COMMAND --help`
+Check the version with `pip show flyby-modulus`, and read `modulus COMMAND --help`
 for every option.
 
 ## What Modulus is
@@ -24,8 +24,8 @@ Without a `modulus.toml` in the current folder, commands use the home project (`
 `modulus run code`), and Modulus Flow (`modulus flow`), which builds Modulus applications.
 
 Since 0.23 there are no deployments: a flow holds its triggers and replies. A project made for 0.22
-or earlier fails to load with an error naming `modulus migrate`; run `modulus migrate --check`, then
-`modulus migrate`, and fix what `modulus verify` still reports.
+or earlier fails to load with an error saying so. Modulus 0.32 converts it (`modulus migrate`, in
+`pip install 'flyby-modulus<0.33'`); then fix what `modulus verify` still reports.
 
 ## Running work without a terminal
 
@@ -112,7 +112,7 @@ Things that surprise supervisors:
 | `modulus run <flow>` | Serve a flow's triggers (HTTP on their ports, the terminal chat); `--all` for every flow with triggers. |
 | `modulus apply` | Reload running flows from the files on disk without restarting them. |
 | `modulus runs [--all]`, `modulus runs <id> --output-format json` | Kept runs: unfinished ones to resume, or one run's steps, cost and answer. |
-| `modulus resume <id>`, `modulus replay <id>` | Carry on a stopped run; rerun a kept run's request against the current files. |
+| `modulus resume <flow> [id]`, `modulus replay <id>` | Carry on a stopped run; rerun a kept run's request against the current files. |
 | `modulus eval <file> --runs 3` | Run an eval's cases and compare with the last run. |
 | `modulus budget` | This month's spend and cap. |
 | `modulus install <pack>`, `modulus remove <pack>` | Packs of agents, flows and node types. |

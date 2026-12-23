@@ -403,3 +403,19 @@ def test_the_scoreboard_compares_the_newest_runs_of_each_profile(tmp_path):
     assert by["claude"]["cost"] == 0.75 and by["local"]["workarounds"] == 0
     table = format_scoreboard(rows)
     assert table.splitlines()[0].startswith("| Profile") and "| local | 2/2 |" in table and "| claude | 2/2 |" in table
+
+
+@pytest.mark.parametrize("name", ["code.toml", "behaviour.toml"])
+def test_the_repositorys_eval_cases_set_up_files_that_exist(name):
+    """A case whose setup edits a moved file fails before the agent starts: catch that here instead."""
+    import tomllib
+
+    root = Path(__file__).resolve().parent.parent
+    data = tomllib.loads((root / "evals" / name).read_text(encoding="utf-8"))
+    for case in data.get("case", []):
+        for step in case.get("setup", []):
+            if not isinstance(step, dict) or "file" not in step or "old" not in step:
+                continue
+            path = root / step["file"]
+            assert path.is_file(), f"{name} case {case['name']}: {step['file']} doesn't exist"
+            assert step["old"] in path.read_text(encoding="utf-8"), f"{name} case {case['name']}: text not found"

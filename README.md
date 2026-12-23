@@ -112,7 +112,7 @@ On four small tasks in this repository in December 2026, it passed all four for 
 | [The editor](docs/editor.md) | Editing projects as node graphs, the Test pane, shortcuts. |
 | [Command line](docs/cli.md) | Every command and option. |
 
-Upgrading a project from Modulus 0.22 or earlier? Run `modulus migrate --check` to see what would change, then `modulus migrate`.
+Upgrading a project from Modulus 0.22 or earlier? Convert it with Modulus 0.32 first (`pip install 'flyby-modulus<0.33'`, then `modulus migrate`).
 
 ## Contributing
 

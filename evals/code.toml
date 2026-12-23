@@ -11,7 +11,7 @@ CODE_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q -p no:cacheprovider"
 [[case]]
 name = "bug_duration"
 input = "In the terminal chat, an elapsed time of exactly one hour shows as \"60m 0s\" instead of \"1h 0m\". Fix it."
-setup = [{ file = "modulus/core/resources/runtime/terminal.py", old = "    if total < 3600:", new = "    if total <= 3600:" }]
+setup = [{ file = "modulus/core/resources/runtime/terminal/formatting.py", old = "    if total < 3600:", new = "    if total <= 3600:" }]
 check = """PYTHONPATH=. {python} -c "from modulus.core.resources.runtime.terminal import duration as d; assert d(3600)=='1h 0m' and d(3599)=='59m 59s' and d(65)=='1m 5s' and d(7260)=='2h 1m'" """
 
 [[case]]

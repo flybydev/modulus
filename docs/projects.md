@@ -187,4 +187,3 @@ Each node charges its model cost to the month's ledger (`budget/<YYYY-MM>.json` 
 | `evals/` | Eval results |
 | `sessions/` | The last conversation per flow and folder, for `--continue` |
 | `run/` | Running flows' ports and tokens, for Apply and the Test pane (readable only by you) |
-| `migrated/` | Files `modulus migrate` replaced, such as old deployments |

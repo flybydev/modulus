@@ -1159,7 +1159,9 @@ def _sandbox_or_approve(command: str) -> str | None:
     if sandbox_on() and _sandbox_contains(command):
         return None
     policy = _code_approvals()
-    if policy == "allow":
+    # "allow" stops the asking for ordinary commands; dangerous and destructive ones still ask, as they do when
+    # allowed in permissions.toml
+    if policy == "allow" and not (dangerous_reason(command) or destructive_reason(command)):
         return None
     return _approve(command, force_classifier=(policy == "classifier"))
 

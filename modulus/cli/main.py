@@ -196,12 +196,6 @@ def new(name: str = typer.Argument(..., help="The new flow's name"),
 
 
 @app.command()
-def migrate(check: bool = typer.Option(False, "--check", help="Only say what would change")) -> None:
-    """Move a project made for Modulus 0.22 or earlier to 0.23."""
-    commands.migrate(".", check=check)
-
-
-@app.command()
 def verify(flow: str | None = typer.Argument(None, help="Check only the files this flow uses (default: the whole project)"),
            online: bool = typer.Option(False, help="Also check that Ollama servers are reachable and models are pulled")) -> None:
     """Check every agent and flow in the project, or one flow and what it uses."""
@@ -232,12 +226,6 @@ def pack_setup_cmd(name: str = typer.Argument(..., help="Installed pack name")) 
     """Run an installed pack's setup hook (packs/<name>/setup.py)."""
     if not commands.pack_setup(name):
         raise typer.Exit(1)
-
-@app.command()
-def plan() -> None:
-    """[Experimental] Show planned changes to project resources (state tracking is not yet implemented)."""
-    commands.plan()
-
 
 @app.command()
 def flow(setup: bool = typer.Option(False, "--setup", help="Ask the setup questions again: providers, keys and models"),
@@ -357,11 +345,6 @@ def config(
 ) -> None:
     """Edit a flow, the flows it runs and their agents as node graphs in the browser."""
     commands.config(port, open_browser, host, allow_host, deployment, all_)
-
-@app.command()
-def destroy() -> None:
-    commands.destroy()
-
 
 skill_app = typer.Typer(help="Install, list, update and remove skills.")
 app.add_typer(skill_app, name="skill")

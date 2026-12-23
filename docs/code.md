@@ -61,14 +61,14 @@ The conversation, its tasks, and pending watchers or timers are kept on disk for
 
 The first time, `modulus` asks a few questions, and writes the answers to `~/.modulus/modulus.toml`, where you can change them later:
 
-- **Providers**: one or several of Anthropic, Gemini on Vertex AI (your Google Cloud sign-in, no key), the Gemini API and OpenAI. Each tier can use a different one: the lead on Claude and the searching on Gemini, say.
+- **Providers**: one or several of Anthropic, Gemini on Vertex AI (your Google Cloud sign-in, no key), the Gemini API, OpenAI, and models on your own machine: Ollama, or any OpenAI-compatible server such as vLLM, LM Studio or llama.cpp, whose models the setup lists for you to pick. Each tier can use a different one: the lead on Claude and the searching on Gemini, say.
 - **Keys**: where each key is, never the key itself. Point it at an environment variable or a file you already have (a key file, or one variable in a `.env` file), or type the key once, hidden, and it's saved to `~/.modulus/.secrets/`, readable only by you. Each key is checked by listing the provider's models, which costs nothing, and is sent only to its provider.
 - **Models**: one for each tier, with a suggestion for each provider.
 - **Speed and care**: how hard each tier thinks before it acts.
 
 ## How it works
 
-Each request goes through the coder's flow (`flows/code.toml` in your home project):
+Each request goes through the coder's flow (`flows/coding.toml` in your home project):
 
 ```
 request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────────────────────────────────────▶ answer
@@ -110,7 +110,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `list_files` | Files by glob pattern, skipping what git ignores. |
 | `edit_file`, `multi_edit` | Exact text replacement, one change or several to one file (all or none). A file must be read before it's changed, and read again if something else changed it. |
 | `write_file` | Creates a file, or replaces one it has read. |
-| `run_command` | A shell command in the workspace, stoppable with Ctrl+C. With `background = true`, it starts something that keeps running, like a dev server, and returns at once, logging its whole output to a file. Long output is cut in the middle for the model and saved whole to a file it can read or search. It refuses `nohup`, a trailing `&` (unless the command ends with `wait`) and a `sleep` of 10 seconds or more, and says to use `background = true` instead; and it refuses to write workspace files through a `cat` or `tee` here-document or a Python program on stdin, and says to use the edit tools. |
+| `run_command` | A shell command in the workspace, stoppable with Ctrl+C. With `background = true`, it starts something that keeps running, like a dev server, and returns at once, logging its whole output to a file. Long output is cut in the middle for the model and saved whole to a file it can read or search. It refuses `nohup`, `setsid`, `disown`, a trailing `&` (unless the command ends with `wait`) and a `sleep` of 10 seconds or more, and says to use `background = true` instead; and it refuses to write workspace files through a `cat` or `tee` here-document or a Python program on stdin, and says to use the edit tools. |
 | `checkpoint`, `undo_to_checkpoint` | Marks a point in the request, then puts back every file changed since it (the agent's own edits and its commands' changes), for abandoning an attempt; with no name, back to the start of the request. The person's `/undo` still covers the whole request. |
 | `read_process`, `list_processes`, `stop_process`, `schedule_wakeup`, `start_task`, `notify_person` | What a background command printed since the last look; the background commands running, with their log files; stopping one and everything it started; scheduling an automatic `[automatic]` wake-up after a delay (with optional `every` for recurring timers; `run_command` also accepts `background=true, notify=true` for exit wake-ups and `notify_on="<regex>"` with `notify_cooldown` for live output matches); opening a separate background task without stealing focus (`start_task`); or sending a desktop/terminal notification (`notify_person`). Automatic turns are capped (`AUTO_MAX_TURNS_PER_HOUR`, `AUTO_MAX_COST`, `MAX_AGENT_TASKS`) and governed by `UNATTENDED_APPROVAL_POLICY` (`"deny"` or `"classifier"`). Use `/watchers` to inspect or cancel them; see [Running: background watching](running.md#background-watching-and-automatic-wake-ups). |
 | `list_sessions`, `send_to_session` | Lists live local Modulus sessions and sends a message to another session over a local Unix socket (asking approval the first time per target session). |
@@ -125,7 +125,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `web_fetch` | A page on the public web (documentation, a changelog, an issue) as text, under its title. |
 | `load_skill` | A skill's instructions, when a request matches one: see below. |
 
-**Skills.** Repeatable procedures (how this repository cuts a release, writes a migration, deploys) can live as skills: a folder with a `SKILL.md` of instructions, in the repository's `.modulus/skills/` (or `.claude/skills/`, so Claude Code skills work as they are) or in `~/.modulus/skills/` for every repository. The coder sees only each skill's name and description, and loads the instructions when a request needs them, so a skill costs nothing on the requests that don't. Ask it to write one ("make a skill for how we release"): the home project comes with a `new-skill` skill that tells it how. See [Agents: skills](agents.md#skills).
+**Skills.** Repeatable procedures (how this repository cuts a release, writes a migration, deploys) can live as skills: a folder with a `SKILL.md` of instructions, in the repository's `.modulus/skills/` (or `.claude/skills/`, so Claude Code skills work as they are) or for every repository in `~/.modulus/skills/`, `~/.agents/skills/` or `~/.claude/skills/`. The coder sees only each skill's name and description, and loads the instructions when a request needs them, so a skill costs nothing on the requests that don't. Ask it to write one ("make a skill for how we release"): the home project comes with a `new-skill` skill that tells it how. See [Agents: skills](agents.md#skills).
 
 **Commits.** When you ask it to commit, it loads the home project's `commit` skill: it reads the diff and the repository's recent messages, stages only the files it changed (never your unrelated work), and writes an imperative subject of at most 72 characters with a wrapped body that says why. Modulus adds a `Co-authored-by: Modulus <modulus@flybyrobotics.com>` trailer. You stay the author and the committer, and Modulus shows as a co-author (`COMMIT_COAUTHOR` in `modulus.toml` changes it; `""` turns it off).
 
@@ -166,7 +166,7 @@ The price of a coding request is mostly its prompt (everything read so far, rese
 - **Fewer turns.** Read-only tool calls asked for in one turn run at the same time, independent edits go in one turn, and the tests run once after a change (and on the old snapshot only when something fails).
 - **Lighter questions.** The agents that answer questions and search get a pointer to the repository's guide rather than the guide itself, and read it only when a question needs it: a simple question costs about a third of what a change does per model call. The chat history each request replays is capped (`max_history_chars`), so a long chat doesn't make every request dearer.
 - **Shorter prompts.** Older tool results are cleared once a request's prompt reaches its limit (`compact_at`), and the work is summarized by the cheap tier if that's not enough.
-- **Budgets.** Each request may spend $5 (`max_cost` in `flows/code.toml`); `/budget` changes it for a chat. A helper agent's spending counts toward the lead's. At a limit it asks whether to raise it.
+- **Budgets.** Each request may spend $5 (`max_cost` in `flows/coding.toml`); `/budget` changes it for a chat. A helper agent's spending counts toward the lead's. At a limit it asks whether to raise it.
 
 Measured on this repository in December 2026 (Gemini 4 on Vertex AI, the default tiers), against Claude Code on the same four tasks, each in a fresh clone and graded by hidden checks: a planted bug, a new command-line option with a test, a formatting fix with tests, and a question about the code.
 
@@ -175,7 +175,7 @@ Measured on this repository in December 2026 (Gemini 4 on Vertex AI, the default
 | `modulus` | 4/4 | 3m 27s | $0.19 |
 | Claude Code | 4/4 | 4m 15s | $1.37 |
 
-The tasks are in [`evals/code.toml`](../evals/code.toml), so you can measure it yourself, on your models, after any change: `modulus eval evals/code.toml`.
+The tasks are the first four cases in [`evals/code.toml`](../evals/code.toml) (`bug_duration`, `verify_quiet`, `money_negative`, `question_safe`); the file has grown more since. Measure it yourself, on your models, after any change: `modulus eval evals/code.toml`.
 
 ## Settings
 
@@ -183,14 +183,18 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 
 | Setting | |
 | --- | --- |
-| `PROVIDER_STRONG`, `PROVIDER_MID`, `PROVIDER_CHEAP` | The provider for each tier (`anthropic`, `vertex`, `gemini`, `openai`). `PROVIDER` is the default for all three. `PROVIDER_QUICK` is the quick agent's (the cheap tier's unless set). |
+| `PROVIDER_STRONG`, `PROVIDER_MID`, `PROVIDER_CHEAP` | The provider for each tier (`anthropic`, `vertex`, `gemini`, `openai`, `ollama`, `vllm`). `PROVIDER` is the default for all three. `PROVIDER_QUICK` is the quick agent's (the cheap tier's unless set). |
 | `MODEL_STRONG`, `MODEL_MID`, `MODEL_CHEAP` | The model for each tier. `MODEL_QUICK` is the quick agent's (the cheap tier's unless set). |
 | `EFFORT_STRONG`, `EFFORT_MID`, `EFFORT_CHEAP` | How hard each tier thinks: `low`, `medium` or `high` (empty: the model's default). `EFFORT_MID` is the main speed control, since most of the time goes to the lead. |
 | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` | Where each key is: `@env:NAME`, `@file:path` or `@file:path#NAME`. Empty: the provider's usual environment variable. |
 | `GCP_PROJECT`, `GCP_LOCATION` | For Vertex AI. |
+| `PROVIDER_BASE_URL` | The server address for a local or self-hosted provider (Ollama, vLLM and other OpenAI-compatible servers). `PROVIDER_BASE_URL_STRONG`, `_MID`, `_CHEAP` and `_QUICK` set one tier's, so a profile can run one tier locally and the others on a hosted provider. |
 | `TEST_COMMAND` | How to run the repository's tests (empty: found from its files). |
+| `TEST_BASELINE` | `true` (default): when tests fail after a change, run them on the files from before it too, so only failures the change caused count. `false`: every failure counts. |
 | `CHECK_COMMANDS` | Static-check commands run before tests on changed files (empty: detected from project configs such as `ruff`, `pyright`, `mypy`, `tsc`, `eslint`; `CODE_CHECK_COMMANDS` overrides it). |
 | `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests and docs not counted; `0` never), and how many times per request (1). |
+| `CODE_APPROVALS` | How `run_command` gets approval: `ask` (default) asks you; `classifier` has a cheap-tier model judge each command; `allow` runs ordinary commands without asking. Dangerous and destructive commands, and secret files, still ask in every mode. |
+| `UNATTENDED_APPROVAL_POLICY` | What happens to a command needing approval when no one is watching: `deny` (default) or `classifier`. See [Running](running.md). |
 | `WEB_FETCH` | `ask` (once per site), `allow` or `off`. |
 | `SANDBOX` | `on` to run commands in the operating system's sandbox, without asking about the ones it contains. |
 | `SANDBOX_NETWORK` | `off` to keep sandboxed commands from reaching other machines (default `on`). |
@@ -202,6 +206,6 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 
 ## Making it yours
 
-The code agent is files in `~/.modulus`: `agents/code*.toml`, `flows/coding.toml` (the work), `flows/code.toml` (a terminal chat that runs `coding` and answers), `functions/code.py` (its tools and the flow nodes that run without a model) and `prompts/code*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a node to the flow; `modulus config code` opens it all as node graphs. A newer Modulus updates these files itself when `modulus` starts: a file you haven't changed is replaced, one you changed gets the new version's changes merged in, and when the two collide yours is kept and the new one saved beside it as `<file>.new`. Nothing changes while another session uses the home project. `modulus update` replaces them all with this version's, keeping your `modulus.toml`.
+The code agent is files in `~/.modulus`: `agents/code*.toml`, `flows/coding.toml` (the work), `flows/code.toml` (a terminal chat that runs `coding` and answers), `functions/code.py` and `functions/code_tools/` (its tools and the flow nodes that run without a model) and `prompts/code*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a node to the flow; `modulus config code` opens it all as node graphs. A newer Modulus updates these files itself when `modulus` starts: a file you haven't changed is replaced, one you changed gets the new version's changes merged in, and when the two collide yours is kept and the new one saved beside it as `<file>.new`. Nothing changes while another session uses the home project. `modulus update` replaces them all with this version's, keeping your `modulus.toml`.
 
 To judge a change, run the eval before and after: `modulus eval evals/code.toml --runs 3` prints pass rate, time and cost per task, compared with the last run.

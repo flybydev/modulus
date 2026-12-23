@@ -400,19 +400,3 @@ def update_table(text: str, section: str, values: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def rename_tables(text: str, old: str, new: str) -> str:
-    """
-    Rename every table whose header starts with `old` ([old.x], [old.x.y], [[old.x]]) to start with
-    `new` instead, leaving everything else as it is (`modulus migrate`: [step.x] is now [node.x]).
-    """
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        double = stripped.startswith("[[")
-        path = _header_path(stripped[1:-1]) if double and stripped.endswith("]]") else _header_path(line)
-        if path and path[0] == old:
-            indent = line[:len(line) - len(line.lstrip())]
-            header = header_text([new] + path[1:])
-            comment = line.split("]", 2 if double else 1)[-1] if "#" in line.split("]")[-1] else ""
-            lines[i] = indent + ("[" + header + "]" if double else header) + comment
-    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")

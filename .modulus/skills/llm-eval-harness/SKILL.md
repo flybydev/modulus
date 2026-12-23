@@ -71,6 +71,3 @@ Short markdown in `eval/report.md`:
 - Holdout result (final run only)
 - Limitations: set size, judge agreement, anything not measured
 - Recommendation: ship, revise, or revert
-
-## Applying this to ARC-style benchmarks
-When the benchmark itself is the scorer (for example ARC WRFM-Ops), skip Steps 2 and 3. Use the benchmark's per-task score as the metric, build a fixed list of dev spec IDs as the "golden set", and use `agent-failure-triage` for the per-case analysis. Keep a few spec IDs untouched as a holdout until the final check.

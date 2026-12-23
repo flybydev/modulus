@@ -1874,6 +1874,24 @@ def test_with_the_sandbox_on_only_commands_it_cant_contain_ask(repo, monkeypatch
     assert bool(asked) is asks
 
 
+@pytest.mark.parametrize("command, asks", [
+    ("make -j8", False),
+    ("curl -s https://example.com", False),
+    ("rm -rf build", True),                             # destructive: allow doesn't cover it
+    ("git push --force origin main", True),             # dangerous
+])
+def test_code_approvals_allow_still_asks_for_destructive_commands(repo, monkeypatch, command, asks):
+    from code_tools import shell, state
+
+    settings = {"CODE_APPROVALS": "allow"}
+    monkeypatch.setattr(state, "_var", lambda name: settings.get(name))
+    monkeypatch.setattr(shell, "_var", lambda name: settings.get(name))
+    asked = []
+    with asking(lambda q, c: asked.append(q) or "no"):
+        shell._sandbox_or_approve(command)
+    assert bool(asked) is asks
+
+
 def test_the_sandbox_can_cut_the_network_but_keeps_localhost(repo, monkeypatch):
     from code_tools import state
 

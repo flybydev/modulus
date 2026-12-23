@@ -141,7 +141,7 @@ Without a fallback, the same errors are retried on the same model, after waiting
 
 ## What it costs
 
-Every model call is priced, for models whose price Modulus knows. Claude's prices are built in. Others come from `[prices]` in `modulus.toml`, in dollars per million tokens (the home project lists Gemini's), or from `price_input` and `price_output` on an `[llm]` block:
+Every model call is priced, for models whose price Modulus knows. Claude's prices are built in. Others come from `[prices]` in `modulus.toml`, in dollars per million tokens (the home project lists Gemini's), or from `price_input`, `price_output`, `price_cached_input` and `price_cache_write` on an `[llm]` block:
 
 ```toml
 # modulus.toml

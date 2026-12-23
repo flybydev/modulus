@@ -360,8 +360,8 @@ class TomlParser:
             elif section == "step":
                 # Flow files before 0.23 called their nodes steps
                 first = next(iter(blocks), "<name>") if isinstance(blocks, dict) else "<name>"
-                raise ValueError(f"[step.{first}] blocks are now [node.{first}] (Modulus 0.23): run "
-                                 f"`modulus migrate`")
+                raise ValueError(f"[step.{first}] blocks are now [node.{first}] (Modulus 0.23): convert "
+                                 f"the project with `modulus migrate` from Modulus 0.32 (pip install 'flyby-modulus<0.33')")
             elif section != "flow":
                 _warn_unknown(section, ("flow", "node"), path)
 

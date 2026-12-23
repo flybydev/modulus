@@ -7,16 +7,13 @@ from .attach import answer_question, attach, events, send, start, stop
 from .budget import budget
 from .code import code
 from .config import config
-from .destroy import destroy
 from .eval import eval_command, eval_scoreboard
 from .flow import flow
 from .guide import guide
 from .init import create_example, init_home
 from .insights import insights
-from .migrate import migrate
 from .new import new_flow
 from .packs import install, pack_setup, remove
-from .plan import plan
 from .run import run
 from .runs import replay, resume, runs
 from .show import show
@@ -33,7 +30,6 @@ __all__ = [
     "budget",
     "code",
     "config",
-    "destroy",
     "eval_command",
     "eval_scoreboard",
     "events",
@@ -45,7 +41,6 @@ __all__ = [
     "install",
     "new_flow",
     "pack_setup",
-    "plan",
     "remove",
     "replay",
     "resume",
@@ -60,5 +55,4 @@ __all__ = [
     "skill_verify",
     "update",
     "verify",
-    "migrate",
 ]

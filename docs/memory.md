@@ -99,4 +99,4 @@ The chat page, `api.request` triggers with `trace = true`, and run history show 
 ]
 ```
 
-[`examples/memory`](../examples/memory) uses all of these together: a field assistant with conversation memory, a read-only field guide loaded from `docs/`, and notes kept between conversations. In Docker, mount a volume at the memory folder (for that example, `-v modulus-memory:/app/examples/memory/.modulus`), or saved notes are lost when the container is removed.
+[`examples/memory`](../examples/memory) uses all of these together: a field assistant with conversation memory, a read-only field guide loaded from `docs/`, and notes kept between conversations.

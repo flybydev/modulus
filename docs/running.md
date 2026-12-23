@@ -63,6 +63,11 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `/watchers` | List active background notify watchers, scheduled wake-ups (with time left), and agent-started monitor tasks across the chat; `/watchers stop <id>` cancels one and `/watchers stop all` cancels all. |
 | `/dashboard` | Open a fullscreen TUI dashboard showing machine stats (CPU, GPU when available, RAM, disk, battery when present, network), live sparkline graphs over time (CPU, GPU, battery, network RX/TX), configured providers/models with pricing and session cost, and all active agents, subagents, and tasks. Use arrow keys and Enter to open a task or agent's live view, `x` to stop a running task, `d` to dismiss a finished one, and `Esc` or `q` to return. |
 | `/new` | A new conversation for the focused task: agents with conversation memory forget this one. |
+| `/diff` | What the focused task's last request changed, file by file, whether it was merged or not. |
+| `/context` | What fills each agent's context before a request's own work: system prompt, tool definitions and conversation, estimated in tokens. |
+| `/btw` | Ask a quick side question in the background, without interrupting or adding to this conversation. |
+| `/hooks` | List lifecycle hooks (`hooks.toml` and `.modulus/hooks.toml`), where each comes from and whether it's approved. |
+| `/profile` | List the `[profile.<name>]` blocks in `modulus.toml`, or switch to one (`/profile <name>`, `/profile default`); refused while a task is running. |
 | `/help`, `/quit` | |
 
 ### Tasks
@@ -83,7 +88,7 @@ The chat follows the agents: each one's steps, tool calls (with the first and la
 
 In an interactive terminal chat, agents can arm background watchers, end their reply, and be woken automatically when something finishes or a timer fires:
 
-The code agent's `run_command` steers long work here. It refuses to run `nohup`, `setsid`, a trailing `&` (unless the command ends with `wait`, which runs several commands at once and waits for them), and `sleep` of 10 seconds or more, and its answer names the tool to use instead. Commands inside `ssh` are left alone, since a job on another machine may need `nohup`. A background command's whole output is logged to a file (in a `modulus-output-<uid>` folder under the system's temporary folder), and `list_processes` shows each command with its log. When a background command starts on a machine that is already busy (load near the number of cores, or little memory free), its result says so, with the agent's other running commands, so it can wait rather than pile on. Output too long for the model is cut in the middle and saved whole in the same folder; the agent can `read_file` or `search` these files, though they're outside the workspace.
+The code agent's `run_command` steers long work here. It refuses to run `nohup`, `setsid`, `disown`, a trailing `&` (unless the command ends with `wait`, which runs several commands at once and waits for them), and `sleep` of 10 seconds or more, and its answer names the tool to use instead. Commands inside `ssh` are left alone, since a job on another machine may need `nohup`. A background command's whole output is logged to a file (in a `modulus-output-<uid>` folder under the system's temporary folder), and `list_processes` shows each command with its log. When a background command starts on a machine that is already busy (load near the number of cores, or little memory free), its result says so, with the agent's other running commands, so it can wait rather than pile on. Output too long for the model is cut in the middle and saved whole in the same folder; the agent can `read_file` or `search` these files, though they're outside the workspace.
 
 - **`run_command(background=true, notify=true)`**: starts a background process and delivers an `[automatic]` wake-up with the exit code and last 30 lines of output when it exits.
 - **`run_command(background=true, notify_on="<regex>", notify_cooldown=30)`**: wakes the task with an `[automatic]` message whenever a new output line matches the regex while the process keeps running. Matches within `notify_cooldown` seconds (default `30`) are batched into one delivery with up to 2 lines of context per match. Both `notify=true` and `notify_on` can be set together, and `/watchers` shows the pattern and match count.
@@ -126,7 +131,7 @@ The code agent can also exchange messages with Claude Code sessions running on t
 
 ### Attaching to a running session
 
-`modulus attach` lists live sessions and lets you pick one; `modulus attach <session id or prefix>` attaches directly. The view is read-only in this version: it shows the task list and the selected task's transcript updating live, `tab` / `shift+tab` (or the arrow keys) switch tasks, and `ctrl+c` or `ctrl+d` detach. Detaching never affects the session. Several clients can attach at once; a client that can't keep up is dropped rather than slowing the session, and when the session ends attached clients are told and closed.
+`modulus attach` lists live sessions and lets you pick one; `modulus attach <session id or prefix>` attaches directly. It shows the task list and the selected task's transcript updating live. You can send requests and the chat's session commands, and answer its questions and approvals: input typed there counts as the person's own. `modulus attach --read-only` only watches. `tab` / `shift+tab` (or left and right) switch tasks, and `ctrl+c` or `ctrl+d` detach. Detaching never affects the session. Several clients can attach at once; a client that can't keep up is dropped rather than slowing the session, and when the session ends attached clients are told and closed.
 
 It uses the same owner-only socket as the session bus (messages from a client are limited to 32 KB), so there is no network listener. To watch a session on another machine, run `modulus attach` on that machine, for example `ssh host modulus attach` (add `-t`) or in a Rex pane connected to it.
 
@@ -136,14 +141,14 @@ When a tool asks a question, the status line pauses and the question is shown wi
 
 `modulus events`, `modulus answer` and `modulus send` are `modulus attach` for programs, such as another agent supervising a chat. They use the same socket, so they work only on the machine running the session.
 
-`modulus events [session]` prints the session's events as JSON lines until the session ends, then exits with code 0 (1 if it was dropped for not keeping up). Without a session it picks the only live one. `--output FILE` appends the lines to a file instead, `--list` prints the live sessions (id, flow, folder, pid, tasks) and exits, and `--transcripts` keeps the ANSI transcripts that the first line otherwise leaves out. The lines are:
+`modulus events [session]` prints the session's events as JSON lines until the session ends, then exits with code 0 (1 if it was dropped for not keeping up). Without a session it picks the only live one, or the only one started in this folder. `--output FILE` appends the lines to a file instead, `--list` prints the live sessions (id, flow, folder, pid, tasks) and exits, and `--transcripts` keeps the ANSI transcripts that the first line otherwise leaves out. The lines are:
 
 | `type` | When | Fields |
 | --- | --- | --- |
 | `snapshot` | First line | `session_id`, `deployment` (the flow), `folder`, `tasks`, `focused`, `questions` (the pending ones) |
 | `event` | Progress from the task's agents and flow | `task`, `event`: the same events the chat shows, such as `turn`, `tool` (with `name` and `arguments`; `tool` and `tool_done` lines also say who: `task_title`, `agent`, `role`, `helper_task`, `caller`), `turn_done` (tokens, `context`, `cost`), `step`, `warning` and `error` |
 | `line` | Something printed in a task's transcript | `task`, `text` (ANSI) |
-| `question` | A tool asks the person | `id`, `task_id`, `task_title`, `question`, `choices`, `kind` (`approval` for yes or no permission questions, else `question`), who asks (`agent`, `role`: the flow step or the tool it was called by, and for a helper `helper_task` and `caller`), and for a command that deletes, kills or overwrites something `destructive` (true) with `danger` (why) |
+| `question` | A tool asks the person | `id`, `task_id`, `task_title`, `question` (in full), `summary` (one line, for listing), `choices`, `kind` (`approval` for yes or no permission questions, else `question`), who asks (`agent`, `role`: the flow step or the tool it was called by, and for a helper `helper_task` and `caller`), and for a command that deletes, kills or overwrites something `destructive` (true) with `danger` (why) |
 | `question_answered` | The question was answered or withdrawn | `id` |
 | `notification` | The agent called `notify_person` | `text`, `urgency` (`normal` or `high`) |
 | `task_done` | A request ended | `task`, `status` (`done`, `error` or `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds), `questions` (questions and approvals put to the person) |
@@ -265,7 +270,7 @@ CODE_TEST_COMMAND = "PYTHONPATH=. {python} -m pytest -q"
 [[case]]
 name = "bug_duration"
 input = "An elapsed time of exactly one hour shows as \"60m 0s\" instead of \"1h 0m\". Fix it."
-setup = [{ file = "modulus/core/resources/runtime/terminal.py", old = "if total < 3600:", new = "if total <= 3600:" }]
+setup = [{ file = "modulus/core/resources/runtime/terminal/formatting.py", old = "if total < 3600:", new = "if total <= 3600:" }]
 check = "PYTHONPATH=. {python} -c 'from modulus.core.resources.runtime.terminal import duration; assert duration(3600) == \"1h 0m\"'"
 
 [[case]]
@@ -299,4 +304,4 @@ With `workspace = "clone"`, each case runs in a fresh clone of the git repositor
 | `--no-compare` | Don't compare. |
 | `--output-format json` | Everything, answers and diffs included. |
 
-Results are saved to `.modulus/evals/<eval>/`, and each case's run id points into [run history](#run-history) for the full trace. An eval runs real models and costs money; this repository's `evals/code.toml` costs about $0.20 a run on the default Gemini tiers.
+Results are saved to `.modulus/evals/<eval>/`, and each case's run id points into [run history](#run-history) for the full trace. An eval runs real models and costs money; this repository's `evals/code.toml` cost about $0.20 a run on the default Gemini tiers when it had four cases, and costs more now that it has ten. A model on your own machine runs it for nothing.

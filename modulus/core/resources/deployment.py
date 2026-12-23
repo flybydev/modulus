@@ -157,9 +157,6 @@ class Deployment:
     def source_nodes(self) -> list[NodeConfig]:
         return [n for n in self.nodes_of("node") if (nt := self._node_type(n)) is not None and nt.kind == "trigger"]
 
-    def sink_nodes(self) -> list[NodeConfig]:
-        return [n for n in self.nodes_of("node") if (nt := self._node_type(n)) is not None and nt.kind == "reply"]
-
     @property
     def serves_http(self) -> bool:
         return bool(self.nodes_of(*SERVER_NODES)) or bool(self.source_nodes())

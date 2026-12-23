@@ -42,8 +42,6 @@ LICENSE_ALLOWLIST: dict[str, str] = {
     "modulus/core/resources/__init__.py": "empty package marker",
     "modulus/editor/__init__.py": "empty package marker",
     "tests/__init__.py": "empty package marker",
-    ".modulus/skills/agent-ready/assets/quality-gate-test-template.sh": "third-party installed skill asset",
-    ".modulus/skills/codebase-readiness/scripts/recon.sh": "third-party installed skill asset",
 }
 
 # Paths allowed to contain emoji characters (e.g. third-party skills or emoji test fixtures).
