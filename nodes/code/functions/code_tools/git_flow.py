@@ -1329,7 +1329,7 @@ def merge(text: str, ctx) -> str:
     Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
     origin branch. Returns JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer".
     """
-    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
     from modulus.core.resources.flow import merge_flow_branch
 
     if ctx is not None and ctx.step == "merge_quick":
@@ -1351,7 +1351,9 @@ def merge(text: str, ctx) -> str:
 
     root = workspace()
     status = _run(["git", "status", "--porcelain"], 30)[1].strip()
-    ahead_out = _run(["git", "rev-list", "--count", f"{orig_br}..HEAD"], 10)[1].strip()
+    # Started from a snapshot of the person's uncommitted files: the snapshot isn't the change
+    base = ORIGIN_BASE.get()
+    ahead_out = _run(["git", "rev-list", "--count", f"{base or orig_br}..HEAD"], 10)[1].strip()
     has_commits = ahead_out.isdigit() and int(ahead_out) > 0
     if not status and not has_commits:
         return json.dumps({"verdict": "nothing", "answer": answer})
@@ -1408,7 +1410,7 @@ def merge(text: str, ctx) -> str:
     if branch == orig_br:
         return json.dumps({"verdict": "nothing", "answer": answer})
 
-    ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged)
+    ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged, base=base)
     if not ok:
         return json.dumps({
             "verdict": "fix",
@@ -1419,7 +1421,7 @@ def merge(text: str, ctx) -> str:
             "branch": branch,
             "reason": msg,
         })
-    merged_line = f"Merged {branch} into {orig_br}."
+    merged_line = msg if msg.startswith("Applied") else f"Merged {branch} into {orig_br}."
     merged_answer = f"{answer}\n\n{merged_line}" if answer else merged_line
     return json.dumps({"verdict": "merged", "answer": merged_answer})
 
@@ -1476,7 +1478,7 @@ def merge_to_origin() -> str:
     Serializes merges across concurrent sessions and /parallel tasks, and safely stashes/restores
     uncommitted changes in the origin checkout. Commit your tested changes on the flow branch first.
     """
-    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
     from modulus.core.resources.flow import merge_flow_branch
 
     orig_ws = ORIGIN_WORKSPACE.get()
@@ -1499,5 +1501,6 @@ def merge_to_origin() -> str:
         code, out = _run(["git", "checkout", "-b", branch], 30)
         if code != 0:
             return f"Could not put the detached HEAD on a branch: {out.strip()}"
-    ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(workspace()), verify=_verify_merged)
+    ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(workspace()), verify=_verify_merged,
+                                base=ORIGIN_BASE.get())
     return msg if ok else f"Merge failed: {msg}"

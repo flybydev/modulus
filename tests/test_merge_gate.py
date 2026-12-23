@@ -357,12 +357,65 @@ def test_uncommitted_work_of_a_killed_request_is_checked_before_it_is_merged(gat
     assert _git(repo, "show", "modulus/coding-dead:tests/test_x.py") == FAILING_TEST.strip()
 
 
-def test_uncommitted_files_the_worktree_doesnt_have_are_announced(gated, repo):
+def test_uncommitted_files_are_in_the_worktree_and_announced(gated, repo):
     script, agents = gated
     (repo / "wip.py").write_text("x = 1\n")
+    seen = []
     events = []
-    script(code=["Nothing to do"]).run("@task look", session_id="s", on_event=events.append)
+    look = tool_call("read_file", path="wip.py")
+    script(code=[look, lambda: seen.append((Path(WORKSPACE_OVERRIDE.get() or "") / "wip.py").read_text()) or "x is 1"]
+           ).run("@task look", session_id="s", on_event=events.append)
     warnings = [e["text"] for e in events if e["event"] == "warning"]
-    assert any("1 uncommitted file is not in this worktree" in w and "wip.py" in w for w in warnings), warnings
-    assert "wip.py" in str(agents["code"].llm.messages[0]) + str(agents["code"].llm.systems[0])
+    assert any("1 uncommitted file" in w and "wip.py" in w and "includes" in w for w in warnings), warnings
+    # The agent sees the person's working tree as it is, and the person's file is left alone
+    assert seen == ["x = 1\n"]
     assert (repo / "wip.py").read_text() == "x = 1\n"
+    assert _flow_branches(repo) == []
+
+
+def test_a_change_to_uncommitted_files_lands_in_the_working_tree_uncommitted(gated, repo):
+    script, _ = gated
+    (repo / "ledger").mkdir()
+    (repo / "ledger" / "core.py").write_text("def compute_total(a):\n    return sum(a)\n")
+    before = _git(repo, "rev-parse", "HEAD")
+    events = []
+    renamed = "def sum_amounts(a):\n    return sum(a)\n"
+    result = script(code=[tool_call("read_file", path="ledger/core.py"),
+                          tool_call("write_file", path="ledger/core.py", content=renamed), "Renamed it"],
+                    code_review=["No problems found\n\nROUTE: approved"]
+                    ).run("@task rename compute_total", session_id="s", on_event=events.append)
+    # It builds on a file no commit has: applied to the working tree, for the person to commit with their own work
+    assert (repo / "ledger" / "core.py").read_text() == renamed, result.output
+    assert _git(repo, "rev-parse", "HEAD") == before
+    assert "ledger/" in _git(repo, "status", "--porcelain")
+    assert "working tree" in result.output and "uncommitted" in result.output
+    assert _flow_branches(repo) == []
+
+
+def test_a_change_that_doesnt_need_uncommitted_files_is_committed_without_them(gated, repo):
+    script, _ = gated
+    (repo / "notes.txt").write_text("my own notes\n")
+    (repo / "pkg" / "__init__.py").write_text("# edited, not committed\n")
+    script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 2\n"), "Added g"],
+           ).run("@task add g", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 2\n"
+    # The person's uncommitted work isn't in the commit, and is still there, as it was
+    assert _on_origin(repo, "notes.txt") is None
+    assert (repo / "notes.txt").read_text() == "my own notes\n"
+    assert (repo / "pkg" / "__init__.py").read_text() == "# edited, not committed\n"
+    assert "pkg/__init__.py" not in _git(repo, "show", "--name-only", "--format=", "HEAD")
+    assert _flow_branches(repo) == []
+
+
+def test_a_change_that_only_works_with_uncommitted_files_is_not_committed_without_them(gated, repo):
+    script, _ = gated
+    (repo / "pkg" / "helper.py").write_text("def five():\n    return 5\n")
+    before = _git(repo, "rev-parse", "HEAD")
+    test = "from pkg.helper import five\n\n\ndef test_five():\n    assert five() == 5\n"
+    result = script(code=[tool_call("write_file", path="tests/test_five.py", content=test), "Added a test"],
+                    ).run("@task test five()", session_id="s")
+    # Committed alone, the new test would fail: pkg/helper.py is only in the person's working tree
+    assert _git(repo, "rev-parse", "HEAD") == before, result.output
+    assert (repo / "tests" / "test_five.py").read_text() == test
+    assert "uncommitted" in result.output
+    assert _flow_branches(repo) == []

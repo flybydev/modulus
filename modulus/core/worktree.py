@@ -114,6 +114,56 @@ def _check_merged_result(origin_workspace: str, head: str, branch: str, verify) 
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
+                  verify: Callable[[str, list[str]], str | None] | None) -> tuple[str | None, str | None]:
+    """
+    The commits on `branch` after `base` (a snapshot of the person's uncommitted files), replayed onto `head`
+    without the snapshot, in a throwaway worktree: (the new tip, None) when they apply there and `verify` finds
+    nothing wrong, else (None, why). Nothing the person has is touched.
+    """
+    def git(*args, cwd=origin_workspace):
+        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
+
+    commits = git("rev-list", "--reverse", f"{base}..{branch}").stdout.split()
+    if not commits:
+        return head, None
+    scratch = tempfile.mkdtemp(prefix="modulus-replay-")
+    path = str(Path(scratch) / "tree")
+    try:
+        if git("worktree", "add", "--detach", path, head).returncode != 0:
+            return None, "couldn't make a worktree to replay the change in"
+        picked = git("-c", "user.name=modulus", "-c", "user.email=modulus@localhost",
+                     "cherry-pick", "--allow-empty", "--keep-redundant-commits", *commits, cwd=path)
+        if picked.returncode != 0:
+            git("cherry-pick", "--abort", cwd=path)
+            return None, "it changes files that only your uncommitted work has"
+        tip = git("rev-parse", "HEAD", cwd=path).stdout.strip()
+        if verify is not None:
+            changed = [c for c in git("diff", "--name-only", head, tip, cwd=path).stdout.split("\n") if c]
+            try:
+                problem = verify(path, changed)
+            except Exception as exc:
+                problem = f"the check couldn't run: {exc}"
+            if problem:
+                return None, f"without your uncommitted files it fails: {problem}"
+        return tip, None
+    finally:
+        git("worktree", "remove", "--force", path)
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _apply_to_working_tree(origin_workspace: str, branch: str, base: str) -> str | None:
+    """Apply the change on `branch` after `base` to the person's working tree, uncommitted: git's error, or None."""
+    diff = subprocess.run(["git", "-C", origin_workspace, "diff", "--binary", base, branch], capture_output=True)
+    if diff.returncode != 0:
+        return diff.stderr.decode(errors="replace").strip() or "git diff failed"
+    if not diff.stdout.strip():
+        return None
+    applied = subprocess.run(["git", "-C", origin_workspace, "apply", "--whitespace=nowarn", "-"],
+                             input=diff.stdout, capture_output=True)
+    return None if applied.returncode == 0 else (applied.stderr.decode(errors="replace").strip() or "git apply failed")
+
+
 def merge_flow_branch(
     origin_workspace: str,
     origin_branch: str,
@@ -121,6 +171,7 @@ def merge_flow_branch(
     worktree: str | None = None,
     delete_branch: bool = True,
     verify: Callable[[str, list[str]], str | None] | None = None,
+    base: str | None = None,
 ) -> tuple[bool, str]:
     """
     Safely merge an isolated flow branch back into `origin_branch` in `origin_workspace`.
@@ -132,6 +183,11 @@ def merge_flow_branch(
     deletes `branch` after a successful merge. When `verify(origin_workspace, changed_files)` is given
     and the origin branch moved since `branch` forked from it, it runs on the merged result in a
     scratch worktree first; if it returns a problem, nothing is merged and `branch` is kept.
+
+    With `base` (the branch started from a snapshot of the person's uncommitted files, see _flow_worktree), only
+    the work after it lands. Replayed onto the origin branch without the snapshot, and passing `verify` there, it
+    is merged like any change; when it needs those files, it's applied to the person's working tree, uncommitted,
+    for them to commit with their own work.
     """
     with _git_merge_lock(origin_workspace):
         cur = subprocess.run(
@@ -152,7 +208,25 @@ def merge_flow_branch(
         )
         pre_merge_head = head.stdout.strip() if head.returncode == 0 else ""
 
-        if verify is not None and pre_merge_head:
+        target = branch
+        if base and pre_merge_head:
+            tip, why = _replay_after(origin_workspace, pre_merge_head, branch, base, verify)
+            if tip is None:
+                files = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", base, branch],
+                                       capture_output=True, text=True).stdout.split()
+                error = _apply_to_working_tree(origin_workspace, branch, base)
+                if error:
+                    return (False, f"The change needs your uncommitted files ({why}), and applying it to your "
+                                   f"working tree failed: {error}. Kept branch {branch}.")
+                if delete_branch:
+                    if worktree:
+                        subprocess.run(["git", "-C", worktree, "checkout", "--detach"], capture_output=True)
+                    subprocess.run(["git", "-C", origin_workspace, "branch", "-D", branch], capture_output=True)
+                names = ", ".join(files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
+                return (True, f"Applied the change to your working tree, uncommitted ({names}): {why}. Commit it "
+                              f"with your own uncommitted work when you're ready.")
+            target = tip
+        elif verify is not None and pre_merge_head:
             problem = _check_merged_result(origin_workspace, pre_merge_head, branch, verify)
             if problem:
                 return (
@@ -190,7 +264,7 @@ def merge_flow_branch(
             stashed = bool(after_stash and after_stash != before_stash)
 
         merge = subprocess.run(
-            ["git", "-C", origin_workspace, "merge", "--no-edit", branch],
+            ["git", "-C", origin_workspace, "merge", "--no-edit", target],
             capture_output=True, text=True,
         )
         if merge.returncode != 0:
@@ -256,7 +330,9 @@ def merge_flow_branch(
         if delete_branch:
             if worktree:
                 subprocess.run(["git", "-C", worktree, "checkout", "--detach"], capture_output=True)
-            subprocess.run(["git", "-C", origin_workspace, "branch", "-d", branch], capture_output=True)
+            # A replayed change has other commits than the branch's: git can't see the branch is merged
+            subprocess.run(["git", "-C", origin_workspace, "branch", "-D" if target != branch else "-d", branch],
+                           capture_output=True)
             return (True, f"Merged {branch} into {origin_branch} and deleted {branch}.")
         return (True, f"Merged {branch} into {origin_branch}.")
 
@@ -276,11 +352,12 @@ def uncommitted_files(repo_root: str) -> list[str]:
     return [line[3:] for line in status.stdout.splitlines()] if status.returncode == 0 else []
 
 
-def left_out(files: list[str]) -> str:
-    """The warning that `files` are only in the person's checkout."""
-    count = f"{len(files)} uncommitted file{' is' if len(files) == 1 else 's are'}"
+def included(files: list[str]) -> str:
+    """What a worktree made from a snapshot of the person's checkout holds, and where a change on them lands."""
+    count = f"{len(files)} uncommitted file{'' if len(files) == 1 else 's'}"
     names = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
-    return f"{count} not in this worktree, which starts from the last commit: {names}. Commit to include them"
+    return (f"the worktree includes your {count} as they are ({names}). A change that needs them is applied to "
+            f"your working tree, uncommitted; one that doesn't is committed without them")
 
 
 def has_work(info: dict) -> bool:
@@ -298,7 +375,8 @@ def has_work(info: dict) -> bool:
     # On another branch now: the work would be merged into the one it started from, behind the person's back
     if here != root or (origin != "HEAD" and git(root, "rev-parse", "--abbrev-ref", "HEAD") != origin):
         return False
-    ahead = git(root, "rev-list", "--count", f"{origin}..refs/heads/{branch}")
+    # From a snapshot of the person's checkout, the snapshot itself isn't work
+    ahead = git(root, "rev-list", "--count", f"{info.get('base') or origin}..refs/heads/{branch}")
     if ahead is None:
         return False
     return ahead != "0" or bool(path and os.path.isdir(path) and git(path, "status", "--porcelain"))
@@ -335,15 +413,21 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
     no unmerged commits relative to the origin branch; a kept branch stays on the run's record, so the
     session's next request carries on from it (see RunStore.carry_worktree).
 
-    `on_event` is told, as "warning" events, when the run starts on a kept branch and when the person's
-    checkout has uncommitted files, which a worktree made from HEAD doesn't have.
+    When the person's checkout has uncommitted or untracked files, a new worktree starts from a snapshot of it (a
+    commit on top of HEAD, made without touching their index), so the agents see what the person sees. The
+    snapshot is the run's `base`: merge_flow_branch lands only the work after it.
+
+    `on_event` is told, as "warning" events, when the run starts on a kept branch and when the worktree includes
+    the person's uncommitted files.
     """
-    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
     repo_root = None
     origin_branch = "HEAD"
     branch = None
     wt_dir = None
+    snapshot: str | None = None
+    snapshot_of: list[str] = []
 
     # Reuse an existing worktree/branch recorded on the checkpoint when resuming a run.
     saved_wt = checkpoint.record.data.get("worktree") if checkpoint is not None else None
@@ -362,6 +446,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
             )
             if cur_br.returncode == 0 and cur_br.stdout.strip() == cand_branch:
                 repo_root, origin_branch, branch, wt_dir = cand_root, cand_orig, cand_branch, cand_dir
+                snapshot = saved_wt.get("base")
         if wt_dir is None and os.path.isdir(cand_root):
             has_br = subprocess.run(
                 ["git", "-C", cand_root, "rev-parse", "--verify", f"refs/heads/{cand_branch}"],
@@ -377,6 +462,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
                 )
                 if add.returncode == 0:
                     repo_root, origin_branch, branch, wt_dir = cand_root, cand_orig, cand_branch, new_dir
+                    snapshot = saved_wt.get("base")
                 else:
                     shutil.rmtree(new_dir, ignore_errors=True)
 
@@ -395,7 +481,16 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
         branch = f"modulus/{safe_name}-{secrets.token_hex(4)}"
         wt_dir = tempfile.mkdtemp(prefix=f"modulus-flow-{safe_name}-")
-        add = subprocess.run(["git", "-C", repo_root, "worktree", "add", "-b", branch, wt_dir, "HEAD"],
+        start = "HEAD"
+        snapshot_of = uncommitted_files(repo_root)
+        if snapshot_of:
+            try:
+                snapshot = start = _snapshot_working_tree(repo_root)
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                snapshot_of = []
+                print(f"[modulus] warning: couldn't include the uncommitted files in the worktree: {exc}",
+                      file=sys.stderr)
+        add = subprocess.run(["git", "-C", repo_root, "worktree", "add", "-b", branch, wt_dir, start],
                              capture_output=True, text=True)
         if add.returncode != 0:
             shutil.rmtree(wt_dir, ignore_errors=True)
@@ -411,6 +506,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
             "branch": branch,
             "repo_root": repo_root,
             "origin_branch": origin_branch,
+            **({"base": snapshot} if snapshot else {}),
         })
 
     assert repo_root is not None and branch is not None and wt_dir is not None
@@ -430,12 +526,12 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
             on_event({"event": "warning", "flow": flow_name,
                       "text": f"carrying on from branch {branch}, where this conversation's last request left "
                               f"unmerged work (/new starts from {origin_branch})"})
-        missing = uncommitted_files(repo_root)
-        if missing:
-            on_event({"event": "warning", "flow": flow_name, "text": left_out(missing)})
+        if snapshot_of:
+            on_event({"event": "warning", "flow": flow_name, "text": included(snapshot_of)})
     tok_ws = WORKSPACE_OVERRIDE.set(wt_dir)
     tok_orig_ws = ORIGIN_WORKSPACE.set(repo_root)
     tok_orig_br = ORIGIN_BRANCH.set(origin_branch)
+    tok_base = ORIGIN_BASE.set(snapshot)
     completed = False
     try:
         yield
@@ -444,6 +540,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         WORKSPACE_OVERRIDE.reset(tok_ws)
         ORIGIN_WORKSPACE.reset(tok_orig_ws)
         ORIGIN_BRANCH.reset(tok_orig_br)
+        ORIGIN_BASE.reset(tok_base)
         preserved = False
         status = subprocess.run(
             ["git", "-C", wt_dir, "status", "--porcelain"],
@@ -469,7 +566,8 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
                 capture_output=True,
             )
             if branch_exists.returncode == 0:
-                ref = origin_branch if origin_branch else "HEAD"
+                # From a snapshot, only the work after it counts: the snapshot is the person's, and theirs to commit
+                ref = snapshot or (origin_branch if origin_branch else "HEAD")
                 ahead = subprocess.run(
                     ["git", "-C", repo_root, "rev-list", "--count", f"{ref}..{branch}"],
                     capture_output=True, text=True,
@@ -477,7 +575,8 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
                 if ahead.returncode == 0 and ahead.stdout.strip() == "0":
                     subprocess.run(["git", "-C", repo_root, "branch", "-D", branch], capture_output=True)
                 elif ahead.returncode == 0:
-                    kept = {"branch": branch, "repo_root": repo_root, "origin_branch": origin_branch}
+                    kept = {"branch": branch, "repo_root": repo_root, "origin_branch": origin_branch,
+                            **({"base": snapshot} if snapshot else {})}
                 if kept and not preserved:
                     print(
                         f"[modulus] warning: kept branch {branch} with unmerged commits",

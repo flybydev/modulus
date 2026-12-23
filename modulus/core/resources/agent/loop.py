@@ -49,6 +49,9 @@ from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
 WORKSPACE_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_workspace", default=None)
 ORIGIN_WORKSPACE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_origin_workspace", default=None)
 ORIGIN_BRANCH: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_origin_branch", default=None)
+# The commit a flow's worktree started from when the person's checkout had uncommitted files: a snapshot of their
+# working tree on top of the origin branch, so the work since it is the change (None: it started from the branch)
+ORIGIN_BASE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_origin_base", default=None)
 
 DEFAULT_MAX_ITER = 5
 REMEMBER_MODES = ("exchanges", "none")

@@ -165,8 +165,7 @@ def read_crash_log(crash_id: str = "latest", list_recent: bool = False) -> str:
 def now() -> str:
     """The workspace right now, added to each request the coding agents get: branch, uncommitted changes, recent commits, the todo list."""
     from modulus.core.crash import latest_crash
-    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
-    from modulus.core.worktree import left_out, uncommitted_files
+    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
     root = workspace()
     parts = []
@@ -180,11 +179,13 @@ def now() -> str:
         if orig_br and orig_ws and orig_br != branch:
             parts.append(f"Origin branch: {orig_br} (in {orig_ws}). "
                          f"Leave your changes on {branch}: the flow merges {branch} into {orig_br} once the checks and review pass.")
-            missing = uncommitted_files(str(orig_ws))
-            if missing:
-                parts.append(f"In the person's checkout, {left_out(missing)}. If the request depends on them, say so "
-                             f"and ask the person to commit them rather than working from the old versions.")
-            ahead = _run(["git", "rev-list", "--count", f"{orig_br}..HEAD"], 10)[1].strip()
+            base = ORIGIN_BASE.get()
+            if base:
+                parts.append("This worktree started from the person's checkout as it was, uncommitted files included "
+                             f"(commit {base[:10]}): work on those files as they are. A change that needs them is "
+                             "applied to the person's working tree uncommitted, and one that doesn't is committed "
+                             "without them.")
+            ahead = _run(["git", "rev-list", "--count", f"{base or orig_br}..HEAD"], 10)[1].strip()
             if ahead.isdigit() and int(ahead):
                 parts.append(f"{branch} has {ahead} commit(s) that {orig_br} doesn't, left by earlier work in this "
                              f"conversation: they are merged with yours, so carry on from them.")
