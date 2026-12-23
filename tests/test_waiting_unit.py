@@ -61,6 +61,17 @@ def _wait_for_status(store: RunStore, run_id: str, status: str, timeout: float =
     raise AssertionError(f"Run {run_id} did not reach {status!r} (got {rec.status if rec else None!r})")
 
 
+def _wait_for_question(ask_log: list, timeout: float = 5.0):
+    # The run is saved as waiting before its question is delivered, so a test that
+    # reads the question right after seeing "waiting" can be early.
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if ask_log:
+            return ask_log[0]
+        time.sleep(0.02)
+    raise AssertionError("no question was delivered")
+
+
 def _build_deployment(tmp_path, flow, ask_log, send_log):
     config = DeploymentConfig(
         name="dep",
@@ -123,8 +134,8 @@ def test_concurrent_resume_waiting_resumes_once(tmp_path):
     run_id = ctx.start_run("go", reply_to={"chat": 1})
 
     _wait_for_status(store, run_id, "waiting")
+    wait_key = _wait_for_question(ask_log)[3]
     assert len(ask_log) == 1
-    wait_key = ask_log[0][3]
 
     barrier = threading.Barrier(2)
 
@@ -162,7 +173,7 @@ def test_stop_clears_waiting_run(tmp_path):
     run_id = ctx.start_run("go", reply_to={"chat": 1})
 
     _wait_for_status(store, run_id, "waiting")
-    wait_key = ask_log[0][3]
+    wait_key = _wait_for_question(ask_log)[3]
 
     stopped = dep.stop(run_id)
     assert run_id in stopped
@@ -245,7 +256,7 @@ def test_multistep_cost_and_sibling_tool_calls_across_wait(tmp_path):
     run_id = ctx.start_run("start", reply_to={"chat": 1})
 
     _wait_for_status(store, run_id, "waiting")
-    wait_key = ask_log[0][3]
+    wait_key = _wait_for_question(ask_log)[3]
     ctx.resume_waiting(wait_key, "staging")
 
     rec = _wait_for_status(store, run_id, "done")
