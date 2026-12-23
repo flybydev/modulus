@@ -14,6 +14,8 @@ class Running:
     is_agent: bool
     depth: int
     started: float
+    # A flow's plumbing (a function, template or reply node), left out of the chat unless it fails
+    hidden: bool = False
     tool: str | None = None
     tool_args: str = ""
     tool_started: float | None = None

@@ -22,6 +22,8 @@ _COMPLETER_SKIP = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mod
 # blue, tools in green; added and removed lines with their own background (and foreground, so the text stays
 # readable whatever the terminal's own colors are)
 ACCENT = "#d97757"
+# Inline code in answers, narration and questions: colored, not bold, so `name` reads as code rather than emphasis
+CODE_STYLE = "#79b8ff"
 NODE = "#5f9ed7"
 TOOL = "#5faf5f"
 DONE = "#5faf5f"
@@ -289,3 +291,35 @@ def _safe_profile_value(key: str, value: str) -> str:
             ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")):
         return "***"
     return value
+
+
+_INLINE = re.compile(r"`([^`\n]+)`|\*\*([^*\n]+)\*\*")
+
+
+def inline_markdown(text: str, style: str = "") -> Text:
+    """
+    A line of text with its inline markdown drawn: `code` in the code color and **bold** in bold, without the
+    marks. For the short texts the chat prints outside a full Markdown block (the agent's notes between tool
+    calls, questions, choices), where backticks would otherwise show as they were typed.
+    """
+    out = Text(style=style)
+    last = 0
+    for m in _INLINE.finditer(text):
+        out.append(text[last:m.start()])
+        if m.group(1) is not None:
+            out.append(m.group(1), style=CODE_STYLE)
+        else:
+            out.append(m.group(2), style="bold")
+        last = m.end()
+    out.append(text[last:])
+    return out
+
+
+def chat_theme():
+    """
+    Styles the chat's Markdown uses: inline code in the code color rather than Rich's bold, which reads as
+    emphasis, and headings without Rich's centering, which looks odd in a narrow column.
+    """
+    from rich.theme import Theme
+    return Theme({"markdown.code": CODE_STYLE, "markdown.h1": "bold", "markdown.h2": "bold underline",
+                  "markdown.h3": "bold", "markdown.link": CODE_STYLE, "markdown.link_url": "dim underline"})

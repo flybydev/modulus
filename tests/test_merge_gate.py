@@ -478,3 +478,27 @@ def test_the_person_can_have_risky_new_files_committed_too(gated, repo):
     assert len(asked) == 1 and "chart.png" in asked[0] and "pyc" not in asked[0]
     assert _on_origin(repo, "chart.png") is not None
     assert _on_origin(repo, "pkg/__pycache__/x.pyc") is None
+
+
+def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is_kept(repo, tmp_path):
+    from modulus.core.worktree import tidy_flow_branches
+
+    _git(repo, "branch", "modulus/code-merged")
+    _git(repo, "checkout", "-q", "-b", "modulus/code-unmerged")
+    (repo / "extra.py").write_text("x = 1\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "Unmerged work")
+    _git(repo, "checkout", "-q", "-")
+    busy = tmp_path / "busy"
+    _git(repo, "worktree", "add", "-q", "-b", "modulus/code-running", str(busy))
+    dead = tmp_path / "dead"
+    _git(repo, "worktree", "add", "-q", "--detach", str(dead))
+    shutil.rmtree(dead)                                   # the temp folder was cleaned away
+    _git(repo, "branch", "feature/mine")                  # not a flow branch: never touched
+    origin = _git(repo, "branch", "--show-current")
+
+    removed = tidy_flow_branches(str(repo), origin)
+    branches = _git(repo, "branch", "--format=%(refname:short)").splitlines()
+    assert removed == ["modulus/code-merged"]
+    assert "modulus/code-unmerged" in branches and "modulus/code-running" in branches and "feature/mine" in branches
+    assert str(dead) not in _git(repo, "worktree", "list")

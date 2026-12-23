@@ -70,6 +70,12 @@ DIFF_CHARS = 20000
 # The model is told so (not just the person watching), and after REPEAT_STOP times it has to answer.
 REPEAT_WARNING = 3
 REPEAT_STOP = 5
+# Tool calls failing one after another, each a little different (an edit whose old text never matches, a command
+# retried with new flags): no repeat above catches it, so after this many the model is told to step back
+FAILURE_STREAK = 6
+FAILURE_NOTE = ("\n\n[modulus: your last {n} tool calls all failed. Stop and rethink rather than trying another "
+                "variation: read the file or the error again, check your assumptions, or ask the person.]")
+_STREAK = "\0failed in a row"
 REPEAT_NOTE = ("\n\n[modulus: this is the {n}th time you've made exactly this call and got exactly this result. "
                "Doing it again won't change anything: read the result above, and fix what it says needs fixing "
                "somewhere else, or try another approach.]")
@@ -1366,6 +1372,10 @@ class Agent:
                     result.content += REPEAT_NOTE.format(n=repeats[key])
                 if repeats[key] >= REPEAT_STOP:
                     stuck = call.name
+                repeats[_STREAK] = repeats.get(_STREAK, 0) + 1 if result.is_error else 0
+                if repeats[_STREAK] == FAILURE_STREAK:
+                    warn(f"{FAILURE_STREAK} tool calls failed in a row: it may be stuck")
+                    result.content += FAILURE_NOTE.format(n=FAILURE_STREAK)
             for call, result in zip(response.tool_calls, results):
                 self.last_turns[-1]["calls"].append(len(self.last_tool_calls))
                 self.last_tool_calls.append(ToolCallRecord(call.name, call.arguments, result.content, result.is_error))

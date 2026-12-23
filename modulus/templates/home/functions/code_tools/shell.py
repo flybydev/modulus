@@ -34,6 +34,8 @@ from code_tools.state import (
     _var,
     output_file,
     run_process,
+    sandbox_network,
+    sandbox_on,
     sandboxed,
     with_coauthor,
     workspace,
@@ -1103,6 +1105,65 @@ def _classify_unattended_command(command: str) -> tuple[bool, str]:
         return False, f"classifier error: {exc}"
 
 
+def _where_shown() -> str:
+    """Where a command runs, as a person knows it: the repository's name (a flow's worktree is a temporary copy of
+    it, whose path means nothing to them), else the folder with ~ for home."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    origin = ORIGIN_WORKSPACE.get()
+    if origin:
+        return Path(origin).name
+    root = workspace()
+    if _is_git_root(root):
+        return root.name
+    home = str(Path.home())
+    return "~" + str(root)[len(home):] if str(root).startswith(home) else str(root)
+
+
+def _is_git_root(folder: Path) -> bool:
+    return (folder / ".git").exists()
+
+
+# Programs whose effects land on other machines, which no local sandbox contains: they ask even with SANDBOX on
+REMOTE_PROGRAMS = {"ssh", "scp", "sftp", "rsync", "docker", "podman", "kubectl", "helm", "gh", "aws", "gcloud", "az",
+                   "terraform", "heroku", "fly", "flyctl", "vercel", "netlify", "twine"}
+# Programs that only talk to the network: harmless when the sandbox has no network, else they ask
+NETWORK_PROGRAMS = {"curl", "wget", "http", "https", "nc", "ncat", "telnet", "ftp"}
+
+
+def _sandbox_contains(command: str) -> bool:
+    """
+    Whether SANDBOX can contain a command, so it needn't ask: it writes only in the workspace (a worktree, undone
+    with git or /undo) and temporary folders; it isn't dangerous or destructive; and it doesn't act on another
+    machine (ssh, git push, docker, a cloud CLI, or a network tool while the sandbox has network).
+    """
+    if dangerous_reason(command) or destructive_reason(command):
+        return False
+    offline = not sandbox_network()
+    for (program, *args), host in _inner_commands(command):
+        name = os.path.basename(program)
+        if host or name in REMOTE_PROGRAMS:
+            return False
+        if name == "git" and args and args[0] in ("push", "send-email", "remote"):
+            return False
+        if name in ("npm", "pnpm", "yarn", "cargo", "poetry", "uv") and "publish" in args:
+            return False
+        if name in NETWORK_PROGRAMS and not offline:
+            return False
+    return True
+
+
+def _sandbox_or_approve(command: str) -> str | None:
+    """None when a command may run: the sandbox contains it, or CODE_APPROVALS allows it, or the person (or the
+    classifier) approved it; else why not."""
+    if sandbox_on() and _sandbox_contains(command):
+        return None
+    policy = _code_approvals()
+    if policy == "allow":
+        return None
+    return _approve(command, force_classifier=(policy == "classifier"))
+
+
 def _approve(command: str, force_classifier: bool = False) -> str | None:
     """
     Ask the person to approve a command. Returns None when approved, else what to tell the agent. The options
@@ -1158,8 +1219,13 @@ def _approve(command: str, force_classifier: bool = False) -> str | None:
         needs = f"\n\nNeeds your approval: {named}"
     else:
         needs = ""
+    where = _where_shown()
+    details = {"command": command, "where": where, "needs": keys}
+    if danger or destroys:
+        details["danger"] = danger or destroys
     try:
-        answer = ask_person(f"Run this command in {workspace()}?\n\n  $ {command}{needs}", choices, danger=destroys)
+        answer = ask_person(f"Run this command in {where}?\n\n  $ {command}{needs}", choices, danger=destroys,
+                            details=details)
     except NoOneToAsk:
         return ("this command needs a person's approval, and no one can approve it here. Allowed without "
                 "asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)")
@@ -1224,18 +1290,16 @@ def run_command(command: Annotated[str, "The command line"],
     if workaround:
         raise ValueError(f"not run: {workaround}")
     if not command_is_safe(command):
-        policy = _code_approvals()
-        if policy != "allow":
-            refused = _approve(command, force_classifier=(policy == "classifier"))
-            if refused:
-                raise ValueError(refused)
+        refused = _sandbox_or_approve(command)
+        if refused:
+            raise ValueError(refused)
     command = with_coauthor(command)
     if background:
         return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown)
     seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
     scanned = rewind.before_command()
     try:
-        use_sandbox = (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
+        use_sandbox = sandbox_on()
         code, output = run_process(command, workspace(), seconds, _stop_flag(), sandbox=use_sandbox,
                                    quiet=_quiet_limit())
     except StillRunning as e:
@@ -1624,10 +1688,40 @@ def _start_background(
     if notify_on is not None:
         notes.append(f"Will notify on /{notify_on.pattern}/ (cooldown {notify_cooldown:g}s).")
     notify_note = (" " + " ".join(notes)) if notes else ""
+    busy = _machine_note()
+    if busy:
+        notify_note += f"\n{busy}"
     return (f"Started {pid} in the background ({status}): {command}{notify_note}\n"
             f"{_clip_middle(first, 4000) if first else '(no output yet)'}\n"
             f"Its output is logged to {entry['log']}; read_process(\"{pid}\") shows what it prints next; "
             f"stop_process(\"{pid}\") stops it.")
+
+
+def _machine_note() -> str:
+    """
+    A warning when the machine is already busy as a background command starts: heavy jobs started side by side
+    on a loaded machine slow each other down or run it out of memory, which the agent can't see from inside.
+    """
+    try:
+        from modulus.core.resources.runtime.dashboard import telemetry
+        cpus = os.cpu_count() or 1
+        load = os.getloadavg()[0]
+        used, total = telemetry._memory_stats()
+    except (OSError, AttributeError, ImportError):
+        return ""
+    busy = []
+    if load >= cpus * 0.9:
+        busy.append(f"load {load:.1f} on {cpus} cores")
+    if used is not None and total:
+        free = total - used
+        if free < max(1_500_000_000, total * 0.1):
+            busy.append(f"{free / 1e9:.1f} GB of {total / 1e9:.0f} GB memory free")
+    if not busy:
+        return ""
+    running = [pid for pid, entry in _processes.items() if entry["process"].poll() is None]
+    mine = f"; {len(running)} of your background commands are running ({', '.join(running)})" if len(running) > 1 else ""
+    return (f"Note: this machine is busy ({', '.join(busy)}{mine}). More heavy jobs at once may slow them all or "
+            f"run it out of memory: consider waiting for one to finish (list_processes).")
 
 
 @function("Schedule an automatic wake-up for this task after a delay, so you can end your reply now and be woken "

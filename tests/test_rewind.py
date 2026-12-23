@@ -345,3 +345,33 @@ def test_code_only_rewind_is_remembered_in_the_list(tmp_path, monkeypatch):
     assert task.requests[0]["code_rewound"] is True
     chat.rewind(task, 0, "both")
     assert "already put back" in out.getvalue()
+
+
+def test_the_agent_can_undo_its_own_changes_back_to_a_checkpoint(repo):
+    request = _request(repo)
+    code("read_file")("pkg/calc.py")
+    code("edit_file")("pkg/calc.py", "a - b", "a + b")
+    assert "Checkpoint 'fixed'" in code("checkpoint")("fixed")
+    code("edit_file")("pkg/calc.py", "a + b", "a * b")
+    code("write_file")("pkg/try.py", "x = 1\n")
+    # Back to the checkpoint: the attempt after it is gone, the fix before it stays
+    undone = code("undo_to_checkpoint")("fixed")
+    assert "Put back 1 file" in undone and "Deleted 1 new file" in undone
+    assert "a + b" in (repo / "pkg/calc.py").read_text() and not (repo / "pkg/try.py").exists()
+    # It keeps recording: a later change can be undone too, and the person's /undo still covers the request
+    code("read_file")("pkg/calc.py")
+    code("edit_file")("pkg/calc.py", "a + b", "a - b + 0")
+    assert "Put back 1 file" in code("undo_to_checkpoint")("fixed")
+    assert "a + b" in (repo / "pkg/calc.py").read_text()
+    assert "Put back 1 file" in code("undo")(request)
+    assert "a - b" in (repo / "pkg/calc.py").read_text()
+
+
+def test_undo_to_the_start_of_the_request_and_unknown_checkpoints(repo):
+    _request(repo)
+    code("read_file")("pkg/calc.py")
+    code("edit_file")("pkg/calc.py", "a - b", "a + b")
+    assert "no checkpoint named 'nope'" in code("undo_to_checkpoint")("nope")
+    assert "Put back 1 file" in code("undo_to_checkpoint")()
+    assert "a - b" in (repo / "pkg/calc.py").read_text()
+    assert "No files changed" in code("undo_to_checkpoint")()

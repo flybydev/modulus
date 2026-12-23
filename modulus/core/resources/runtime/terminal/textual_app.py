@@ -37,7 +37,13 @@ from modulus.core.resources.human import question_kind, question_summary
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
 from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
 from modulus.core.resources.runtime.terminal.activity import Activity
-from modulus.core.resources.runtime.terminal.formatting import ACCENT, _match_slash_commands
+from modulus.core.resources.runtime.terminal.formatting import (
+    ACCENT,
+    CODE_STYLE,
+    _match_slash_commands,
+    chat_theme,
+    inline_markdown,
+)
 
 _KEY_TO_SEQ: dict[str, str] = {
     "escape": "\x1b",
@@ -394,6 +400,12 @@ class ModulusTerminalApp(App[bool]):
 
     def on_mount(self) -> None:
         self._main_thread_id = threading.get_ident()
+        # Every console that draws the transcript gets the chat's Markdown styles (inline code colored, not bold)
+        for console in {id(c): c for c in (self.console, self._proxy_console, self._orig_console)}.values():
+            try:
+                console.push_theme(chat_theme())
+            except Exception:
+                pass
         self.chat.console = self._proxy_console
         self.chat._textual_app = self
         self._last_reflow_width = self.size.width
@@ -855,10 +867,11 @@ class ModulusTerminalApp(App[bool]):
         width = max(10, self.size.width - 4)
         # Two border rows, then the options, input and hint rows.
         room = int(self.size.height * 0.85) - 2 - self._wrapped_height(tail_lines, width)
-        body = list(Text(q, style="bold").wrap(self.console, width)) if q else []
+        shown = inline_markdown(q, style="bold")
+        body = list(shown.wrap(self.console, width)) if q else []
         room = max(room, 3)
         if len(body) <= room:
-            return Text(q, style="bold")
+            return shown
         keep = room - 1
         head = (keep + 1) // 2
         tail = keep - head
@@ -867,10 +880,45 @@ class ModulusTerminalApp(App[bool]):
         parts = [*body[:head], marker, *(body[len(body) - tail :] if tail else [])]
         return Group(*parts)
 
+    def _approval_body(self, approval: dict[str, Any], tail_lines: list[Any]) -> list[Any]:
+        """
+        An approval laid out to be read at a glance: where it runs, the command as highlighted shell code (cut to
+        its first and last lines when it can't fit), what's destructive about it, and what needs approving.
+        """
+        from rich.syntax import Syntax
+
+        width = max(10, self.size.width - 4)
+        parts: list[Any] = []
+        if approval.get("where"):
+            parts.append(Text.assemble(("in ", "dim"), (str(approval["where"]), "bold")))
+        notes: list[Any] = []
+        if approval.get("danger"):
+            notes.append(Text(f"Destructive: {approval['danger']}", style="bold red"))
+        needs = [str(n) for n in approval.get("needs") or []]
+        if needs:
+            line = Text("Needs your approval: ", style="dim")
+            for i, name in enumerate(needs):
+                line.append(", " if i else "")
+                line.append(name, style=CODE_STYLE)
+            notes.append(line)
+        room = int(self.size.height * 0.85) - 2 - self._wrapped_height(tail_lines, width) - len(parts) - len(notes) - 2
+        room = max(room, 3)
+        lines = str(approval.get("command") or "").splitlines() or [""]
+        if len(lines) > room:
+            head = (room - 1 + 1) // 2
+            tail = room - 1 - head
+            hidden = len(lines) - head - tail
+            lines = [*lines[:head], f"# ... {hidden} more lines (ctrl+o to view all)", *(lines[-tail:] if tail else [])]
+        parts.append(Text(""))
+        parts.append(Syntax("\n".join(lines), "bash", theme="ansi_dark", background_color="default",
+                            word_wrap=True, padding=(0, 2)))
+        parts.append(Text(""))
+        return parts + notes
+
     def _render_question_panel(self, asked: dict[str, Any]) -> Any:
         q = asked["question"]
         choices = asked.get("choices") or []
-        tail_lines: list[Any] = [Text(f"  {i}. {ch}") for i, ch in enumerate(choices, 1)]
+        tail_lines: list[Any] = [Text.assemble(f"  {i}. ", inline_markdown(ch)) for i, ch in enumerate(choices, 1)]
         if choices and len(choices) <= 9:
             num_hint = "1" if len(choices) == 1 else f"1-{len(choices)}"
             hint = f"press {num_hint} to choose, or type answer · enter submits"
@@ -881,13 +929,21 @@ class ModulusTerminalApp(App[bool]):
         tail_lines.append(Text(""))
         tail_lines.append(Text.assemble(("> ", "bold"), self._question_buf, ("█", "dim")))
         tail_lines.append(Text(hint, style="dim"))
-        lines: list[Any] = [self._fit_question(q, tail_lines)] + tail_lines
+        who = asked.get("from") or {}
+        approval = who.get("approval")
+        if approval:
+            lines: list[Any] = self._approval_body(approval, tail_lines) + tail_lines
+        else:
+            lines = [self._fit_question(q, tail_lines)] + tail_lines
         with self._question_lock:
             waiting = len(self._question_queue)
-        who = asked.get("from") or {}
-        title = "Destructive command" if who.get("destructive") else "Question"
+        if approval:
+            title = "Run a destructive command" if who.get("destructive") else "Run a command"
+        else:
+            title = "Destructive command" if who.get("destructive") else "Question"
         if who.get("agent"):
-            title += f" from {who['agent']}" + (f" ({who['role']})" if who.get("caller") else "")
+            sep = " · " if approval else " from "
+            title += f"{sep}{who['agent']}" + (f" ({who['role']})" if who.get("caller") else "")
         if waiting:
             title += f" (1 of {waiting + 1})"
         return Panel(Group(*lines), border_style=ACCENT, title=title, padding=(0, 1))

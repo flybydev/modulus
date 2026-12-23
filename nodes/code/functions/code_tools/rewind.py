@@ -16,6 +16,7 @@ import hashlib
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from code_tools.state import NoOneToAsk, _is_git, _run, ask_person, workspace
@@ -25,11 +26,15 @@ MAX_FILE_BYTES = 5_000_000
 MAX_TOTAL_BYTES = 200_000_000
 # Beyond this many files a shell command isn't scanned for changes (too slow to compare)
 MAX_SCANNED = 5000
+NOTHING_CHANGED = "The request didn't change any files."
 
 # The running request's folder, by the store it belongs to (one per session and task)
 _current: dict[Path, Path] = {}
 # The session whose request is running in each workspace
 _sessions: dict[Path, str] = {}
+# The agent's own checkpoints in the running request (see checkpoint), by name, and when the request started
+_checkpoints: dict[Path, dict[str, float]] = {}
+_started: dict[Path, float] = {}
 
 
 def _origin() -> Path:
@@ -98,7 +103,54 @@ def begin_request(at: float, session: str | None = None) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     _save(folder, {"at": at, "files": {}})
     _current[_store()] = folder
+    _checkpoints[_store()] = {}
+    _started[_store()] = at
     prune()
+
+
+def _open(at: float, label: str = "") -> None:
+    """Record later changes in a new folder starting at `at` (a checkpoint inside the running request)."""
+    folder = _store() / f"{at:020.6f}"
+    folder.mkdir(parents=True, exist_ok=True)
+    _save(folder, {"at": at, "files": {}, **({"checkpoint": label} if label else {})})
+    _current[_store()] = folder
+
+
+def checkpoint(label: str) -> float:
+    """
+    Mark a point in the running request that the agent can go back to: changes after it are recorded in their
+    own folder, so undo_to restores just those, and the person's /undo of the whole request still covers them all.
+    """
+    store = _store()
+    newest = max((_manifest(f).get("at", 0) for f in _folders()), default=0.0)
+    at = max(time.time(), newest + 0.000001)
+    _open(at, label)
+    _checkpoints.setdefault(store, {})[label] = at
+    return at
+
+
+def undo_to(label: str = "") -> str:
+    """
+    Put back, in the agent's own workspace, every file changed since checkpoint `label` (or since the request
+    started), then keep recording from that point. Returns what was done, or why nothing was.
+    """
+    store = _store()
+    if label:
+        since = _checkpoints.get(store, {}).get(label)
+        if since is None:
+            known = ", ".join(sorted(_checkpoints.get(store, {}))) or "none yet"
+            return f"no checkpoint named {label!r} (checkpoints in this request: {known})"
+    else:
+        since = _started.get(store)
+        if since is None:
+            return "No request is running, so there's nothing to undo."
+    done = restore(since, into=workspace())
+    _open(since, label)
+    # Later checkpoints are gone with the changes after them
+    _checkpoints[store] = {name: at for name, at in _checkpoints.get(store, {}).items() if at <= since}
+    if label:
+        _checkpoints[store][label] = since
+    return done if done and done != NOTHING_CHANGED else "No files changed since then."
 
 
 def _folders(session: str | None = None) -> list[Path]:
@@ -292,13 +344,16 @@ def covered(since: float, session: str | None = None) -> set[str]:
     return out
 
 
-def restore(since: float, session: str | None = None) -> str:
-    """Put back the files changed by `session`'s requests that started at or after `since`. Returns what was done."""
+def restore(since: float, session: str | None = None, into: Path | None = None) -> str:
+    """
+    Put back the files changed by `session`'s requests that started at or after `since`, in the origin checkout
+    (or in `into`: the agent's own workspace, for its undo). Returns what was done.
+    """
     folders = [f for f in _folders(session) if _manifest(f).get("at", 0) >= since]
     if not folders:
         return ""
-    root = _origin()
-    dirty_now = _origin_dirty(root)
+    root = into if into is not None else _origin()
+    dirty_now = _origin_dirty(root) if into is None else None
     committed: list[str] = []
     # Newest first, so the oldest request's original contents are the last written
     plan: dict[str, tuple[Path, dict]] = {}
@@ -350,5 +405,5 @@ def restore(since: float, session: str | None = None) -> str:
         lines.append(f"Deleted {len(deleted)} new file(s): {', '.join(deleted[:10])}")
     if skipped:
         lines.append(f"Left {len(skipped)} file(s) alone: {', '.join(skipped[:10])}")
-    return "\n".join(lines) or "The request didn't change any files."
+    return "\n".join(lines) or NOTHING_CHANGED
 

@@ -62,6 +62,8 @@ _unattended_reporter: contextvars.ContextVar[Callable[[str], None] | None] = con
 _worker: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("modulus_worker", default=None)
 # Why what the question approves is destructive, while it's being asked
 _danger: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_danger", default=None)
+# What an approval is for, as fields a chat can lay out (the command, where it runs): see ask_user's `details`
+_details: contextvars.ContextVar[dict | None] = contextvars.ContextVar("modulus_question_details", default=None)
 
 
 class NoOneToAsk(Exception):
@@ -144,10 +146,13 @@ def worker_info() -> dict[str, Any]:
 def question_info() -> dict[str, Any]:
     """For an asker: who asks (`worker_info`), and `destructive` with `danger` (why) for what can't be undone."""
     danger = _danger.get()
-    return {**worker_info(), "destructive": danger is not None, **({"danger": danger} if danger else {})}
+    details = _details.get()
+    return {**worker_info(), "destructive": danger is not None, **({"danger": danger} if danger else {}),
+            **({"approval": dict(details)} if details else {})}
 
 
-def ask_user(question: str, choices: list[str] | None = None, danger: str | None = None) -> str:
+def ask_user(question: str, choices: list[str] | None = None, danger: str | None = None,
+             details: dict | None = None) -> str:
     """
     Ask the person running this request, and wait for the answer. With `choices`, the answer is
     one of them, unless they typed something else (an explanation, "no, do X instead"), which
@@ -155,6 +160,8 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
     a sink that defines ask()), sends the question and raises Waiting so the run checkpoints and
     stops until the answer arrives. Raises NoOneToAsk when no one is there (or Unattended in
     automatic turns). `danger` says why the action it approves is destructive, which marks the question.
+    `details` describes what an approval is for (`command`, `where`, `needs`), for a chat to lay it out; the
+    question's text still says it all, for askers that only show text.
     """
     if _unattended.get():
         report_unattended(question)
@@ -165,9 +172,11 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
         for hook in hooks:
             hook.pause()
         token = _danger.set(danger)
+        details_token = _details.set(details)
         try:
             return asker(question, list(choices) if choices else None)
         finally:
+            _details.reset(details_token)
             _danger.reset(token)
             for hook in reversed(hooks):
                 hook.resume()

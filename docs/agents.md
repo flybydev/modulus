@@ -36,7 +36,7 @@ type = "conversation"
 3. If the model asks for tools, they run (several read-only ones at the same time), their results go back, and the model is called again. This repeats up to `max_tool_iterations` rounds, then the model must answer.
 4. It saves the exchange to its memories, and reports what it cost.
 
-Tool errors (bad arguments, an unknown tool, an exception) go back to the model as errors so it can correct itself, instead of failing the request. If the model makes exactly the same call with exactly the same result three times, the result it gets says so; after five, its tools are switched off and it has to answer with what it has.
+Tool errors (bad arguments, an unknown tool, an exception) go back to the model as errors so it can correct itself, instead of failing the request. If the model makes exactly the same call with exactly the same result three times, the result it gets says so; after five, its tools are switched off and it has to answer with what it has. When six tool calls in a row fail, each a little different (an edit whose text never matches, a command retried with new flags), the sixth result tells it to stop and rethink, and a warning ("6 tool calls failed in a row: it may be stuck") goes to the chat and to programs following the session.
 
 ## `[agent]` settings
 

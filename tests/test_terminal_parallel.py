@@ -392,7 +392,9 @@ def test_multiple_parallel_agents_full_history_and_view_swapping():
     assert chat.tasks.focused == 1
 
 
-def test_parallel_view_renders_identical_activity_formatting():
+def test_parallel_view_renders_identical_activity_formatting(monkeypatch):
+    # Every step, plumbing too, as /trace and MODULUS_SHOW_STEPS=1 show them
+    monkeypatch.setenv("MODULUS_SHOW_STEPS", "1")
     gate = threading.Event()
     saw_tool = threading.Event()
     chat, _ = _chat()
@@ -517,7 +519,9 @@ def test_legacy_loop_does_not_restore_or_spawn_background_tasks(tmp_path, monkey
     assert resumed_ids == []
 
 
-def test_print_parallel_detail_uses_activity_and_markdown_formatting():
+def test_print_parallel_detail_uses_activity_and_markdown_formatting(monkeypatch):
+    # Every step, plumbing too, as /trace and MODULUS_SHOW_STEPS=1 show them
+    monkeypatch.setenv("MODULUS_SHOW_STEPS", "1")
     from modulus.core.resources.runtime.terminal.task import _TaskConsole
 
     chat, _ = _chat()

@@ -399,6 +399,31 @@ def _commit_leftovers(wt_dir: str, branch: str, message: str) -> str | None:
     return None if commit.returncode == 0 else commit.stderr.strip() or commit.stdout.strip() or "git commit --trailer 'Co-authored-by: Modulus <modulus@flybyrobotics.com>' failed"
 
 
+def tidy_flow_branches(repo_root: str, origin_branch: str) -> list[str]:
+    """
+    Clear what earlier flows left behind, so it doesn't pile up: worktree registrations whose folder is gone (flow
+    worktrees live in the temporary folder, which the system cleans), and flow branches (modulus/...) that no
+    worktree uses and that have nothing beyond `origin_branch` (their work is there already). A branch with
+    unmerged commits is kept: it may be work to carry on. Returns the branches deleted.
+    """
+    subprocess.run(["git", "-C", repo_root, "worktree", "prune"], capture_output=True)
+    listed = subprocess.run(["git", "-C", repo_root, "worktree", "list", "--porcelain"], capture_output=True, text=True)
+    in_use = {line.split(" ", 1)[1].removeprefix("refs/heads/") for line in listed.stdout.splitlines()
+              if line.startswith("branch ")}
+    names = subprocess.run(["git", "-C", repo_root, "branch", "--list", "modulus/*", "--format=%(refname:short)"],
+                           capture_output=True, text=True).stdout.split()
+    removed = []
+    for name in names:
+        if name in in_use or name == origin_branch:
+            continue
+        ahead = subprocess.run(["git", "-C", repo_root, "rev-list", "--count", f"{origin_branch}..{name}"],
+                               capture_output=True, text=True)
+        if ahead.returncode == 0 and ahead.stdout.strip() == "0":
+            if subprocess.run(["git", "-C", repo_root, "branch", "-D", name], capture_output=True).returncode == 0:
+                removed.append(name)
+    return removed
+
+
 @contextmanager
 def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], None] | None = None):
     """
@@ -478,6 +503,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         orig_br = subprocess.run(["git", "-C", repo_root, "rev-parse", "--abbrev-ref", "HEAD"],
                                  capture_output=True, text=True)
         origin_branch = orig_br.stdout.strip() if orig_br.returncode == 0 else "HEAD"
+        tidy_flow_branches(repo_root, origin_branch)
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
         branch = f"modulus/{safe_name}-{secrets.token_hex(4)}"
         wt_dir = tempfile.mkdtemp(prefix=f"modulus-flow-{safe_name}-")

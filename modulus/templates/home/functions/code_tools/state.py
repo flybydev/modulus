@@ -214,14 +214,25 @@ def _git_has_trailers() -> bool:
     return _trailers["ok"]
 
 
-def sandboxed(command: str, folder: Path, sandbox: bool | None = None) -> list[str]:
+def sandbox_on() -> bool:
+    return (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
+
+
+def sandbox_network() -> bool:
+    """Whether sandboxed commands may reach other machines (SANDBOX_NETWORK, on unless set to off)."""
+    return (_var("SANDBOX_NETWORK") or "on").lower() not in ("off", "false", "no")
+
+
+def sandboxed(command: str, folder: Path, sandbox: bool | None = None, network: bool | None = None) -> list[str]:
     """
     How to run a shell command: plain bash, or with SANDBOX = "on", inside the system's sandbox, where it can
     read everything but write only in `folder` (the workspace, or a baseline's worktree) and temporary folders.
+    With SANDBOX_NETWORK = "off" it can't reach other machines either (this one, localhost, still works).
     """
-    enabled = sandbox if sandbox is not None else (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
+    enabled = sandbox if sandbox is not None else sandbox_on()
     if not enabled:
         return ["bash", "-c", command]
+    offline = not (network if network is not None else sandbox_network())
     import tempfile
     writable = {str(Path(folder).resolve()), str(Path(tempfile.gettempdir()).resolve()), "/private/tmp", "/tmp"}
     if sys.platform == "darwin":
@@ -230,12 +241,16 @@ def sandboxed(command: str, folder: Path, sandbox: bool | None = None) -> list[s
         paths = " ".join(f'(subpath "{p}")' for p in sorted(writable) if Path(p).exists())
         profile = ("(version 1)(allow default)(deny file-write*)"
                    f"(allow file-write* {paths} (literal \"/dev/null\") (regex #\"^/dev/(tty|fd/|stdout|stderr)\"))")
+        if offline:
+            # The last matching rule wins: everything out is refused, then this machine is let back in
+            profile += ("(deny network-outbound)(allow network-outbound (remote ip \"localhost:*\") "
+                        "(remote unix-socket))")
         return ["sandbox-exec", "-p", profile, "bash", "-c", command]
     if not shutil.which("bwrap"):
         raise ValueError("SANDBOX is on, but bwrap (bubblewrap) isn't installed: install it, or set SANDBOX = \"off\"")
     binds = [arg for p in sorted(writable) if Path(p).exists() for arg in ("--bind", p, p)]
     return ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", *binds, "--die-with-parent",
-            "bash", "-c", command]
+            *(["--unshare-net"] if offline else []), "bash", "-c", command]
 
 
 def _progress() -> Callable[[str], None] | None:

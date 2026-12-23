@@ -648,3 +648,95 @@ def test_a_chat_can_start_with_a_first_message():
     chat.run()
     assert "fix the flaky test" in str(llm.messages[0])
     assert "Started on it" in out.getvalue()
+
+
+def test_inline_markdown_draws_code_and_bold_without_the_marks():
+    from modulus.core.resources.runtime.terminal.formatting import CODE_STYLE, inline_markdown
+
+    text = inline_markdown("The bug is in `pkg/calc.py:2`: **add** subtracts.")
+    assert text.plain == "The bug is in pkg/calc.py:2: add subtracts."
+    styles = {text.plain[s.start:s.end]: str(s.style) for s in text.spans}
+    assert styles["pkg/calc.py:2"] == CODE_STYLE and styles["add"] == "bold"
+    assert inline_markdown("a ` b").plain == "a ` b"
+
+
+def test_the_agents_notes_between_tool_calls_are_drawn_as_markdown():
+    from modulus.core.resources.runtime.terminal.activity import Activity
+
+    out = io.StringIO()
+    console = Console(file=out, width=80, color_system=None)
+    act = Activity(console, show_thinking=True, reports=None)
+    printed = []
+    act._emit = lambda *r: printed.extend(r)
+    act.on_event({"event": "step", "flow": "code", "step": "coder", "agent": "coder", "depth": 0})
+    act.on_event({"event": "turn_done", "flow": "code", "step": "coder",
+                  "text": "The bug is in `pkg/calc.py:2`: **add** subtracts.", "input_tokens": 1, "output_tokens": 1})
+    for r in printed:
+        console.print(r)
+    text = out.getvalue()
+    assert "• The bug is in pkg/calc.py:2: add subtracts." in text and "`" not in text and "**" not in text
+
+
+def _transcript_of(events, monkeypatch, show_steps=False):
+    from modulus.core.resources.runtime.terminal.activity import Activity
+
+    if show_steps:
+        monkeypatch.setenv("MODULUS_SHOW_STEPS", "1")
+    out = io.StringIO()
+    console = Console(file=out, width=100, color_system=None)
+    act = Activity(console, show_thinking=True, reports=None)
+    printed = []
+    act._emit = lambda *r: printed.extend(r)
+    for e in events:
+        act.on_event(e)
+    for r in printed:
+        console.print(r)
+    return out.getvalue()
+
+
+CODING_RUN = [
+    {"event": "step", "flow": "coding", "step": "lead", "agent": "code", "depth": 0},
+    {"event": "delta", "flow": "coding", "step": "lead", "kind": "text", "text": "Fixed the `add` bug."},
+    {"event": "step_done", "flow": "coding", "step": "lead", "depth": 0, "next": ["check"], "elapsed": 3},
+    {"event": "step", "flow": "coding", "step": "check", "type": "function", "depth": 0},
+    {"event": "step_done", "flow": "coding", "step": "check", "depth": 0, "next": ["merge"], "elapsed": 1,
+     "preview": '{"passed": true, "command": "pytest -q", "summary": "2 passed in 0.01s"}'},
+    {"event": "step", "flow": "coding", "step": "merge", "type": "function", "depth": 0},
+    {"event": "step_done", "flow": "coding", "step": "merge", "depth": 0, "next": ["answer"], "elapsed": 0,
+     "preview": '{"verdict": "merged", "answer": "Fixed the add bug."}'},
+    {"event": "step", "flow": "coding", "step": "answer", "type": "terminal.reply", "depth": 0},
+    {"event": "step_done", "flow": "coding", "step": "answer", "depth": 0, "exit": True, "elapsed": 0,
+     "preview": "Fixed the add bug."},
+]
+
+
+def test_flow_plumbing_is_left_out_of_the_chat_but_check_results_are_shown(monkeypatch):
+    text = _transcript_of(CODING_RUN, monkeypatch)
+    assert "code" in text
+    assert "merge" not in text and "terminal.reply" not in text and "verdict" not in text and "{" not in text
+    assert "✓ checks: 2 passed in 0.01s" in text
+    # The lead's answer went on to plumbing only, so it isn't previewed: the final answer shows it once
+    assert text.count("Fixed the") == 0
+
+
+def test_a_failing_plumbing_step_is_still_shown(monkeypatch):
+    events = CODING_RUN[:3] + [
+        {"event": "step", "flow": "coding", "step": "merge", "type": "function", "depth": 0},
+        {"event": "step_done", "flow": "coding", "step": "merge", "depth": 0, "error": "merge conflict in a.py",
+         "elapsed": 0},
+    ]
+    assert "merge conflict in a.py" in _transcript_of(events, monkeypatch)
+
+
+def test_every_step_can_be_shown(monkeypatch):
+    text = _transcript_of(CODING_RUN, monkeypatch, show_steps=True)
+    assert "merge" in text and "terminal.reply" in text
+
+
+def test_a_tool_result_shows_its_last_line_where_test_runners_put_the_verdict(monkeypatch):
+    run = [{"event": "step", "flow": "coding", "step": "lead", "agent": "code", "depth": 0},
+           {"event": "tool", "flow": "coding", "step": "lead", "name": "run_tests", "arguments": {}},
+           {"event": "tool_done", "flow": "coding", "step": "lead",
+            "result": "$ pytest -q\n..F\nFAILED tests/test_calc.py::test_add\n\n1 failed, 2 passed in 0.03s\n"}]
+    text = _transcript_of(run, monkeypatch)
+    assert "$ pytest -q" in text and "1 failed, 2 passed in 0.03s" in text and "+2 lines" in text

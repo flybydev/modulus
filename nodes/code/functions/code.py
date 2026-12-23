@@ -7,6 +7,18 @@ The coding agents' tools, and the steps of their flow that run without a model.
 
 Thin re-export facade over `code_tools`.
 """
+from code_tools.claude import (
+    list_claude_sessions as list_claude_sessions,
+)
+from code_tools.claude import (
+    listen_for_claude as listen_for_claude,
+)
+from code_tools.claude import (
+    send_to_claude as send_to_claude,
+)
+from code_tools.claude import (
+    stop_listening_for_claude as stop_listening_for_claude,
+)
 from code_tools.files import (
     IMAGE_TYPES as IMAGE_TYPES,
 )
@@ -212,6 +224,9 @@ from code_tools.meta import (
     ask_user as ask_user,
 )
 from code_tools.meta import (
+    checkpoint as checkpoint,
+)
+from code_tools.meta import (
     environment as environment,
 )
 from code_tools.meta import (
@@ -228,6 +243,9 @@ from code_tools.meta import (
 )
 from code_tools.meta import (
     todo_write as todo_write,
+)
+from code_tools.meta import (
+    undo_to_checkpoint as undo_to_checkpoint,
 )
 from code_tools.repomap import (
     repo_map as repo_map,

@@ -58,7 +58,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     result = runner.invoke(app, ["update", "--ollama", "http://10.0.0.5:11434"])
     assert result.exit_code == 0, result.output
     codes = ["code", "code_ask", "code_commit", "code_explore", "code_quick", "code_review", "code_triage", "code_worker"]
-    code_tools = ["__init__.py", "state.py", "files.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "repomap.py", "rewind.py"]
+    code_tools = ["__init__.py", "state.py", "files.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "claude.py", "repomap.py", "rewind.py"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file()} == {
         "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/building.toml", "flows/flow.toml",
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
@@ -569,7 +569,9 @@ def test_a_change_shows_as_a_diff_with_line_numbers():
     assert "⎿  Edited calc.py  +2 -1" in text and "   2 +     return a + b" in text
 
 
-def test_the_status_line_says_what_is_happening_and_the_steps_so_far():
+def test_the_status_line_says_what_is_happening_and_the_steps_so_far(monkeypatch):
+    # Every step, plumbing too, as /trace and MODULUS_SHOW_STEPS=1 show them
+    monkeypatch.setenv("MODULUS_SHOW_STEPS", "1")
     from modulus.core.resources.runtime.terminal import Activity
 
     out = io.StringIO()

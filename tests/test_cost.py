@@ -374,3 +374,38 @@ def test_a_retry_wait_honours_retry_after_and_stops_when_cancelled(monkeypatch):
     monkeypatch.setattr(loop, "_wait_to_retry", lambda seconds, cancel: True)   # stopped while waiting
     with pytest.raises(Stopped):
         agent.message("hi")
+
+
+def test_an_agent_whose_tool_calls_keep_failing_is_told_it_may_be_stuck():
+    from modulus.core.resources.agent import Agent, loop
+    from modulus.core.resources.tool import Function
+    from tests.fakes import ScriptedLLM, tool_call
+
+    def edit(path: str) -> str:
+        raise ValueError(f"old text not found in {path}")
+
+    calls = [tool_call("edit", path=f"a{i}.py") for i in range(loop.FAILURE_STREAK)]
+    llm = ScriptedLLM(*calls, "giving up")
+    agent = Agent("a", llm, tools={"edit": Function("edit", edit)}, max_iter=20)
+    agent.message("fix it")
+    results = [c.result for c in agent.last_tool_calls]
+    note = "tool calls all failed. Stop and rethink"
+    assert note in results[-1] and not any(note in r for r in results[:-1])
+    assert any("failed in a row" in w for w in agent.last_warnings)
+
+
+def test_a_success_resets_the_failure_streak():
+    from modulus.core.resources.agent import Agent, loop
+    from modulus.core.resources.tool import Function
+    from tests.fakes import ScriptedLLM, tool_call
+
+    def edit(path: str) -> str:
+        if path == "ok.py":
+            return "edited"
+        raise ValueError("old text not found")
+
+    paths = [f"a{i}.py" for i in range(loop.FAILURE_STREAK - 1)] + ["ok.py"] + ["b.py"]
+    agent = Agent("a", ScriptedLLM(*[tool_call("edit", path=p) for p in paths], "done"),
+                  tools={"edit": Function("edit", edit)}, max_iter=20)
+    agent.message("fix it")
+    assert not any("failed in a row" in w for w in agent.last_warnings)
