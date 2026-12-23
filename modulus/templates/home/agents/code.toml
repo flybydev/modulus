@@ -106,7 +106,7 @@ agent = "code_worker"
 # Each call runs in its own temporary git worktree (in parallel when several are asked in one turn) and applies its changes back
 isolation = "worktree"
 background = true
-description = "Hand a well-defined change to a cheaper agent that edits files in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and their changes are applied back to the workspace automatically (conflicts are reported with the patch). The lead's check runs the full test suite afterwards, so workers shouldn't count on running ignored-folder tools like .venv. Say exactly what to change and where."
+description = "Hand a well-defined change to a cheaper agent that edits files in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and their changes are applied back to the workspace automatically. Each result ends with a `[delegate result]` JSON line: status (applied, no_changes or conflict), files_changed, diff_stat, tests (the worker's last test run, or null) and conflicts (with the patch, when it couldn't be applied). The lead's check runs the full test suite afterwards, so workers shouldn't count on running ignored-folder tools like .venv. Say exactly what to change and where."
 
 [tool.review]
 type = "agent"

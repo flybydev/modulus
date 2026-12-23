@@ -3,7 +3,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import contextvars
+import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -32,6 +34,44 @@ def _ignored_files(folder: str, timeout: float) -> list[str]:
         return []
     names = [line[3:] for line in out.splitlines() if line.startswith("!! ")]
     return [n for n in names if not any(part in f"/{n}" for part in (f"/{x}" for x in _NOISE))]
+
+
+# `git apply` names the files it couldn't patch: "patch failed: a.py:3", "a.py: does not match index", ...
+CONFLICT_FILE = re.compile(r"(?:patch failed: |error: )([^:\s]+):(?:\d+| does not| already| No such)")
+RESULT_TAG = "[delegate result]"
+
+
+def _diff_stat(numstat: str) -> str:
+    """`git diff --numstat` as "2 files, +12 -3" (binary files count as files, without lines)."""
+    files = added = removed = 0
+    for row in numstat.splitlines():
+        parts = row.split("\t")
+        if len(parts) < 3:
+            continue
+        files += 1
+        added += int(parts[0]) if parts[0].isdigit() else 0
+        removed += int(parts[1]) if parts[1].isdigit() else 0
+    return f"{files} file{'s' if files != 1 else ''}, +{added} -{removed}" if files else "no changes"
+
+
+def _last_tests(agent: Agent) -> str | None:
+    """What the helper's last test run said (a tool named for tests), so the caller knows if it ran any."""
+    for call in reversed(agent.last_tool_calls):
+        if "test" in call.name.lower():
+            text = str(call.result or "")
+            line = next((ln for ln in text.splitlines() if ln.startswith("Result:")), text.strip().splitlines()[0]
+                        if text.strip() else "")
+            return scrub_secrets(line.removeprefix("Result:").strip()[:200]) + (" (failed)" if call.is_error else "")
+    return None
+
+
+def _with_result(reply: str | None, result: dict[str, Any]) -> str:
+    """
+    The helper's answer, then one line the caller can rely on whatever the helper wrote: status (applied,
+    no_changes, conflict), files_changed, diff_stat, tests (its last test run, or null when it ran none),
+    and conflicts or files not applied when there are any.
+    """
+    return f"{reply or ''}\n\n{RESULT_TAG} {json.dumps(result)}"
 
 
 class AgentTool(Tool):
@@ -209,6 +249,7 @@ class AgentTool(Tool):
         diff_bytes = b""
         changed_files: list[str] = []
         ignored: list[str] = []
+        numstat = ""
         try:
             reply = agent.message(task, save=False, timeout=remaining)
             subprocess.run(["git", "-C", wt_dir, "add", "-N", "."],
@@ -219,7 +260,8 @@ class AgentTool(Tool):
                                    capture_output=True, text=True, timeout=git_timeout).stdout.strip()
             if names:
                 changed_files = [line for line in names.splitlines() if line.strip()]
-            # The snapshot holds no ignored files, so any there now were written by the helper, and are lost
+            numstat = subprocess.run(["git", "-C", wt_dir, "diff", "--numstat", snap_oid],
+                                     capture_output=True, text=True, timeout=git_timeout).stdout
             ignored = _ignored_files(wt_dir, git_timeout)
         finally:
             WORKSPACE_OVERRIDE.reset(token)
@@ -229,20 +271,25 @@ class AgentTool(Tool):
             except subprocess.TimeoutExpired:
                 pass
             shutil.rmtree(wt_dir, ignore_errors=True)
-        lost = (f"\n[files it wrote that git ignores were not applied: {', '.join(ignored[:10])}"
-                f"{f' and {len(ignored) - 10} more' if len(ignored) > 10 else ''}]") if ignored else ""
+        result: dict[str, Any] = {"files_changed": changed_files, "diff_stat": _diff_stat(numstat),
+                                   "tests": _last_tests(agent)}
+        if ignored:
+            # The snapshot holds no ignored files, so these (build output, logs) were written by the helper
+            result["not_applied"] = ignored[:20]
         if not diff_bytes.strip():
             # Said plainly, so the caller doesn't take the helper's "done" for changes in the workspace
-            return f"{reply}\n\n[no changes reached the workspace: the helper changed no tracked or new files]{lost}"
+            return _with_result(reply, {"status": "no_changes", **result})
         with _WORKTREE_APPLY_LOCK:
             applied = subprocess.run(["git", "-C", repo_root, "apply", "--binary"],
                                      input=diff_bytes, capture_output=True, timeout=git_timeout)
         if applied.returncode == 0:
-            files_note = ", ".join(changed_files) if changed_files else "workspace"
-            return f"{reply}\n\n[worktree changes applied: {files_note}]{lost}"
+            return _with_result(reply, {"status": "applied", **result})
         err = (applied.stderr or applied.stdout).decode("utf-8", errors="replace").strip()
+        conflicts = sorted(set(CONFLICT_FILE.findall(err))) or changed_files
         diff_text = diff_bytes.decode("utf-8", errors="replace").strip()
-        return f"{reply}\n\n[worktree patch failed to apply: {err}]\n```diff\n{diff_text}\n```"
+        return (_with_result(reply, {"status": "conflict", **result, "conflicts": conflicts,
+                                     "error": err.splitlines()[0] if err else ""})
+                + f"\nNothing was applied. The helper's patch:\n```diff\n{diff_text}\n```")
 
     def _start_background(self, agent: Agent, task: str, depth: int, caller: Agent | None) -> str:
         """Start `agent` on its own thread with the caller's context copied, returning a helper ID."""

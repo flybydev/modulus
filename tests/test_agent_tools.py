@@ -195,8 +195,10 @@ def test_worktree_isolation_runs_in_parallel_and_returns_patches(tmp_path, monke
     ])
     lead = Agent("lead", ScriptedLLM(two, "merged"), tools={"delegate": tool})
     assert lead.message("do both") == "merged"
-    results = [c.result for c in lead.last_tool_calls]
-    assert all("[worktree changes applied:" in r for r in results)
+    results = [_delegate_result(c.result) for c in lead.last_tool_calls]
+    assert [r["status"] for r in results] == ["applied", "applied"]
+    assert sorted(f for r in results for f in r["files_changed"]) == ["a.txt", "b.txt"]
+    assert {r["diff_stat"] for r in results} == {"1 file, +1 -1", "1 file, +1 -0"} and results[0]["tests"] is None
     # Both parallel workers' changes landed in the main workspace
     assert (repo / "a.txt").read_text() == "changed\n"
     assert (repo / "b.txt").read_text() == "new file\n"
@@ -266,8 +268,11 @@ def test_worktree_sees_uncommitted_and_untracked_and_reports_conflicts(tmp_path,
     clead = Agent("lead", ScriptedLLM(two, "handled"), tools={"delegate": ctool})
     assert clead.message("conflict") == "handled"
     cresults = [c.result for c in clead.last_tool_calls]
-    assert any("[worktree changes applied:" in r for r in cresults)
-    assert any("[worktree patch failed to apply:" in r and "```diff" in r for r in cresults)
+    statuses = sorted(_delegate_result(r)["status"] for r in cresults)
+    assert statuses == ["applied", "conflict"]
+    conflict = next(r for r in cresults if _delegate_result(r)["status"] == "conflict")
+    assert _delegate_result(conflict)["conflicts"] == _delegate_result(conflict)["files_changed"] != []
+    assert "Nothing was applied" in conflict and "```diff" in conflict
 
 
 def test_verify_rejects_unknown_isolation(tmp_path):
@@ -615,8 +620,9 @@ def test_a_worktree_helper_says_plainly_when_nothing_reached_the_workspace(tmp_p
     lead = Agent("lead", ScriptedLLM(tool_call("delegate", task="build it"), "ok"), tools={"delegate": tool})
     lead.message("go")
     result = lead.last_tool_calls[0].result
-    assert "[no changes reached the workspace" in result
-    assert "build/out.bin" in result and "run.log" in result and "git ignores" in result
+    found = _delegate_result(result)
+    assert found["status"] == "no_changes" and found["files_changed"] == []
+    assert set(found["not_applied"]) == {"build/out.bin", "run.log"}
     assert not (repo / "build").exists()
 
 
@@ -640,3 +646,25 @@ def test_arguments_a_smaller_model_sends_as_text_are_read_as_what_the_schema_wan
         validate_arguments({"paths": '[1, 2]'}, schema)           # still checked against the items' type
     with pytest.raises(ToolArgumentError):
         validate_arguments({"options": "verbose"}, schema)        # not JSON: no guessing for objects
+
+
+def _delegate_result(text: str) -> dict:
+    """The structured line a worktree delegate's result ends with."""
+    import json
+
+    from modulus.core.resources.agent.subagent import RESULT_TAG
+    line = next(ln for ln in text.splitlines() if ln.startswith(RESULT_TAG))
+    return json.loads(line[len(RESULT_TAG):])
+
+
+def test_a_delegate_result_reports_the_helpers_last_test_run():
+    from types import SimpleNamespace
+
+    from modulus.core.resources.agent.subagent import _diff_stat, _last_tests
+
+    calls = [SimpleNamespace(name="run_tests", result="$ pytest\nResult: 1 failed, 3 passed", is_error=False),
+             SimpleNamespace(name="read_file", result="x", is_error=False),
+             SimpleNamespace(name="run_tests", result="$ pytest\nResult: 4 passed", is_error=False)]
+    assert _last_tests(SimpleNamespace(last_tool_calls=calls)) == "4 passed"
+    assert _last_tests(SimpleNamespace(last_tool_calls=calls[1:2])) is None
+    assert _diff_stat("3\t1\ta.py\n-\t-\timg.png\n") == "2 files, +3 -1"
