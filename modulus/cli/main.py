@@ -30,7 +30,9 @@ def main(ctx: typer.Context,
          image: list[str] | None = typer.Option(None, "--image", help="With --print: attach an image file "
                                                 "(repeatable)"),
          message: str | None = typer.Option(None, "--message", "-m", help="Start the chat with this message, as if "
-                                            "typed")) -> None:
+                                            "typed"),
+         headless: bool = typer.Option(False, "--headless", hidden=True, help="Run the chat without a terminal, "
+                                       "driven over the session bus (what `modulus start` runs)")) -> None:
     """Agents and flows, defined in TOML files. Run `modulus` with no command to open Modulus code."""
     if ctx.invoked_subcommand in ("init", "example"):
         return
@@ -40,7 +42,7 @@ def main(ctx: typer.Context,
     if ctx.invoked_subcommand in ("skill", "update"):
         ctx.obj = project
         return
-    if ctx.invoked_subcommand in ("code", "attach", "events", "answer", "send", "guide"):
+    if ctx.invoked_subcommand in ("code", "attach", "events", "answer", "send", "guide", "start", "stop"):
         return
     if ctx.invoked_subcommand is None:
         # `modulus` with no subcommand is an alias for `modulus run code` in the home project
@@ -48,7 +50,7 @@ def main(ctx: typer.Context,
         root.mkdir(parents=True, exist_ok=True)
         os.chdir(root)
         if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile,
-                         images=image or [], message=message):
+                         images=image or [], message=message, headless=headless):
             raise typer.Exit(1)
         return
     if ctx.invoked_subcommand == "flow":
@@ -120,6 +122,26 @@ def send(session: str = typer.Argument(..., help="Session id or prefix"),
          task: int | None = typer.Option(None, "--task", "-t", help="The task's number (default: the one on screen)")) -> None:
     """Send a live chat session a message or a command, as if typed there; it never answers an open question."""
     code = commands.send(session, text, task=task)
+    if code:
+        raise typer.Exit(code)
+
+
+@app.command()
+def start(text: str | None = typer.Argument(None, help="The first message: the task to start on"),
+          folder: str | None = typer.Option(None, "--folder", "-C", help="The repository to work in (default: this folder)"),
+          profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml")) -> None:
+    """Start the code agent's chat in the background, without a terminal, and print its session as JSON. Supervise it
+    with events, answer and send; attach to watch it; end it with stop."""
+    code = commands.start(text, folder=folder, profile=profile)
+    if code:
+        raise typer.Exit(code)
+
+
+@app.command()
+def stop(session: str | None = typer.Argument(None, help="Session id or prefix (default: the only live session, "
+                                              "or the only one started in this folder)")) -> None:
+    """End a live chat session the way /quit does: running requests are paused, so --resume carries them on."""
+    code = commands.stop(session)
     if code:
         raise typer.Exit(code)
 

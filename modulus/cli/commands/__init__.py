@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from .apply import apply
-from .attach import answer_question, attach, events, send
+from .attach import answer_question, attach, events, send, start, stop
 from .budget import budget
 from .code import code
 from .config import config
@@ -28,6 +28,8 @@ __all__ = [
     "answer_question",
     "apply",
     "attach",
+    "start",
+    "stop",
     "budget",
     "code",
     "config",

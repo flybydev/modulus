@@ -51,7 +51,9 @@ An interactive chat (`modulus`, `modulus run <flow>` with a terminal chat) liste
 Never screen-scrape its terminal or type into it; use these instead (same machine only):
 
 ```bash
-modulus -m "the task" --profile <name>      # start a chat (in its own terminal pane) with its first message
+modulus start "the task" --profile <name>   # start a chat with no terminal: prints its session_id as JSON
+modulus -m "the task" --profile <name>      # or start one in a terminal pane you can see, with its first message
+modulus stop <session>                      # end it (running requests are paused; --resume carries them on)
 modulus events --list                       # live sessions as JSON lines: session_id, deployment (flow), folder, pid, tasks
 modulus events <session> -o events.jsonl    # stream its events as JSON lines until it ends (run in the background)
 modulus answer <session>                    # the pending questions, as JSON lines

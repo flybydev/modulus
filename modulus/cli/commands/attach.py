@@ -203,3 +203,75 @@ def send(session: str, text: str, task: int | None = None) -> int:
         return 0
     finally:
         conn.close()
+
+
+def _start_log(folder: Path) -> Path:
+    """Where a started session's output goes: its terminal output has no terminal to go to."""
+    import tempfile
+    logs = Path(tempfile.gettempdir()).resolve() / f"modulus-sessions-{getattr(os, 'getuid', lambda: 0)()}"
+    logs.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return logs / f"{time.strftime('%Y%m%d-%H%M%S')}-{folder.name or 'root'}.log"
+
+
+def start(text: str | None = None, folder: str | None = None, profile: str | None = None,
+          wait: float = 60.0) -> int:
+    """
+    Start the code agent's chat without a terminal, in the background, with `text` as its first message; print
+    the session as JSON once it's live. Supervise it with events, answer and send; end it with stop.
+    """
+    import subprocess
+    import sys
+
+    where = Path(folder or os.environ.get("MODULUS_CWD") or os.getcwd()).expanduser().resolve()
+    if not where.is_dir():
+        _print_json({"started": False, "error": f"no folder {where}"})
+        return 1
+    log = _start_log(where)
+    args = [sys.executable, "-c", "from modulus.cli.main import app; app()", "--headless"]
+    if text:
+        args += ["--message", text]
+    if profile:
+        args += ["--profile", profile]
+    env = {k: v for k, v in os.environ.items() if k not in ("MODULUS_CWD", "REX_BLOCK")}
+    with log.open("ab") as out:
+        child = subprocess.Popen(args, cwd=where, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        entry = next((e for e in list_live_sessions() if e.get("pid") == child.pid), None)
+        if entry is not None:
+            _print_json({"started": True, "session_id": entry["session_id"], "pid": child.pid,
+                         "folder": str(where), "log": str(log)})
+            return 0
+        if child.poll() is not None:
+            tail = log.read_text(encoding="utf-8", errors="replace")[-2000:]
+            _print_json({"started": False, "error": f"it exited with code {child.returncode}", "log": str(log),
+                         "output": tail})
+            return 1
+        time.sleep(0.2)
+    _print_json({"started": False, "error": f"no live session after {wait:g}s (still starting?)", "pid": child.pid,
+                 "log": str(log)})
+    return 1
+
+
+def stop(session: str | None = None, wait: float = 15.0) -> int:
+    """End a live session the way /quit does (running requests are paused, so --resume carries them on)."""
+    import signal
+
+    entry, code = _pick_live_session(session)
+    if entry is None:
+        return code
+    pid = int(entry["pid"])
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError as exc:
+        _print_json({"session_id": entry["session_id"], "stopped": False, "error": str(exc)})
+        return 1
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if not any(e.get("pid") == pid for e in list_live_sessions()):
+            _print_json({"session_id": entry["session_id"], "stopped": True})
+            return 0
+        time.sleep(0.2)
+    _print_json({"session_id": entry["session_id"], "stopped": False, "error": f"still running after {wait:g}s"})
+    return 1

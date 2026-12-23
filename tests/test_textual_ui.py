@@ -1633,3 +1633,13 @@ def test_textual_chat_sends_its_first_message_once_mounted(monkeypatch):
             assert "> fix the flaky test" in _export_screen_text(app)
 
     asyncio.run(_run())
+
+
+def test_a_headless_chat_runs_the_app_without_a_terminal(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ModulusTerminalApp, "run", lambda self, **kw: calls.append(kw) or True)
+    chat = _make_demo_chat(100, 36)
+    chat.headless = True
+    chat.deployment.config.nodes = {}
+    chat.run()
+    assert calls == [{"headless": True}]

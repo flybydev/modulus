@@ -46,11 +46,29 @@ from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
 
 
+def run_headless(app) -> object:
+    """
+    Run the chat app without a terminal, until it's told to stop: SIGTERM (`modulus stop`) and SIGINT end it the
+    way /quit does, so background commands are stopped and the session leaves the live list.
+    """
+    import signal
+
+    def stop(signum, frame) -> None:
+        app.call_later(app._begin_quit)
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        return app.run(headless=True)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
 class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixin):
     def __init__(self, source, node: str, console: Console | None = None,
                  read: Callable[[], str | None] | None = None, session_id: str | None = None,
-                 first_message: str | None = None):
+                 first_message: str | None = None, headless: bool = False):
         self.source = source
+        # No terminal (`modulus start`): the full chat runs, driven only over the session bus
+        self.headless = headless
         # Sent as if typed, once the chat is up (`modulus --message`): a session started from a script or another
         # agent gets its task without anyone typing it
         self.first_message = (first_message or "").strip() or None
@@ -204,7 +222,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             and os.environ.get("MODULUS_TUI_LEGACY") != "1"
         )
         try:
-            if use_textual:
+            if self.headless:
+                from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+                left_on_purpose = bool(run_headless(ModulusTerminalApp(self)))
+            elif use_textual:
                 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
                 # Enable Textual mouse capture so mouse wheel scrolls #transcript instead of
                 # the terminal translating scroll events into Up/Down history keys in alt-screen.

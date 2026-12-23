@@ -416,3 +416,67 @@ def test_task_done_says_what_each_agent_cost_and_how_long_it_took():
     chat._publish_task_done(task, cost=0.5, by_agent={"code": 0.41234567, "code_review": 0.0876})
     assert sent[0]["cost_by_agent"] == {"code": 0.412346, "code_review": 0.0876}
     assert sent[0]["elapsed"] == 12.3 and sent[0]["cost"] == 0.5
+
+
+def _attach_module():
+    import importlib
+    return importlib.import_module("modulus.cli.commands.attach")
+
+
+def test_start_runs_the_chat_without_a_terminal_and_prints_the_live_session(tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    attach = _attach_module()
+    launched = {}
+
+    class Child:
+        pid, returncode = 4242, None
+
+        def poll(self):
+            return None
+
+    def popen(args, **kw):
+        launched.update(args=args, **kw)
+        return Child()
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(attach, "list_live_sessions", lambda: [{"session_id": "abc123", "pid": 4242}])
+    assert attach.start("fix the test", folder=str(tmp_path), profile="cheap") == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["started"] and printed["session_id"] == "abc123" and printed["log"]
+    args = launched["args"]
+    assert "--headless" in args and args[args.index("--message") + 1] == "fix the test"
+    assert args[args.index("--profile") + 1] == "cheap"
+    assert launched["cwd"] == tmp_path.resolve() and launched["start_new_session"] is True
+
+
+def test_start_reports_a_session_that_exited_with_its_output(tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    attach = _attach_module()
+
+    class Child:
+        pid, returncode = 4243, 1
+
+        def poll(self):
+            return 1
+
+    def popen(args, stdout=None, **kw):
+        stdout.write(b"no providers configured\n")
+        return Child()
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(attach, "list_live_sessions", lambda: [])
+    assert attach.start(None, folder=str(tmp_path)) == 1
+    printed = json.loads(capsys.readouterr().out)
+    assert not printed["started"] and "no providers configured" in printed["output"]
+
+
+def test_stop_ends_a_session_and_waits_for_it_to_leave(monkeypatch, capsys):
+    attach = _attach_module()
+    killed = []
+    live = [[{"session_id": "abc123", "pid": 4242}], [{"session_id": "abc123", "pid": 4242}], []]
+    monkeypatch.setattr(attach, "list_live_sessions", lambda: live.pop(0) if len(live) > 1 else live[0])
+    monkeypatch.setattr(attach.os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    assert attach.stop() == 0
+    import signal
+    assert killed == [(4242, signal.SIGTERM)]
+    assert json.loads(capsys.readouterr().out) == {"session_id": "abc123", "stopped": True}

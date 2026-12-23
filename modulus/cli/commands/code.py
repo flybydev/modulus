@@ -29,7 +29,8 @@ def ensure_code(root: Path) -> None:
 
 def code(setup: bool = False, open_browser: bool = False, carry_on: bool = False, prompt: str | None = None,
          output_format: str = "text", max_cost: float | None = None, resume_session: bool | str | None = False,
-         profile: str | None = None, images: list[str] | None = None, message: str | None = None) -> bool:
+         profile: str | None = None, images: list[str] | None = None, message: str | None = None,
+         headless: bool = False) -> bool:
     """Set code up when it hasn't been (or with `setup`), then start it: a chat, or one request with `prompt`."""
     import contextlib
     import sys
@@ -39,4 +40,4 @@ def code(setup: bool = False, open_browser: bool = False, carry_on: bool = False
         ensure_code(Path.cwd())
     return run(FLOW, open_browser=open_browser, pull=True, prompt=prompt, output_format=output_format,
                max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume_session, profile=profile,
-               images=images, message=message)
+               images=images, message=message, headless=headless)
