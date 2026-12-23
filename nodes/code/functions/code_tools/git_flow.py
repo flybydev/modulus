@@ -602,15 +602,18 @@ def _route_from(ctx) -> str:
 
 def _carried_base() -> str | None:
     """The commit this flow branch left the origin branch at, when it already has commits of an earlier request."""
-    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
     origin = ORIGIN_BRANCH.get()
     if not origin or not ORIGIN_WORKSPACE.get() or not _is_git():
         return None
-    code, ahead = _run(["git", "rev-list", "--count", f"{origin}..HEAD"], 10)
+    # A worktree started from a snapshot of the person's uncommitted files is one commit ahead of their branch:
+    # that commit is their work, not an earlier request's, so commits are counted from it
+    start = ORIGIN_BASE.get() or origin
+    code, ahead = _run(["git", "rev-list", "--count", f"{start}..HEAD"], 10)
     if code != 0 or ahead.strip() == "0":
         return None
-    code, base = _run(["git", "merge-base", origin, "HEAD"], 10)
+    code, base = _run(["git", "merge-base", start, "HEAD"], 10)
     return base.strip() if code == 0 and base.strip() else None
 
 

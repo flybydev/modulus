@@ -373,6 +373,15 @@ def test_uncommitted_files_are_in_the_worktree_and_announced(gated, repo):
     assert _flow_branches(repo) == []
 
 
+def test_uncommitted_files_alone_are_not_taken_for_this_requests_change(gated, repo):
+    script, _ = gated
+    (repo / "wip.py").write_text("x = 1\n")
+    result = script(code=[tool_call("read_file", path="wip.py"), "x is 1"]).run("@task look", session_id="s")
+    check = next(s for s in result.trace if s["step"] == "check")
+    # Nothing changed in this request: no tests run, and the person's own file isn't checked as the agent's work
+    assert "no files changed" in check["output"], check["output"]
+
+
 def test_a_change_to_uncommitted_files_lands_in_the_working_tree_uncommitted(gated, repo):
     script, _ = gated
     (repo / "ledger").mkdir()
