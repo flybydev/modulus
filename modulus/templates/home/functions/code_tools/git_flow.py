@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
-from code_tools import rewind
+from code_tools import impact, rewind
 from code_tools.state import (
     SENSITIVE,
     TEST_TIMEOUT,
@@ -382,10 +382,10 @@ def failures(output: str) -> list[str]:
     return found
 
 
-def related_tests(changed: list[str]) -> list[str]:
+def _named_tests(changed: list[str]) -> list[str]:
     """
-    Test files for the changed files, for a quick first run: changed test files themselves, and
-    tests/test_<module>.py (or test_<module>.py next to it) for each changed module. Python only.
+    Test files named for the changed files: changed test files themselves, and tests/test_<module>.py (or
+    test_<module>.py next to it) for each changed module. Python only.
     """
     root = workspace()
     found: list[str] = []
@@ -402,6 +402,43 @@ def related_tests(changed: list[str]) -> list[str]:
                           Path("tests") / f"test_{path.parent.name}_{path.stem}.py"]
         found += [c.as_posix() for c in candidates if (root / c).is_file() and c.as_posix() not in found]
     return found
+
+
+def related_selection(changed: list[str]) -> tuple[list[str], str | None]:
+    """
+    The tests a change can affect: the ones named for its files, then the ones that import its modules,
+    directly or through others (code_tools/impact.py), at most impact.RELATED_MAX files. Also why passing them
+    isn't enough to settle the change (None when it is): a changed module or conftest.py no test reaches by
+    import, code other than Python, or too many tests for a quick run.
+    """
+    found = _named_tests(changed)
+    # Folders git lists as untracked (a __pycache__/) and compiled files aren't part of the change
+    changed = [name for name in changed if not name.endswith("/") and "__pycache__" not in Path(name).parts
+               and Path(name).suffix not in (".pyc", ".pyo")]
+    code = [name for name in changed if not is_doc_file(name) and not is_test_file(name)]
+    graph = impact.affected_tests(workspace(), code)
+    gap = None
+    if graph is None:
+        gap = "the repository's import graph couldn't be read"
+    else:
+        found += [f for f in graph[0] if f not in found]
+        if graph[1]:
+            gap = f"no test imports {', '.join(graph[1][:3])}"
+    others = [name for name in code if Path(name).suffix != ".py"]
+    conftest = [name for name in changed if Path(name).name == "conftest.py"]
+    if conftest:
+        gap = f"{conftest[0]} changes how the tests beside it run"
+    elif others and gap is None:
+        gap = f"the import graph doesn't cover {', '.join(others[:3])}"
+    if len(found) > impact.RELATED_MAX:
+        found = found[:impact.RELATED_MAX]
+        gap = f"the change reaches more than {impact.RELATED_MAX} test files"
+    return found, gap
+
+
+def related_tests(changed: list[str]) -> list[str]:
+    """Test files a change can affect, nearest first (see related_selection)."""
+    return related_selection(changed)[0]
 
 
 def _run_tests_in(folder: Path, command: str, label: str | None = None) -> dict:
@@ -982,9 +1019,11 @@ def _quick_check(changed: list[str], trusted: bool = False) -> dict | None:
     if not command or "pytest" not in command or not state or (workspace(), state) in _results:
         return None
     paths = [line[3:].split(" -> ")[-1].strip().strip('"') for line in changed if len(line) > 3]
-    files = related_tests(paths)
+    files, gap = related_selection(paths)
     if not files:
         return None
+    # Passing tests settle only a change they fully cover; else they're a first look and the whole suite decides
+    trusted = trusted and (gap is None or (_var("TEST_SCOPE") or "").strip().lower() == "related")
     quick = _run_tests_in(workspace(), f"{command} {' '.join(shlex.quote(f) for f in files)}")
     if quick["ok"]:
         if not trusted:

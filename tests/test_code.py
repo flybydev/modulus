@@ -1953,6 +1953,50 @@ def test_test_scope_decides_between_related_tests_and_the_whole_suite(repo, scop
     assert report["passed"] and ("the whole suite wasn't run" in report["summary"]) is settled
 
 
+def test_the_import_graph_finds_tests_that_reach_a_module_through_others(tmp_path):
+    import subprocess as sp
+
+    from code_tools import impact
+
+    files = {"src/app/__init__.py": "", "src/app/models.py": "X = 1\n",
+             "src/app/api.py": "from .models import X\n", "src/app/cli.py": "from app import api\n",
+             "src/app/loose.py": "Y = 2\n", "tests/test_models.py": "from app.models import X\n",
+             "tests/test_cli.py": "import app.cli\n", "tests/test_other.py": "import json\n"}
+    for name, body in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(body)
+    sp.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    assert impact.module_name("src/app/__init__.py") == "app" and impact.module_name("README.md") is None
+    found, uncovered = impact.affected_tests(tmp_path, ["src/app/models.py", "src/app/loose.py"])
+    # test_models imports it, test_cli through cli -> api -> models; test_other doesn't reach it
+    assert found == ["tests/test_models.py", "tests/test_cli.py"] and uncovered == ["src/app/loose.py"]
+
+
+def test_a_small_change_no_test_imports_runs_the_whole_suite(repo):
+    from types import SimpleNamespace
+
+    from modulus.core import settings
+
+    (repo / "pkg/other.py").write_text("def two():\n    return 2\n")
+    (repo / "pkg/wrap.py").write_text("from pkg.other import two\n\n\ndef four():\n    return two() * 2\n")
+    (repo / "pkg/unused.py").write_text("def three():\n    return 3\n")
+    (repo / "tests/test_wrap.py").write_text("from pkg.wrap import four\n\n\ndef test_four():\n    assert four() == 4\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "more"], cwd=repo, check=True)
+    settings.set_var("TEST_SCOPE", "auto")
+    quick = SimpleNamespace(outputs={"route": '{"route": "quick"}', "quick": "done"}, step="check_quick")
+    # other.py has no test of its own, but test_wrap reaches it through wrap.py: that settles a small change
+    code("baseline")("tidy two", quick)
+    (repo / "pkg/other.py").write_text("def two():\n    return 1 + 1\n")
+    report = json.loads(code("check")("", quick))
+    assert report["passed"] and "tests/test_wrap.py" in report["summary"]
+    assert "the whole suite wasn't run" in report["summary"]
+    # Nothing imports unused.py, so passing tests say nothing about it: the whole suite runs
+    code("baseline")("tidy three", quick)
+    (repo / "pkg/unused.py").write_text("def three():\n    return 1 + 2\n")
+    assert "the whole suite wasn't run" not in json.loads(code("check")("", quick))["summary"]
+
+
 def test_a_project_with_only_loose_test_files_runs_pytest(tmp_path, monkeypatch):
     from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 
