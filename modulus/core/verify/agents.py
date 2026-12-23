@@ -9,6 +9,7 @@ from typing import Any
 from modulus.core.build import CONVERSATION_MEMORY_TYPES
 from modulus.core.project import Project, relative_path
 from modulus.core.resources.agent import REMEMBER_MODES
+from modulus.core.resources.agent.structured import load_schema
 from modulus.core.skills import SKILL_FILE
 from modulus.core.verify.resources import (
     function_problem,
@@ -23,7 +24,7 @@ from modulus.core.verify.resources import (
 )
 
 
-def verify_agent(resource, config) -> Iterator[str]:
+def verify_agent(resource, config, root: Path | None = None) -> Iterator[str]:
     if config.get("llm", {}).get(resource.llm) is None:
         yield (f"Agent references non-existent LLM '{resource.llm}': add an [llm.{resource.llm}] block"
                f"{one_of(config.get('llm', {}))}")
@@ -41,6 +42,12 @@ def verify_agent(resource, config) -> Iterator[str]:
                 if name not in resource.tools:
                     yield (f"Agent's deferred_tools names '{name}', which isn't in its tools: "
                            f"add it to tools, or take it out of deferred_tools")
+
+    if resource.params.get("output_schema"):
+        try:
+            load_schema(resource.params["output_schema"], root)
+        except ValueError as e:
+            yield f"Agent has {e}" if not str(e).startswith("output_schema:") else f"Agent's {e}"
 
     conversations = 0
     for memory in resource.memory:

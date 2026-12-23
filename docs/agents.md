@@ -55,12 +55,26 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 | `compact_at` | Once a model call's prompt has this many tokens, older work in the request is shortened: old tool results are cleared first, then the work so far is summarized, keeping the last few rounds as they were (up to three, and fewer when they alone would take more than half of `compact_at`: the newest is always kept). |
 | `compact_llm` | An `[llm.<name>]` block in the file that writes those summaries, so a cheaper model does it. |
 | `escalate_llm` | An `[llm.<name>]` block in the file with a stronger model, for the rounds a flow step marks as stuck (`escalate_after` on the step): the agent carries on the same conversation on it. |
+| `output_schema` | A JSON Schema the final answer must match, as a TOML table or `@file:schemas/name.json`. See [Structured answers](#structured-answers). |
 | `context` | A function (`"functions/<file>.<fn>"`) whose text joins the system prompt on every request: what rarely changes, like a repository's guide. |
 | `turn_context` | A function whose text is added after each new message instead: what changes between requests, like uncommitted files or a todo list. Providers that cache prompts cache a conversation by its start, so changing text in the system prompt would lose the cache every time. Memory saves the message without it. |
 | `skills` | The [skills](#skills) it may load: `"all"`, or a list of names. |
 | `skill_dirs` | More folders to find skills in, after the home and project ones (`~` is the home folder, `@cwd` is the folder the command was started in). |
 | `today` | Tell the model today's date (default `true`); it doesn't know it otherwise. |
 | `remember` | `"exchanges"` (the default) saves each request and answer to its vector memories; `"none"` doesn't. |
+
+## Structured answers
+
+`output_schema` makes an agent's final answer a JSON value of a known shape, which code and later flow steps can rely on. It works the same with every provider, because it doesn't depend on a provider's own structured-output feature. The agent's system prompt asks for a JSON answer matching the schema. When the agent finishes, its answer is parsed (a ` ```json ` fence and words around the value are tolerated) and checked against the schema. An answer that doesn't match is sent back with what's wrong, up to two times. The answer then becomes the JSON text alone. An answer that still doesn't match fails the request, so in a flow the node's `retries` and `on_error` decide what happens.
+
+```toml
+[agent]
+llm = "fast"
+prompt = "Review the change for bugs."
+output_schema = { type = "object", required = ["verdict", "problems"], properties = { verdict = { type = "string", enum = ["ok", "fix"] }, problems = { type = "array", items = { type = "string" } } } }
+```
+
+A longer schema reads better in a file: `output_schema = "@file:schemas/review.json"`, relative to the project. The schema can use `type`, `properties`, `required`, `additionalProperties`, `items`, `enum` and `anyOf`. A flow node can set its own `output_schema`, which replaces its agent's for that node (see [Flows](flows.md#what-each-node-is-sent)), and later nodes read fields from the answer in their templates: `{from.review.verdict}`.
 
 ## Providers
 

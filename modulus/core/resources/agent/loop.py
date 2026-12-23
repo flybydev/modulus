@@ -18,6 +18,7 @@ from typing import Any, Optional
 from modulus.core.budget import has_active_budget
 from modulus.core.hooks import MAX_STOP_CONTINUES
 from modulus.core.invariants import invariant
+from modulus.core.resources.agent import structured
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 from modulus.core.resources.attachments import take_images
@@ -349,8 +350,11 @@ class Agent:
                  compact_llm: LLM | None = None, turn_context: Callable[[], str] | None = None,
                  escalate_llm: LLM | None = None,
                  skills=None, stall_timeout: float | None = None,
-                 tool_timeout: float | None = None, hooks=None, deferred_tools: list[str] | None = None):
+                 tool_timeout: float | None = None, hooks=None, deferred_tools: list[str] | None = None,
+                 output_schema: dict[str, Any] | None = None):
         self.name = name
+        # A JSON Schema its final answer must match (see structured.py); a flow node can set its own
+        self.output_schema = output_schema
         # Lifecycle hooks (modulus.core.hooks.HookSet): shell commands run around tool calls and replies
         self.hooks = hooks
         self.llm = llm
@@ -506,7 +510,8 @@ class Agent:
         skills = self._context(self.skills.prompt, "skills") if self.skills is not None else None
         # What never changes first, then what can change per request, with a boundary between them so a
         # provider with prompt caching can cache the first part across requests (see SYSTEM_BOUNDARY)
-        static = "\n\n".join(p for p in (self.prompt, skills) if p)
+        shape = structured.instructions(self.output_schema) if self.output_schema else None
+        static = "\n\n".join(p for p in (self.prompt, skills, shape) if p)
         dynamic = "\n\n".join(p for p in (injected_prompt, context, memory_context, date) if p)
         if static and dynamic:
             return static + SYSTEM_BOUNDARY + dynamic
@@ -1370,6 +1375,7 @@ class Agent:
         broke = None
         cleared = False
         stop_continues = 0
+        corrections = 0
         for _ in range(self.max_iter):
             try:
                 response = chat()
@@ -1389,6 +1395,18 @@ class Agent:
                         stop_continues += 1
                         messages.append(Message(role="user", content=asked[0].reason))
                         continue
+                if self.output_schema:
+                    value, problem = structured.parse_answer(response.text, self.output_schema)
+                    if problem is None:
+                        return structured.as_text(value), True
+                    if corrections < structured.RETRIES:
+                        corrections += 1
+                        warn(f"{self.name}'s answer doesn't match its output schema ({problem}): asking again")
+                        messages.append(Message(role="user", content=structured.correction(problem)))
+                        continue
+                    raise structured.StructuredOutputError(
+                        f"{self.name}'s answer didn't match its output schema after {corrections} corrections: "
+                        f"{problem}")
                 return response.text, bool(response.text)
 
             results = []
@@ -1588,6 +1606,13 @@ class Agent:
                                  f"[{self.name} stopped: its budget of {money(broke.limit)} is used up "
                                  f"({money(broke.spent)} spent)]" if broke is not None else
                                  f"[{self.name} stopped after {self.max_iter} rounds of tool calls without answering]")
+        if self.output_schema and response.text:
+            # No rounds left to correct it: a matching answer is used, anything else fails the step
+            value, problem = structured.parse_answer(response.text, self.output_schema)
+            if problem is not None:
+                raise structured.StructuredOutputError(
+                    f"{self.name}'s last answer didn't match its output schema: {problem}")
+            return structured.as_text(value), True
         return text, bool(response.text)
 
 

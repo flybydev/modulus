@@ -301,6 +301,11 @@ def _validate(value: Any, schema: dict[str, Any], path: str) -> Any:
     return value
 
 
+def validate_value(value: Any, schema: dict[str, Any], path: str = "value") -> Any:
+    """Check any JSON value against a schema (raises ToolArgumentError), lightly coerced the way arguments are."""
+    return _validate(value, schema, path)
+
+
 def validate_arguments(arguments: Any, schema: dict[str, Any], path: str = "arguments") -> dict[str, Any]:
     if not isinstance(arguments, dict):
         raise ToolArgumentError(f"{path}: expected an object, got {type(arguments).__name__}")

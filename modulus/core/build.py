@@ -17,6 +17,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from modulus.core.resources.agent.structured import load_schema
 from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.llm import LLM
 from modulus.core.resources.llm.prices import price_for
@@ -453,6 +454,7 @@ def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str
         stall_timeout=agent_config.params.get("stall_timeout"),
         tool_timeout=agent_config.params.get("tool_timeout"),
         deferred_tools=agent_config.params.get("deferred_tools"),
+        output_schema=load_schema(agent_config.params.get("output_schema")),
         hooks=_hook_set() if agent_config.params.get("hooks") else None,
     )
     return agent, memories

@@ -12,6 +12,7 @@ from modulus.core.nodes import load_node_types
 from modulus.core.nodes.text import check_template
 from modulus.core.parser import NAME_PATTERN
 from modulus.core.project import CHAT_REPLIES, Project, relative_path
+from modulus.core.resources.agent.structured import load_schema
 from modulus.core.resources.flow import edge_targets, starts_of
 from modulus.core.resources.llm.prices import price_for
 from modulus.core.state import BACKENDS
@@ -153,6 +154,11 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
         if step.is_agent:
             if not isinstance(step.params.get("previous_answer", True), bool):
                 yield f"{where} has invalid 'previous_answer': true (the default) or false"
+            if step.params.get("output_schema"):
+                try:
+                    load_schema(step.params["output_schema"], project.root)
+                except ValueError as e:
+                    yield f"{where}: {e}"
             if step.agent not in project.agents:
                 yield (f"{where} uses agent '{step.agent}', which doesn't exist yet (agents/{step.agent}.toml): "
                        f"create it{one_of(project.agents)}")

@@ -47,6 +47,7 @@ from modulus.core.models.flow import EXIT, FlowConfig, StepConfig
 from modulus.core.nodes import NodeContext, NodeError, NodeTypes, TemplateError
 from modulus.core.reply import current_reply_to
 from modulus.core.resources.agent import Agent, Budget, Conversation, Stopped
+from modulus.core.resources.agent.structured import load_schema
 from modulus.core.resources.flow.graph import (
     back_edges,
     edge_targets,
@@ -659,6 +660,9 @@ class Flow:
         agent.cancel = cancel  # type: ignore[assignment]  # Agent.cancel is initialized to None without annotation
         agent.parent_budget = budget
         usual = agent.llm
+        if step.params.get("output_schema"):
+            # The node's own shape for the answer wins over the agent's (this is the node's copy of the agent)
+            agent.output_schema = load_schema(step.params["output_schema"], getattr(self, "root", None))
         after = step.params.get("escalate_after")
         stronger = getattr(agent, "escalate_llm", None)
         if stronger is not None and isinstance(after, int) and where.get("round", 1) > after:
