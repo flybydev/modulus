@@ -55,6 +55,8 @@ modulus events --list                       # live sessions as JSON lines: sessi
 modulus events <session> -o events.jsonl    # stream its events as JSON lines until it ends (run in the background)
 modulus answer <session>                    # the pending questions, as JSON lines
 modulus answer <session> <question-id> 1    # answer one by id: a choice's number, a choice, or your own words
+modulus send <session> "text"               # a message as the person's own; it never answers an open question
+modulus send <session> "/budget off"        # a chat command, at once even while a request runs
 ```
 
 The session can be an id prefix, or left out of `modulus events` when only one is live. Event lines
@@ -65,7 +67,8 @@ have a `type`:
   `turn_done` (tokens, `context`, `cost`), `step`, `warning`, `error`.
 - `question`: `id`, `task_id`, `question`, `choices`, `kind` (`approval` for yes/no permission
   questions such as running a command, else `question`). A model call that failed is also asked as a
-  question.
+  question. `task_title`, `agent`, `role` (and `helper_task`, `caller` for a helper) say who asks. A command
+  that deletes, kills or overwrites something has `destructive` (true) and `danger` (why): read those twice.
 - `question_answered`: `id`; the question was answered (by anyone) or withdrawn.
 - `task_done`: `task`, `status` (`done`, `error`, `stopped`), `result` or `error`, `cost`.
 - `tasks`, `line` (ANSI transcript text), and `closed` at the end.
@@ -80,6 +83,10 @@ Things that surprise supervisors:
 - The coding flow (`modulus`, `modulus run code`) works in a temporary git worktree on its own branch
   (`modulus/coding-<id>`), not in the folder it was started in; the agent merges the branch back when
   it's done. A file it writes mid-task is in the worktree, not the repository's folder, until then.
+  The worktree starts from the last commit: a `warning` names uncommitted files it doesn't have. Unmerged
+  work stays on its branch, and the conversation's next request carries on from it.
+- At a budget cap, or when the tests still fail after the last round of fixing, it asks how to go on
+  (a `question`) rather than ending. Answer it, or the task waits.
 - Long requests are shortened at an agent's `compact_at` (tokens); the chat says so with a `warning`.
 - Commands the code agent may run without asking are listed in `~/.modulus/permissions.toml`;
   automatic turns refuse anything that needs approval unless `UNATTENDED_APPROVAL_POLICY` says

@@ -37,6 +37,10 @@ Problems found while working on Modulus. Update an entry when it's fixed or chan
   run, or in the flow's state. Also, `CODE_APPROVALS = "allow"` doesn't cover web access
   (`WEB_FETCH` and `WEB_SEARCH` default to "ask"), which surprises an unattended project; say so in
   the docs, and consider an allowlist of hosts between "ask" and "allow".
+- **Some commands that run without asking on this machine can write files.** `SAFE_COMMANDS` in
+  modulus/templates/home/functions/code_tools/shell.py accepts any arguments for `sort`, `uniq`, `date` and
+  `tree`, and misses `find -fprintf`, `sed -Ei` and sed's `w` command, so `sort -o ~/.zshrc x` doesn't ask.
+  Commands over ssh use the stricter `REMOTE_READS`; reuse its argument checks here.
 - **`modulus apply` doesn't pick up a reinstalled pack's agents, flows or functions.** Since 0.23,
   `used_files` in modulus/core/live.py watches the node type files of installed packs
   (`packs/<pack>/nodes/<type>/`), so a changed trigger, reply or step node reloads. A pack's agents

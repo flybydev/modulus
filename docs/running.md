@@ -48,7 +48,7 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `!command` | Run a shell command directly in the workspace without a model turn. |
 | `/trace` | Every step of the last reply: its tool calls and results, warnings, output and route. |
 | `/thinking` | Show the models' thinking in full, or only how long they thought. |
-| `/budget` | What a reply may cost: `/budget 5` (dollars per reply, in place of the flow's `max_cost`), `/budget session 20` (for this chat: when it's spent, new messages wait until you raise it), `/budget off` (no limit on a reply, not even the flow's `max_cost`, and none on the chat), `/budget default` (back to the flow's `max_cost`). Off still leaves each agent's own `max_cost` (a sub-agent's spend per call), automatic turns' `AUTO_MAX_COST`, and the project's monthly `[budget]`. |
+| `/budget` | What a reply may cost: `/budget 5` (dollars per reply, in place of the flow's `max_cost`), `/budget session 20` (for this chat: when it's spent, new messages wait until you raise it), `/budget off` (no limit on a reply, not even the flow's `max_cost`, and none on the chat), `/budget default` (back to the flow's `max_cost`). Off lifts every cap in the chain, each agent's own `max_cost` included, also for a request already running; the confirmation lists what still applies: automatic turns' `AUTO_MAX_COST` and the project's monthly `[budget]`. When a request reaches a cap while you're there, it asks whether to raise it instead of ending. |
 | `/cost` | What this chat has cost so far, with tokens in and out, by agent. |
 | `/compact` | Summarise older turns in conversation memory to shorten the context. |
 | `/sessions` | List recent sessions for this folder, or switch to one (`/sessions 2`, `/sessions <id>`). `/sessions delete 2` (a number, an id or `all`) forgets sessions and their conversation memory; `/sessions rename 2 <name>` names another one. |
@@ -116,24 +116,26 @@ It uses the same owner-only socket as the session bus (messages from a client ar
 
 When a tool asks a question, the status line pauses and the question is shown with its choices; type a number, a choice, or anything else as your answer.
 
-### Watching and answering from a program
+### Watching, answering and sending from a program
 
-`modulus events` and `modulus answer` are `modulus attach` for programs, such as another agent supervising a chat. They use the same socket, so they work only on the machine running the session.
+`modulus events`, `modulus answer` and `modulus send` are `modulus attach` for programs, such as another agent supervising a chat. They use the same socket, so they work only on the machine running the session.
 
 `modulus events [session]` prints the session's events as JSON lines until the session ends, then exits with code 0 (1 if it was dropped for not keeping up). Without a session it picks the only live one. `--output FILE` appends the lines to a file instead, `--list` prints the live sessions (id, flow, folder, pid, tasks) and exits, and `--transcripts` keeps the ANSI transcripts that the first line otherwise leaves out. The lines are:
 
 | `type` | When | Fields |
 | --- | --- | --- |
 | `snapshot` | First line | `session_id`, `deployment` (the flow), `folder`, `tasks`, `focused`, `questions` (the pending ones) |
-| `event` | Progress from the task's agents and flow | `task`, `event`: the same events the chat shows, such as `turn`, `tool` (with `name` and `arguments`), `turn_done` (tokens, `context`, `cost`), `step`, `warning` and `error` |
+| `event` | Progress from the task's agents and flow | `task`, `event`: the same events the chat shows, such as `turn`, `tool` (with `name` and `arguments`; `tool` and `tool_done` lines also say who: `task_title`, `agent`, `role`, `helper_task`, `caller`), `turn_done` (tokens, `context`, `cost`), `step`, `warning` and `error` |
 | `line` | Something printed in a task's transcript | `task`, `text` (ANSI) |
-| `question` | A tool asks the person | `id`, `task_id`, `question`, `choices`, `kind` (`approval` for yes or no permission questions, else `question`) |
+| `question` | A tool asks the person | `id`, `task_id`, `task_title`, `question`, `choices`, `kind` (`approval` for yes or no permission questions, else `question`), who asks (`agent`, `role`: the flow step or the tool it was called by, and for a helper `helper_task` and `caller`), and for a command that deletes, kills or overwrites something `destructive` (true) with `danger` (why) |
 | `question_answered` | The question was answered or withdrawn | `id` |
 | `task_done` | A request ended | `task`, `status` (`done`, `error` or `stopped`), `result` or `error`, `cost` |
 | `tasks` | The task list changed | `tasks` (`id`, `title`, `status`, `doing`) |
 | `closed` | The stream ends | `message` |
 
 `modulus answer <session> <question id> <answer>` answers one question by its id, so a supervisor answers exactly the question it read even if another has appeared since. The answer can be a choice's number, a choice, the start of one, or your own words. It prints `{"id", "answer", "accepted"}` and exits with 0 when the answer was taken, or 1 when the question is no longer pending (answered by someone else, or never asked), with an `error` field. `modulus answer <session>` without an id prints the pending questions as JSON lines. An answer counts as the person's own, exactly as in `modulus attach`, so approving a command from a program approves it.
+
+`modulus send <session> "text"` sends a message as the person's own, to the focused task or the one `--task` names. It never answers an open question: a message waits its turn, as one typed while a reply runs. Text starting with `/` is a chat command, and `/budget`, `/cost`, `/watchers`, `/hooks`, `/profile` and `/parallel` run at once even while a request is running (`modulus send 3f2a "/budget off"`). It prints JSON with `accepted`, whether it was `queued`, and a command's `output`, and exits 1 when the session refused it.
 
 
 In terminals that support them, such as [Rex](https://www.superlogical.com/rex), the chat also reports its status and how to restart it:
@@ -220,6 +222,9 @@ You don't need to restart `modulus run` after changing a file. Save your changes
 - Requests already in progress finish on the old version.
 - Conversation and vector memories whose settings didn't change carry over, so open chats continue.
 - If the new files have problems, nothing changes and you get the problems back.
+- Only the files a flow uses can stop it: another flow's problem, or a `deployments/*.toml` left from before 0.23, is reported and skipped.
+
+A terminal chat needs no `modulus apply`: every request, in any of its tasks, starts by reloading the files that changed. `modulus verify <flow>` checks one flow and what it uses.
 
 An open chat page notices within a couple of seconds and shows an "updated" note; the next message uses the new version. Changing a trigger's `port` or the flow's `host` still needs a restart. Apply also starts the project's flows with triggers that weren't running yet, and picks up changes to node types, including installed packs' (`packs/<pack>/nodes/<type>/`).
 

@@ -94,6 +94,9 @@ first (the code agent is an application of Modulus, not part of it), then used f
   `--read-only`, to type and answer its questions.
 - [x] **Supervising from a program (0.24):** `modulus events` prints a live session's events as JSON lines
   (progress, questions and approvals with ids, each request's end), and `modulus answer` answers a question by its id.
+- [x] **Supervising a long session (0.25):** `modulus send` for messages and chat commands; questions that say which
+  agent asks and whether the command is destructive; read-only commands over ssh approved per host; caps and round
+  limits that ask instead of ending the task; and unmerged work carried on after a restart.
 - [ ] **Unattended supervision, the rest:** a permission policy for unattended runs (allow read-only commands, deny
   writes except named output files, fail fast instead of waiting), `modulus -p` with that policy, per-run state in
   `modulus runs --json` (running, waiting for approval, finished, failed), notification hooks on approval needed and

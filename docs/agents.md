@@ -48,7 +48,7 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 | `description` | One line, shown in the editor's library. |
 | `max_tool_iterations` | Rounds of tool calls before it must answer (default 5). |
 | `max_cost` | The most one request may cost, in dollars, with the agents it hands work to. When it's spent, its tools are switched off and it answers with what it has. |
-| `stall_timeout` | Seconds without progress (streamed tokens, tool calls, or sub-agent events) before the agent aborts with a `StallError`. Pauses automatically while waiting on `ask_user`. |
+| `stall_timeout` | Seconds without progress (streamed tokens, tool calls, or sub-agent events) before the agent aborts with a `StallError`. Pauses automatically while waiting on `ask_user`. A command a tool runs counts as progress for as long as it's alive, so a long quiet build isn't a stall: the code agent moves a silent one to the background and carries on, and otherwise the command's own timeout ends it. |
 | `hooks` | `true` runs the lifecycle hooks (see Lifecycle hooks below) around this agent's requests and tool calls. |
 | `deferred_tools` | Names of tools (each must be in `tools`) that are not sent with every call. The agent gets a `load_tools(names)` tool instead, whose description lists each deferred tool with a one-line purpose. A loaded tool stays available for the rest of the request, and is sent after the always-sent tools so the cached prompt prefix holds until a load happens. Using a deferred tool before loading it returns an error naming `load_tools`. |
 | `tool_timeout` | Maximum seconds a single tool call may run before returning a timeout error to the model. Pauses automatically while waiting on `ask_user`. |
@@ -149,7 +149,7 @@ Every model call is priced, for models whose price Modulus knows. Claude's price
 
 Input read from a provider's prompt cache counts at `cached_input`, and input written to it at `cache_write`.
 
-Costs go up a chain of budgets: an agent's spending counts toward the agent that handed it the task, the flow, the request and the chat. `max_cost` can be set at any level (on an agent, under `[flow]`, per request with `--max-cost` or `/budget`, per chat with `/budget session`), and the innermost one that runs out stops the work under it: the agent's tools are switched off and it answers with what it has. The terminal, the chat page and every trace show the cost of each node and reply.
+Costs go up a chain of budgets: an agent's spending counts toward the agent that handed it the task, the flow, the request and the chat. `max_cost` can be set at any level (on an agent, under `[flow]`, per request with `--max-cost` or `/budget`, per chat with `/budget session`), and the innermost one that runs out stops the work under it: in a terminal chat it asks you whether to raise the limit, lift it, or stop; stopped, or with nobody to ask, the agent's tools are switched off and it answers with what it has. The terminal, the chat page and every trace show the cost of each node and reply.
 
 ## Tools
 

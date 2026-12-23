@@ -32,10 +32,10 @@ routes = [
 | --- | --- |
 | `start` | The nodes that get the flow's input. Defaults to every node nothing leads to; a flow that's all loop needs it. A flow with triggers starts at its triggers and has no `start`. |
 | `max_rounds` | How many times each node may run in a flow, whatever edge delivers it (default 3). |
-| `on_max_rounds` | A node that gets the work when a loop runs out of rounds, instead of ending the flow with whatever came last. |
+| `on_max_rounds` | A node that gets the work when a loop runs out of rounds, instead of ending the flow with whatever came last. A function or node type there can call `ctx.more_rounds()` to let the loops go round `max_rounds` more times and send the work back, for example after asking the person. |
 | `max_cost` | The most one run may cost, in dollars, across every agent in it. |
 | `parallel` | `false` runs nodes one at a time even when several are ready (default `true`). |
-| `isolation` | `"worktree"` runs the flow in a temporary git worktree on its own branch (`modulus/<flow>-<id>`). On every exit, any uncommitted changes are committed to that branch (with a `[modulus] warning:` naming it) so work is never lost. Stopped, failed, or paused runs keep their worktree and branch so `modulus runs resume` reuses them; completed runs remove the worktree and delete the branch only when it has no unmerged commits. A flow with this setting run as a node of another gets its own worktree, unless the flow running it already has one; then it works in that one. |
+| `isolation` | `"worktree"` runs the flow in a temporary git worktree on its own branch (`modulus/<flow>-<id>`). On every exit, any uncommitted changes are committed to that branch (with a `[modulus] warning:` naming it) so work is never lost. Stopped, failed, or paused runs keep their worktree and branch so `modulus runs resume` reuses them; completed runs remove the worktree and delete the branch only when it has no unmerged commits. The next request in the same conversation, also after a restart (`--continue`), carries on from unmerged work the last one left; `/new` starts afresh. The worktree starts from the last commit, so a warning at the start names uncommitted files it doesn't have. A flow with this setting run as a node of another gets its own worktree, unless the flow running it already has one; then it works in that one. |
 | `description` | One line, for the editor's library. |
 | `host`, `one_at_a_time`, `keep_runs`, `sweep_every` | For a flow with triggers: see [Triggers and replies](triggers.md#flow-settings-for-triggers). |
 
@@ -189,7 +189,7 @@ A function node's function gets the text that arrived, and optionally a context:
 import json
 
 def score(text, ctx):
-    """ctx: step, flow, request, inputs, outputs (each node's latest answer), session_id, vars, log(), stopped()."""
+    """ctx: step, flow, request, inputs, outputs (each node's latest answer), session_id, vars, log(), stopped(), more_rounds()."""
     ctx.log("scoring")                       # shown in the chat's activity view
     draft = ctx.outputs.get("writer", "")
     return json.dumps({"words": len(draft.split()), "ok": len(draft) < 2000})
