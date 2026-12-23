@@ -8,7 +8,7 @@ from .budget import budget
 from .code import code
 from .config import config
 from .destroy import destroy
-from .eval import eval_command
+from .eval import eval_command, eval_scoreboard
 from .flow import flow
 from .guide import guide
 from .init import create_example, init_home
@@ -35,6 +35,7 @@ __all__ = [
     "config",
     "destroy",
     "eval_command",
+    "eval_scoreboard",
     "events",
     "flow",
     "guide",

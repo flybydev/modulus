@@ -55,7 +55,7 @@ Every command works on the project in the current folder when it has a `modulus.
 
 | Command | |
 | --- | --- |
-| `modulus eval <file>` | Run an eval file's cases through its flow (`flow = "..."`), check them, save the results and compare each case with its last run. `--case <name>` (repeatable), `--runs <n>`, `--max-cost`, `--baseline <file>`, `--no-compare`, `--output-format json`. The file is relative to the folder you're in. See [Running: evals](running.md#evals). |
+| `modulus eval <file>` | Run an eval file's cases through its flow (`flow = "..."`), check them, save the results and compare each case with its last run. `--case <name>` (repeatable), `--runs <n>`, `--max-cost`, `--baseline <file>`, `--no-compare`, `--output-format json`, `--profile`, and `--scoreboard` (each profile's newest results as a table, without running). The file is relative to the folder you're in. See [Running: evals](running.md#evals). |
 
 ## Environment
 

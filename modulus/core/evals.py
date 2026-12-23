@@ -512,3 +512,46 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> list[dict[str, Any]]:
                        "cost": sum(r["cost"] for r in rs) / len(rs)} for name, rs in cases.items()}
     now, before = by_case(new), by_case(old)
     return [{"case": name, "now": stats, "before": before.get(name)} for name, stats in now.items()]
+
+
+# Workarounds a scoreboard counts against a run: what modulus insights flags (see insights.PATTERNS)
+_WORKAROUNDS = ("nohup", "sleep", "background with &", "head/tail pipe", "script written by heredoc")
+
+
+def scoreboard(name: str, root: Path = Path(".")) -> list[dict[str, Any]]:
+    """
+    One row per profile that ran eval `name`: its cases' newest results together (as last_results gathers
+    them), with how many passed, the time and cost they took, the workarounds they used and when.
+    """
+    folder = root / RESULTS_DIR / name
+    profiles: set[str | None] = set()
+    for file in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            profiles.add(json.loads(file.read_text(encoding="utf-8")).get("profile"))
+        except (OSError, ValueError):
+            continue
+    rows = []
+    for profile in sorted(profiles, key=lambda p: p or ""):
+        data = last_results(name, root, profile=profile)
+        if not data:
+            continue
+        results = data.get("results", [])
+        workarounds = sum(int(n) for r in results for p, n in ((r.get("behaviour") or {}).get("patterns") or {}).items()
+                          if p in _WORKAROUNDS)
+        rows.append({"profile": profile or "default", "cases": len({r["case"] for r in results}),
+                     "passed": sum(1 for r in results if r.get("passed")),
+                     "seconds": round(sum(float(r.get("seconds") or 0) for r in results)),
+                     "cost": round(sum(float(r.get("cost") or 0) for r in results), 4),
+                     "workarounds": workarounds, "started": data.get("started")})
+    return rows
+
+
+def format_scoreboard(rows: list[dict[str, Any]]) -> str:
+    """A scoreboard as a Markdown table, the best pass rate first."""
+    lines = ["| Profile | Passed | Time | Cost | Workarounds | Newest run |", "| --- | --- | --- | --- | --- | --- |"]
+    for r in sorted(rows, key=lambda r: (-r["passed"] / max(1, r["cases"]), r["seconds"])):
+        when = time.strftime("%Y-%m-%d", time.localtime(r["started"])) if r.get("started") else ""
+        minutes, seconds = divmod(int(r["seconds"]), 60)
+        lines.append(f"| {r['profile']} | {r['passed']}/{r['cases']} | {minutes}m {seconds:02d}s | ${r['cost']:.2f} | "
+                     f"{r['workarounds']} | {when} |")
+    return "\n".join(lines)

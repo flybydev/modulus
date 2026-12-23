@@ -379,3 +379,27 @@ def test_a_case_that_takes_too_long_fails(tmp_path):
     assert not result["passed"] and result["failed"][0].startswith("took 0s, limit is 0.05s")
     with pytest.raises(EvalError, match="max_seconds"):
         load_eval(write(tmp_path / "bad.toml", 'flow = "d"\n[[case]]\ninput = "x"\nmax_seconds = -1\n'))
+
+
+def test_the_scoreboard_compares_the_newest_runs_of_each_profile(tmp_path):
+    import json
+
+    from modulus.core.evals import RESULTS_DIR, format_scoreboard, scoreboard
+
+    folder = tmp_path / RESULTS_DIR / "behaviour"
+    folder.mkdir(parents=True)
+
+    def save(name, profile, started, rows):
+        results = [{"case": c, "passed": ok, "seconds": s, "cost": cost, "behaviour": {"patterns": pat}}
+                   for c, ok, s, cost, pat in rows]
+        (folder / name).write_text(json.dumps({"eval": "behaviour", "profile": profile, "started": started,
+                                               "results": results}))
+    save("20261201-100000.json", "local", 1.0, [("a", False, 60, 0.0, {"sleep": 2}), ("b", True, 30, 0.0, {})])
+    save("20261202-100000.json", "local", 2.0, [("a", True, 20, 0.0, {})])           # a newer run of one case
+    save("20261202-110000.json", "claude", 3.0, [("a", True, 10, 0.5, {}), ("b", True, 12, 0.25, {})])
+    rows = scoreboard("behaviour", tmp_path)
+    by = {r["profile"]: r for r in rows}
+    assert by["local"]["passed"] == 2 and by["local"]["cases"] == 2 and by["local"]["seconds"] == 50
+    assert by["claude"]["cost"] == 0.75 and by["local"]["workarounds"] == 0
+    table = format_scoreboard(rows)
+    assert table.splitlines()[0].startswith("| Profile") and "| local | 2/2 |" in table and "| claude | 2/2 |" in table

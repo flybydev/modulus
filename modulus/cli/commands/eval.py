@@ -98,3 +98,20 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
                   f"{duration(before['seconds'])} -> {duration(now['seconds'])}   "
                   f"{money(before['cost'])} -> {money(now['cost'])}{change}")
     return summary["passed"] == summary["cases"]
+
+
+def eval_scoreboard(file: str) -> bool:
+    """Print each profile's newest saved results for an eval, as a Markdown table."""
+    from modulus.core.evals import format_scoreboard, scoreboard
+
+    try:
+        spec = load_eval(_eval_path(file))
+    except EvalError as e:
+        print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+        return False
+    rows = scoreboard(spec.name)
+    if not rows:
+        print(f"No saved results for {spec.name} yet: run `modulus eval {file}` (with --profile for other models).")
+        return True
+    print(format_scoreboard(rows))
+    return True
