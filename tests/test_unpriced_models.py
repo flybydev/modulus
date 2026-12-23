@@ -17,11 +17,12 @@ AGENT = """
 [agent]
 llm = "m"
 
-[provider.local]
-type = "ollama"
+[provider.hosted]
+type = "openai"
+api_key = "test-key"
 
 [llm.m]
-provider = "local"
+provider = "hosted"
 model = "{model}"
 """
 
@@ -71,3 +72,9 @@ def test_pack_sections_are_known(tmp_path, capsys):
     root = _project(tmp_path, '[vars]\n\n[packs]\nhelper = "^0.1"\n\n[pack_settings]\nregistry = "/x"\n')
     load_project(root)
     assert "unknown section" not in capsys.readouterr().err
+
+
+def test_a_local_model_needs_no_price(tmp_path):
+    root = _project(tmp_path, "[budget]\nmonthly = 10\n")
+    (root / "agents/a.toml").write_text(AGENT.replace("{model}", "qwen3:14b").replace('type = "openai"', 'type = "ollama"'))
+    assert not any("has no price" in p for p in verify_project(load_project(root)))
