@@ -403,3 +403,16 @@ def test_with_several_live_sessions_the_one_in_this_folder_is_picked(tmp_path, m
     sessions.append({"session_id": "ccc", "folder": str(here)})
     entry, code = attach._pick_live_session(None)
     assert entry is None and code == 2
+
+
+def test_task_done_says_what_each_agent_cost_and_how_long_it_took():
+    from tests.tui_helpers import _chat
+
+    chat, _ = _chat()
+    sent: list[dict] = []
+    chat.publish_attach = sent.append
+    task = chat.tasks.current
+    task.status, task.result, task.elapsed = "done", "ok", 12.34
+    chat._publish_task_done(task, cost=0.5, by_agent={"code": 0.41234567, "code_review": 0.0876})
+    assert sent[0]["cost_by_agent"] == {"code": 0.412346, "code_review": 0.0876}
+    assert sent[0]["elapsed"] == 12.3 and sent[0]["cost"] == 0.5

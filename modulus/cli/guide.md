@@ -71,7 +71,7 @@ have a `type`:
   question. `task_title`, `agent`, `role` (and `helper_task`, `caller` for a helper) say who asks. A command
   that deletes, kills or overwrites something has `destructive` (true) and `danger` (why): read those twice.
 - `question_answered`: `id`; the question was answered (by anyone) or withdrawn.
-- `task_done`: `task`, `status` (`done`, `error`, `stopped`), `result` or `error`, `cost`.
+- `task_done`: `task`, `status` (`done`, `error`, `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds).
 - `tasks`, `line` (ANSI transcript text), and `closed` at the end.
 
 `modulus answer` prints `{"id", "answer", "accepted"}` and exits 1 when the question is no longer

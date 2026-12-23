@@ -554,8 +554,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 self._last_attach_tasks = tasks
                 bus.publish({"type": "tasks", "tasks": tasks})
 
-    def _publish_task_done(self, task: Task, cost: float | None = None) -> None:
-        """Tell attached programs a request ended (done, error or stopped), with its answer or error."""
+    def _publish_task_done(self, task: Task, cost: float | None = None,
+                           by_agent: dict[str, float] | None = None) -> None:
+        """Tell attached programs a request ended (done, error or stopped), with its answer or error, what it cost
+        (by agent, so a supervisor sees which one spent the money) and how long it took."""
         message: dict[str, Any] = {"type": "task_done", "task": task.id, "status": task.status}
         if task.status == "done":
             message["result"] = task.result
@@ -563,6 +565,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             message["error"] = task.error
         if cost is not None:
             message["cost"] = cost
+        if by_agent:
+            message["cost_by_agent"] = {name: round(dollars, 6) for name, dollars in by_agent.items()}
+        if getattr(task, "elapsed", None):
+            message["elapsed"] = round(float(task.elapsed), 1)
         self.publish_attach(message)
 
     def _notify_session_bus_tasks(self) -> None:
@@ -872,7 +878,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 task.result = (event.response or "").strip()
                 task.doing = "done"
         self._count(activity, task=task)
-        self._publish_task_done(task, cost=activity.cost)
+        self._publish_task_done(task, cost=activity.cost, by_agent=activity.cost_by_agent)
         if is_auto_turn and task.inbox is not None:
             task.inbox.record_auto_turn(cost=activity.cost)
         waiting = self._any_task_waiting()
