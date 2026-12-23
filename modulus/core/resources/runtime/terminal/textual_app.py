@@ -24,6 +24,7 @@ from typing import Any
 from rich.console import Console, Group
 from rich.panel import Panel
 from rich.segment import Segment
+from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
@@ -72,6 +73,54 @@ _KEY_TO_SEQ: dict[str, str] = {
 }
 
 
+# Selected text: reversed, so it stays readable whatever its colors (a theme's selection color can match the text's)
+SELECTED = Style(reverse=True)
+
+
+def _highlight(line: Strip, span: tuple[int, int] | None) -> Strip:
+    """`line` with the cells in `span` (start, end; end -1 for the rest of the line) shown as selected."""
+    if span is None:
+        return line
+    start, end = span
+    if end == -1:
+        end = line.cell_length
+    if start >= end:
+        return line
+    before = line.crop(0, start) if start > 0 else Strip([], 0)
+    chosen = line.crop(start, end)
+    selected = Strip(Segment.apply_style(chosen._segments, post_style=SELECTED), chosen.cell_length)
+    after = line.crop(end) if end < line.cell_length else Strip([], 0)
+    return Strip.join([before, selected, after])
+
+
+def _with_selection(widget: Any, line: Strip, y: int) -> Strip:
+    """A widget's line with its selection painted and every cell's offset, so the mouse can select it."""
+    selection = widget.text_selection
+    if selection is not None:
+        line = _highlight(line, selection.get_span(y))
+    return line.apply_offsets(0, y)
+
+
+def _copy(app: Any, text: str) -> None:
+    """
+    Put text on the clipboard. The terminal is asked (OSC 52, which reaches the person's machine over SSH too), and
+    on this machine the system's own tool does it as well, since many terminals ignore OSC 52.
+    """
+    import shutil
+    import subprocess
+
+    App.copy_to_clipboard(app, text)
+    if os.environ.get("SSH_CONNECTION"):
+        return
+    for command in (["pbcopy"], ["wl-copy"], ["xclip", "-selection", "clipboard"]):
+        if shutil.which(command[0]):
+            try:
+                subprocess.run(command, input=text.encode("utf-8"), timeout=2, check=False)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            return
+
+
 class _SelectableStatic(Static):
     """The input area: what it shows can be selected with the mouse and copied, like the transcript."""
 
@@ -87,6 +136,14 @@ class _SelectableStatic(Static):
         console.print(shown)
         text = "\n".join(line.rstrip() for line in console.export_text().splitlines())
         return selection.extract(text), "\n"
+
+    def selection_updated(self, selection: Selection | None) -> None:
+        self.refresh()
+
+    def render_line(self, y: int) -> Strip:
+        # Rich content carries no positions, so a drag can't be mapped onto it: give each cell its offset (as the
+        # transcript does), and paint the selected part
+        return _with_selection(self, super().render_line(y), y)
 
 
 class _SelectableRichLog(RichLog):
@@ -119,20 +176,7 @@ class _SelectableRichLog(RichLog):
 
         line = self.lines[y]
         if selection is not None:
-            if (select_span := selection.get_span(y)) is not None:
-                start, end = select_span
-                if end == -1:
-                    end = line.cell_length
-                if start < end:
-                    selection_style = self.screen.get_component_rich_style("screen--selection")
-                    before = line.crop(0, start) if start > 0 else Strip([], 0)
-                    selected_strip = line.crop(start, end)
-                    selected = Strip(
-                        Segment.apply_style(selected_strip._segments, post_style=selection_style),
-                        selected_strip.cell_length,
-                    )
-                    after = line.crop(end) if end < line.cell_length else Strip([], 0)
-                    line = Strip.join([before, selected, after])
+            line = _highlight(line, selection.get_span(y))
 
         line = line.crop_extend(scroll_x, scroll_x + width, self.rich_style)
         line = line.apply_offsets(scroll_x, y)
@@ -253,6 +297,10 @@ if _LinuxDriver is not None:
 
 class ModulusTerminalApp(App[bool]):
     """Full-screen Textual app hosting TerminalChat with identical Rich styling."""
+
+    def copy_to_clipboard(self, text: str) -> None:
+        # Every copy (Ctrl+C or Cmd+C on a selection, Textual's own included) also reaches the system clipboard
+        _copy(self, text)
 
     def get_driver_class(self):
         driver = super().get_driver_class()

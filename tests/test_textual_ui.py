@@ -1692,3 +1692,37 @@ def test_resizing_keeps_one_input_box_and_no_repeated_lines(sizes):
             assert all(len(line) <= sizes[-1][0] for line in lines)
 
     asyncio.run(_run())
+
+
+def test_text_in_the_prompt_area_can_be_selected_with_the_mouse_and_copied(monkeypatch):
+    """A drag over the prompt selects what it covers (its lines carry offsets), and the copy reaches the system."""
+    import subprocess
+
+    from textual.widgets import Static
+
+    copied: list[bytes] = []
+    import shutil
+
+    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/pbcopy" if name == "pbcopy" else None)
+    monkeypatch.setattr(subprocess, "run", lambda command, **kw: copied.append(kw.get("input")))
+    monkeypatch.delenv("SSH_CONNECTION", raising=False)
+
+    async def _run():
+        chat = _make_demo_chat(100, 36)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 36)) as pilot:
+            await pilot.pause(0.05)
+            chat._draft, chat._cursor = "hello world foo", 15
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+            live = app.query_one("#live-area", Static)
+            row = next(y for y in range(live.size.height) if "hello world" in live.render_line(y).text)
+            await pilot.mouse_down(live, offset=(2, row))
+            await pilot.hover(live, offset=(13, row))
+            await pilot.mouse_up(live, offset=(13, row))
+            await pilot.pause(0.05)
+            assert app.screen.get_selected_text().rstrip() == "hello world"
+            app.copy_to_clipboard("hello world")
+            assert copied == [b"hello world"]
+
+    asyncio.run(_run())
