@@ -284,6 +284,25 @@ def _cpu_time(pgid: int) -> str:
     return "\n".join(line for line in listed.stdout.splitlines() if line.split()[:1] == [str(pgid)])
 
 
+def project_env(folder: Path) -> dict[str, str]:
+    """
+    The repository's own environment for its commands: its virtualenv (.venv or venv) and node_modules/.bin first
+    on PATH, as if activated, so `python`, `pytest` or `eslint` in a command are the project's, not the system's.
+    """
+    found = []
+    venv = next((folder / name for name in (".venv", "venv") if (folder / name / "bin" / "python").exists()), None)
+    if venv is not None:
+        found.append(str(venv / "bin"))
+    if (folder / "node_modules" / ".bin").is_dir():
+        found.append(str(folder / "node_modules" / ".bin"))
+    if not found:
+        return {}
+    env = {"PATH": os.pathsep.join([*found, os.environ.get("PATH", "")])}
+    if venv is not None:
+        env["VIRTUAL_ENV"] = str(venv)
+    return env
+
+
 def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[], bool] | None = None,
                 env: dict[str, str] | None = None, progress: Callable[[str], None] | None = None,
                 sandbox: bool | None = None, quiet: float | None = None) -> tuple[int, str]:
@@ -303,7 +322,8 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
     agent = running_agent()
     process = subprocess.Popen(sandboxed(command, folder, sandbox=sandbox), cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
-                               env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1", **(env or {})})
+                               env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
+                                    **project_env(folder), **(env or {})})
     output: list[str] = []
     progress = progress if progress is not None else _progress()
 

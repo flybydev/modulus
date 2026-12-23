@@ -33,6 +33,7 @@ from code_tools.state import (
     _stop_flag,
     _var,
     output_file,
+    project_env,
     run_process,
     sandbox_network,
     sandbox_on,
@@ -1594,7 +1595,8 @@ def _start_background(
         process = subprocess.Popen(sandboxed(command, workspace()), cwd=workspace(), stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace",
                                    start_new_session=True,
-                                   env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1"})
+                                   env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
+                                        **project_env(workspace())})
     except Exception:
         if unregister is not None:
             unregister()

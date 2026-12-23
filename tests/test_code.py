@@ -1987,3 +1987,16 @@ def test_only_problems_an_edit_introduces_are_reported(repo, monkeypatch):
     assert diagnostics.after_edit("pkg/a.py", "import os\n", "import os\n") == ""
     monkeypatch.setattr(diagnostics, "_var", lambda name: "off")
     assert diagnostics.after_edit("pkg/a.py", "import os\n", "import os\nnope\n") == ""
+
+
+def test_commands_run_with_the_repositorys_own_virtualenv(repo):
+    """`python` in a command is the project's (.venv), as if activated, not whatever the system has first."""
+    import sys
+
+    bin_dir = repo / ".venv" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "python").symlink_to(sys.executable)
+    assert str(bin_dir / "python") in code("run_command")("which python")
+    from code_tools.state import project_env
+    assert project_env(repo)["VIRTUAL_ENV"] == str(repo / ".venv")
+    assert project_env(repo / "pkg") == {}               # nothing to activate there
