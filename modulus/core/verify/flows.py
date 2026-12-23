@@ -352,21 +352,29 @@ def verify_project(project: Project) -> list[str]:
             problems.append(f"nodes/{nt.name}/node.py: {e}")
     for name, flow in project.flows.items():
         problems += [f"{relative_path('flow', name)}: {p}" for p in verify_flow(flow, project, node_types)]
+    # One line per model with the agents that use it: the same model across eight agents is one thing to fix.
+    # A model on the person's own server (Ollama, vLLM) is free, which is just what budgets count it as
+    unpriced: dict[str, list[str]] = {}
     for name in sorted(_budgeted_agents(project)):
         blocks = project.agents[name]
-        where = relative_path("agent", name)
-        seen_models: set[str] = set()
         for llm_cfg in blocks.get("llm", {}).values():
             model = llm_cfg.model
-            if not model or unresolved(model) or model in seen_models:
+            if not model or unresolved(model) or name in unpriced.get(model, []):
+                continue
+            provider = blocks.get("provider", {}).get(getattr(llm_cfg, "provider", ""))
+            if provider is not None and str(getattr(provider, "type", "")).lower() in LOCAL_PROVIDERS:
                 continue
             if price_for(model, llm_cfg.params, project.vars.prices) is None:
-                seen_models.add(model)
-                problems.append(
-                    f"{where}: model '{model}' has no price, so budgets will count its calls as free; "
-                    f"add it to [prices] in modulus.toml"
-                )
+                unpriced.setdefault(model, []).append(relative_path("agent", name))
+    for model, where in unpriced.items():
+        shown = ", ".join(where[:3]) + (f" and {len(where) - 3} more" if len(where) > 3 else "")
+        problems.append(f"{shown}: model '{model}' has no price, so budgets will count its calls as free; "
+                        f"add it to [prices] in modulus.toml")
     return problems
+
+
+# Providers that run on the person's own machine or network: their calls cost nothing
+LOCAL_PROVIDERS = {"ollama", "vllm"}
 
 
 def verify_ollama_online(project: Project) -> list[str]:

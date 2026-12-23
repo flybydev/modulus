@@ -105,7 +105,7 @@ Providers: Anthropic (Claude), OpenAI, Google Gemini (with an AI Studio key, or 
 
 ## Quickstart
 
-**Code with it.** From inside a repository, `modulus` opens the coding agent. The first time, it creates your home project (`~/.modulus`) and asks which providers to use, where each key is, and which model each tier runs. See [Modulus code](#modulus-code).
+**Code with it.** From inside a repository, `modulus` opens the coding agent. The first time, it creates your home project (`~/.modulus`) and asks which providers to use, where each key is, and which model each tier runs. A model on your own machine works too, free and with nothing leaving it: Ollama (found on its usual address) or any OpenAI-compatible server such as vLLM, LM Studio or llama.cpp, whose models the setup lists for you to pick. See [Modulus code](#modulus-code).
 
 **Build with it.** `modulus flow` opens a chat with Modulus Flow. Describe an application ("a science trivia quiz I can chat with") and it writes the agents and flows into `~/.modulus`, tries them, and fixes what's wrong. Then `modulus run` runs what it made, and `modulus config` opens it as node graphs.
 

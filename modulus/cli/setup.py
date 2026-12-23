@@ -33,6 +33,7 @@ from modulus.core.setup_detect import (
     anthropic_signed_in,
     check_provider,
     google_signed_in,
+    local_models,
     save_secret,
     setup_config,
     write_vars,
@@ -193,6 +194,23 @@ def ask_vertex(ask: Ask, current: dict[str, str]) -> dict[str, str]:
 # The questions
 # ---------------------------------------------------------------------------
 
+def ask_local(ask: Ask, provider: str, current: dict[str, str]) -> tuple[str, list[str]]:
+    """Where a local server is, and the models it offers (asked for by name when it doesn't answer)."""
+    info = PROVIDERS[provider]
+    known = next((current.get(f"PROVIDER_BASE_URL_{t}", "") for t, _, _ in TIERS
+                  if current.get(f"PROVIDER_{t}") == provider), "")
+    default = known if known and not known.startswith("@var:") else info["url"]
+    url = (ask.text(f"\n  Its address (Enter for {default}):", default) or default).strip()
+    models = local_models(provider, url)
+    if models:
+        ask.say(f"  {len(models)} model{'s' if len(models) != 1 else ''} there: {', '.join(models[:8])}"
+                + (" and more" if len(models) > 8 else ""))
+    else:
+        ask.say(f"  Nothing answered at {url}, so its models are asked for by name; start the server before "
+                f"modulus runs" + (" (ollama serve, then ollama pull <model>)" if provider == "ollama" else ""))
+    return url, models
+
+
 def run_setup(root: Path, ask: Ask | None = None) -> dict[str, str]:
     """Ask the setup questions and write the answers to <root>/modulus.toml. Returns what was written."""
     ask = ask or Ask()
@@ -210,9 +228,12 @@ def run_setup(root: Path, ask: Ask | None = None) -> dict[str, str]:
     picked = [names[n - 1] for n in ask.choices("Which providers do you want to use?", labels, default[:1])]
 
     values: dict[str, str] = {}
+    local: dict[str, tuple[str, list[str]]] = {}
     for provider in picked:
         if provider == "vertex":
             values.update(ask_vertex(ask, current))
+        elif PROVIDERS[provider].get("local"):
+            local[provider] = ask_local(ask, provider, current)
         else:
             reference = ask_key(ask, root, provider)
             values[f"{provider.upper()}_API_KEY"] = reference or ""
@@ -232,10 +253,16 @@ def run_setup(root: Path, ask: Ask | None = None) -> dict[str, str]:
                                                            current.get(f"PROVIDER_{tier}", "").startswith("@var:")):
             suggested = current.get(f"MODEL_{tier}") or suggested
         model = ""
+        offered = local.get(provider, ("", []))[1]
+        if offered:
+            first = offered.index(suggested) + 1 if suggested in offered else 1
+            model = offered[ask.choice("  Which model?", offered, first) - 1]
         while not model:
             model = ask.text(f"  Model{' (Enter for the suggested one)' if suggested else ' name'}:", suggested)
         values[f"PROVIDER_{tier}"] = provider
         values[f"MODEL_{tier}"] = model
+        # A local server's address for this tier; a hosted provider's tier goes back to the shared setting
+        values[f"PROVIDER_BASE_URL_{tier}"] = local[provider][0] if provider in local else "@var:PROVIDER_BASE_URL"
     efforts = config["efforts"]
     if efforts:
         speed = ask.choice(f"\nHow should {config['title']} trade speed for care? (EFFORT_* in modulus.toml; "

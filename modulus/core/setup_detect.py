@@ -27,7 +27,29 @@ PROVIDERS: dict[str, dict] = {
                "models": {"STRONG": "gemini-4-carbon", "MID": "gemini-4-hydrogen", "CHEAP": "gemini-4-hydrogen"}},
     # Model names for OpenAI are asked for: which ones an account offers varies
     "openai": {"label": "OpenAI", "short": "OpenAI", "key_env": "OPENAI_API_KEY", "models": {}},
+    # Models on this machine (or the local network): no key, no cost, nothing leaves the network. Their models
+    # are listed from the server itself
+    "ollama": {"label": "A local model with Ollama (free; nothing leaves your machine)", "short": "Ollama",
+               "key_env": None, "models": {}, "local": True, "url": "http://localhost:11434"},
+    "vllm": {"label": "A local OpenAI-compatible server (vLLM, LM Studio, llama.cpp)", "short": "local server",
+             "key_env": None, "models": {}, "local": True, "url": "http://localhost:8000/v1"},
 }
+
+
+def local_models(provider: str, url: str, timeout: float = 2.0) -> list[str]:
+    """The models a local server offers (Ollama's /api/tags, an OpenAI-compatible /models), [] when it doesn't answer."""
+    import json
+    import urllib.request
+
+    endpoint = url.rstrip("/") + ("/api/tags" if provider == "ollama" else "/models")
+    try:
+        with urllib.request.urlopen(endpoint, timeout=timeout) as response:  # noqa: S310 (an address the person gave)
+            data = json.loads(response.read().decode("utf-8"))
+    except (OSError, ValueError):
+        return []
+    rows = data.get("models") if provider == "ollama" else data.get("data")
+    names = [str(row.get("name") or row.get("id") or "") for row in rows or [] if isinstance(row, dict)]
+    return [n for n in names if n]
 SECRETS_DIR = ".secrets"
 
 
@@ -121,6 +143,9 @@ def detected_providers(
         found.append("anthropic")
     if check_google():
         found.append("vertex")
+    # Ollama answering on its usual address: a quick look, and tests turn it off (MODULUS_SETUP_PROBE=off)
+    if os.environ.get("MODULUS_SETUP_PROBE", "on") != "off" and local_models("ollama", PROVIDERS["ollama"]["url"], 0.5):
+        found.append("ollama")
     return found
 
 

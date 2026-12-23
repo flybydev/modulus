@@ -281,3 +281,19 @@ def test_pack_sections_produce_no_stdout_or_stderr_warning(tmp_path, capsys):
     captured = capsys.readouterr()
     assert "unknown section" not in captured.out
     assert "unknown section" not in captured.err
+
+
+def test_an_unpriced_model_is_one_warning_and_a_local_one_none(tmp_path):
+    from modulus.core.project import load_project
+    from modulus.core.verify import verify_project
+
+    (tmp_path / "modulus.toml").write_text("[vars]\n\n[budget]\nmonthly = 50\n")
+    (tmp_path / "agents").mkdir()
+    for name in ("a", "b", "c", "d"):
+        (tmp_path / "agents" / f"{name}.toml").write_text(
+            '[agent]\nllm = "main"\nmax_cost = 1\n[provider.p]\ntype = "anthropic"\n'
+            '[llm.main]\nprovider = "p"\nmodel = "claude-imaginary-9"\n')
+    (tmp_path / "agents" / "local.toml").write_text(
+        '[agent]\nllm = "main"\nmax_cost = 1\n[provider.p]\ntype = "vllm"\n[llm.main]\nprovider = "p"\nmodel = "qwen4-35b-a3b"\n')
+    problems = [p for p in verify_project(load_project(tmp_path)) if "has no price" in p]
+    assert len(problems) == 1 and "claude-imaginary-9" in problems[0] and "and 1 more" in problems[0]

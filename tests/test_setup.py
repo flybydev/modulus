@@ -222,3 +222,30 @@ def test_anthropic_cli_login_is_detected_and_selectable(tmp_path, monkeypatch):
     assert setup.ask_key(ask, tmp_path, "anthropic") == ""
     assert checked == [("anthropic", None)]
     assert any("ant auth login" in line for line in shown)
+
+
+def test_setup_offers_a_local_model_and_lists_its_models(tmp_path, monkeypatch):
+    init_home(tmp_path)
+    for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(setup, "google_signed_in", lambda: False)
+    monkeypatch.setattr(setup, "anthropic_signed_in", lambda: False)
+    asked_at = []
+    monkeypatch.setattr(setup, "local_models",
+                        lambda provider, url: asked_at.append((provider, url)) or ["qwen3:14b", "llama4:8b"])
+    monkeypatch.setattr(setup, "detected_providers", lambda: ["ollama"])
+    names = list(setup.PROVIDERS)
+    ask, shown = scripted(
+        str(names.index("ollama") + 1),   # Ollama: found, so it's the default
+        "",                               # its usual address
+        "", "", "2",                      # strong and mid: the first model; cheap: the second
+        "")                               # balanced speed
+    values = setup.run_setup(tmp_path, ask)
+    assert asked_at and asked_at[0] == ("ollama", "http://localhost:11434")
+    assert values["PROVIDER_STRONG"] == "ollama" and values["MODEL_STRONG"] == "qwen3:14b"
+    assert values["MODEL_CHEAP"] == "llama4:8b"
+    assert values["PROVIDER_BASE_URL_STRONG"] == "http://localhost:11434"
+    assert not any("key" in line.lower() and "ollama" in line.lower() for line in shown)
+    project = load_project(tmp_path)
+    provider = project.agents["code_review"]["provider"]["main"]
+    assert provider.type == "ollama"

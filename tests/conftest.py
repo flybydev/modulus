@@ -79,6 +79,12 @@ def a_google_cloud_project(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def no_setup_probe(monkeypatch):
+    """Setup doesn't look for a running Ollama in tests: a developer's own server would change what it finds."""
+    monkeypatch.setenv("MODULUS_SETUP_PROBE", "off")
+
+
+@pytest.fixture(autouse=True)
 def no_claude_listening(monkeypatch):
     """Chats don't listen for Claude Code sessions in tests unless a test asks: each would open a socket."""
     monkeypatch.setenv("MODULUS_CLAUDE_LISTEN", "off")
