@@ -40,8 +40,10 @@ def _template_home(tmp_path_factory):
 # ----------------------------
 
 def test_edits_need_a_fresh_read(repo):
+    # Overwriting a file needs a read first; an exact edit doesn't, since its `old` text has to match
     with pytest.raises(ValueError, match="with read_file before changing it"):
-        code("edit_file")("pkg/calc.py", "a - b", "a + b")
+        code("write_file")("pkg/calc.py", "def add(a, b):\n    return 0\n")
+    assert code("edit_file")("pkg/calc.py", "a - b", "a - b ").startswith("Edited pkg/calc.py")
     assert "return a - b" in code("read_file")("pkg/calc.py")
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a - b  # changed\n")
     with pytest.raises(ValueError, match="changed since you read it"):
@@ -1962,3 +1964,26 @@ def test_a_project_with_only_loose_test_files_runs_pytest(tmp_path, monkeypatch)
     finally:
         WORKSPACE_OVERRIDE.reset(token)
     assert command and "pytest" in command
+
+
+def test_an_edit_that_breaks_the_file_says_so_in_its_result(repo):
+    """Syntax errors (and ruff's findings, where the repository uses ruff) come back with the edit itself."""
+    out = str(code("edit_file")("pkg/calc.py", "return a - b", "return (a - b"))
+    assert "This edit introduced problems in pkg/calc.py" in out and "syntax error" in out
+    code("edit_file")("pkg/calc.py", "return (a - b", "return a - b")
+    (repo / "config.json").write_text('{"a": 1}\n')
+    assert "invalid JSON" in str(code("edit_file")("config.json", '"a": 1', '"a": 1,'))
+
+
+def test_only_problems_an_edit_introduces_are_reported(repo, monkeypatch):
+    from code_tools import diagnostics
+
+    findings = {"before": [(3, "F401", "`os` imported but unused")],
+                "after": [(3, "F401", "`os` imported but unused"), (9, "F821", "Undefined name `nope`")]}
+    monkeypatch.setattr(diagnostics, "_ruff_command", lambda: "ruff")
+    monkeypatch.setattr(diagnostics, "_ruff", lambda ruff, path, text: findings["after" if "nope" in text else "before"])
+    out = diagnostics.after_edit("pkg/a.py", "import os\n", "import os\nnope\n")
+    assert "line 9: F821 Undefined name `nope`" in out and "F401" not in out
+    assert diagnostics.after_edit("pkg/a.py", "import os\n", "import os\n") == ""
+    monkeypatch.setattr(diagnostics, "_var", lambda name: "off")
+    assert diagnostics.after_edit("pkg/a.py", "import os\n", "import os\nnope\n") == ""

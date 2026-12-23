@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 from typing import Annotated, Literal
 
-from code_tools import rewind
+from code_tools import diagnostics, rewind
 from code_tools.state import (
     MAX_LINE_CHARS,
     MAX_READ_LINES,
@@ -261,8 +261,13 @@ def outline(path: Annotated[str, "File, relative to the workspace"]) -> str:
 # Changing files
 # ---------------------------------------------------------------------------
 
-def _may_edit(file: Path, creating: bool) -> None:
-    """Raise unless this file may be changed now: it was read since it last changed, and edits are allowed."""
+def _may_edit(file: Path, creating: bool, matched: bool = False) -> None:
+    """
+    Raise unless this file may be changed now: edits are allowed, and it was read since it last changed. With
+    `matched` (edit_file and multi_edit, whose `old` text has to be in the file exactly) it needn't have been read
+    with read_file: the match shows the change is based on what's there, however the agent saw it (search,
+    outline, an earlier request). That was most of the refused edits in real sessions.
+    """
     root = workspace()
     if root not in _edits_allowed:
         if _is_git():
@@ -283,6 +288,8 @@ def _may_edit(file: Path, creating: bool) -> None:
     if creating:
         return
     if file not in _read:
+        if matched:
+            return
         raise ValueError(f"read {_rel(file)} with read_file before changing it (cat in run_command doesn't count), "
                          f"so the change is based on what's there")
     if file.stat().st_mtime_ns != _read[file]:
@@ -316,7 +323,7 @@ def edit_file(path: Annotated[str, "File, relative to the workspace"],
     file = _resolve(path)
     if not file.is_file():
         raise ValueError(f"{path} doesn't exist: create it with write_file" + _did_you_mean(path))
-    _may_edit(file, creating=False)
+    _may_edit(file, creating=False, matched=True)
     text = _read_exact(file)
     updated, at, count, new = _replace(text, path, old, new, replace_all)
     rewind.record(file)
@@ -325,7 +332,8 @@ def edit_file(path: Annotated[str, "File, relative to the workspace"],
     _read[file] = file.stat().st_mtime_ns
     what = f"Replaced {count} occurrences in {path}" if replace_all else f"Edited {path}"
     from modulus.core.resources.llm.messages import ToolOutput
-    return ToolOutput(f"{what}:\n{_snippet(updated, at, new)}", diff=_diff(path, text, updated))
+    return ToolOutput(f"{what}:\n{_snippet(updated, at, new)}" + diagnostics.after_edit(path, text, updated),
+                      diff=_diff(path, text, updated))
 
 
 def _read_exact(file: Path) -> str:
@@ -371,7 +379,7 @@ def multi_edit(path: Annotated[str, "File, relative to the workspace"],
     file = _resolve(path)
     if not file.is_file():
         raise ValueError(f"{path} doesn't exist: create it with write_file" + _did_you_mean(path))
-    _may_edit(file, creating=False)
+    _may_edit(file, creating=False, matched=True)
     if not edits:
         raise ValueError("no edits given")
     text = _read_exact(file)
@@ -390,8 +398,8 @@ def multi_edit(path: Annotated[str, "File, relative to the workspace"],
     rewind.wrote(file)
     _read[file] = file.stat().st_mtime_ns
     from modulus.core.resources.llm.messages import ToolOutput
-    return ToolOutput(f"Made {len(edits)} edits to {path}:\n" + "\n...\n".join(_snippet(text, at, put) for at, put in landed),
-                      diff=_diff(path, original, text))
+    return ToolOutput(f"Made {len(edits)} edits to {path}:\n" + "\n...\n".join(_snippet(text, at, put) for at, put in landed)
+                      + diagnostics.after_edit(path, original, text), diff=_diff(path, original, text))
 
 
 @function("Create a file, or replace all of an existing one (read it first). For changing part of a file, "
@@ -410,5 +418,6 @@ def write_file(path: Annotated[str, "File, relative to the workspace"],
     rewind.wrote(file)
     _read[file] = file.stat().st_mtime_ns
     from modulus.core.resources.llm.messages import ToolOutput
-    return ToolOutput(f"{'Replaced' if existed else 'Created'} {path} ({len(content.splitlines())} lines)",
+    return ToolOutput(f"{'Replaced' if existed else 'Created'} {path} ({len(content.splitlines())} lines)"
+                      + diagnostics.after_edit(path, before if existed else None, content),
                       diff=_diff(path, before, content))

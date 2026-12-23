@@ -35,6 +35,7 @@ TEST_COMMAND = ""
 CHECK_COMMANDS = []
 TEST_BASELINE = "true"
 TEST_SCOPE = "auto"
+EDIT_DIAGNOSTICS = "on"
 SMALL_CHANGE_LINES = "40"
 SANDBOX = "off"
 COMMIT_COAUTHOR = "Modulus <modulus@flybyrobotics.com>"

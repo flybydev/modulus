@@ -75,6 +75,9 @@ TEST_BASELINE = "true"
 # "related": the changed modules' tests whenever there are some; "full": always the whole suite. A change to
 # documentation only, or none at all, runs no tests. /tests changes it for a chat
 TEST_SCOPE = "auto"
+# "off": edit_file, multi_edit and write_file stop reporting what an edit broke (syntax errors in Python, JSON and
+# TOML, and new ruff findings where the repository uses ruff)
+EDIT_DIAGNOSTICS = "on"
 SMALL_CHANGE_LINES = "40"
 # "on": the code agent's commands run in the system's sandbox, able to write only in the workspace and temporary
 # folders (sandbox-exec on macOS, bwrap on Linux)
