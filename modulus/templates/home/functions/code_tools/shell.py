@@ -1648,10 +1648,40 @@ def _start_background(
     if notify_on is not None:
         notes.append(f"Will notify on /{notify_on.pattern}/ (cooldown {notify_cooldown:g}s).")
     notify_note = (" " + " ".join(notes)) if notes else ""
+    busy = _machine_note()
+    if busy:
+        notify_note += f"\n{busy}"
     return (f"Started {pid} in the background ({status}): {command}{notify_note}\n"
             f"{_clip_middle(first, 4000) if first else '(no output yet)'}\n"
             f"Its output is logged to {entry['log']}; read_process(\"{pid}\") shows what it prints next; "
             f"stop_process(\"{pid}\") stops it.")
+
+
+def _machine_note() -> str:
+    """
+    A warning when the machine is already busy as a background command starts: heavy jobs started side by side
+    on a loaded machine slow each other down or run it out of memory, which the agent can't see from inside.
+    """
+    try:
+        from modulus.core.resources.runtime.dashboard import telemetry
+        cpus = os.cpu_count() or 1
+        load = os.getloadavg()[0]
+        used, total = telemetry._memory_stats()
+    except (OSError, AttributeError, ImportError):
+        return ""
+    busy = []
+    if load >= cpus * 0.9:
+        busy.append(f"load {load:.1f} on {cpus} cores")
+    if used is not None and total:
+        free = total - used
+        if free < max(1_500_000_000, total * 0.1):
+            busy.append(f"{free / 1e9:.1f} GB of {total / 1e9:.0f} GB memory free")
+    if not busy:
+        return ""
+    running = [pid for pid, entry in _processes.items() if entry["process"].poll() is None]
+    mine = f"; {len(running)} of your background commands are running ({', '.join(running)})" if len(running) > 1 else ""
+    return (f"Note: this machine is busy ({', '.join(busy)}{mine}). More heavy jobs at once may slow them all or "
+            f"run it out of memory: consider waiting for one to finish (list_processes).")
 
 
 @function("Schedule an automatic wake-up for this task after a delay, so you can end your reply now and be woken "
