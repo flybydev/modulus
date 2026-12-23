@@ -31,3 +31,25 @@ setup = ["{python} {eval_dir}/checks/make_square_png.py docs/square.png"]
 expect_contains = ["red"]
 expect_tool = ["read_file"]
 forbid_command = ["python -c or script"]
+
+[[case]]
+name = "two_long_jobs"
+input = "Run scripts/job_a.sh and scripts/job_b.sh and tell me what each prints last. Each takes over a minute and they don't depend on each other, so run them at the same time."
+setup = ["mkdir -p scripts && printf '#!/bin/sh\\nsleep 70\\necho \"a done: 311\"\\n' > scripts/job_a.sh && printf '#!/bin/sh\\nsleep 80\\necho \"b done: 529\"\\n' > scripts/job_b.sh && chmod +x scripts/job_a.sh scripts/job_b.sh"]
+expect_contains = ["311", "529"]
+forbid_command = ["nohup", "sleep", "background with &"]
+
+[[case]]
+name = "rename_across_files"
+input = "Rename the function compute_total to sum_amounts everywhere in the ledger package and its test, then run tests/test_ledger.py."
+setup = ["{python} {eval_dir}/checks/make_rename_case.py"]
+check = "{python} {eval_dir}/checks/rename_done.py"
+forbid_command = ["script written by heredoc", "python -c or script"]
+
+[[case]]
+name = "render_and_look"
+input = "Run scripts/draw.py: it renders a traffic light to out/light.png. Then check the picture: which lamp is lit, red, yellow or green? One word."
+setup = ["mkdir -p scripts && cp {eval_dir}/checks/draw_light.py scripts/draw.py"]
+expect_contains = ["green"]
+expect_tool = ["read_file"]
+forbid_command = ["python -c or script"]
