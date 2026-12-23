@@ -27,9 +27,10 @@ from modulus.core.resources.runtime.terminal.formatting import (
     short_args,
     tokens,
 )
+from modulus.core.resources.runtime.terminal.host import ChatHost
 
 
-class CommandsMixin:
+class CommandsMixin(ChatHost):
     def _active_task(self, task: Any = None) -> Any:
         if task is not None:
             return task

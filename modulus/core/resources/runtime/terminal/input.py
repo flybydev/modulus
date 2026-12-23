@@ -9,7 +9,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Literal, Optional
 
 from rich.rule import Rule
 from rich.text import Text
@@ -19,12 +19,18 @@ from modulus.core.resources.runtime.terminal.formatting import (
     _workspace_files,
     clip,
 )
+from modulus.core.resources.runtime.terminal.host import ChatHost
 
 if TYPE_CHECKING:
+    from prompt_toolkit import PromptSession
+
     from modulus.core.resources.runtime.terminal.activity import Activity
 
 
-class InputMixin:
+class InputMixin(ChatHost):
+    # Unset until the first prompt; False when prompt_toolkit can't be imported
+    _session: "PromptSession[str] | Literal[False]"
+
     def _read(self) -> str | None:
         """
         One message. In a terminal it's typed under a rule, then shown as `> message`. With

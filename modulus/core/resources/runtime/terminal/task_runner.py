@@ -19,10 +19,11 @@ from rich.text import Text
 from modulus.core.resources.human import asking, steering
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, duration
+from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.task import Task, _clip_title, _TaskConsole
 
 
-class TaskRunnerMixin:
+class TaskRunnerMixin(ChatHost):
     """Mixin for TerminalChat: task selection, /parallel, and session restore."""
 
     def _task_ids(self) -> list[int]:
@@ -71,7 +72,7 @@ class TaskRunnerMixin:
         with self._input_lock:
             tid = self._selected_task
             task = self.tasks.tasks.get(tid) if tid is not None else None
-            if task is None or task.status in ("running", "waiting") or len(self.tasks.tasks) <= 1:
+            if tid is None or task is None or task.status in ("running", "waiting") or len(self.tasks.tasks) <= 1:
                 return False
             old_ids = sorted(self.tasks.tasks)
             idx = old_ids.index(tid) if tid in old_ids else 0

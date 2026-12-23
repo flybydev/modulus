@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from rich.console import Console, Group
 from rich.markdown import Markdown
@@ -39,11 +39,25 @@ from modulus.core.resources.runtime.terminal.formatting import (
     without_route,
 )
 from modulus.core.resources.runtime.terminal.state import Running
-from modulus.core.resources.runtime.terminal_protocols import TerminalReports
+
+if TYPE_CHECKING:
+    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+    from modulus.core.resources.runtime.terminal.textual_app import _TextualConsoleProxy
 
 # Words in a result's last line that say how it went
 VERDICT_BAD = re.compile(r"\b(failed|failures?|errors?|error:|exit code [1-9]|FAIL)\b", re.IGNORECASE)
 VERDICT_GOOD = re.compile(r"\b(passed|ok|success(ful)?|done)\b", re.IGNORECASE)
+
+
+class StatusReports(Protocol):
+    """What Activity needs of its reports: TerminalReports, or the chat's per-task proxy in front of it."""
+
+    def status(self, state: str, msg: str = "", /) -> None: ...
+
+
+# Supplies the input box drawn under a running reply: (draft, queued), optionally followed by the selected
+# queued message and a dict of the rest of the chrome's state (cursor, tasks, /btw ...)
+InputBox = Callable[[], "tuple[str, list[str], *tuple[Any, ...]]"]
 
 
 class Activity:
@@ -52,8 +66,10 @@ class Activity:
     below them (it's the renderable of a rich Live). Events come from the thread running the request.
     """
 
-    def __init__(self, console: Console, show_thinking: bool = True, reports: TerminalReports | None = None,
-                 input_box: Callable[[], tuple[str, list[str]]] | None = None):
+    # The console may be a stand-in that forwards to a rich Console: a task's (it keeps the task's transcript) or
+    # the Textual app's
+    def __init__(self, console: "Console | _TaskConsole | _TextualConsoleProxy", show_thinking: bool = True,
+                 reports: StatusReports | None = None, input_box: InputBox | None = None):
         self.console = console
         self.show_thinking = show_thinking
         # The terminal's tab status (OSC 7501), kept up to date with what's running
@@ -368,8 +384,9 @@ class Activity:
         if state is not None and state.output_tokens:
             extra.append(f"{tokens(state.output_tokens)} tokens")
         # With what agents it handed tasks to cost (the step_done of an agent tool says), else its own calls
-        if e.get("cost") or (state is not None and state.cost):
-            extra.append(money(e.get("cost") or state.cost))
+        cost = e.get("cost") or (state.cost if state is not None else 0)
+        if cost:
+            extra.append(money(cost))
         if e.get("dropped"):
             extra.append("max_rounds reached")
         self._print(depth + 1, ("⎿  ", "dim"), *summary, ("  " + " · ".join(extra), "dim"))

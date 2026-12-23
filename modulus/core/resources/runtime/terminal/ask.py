@@ -10,9 +10,10 @@ from rich.text import Text
 
 from modulus.core.resources.human import pick, question_kind
 from modulus.core.resources.runtime.terminal.activity import Activity
+from modulus.core.resources.runtime.terminal.host import ChatHost
 
 
-class AskMixin:
+class AskMixin(ChatHost):
     def _answer(self, asked: dict[str, Any], live, activity: Activity, event) -> None:
         """Ask the person a question a tool asked (human.ask_user), with the status line paused."""
         if live is not None:

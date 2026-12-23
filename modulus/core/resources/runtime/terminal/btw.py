@@ -10,9 +10,10 @@ from rich.text import Text
 
 from modulus.core.resources.human import asking
 from modulus.core.resources.runtime.terminal.formatting import clip, duration
+from modulus.core.resources.runtime.terminal.host import ChatHost
 
 
-class BtwMixin:
+class BtwMixin(ChatHost):
     def btw_command(self, question: str) -> None:
         """Ask a side question in a background thread without interrupting or polluting this conversation."""
         question = question.strip()

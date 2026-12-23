@@ -25,7 +25,7 @@ import os
 import sys
 import threading
 import time
-from typing import Any, TextIO
+from typing import IO, Any
 
 APP = "modulus"
 MSG_BYTES = 2048
@@ -97,7 +97,7 @@ def resume_sequence(token: str, argv: list[str] | None = None, cwd: str | None =
     return f"\x1b]7577;{body}:mac={mac}\x1b\\"
 
 
-def enabled(stream: TextIO) -> bool:
+def enabled(stream: IO[str]) -> bool:
     if os.environ.get("MODULUS_TERMINAL_STATUS", "").strip().lower() in ("0", "false", "no", "off"):
         return False
     try:
@@ -170,7 +170,7 @@ class TerminalReports:
     another one); repeats are dropped and frequent changes of message are spaced out.
     """
 
-    def __init__(self, stream: TextIO | None = None, title: str = ""):
+    def __init__(self, stream: IO[str] | None = None, title: str = ""):
         self.stream = stream or sys.stdout
         self.on = enabled(self.stream)
         self.title = title

@@ -753,6 +753,8 @@ class ModulusTerminalApp(App[bool]):
             else:
                 self._refresh_bottom()
             return True
+        # Not the quit confirmation, so the branch above found the question (or returned)
+        assert asked is not None
         asked["done"].set()
         if getattr(self, "chat", None) is not None:
             self.chat.publish_attach({"type": "question_answered", "id": asked.get("id")})
@@ -1097,7 +1099,7 @@ class ModulusTerminalApp(App[bool]):
             return True
         return False
 
-    def _scroll_btw(self, delta: int) -> bool:
+    def _scroll_btw(self, delta: float) -> bool:
         """Scroll the /btw box when its answer overflows; True if it handled the event."""
         layout = self._btw_layout
         if layout is None:

@@ -53,7 +53,7 @@ def _handle_live_resize(live: Any, console: Console, *, screen: bool = False) ->
         rows_up = min(max(est_h - 1, 0), max(new_h - 1, 0))
         sys.stdout.write("\r\x1b[2K" + ("\x1b[1A\x1b[2K" * rows_up) + "\x1b[J")
         sys.stdout.flush()
-        if hasattr(live_render, "_shape"):
+        if live_render is not None and hasattr(live_render, "_shape"):
             live_render._shape = None
 HELP = [
     ("/new", "start a new conversation for the focused task (only task 1 updates the folder's last session)"),

@@ -636,8 +636,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             message["cost"] = cost
         if by_agent:
             message["cost_by_agent"] = {name: round(dollars, 6) for name, dollars in by_agent.items()}
-        if getattr(task, "elapsed", None):
-            message["elapsed"] = round(float(task.elapsed), 1)
+        elapsed = getattr(task, "elapsed", None)
+        if elapsed:
+            message["elapsed"] = round(float(elapsed), 1)
         if questions is not None:
             # How often it interrupted the person (questions and approvals): the attention it cost, to drive down
             message["questions"] = questions
