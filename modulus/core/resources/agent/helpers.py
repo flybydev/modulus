@@ -88,6 +88,11 @@ class HelperHandle:
                 return False
             if self.inbox is None or self.isolation == "worktree":
                 return False
+            if self.error:
+                # The request that wanted this is over: its failure would wake the task as a request of its own,
+                # with nothing to do but report it (and carry on whatever that task left unfinished)
+                self.delivered = True
+                return False
             self.delivered = True
             inbox = self.inbox
             gen = self.inbox_gen

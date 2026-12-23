@@ -159,3 +159,52 @@ def test_a_merge_refused_by_the_persons_checkout_answers_instead_of_sending_the_
     assert report["verdict"] == "nothing", report
     assert report["answer"].startswith("Here is the analysis.") and "Not merged yet" in report["answer"]
     assert (repo / "notes.md").read_text() == "the person's own notes\n"
+
+
+def _steps(repo, wt):
+    """Run the flow's baseline, check and merge steps on `wt` for a request; returns run(request, change)."""
+    from types import SimpleNamespace
+
+    def run(request, change=None):
+        tokens = [(ORIGIN_WORKSPACE, ORIGIN_WORKSPACE.set(str(repo))),
+                  (ORIGIN_BRANCH, ORIGIN_BRANCH.set(_git(repo, "branch", "--show-current"))),
+                  (WORKSPACE_OVERRIDE, WORKSPACE_OVERRIDE.set(str(wt)))]
+        try:
+            ctx = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "Done."}, step="check",
+                                  request=request)
+            code("baseline")(request, ctx)
+            if change:
+                change()
+            assert json.loads(code("check")("", ctx))["passed"]
+            ctx.step = "merge"
+            return json.loads(code("merge")("", ctx))
+        finally:
+            for var, token in reversed(tokens):
+                var.reset(token)
+    return run
+
+
+def test_a_request_that_says_not_to_commit_leaves_its_change_uncommitted(repo, tmp_path):
+    wt = _worktree(repo, tmp_path)
+    head = _git(repo, "rev-parse", "HEAD")
+    report = _steps(repo, wt)("Write IDEAS.md with your analysis (do not commit, no need to run tests)",
+                              lambda: (wt / "IDEAS.md").write_text("ideas\n"))
+    assert report["verdict"] == "nothing" and "uncommitted, as you asked: IDEAS.md" in report["answer"], report
+    assert _git(repo, "rev-parse", "HEAD") == head                  # nothing committed or merged
+    assert (repo / "IDEAS.md").read_text() == "ideas\n"
+    assert "?? IDEAS.md" in _git(repo, "status", "--porcelain")
+    assert not _git(repo, "branch", "--list", "flow")               # nothing left to carry into the next request
+
+
+def test_earlier_unmerged_work_waits_until_asked_for(repo, tmp_path):
+    wt = _worktree(repo, tmp_path)
+    (wt / "earlier.txt").write_text("from an earlier request\n")    # left unmerged on the branch
+    _git(wt, "add", "-A")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "earlier work")
+    head = _git(repo, "rev-parse", "HEAD")
+    run = _steps(repo, wt)
+    report = run("What does calc.py do?")                            # changes nothing itself
+    assert report["verdict"] == "nothing" and "Earlier unmerged work is still on flow" in report["answer"], report
+    assert _git(repo, "rev-parse", "HEAD") == head
+    assert run("merge it")["verdict"] == "merged"
+    assert (repo / "earlier.txt").exists()

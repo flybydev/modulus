@@ -669,7 +669,8 @@ def baseline(text: str, ctx) -> str:
     state = _tree_state()
     if stopped():
         return json.dumps({"route": route, "tests_before_the_change": "cancelled"})
-    _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked(), "at": time.time()}
+    _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked(), "at": time.time(),
+                       "start": state}
     rewind.begin_request(_baseline[root]["at"], getattr(ctx, "session_id", None))
     base = _carried_base()
     if base:
@@ -1457,6 +1458,15 @@ def merge(text: str, ctx) -> str:
     has_commits = ahead_out.isdigit() and int(ahead_out) > 0
     if not status and not has_commits:
         return json.dumps({"verdict": "nothing", "answer": answer})
+    request = str(getattr(ctx, "request", "") or "") if ctx is not None else ""
+    start = _baseline.get(root, {}).get("start")
+    if has_commits and not status and start and _tree_state() == start and not ASKS_TO_MERGE.search(request):
+        # This request changed nothing: what's on the branch is an earlier request's unmerged work, which waits to
+        # be asked for rather than going in with an answer to something else
+        branch_now = _run(["git", "branch", "--show-current"], 10)[1].strip()
+        note = (f"Earlier unmerged work is still on {branch_now} (`git diff {orig_br}...{branch_now}` shows it): "
+                f"say \"merge it\" to merge it into {orig_br}.")
+        return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{note}" if answer else note})
 
     state = _tree_state()
     checked_state = _baseline.get(root, {}).get("checked_state")
@@ -1525,6 +1535,9 @@ def merge(text: str, ctx) -> str:
     if branch == orig_br:
         return json.dumps({"verdict": "nothing", "answer": answer})
 
+    if ASKS_NOT_TO_COMMIT.search(request):
+        return json.dumps({"verdict": "nothing", "answer": _leave_uncommitted(answer, branch, orig_ws, orig_br,
+                                                                               base, root, held, caches)})
     decided = _merge_decision(branch, orig_br, base or orig_br)
     if decided is not None:
         verdict, said = decided
@@ -1558,6 +1571,33 @@ def merge(text: str, ctx) -> str:
         merged_line += "\n\n" + evidence.replace("\n", "\n\n")
     merged_answer = f"{answer}\n\n{merged_line}" if answer else merged_line
     return json.dumps({"verdict": "merged", "answer": merged_answer})
+
+
+# A request that says not to commit: its change is left in the person's working tree, uncommitted
+ASKS_NOT_TO_COMMIT = re.compile(r"\b(do\s*n[o']?t|don't|dont|no\s+need\s+to|without)\s+(git\s+)?commit(ting)?\b|"
+                                r"\bleave\s+(it|them|this|that|the\s+changes?|everything)\s+uncommitted\b|"
+                                r"\bno\s+commits?\b", re.IGNORECASE)
+# A request that asks for an earlier request's unmerged work to be merged
+ASKS_TO_MERGE = re.compile(r"\bmerge\b", re.IGNORECASE)
+
+
+def _leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base: str | None, root: Path,
+                       held: dict[str, str], caches: list[str]) -> str:
+    """Apply the branch's change to the person's working tree, uncommitted, as the request asked; the answer."""
+    from modulus.core.worktree import _apply_to_working_tree
+
+    start = base or _run(["git", "merge-base", orig_br, "HEAD"], 10)[1].strip() or orig_br
+    files = _run(["git", "diff", "--name-only", start, "HEAD"], 30)[1].split()
+    error = _apply_to_working_tree(orig_ws, branch, start)
+    if error:
+        return (f"{answer}\n\nYou asked not to commit, and putting the change in your working tree failed: {error}. "
+                f"It's kept on branch {branch}.")
+    _hand_over(held, caches, orig_ws)
+    _run(["git", "checkout", "-q", "--detach"], 30)
+    _run(["git", "-C", orig_ws, "branch", "-D", branch], 30)
+    names = ", ".join(files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
+    note = f"Left in your working tree, uncommitted, as you asked: {names or 'no files'}."
+    return f"{answer}\n\n{note}" if answer else note
 
 
 # How merge_flow_branch starts a refusal that comes from the person's checkout rather than from the change

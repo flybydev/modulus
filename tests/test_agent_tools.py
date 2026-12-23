@@ -4,6 +4,7 @@
 
 """Agent tools (`[tool.x] type = "agent"`): one agent handing a task to another and getting its answer back."""
 import threading
+import time
 
 import pytest
 
@@ -473,6 +474,35 @@ def test_background_read_only_helper_outliving_reply_delivers_via_inbox():
     assert "[automatic] helper" in delivered[0]
     assert "(explore) finished:" in delivered[0]
     assert "async findings" in delivered[0]
+
+
+def test_a_background_helper_that_fails_after_the_reply_does_not_wake_the_task():
+    """Its failure would start a request with nothing to do but report it, carrying on whatever was unfinished."""
+    from modulus.core.resources.inbox import TaskInbox, with_inbox
+
+    gate, finished = threading.Event(), threading.Event()
+    delivered: list[str] = []
+    inbox = TaskInbox(delivered.append)
+
+    class FailingLLM(ScriptedLLM):
+        def chat(self, messages, *args, **kwargs):
+            gate.wait(timeout=5.0)
+            try:
+                raise AttributeError("'_CombinedEvent' object has no attribute 'wait'")
+            finally:
+                finished.set()
+
+    worker = Agent("explorer", FailingLLM("never"))
+    explore = AgentTool("explore", "explorer", read_only=True, background=True)
+    explore.agent = worker
+    lead = Agent("lead", ScriptedLLM(tool_call("explore", task="look", background=True), "replied early"),
+                 tools={"explore": explore})
+    with with_inbox(inbox):
+        assert lead.message("go") == "replied early"
+        gate.set()
+        assert finished.wait(timeout=5.0)
+        time.sleep(0.3)
+    assert delivered == []
 
 
 def test_background_worktree_delegate_waited_for_and_applied_at_step_end(tmp_path):
