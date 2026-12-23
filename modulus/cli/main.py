@@ -13,6 +13,16 @@ from modulus.core.project import PROJECT_FILE, find_root, home
 app = typer.Typer()
 
 
+def _print_version(value: bool) -> None:
+    # Eager, so it answers before the callback looks for a project or creates the home one
+    if not value:
+        return
+    from modulus.core.updates import installed
+    version, checkout = installed()
+    typer.echo(f"modulus {version or 'unknown'}" + (f" (editable, {checkout})" if checkout else ""))
+    raise typer.Exit()
+
+
 @app.callback(invoke_without_command=True)
 def main(ctx: typer.Context,
          project: str | None = typer.Option(None, "--project", help="The project folder to use (default: the "
@@ -32,7 +42,9 @@ def main(ctx: typer.Context,
          message: str | None = typer.Option(None, "--message", "-m", help="Start the chat with this message, as if "
                                             "typed"),
          headless: bool = typer.Option(False, "--headless", hidden=True, help="Run the chat without a terminal, "
-                                       "driven over the session bus (what `modulus start` runs)")) -> None:
+                                       "driven over the session bus (what `modulus start` runs)"),
+         version: bool = typer.Option(False, "--version", "-V", callback=_print_version, is_eager=True,
+                                      help="Print the installed version and exit")) -> None:
     """Agents and flows, defined in TOML files. Run `modulus` with no command to open Modulus code."""
     if ctx.invoked_subcommand in ("init", "example"):
         return

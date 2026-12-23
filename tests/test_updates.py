@@ -88,3 +88,22 @@ def test_a_failed_upgrade_says_what_failed(monkeypatch):
                         lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="no network"))
     ok, said = updates.upgrade()
     assert not ok and "failed" in said and "no network" in said
+
+
+def test_version_option_prints_the_version_without_touching_a_project(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from typer.testing import CliRunner
+
+    import modulus.cli.commands  # noqa: F401
+    from modulus.cli import main as cli_main
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(updates, "installed", lambda: ("9.8.7", None))
+    for flag in ("--version", "-V"):
+        result = CliRunner().invoke(cli_main.app, [flag])
+        assert result.exit_code == 0 and result.output.strip() == "modulus 9.8.7"
+    monkeypatch.setattr(updates, "installed", lambda: ("9.8.7", Path("/src/modulus")))
+    assert "(editable, /src/modulus)" in CliRunner().invoke(cli_main.app, ["--version"]).output
+    # The eager option answers before the home project would be created
+    assert not (tmp_path / "home").exists()

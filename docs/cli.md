@@ -6,6 +6,7 @@ Every command works on the project in the current folder when it has a `modulus.
 
 | Command | |
 | --- | --- |
+| `modulus --version` | Print the installed version (and, for a checkout installed with `pip install -e`, its folder). |
 | `modulus update` | Upgrade Modulus itself, the way it was installed (pip, with `--break-system-packages` for a system Python like Homebrew's; `uv tool`; `pipx`; or `git pull --ff-only` for a checkout installed with `pip install -e`), then bring the home project's files up to date with the new version: files you haven't changed are replaced, your edits are kept (with the new version's merged in, or saved beside yours as `<file>.new`), files the new version adds are added, and your `modulus.toml` keeps its values and gains new settings. `--home-only` skips the upgrade; `--reset-home` replaces the home files with this version's, losing your edits to them. `--ollama <url>` sets the Ollama server Modulus Flow's local agents use. The home project itself is created the first time any command needs it, so there is no install step. |
 | `modulus example <folder>` | Create a project in a folder, with a working example: a researcher, analyst and verifier in a loop (`flows/research.toml`), served over HTTP and a chat page on port 8080 (`flows/app.toml`). |
 | `modulus new <name>` | Add an empty flow to the project (`--description` for its one-line summary), to build with `modulus config <name>`. |
