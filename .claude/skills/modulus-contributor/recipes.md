@@ -34,8 +34,9 @@ They live in `modulus/templates/home/`, and `modulus update` (`cli/commands/upda
 (adding new `[vars]` to its modulus.toml without touching the user's values). The code agent's tools,
 permissions and test comparison are in `functions/code.py`; its routing is `flows/code.toml` plus
 `route_rules` / `route` in `code.py`; its behavior is mostly in `prompts/code*.prompt`. Test changes
-with `tests/test_code.py` (scripted models against a temporary git repository), and check prompt
-changes with a live run on a copy of a repository: `modulus eval evals/code.toml` runs the benchmark
+with `tests/test_code.py` (scripted models against a temporary git repository). Prompt changes also
+need a live run on a copy of a repository. It costs money, so say it's needed and run it only when the
+owner asks: `modulus eval evals/code.toml` runs the benchmark
 tasks in fresh clones and compares with the last run, and `modulus --print "..." --output-format json` against a
 clone (with `MODULUS_HOME` pointing at a scratch home project) prints the answer, cost and full trace,
 so turns, context sizes and tool calls can be checked. Flow's tools are `functions/flow.py`;
@@ -47,7 +48,7 @@ request's stop flag; the lead's flow step has `keep_context = true`, so a round 
 continues its conversation; `modulus` (`cli/commands/code.py`) creates or updates the home
 project and hands over to `modulus run code`, which runs the setup (`cli/setup.py`, driven by `[setup]` in
 the template's modulus.toml) and keeps the last session per folder for `--continue`.
-Flows also support `isolation = "worktree"` (`core/models/flow.py`, `core/resources/flow.py`),
+Flows also support `isolation = "worktree"` (`core/models/flow.py`, `core/resources/flow/engine.py`),
 running top-level flows in a temporary git worktree/branch and setting `WORKSPACE_OVERRIDE`,
 `ORIGIN_WORKSPACE`, and `ORIGIN_BRANCH` contextvars (used by `flows/code.toml`). In `functions/code.py`,
 `merge_to_origin` serializes merges from flow worktrees back into the origin branch and safely
@@ -84,7 +85,7 @@ cause where it lives, and show the difference on the same cases.
 ## Add a config key or block type
 
 Dataclass in `core/models/`, parsing in `core/parser.py` (unknown sections print a warning, so add
-it to the known ones), checks in `cli/commands/verify.py`, use in `core/build.py` or the resource,
+it to the known ones), checks in `core/verify/`, use in `core/build.py` or the resource,
 a field in `editor/static/kinds.js` so the editor can edit it, and the `docs/` page for that file
 kind.
 

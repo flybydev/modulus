@@ -132,7 +132,7 @@ network = ["api.example.com"]
 - `[pack]` requires `name` and `version` (SemVer), and accepts `description` and `modulus` (a
   SemVer range such as `">=0.23"` or `"^0.4"`). Packs whose node types use the kinds `source` or
   `sink`, or whose flows have `[step.*]` blocks, were made for Modulus 0.22 or earlier: reinstall a
-  newer version (see [MIGRATION.md](../MIGRATION.md)).
+  newer version.
 - `[dependencies].python` is a list of pip requirement strings.
 - `[vars]` provides default values for `@var:NAME` references in the pack's agents and flows; a
   project overrides any of them in its own `modulus.toml` `[vars]` (or active profile).

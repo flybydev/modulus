@@ -25,7 +25,7 @@ Without a `modulus.toml` in the current folder, commands use the home project (`
 
 Since 0.23 there are no deployments: a flow holds its triggers and replies. A project made for 0.22
 or earlier fails to load with an error naming `modulus migrate`; run `modulus migrate --check`, then
-`modulus migrate`, and read MIGRATION.md in the Modulus repository for what it can't do.
+`modulus migrate`, and fix what `modulus verify` still reports.
 
 ## Running work without a terminal
 

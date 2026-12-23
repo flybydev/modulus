@@ -197,7 +197,7 @@ def new(name: str = typer.Argument(..., help="The new flow's name"),
 
 @app.command()
 def migrate(check: bool = typer.Option(False, "--check", help="Only say what would change")) -> None:
-    """Move a project made for Modulus 0.22 or earlier to 0.23 (see MIGRATION.md)."""
+    """Move a project made for Modulus 0.22 or earlier to 0.23."""
     commands.migrate(".", check=check)
 
 

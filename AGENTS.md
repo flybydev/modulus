@@ -4,9 +4,8 @@ This file is for coding agents (and people) who are about to change Modulus. The
 `modulus-contributor` skill (`.claude/skills/`, read by `modulus` and Claude Code alike) is the
 working checklist for a change; this file is the full reference. It covers what the
 code does, where each part lives, how to run and test it, the conventions the code follows, and
-the knowledge each kind of change needs. The [README](README.md) introduces Modulus and `modulus`, and
-[`docs/`](docs) is the user manual, one page per topic. The
-[ROADMAP](ROADMAP.md) has the open work, with design sketches.
+what surprises people. The [README](README.md) introduces Modulus, and [`docs/`](docs) is the user
+manual, one page per topic ([`docs/code.md`](docs/code.md) for the code agent).
 
 ## What Modulus is
 
@@ -96,7 +95,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Packs (manifests, SemVer ranges, hashing, local registry, lockfile, `modulus install` / `remove`) | `modulus/core/packs.py`, `modulus/cli/commands/packs.py` |
 | First-party packs (registry index and installable packs, e.g. `discord`, `code`) | `nodes/` (`nodes/index.toml`, `nodes/discord/`, `nodes/code/`) |
 | Bundled packs (no install: `terminal`, `web`, `api` triggers and replies) | `modulus/packs/` |
-| `modulus migrate` (0.22 projects to 0.23; see `MIGRATION.md`) | `modulus/cli/commands/migrate.py` |
+| `modulus migrate` (0.22 projects to 0.23) | `modulus/cli/commands/migrate.py` |
 | Serving a flow's triggers (internal runtime), HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` (`chat.py`, `task.py`, `task_runner.py`, `textual_app.py`) |
 | Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard/` (`telemetry.py`, `inspector.py`, `view.py`, `loop.py`) |
 | Terminal status and restart (OSC 7501, OSC 7577) for terminals like Rex | `modulus/core/resources/runtime/terminal_protocols.py` |
@@ -112,8 +111,6 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Evals (`modulus eval`) and the code agent's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/code.toml` |
 | What agents did in saved sessions, and the workarounds to tune away (`modulus insights`) | `modulus/core/insights.py`, `modulus/cli/commands/insights.py` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
-| Container | `Dockerfile`, `docker/entrypoint.sh`, `docker/flyby-service/` |
-| Running an example natively on a Mac | `scripts/run-local.sh` |
 
 ## Running and testing
 
@@ -140,16 +137,11 @@ rm -rf "$ci_home"
   temporary git repository for the code agent in `tests/test_code.py`, and a temporary folder for run
   checkpoints (`tests/conftest.py`). Follow that pattern. Live model runs cost money: do them only
   when asked, against a copy of a repository, not the working tree.
-- One test file per area: `test_flow.py`, `test_flow_properties.py`, `test_faults.py`, `test_resume_properties.py`, `test_replays.py` (with `tests/replay.py` and `tests/replays/`), `test_llm_golden.py` (with `tests/golden/`), `test_nodes.py`, `test_flow_connectors.py`, `test_flow_services.py`, `test_waiting.py`, `test_locks.py`, `test_budget.py`, `test_subflows.py`, `test_editor.py`,
-  `test_memory.py`, `test_live.py`, `test_runs.py`, `test_home.py` (home project and Flow),
-  `test_code.py`, `test_agent_tools.py`, `test_cost.py`, `test_context.py`, `test_human.py`, `test_wakeups.py`,
-  `test_vars.py`, `test_setup.py`, `test_speed.py`, `test_terminal_protocols.py`,
-  `test_terminal_input.py`, `test_terminal_commands.py`, `test_terminal_parallel.py`,
-  `test_terminal_tasks.py`, `test_terminal_btw.py`, `test_dashboard.py` (with shared helpers in `tests/tui_helpers.py`),
-  `test_textual_ui.py`, `test_ui_contract.py` (with `tests/golden/ui/`), `test_watchdog.py`, `test_critical_fixes.py`,
-  `test_crash.py`, `test_documents.py`, `test_pdf.py`, `test_evals.py`, `test_mcp.py`,
-  `test_skills.py`, `test_gemini.py`, `test_anthropic.py`, `test_anthropic_vertex.py`, `test_repo_map.py`, `test_hooks.py`, `test_rewind.py`,
-  `test_step_checkpoints.py`, `test_state.py`, `test_images.py`, `test_attach_app.py`, `test_session_events.py`, `test_claude_peer.py`, `test_guide.py`, `test_insights.py`, `test_merge_origin.py`, `test_merge_gate.py`, `test_packs.py`, `test_pack_flows.py`, `test_pack_discord.py`, `test_pack_code.py`, `test_pack_setup.py`, `test_conventions.py`.
+- One test file per area, named for it (`tests/test_<area>.py`): list `tests/` to find it. The less obvious ones:
+  `test_faults.py` (fault injection, with `tests/faults.py`), `test_resume_properties.py` (crash consistency),
+  `test_replays.py` (with `tests/replay.py` and `tests/replays/`), `test_llm_golden.py` (with `tests/golden/`),
+  `test_home.py` (home project and Flow), `test_code.py` (the code agent), and `test_dashboard.py` (with shared
+  helpers in `tests/tui_helpers.py`).
 - UI and command-surface contract goldens live in `tests/golden/ui/` (tested by `tests/test_ui_contract.py`). Run `MODULUS_UPDATE_GOLDENS=1 .venv/bin/python -m pytest tests/test_ui_contract.py` to rewrite them after an intentional UI, command, keybinding, route, or tool-schema change. Any golden diff must be deliberate and explained in the commit message.
 - The editor and chat page have no browser tests. After changing their JavaScript, at least run
   `node --check` on the file, and say plainly when a UI change hasn't been seen in a browser.
@@ -158,7 +150,7 @@ rm -rf "$ci_home"
 
 ## How Modulus checks itself
 
-- **Static:** `ruff`, `pyright`, and `tests/test_conventions.py` (import boundaries, license headers, no secrets logged, TOML writes through `editor/document.py`, no emojis, and the replay-leak guard; `tests/test_conventions.py` should also cover top-level `nodes/` once first-party pack code lands there).
+- **Static:** `ruff`, `pyright`, and `tests/test_conventions.py` (import boundaries, license headers, no secrets logged, TOML writes through `editor/document.py`, no emojis, and the replay-leak guard). For top-level `nodes/`, only the license header and emoji checks apply; the import, secrets and TOML checks cover `modulus/` alone.
 - **Tests:** example tests, Hypothesis property tests (`tests/test_flow_properties.py`), fault injection (`tests/faults.py`, `tests/test_faults.py`), crash consistency (`tests/test_resume_properties.py`), recorded replays (`tests/replays/`, `tests/test_replays.py`), and golden files (`tests/golden/`, `tests/test_llm_golden.py`).
 - **Runtime:** the stall watchdog (`tests/test_watchdog.py`) and runtime invariants (`modulus/core/invariants.py`, `MODULUS_STRICT=1` in tests, `tests/test_invariants.py`).
 - **Evals:** `evals/code.toml` (`modulus eval evals/code.toml --runs 3`).
@@ -170,12 +162,12 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
 - **License header.** Every source file starts with the three-line MPL 2.0 header (`tests/test_conventions.py::test_license_header`).
 - **Comments say why.** Short, plain sentences above the code they explain, about intent, limits
   and surprising behavior, not a restatement of the line. Module docstrings explain the concept
-  (see `flow.py`, `runs.py`, `document.py`). Match the density of the surrounding code.
+  (see `flow/engine.py`, `runs.py`, `document.py`). Match the density of the surrounding code.
 - **Names and shapes.** Config dataclasses in `core/models/` keep known keys as fields and pass
   everything else through `params`. Runtime classes take `(provider, model, params)` or similar and
   read options from `params`. Look at a sibling class before writing a new one, and mirror it.
 - **Secrets.** Enforced by `tests/test_conventions.py::test_no_secrets_logged` (record where a key is with `@env:` or `@file:`, and scrub error messages).
-- **Errors users can act on.** Config problems are reported by `verify.py` as one sentence naming
+- **Errors users can act on.** Config problems are reported by `core/verify/` as one sentence naming
   the file, the block and the fix ("LLM 'x' references non-existent provider 'y': add a
   [provider.y] block"). Runtime warnings print as `[modulus] warning: ...`.
 - **Few dependencies.** The editor and chat page are plain JavaScript with no build step and no
@@ -183,9 +175,10 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
   dependency only when it's the provider's own SDK or clearly unavoidable.
 - **Editing TOML.** Enforced by `tests/test_conventions.py::test_toml_writes_go_through_document`.
 - **Docs.** Plain, direct prose in full sentences, written for users; no emojis anywhere (`tests/test_conventions.py::test_no_emojis`). A change in behavior updates the page in `docs/`
-  (or the README's `modulus` / Modulus code section) that describes it, `examples/` if they use it, and `ROADMAP.md` if it finishes or changes an item.
+  that describes it (`docs/code.md` for the code agent), and `examples/` if they use it.
 - **Commits.** One subject line in the imperative ("Add Gemini and Vertex AI providers"), then a
-  short body of what changed and why.
+  short body of what changed and why. No emojis, PR attribution lines included. Agents may commit
+  finished, checked work without asking. Pushing always needs the owner's go-ahead.
 - **Versioning.** `pyproject.toml` (`[project].version`) is the single source of truth, and pushing
   a `v*` tag triggers `.github/workflows/publish.yml` to publish `flyby-modulus` to PyPI (which
   asserts the tag matches `pyproject.toml`). Agents bump the version and create a local `vX.Y.Z`
@@ -194,17 +187,12 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
   - **Minor (`0.X.0`)**: new user-facing features, new CLI commands or flags, new providers or node
     types, or breaking changes while in `0.x`.
   - **Major (`1.0.0+`)**: never bumped automatically; only when explicitly requested.
-  - **No bump**: pure docs, tests, internal refactors, or `AGENTS.md`/`ISSUES.md`/`ROADMAP.md`
-    updates.
+  - **No bump**: pure docs, tests, internal refactors, or `AGENTS.md` updates.
   - **How to apply**: check `pyproject.toml` and `git tag -l 'v*' --sort=-v:refname` first to avoid
     collisions, update `version` in `pyproject.toml` (in the feature/fix commit or a `Bump version to
     X.Y.Z` commit), and tag the commit on `main` as `vX.Y.Z` (after `merge_to_origin` when working in
     a flow worktree: `git -C <origin> tag vX.Y.Z main`). Never push tags automatically unless asked,
     so the user controls when PyPI publishes.
-- **Track issues in `ISSUES.md`.** Always record issues you encounter while working on Modulus in
-  `ISSUES.md`, and keep it up to date as issues are discovered or resolved. Group entries into three
-  sections: **Critical issues**, **Warnings**, and **Missing features** (features you think are
-  missing).
 
 ## Recipes
 
@@ -217,28 +205,20 @@ Each recipe is a section of `.claude/skills/modulus-contributor/recipes.md` (loa
 - **Change the editor**: `kinds.js` fields, `inspector.js`, `interaction.js` shortcuts.
 - **Add a CLI command**: `cli/commands/<name>.py`, `cli/main.py`, `docs/cli.md`.
 
-## Skills a change needs
+## Before you touch
 
-- **Python 3.11+** with dataclasses, type hints and `typing`. Threads (not asyncio) run flows and
-  agents. The FastAPI server is the only async code.
-- **TOML** and how `tomlkit` keeps formatting: needed for the parser and anything in `editor/document.py`.
-- **LLM APIs**: tool calling, streaming, prompt caching and stop reasons in the OpenAI Responses
-  API, the Anthropic Messages API, Ollama's chat API and Google's `google-genai` SDK (Gemini API and
-  Vertex AI). Read the provider's current docs rather than relying on memory: these APIs change
+- **LLM adapters.** Read the provider's current docs rather than relying on memory: these APIs change
   often, and new models arrive every few weeks. For example, the Anthropic API rejects sampling
   parameters, current Claude models reject edited history under their thinking blocks (so
   compaction drops `Message.raw` and rebuilds turns), and Gemini 3 and later reject tool calls sent
-  back without their thought signatures.
-- **Cost and model choice**: the price of a request is mostly its prompt tokens times its turns, so
-  caching, compaction and handing work to cheaper agents matter more than shaving output.
-- **JSON Schema**: tools describe their parameters with schemas generated from Python type hints
-  in `core/resources/tool.py`.
-- **Graph scheduling**: the flow engine's DAG-plus-loops model (described in `flow.py`'s docstring)
-  before touching how nodes run.
-- **Embeddings and vector search** with numpy, for `core/resources/memory/local.py`.
-- **Plain DOM JavaScript and CSS** for the editor and chat page, with no framework.
-- **FastAPI and HTTP streaming** (newline-delimited JSON) for the HTTP triggers' server and chat page.
-- **Docker and Ollama** for the container, including NVIDIA Jetson GPUs (see the `Dockerfile` header).
+  back without their thought signatures. Every feature has to work on every backend, or fall back
+  gracefully where a model can't support it.
+- **Cost.** The price of a request is mostly its prompt tokens times its turns, so caching, compaction
+  and handing work to cheaper agents matter more than shaving output.
+- **How nodes run.** Read the docstring of `core/resources/flow/engine.py` first: it describes the
+  DAG-plus-loops model. Flows and agents run on threads, not asyncio. The FastAPI server is the only
+  async code.
+- **Tool schemas.** They are generated from Python type hints in `core/resources/tool.py`.
 
 ## Things that surprise people
 
@@ -260,4 +240,4 @@ Each recipe is a section of `.claude/skills/modulus-contributor/recipes.md` (loa
 - Conversation memory lives in RAM unless it has `persist = true` (the coder's does). Vector memory, persisted
   conversations and run checkpoints live under `.modulus/`.
 - The chat page's progress, the terminal chat and API traces are all driven by the same progress
-  events from `agent.py` and `flow.py`. Change an event's shape in one place and check all three.
+  events from `core/resources/agent/` and `core/resources/flow/`. Change an event's shape in one place and check all three.

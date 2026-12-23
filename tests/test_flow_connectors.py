@@ -144,7 +144,7 @@ def test_step_blocks_are_refused_with_the_fix():
     with pytest.raises(ValueError) as e:
         TomlParser().parse_flow_text("f", '[step.a]\nagent = "x"\n')
     message = str(e.value)
-    assert "[node." in message and "modulus migrate" in message and "MIGRATION.md" in message
+    assert "[node." in message and "modulus migrate" in message
 
 
 def test_a_flow_file_with_step_blocks_is_a_verify_problem(project):

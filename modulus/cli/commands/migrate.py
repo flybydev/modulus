@@ -3,7 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-`modulus migrate`: move a project made for Modulus 0.22 or earlier to 0.23 (see MIGRATION.md).
+`modulus migrate`: move a project made for Modulus 0.22 or earlier to 0.23.
 
 - Flow files: [step.<name>] blocks are now [node.<name>] (comments and layout kept), and the code
   pack's reusable flow is code.coding (code.code before).
@@ -267,10 +267,10 @@ def migrate(path: str = ".", check: bool = False) -> bool:
     """`modulus migrate [--check]`: print what was (or would be) changed. Returns True."""
     actions = migrate_project(path, write=not check)
     if not actions:
-        print("Nothing to migrate: the project is ready for Modulus 0.23. See MIGRATION.md for what changed.")
+        print("Nothing to migrate: the project is ready for Modulus 0.23.")
         return True
     print("Would change:" if check else "Migrated to Modulus 0.23:")
     for action in actions:
         print(f"  {action}")
-    print("Check the result with `modulus verify`. MIGRATION.md explains each change.")
+    print("Check the result with `modulus verify`.")
     return True

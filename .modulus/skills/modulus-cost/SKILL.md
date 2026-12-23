@@ -20,7 +20,7 @@ In Modulus, the price of a request is dominated by `prompt_tokens * turns`. Prom
    - Batch independent tool calls and parallel subagents in one turn to reduce total turns.
 
 3. **Context Compaction (`compact_at`)**
-   - Set `compact_at` on long-running agents (`modulus/core/resources/agent.py`) so prompt size does not grow linearly across dozens of turns.
+   - Set `compact_at` on long-running agents (`modulus/core/resources/agent/loop.py`) so prompt size does not grow linearly across dozens of turns.
    - Provider caveat: current Claude models reject edited history under thinking blocks, so compaction drops `Message.raw` and rebuilds turns.
    - Keep tool outputs small: use `search(..., output_mode="files")`, `outline`, and `read_file(offset, limit)` instead of reading whole large files into context.
 

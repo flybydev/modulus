@@ -347,7 +347,7 @@ def verify_project(project: Project) -> list[str]:
                     problems.append(
                         f"nodes/{nt.name}/node.py: reply node type '{nt.name}' defines {', '.join(f'{h}()' for h in hooks)}, "
                         f"which only a trigger's module gets called with since Modulus 0.23: move them to the "
-                        f"trigger that starts the runs (see MIGRATION.md)")
+                        f"trigger that starts the runs")
         except Exception as e:
             problems.append(f"nodes/{nt.name}/node.py: {e}")
     for name, flow in project.flows.items():

@@ -8,13 +8,13 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 ## Before changing anything
 
 1. Find the area in AGENTS.md's "Where things live" table, and read the code you'll change and its test file (`tests/test_<area>.py`: one per area, listed in AGENTS.md).
-2. If the change is user-visible, find the page in `docs/` that describes it (or the README's "Modulus code" section for the code agent). You'll update it.
+2. If the change is user-visible, find the page in `docs/` that describes it (`docs/code.md` for the code agent). You'll update it.
 
 ## Making the change
 
 - Match the surrounding code: names, comment density (comments say why, not what), and how sibling classes are shaped. Config dataclasses keep known keys as fields and the rest in `params`.
 - New source files start with the three-line MPL 2.0 header; copy it from any file.
-- New config keys or blocks: dataclass in `core/models/`, parsing in `core/parser.py`, checks in `cli/commands/verify.py` (one sentence naming the file, the block and the fix), use in `core/build.py`, a field in `editor/static/kinds.js`, and the docs page.
+- New config keys or blocks: dataclass in `core/models/`, parsing in `core/parser.py`, checks in `core/verify/` (one sentence naming the file, the block and the fix), use in `core/build.py`, a field in `editor/static/kinds.js`, and the docs page.
 - The code agent and Flow are applications in `modulus/templates/home/`, not part of the engine. Nothing outside `modulus/templates/` may name the code agent (a test checks it). If the code agent needs something new, add a general feature anyone could use, then use it from the template.
 - No new dependencies unless it's a provider's own SDK or clearly unavoidable. The editor and chat page are plain JavaScript with no build step.
 - Never print, log or commit a key. Settings record where a key is (`@env:`, `@file:`), not the key.
@@ -23,7 +23,7 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 ## Tests
 
 - For a bug, write the failing test first, see it fail, then fix the code.
-- Add or update tests in the area's test file. Tests never call a real model or network service: use the fakes (`ScriptedLLM` and `tool_call` in `tests/test_memory.py`, the fake clients in `tests/test_gemini.py` and `tests/test_anthropic.py`, a temporary git repository for the code agent in `tests/test_code.py`).
+- Add or update tests in the area's test file. Tests never call a real model or network service: use the fakes (`ScriptedLLM` and `tool_call` in `tests/fakes.py`, the fake clients in `tests/test_gemini.py` and `tests/test_anthropic.py`, a temporary git repository for the code agent in `tests/test_code.py`).
 - A change to concurrency, cancellation, checkpoints or resume needs a test from `tests/faults.py`, a property in `tests/test_flow_properties.py`, or a property in `tests/test_resume_properties.py`, because example tests rarely catch these bugs.
 - Run `scripts/check.sh` (ruff, pyright and the tests): it's exactly what CI runs.
 - After changing JavaScript in `modulus/editor/static/` or the chat page, run `node --check` on the file, and say plainly that the UI hasn't been seen in a browser.
@@ -34,8 +34,7 @@ When you notice a mistake that a tool could catch (yours or an earlier change's)
 
 ## Docs
 
-- Update the `docs/` page (or README section) that describes the behavior you changed, in plain, direct sentences written for users. New command: `docs/cli.md` and its topic page. New provider: "Providers" in `docs/agents.md`.
-- If the change finishes or changes a ROADMAP.md item, update the item.
+- Update the `docs/` page that describes the behavior you changed, in plain, direct sentences written for users. New command: `docs/cli.md` and its topic page. New provider: "Providers" in `docs/agents.md`.
 - Check that links still resolve if you renamed or moved a heading.
 
 ## Before you report
@@ -43,5 +42,5 @@ When you notice a mistake that a tool could catch (yours or an earlier change's)
 1. The full test suite passes.
 2. `modulus verify` passes in `examples/memory` if you touched parsing or checks.
 3. Docs are updated, and nothing secret or personal is in the diff.
-4. If the change touches `modulus/templates/home/prompts/`, `agents/code*.toml`, `flows/code.toml`, or `.claude/skills/`, a change to the code agent's prompts, agents or flow, or to a skill, needs an eval comparison (`modulus eval evals/code.toml --runs 3`). It costs money, so say it's needed and leave running it to the owner, then put the numbers in the commit body.
-5. Commit only when asked: one subject line in the imperative ("Add Gemini and Vertex AI providers"), then a short body of what changed and why.
+4. A change to how the code agent behaves (its files under `modulus/templates/home/`: `prompts/code*`, `agents/code*.toml`, `flows/code.toml`, `flows/coding.toml`) or to the instructions in `.claude/skills/` needs an eval comparison (`modulus eval evals/code.toml --runs 3`). It costs money, so say it's needed and leave running it to the owner, then put the numbers in the commit body.
+5. Commit finished, checked work without asking, but never push without the owner's go-ahead: one subject line in the imperative ("Add Gemini and Vertex AI providers"), then a short body of what changed and why.
