@@ -80,6 +80,8 @@ class Activity:
         self.input_tokens = 0
         # Dollars by agent, for /cost
         self.cost_by_agent: dict[str, float] = {}
+        # Questions and approvals this request put to the person
+        self.questions = 0
         # Dollars the request's model calls cost so far, for models with known prices
         self.cost = 0.0
         self.stopping = False

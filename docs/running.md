@@ -146,7 +146,7 @@ When a tool asks a question, the status line pauses and the question is shown wi
 | `question` | A tool asks the person | `id`, `task_id`, `task_title`, `question`, `choices`, `kind` (`approval` for yes or no permission questions, else `question`), who asks (`agent`, `role`: the flow step or the tool it was called by, and for a helper `helper_task` and `caller`), and for a command that deletes, kills or overwrites something `destructive` (true) with `danger` (why) |
 | `question_answered` | The question was answered or withdrawn | `id` |
 | `notification` | The agent called `notify_person` | `text`, `urgency` (`normal` or `high`) |
-| `task_done` | A request ended | `task`, `status` (`done`, `error` or `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds) |
+| `task_done` | A request ended | `task`, `status` (`done`, `error` or `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds), `questions` (questions and approvals put to the person) |
 | `tasks` | The task list changed | `tasks` (`id`, `title`, `status`, `doing`) |
 | `closed` | The stream ends | `message` |
 

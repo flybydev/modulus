@@ -613,7 +613,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 bus.publish({"type": "tasks", "tasks": tasks})
 
     def _publish_task_done(self, task: Task, cost: float | None = None,
-                           by_agent: dict[str, float] | None = None) -> None:
+                           by_agent: dict[str, float] | None = None, questions: int | None = None) -> None:
         """Tell attached programs a request ended (done, error or stopped), with its answer or error, what it cost
         (by agent, so a supervisor sees which one spent the money) and how long it took."""
         message: dict[str, Any] = {"type": "task_done", "task": task.id, "status": task.status}
@@ -627,6 +627,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             message["cost_by_agent"] = {name: round(dollars, 6) for name, dollars in by_agent.items()}
         if getattr(task, "elapsed", None):
             message["elapsed"] = round(float(task.elapsed), 1)
+        if questions is not None:
+            # How often it interrupted the person (questions and approvals): the attention it cost, to drive down
+            message["questions"] = questions
         self.publish_attach(message)
 
     def _notify_session_bus_tasks(self) -> None:
@@ -936,7 +939,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 task.result = (event.response or "").strip()
                 task.doing = "done"
         self._count(activity, task=task)
-        self._publish_task_done(task, cost=activity.cost, by_agent=activity.cost_by_agent)
+        self._publish_task_done(task, cost=activity.cost, by_agent=activity.cost_by_agent,
+                                questions=getattr(activity, "questions", 0))
         if is_auto_turn and task.inbox is not None:
             task.inbox.record_auto_turn(cost=activity.cost)
         waiting = self._any_task_waiting()
@@ -1221,6 +1225,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             footer.append(f"{tokens(activity.output_tokens)} written")
         if activity.cost:
             footer.append(money(activity.cost))
+        asked = getattr(activity, "questions", 0)
+        if asked:
+            footer.append(f"asked you {asked} time{'s' if asked != 1 else ''}")
         footer.append("/trace for every step")
         out.print(Text("  " + " · ".join(footer), style="dim"))
         out.print()

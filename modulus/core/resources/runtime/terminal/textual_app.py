@@ -597,6 +597,10 @@ class ModulusTerminalApp(App[bool]):
     def request_user_answer(self, asked: dict[str, Any], task_id: int | None = None) -> None:
         """Queue an ask_user prompt on its task (shown in the dock when that task is focused)."""
         tid = task_id if task_id is not None else asked.get("task_id")
+        chat = getattr(self, "chat", None)
+        counted = chat.tasks.tasks.get(tid) if chat is not None and tid is not None else None
+        if counted is not None and counted.activity is not None:
+            counted.activity.questions += 1
         if tid is None and getattr(self, "chat", None) is not None:
             tid = self.chat.tasks.current.id
         asked["task_id"] = tid

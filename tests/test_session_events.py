@@ -498,3 +498,17 @@ def test_notify_person_also_reaches_programs_following_the_session(monkeypatch):
     notifier = notify.Notifier(publish=sent.append)
     ok, _ = notifier.notify_from_tool("The build finished: 2 tests fail", urgency="high")
     assert ok and sent == [{"type": "notification", "text": "The build finished: 2 tests fail", "urgency": "high"}]
+
+
+def test_task_done_counts_the_questions_a_request_asked():
+    from tests.tui_helpers import _chat
+
+    chat, _ = _chat()
+    sent: list[dict] = []
+    chat.publish_attach = sent.append
+    task = chat.tasks.current
+    task.status, task.result = "done", "ok"
+    chat._publish_task_done(task, cost=0.1, questions=3)
+    assert sent[0]["questions"] == 3
+    chat._publish_task_done(task, cost=0.1, questions=0)
+    assert sent[1]["questions"] == 0
