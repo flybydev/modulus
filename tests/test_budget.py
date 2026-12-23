@@ -291,7 +291,7 @@ def test_an_unpriced_model_is_one_warning_and_a_local_one_none(tmp_path):
     (tmp_path / "agents").mkdir()
     for name in ("a", "b", "c", "d"):
         (tmp_path / "agents" / f"{name}.toml").write_text(
-            '[agent]\nllm = "main"\nmax_cost = 1\n[provider.p]\ntype = "anthropic"\n'
+            '[agent]\nllm = "main"\nmax_cost = 1\n[provider.p]\ntype = "anthropic"\napi_key = "test-key"\n'
             '[llm.main]\nprovider = "p"\nmodel = "claude-imaginary-9"\n')
     (tmp_path / "agents" / "local.toml").write_text(
         '[agent]\nllm = "main"\nmax_cost = 1\n[provider.p]\ntype = "vllm"\n[llm.main]\nprovider = "p"\nmodel = "qwen4-35b-a3b"\n')
@@ -307,7 +307,7 @@ def test_an_unpriced_model_warns_but_does_not_stop_a_flow(tmp_path, capsys, monk
     (tmp_path / "agents").mkdir()
     (tmp_path / "flows").mkdir()
     (tmp_path / "agents" / "a.toml").write_text(
-        '[agent]\nllm = "main"\n[provider.p]\ntype = "anthropic"\n[llm.main]\nprovider = "p"\nmodel = "claude-imaginary-9"\n')
+        '[agent]\nllm = "main"\n[provider.p]\ntype = "anthropic"\napi_key = "test-key"\n[llm.main]\nprovider = "p"\nmodel = "claude-imaginary-9"\n')
     (tmp_path / "flows" / "f.toml").write_text('[node.a]\nagent = "a"\n')
     monkeypatch.setattr("modulus.core.live.used_files", lambda project, config: ["agents/a.toml", "flows/f.toml"])
     project = load_project(tmp_path)
