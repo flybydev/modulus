@@ -29,3 +29,12 @@ class Provider(ABC):
                 if getattr(self, "_client", None) is None:
                     self.connect()
         return self._client
+
+    def reset(self) -> None:
+        """Drop the client, so the next call makes a new one and reads credentials again (after signing in)."""
+        with _connecting:
+            self._client = None
+
+    def sign_in_hint(self) -> str:
+        """How to fix a refused sign-in, for the person: a command to run or the setting to check."""
+        return "check the api_key on its [provider] block"

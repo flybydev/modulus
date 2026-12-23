@@ -202,6 +202,82 @@ def test_model_call_failure_propagates_without_asking():
     assert llm.attempts == 1
 
 
+class _AuthError(Exception):
+    status_code = 401
+
+
+class _SignInLLM(ScriptedLLM):
+    """Refuses its sign-in until the provider's client is made again (as after `gcloud auth ... login`)."""
+
+    def __init__(self, *responses):
+        super().__init__(*responses)
+        self.attempts = 0
+        self.provider = self
+        self.signed_in = False
+
+    def get_model(self):
+        return "test-model"
+
+    def sign_in_hint(self):
+        return "run `gcloud auth application-default login`"
+
+    def reset(self):
+        self.signed_in = True
+
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        self.attempts += 1
+        if not self.signed_in:
+            raise _AuthError("Request had invalid authentication credentials")
+        return super().chat(messages, system, tools, on_delta)
+
+
+def test_an_expired_sign_in_asks_with_the_command_and_retries_with_a_new_client():
+    llm = _SignInLLM("recovered")
+    asked = []
+
+    def asker(question, choices):
+        asked.append(question)
+        return "Retry"
+
+    with asking(asker):
+        assert Agent("a", llm).message("hello") == "recovered"
+    assert len(asked) == 1 and "sign-in for test-model expired" in asked[0]
+    assert "gcloud auth application-default login" in asked[0] and llm.attempts == 2
+
+
+def test_an_expired_sign_in_with_no_one_to_ask_says_how_to_sign_in():
+    from modulus.core.resources.agent.loop import SignInExpired
+
+    with pytest.raises(SignInExpired, match="gcloud auth application-default login"):
+        Agent("a", _SignInLLM("recovered")).message("hello")
+
+
+def test_an_unattended_helper_waits_for_the_sign_in(monkeypatch):
+    from modulus.core.resources.agent import loop
+    from modulus.core.resources.human import unattended
+
+    monkeypatch.setattr(loop, "_wait_to_retry", lambda seconds, cancel: False)
+    llm = _SignInLLM("recovered")
+    agent = Agent("a", llm)
+    with unattended():
+        assert agent.message("hello") == "recovered"
+    assert llm.attempts == 2
+    assert any("Waiting up to 15 minutes" in w and "gcloud auth" in w for w in agent.last_warnings)
+
+
+@pytest.mark.parametrize("error, refused", [
+    (_AuthError("x"), True),
+    (type("RefreshError", (Exception,), {})("Reauthentication is needed"), True),
+    (type("APIStatusError", (Exception,), {"status_code": 403})("Permission denied on project"), False),
+    (type("APIStatusError", (Exception,), {"status_code": 403})("invalid_grant: token has been expired"), True),
+    (ConnectionError("connection reset"), False),
+])
+def test_which_errors_are_a_refused_sign_in(error, refused):
+    from modulus.core.resources.agent.loop import sign_in_refused
+
+    assert sign_in_refused(error) is refused
+
+
 def test_a_question_carries_structured_details_for_the_asker():
     from modulus.core.resources.human import ask_user, asking, question_info
 

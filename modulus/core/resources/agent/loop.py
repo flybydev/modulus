@@ -7,6 +7,7 @@ import copy
 import datetime
 import inspect
 import json
+import re
 import threading
 import time
 import uuid
@@ -27,6 +28,7 @@ from modulus.core.resources.human import (
     can_ask,
     can_ask_now,
     drain_interjections,
+    is_unattended,
     pause_on_ask,
     steer_requested,
 )
@@ -101,6 +103,46 @@ def worth_retrying(error: BaseException) -> bool:
         if any(n in type(e).__name__ for n in RETRYABLE_NAMES) or isinstance(e, (ConnectionError, OSError)):
             return True
     return False
+
+
+# A refused or expired sign-in, by the error's class name or its words (401 counts by status; 403 only by words,
+# since it also means a project without access, which signing in again doesn't fix)
+SIGN_IN_NAMES = ("Authentication", "Unauthenticated", "RefreshError", "DefaultCredentialsError", "ReauthFailError")
+SIGN_IN_WORDS = re.compile(r"invalid_grant|reauthenticat|token (?:has )?(?:been )?expired|expired or (?:been )?revoked|"
+                           r"invalid authentication credentials|unauthenticated|credentials (?:have )?expired|"
+                           r"oauth token|invalid x-api-key|invalid api.?key", re.IGNORECASE)
+# How often an unattended helper tries again while waiting for someone to sign in, and for how long at most
+SIGN_IN_POLL = 30.0
+SIGN_IN_WAIT = 900.0
+
+
+class SignInExpired(RuntimeError):
+    """A model call refused for its sign-in, with no one to ask: says how to sign in again."""
+
+
+def sign_in_refused(error: BaseException) -> bool:
+    """Whether a model call failed because its credentials expired or were refused (sign in again to fix it)."""
+    for e in (error, error.__cause__):
+        if e is None:
+            continue
+        status = getattr(e, "status_code", None) or getattr(e, "code", None) or getattr(getattr(e, "response", None), "status_code", None)
+        if status == 401 or any(n in type(e).__name__ for n in SIGN_IN_NAMES):
+            return True
+        if (status in (None, 403) or not isinstance(status, int)) and SIGN_IN_WORDS.search(str(e)):
+            return True
+    return False
+
+
+def _sign_in_hint(llm: Any) -> str:
+    provider = getattr(llm, "provider", None)
+    hint = getattr(provider, "sign_in_hint", None)
+    return hint() if callable(hint) else "check the provider's credentials"
+
+
+def _reset_client(llm: Any) -> None:
+    reset = getattr(getattr(llm, "provider", None), "reset", None)
+    if callable(reset):
+        reset()
 
 
 # Waits before calling a model again after an error that's the provider's trouble (overloaded, rate limited, a
@@ -1160,6 +1202,7 @@ class Agent:
             _check_tool_call_results(messages)
             llm = self.llm
             retries = 0
+            sign_in_waited = 0.0
             while True:
                 call = dict(extra)
                 if effective_cancel is not None and _accepts(llm.chat, "cancel"):
@@ -1204,6 +1247,43 @@ class Agent:
                             if stopped:
                                 raise Stopped() from e
                             continue
+                    if sign_in_refused(e):
+                        model_name = llm.get_model() if hasattr(llm, "get_model") else self.name
+                        hint = _sign_in_hint(llm)
+                        if can_ask():
+                            if watchdog is not None:
+                                watchdog.pause()
+                            try:
+                                choice = ask_user(f"The sign-in for {model_name} expired or was refused "
+                                                  f"({type(e).__name__}). To sign in again, {hint}, then choose "
+                                                  f"Retry: the request carries on where it stopped.", ["Retry", "Stop"])
+                            finally:
+                                if watchdog is not None:
+                                    watchdog.resume()
+                            if (self.cancel is not None and self.cancel.is_set()) or choice.strip().lower() != "retry":
+                                raise Stopped() from e
+                            _reset_client(llm)
+                            continue
+                        if is_unattended() and sign_in_waited < SIGN_IN_WAIT and (
+                                deadline is None or time.monotonic() + SIGN_IN_POLL < deadline):
+                            # A helper in a chat: the person sees the warning, and the work waits for them
+                            if sign_in_waited == 0:
+                                warn(f"the sign-in for {model_name} expired or was refused: {hint}. Waiting up to "
+                                     f"{SIGN_IN_WAIT / 60:g} minutes, trying again every {SIGN_IN_POLL:g}s")
+                            if watchdog is not None:
+                                watchdog.pause()
+                            try:
+                                stopped = _wait_to_retry(SIGN_IN_POLL, effective_cancel or self.cancel)
+                            finally:
+                                if watchdog is not None:
+                                    watchdog.resume()
+                            if stopped:
+                                raise Stopped() from e
+                            sign_in_waited += SIGN_IN_POLL
+                            _reset_client(llm)
+                            continue
+                        raise SignInExpired(f"the sign-in for {model_name} expired or was refused "
+                                            f"({type(e).__name__}: {str(e)[:160]}): {hint}") from e
                     if can_ask():
                         detail = str(e).strip()
                         if len(detail) > 200:

@@ -140,6 +140,8 @@ A request the provider refuses as wrong (an HTTP 400, say) isn't retried on the 
 
 Without a fallback, the same errors are retried on the same model, after waiting 2, 5, 15 and 30 seconds (or the provider's `retry-after`, up to two minutes), with a warning in the trace each time. Stopping the request ends the wait. Only after the last retry does a terminal chat ask whether to try again or stop; a request with no one to ask (`-p`, an eval, an automatic wake-up) fails then. So a moment's outage doesn't end a long request and lose its work.
 
+A sign-in that expires or is refused (a 401, an expired Google or `ant auth` token) isn't retried: trying again can't fix it. The chat asks you to sign in again and names the command (`gcloud auth application-default login` for Vertex AI, `ant auth login` for Anthropic without an API key), and Retry carries on where the request stopped, with a new client that reads the new credentials. A background helper can't ask, so it warns once and tries again every 30 seconds for up to 15 minutes, which is time for you to sign in. A request with no one to ask (`-p`, an eval) stops with an error that names the command.
+
 ## What it costs
 
 Every model call is priced, for models whose price Modulus knows. Claude's prices are built in. Others come from `[prices]` in `modulus.toml`, in dollars per million tokens (the home project lists Gemini's), or from `price_input`, `price_output`, `price_cached_input` and `price_cache_write` on an `[llm]` block:

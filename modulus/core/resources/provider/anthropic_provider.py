@@ -37,6 +37,12 @@ class AnthropicProvider(Provider):
     def get_client(self):
         return self.shared_client()
 
+    def sign_in_hint(self) -> str:
+        if self.api_key:
+            return "check the api_key on its [provider] block (ANTHROPIC_API_KEY, if it reads that)"
+        profile = f" --profile {self.params['profile']}" if self.params.get("profile") else ""
+        return f"run `ant auth login{profile}` (or set ANTHROPIC_API_KEY)"
+
 
 class AnthropicVertexProvider(AnthropicProvider):
     """Claude on Google Cloud's Vertex AI: signs in with Application Default Credentials."""
@@ -58,3 +64,6 @@ class AnthropicVertexProvider(AnthropicProvider):
     def first_party(self) -> bool:
         # Vertex has no server-side fallbacks
         return False
+
+    def sign_in_hint(self) -> str:
+        return "run `gcloud auth application-default login`"

@@ -55,3 +55,8 @@ class VertexProvider(GeminiProvider):
             # An empty value (project = "@var:GCP_PROJECT" with GCP_PROJECT = "") is unset too
             self._client = genai.Client(vertexai=True, project=self.params.get("project") or None,
                                         location=self.params.get("location") or None, http_options=http_options)
+
+    def sign_in_hint(self) -> str:
+        if self.api_key:
+            return "check the express-mode api_key on its [provider] block"
+        return "run `gcloud auth application-default login`"
