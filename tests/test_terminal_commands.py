@@ -755,3 +755,18 @@ def test_the_diff_command_shows_what_the_last_request_changed(monkeypatch):
     out = buf.getvalue()
     assert seen == [100.0]
     assert "pkg/calc.py" in out and "return a + b" in out and "+1" in out and "-1" in out
+
+
+def test_a_diff_of_code_is_highlighted_and_keeps_its_change_colors():
+    from modulus.core.resources.runtime.terminal.formatting import diff_lines
+
+    diff = "--- a/pkg/calc.py\n+++ b/pkg/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n"
+    rows, added, removed = diff_lines(diff, 80)
+    assert (added, removed) == (1, 1)
+    assert [r.plain.strip() for r in rows] == ["1   def add(a, b):", "2 -     return a - b", "2 +     return a + b"]
+    plus = rows[2]
+    colors = {str(span.style) for span in plus.spans}
+    assert len(colors) > 2                                        # keywords and names colored, not one style
+    assert any("on #1e4d2b" in c for c in colors)                 # the added line's background is kept
+    plain = diff_lines(diff.replace("calc.py", "notes.unknownext"), 80)[0]
+    assert len({str(s.style) for s in plain[2].spans}) <= 2       # no lexer: as before

@@ -208,6 +208,23 @@ def without_route(text: str) -> str:
 HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
+# A change's background under highlighted code (the foreground is the language's colors)
+CHANGE_BACKGROUND = {"+": "on #1e4d2b", "-": "on #5c2328"}
+
+
+def _diff_syntax(diff: str) -> Any:
+    """A highlighter for the language of the file a diff changes (from its +++ line), or None when unknown."""
+    from rich.syntax import Syntax
+
+    match = re.search(r"^\+\+\+ (?:b/)?(\S+)", diff, re.MULTILINE) or re.search(r"^--- (?:a/)?(\S+)", diff, re.MULTILINE)
+    if not match or match.group(1) == "/dev/null":
+        return None
+    lexer = Syntax.guess_lexer(match.group(1), code="")
+    if lexer in ("default", "text"):
+        return None
+    return Syntax("", lexer, theme="ansi_dark", background_color="default")
+
+
 def diff_lines(diff: str, width: int, limit: int = DIFF_LINES) -> tuple[list[Text], int, int]:
     """
     A unified diff as lines to print: each with its line number (the old file's for a removed line, the
@@ -217,6 +234,7 @@ def diff_lines(diff: str, width: int, limit: int = DIFF_LINES) -> tuple[list[Tex
     rows: list[Text] = []
     added = removed = 0
     old = new = 0
+    syntax = _diff_syntax(diff)
     body = [line for line in diff.splitlines() if not line.startswith(("--- ", "+++ "))]
     changes = [line for line in body if not HUNK.match(line)]
     # A new file is all additions: its first lines are enough to see what it is
@@ -243,10 +261,27 @@ def diff_lines(diff: str, width: int, limit: int = DIFF_LINES) -> tuple[list[Tex
             continue
         shown += 1
         room = max(10, width - 6)
+        # The number dimmed as a span of its own: a Text's own style would dim everything appended to it
+        row = Text()
+        row.append(f"{number:>4} ", style="dim")
+        if syntax is not None:
+            # The code in its language's colors, on the change's background
+            code = Text(f"{sign if sign in '+-' else ' '} ")
+            highlighted = syntax.highlight(rest.expandtabs(4))
+            highlighted.rstrip()
+            code.append_text(highlighted)
+            code.truncate(room, overflow="ellipsis")
+            if style != "dim":
+                code.pad_right(room - len(code))
+                code.stylize(CHANGE_BACKGROUND[sign], 0, len(code))
+            else:
+                code.stylize("dim", 0, len(code))
+            row.append_text(code)
+            rows.append(row)
+            continue
         # Cut, not squeezed: a diff's indentation is part of what it shows
         content = f"{sign if sign in '+-' else ' '} {rest}".expandtabs(4)
         content = content if len(content) <= room else content[:room - 1] + "…"
-        row = Text(f"{number:>4} ", style="dim")
         # Changed lines get their background across the width, so a change stands out at a glance
         row.append(content.ljust(room) if style != "dim" else content, style=style)
         rows.append(row)
