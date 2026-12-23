@@ -124,10 +124,13 @@ scripts/check.sh                          # lint and full test suite (~87s, offl
 cd examples/memory && modulus verify      # check a project without running it
 ```
 
-Before tagging a release, also run the full suite in a CI-like environment without Rex on `PATH` or in the environment, to catch machine-dependent tests:
+Before tagging a release, also run the full suite in a CI-like environment: without Rex on `PATH` or in the environment, and without your credentials (an empty home folder, outside `/tmp`, which the sandbox lets commands write to), to catch machine-dependent tests such as one that passes only because you're signed in with `ant auth login`:
 
 ```bash
-env -u REX_BLOCK -u REX_SERVER CI=1 PATH="<PATH without the folder containing rex>" .venv/bin/python -m pytest -q
+ci_home=$(mktemp -d "$HOME/.cache/modulus-ci.XXXX")
+env -u REX_BLOCK -u REX_SERVER -u ANTHROPIC_API_KEY CI=1 HOME="$ci_home" \
+    PATH="<PATH without the folder containing rex>" .venv/bin/python -m pytest -q -p no:cacheprovider
+rm -rf "$ci_home"
 ```
 
 - Tests never call a real model or network service (enforced by `tests/conftest.py::no_network`). They use fakes: a scripted LLM and a
