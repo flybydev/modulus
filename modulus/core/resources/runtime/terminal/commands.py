@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import os
+import re
 import secrets
 import threading
 import time
@@ -111,6 +112,8 @@ class CommandsMixin:
                 self.rewind_picker(task=target)
             elif command == "/undo":
                 self.undo(task=target)
+            elif command == "/diff":
+                self.show_diff(task=target)
             elif command == "/image":
                 from modulus.core.resources import attachments
                 out = self._task_console(target)
@@ -240,6 +243,58 @@ class CommandsMixin:
             return
         for problem in result.get("problems", ["couldn't switch profile"]):
             self.console.print(Text(f"  {problem}", style="yellow"))
+
+    def _changes_hook(self) -> Any:
+        """The terminal node's `diff` function (what a request changed), or None when the deployment has none."""
+        node = self.deployment.config.nodes.get(self.node)
+        hook = node.params.get("diff") if node is not None else None
+        if not hook:
+            return None
+        from modulus.core.build import load_function
+        return load_function(str(hook))
+
+    def show_diff(self, task: Any = None) -> None:
+        """/diff: what the focused task's last request changed, file by file, as the chat shows a tool's edits."""
+        from modulus.core.resources.runtime.terminal.formatting import DONE, diff_lines
+        from modulus.core.session_bus import with_session_context
+
+        target = self._active_task(task)
+        out = self._task_console(target)
+        requests = target.requests if target is not None else []
+        if not requests:
+            out.print(Text("  No request yet", style="dim"))
+            return
+        fn = self._changes_hook()
+        if fn is None:
+            out.print(Text("  This deployment can't show what a request changed", style="yellow"))
+            return
+        sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
+        since = float(requests[-1]["started"])
+        try:
+            with with_session_context(self.session_id, target.id if target is not None else 1,
+                                      os.environ.get("MODULUS_CWD") or os.getcwd()):
+                shown = str(fn(since, sid) or "")
+        except Exception as e:
+            out.print(Text(f"  Couldn't show the changes: {e}", style="yellow"))
+            return
+        chunks = [c for c in re.split(r"(?m)^(?=--- )", shown) if c.strip()]
+        if not any(c.startswith("--- ") for c in chunks):
+            out.print(Text("  " + shown.strip(), style="dim"))
+            return
+        width = max(20, self.console.width - 4)
+        for chunk in chunks:
+            if not chunk.startswith("--- "):
+                out.print(Text("  " + chunk.strip(), style="dim"))
+                continue
+            lines = chunk.splitlines()
+            name = next((line[6:] for line in lines[:2] if line.startswith("+++ b/")), "") or \
+                next((line[6:] for line in lines[:1] if line.startswith("--- a/")), "")
+            rows, added, removed = diff_lines(chunk, width)
+            header = Text.assemble(("⏺ ", "bold"), (name, "bold"), "  ", (f"+{added}", f"bold {DONE}"), " ",
+                                   (f"-{removed}", "bold red"))
+            out.print(header)
+            for row in rows:
+                out.print(Padding(row, (0, 0, 0, 2)))
 
     def undo(self, task: Any = None) -> None:
         """Take back the last request: its turns leave the memories and its file changes are put back."""

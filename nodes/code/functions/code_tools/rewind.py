@@ -407,3 +407,38 @@ def restore(since: float, session: str | None = None, into: Path | None = None) 
         lines.append(f"Left {len(skipped)} file(s) alone: {', '.join(skipped[:10])}")
     return "\n".join(lines) or NOTHING_CHANGED
 
+
+
+def changes(since: float, session: str | None = None) -> str:
+    """
+    What `session`'s requests since `since` changed, as one unified diff against the files as they are now (in the
+    origin checkout): their original contents from the snapshots, so it shows the change merged or not. Read-only.
+    """
+    import difflib
+
+    folders = [f for f in _folders(session) if _manifest(f).get("at", 0) >= since]
+    root = _origin()
+    first: dict[str, tuple[Path, dict]] = {}
+    for folder in reversed(folders):
+        for rel, entry in _manifest(folder)["files"].items():
+            first[rel] = (folder, entry)    # newest first, so the oldest request's original wins
+    parts: list[str] = []
+    for rel in sorted(first):
+        folder, entry = first[rel]
+        if entry.get("skipped"):
+            parts.append(f"(diff of {rel} left out: too large)")
+            continue
+        before = _blob(folder, rel).read_bytes() if entry["existed"] else None
+        file = root / rel
+        after = file.read_bytes() if file.is_file() else None
+        if before == after:
+            continue
+        try:
+            old = before.decode("utf-8").splitlines(keepends=True) if before is not None else []
+            new = after.decode("utf-8").splitlines(keepends=True) if after is not None else []
+        except UnicodeDecodeError:
+            parts.append(f"Binary file {rel} changed")
+            continue
+        parts.append("".join(difflib.unified_diff(old, new, f"a/{rel}" if before is not None else "/dev/null",
+                                                  f"b/{rel}" if after is not None else "/dev/null")))
+    return "\n".join(p.rstrip("\n") for p in parts if p)

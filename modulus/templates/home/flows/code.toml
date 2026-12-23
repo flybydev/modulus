@@ -8,6 +8,8 @@ type = "terminal.chat"
 title = "Code"
 # /undo puts back the files the last request changed
 undo = "functions/code.undo"
+# /diff shows what the last request changed
+diff = "functions/code.changes"
 resume_command = "modulus --resume {session}"
 next = ["coding"]
 

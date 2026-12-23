@@ -740,3 +740,18 @@ def test_a_tool_result_shows_its_last_line_where_test_runners_put_the_verdict(mo
             "result": "$ pytest -q\n..F\nFAILED tests/test_calc.py::test_add\n\n1 failed, 2 passed in 0.03s\n"}]
     text = _transcript_of(run, monkeypatch)
     assert "$ pytest -q" in text and "1 failed, 2 passed in 0.03s" in text and "+2 lines" in text
+
+
+def test_the_diff_command_shows_what_the_last_request_changed(monkeypatch):
+    from tests.tui_helpers import _chat
+
+    chat, buf = _chat()
+    task = chat.tasks.current
+    task.requests.append({"started": 100.0, "text": "fix add", "at": 100.0})
+    seen = []
+    monkeypatch.setattr(chat, "_changes_hook", lambda: (lambda since, sid=None: seen.append(since) or
+                        "--- a/pkg/calc.py\n+++ b/pkg/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n"))
+    chat.handle("/diff", task=task)
+    out = buf.getvalue()
+    assert seen == [100.0]
+    assert "pkg/calc.py" in out and "return a + b" in out and "+1" in out and "-1" in out

@@ -158,6 +158,9 @@ from code_tools.git_flow import (
     changed_files_since_baseline as changed_files_since_baseline,
 )
 from code_tools.git_flow import (
+    changes as changes,
+)
+from code_tools.git_flow import (
     changes_since_baseline as changes_since_baseline,
 )
 from code_tools.git_flow import (

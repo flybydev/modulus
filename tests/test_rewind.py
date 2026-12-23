@@ -375,3 +375,16 @@ def test_undo_to_the_start_of_the_request_and_unknown_checkpoints(repo):
     assert "Put back 1 file" in code("undo_to_checkpoint")()
     assert "a - b" in (repo / "pkg/calc.py").read_text()
     assert "No files changed" in code("undo_to_checkpoint")()
+
+
+def test_the_last_requests_changes_can_be_shown_as_a_diff(repo):
+    started = _request(repo)
+    code("read_file")("pkg/calc.py")
+    code("edit_file")("pkg/calc.py", "a - b", "a + b")
+    code("write_file")("pkg/new.py", "x = 1\n")
+    shown = code("changes")(started)
+    assert "--- a/pkg/calc.py" in shown and "-    return a - b" in shown and "+    return a + b" in shown
+    assert "+++ b/pkg/new.py" in shown and "+x = 1" in shown
+    # Showing changes nothing: /undo still puts it all back
+    assert "Put back 1 file" in code("undo")(started)
+    assert "No files changed" in code("changes")(_request(repo))

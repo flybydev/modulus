@@ -512,7 +512,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         self._deliver_automatic(task, formatted)
         return target_id
 
-    ATTACH_COMMANDS = frozenset({"/new", "/compact", "/undo", "/rewind", "/budget", "/watchers",
+    ATTACH_COMMANDS = frozenset({"/new", "/compact", "/undo", "/diff", "/rewind", "/budget", "/watchers",
                                  "/cost", "/profile", "/hooks", "/parallel"})
 
     # The ones that only read or set what the chat holds: they run at once, while a request runs too

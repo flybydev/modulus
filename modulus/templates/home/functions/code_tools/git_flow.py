@@ -921,6 +921,12 @@ def changes_since_baseline() -> tuple[str | None, list[str], int]:
     return f"git diff {snapshot}", new_files, lines
 
 
+def changes(since: float, session_id: str | None = None) -> str:
+    """/diff in the terminal chat: what the last request changed, as a unified diff ("" when nothing)."""
+    shown = rewind.changes(since, session_id)
+    return shown or "No files changed since then."
+
+
 def undo(since: float, session_id: str | None = None) -> str:
     """
     /undo in the terminal chat: put the files back as they were before the last request, if it was one
