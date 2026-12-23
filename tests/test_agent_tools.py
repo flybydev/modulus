@@ -601,6 +601,11 @@ def test_arguments_a_smaller_model_sends_as_text_are_read_as_what_the_schema_wan
     assert validate_arguments({"paths": "tests/test_ledger.py"}, schema) == {"paths": ["tests/test_ledger.py"]}
     assert validate_arguments({"options": '{"verbose": true}'}, schema) == {"options": {"verbose": True}}
     assert validate_arguments({"count": "3"}, schema) == {"count": 3}
+    flag = {"type": "object", "properties": {"background": {"type": "boolean"}}}
+    assert validate_arguments({"background": "True"}, flag) == {"background": True}
+    assert validate_arguments({"background": "false"}, flag) == {"background": False}
+    with pytest.raises(ToolArgumentError):
+        validate_arguments({"background": "maybe"}, flag)
     with pytest.raises(ToolArgumentError):
         validate_arguments({"paths": '[1, 2]'}, schema)           # still checked against the items' type
     with pytest.raises(ToolArgumentError):

@@ -267,6 +267,13 @@ def _validate(value: Any, schema: dict[str, Any], path: str) -> Any:
                     return _validate(coerced, schema, path)
                 except ValueError:
                     pass
+            # ...and booleans as words ("True" for true: the local model in the eval did it in most calls)
+            if isinstance(value, str) and "boolean" in allowed:
+                word = value.strip().lower()
+                if word in ("true", "yes", "1", "on"):
+                    return True
+                if word in ("false", "no", "0", "off"):
+                    return False
             # ...and lists or objects as their JSON text (["a.py"] sent as the string '["a.py"]'), and a lone
             # value where a list is expected: both are unambiguous, and smaller models do them often
             if isinstance(value, str) and ("array" in allowed or "object" in allowed):
