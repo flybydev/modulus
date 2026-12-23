@@ -794,6 +794,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             task.doing = "starting"
             task.result = None
             task.error = None
+        # Saved now, not only at a clean exit: a terminal that closes or a crash keeps this request for
+        # --continue, /undo and /diff
+        self._save_session_tasks()
 
         from contextlib import nullcontext
 

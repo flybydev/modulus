@@ -215,3 +215,24 @@ def test_a_question_carries_structured_details_for_the_asker():
         ask_user("Plain?", ["yes", "no"])
     assert seen[0]["approval"] == {"command": "make build", "where": "repo"}
     assert "approval" not in seen[1]
+
+
+def test_a_request_is_saved_with_its_task_before_the_chat_ends(tmp_path, monkeypatch):
+    from modulus.core.sessions import list_sessions
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    agent = Agent("a", ScriptedLLM("done"))
+    parser = TomlParser()
+    flows = {"f": Flow(parser.parse_flow_text("f", '[node.a]\nagent = "a"'), {"a": agent})}
+    config = parser.parse_deployment_text("d", '[terminal.t]\ninput = "f"\n[flow.f]\ninput = "t"')
+
+    class Source:
+        deployment = Deployment(config, flows)
+
+    chat = TerminalChat(Source(), "t", console=Console(file=io.StringIO(), width=100, color_system=None))
+    chat.send("fix the flaky test")
+    # The terminal may close without a clean exit: --continue still needs this request
+    [entry] = [e for e in list_sessions("d", str(tmp_path)) if e.get("id") == chat.session_id]
+    requests = entry["tasks"][0].get("requests") or []
+    assert [r["text"] for r in requests] == ["fix the flaky test"]
