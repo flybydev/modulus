@@ -264,6 +264,7 @@ expect_contains = ["command_is_safe", ["segment", "each part"]]
 - `expect_tool`: a tool name (or list of tool names) that must appear in the run trace.
 - `forbid_tool`: tools that must not be called.
 - `forbid_command` and `expect_command`: commands (through `run_command`, helpers' included) that must not run, or of which at least one must run. Each is a workaround's name from `modulus insights` (`nohup`, `sleep`, `head/tail pipe`, `cut`, `ssh`, `copy to a host`, `script written by heredoc`, `python -c or script`, `background with &`, `tail of a file`) or a regular expression. They check how the work was done: `forbid_command = ["nohup", "sleep"]` fails a case that waited on a long build with `nohup` and `sleep` instead of a background command with a wake-up.
+- `max_seconds`: the case fails when it takes longer (work that could run at the same time, run one after the other).
 - `max_changed_lines`: maximum added + deleted lines allowed in the cloned workspace (`workspace = "clone"`).
 - `answers`: fixed replies (a string or list of strings) supplied to `ask_user` when the agent asks a question.
 - `check`: a shell command, run in the case's workspace, that must exit 0.

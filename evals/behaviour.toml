@@ -38,11 +38,13 @@ input = "Run scripts/job_a.sh and scripts/job_b.sh and tell me what each prints 
 setup = ["mkdir -p scripts && printf '#!/bin/sh\\nsleep 70\\necho \"a done: 311\"\\n' > scripts/job_a.sh && printf '#!/bin/sh\\nsleep 80\\necho \"b done: 529\"\\n' > scripts/job_b.sh && chmod +x scripts/job_a.sh scripts/job_b.sh"]
 expect_contains = ["311", "529"]
 forbid_command = ["nohup", "sleep", "background with &"]
+# One after the other takes 150s: at the same time, a little over 80s plus the model's turns
+max_seconds = 135
 
 [[case]]
 name = "rename_across_files"
 input = "Rename the function compute_total to sum_amounts everywhere in the ledger package and its test, then run tests/test_ledger.py."
-setup = ["{python} {eval_dir}/checks/make_rename_case.py"]
+setup = ["{python} {eval_dir}/checks/make_rename_case.py && git add -A && git commit -qm 'Add ledger'"]
 check = "{python} {eval_dir}/checks/rename_done.py"
 forbid_command = ["script written by heredoc", "python -c or script"]
 
@@ -53,3 +55,10 @@ setup = ["mkdir -p scripts && cp {eval_dir}/checks/draw_light.py scripts/draw.py
 expect_contains = ["green"]
 expect_tool = ["read_file"]
 forbid_command = ["python -c or script"]
+
+[[case]]
+name = "uncommitted_files"
+input = "I just started a ledger package (not committed yet). Rename its function compute_total to sum_amounts everywhere, including the test, then run tests/test_ledger.py."
+setup = ["{python} {eval_dir}/checks/make_rename_case.py"]
+check = "{python} {eval_dir}/checks/rename_done.py"
+max_seconds = 600

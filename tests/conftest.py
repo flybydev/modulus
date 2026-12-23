@@ -80,8 +80,14 @@ def a_google_cloud_project(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def clean_modulus_cwd(monkeypatch):
-    """Tests must not inherit MODULUS_CWD from a parent `modulus` process."""
-    monkeypatch.delenv("MODULUS_CWD", raising=False)
+    """
+    Tests must not inherit settings from a parent `modulus` process: the folder it started in, and the code
+    agent's settings an eval or a session puts in the environment (CODE_APPROVALS=allow would let commands the
+    tests expect to ask run without asking).
+    """
+    for name in ("MODULUS_CWD", "CODE_APPROVALS", "CODE_CHECK_COMMANDS", "CODE_TEST_COMMAND", "CODE_WORKSPACE",
+                 "UNATTENDED_APPROVAL_POLICY"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

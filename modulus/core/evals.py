@@ -61,6 +61,8 @@ class Case:
     forbid_tool: list[str] = field(default_factory=list)
     forbid_command: list[str] = field(default_factory=list)
     expect_command: list[str] = field(default_factory=list)
+    # The case fails when it takes longer: work that can run at the same time should
+    max_seconds: float | None = None
 
 
 @dataclass
@@ -145,11 +147,15 @@ def load_eval(path: Path) -> EvalSpec:
                 except re.error as e:
                     raise EvalError(f"{path}: case {name}'s {key} {pattern!r} is neither a pattern name "
                                     f"({', '.join(PATTERNS)}) nor a valid regular expression: {e}") from None
+        max_seconds = raw.get("max_seconds")
+        if max_seconds is not None and (isinstance(max_seconds, bool) or not isinstance(max_seconds, (int, float))
+                                        or max_seconds <= 0):
+            raise EvalError(f"{path}: case {name}'s max_seconds must be a positive number")
         case = Case(name, raw["input"], setup, check, groups, raw.get("expect_regex"),
-                    max_changed_lines, expect_tool, answers, **lists)
+                    max_changed_lines, expect_tool, answers, **lists, max_seconds=max_seconds)
         if not (case.check or case.expect_contains or case.expect_regex or case.expect_tool
                 or case.max_changed_lines is not None or case.forbid_tool or case.forbid_command
-                or case.expect_command):
+                or case.expect_command or case.max_seconds):
             raise EvalError(f"{path}: case {name} checks nothing: add check, expect_contains, expect_regex, "
                             f"expect_tool, expect_command, forbid_command, forbid_tool or max_changed_lines")
         if case.expect_regex:
@@ -402,6 +408,9 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> dict[
             else:
                 os.environ[k] = v
     graded = grade(case, result.get("response"), folder, result.get("trace"))
+    if case.max_seconds is not None and seconds > case.max_seconds:
+        graded = {"passed": False, "failed": [*graded["failed"],
+                                              f"took {seconds:.0f}s, limit is {case.max_seconds:g}s"]}
     if result.get("error") and not graded["failed"]:
         graded = {"passed": False, "failed": [f"error: {result['error'].get('message')}"]}
     diff = ""

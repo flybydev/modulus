@@ -9,6 +9,7 @@ change files, checked, saved and compared with the last run.
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -352,3 +353,18 @@ def test_turns_are_counted_in_subflows_and_helpers():
 
     trace = [{"steps": [{"turns": [1, 2], "trace": [{"steps": [{"turns": [3], "subagents": [{"turns": [4, 5]}]}]}]}]}]
     assert _turns(trace) == 5
+
+
+def test_a_case_that_takes_too_long_fails(tmp_path):
+    from modulus.core.evals import run_eval
+
+    spec = load_eval(write(tmp_path / "e.toml", 'flow = "d"\n[[case]]\nname = "c"\ninput = "x"\nmax_seconds = 0.05\n'))
+
+    def slow(deployment, text, max_cost):
+        time.sleep(0.2)
+        return {"response": "ok", "error": None, "cost": 0.0, "trace": []}
+
+    result = run_eval(spec, slow)["results"][0]
+    assert not result["passed"] and result["failed"][0].startswith("took 0s, limit is 0.05s")
+    with pytest.raises(EvalError, match="max_seconds"):
+        load_eval(write(tmp_path / "bad.toml", 'flow = "d"\n[[case]]\ninput = "x"\nmax_seconds = -1\n'))
