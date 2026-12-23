@@ -412,6 +412,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 reports=self.reports,
                 enabled=parse_enabled(self._deployment_var("NOTIFY_PERSON")),
                 max_per_hour=parse_max_per_hour(self._deployment_var("NOTIFY_PERSON_MAX_PER_HOUR")),
+                publish=self.publish_attach,
             )
         return self._notifier
 

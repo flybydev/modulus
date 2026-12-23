@@ -75,6 +75,7 @@ have a `type`:
   that deletes, kills or overwrites something has `destructive` (true) and `danger` (why): read those twice.
 - `question_answered`: `id`; the question was answered (by anyone) or withdrawn.
 - `task_done`: `task`, `status` (`done`, `error`, `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds).
+- `notification`: `text`, `urgency` (`normal` or `high`): what the agent told the person with `notify_person` (a result they wait on, or something that needs them).
 - `tasks`, `line` (ANSI transcript text), and `closed` at the end.
 
 `modulus answer` prints `{"id", "answer", "accepted"}` and exits 1 when the question is no longer

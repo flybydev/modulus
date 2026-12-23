@@ -488,3 +488,13 @@ def test_stop_ends_a_session_and_waits_for_it_to_leave(monkeypatch, capsys):
     import signal
     assert killed == [(4242, signal.SIGTERM)]
     assert json.loads(capsys.readouterr().out) == {"session_id": "abc123", "stopped": True}
+
+
+def test_notify_person_also_reaches_programs_following_the_session(monkeypatch):
+    from modulus.core.resources import notify
+
+    sent: list[dict] = []
+    monkeypatch.setattr(notify, "deliver_notification", lambda *a, **k: None)
+    notifier = notify.Notifier(publish=sent.append)
+    ok, _ = notifier.notify_from_tool("The build finished: 2 tests fail", urgency="high")
+    assert ok and sent == [{"type": "notification", "text": "The build finished: 2 tests fail", "urgency": "high"}]

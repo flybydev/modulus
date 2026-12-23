@@ -134,7 +134,11 @@ class Notifier:
         enabled: bool = True,
         max_per_hour: int = DEFAULT_MAX_PER_HOUR,
         auto_cooldown: float = AUTO_COOLDOWN_SECONDS,
+        publish: Any = None,
     ) -> None:
+        # Where a notification also goes as an event (the chat's session bus): a program supervising the session
+        # (modulus events, modulus mcp) gets what the person gets, without watching the desktop
+        self.publish = publish
         self.subtitle = default_subtitle() if subtitle is None else prepare_notification_text(
             subtitle, max_len=MAX_SUBTITLE_LENGTH
         )
@@ -175,6 +179,11 @@ class Notifier:
             self._tool_timestamps.append(ts)
 
         deliver_notification(TITLE, self.subtitle, clean, level, reports=self.reports)
+        if self.publish is not None:
+            try:
+                self.publish({"type": "notification", "text": clean, "urgency": level})
+            except Exception:
+                pass
         return True, f"Notified ({level}): {clean}"
 
     def notify_auto(
