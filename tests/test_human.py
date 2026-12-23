@@ -200,3 +200,18 @@ def test_model_call_failure_propagates_without_asking():
         agent.message("hello")
 
     assert llm.attempts == 1
+
+
+def test_a_question_carries_structured_details_for_the_asker():
+    from modulus.core.resources.human import ask_user, asking, question_info
+
+    seen = []
+
+    def asker(question, choices):
+        seen.append(question_info())
+        return "yes"
+    with asking(asker):
+        ask_user("Run this?", ["yes", "no"], details={"command": "make build", "where": "repo"})
+        ask_user("Plain?", ["yes", "no"])
+    assert seen[0]["approval"] == {"command": "make build", "where": "repo"}
+    assert "approval" not in seen[1]

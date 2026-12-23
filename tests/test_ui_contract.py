@@ -162,11 +162,13 @@ def _load_home_code_tool_module(module_name: str):
             sys.path.remove(str(functions_dir))
 
 
-def _capture_approval_prompt(fn) -> tuple[str, list[str]]:
-    captured: list[tuple[str, list[str]]] = []
+def _capture_approval_prompt(fn) -> tuple[str, list[str], dict]:
+    from modulus.core.resources.human import question_info
+
+    captured: list[tuple[str, list[str], dict]] = []
 
     def _asker(question: str, choices: list[str] | None = None) -> str:
-        captured.append((question, list(choices or [])))
+        captured.append((question, list(choices or []), question_info()))
         return "no"
 
     with asking(_asker):
@@ -260,7 +262,7 @@ def test_ui_contract_command_approval(size, monkeypatch):
     shell_mod = _load_home_code_tool_module("shell")
     monkeypatch.setattr(shell_mod, "workspace", lambda: pathlib.Path("/workspace"))
     monkeypatch.setattr(shell_mod, "_approved", set())
-    question, choices = _capture_approval_prompt(lambda: shell_mod.run_command("git push origin main"))
+    question, choices, info = _capture_approval_prompt(lambda: shell_mod.run_command("git push origin main"))
 
     async def _run():
         chat = _make_contract_chat(w, h)
@@ -270,6 +272,7 @@ def test_ui_contract_command_approval(size, monkeypatch):
             chat.tasks.current.questions.append({
                 "question": question,
                 "choices": choices,
+                "from": info,
                 "event": threading.Event(),
                 "answer": None,
             })
@@ -288,7 +291,7 @@ def test_ui_contract_long_command_approval(size, monkeypatch):
     monkeypatch.setattr(shell_mod, "_approved", set())
     body = "\n".join(f"line {i:02d} of the generated script" for i in range(1, 61))
     command = f"python3 - <<'EOF'\n{body}\nEOF"
-    question, choices = _capture_approval_prompt(lambda: shell_mod.run_command(command))
+    question, choices, info = _capture_approval_prompt(lambda: shell_mod.run_command(command))
 
     async def _run():
         chat = _make_contract_chat(w, h)
@@ -298,6 +301,7 @@ def test_ui_contract_long_command_approval(size, monkeypatch):
             chat.tasks.current.questions.append({
                 "question": question,
                 "choices": choices,
+                "from": info,
                 "event": threading.Event(),
                 "answer": None,
             })
@@ -323,7 +327,7 @@ def test_ui_contract_rex_approval(size, monkeypatch):
     monkeypatch.setattr(rex_mod.shutil, "which", lambda name: "/usr/local/bin/rex" if name == "rex" else None)
     monkeypatch.setattr(rex_mod, "_run", lambda args, timeout=30: (0, ""))
     monkeypatch.setattr(rex_mod, "_rex_panes", set())
-    question, choices = _capture_approval_prompt(lambda: rex_mod.read_terminal("block:pane-2"))
+    question, choices, info = _capture_approval_prompt(lambda: rex_mod.read_terminal("block:pane-2"))
 
     async def _run():
         chat = _make_contract_chat(w, h)
@@ -333,6 +337,7 @@ def test_ui_contract_rex_approval(size, monkeypatch):
             chat.tasks.current.questions.append({
                 "question": question,
                 "choices": choices,
+                "from": info,
                 "event": threading.Event(),
                 "answer": None,
             })

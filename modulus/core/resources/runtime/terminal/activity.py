@@ -12,6 +12,7 @@ from rich.padding import Padding
 from rich.panel import Panel
 from rich.rule import Rule
 from rich.spinner import Spinner
+from rich.table import Table
 from rich.text import Text
 
 from modulus.core.resources.llm.prices import money
@@ -95,8 +96,18 @@ class Activity:
     # ---------- printing ----------
 
     def _print(self, depth: int, *parts, style: str | None = None) -> None:
-        text = Text.assemble(*parts, style=style or "")
-        self._emit(Padding(text, (0, 0, 0, depth * 2)))
+        # A line with a marker (the "⏺" of a step or tool call) wraps under the text after it rather than at the
+        # left edge, so on a narrow screen (a phone) each call still reads as one block
+        marker = next((i for i, part in enumerate(parts) if isinstance(part, tuple) and part[0] == "⏺ "), None)
+        if marker is None:
+            self._emit(Padding(Text.assemble(*parts, style=style or ""), (0, 0, 0, depth * 2)))
+            return
+        grid = Table.grid(padding=0)
+        grid.add_column(no_wrap=True)
+        grid.add_column(overflow="fold")
+        grid.add_row(Text.assemble(*parts[:marker + 1], style=style or ""),
+                     Text.assemble(*parts[marker + 1:], style=style or ""))
+        self._emit(Padding(grid, (0, 0, 0, depth * 2)))
 
     def _find(self, e: dict[str, Any]) -> Running | None:
         for state in reversed(self.running):
@@ -417,12 +428,14 @@ class Activity:
         if state is not None and state.turn > 1:
             details.append(f"turn {state.turn}/{state.max_turns}")
         # The running agent's context (its last prompt), then what every call so far sent and wrote:
-        # each call sends the whole conversation again, so what's sent adds up much faster than the context
-        if state is not None and state.context_used:
+        # each call sends the whole conversation again, so what's sent adds up much faster than the context.
+        # A narrow screen (a phone) keeps the line to what matters most: time, turn, cost, how to stop
+        narrow = self.console.width < 60
+        if state is not None and state.context_used and not narrow:
             details.append(f"context {tokens(state.context_used)}")
-        if self.input_tokens:
+        if self.input_tokens and not narrow:
             details.append(f"↑ {tokens(self.input_tokens)} sent")
-        if self.output_tokens:
+        if self.output_tokens and not narrow:
             details.append(f"↓ {tokens(self.output_tokens)}")
         if self.cost:
             details.append(money(self.cost))

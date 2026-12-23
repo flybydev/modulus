@@ -1643,3 +1643,52 @@ def test_a_headless_chat_runs_the_app_without_a_terminal(monkeypatch):
     chat.deployment.config.nodes = {}
     chat.run()
     assert calls == [{"headless": True}]
+
+
+def test_an_approval_shows_the_command_as_code_and_where_it_runs():
+    async def _run():
+        chat = _make_demo_chat(100, 36)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 36)) as pilot:
+            command = "chmod +x scripts/stats.sh && scripts/stats.sh"
+            app._pending_question = {
+                "id": "q1", "choices": ["yes", "yes, and don't ask again for `chmod`", "no"],
+                "question": f"Run this command in uirepo?\n\n  $ {command}\n\nNeeds your approval: `chmod`",
+                "from": {"agent": "code_quick", "approval": {"command": command, "where": "uirepo",
+                                                             "needs": ["chmod"]}},
+            }
+            app._refresh_bottom()
+            await pilot.pause(0.1)
+            screen = _export_screen_text(app)
+            assert "Run a command" in screen and "code_quick" in screen and "in uirepo" in screen
+            assert command in screen and "$ chmod" not in screen
+            assert "`" not in screen               # inline code drawn, not typed
+            assert "don't ask again for chmod" in screen
+
+    asyncio.run(_run())
+
+
+@pytest.mark.parametrize("sizes", [
+    [(100, 30), (45, 40), (30, 20), (120, 40)],
+    [(40, 70), (24, 50), (90, 25)],             # a phone held upright, then a narrower one, then a laptop
+    [(w, 30) for w in range(120, 30, -9)],        # a window edge dragged quickly
+])
+def test_resizing_keeps_one_input_box_and_no_repeated_lines(sizes):
+    async def _run():
+        chat = _make_demo_chat(100, 30)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=sizes[0]) as pilot:
+            for i in range(30):
+                app.write_transcript(f"line {i}: an answer long enough to wrap at a phone's width, ending {i * 7919}")
+            for size in sizes:
+                await pilot.resize_terminal(*size)
+                await pilot.pause(0.05)
+            await pilot.pause(0.3)
+            lines = [line.rstrip() for line in _export_screen_text(app).splitlines()]
+            prompts = [line for line in lines if line.startswith("> ")]
+            assert len(prompts) == 1, "\n".join(lines)
+            texts = [line for line in lines if line.strip() and set(line.strip()) != {"─"}]
+            assert max(texts.count(line) for line in texts) <= 1, "\n".join(lines)
+            assert all(len(line) <= sizes[-1][0] for line in lines)
+
+    asyncio.run(_run())

@@ -24,15 +24,15 @@
 
 
 
-╭────────────────────────────────────────────────────── Question ──────────────────────────────────────────────────────╮
-│ Run this command in /workspace?                                                                                      │
+╭─────────────────────────────────────────────────── Run a command ────────────────────────────────────────────────────╮
+│ in /workspace                                                                                                        │
 │                                                                                                                      │
-│   $ git push origin main                                                                                             │
+│   git push origin main                                                                                               │
 │                                                                                                                      │
-│ Needs your approval: `git push`                                                                                      │
+│ Needs your approval: git push                                                                                        │
 │   1. yes                                                                                                             │
-│   2. yes, and don't ask again for `git push`                                                                         │
-│   3. yes, and always allow `git push` in this workspace                                                              │
+│   2. yes, and don't ask again for git push                                                                           │
+│   3. yes, and always allow git push in this workspace                                                                │
 │   4. no                                                                                                              │
 │                                                                                                                      │
 │ > █                                                                                                                  │

@@ -648,3 +648,13 @@ def test_a_chat_can_start_with_a_first_message():
     chat.run()
     assert "fix the flaky test" in str(llm.messages[0])
     assert "Started on it" in out.getvalue()
+
+
+def test_inline_markdown_draws_code_and_bold_without_the_marks():
+    from modulus.core.resources.runtime.terminal.formatting import CODE_STYLE, inline_markdown
+
+    text = inline_markdown("The bug is in `pkg/calc.py:2`: **add** subtracts.")
+    assert text.plain == "The bug is in pkg/calc.py:2: add subtracts."
+    styles = {text.plain[s.start:s.end]: str(s.style) for s in text.spans}
+    assert styles["pkg/calc.py:2"] == CODE_STYLE and styles["add"] == "bold"
+    assert inline_markdown("a ` b").plain == "a ` b"

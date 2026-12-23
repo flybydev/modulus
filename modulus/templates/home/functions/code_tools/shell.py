@@ -1103,6 +1103,25 @@ def _classify_unattended_command(command: str) -> tuple[bool, str]:
         return False, f"classifier error: {exc}"
 
 
+def _where_shown() -> str:
+    """Where a command runs, as a person knows it: the repository's name (a flow's worktree is a temporary copy of
+    it, whose path means nothing to them), else the folder with ~ for home."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    origin = ORIGIN_WORKSPACE.get()
+    if origin:
+        return Path(origin).name
+    root = workspace()
+    if _is_git_root(root):
+        return root.name
+    home = str(Path.home())
+    return "~" + str(root)[len(home):] if str(root).startswith(home) else str(root)
+
+
+def _is_git_root(folder: Path) -> bool:
+    return (folder / ".git").exists()
+
+
 def _approve(command: str, force_classifier: bool = False) -> str | None:
     """
     Ask the person to approve a command. Returns None when approved, else what to tell the agent. The options
@@ -1158,8 +1177,13 @@ def _approve(command: str, force_classifier: bool = False) -> str | None:
         needs = f"\n\nNeeds your approval: {named}"
     else:
         needs = ""
+    where = _where_shown()
+    details = {"command": command, "where": where, "needs": keys}
+    if danger or destroys:
+        details["danger"] = danger or destroys
     try:
-        answer = ask_person(f"Run this command in {workspace()}?\n\n  $ {command}{needs}", choices, danger=destroys)
+        answer = ask_person(f"Run this command in {where}?\n\n  $ {command}{needs}", choices, danger=destroys,
+                            details=details)
     except NoOneToAsk:
         return ("this command needs a person's approval, and no one can approve it here. Allowed without "
                 "asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)")

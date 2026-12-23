@@ -1807,3 +1807,20 @@ def test_writing_workspace_files_through_shell_scripts_is_refused_for_the_edit_t
     assert bool(reason) is refused, reason
     if refused:
         assert "edit_file" in reason and "write_file" in reason
+
+
+def test_an_approval_names_the_command_and_a_short_place_for_the_chat_to_show(repo):
+    from modulus.core.resources.human import question_info
+
+    seen = []
+
+    def person(question, choices):
+        seen.append((question, question_info()))
+        return "no"
+    with asking(person):
+        code("_approve")("mkdir build && touch build/x")
+    question, info = seen[0]
+    approval = info["approval"]
+    assert approval["command"] == "mkdir build && touch build/x"
+    assert approval["where"] == repo.name and approval["needs"] and "touch" in approval["needs"]
+    assert f"Run this command in {repo.name}?" in question
