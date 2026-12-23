@@ -103,6 +103,8 @@ class NodeContext:
     # a node can tell a value the project chose from one built from the request
     written: dict[str, Any] = field(default_factory=dict)
     reply_to: Any = None
+    # Lets the flow's loops go round max_rounds more times: for an on_max_rounds step that sends the work back
+    more_rounds: Callable[[], None] = lambda: None
 
     def stopped(self) -> bool:
         """Whether the request was stopped. A node that loops or waits should check it and return early."""

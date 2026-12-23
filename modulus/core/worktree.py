@@ -270,8 +270,42 @@ def in_flow_worktree() -> bool:
     return _IN_FLOW_WORKTREE.get()
 
 
+def uncommitted_files(repo_root: str) -> list[str]:
+    """The files changed or new in the checkout at `repo_root`, which no commit has."""
+    status = subprocess.run(["git", "-C", repo_root, "status", "--porcelain"], capture_output=True, text=True)
+    return [line[3:] for line in status.stdout.splitlines()] if status.returncode == 0 else []
+
+
+def left_out(files: list[str]) -> str:
+    """The warning that `files` are only in the person's checkout."""
+    count = f"{len(files)} uncommitted file{' is' if len(files) == 1 else 's are'}"
+    names = ", ".join(files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+    return f"{count} not in this worktree, which starts from the last commit: {names}. Commit to include them"
+
+
+def has_work(info: dict) -> bool:
+    """Whether a kept worktree, for a new request in this workspace, has work the origin branch doesn't."""
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+
+    def git(folder, *args) -> str | None:
+        done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True)
+        return done.stdout.strip() if done.returncode == 0 else None
+    root, branch, path = info.get("repo_root"), info.get("branch"), info.get("path")
+    if not root or not branch or not os.path.isdir(root):
+        return False
+    here = git(WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd(), "rev-parse", "--show-toplevel")
+    origin = info.get("origin_branch") or "HEAD"
+    # On another branch now: the work would be merged into the one it started from, behind the person's back
+    if here != root or (origin != "HEAD" and git(root, "rev-parse", "--abbrev-ref", "HEAD") != origin):
+        return False
+    ahead = git(root, "rev-list", "--count", f"{origin}..refs/heads/{branch}")
+    if ahead is None:
+        return False
+    return ahead != "0" or bool(path and os.path.isdir(path) and git(path, "status", "--porcelain"))
+
+
 @contextmanager
-def _flow_worktree(flow_name: str, checkpoint=None):
+def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], None] | None = None):
     """
     Run a flow in its own git worktree and branch so concurrent flow runs (or multiple terminal
     instances) don't collide on the working tree. Subagents with isolation = "worktree" inherit
@@ -281,7 +315,11 @@ def _flow_worktree(flow_name: str, checkpoint=None):
     never lost (even on a normal give-up exit). When a run exits via exception (stopped, paused,
     or failed), the worktree and branch are kept so a subsequent resume reuses them. When a run
     finishes normally, the worktree directory is removed and the branch is deleted only if it has
-    no unmerged commits relative to the origin branch.
+    no unmerged commits relative to the origin branch; a kept branch stays on the run's record, so the
+    session's next request carries on from it (see RunStore.carry_worktree).
+
+    `on_event` is told, as "warning" events, when the run starts on a kept branch and when the person's
+    checkout has uncommitted files, which a worktree made from HEAD doesn't have.
     """
     from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
@@ -292,6 +330,9 @@ def _flow_worktree(flow_name: str, checkpoint=None):
 
     # Reuse an existing worktree/branch recorded on the checkpoint when resuming a run.
     saved_wt = checkpoint.record.data.get("worktree") if checkpoint is not None else None
+    carried = isinstance(saved_wt, dict) and bool(saved_wt.get("carried"))
+    if carried and not has_work(saved_wt or {}):
+        saved_wt = None
     if isinstance(saved_wt, dict) and saved_wt.get("repo_root") and saved_wt.get("branch"):
         cand_root = saved_wt["repo_root"]
         cand_branch = saved_wt["branch"]
@@ -322,6 +363,7 @@ def _flow_worktree(flow_name: str, checkpoint=None):
                 else:
                     shutil.rmtree(new_dir, ignore_errors=True)
 
+    carried = carried and wt_dir is not None
     if wt_dir is None:
         base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
         top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"],
@@ -344,6 +386,9 @@ def _flow_worktree(flow_name: str, checkpoint=None):
             return
 
     if checkpoint is not None:
+        left_in = saved_wt.get("path") if carried and isinstance(saved_wt, dict) else None
+        if left_in:
+            checkpoint.record.own_worktree(left_in)
         checkpoint.record.set(worktree={
             "path": wt_dir,
             "branch": branch,
@@ -352,6 +397,14 @@ def _flow_worktree(flow_name: str, checkpoint=None):
         })
 
     assert repo_root is not None and branch is not None and wt_dir is not None
+    if on_event is not None:
+        if carried:
+            on_event({"event": "warning", "flow": flow_name,
+                      "text": f"carrying on from branch {branch}, where this conversation's last request left "
+                              f"unmerged work (/new starts from {origin_branch})"})
+        missing = uncommitted_files(repo_root)
+        if missing:
+            on_event({"event": "warning", "flow": flow_name, "text": left_out(missing)})
     tok_ws = WORKSPACE_OVERRIDE.set(wt_dir)
     tok_orig_ws = ORIGIN_WORKSPACE.set(repo_root)
     tok_orig_br = ORIGIN_BRANCH.set(origin_branch)
@@ -397,6 +450,7 @@ def _flow_worktree(flow_name: str, checkpoint=None):
                     file=sys.stderr,
                 )
         if completed:
+            kept: dict[str, str] | None = None
             subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
                            capture_output=True)
             shutil.rmtree(wt_dir, ignore_errors=True)
@@ -414,7 +468,9 @@ def _flow_worktree(flow_name: str, checkpoint=None):
                 )
                 if ahead.returncode == 0 and ahead.stdout.strip() == "0":
                     subprocess.run(["git", "-C", repo_root, "branch", "-D", branch], capture_output=True)
-                elif not preserved:
+                elif ahead.returncode == 0:
+                    kept = {"branch": branch, "repo_root": repo_root, "origin_branch": origin_branch}
+                if kept and not preserved:
                     print(
                         f"[modulus] warning: kept branch {branch} with unmerged commits",
                         file=sys.stderr,
@@ -422,6 +478,9 @@ def _flow_worktree(flow_name: str, checkpoint=None):
             if checkpoint is not None:
                 with checkpoint.record._lock:
                     checkpoint.record.data.pop("worktree", None)
+                    if kept:
+                        # Not under "worktree": another isolated flow of this run must not start on it
+                        checkpoint.record.data["kept_branch"] = kept
                 checkpoint.record.save()
 
 

@@ -35,6 +35,7 @@ from code_tools.state import (
     run_process,
     workspace,
 )
+from modulus.core.resources.human import ask_user
 from modulus.core.resources.tool import function
 
 
@@ -599,6 +600,43 @@ def _route_from(ctx) -> str:
     return picked if picked in ROUTES else "task"
 
 
+def _carried_base() -> str | None:
+    """The commit this flow branch left the origin branch at, when it already has commits of an earlier request."""
+    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+
+    origin = ORIGIN_BRANCH.get()
+    if not origin or not ORIGIN_WORKSPACE.get() or not _is_git():
+        return None
+    code, ahead = _run(["git", "rev-list", "--count", f"{origin}..HEAD"], 10)
+    if code != 0 or ahead.strip() == "0":
+        return None
+    code, base = _run(["git", "merge-base", origin, "HEAD"], 10)
+    return base.strip() if code == 0 and base.strip() else None
+
+
+def _static_checks_at(commit: str) -> dict:
+    """The static checks' findings on the files as they were at `commit`, in a temporary git worktree."""
+    import tempfile
+
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+
+    nothing = {"commands": [], "findings": [], "output": "", "notes": []}
+    if not check_commands()[0]:
+        return nothing
+    folder = Path(tempfile.mkdtemp(prefix="modulus-baseline-"))
+    try:
+        if _run(["git", "worktree", "add", "--detach", "--quiet", str(folder), commit], 120)[0] != 0:
+            return nothing
+        token = WORKSPACE_OVERRIDE.set(str(folder))
+        try:
+            return _run_static_checks()
+        finally:
+            WORKSPACE_OVERRIDE.reset(token)
+    finally:
+        _run(["git", "worktree", "remove", "--force", str(folder)], 60)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def baseline(text: str, ctx) -> str:
     """
     Before a change: note the state of the files (a git snapshot, made without touching anything), so
@@ -627,15 +665,20 @@ def baseline(text: str, ctx) -> str:
         return json.dumps({"route": route, "tests_before_the_change": "cancelled"})
     _baseline[root] = {"state": state, "snapshot": _snapshot(), "untracked": _untracked(), "at": time.time()}
     rewind.begin_request(_baseline[root]["at"], getattr(ctx, "session_id", None))
+    base = _carried_base()
+    if base:
+        # An earlier request's unmerged work is on this branch: none of it was checked, so it counts as this change
+        _baseline[root].update(state=f"commit:{base}", snapshot=base, untracked=[])
+        state = None
     if not stopped():
-        static = _run_static_checks()
+        static = _static_checks_at(base) if base else _run_static_checks()
         _baseline[root]["check_findings"] = static["findings"]
         _baseline[root]["check_notes"] = static["notes"]
     known = _results.get((root, state)) if state else None
     if known is not None:
         _baseline[root].update(command=known["command"], failing=known["failing"], ok=known["ok"],
                                summary=known["summary"], test_count=known.get("test_count"))
-    elif not state and not stopped() and (_var("TEST_BASELINE") or "true").lower() != "false":
+    elif not state and not base and not stopped() and (_var("TEST_BASELINE") or "true").lower() != "false":
         result = _test_run()
         _baseline[root].update(command=result["command"], failing=result["failing"], ok=result["ok"],
                                summary=result["summary"], test_count=result.get("test_count"))
@@ -932,11 +975,16 @@ def _quick_check(changed: list[str]) -> dict | None:
         return None
     if quick["failing"]:
         before = _before()
-        if not set(quick["failing"]) - set(before.get("failing", [])):
+        if not set(quick["failing"]) - set(before.get("failing", [])) - _known():
             return None       # they failed before the change too: the whole suite decides
     quick["summary"] = f"{quick['summary']} (the changed modules' tests: {', '.join(files)})"
     quick["command"] = command
     return quick
+
+
+def _known() -> set[str]:
+    """Failures the person said to leave as known issues for this request (see give_up)."""
+    return set(_baseline.get(workspace(), {}).get("known", []))
 
 
 def check(text: str, ctx) -> str:
@@ -972,7 +1020,7 @@ def check(text: str, ctx) -> str:
     branch = _run(["git", "branch", "--show-current"], 10)[1].strip() if _is_git() else ""
     static = _run_static_checks(changed_files=files)
     check_notes = static["notes"]
-    new_check = sorted(set(static["findings"]) - set(before.get("check_findings", [])))
+    new_check = sorted(set(static["findings"]) - set(before.get("check_findings", [])) - _known())
     if new_check:
         _baseline.setdefault(root, {}).pop("checked_state", None)
         summary = f"{len(new_check)} new static check finding(s)"
@@ -1008,10 +1056,11 @@ def check(text: str, ctx) -> str:
         passed = True
     elif (_var("TEST_BASELINE") or "true").lower() == "false":
         # Nothing to compare with: every failure counts
-        passed, new = False, result["failing"]
+        new = sorted(set(result["failing"]) - _known())
+        passed = not new and bool(result["failing"])
     else:
         before = _before()
-        new = sorted(set(result["failing"]) - set(before.get("failing", [])))
+        new = sorted(set(result["failing"]) - set(before.get("failing", [])) - _known())
         # Without names for what failed (not pytest), only a run that failed before too is a pass
         passed = not new and (bool(result["failing"]) or before.get("ok") is False)
     summary = result["summary"]
@@ -1126,13 +1175,15 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
             if code != 0:
                 findings = _parse_check_findings(out)
                 if findings:
+                    if not set(findings) - _known():
+                        continue
                     origin_dir = _origin_tree()
                     if origin_dir is not None:
                         try:
                             _, orig_out = run_process(command, origin_dir, 120, None)
                         except TimeoutError:
                             orig_out = ""
-                        new_findings = sorted(set(findings) - set(_parse_check_findings(orig_out)))
+                        new_findings = sorted(set(findings) - set(_parse_check_findings(orig_out)) - _known())
                         if not new_findings:
                             continue
                 return f"{command} fails on the merged tree:\n{_clip_middle(out.strip(), 3000)}"
@@ -1140,12 +1191,14 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
         if tests:
             result = _run_tests_in(root, tests, " (on the merged result)")
             if not result["ok"]:
-                new_failing = result["failing"]
+                new_failing = sorted(set(result["failing"]) - _known())
+                if result["failing"] and not new_failing:
+                    return None
                 if result["failing"]:
                     origin_dir = _origin_tree()
                     if origin_dir is not None:
                         origin_result = _run_tests_in(origin_dir, tests, " (on the origin branch)")
-                        new_failing = sorted(set(result["failing"]) - set(origin_result["failing"]))
+                        new_failing = sorted(set(result["failing"]) - set(origin_result["failing"]) - _known())
                         if not new_failing:
                             return None
                 return (f"the tests fail on the merged tree ({result['summary']}): "
@@ -1288,6 +1341,8 @@ def merge(text: str, ctx) -> str:
     else:
         answer = text or ""
         commit_step = "commit"
+    if _known():
+        answer += "\n\nLeft failing as known issues, as you chose:\n" + "\n".join(f"- {name}" for name in sorted(_known()))
 
     orig_ws = ORIGIN_WORKSPACE.get()
     orig_br = ORIGIN_BRANCH.get()
@@ -1370,26 +1425,49 @@ def merge(text: str, ctx) -> str:
 
 
 def give_up(text: str, ctx) -> str:
-    """Flow step: summarize why the flow stopped at max_rounds and name the branch keeping the work."""
+    """
+    Flow step when the rounds of fixing run out. A person watching decides: keep going, leave the failures
+    as known issues, or stop; their own words go to the lead agent with another set of rounds. With nobody
+    to ask it stops. JSON with "verdict" ("continue", "known" or "stopped"), and for "stopped" the "answer":
+    why, and the branch keeping the work.
+    """
+    from modulus.core.resources.human import can_ask_now
+
     lead = (ctx.outputs.get("lead") or "") if ctx is not None else ""
     branch = _run(["git", "branch", "--show-current"], 10)[1].strip() if _is_git() else ""
-    details = ""
     try:
         data = json.loads(text) if text else {}
-    except Exception:
+    except ValueError:
         data = {}
+    failures: list[str] = []
     if isinstance(data, dict) and (data.get("summary") or data.get("command")):
-        cmd = data.get("command") or "check"
-        summary = data.get("summary") or ""
-        details = f"The checks still fail after 3 rounds of fixing (`{cmd}`): {summary}"
-        new_failures = data.get("new_failures")
-        if new_failures:
-            details += f"\n\nNew failures: {new_failures}"
+        details = (f"The checks still fail after every round of fixing (`{data.get('command') or 'check'}`): "
+                   f"{data.get('summary') or ''}")
+        failures = [str(f) for f in data.get("new_failures") or []]
+        if failures:
+            details += "\n\nNew failures:\n" + "\n".join(f"- {f}" for f in failures[:20])
+            if len(failures) > 20:
+                details += f"\n- and {len(failures) - 20} more"
     else:
+        data = {}
         details = "The flow reached its round limit before the changes could be checked and merged."
+    if ctx is not None and can_ask_now():
+        more, known, stop = "keep fixing", "leave them as known issues and carry on", "stop here"
+        said = ask_user(f"{details}\n\nKeep going?", [more, known, stop] if failures else [more, stop]).strip()
+        if failures and said == known:
+            _baseline.setdefault(workspace(), {})["known"] = sorted(_known() | set(failures))
+            ctx.more_rounds()
+            return json.dumps({"verdict": "known", "known_issues": failures})
+        if said.lower().rstrip(".!") not in ("", "no", "stop", stop):
+            ctx.more_rounds()
+            note = "The person was asked and wants you to keep going."
+            if said != more:
+                note = f"The person was asked how to go on, and said: {said}"
+            return json.dumps({**data, "verdict": "continue", "note": note})
     where = f"on branch `{branch}`" if branch else "in the workspace"
-    parts = [p for p in [lead, "---", details, f"The changes were kept {where} (`git diff` shows them). Tell me how to proceed."] if p]
-    return "\n\n".join(parts)
+    parts = [lead, "---", details, f"The changes were kept {where} (`git diff` shows them), and your next message "
+                                   f"here carries on from them. Tell me how to proceed."]
+    return json.dumps({"verdict": "stopped", "answer": "\n\n".join(p for p in parts if p)})
 
 
 def merge_to_origin() -> str:

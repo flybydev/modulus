@@ -22,7 +22,7 @@ from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.flow import Flow, FlowError
 from modulus.core.runs import Checkpoint, RunStore
-from modulus.core.worktree import merge_flow_branch
+from modulus.core.worktree import _flow_worktree, merge_flow_branch
 
 
 def _init_git_repo(repo: Path) -> None:
@@ -903,3 +903,77 @@ type = "join"
     assert calls.count("join") == 1
     assert "fast-ok" in resumed.output
     assert "coop-ok" in resumed.output
+
+
+def test_a_new_request_after_a_restart_reattaches_to_the_sessions_worktree(tmp_path, monkeypatch):
+    """The process died mid-request: the session's next message works where that one was, uncommitted files included."""
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+    flow = "[flow]\nisolation = \"worktree\"\n\n[node.where]\ntype = \"rec\"\ntag = \"where\"\n"
+    project_dir = _write_project(tmp_path / "proj", {"main": flow})
+    monkeypatch.chdir(project_dir)
+    monkeypatch.setenv("MODULUS_CALL_LOG", str(tmp_path / "calls.jsonl"))
+    kept = tmp_path / "kept"
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "modulus/main-dead", str(kept)], cwd=repo, check=True)
+    (kept / "draft.txt").write_text("half done")
+    try:
+        dep = LiveDeployment("app", project_dir).start()
+        old = dep.run_store.create("old", "chat", "go", "s")
+        old.data.update(pid=2 ** 22 + 1, worktree={"path": str(kept), "branch": "modulus/main-dead",
+                                                   "repo_root": str(repo.resolve()), "origin_branch": "main"})
+        old.save()
+        assert dep.push("chat", "carry on", "s").error is None
+        # Kept for the request after that one too, since it still isn't merged
+        assert _git_out(repo, "show", "modulus/main-dead:draft.txt") == "half done"
+        assert _git_out(repo, "branch", "--list", "modulus/*", "--format=%(refname:short)") == "modulus/main-dead"
+    finally:
+        _cleanup_worktrees(repo)
+
+
+def _git_out(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def _killed_run(repo: Path, project_dir: Path, kept: Path):
+    """A deployment whose session "s" has a run that was killed with an uncommitted file in its worktree."""
+    subprocess.run(["git", "worktree", "add", "-q", "-b", "modulus/main-dead", str(kept)], cwd=repo, check=True)
+    (kept / "draft.txt").write_text("half done")
+    dep = LiveDeployment("app", project_dir).start()
+    old = dep.run_store.create("old", "chat", "go", "s")
+    old.data.update(pid=2 ** 22 + 1, worktree={"path": str(kept), "branch": "modulus/main-dead",
+                                               "repo_root": str(repo.resolve()), "origin_branch": "main"})
+    old.save()
+    return dep
+
+
+def test_unmerged_work_waits_while_the_person_is_on_another_branch(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+    flow = "[flow]\nisolation = \"worktree\"\n\n[node.where]\ntype = \"rec\"\ntag = \"where\"\n"
+    project_dir = _write_project(tmp_path / "proj", {"main": flow})
+    monkeypatch.chdir(project_dir)
+    monkeypatch.setenv("MODULUS_CALL_LOG", str(tmp_path / "calls.jsonl"))
+    kept = tmp_path / "kept"
+    try:
+        dep = _killed_run(repo, project_dir, kept)
+        subprocess.run(["git", "checkout", "-q", "-b", "dev"], cwd=repo, check=True)
+        assert dep.push("chat", "something else", "s").error is None
+        assert (kept / "draft.txt").read_text() == "half done"
+        subprocess.run(["git", "checkout", "-q", "main"], cwd=repo, check=True)
+        assert dep.push("chat", "carry on", "s").error is None
+        assert _git_out(repo, "show", "modulus/main-dead:draft.txt") == "half done"
+    finally:
+        _cleanup_worktrees(repo)
+
+
+def test_an_isolated_flow_doesnt_start_on_anothers_unmerged_branch(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    _init_git_repo(repo)
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+    record = RunStore(tmp_path, "d").create("r", "chat", "go", "s")
+    with _flow_worktree("a", checkpoint=record.checkpoint("a")):
+        (Path(WORKSPACE_OVERRIDE.get()) / "rejected.txt").write_text("x")
+    with _flow_worktree("b", checkpoint=record.checkpoint("b")):
+        assert not (Path(WORKSPACE_OVERRIDE.get()) / "rejected.txt").exists()

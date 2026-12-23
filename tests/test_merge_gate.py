@@ -20,6 +20,8 @@ from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import build_flows
 from modulus.core.project import load_project
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+from modulus.core.resources.human import asking
+from modulus.core.runs import RunStore
 from tests.fakes import LLMResponse, ScriptedLLM, tool_call
 
 BIG = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(20))
@@ -248,3 +250,96 @@ def test_failures_the_origin_branch_already_had_dont_block_a_merge(gated, repo):
     flow.run("@task add g", session_id="s")
     assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n"
     assert _on_origin(repo, "NOTES.md") == "notes\n"
+
+
+# ----------------------------
+# When the rounds of fixing run out
+# ----------------------------
+
+FAILING_ROUNDS = [tool_call("write_file", path="tests/test_x.py", content=FAILING_TEST), "Added a test",
+                  "Tried again", "Tried once more"]
+
+
+def test_when_the_rounds_run_out_the_person_can_leave_known_issues(gated, repo):
+    script, _ = gated
+    asked = []
+
+    def person(question, choices):
+        asked.append((question, choices))
+        return "leave them as known issues and carry on"
+    with asking(person):
+        result = script(code=FAILING_ROUNDS, code_commit=["Add a test"]).run("@task add a test", session_id="s")
+    assert len(asked) == 1 and "tests/test_x.py::test_broken" in asked[0][0]
+    assert _on_origin(repo, "tests/test_x.py") == FAILING_TEST
+    assert "known issues" in result.output and "tests/test_x.py::test_broken" in result.output
+
+
+def test_when_the_rounds_run_out_the_person_can_keep_going(gated, repo):
+    script, agents = gated
+    flow = script(code=[*FAILING_ROUNDS, tool_call("write_file", path="tests/test_x.py", content="def test_fixed():\n    assert True\n"),
+                        "Fixed it"])
+    with asking(lambda q, c: "the assertion is the wrong way round"):
+        result = flow.run("@task add a test", session_id="s")
+    assert "test_fixed" in (_on_origin(repo, "tests/test_x.py") or ""), result.output
+    assert any("the wrong way round" in str(m) for m in agents["code"].llm.messages[-1])
+
+
+@pytest.mark.parametrize("answer", ["stop here", "Stop", "no", ""])
+def test_when_the_rounds_run_out_stopping_keeps_the_branch(gated, repo, answer):
+    script, _ = gated
+    with asking(lambda q, c: answer):
+        result = script(code=FAILING_ROUNDS).run("@task add a test", session_id="s")
+    assert _on_origin(repo, "tests/test_x.py") is None
+    assert _flow_branches(repo)[0] in result.output
+
+
+# ----------------------------
+# Carrying on from unmerged work, and work the worktree doesn't have
+# ----------------------------
+
+def _request(flow, store, run_id, text, session="s", **options):
+    record = store.create(run_id, "chat", text, session)
+    store.carry_worktree(record)
+    result = flow.run(text, session_id=session, checkpoint=record.checkpoint("coding"), **options)
+    record.finish(result.output, 0.0, [])
+    return result
+
+
+def test_the_next_request_carries_on_from_unmerged_work_and_checks_it(gated, repo, tmp_path):
+    script, agents = gated
+    store = RunStore(tmp_path, "code")
+    _request(script(code=FAILING_ROUNDS), store, "r1", "@task add a test")
+    [branch] = _flow_branches(repo)
+    seen, events = [], []
+
+    def look():
+        seen.append(_git(WORKSPACE_OVERRIDE.get(), "branch", "--show-current"))
+        return "Nothing to change"
+    # It changes nothing, but the failing work it carries was never merged and must not slip through now
+    _request(script(code=[look, "Still nothing", "Still nothing"]), store, "r2", "@task what now?",
+             on_event=events.append)
+    assert seen == [branch] and _flow_branches(repo) == [branch]
+    assert _on_origin(repo, "tests/test_x.py") is None
+    assert any(e["event"] == "warning" and branch in e["text"] for e in events)
+
+    # Another conversation starts from the origin branch
+    seen.clear()
+    _request(script(code=[look]), store, "r3", "@task hello", session="other")
+    assert seen != [branch]
+
+    fixed = tool_call("write_file", path="tests/test_x.py", content="def test_fixed():\n    assert True\n")
+    read = tool_call("read_file", path="tests/test_x.py")
+    _request(script(code=[read, fixed, "Fixed it"]), store, "r4", "@task fix the test")
+    assert "test_fixed" in (_on_origin(repo, "tests/test_x.py") or "")
+    assert _flow_branches(repo) == []
+
+
+def test_uncommitted_files_the_worktree_doesnt_have_are_announced(gated, repo):
+    script, agents = gated
+    (repo / "wip.py").write_text("x = 1\n")
+    events = []
+    script(code=["Nothing to do"]).run("@task look", session_id="s", on_event=events.append)
+    warnings = [e["text"] for e in events if e["event"] == "warning"]
+    assert any("1 uncommitted file is not in this worktree" in w and "wip.py" in w for w in warnings), warnings
+    assert "wip.py" in str(agents["code"].llm.messages[0]) + str(agents["code"].llm.systems[0])
+    assert (repo / "wip.py").read_text() == "x = 1\n"

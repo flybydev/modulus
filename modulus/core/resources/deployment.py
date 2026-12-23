@@ -367,6 +367,7 @@ class Deployment:
         if event.record is None:
             try:
                 event.record = self.run_store.create(event.id, origin, text, session_id, reply_to=event.reply_to)
+                self.run_store.carry_worktree(event.record)
             except OSError as e:   # a read-only project still runs, without pausing
                 print(f"[modulus] {self.name}: runs can't be saved, so they can't be resumed: {e}", file=sys.stderr)
         watcher = on_event

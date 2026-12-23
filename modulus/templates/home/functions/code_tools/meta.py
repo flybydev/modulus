@@ -166,6 +166,7 @@ def now() -> str:
     """The workspace right now, added to each request the coding agents get: branch, uncommitted changes, recent commits, the todo list."""
     from modulus.core.crash import latest_crash
     from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+    from modulus.core.worktree import left_out, uncommitted_files
 
     root = workspace()
     parts = []
@@ -179,6 +180,14 @@ def now() -> str:
         if orig_br and orig_ws and orig_br != branch:
             parts.append(f"Origin branch: {orig_br} (in {orig_ws}). "
                          f"Leave your changes on {branch}: the flow merges {branch} into {orig_br} once the checks and review pass.")
+            missing = uncommitted_files(str(orig_ws))
+            if missing:
+                parts.append(f"In the person's checkout, {left_out(missing)}. If the request depends on them, say so "
+                             f"and ask the person to commit them rather than working from the old versions.")
+            ahead = _run(["git", "rev-list", "--count", f"{orig_br}..HEAD"], 10)[1].strip()
+            if ahead.isdigit() and int(ahead):
+                parts.append(f"{branch} has {ahead} commit(s) that {orig_br} doesn't, left by earlier work in this "
+                             f"conversation: they are merged with yours, so carry on from them.")
         if status:
             parts.append("\n".join(status[:30]) + (f"\n[... {len(status) - 30} more]" if len(status) > 30 else ""))
         log = _run(["git", "log", "--oneline", "-8"], 10)[1].strip()

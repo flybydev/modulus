@@ -127,6 +127,21 @@ class RunRecord:
             remove_worktree(wt)
         self.store.delete(self.name)
 
+    def own_worktree(self, path: str) -> None:
+        """This run works in the worktree at `path` now: removing the run that left it must not remove the folder."""
+        prefix = self.name.rpartition("/")[0]
+        for name in self.store.list(prefix + "/" if prefix else ""):
+            entry = self.store.get(name) if name != self.name and name.endswith(".json") else None
+            try:
+                data = json.loads(entry.data.decode("utf-8")) if entry else None
+            except ValueError:
+                continue
+            if not isinstance(data, dict):
+                continue
+            left = data.get("worktree")
+            if isinstance(left, dict) and left.get("path") == path:
+                RunRecord(name, data, self.store).set(worktree={k: v for k, v in left.items() if k != "path"})
+
     def finish(self, output: str | None, cost: float, trace: list[dict[str, Any]], keep: bool = True) -> None:
         """Done: kept as history with its answer, cost and trace (the checkpoints aren't needed any more), or removed."""
         if not keep:
@@ -198,6 +213,25 @@ class RunStore:
         record = RunRecord(f"{self.prefix}{run_id}.json", data, self.store)
         record.save()
         return record
+
+    def carry_worktree(self, record: RunRecord) -> None:
+        """
+        Give a new run the git worktree or branch its session's last unmerged request left (stopped, failed,
+        cut off by a restart, or given up), so it carries on there instead of starting from HEAD.
+        """
+        from modulus.core.worktree import has_work
+        session = record.data.get("session_id")
+        if not session:
+            return
+        for earlier in self.list():
+            if earlier.id == record.id or earlier.data.get("session_id") != session:
+                continue
+            left = earlier.data.get("worktree") or earlier.data.get("kept_branch")
+            if earlier.status in ("running", "waiting"):
+                return
+            if isinstance(left, dict) and has_work(left):
+                record.set(worktree={**left, "carried": True})
+                return
 
     def prune(self, now: float | None = None) -> None:
         """Forget old runs: unfinished ones past KEEP_DAYS or beyond the newest KEEP_RUNS, finished ones beyond keep_finished."""

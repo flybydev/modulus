@@ -1,7 +1,7 @@
 [flow]
 description = "Answer questions about the code, or change it: a cheap agent picks who handles each request, and changes are tested"
 start = "rules"
-# How many times the lead agent is sent back when the tests fail after its change
+# How many times the lead agent is sent back when the tests fail after its change, before asking you whether to go on
 max_rounds = 3
 on_max_rounds = "give_up"
 # The most one request may cost, in dollars, across every agent in it
@@ -152,7 +152,17 @@ next = [
 type = "template"
 template = "{input.answer}"
 
-# The tests still fail after max_rounds: the lead's last summary, what's still failing, and the branch keeping the work
+# The tests still fail after max_rounds: asks whether to keep fixing, leave the failures as known issues, or stop.
+# With nobody to ask it stops, with the lead's last summary, what's still failing, and the branch keeping the work
 [node.give_up]
 type = "function"
 function = "functions/code.give_up"
+next = [
+    { to = "lead", if = { json = "verdict", value = "continue" } },
+    { to = "check", if = { json = "verdict", value = "known" } },
+    { to = "stopped", else = true },
+]
+
+[node.stopped]
+type = "template"
+template = "{input.answer}"

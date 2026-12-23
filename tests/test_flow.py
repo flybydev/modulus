@@ -950,3 +950,41 @@ def test_flow_token_totals():
     assert totals == {"input": 500, "output": 50, "cached_input": 0, "cache_write": 0, "context_used": 250, "context": 8192}
     totals_no_ctx = token_totals([{"input_tokens": 10, "output_tokens": 5}], object())
     assert totals_no_ctx == {"input": 10, "output": 5, "cached_input": 0, "cache_write": 0, "context_used": 10, "context": None}
+
+
+def test_an_on_max_rounds_step_can_grant_more_rounds():
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from modulus.core.nodes import NodeType, NodeTypes
+
+    ran = []
+
+    def work(text, cfg, ctx):
+        ran.append("work")
+        return "good" if len(ran) >= 5 else "bad"
+
+    def limit(text, cfg, ctx):
+        ran.append("limit")
+        ctx.more_rounds()
+        return "again"
+    types = NodeTypes()
+    for name, fn in {"work": work, "limit": limit, "same": lambda text, cfg, ctx: text}.items():
+        types.types[name] = NodeType(name=name, folder=Path("."), _module=SimpleNamespace(run=fn))
+    config = TomlParser().parse_flow_text("f", """
+[flow]
+start = "a"
+max_rounds = 2
+on_max_rounds = "limit"
+[node.a]
+type = "work"
+next = ["b"]
+[node.b]
+type = "same"
+next = [{ to = "a", if = { contains = "bad" } }, { to = "@exit", else = true }]
+[node.limit]
+type = "limit"
+next = ["a"]
+""")
+    assert Flow(config, {}, node_types=types).run("go").output == "good"
+    assert ran == ["work", "work", "limit", "work", "work"], ran

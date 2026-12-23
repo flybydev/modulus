@@ -196,7 +196,7 @@ class Flow:
         def _execute() -> FlowResult:
             # A flow run as a node gets a worktree too, unless the flow running it already works in one
             if self.config.isolation == "worktree" and (depth == 0 or workspace is not None or not in_flow_worktree()):
-                with _flow_worktree(self.name, checkpoint=checkpoint):
+                with _flow_worktree(self.name, checkpoint=checkpoint, on_event=on_event):
                     return self._run_impl(input_text, session_id=session_id, query=query,
                                           on_event=on_event, cancel=cancel, depth=depth,
                                           checkpoint=checkpoint, budget=budget, max_cost=max_cost)
@@ -241,6 +241,8 @@ class Flow:
         final: dict[str, tuple[Agent, str, bool, list, dict[str, Any]]] = {}
 
         gave_up = []
+        # Steps that called ctx.more_rounds(): each allows every loop max_rounds more
+        extra: list[str] = []
         if checkpoint is not None:
             saved = checkpoint.load()
             if saved and saved.get("done"):
@@ -250,7 +252,7 @@ class Flow:
                     budget.charge(prior_cost)
                 return FlowResult(saved.get("output", ""), saved.get("trace", []))
             if saved:
-                pending, last_output, runs, loop_counts, results, trace, final, gave_up = self._restore(saved)
+                pending, last_output, runs, loop_counts, results, trace, final, gave_up, extra = self._restore(saved)
                 prior_cost = sum(float(entry.get("cost") or 0.0) for entry in trace)
                 if prior_cost:
                     budget.charge(prior_cost)
@@ -258,7 +260,7 @@ class Flow:
 
         def deliver(name: str, targets: list[str], text: str, entry: dict[str, Any], error: bool = False) -> list[str]:
             delivered = []
-            max_rounds = self.config.max_rounds
+            max_rounds = self.config.max_rounds * (1 + len(extra))
             for target in targets:
                 if target not in self.config.steps:
                     continue
@@ -281,13 +283,17 @@ class Flow:
                 if is_loop:
                     loop_counts[(name, target)] = count + 1
                     invariant(
-                        loop_counts[(name, target)] < self.config.max_rounds,
+                        loop_counts[(name, target)] < self.config.max_rounds * (1 + len(extra)),
                         "flow loop edge exceeded max_rounds",
-                        lambda name=name, target=target: f"({name} -> {target}) of flow '{self.name}' (max_rounds={self.config.max_rounds})",
+                        lambda name=name, target=target: f"({name} -> {target}) of flow '{self.name}' (max_rounds={self.config.max_rounds}, extra={extra})",
                     )
                 pending.setdefault(target, []).append(Arrival(name, text, error))
                 delivered.append(target)
             return delivered
+
+        def more_rounds(name: str) -> None:
+            extra.append(name)
+            gave_up.clear()
 
         # Progress events can come from steps running at the same time: one at a time to whoever watches
         emit_lock = threading.Lock()
@@ -350,7 +356,7 @@ class Flow:
                             else:
                                 with self._replaying(checkpoint, name, where["round"]):
                                     reply = self._run_node(step, input_text, inbox, last_output, session_id, emit_one,
-                                                           where, cancel)
+                                                           where, cancel, lambda: more_rounds(name))
                             break
                         except Stopped:
                             failure = Stopped()
@@ -492,7 +498,7 @@ class Flow:
         steps_run = 0
         while pending and steps_run < MAX_STEP_RUNS:
             if checkpoint is not None:
-                checkpoint.save(self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up))
+                checkpoint.save(self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up, extra))
             if cancel is not None and cancel.is_set():
                 raise FlowError(f"Stopped before step '{self._next_ready(pending)}' of flow '{self.name}'",
                                 self.name, None, trace, stopped=True)
@@ -584,7 +590,7 @@ class Flow:
 
                     if checkpoint is not None:
                         checkpoint.save(
-                            self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up)
+                            self._state(pending, last_output, runs, loop_counts, results, trace, final, gave_up, extra)
                         )
                     if abandoned:
                         names_str = ", ".join(abandoned)
@@ -668,7 +674,7 @@ class Flow:
         return result
 
     @staticmethod
-    def _state(pending, last_output, runs, loop_counts, results, trace, final, gave_up) -> dict[str, Any]:
+    def _state(pending, last_output, runs, loop_counts, results, trace, final, gave_up, extra) -> dict[str, Any]:
         """Everything run() needs to carry on, as JSON."""
         return {
             "done": False,
@@ -676,6 +682,7 @@ class Flow:
             "last_output": last_output, "runs": runs,
             "loop_counts": [[a, b, n] for (a, b), n in loop_counts.items()],
             "results": results, "trace": trace, "gave_up": gave_up,
+            "extra_rounds": extra,
             "final": {name: {"agent": agent.name, "output": output, "answered": answered,
                              "tool_calls": [vars(c) for c in calls],
                              "entry": next((i for i, e in enumerate(trace) if e is entry), None)}
@@ -697,7 +704,7 @@ class Flow:
                                trace[index])
         return (pending, dict(saved.get("last_output", {})), dict(saved.get("runs", {})),
                 {(a, b): n for a, b, n in saved.get("loop_counts", [])}, [tuple(r) for r in saved.get("results", [])],
-                trace, final, list(saved.get("gave_up", [])))
+                trace, final, list(saved.get("gave_up", [])), list(saved.get("extra_rounds", [])))
 
     def _run_subflow(self, step: StepConfig, input_text: str, inbox: list[Arrival], outputs: dict[str, str],
                      session_id: str | None, query: str, emit, cancel: threading.Event | None,
@@ -791,7 +798,8 @@ class Flow:
         return replaying(f"node-{digest}", record.data.get("wait_answers") or {})
 
     def _run_node(self, step: StepConfig, input_text: str, inbox: list[Arrival], outputs: dict[str, str],
-                  session_id: str | None, emit, where, cancel: threading.Event | None = None) -> str:
+                  session_id: str | None, emit, where, cancel: threading.Event | None = None,
+                  more_rounds: Callable[[], None] = lambda: None) -> str:
         node_type = self.node_types.get(step.type)
         if node_type is None:
             raise NodeError(f"there's no node type '{step.type}'")
@@ -800,6 +808,7 @@ class Flow:
             inputs=[(a.source, a.text) for a in inbox], outputs=dict(outputs), session_id=session_id,
             root=self.root, vars=self.vars, timeout=step.timeout, emit=lambda event: emit({**event, **where}),
             input=self._node_input(inbox), cancel=cancel, reply_to=current_reply_to(),
+            more_rounds=more_rounds,
         )
         if step.timeout is None:
             return node_type.run(ctx.input, step.params, ctx)
