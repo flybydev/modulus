@@ -999,6 +999,42 @@ def _known() -> set[str]:
 
 
 def check(text: str, ctx) -> str:
+    """The check step (see _check); what it found is kept for the answer's evidence (see _evidence)."""
+    reported = _check(text, ctx)
+    try:
+        data = json.loads(reported)
+    except ValueError:
+        return reported
+    if isinstance(data, dict) and data.get("passed"):
+        what = data.get("summary") or ""
+        _baseline.setdefault(workspace(), {})["evidence"] = (f"`{data['command']}`: {what}" if data.get("command")
+                                                             else what)
+    return reported
+
+
+def _evidence(since: str) -> str:
+    """
+    What a change provably did, for the end of the answer: the last check's command and result, and each changed
+    file with its added and removed lines, from git rather than from what the agent said it did.
+    """
+    lines = []
+    checked = _baseline.get(workspace(), {}).get("evidence")
+    if checked:
+        lines.append(f"Checked: {checked}")
+    stats = _run(["git", "diff", "--numstat", f"{since}..HEAD"], 30)[1].splitlines()
+    files = []
+    for row in stats:
+        parts = row.split("\t")
+        if len(parts) == 3:
+            added, removed, name = parts
+            files.append(f"{name} (+{added} -{removed})" if added != "-" else f"{name} (binary)")
+    if files:
+        more = f" and {len(files) - 12} more" if len(files) > 12 else ""
+        lines.append(f"Changed: {', '.join(files[:12])}{more}")
+    return "\n".join(lines)
+
+
+def _check(text: str, ctx) -> str:
     """
     After a change: run the tests if any file changed, and compare with the baseline. JSON with "passed": true
     when nothing fails that didn't fail before (or nothing changed), and what failed otherwise.
@@ -1445,6 +1481,7 @@ def merge(text: str, ctx) -> str:
                                "branch": branch, "reason": said})
         _hand_over(held, caches, orig_ws)
         return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{said}" if answer else said})
+    evidence = _evidence(base or orig_br)
     ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged, base=base)
     if not ok:
         return json.dumps({
@@ -1458,6 +1495,8 @@ def merge(text: str, ctx) -> str:
         })
     _hand_over(held, caches, orig_ws)
     merged_line = msg if msg.startswith("Applied") else f"Merged {branch} into {orig_br}."
+    if evidence:
+        merged_line += f"\n{evidence}"
     merged_answer = f"{answer}\n\n{merged_line}" if answer else merged_line
     return json.dumps({"verdict": "merged", "answer": merged_answer})
 

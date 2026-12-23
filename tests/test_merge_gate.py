@@ -547,3 +547,15 @@ def test_with_no_one_to_approve_a_change_stays_on_its_branch(gated, repo, monkey
                     ).run("@task add more", session_id="s")
     assert _on_origin(repo, "pkg/more.py") is None and len(_flow_branches(repo)) == 1
     assert "not merged" in result.output
+
+
+def test_the_answer_ends_with_what_was_checked_and_changed(gated, repo):
+    script, _ = gated
+    result = script(code=[tool_call("read_file", path="pkg/calc.py"),
+                          tool_call("edit_file", path="pkg/calc.py", old="a - b", new="a + b"), "Fixed add"],
+                    code_review=["No problems found\n\nROUTE: approved"], code_commit=["Fix add"]
+                    ).run("@task fix add", session_id="s")
+    out = result.output
+    assert "Checked:" in out and "passed" in out.split("Checked:", 1)[1].splitlines()[0]
+    changed = out.split("Changed:", 1)[1].splitlines()[0]
+    assert "pkg/calc.py (+1 -1)" in changed
