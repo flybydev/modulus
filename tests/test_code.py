@@ -970,14 +970,22 @@ def test_an_image_from_a_tool_reaches_each_provider_in_its_own_format():
 @pytest.mark.skipif(sys.platform != "darwin" or not __import__("shutil").which("sandbox-exec"),
                     reason="sandbox-exec is macOS's")
 def test_with_the_sandbox_on_commands_write_only_in_the_workspace(repo, tmp_path, monkeypatch):
+    from code_tools import state
+
     run = code("run_command")
-    monkeypatch.setitem(run.__globals__, "_var", lambda name, **kw: "on" if name == "SANDBOX" else None)
+    sandbox = lambda name, **kw: "on" if name == "SANDBOX" else None  # noqa: E731
+    monkeypatch.setitem(run.__globals__, "_var", sandbox)
+    monkeypatch.setattr(state, "_var", sandbox)
     outside = Path.home() / f".modulus-sandbox-test-{os.getpid()}"
-    with asking(lambda question, choices: "yes"):
-        assert run("touch inside.txt").startswith("exit code 0")
-        blocked = run(f"touch {outside}")
-    assert (repo / "inside.txt").exists()
-    assert not blocked.startswith("exit code 0") and not outside.exists()
+    try:
+        with asking(lambda question, choices: "yes"):
+            assert run("touch inside.txt").startswith("exit code 0")
+            blocked = run(f"touch {outside}")
+        assert (repo / "inside.txt").exists()
+        assert not blocked.startswith("exit code 0") and not outside.exists()
+    finally:
+        # A sandbox that didn't hold must not leave a file in the person's home
+        outside.unlink(missing_ok=True)
 
 
 def test_commits_name_modulus_as_co_author_not_author(repo):
@@ -1843,3 +1851,37 @@ def test_starting_a_background_job_on_a_busy_machine_says_so(repo, monkeypatch):
     assert "2 of your background commands are running" in busy
     for pid in re.findall(r"Started (p\d+)", calm + busy):
         code("stop_process")(pid)
+
+
+@pytest.mark.parametrize("command, network, asks", [
+    ("mkdir build && touch build/x", "on", False),
+    ("make -j8", "on", False),
+    ("rm -rf build", "on", True),                       # destructive: still asks
+    ("ssh gpu 'ls'", "on", True),                       # runs on another machine
+    ("curl -X POST https://example.com/hook", "on", True),
+    ("curl -s https://example.com/data.json", "off", False),   # no network in the sandbox: harmless
+    ("git push origin main", "off", True),
+])
+def test_with_the_sandbox_on_only_commands_it_cant_contain_ask(repo, monkeypatch, command, network, asks):
+    from code_tools import shell, state
+
+    settings = {"SANDBOX": "on", "SANDBOX_NETWORK": network}
+    monkeypatch.setattr(state, "_var", lambda name: settings.get(name))
+    monkeypatch.setattr(shell, "_var", lambda name: settings.get(name))
+    asked = []
+    with asking(lambda q, c: asked.append(q) or "no"):
+        shell._sandbox_or_approve(command)
+    assert bool(asked) is asks
+
+
+def test_the_sandbox_can_cut_the_network_but_keeps_localhost(repo, monkeypatch):
+    from code_tools import state
+
+    monkeypatch.setattr(state.shutil, "which", lambda name: "/usr/bin/" + name)
+    for platform, needle in (("darwin", "(deny network-outbound"), ("linux", "--unshare-net")):
+        monkeypatch.setattr(state.sys, "platform", platform)
+        cut = " ".join(state.sandboxed("ls", repo, sandbox=True, network=False))
+        assert needle in cut
+        assert needle not in " ".join(state.sandboxed("ls", repo, sandbox=True, network=True))
+    monkeypatch.setattr(state.sys, "platform", "darwin")
+    assert 'localhost' in " ".join(state.sandboxed("ls", repo, sandbox=True, network=False))

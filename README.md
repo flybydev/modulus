@@ -277,7 +277,7 @@ The coder can read anything in the workspace and change files freely when the wo
   A pattern without `*` covers the command and the command with more arguments. A deny rule wins over everything, including the commands that would run without asking.
 - **Dangerous commands always ask.** Built-in checks catch destructive commands (`rm -rf /`, deleting `.git` or the workspace, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout .`, `find . -delete`, `dd` to `/dev/`, `mkfs`, `curl ... | sh`, fork bombs, and similar). These always force a one-time `yes`/`no` confirmation with a warning, even when the command is allowed in `permissions.toml` or for the session.
 - **The web, carefully.** `web_search` and `web_fetch` ask before reaching out (`web_fetch` once per site), and `web_fetch` never reads addresses on your machine or private network, even through a redirect. `WEB_FETCH = "allow"` stops asking, `"off"` turns it off.
-- **A sandbox, if you want one.** With `SANDBOX = "on"`, commands run inside the operating system's sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), able to write only in the workspace and temporary folders.
+- **A sandbox, if you want one.** With `SANDBOX = "on"`, commands run inside the operating system's sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), able to write only in the workspace and temporary folders, and they run without asking: the sandbox contains them. Commands it can't contain still ask: dangerous or destructive ones, and ones that act on another machine (`ssh`, `scp`, `rsync`, `git push`, `docker`, `gh`, cloud CLIs, and network tools like `curl`). `SANDBOX_NETWORK = "off"` also cuts sandboxed commands off from other machines (localhost still works), and then network tools run without asking too.
 - **Undo and rewind.** `/undo` puts back what the last request changed; `/rewind` goes several requests back (the last 50 are kept) and asks before overwriting a file you changed yourself since.
 
 These are guardrails against mistakes, not a security boundary: tests run whatever code the workspace holds. Work on code you trust, or turn the sandbox on, or run Modulus in a container.
@@ -317,7 +317,8 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 | `CHECK_COMMANDS` | Static-check commands run before tests on changed files (empty: detected from project configs such as `ruff`, `pyright`, `mypy`, `tsc`, `eslint`; `CODE_CHECK_COMMANDS` overrides it). |
 | `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests and docs not counted; `0` never), and how many times per request (1). |
 | `WEB_FETCH` | `ask` (once per site), `allow` or `off`. |
-| `SANDBOX` | `on` to run commands in the operating system's sandbox. |
+| `SANDBOX` | `on` to run commands in the operating system's sandbox, without asking about the ones it contains. |
+| `SANDBOX_NETWORK` | `off` to keep sandboxed commands from reaching other machines (default `on`). |
 | `COMMIT_COAUTHOR` | The co-author added to its commits (default `Modulus <modulus@flybyrobotics.com>`; `""` for none). |
 
 `CODE_WORKSPACE` in the environment points it at a folder other than the one you're in.

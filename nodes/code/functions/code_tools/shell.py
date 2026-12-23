@@ -34,6 +34,8 @@ from code_tools.state import (
     _var,
     output_file,
     run_process,
+    sandbox_network,
+    sandbox_on,
     sandboxed,
     with_coauthor,
     workspace,
@@ -1122,6 +1124,46 @@ def _is_git_root(folder: Path) -> bool:
     return (folder / ".git").exists()
 
 
+# Programs whose effects land on other machines, which no local sandbox contains: they ask even with SANDBOX on
+REMOTE_PROGRAMS = {"ssh", "scp", "sftp", "rsync", "docker", "podman", "kubectl", "helm", "gh", "aws", "gcloud", "az",
+                   "terraform", "heroku", "fly", "flyctl", "vercel", "netlify", "twine"}
+# Programs that only talk to the network: harmless when the sandbox has no network, else they ask
+NETWORK_PROGRAMS = {"curl", "wget", "http", "https", "nc", "ncat", "telnet", "ftp"}
+
+
+def _sandbox_contains(command: str) -> bool:
+    """
+    Whether SANDBOX can contain a command, so it needn't ask: it writes only in the workspace (a worktree, undone
+    with git or /undo) and temporary folders; it isn't dangerous or destructive; and it doesn't act on another
+    machine (ssh, git push, docker, a cloud CLI, or a network tool while the sandbox has network).
+    """
+    if dangerous_reason(command) or destructive_reason(command):
+        return False
+    offline = not sandbox_network()
+    for (program, *args), host in _inner_commands(command):
+        name = os.path.basename(program)
+        if host or name in REMOTE_PROGRAMS:
+            return False
+        if name == "git" and args and args[0] in ("push", "send-email", "remote"):
+            return False
+        if name in ("npm", "pnpm", "yarn", "cargo", "poetry", "uv") and "publish" in args:
+            return False
+        if name in NETWORK_PROGRAMS and not offline:
+            return False
+    return True
+
+
+def _sandbox_or_approve(command: str) -> str | None:
+    """None when a command may run: the sandbox contains it, or CODE_APPROVALS allows it, or the person (or the
+    classifier) approved it; else why not."""
+    if sandbox_on() and _sandbox_contains(command):
+        return None
+    policy = _code_approvals()
+    if policy == "allow":
+        return None
+    return _approve(command, force_classifier=(policy == "classifier"))
+
+
 def _approve(command: str, force_classifier: bool = False) -> str | None:
     """
     Ask the person to approve a command. Returns None when approved, else what to tell the agent. The options
@@ -1248,18 +1290,16 @@ def run_command(command: Annotated[str, "The command line"],
     if workaround:
         raise ValueError(f"not run: {workaround}")
     if not command_is_safe(command):
-        policy = _code_approvals()
-        if policy != "allow":
-            refused = _approve(command, force_classifier=(policy == "classifier"))
-            if refused:
-                raise ValueError(refused)
+        refused = _sandbox_or_approve(command)
+        if refused:
+            raise ValueError(refused)
     command = with_coauthor(command)
     if background:
         return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown)
     seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
     scanned = rewind.before_command()
     try:
-        use_sandbox = (_var("SANDBOX") or "off").lower() in ("on", "true", "yes")
+        use_sandbox = sandbox_on()
         code, output = run_process(command, workspace(), seconds, _stop_flag(), sandbox=use_sandbox,
                                    quiet=_quiet_limit())
     except StillRunning as e:
