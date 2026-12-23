@@ -11,6 +11,7 @@ The provider / LLM / embedding / memory functions take one agent's blocks (Proje
 import hashlib
 import importlib.util
 import os
+import re
 import sys
 from collections.abc import Iterable
 from pathlib import Path
@@ -283,12 +284,29 @@ def ollama_servers(project, agent_names: Iterable[str]) -> list[tuple[Any, set[s
 # Prompts, tools, agents and flows
 # ----------------------------
 
-def load_prompt(value: str) -> str:
-    """Inline prompt text, or the contents of the file after @file:."""
-    if value.startswith("@file:"):
-        with open(value[len("@file:"):], encoding="utf-8") as f:
-            return f.read()
-    return value
+def model_family(model: str | None) -> str:
+    """The family a model belongs to, from the letters its name starts with: claude, gemini, gpt, qwen, llama."""
+    name = (model or "").lower().rsplit("/", 1)[-1]
+    match = re.match(r"[a-z]+", name)
+    return match.group(0) if match else ""
+
+
+def load_prompt(value: str, model: str | None = None) -> str:
+    """
+    Inline prompt text, or the contents of the file after @file:. A file next to it named for the model's family
+    (prompts/code.gemini.prompt beside prompts/code.prompt) is added at the end: models differ in what they need
+    to be told, and an addendum keeps one prompt to maintain instead of a copy per model.
+    """
+    if not value.startswith("@file:"):
+        return value
+    path = Path(value[len("@file:"):])
+    text = path.read_text(encoding="utf-8")
+    family = model_family(model)
+    if family:
+        addendum = path.with_name(f"{path.stem}.{family}{path.suffix}")
+        if addendum.is_file():
+            text = text.rstrip("\n") + "\n\n" + addendum.read_text(encoding="utf-8")
+    return text
 
 
 # Loaded function files: real path -> (modification time, module)
@@ -418,7 +436,7 @@ def build_agent(name: str, config_data: dict[str, Any], reuse_memories: dict[str
     if llm is None:
         raise ValueError(f"Agent '{name}' uses LLM '{agent_config.llm}', which isn't defined in its file")
     agent = Agent(
-        name, llm, load_prompt(agent_config.prompt),
+        name, llm, load_prompt(agent_config.prompt, model=llm.get_model() if hasattr(llm, "get_model") else None),
         tools=_agent_tools(agent_config.tools, tools),
         max_iter=agent_config.params.get("max_tool_iterations", DEFAULT_MAX_ITER),
         memories=[memories[m] for m in agent_config.memory],

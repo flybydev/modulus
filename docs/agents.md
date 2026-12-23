@@ -42,7 +42,7 @@ Tool errors (bad arguments, an unknown tool, an exception) go back to the model 
 
 | Setting | |
 | --- | --- |
-| `prompt` | The system prompt, inline or `"@file:prompts/<name>.prompt"`. |
+| `prompt` | The system prompt, inline or `"@file:prompts/<name>.prompt"`. A file beside it named for the model's family, like `prompts/<name>.gemini.prompt` (or `.claude`, `.gpt`, `.qwen`, `.llama`: the letters the model's name starts with), is added at the end when the agent runs on that family, so one prompt carries what particular models need to be told. |
 | `llm` | The `[llm.<name>]` block it uses. |
 | `tools`, `memory` | The tool and memory blocks it uses. A tool name can be an MCP block, which brings all of the server's tools. |
 | `description` | One line, shown in the editor's library. |

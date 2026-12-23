@@ -364,3 +364,19 @@ def test_home_profile_per_tier_base_url_keeps_hosted_tiers_on_their_own_address(
             else:
                 assert "base_url" not in provider.params, f"{name}.{pname} kept a base_url: {provider.params!r}"
     assert seen == {"VLLMProvider", "OpenAIProvider"}
+
+
+def test_a_prompt_gets_its_model_familys_addendum(tmp_path, monkeypatch):
+    from modulus.core.build import load_prompt, model_family
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "prompts").mkdir()
+    (tmp_path / "prompts/code.prompt").write_text("You change code.\n")
+    (tmp_path / "prompts/code.gemini.prompt").write_text("Read a file before you edit it.\n")
+    assert model_family("gemini-4-neon") == "gemini" and model_family("claude-opus-5-6") == "claude"
+    assert model_family("qwen4-35b-a3b") == "qwen" and model_family("gpt-5.2") == "gpt"
+    assert model_family("models/llama-4:70b") == "llama"
+    with_addendum = load_prompt("@file:prompts/code.prompt", model="gemini-4-neon")
+    assert with_addendum.startswith("You change code.") and with_addendum.rstrip().endswith("before you edit it.")
+    assert load_prompt("@file:prompts/code.prompt", model="claude-opus-5-6") == "You change code.\n"
+    assert load_prompt("Inline prompt", model="gemini-4-neon") == "Inline prompt"
