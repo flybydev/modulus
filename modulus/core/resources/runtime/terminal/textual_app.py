@@ -412,6 +412,9 @@ class ModulusTerminalApp(App[bool]):
         self.chat.banner()
         self.chat._restore_tasks()
         self._start_session_bus()
+        # Every task listens for Claude Code sessions from the start (CLAUDE_LISTEN), not only once it has run
+        for task in list(self.chat.tasks.tasks.values()):
+            self.chat._ensure_task_inbox(task)
         self._refresh_bottom()
         self.set_interval(0.08, self._tick)
         if self.chat.first_message:

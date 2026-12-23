@@ -55,13 +55,18 @@ modulus start "the task" --profile <name>   # start a chat with no terminal: pri
 modulus -m "the task" --profile <name>      # or start one in a terminal pane you can see, with its first message
 modulus stop <session>                      # end it (running requests are paused; --resume carries them on)
 modulus mcp                                 # the same as MCP tools over stdio (claude mcp add modulus -- modulus mcp)
-modulus events --list                       # live sessions as JSON lines: session_id, deployment (flow), folder, pid, tasks
+modulus events --list                       # live sessions as JSON lines: session_id, deployment (flow), folder, pid, tasks (each with its claude_address)
 modulus events <session> -o events.jsonl    # stream its events as JSON lines until it ends (run in the background)
 modulus answer <session>                    # the pending questions, as JSON lines
 modulus answer <session> <question-id> 1    # answer one by id: a choice's number, a choice, or your own words
 modulus send <session> "text"               # a message as the person's own; it never answers an open question
 modulus send <session> "/budget off"        # a chat command, at once even while a request runs
 ```
+
+A Claude Code session can also talk to a Modulus task directly: each task of a live chat listens on a
+`claude_address` (`uds:...sock`, in `modulus events --list`). Send a message to that address with your own
+cross-session messaging, and the task wakes and can reply to you the same way (experimental; `CLAUDE_LISTEN =
+"off"` turns it off).
 
 The session can be an id prefix, or left out of `modulus events` when only one is live or only one was started in this folder. Event lines
 have a `type`:

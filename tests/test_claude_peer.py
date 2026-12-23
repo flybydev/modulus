@@ -534,3 +534,34 @@ def test_tools_refuse_without_a_person_or_a_task(code_tools, fake_claude_dirs):
     assert "No live Claude Code sessions" in code_tools.list_claude_sessions()
     assert "no live Claude session matching" in code_tools.send_to_claude("nobody", "hi")
     assert code_tools.send_to_claude("x", " ") == "Error: message text cannot be empty."
+
+
+def test_a_chat_listens_for_claude_sessions_by_default_and_the_toggle_turns_it_off(monkeypatch, short_dir):
+    import asyncio
+
+    from tests.test_textual_ui import ModulusTerminalApp, _make_demo_chat
+
+    monkeypatch.delenv("MODULUS_CLAUDE_LISTEN", raising=False)
+
+    async def run(setting):
+        chat = _make_demo_chat(100, 30)
+        monkeypatch.setattr(chat, "_deployment_var", lambda name: setting if name == "CLAUDE_LISTEN" else None)
+        woken: list[str] = []
+        monkeypatch.setattr(chat, "_deliver_automatic", lambda task, text: woken.append(text))
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.1)
+            task = chat.tasks.current
+            address = chat.claude_address(task)
+            listed = chat._session_bus_tasks()
+            if address:
+                frame = cp.build_frame("hello modulus", from_address="uds:/tmp/cc-socks/4242.sock")
+                cp.send_frame(address[len("uds:"):], frame)
+                assert _wait(lambda: len(woken) == 1)
+                assert woken[0].startswith("[automatic] message from Claude Code session") and "hello modulus" in woken[0]
+            return address, listed
+
+    address, listed = asyncio.run(run(None))
+    assert address and address.startswith("uds:") and listed[0]["claude_address"] == address
+    address, listed = asyncio.run(run("off"))
+    assert address is None and "claude_address" not in listed[0]

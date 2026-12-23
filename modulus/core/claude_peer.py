@@ -541,3 +541,74 @@ __all__ = [
     "send_frame",
     "send_message",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Listening on a task's inbox: a chat does it for every task by default (CLAUDE_LISTEN), the agent's
+# listen_for_claude tool when that's off. One listener per inbox, shared by both.
+# ---------------------------------------------------------------------------
+
+_inbox_listeners: dict[int, dict[str, Any]] = {}
+_inbox_lock = threading.Lock()
+
+
+def inbox_listener(inbox: Any) -> dict[str, Any] | None:
+    """The running listener of a task's inbox: {"listener", "name", "senders", "unregister"}, or None."""
+    with _inbox_lock:
+        entry = _inbox_listeners.get(id(inbox))
+    if entry is not None and not entry["listener"].running:
+        return None
+    return entry
+
+
+def listen_on_inbox(inbox: Any, name: str) -> dict[str, Any]:
+    """
+    Listen for Claude Code sessions for one task: each message wakes the task through its inbox as an automatic
+    message (marked as from a Claude session, not the person), and its sender may then be replied to without
+    asking. Shows in /watchers; stopping the watcher, /new or quitting ends it. Raises ClaudePeerError or OSError.
+    """
+    found = inbox_listener(inbox)
+    if found is not None:
+        return found
+    gen_ref: list[int] = []
+    senders: set[str] = set()
+
+    def on_message(msg: ClaudePeerMessage) -> None:
+        if msg.sender.startswith("uds:"):
+            senders.add(os.path.realpath(msg.sender[4:]))
+        inbox.deliver(format_incoming(msg), generation=gen_ref[0] if gen_ref else None)
+
+    listener = ClaudePeerListener(on_message)
+    listener.start()
+
+    def label() -> str:
+        return f"Claude peer listener {listener.address} ({listener.received} received)"
+
+    def cancel() -> None:
+        listener.stop()
+        with _inbox_lock:
+            if _inbox_listeners.get(id(inbox), {}).get("listener") is listener:
+                _inbox_listeners.pop(id(inbox), None)
+
+    try:
+        unregister, gen = inbox.register(cancel, kind="claude_peer", label=label, meta={"address": listener.address})
+    except ValueError as exc:
+        listener.stop()
+        raise ClaudePeerError(str(exc)) from exc
+    gen_ref.append(gen)
+    entry = {"listener": listener, "name": name, "unregister": unregister, "senders": senders}
+    with _inbox_lock:
+        _inbox_listeners[id(inbox)] = entry
+    return entry
+
+
+def stop_on_inbox(inbox: Any) -> dict[str, Any] | None:
+    """Stop a task's listener; the entry it had, or None when it wasn't listening."""
+    entry = inbox_listener(inbox)
+    if entry is None:
+        return None
+    entry["listener"].stop()
+    entry["unregister"]()
+    with _inbox_lock:
+        _inbox_listeners.pop(id(inbox), None)
+    return entry

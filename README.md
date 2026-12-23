@@ -318,6 +318,7 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 | `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests and docs not counted; `0` never), and how many times per request (1). |
 | `WEB_FETCH` | `ask` (once per site), `allow` or `off`. |
 | `SANDBOX` | `on` to run commands in the operating system's sandbox, without asking about the ones it contains. |
+| `CLAUDE_LISTEN` | `off` to stop chats listening for messages from Claude Code sessions on this machine (default `on`; experimental). |
 | `MERGE_APPROVAL` | `ask` to see each change (its files and line counts) and approve it before it merges into your branch: `merge`, `keep it on its branch`, or say what to change. With no one to ask, the change stays on its branch. Default `off`. |
 | `SANDBOX_NETWORK` | `off` to keep sandboxed commands from reaching other machines (default `on`). |
 | `COMMIT_COAUTHOR` | The co-author added to its commits (default `Modulus <modulus@flybyrobotics.com>`; `""` for none). |

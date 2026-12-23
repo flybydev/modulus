@@ -79,6 +79,12 @@ def a_google_cloud_project(monkeypatch, tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def no_claude_listening(monkeypatch):
+    """Chats don't listen for Claude Code sessions in tests unless a test asks: each would open a socket."""
+    monkeypatch.setenv("MODULUS_CLAUDE_LISTEN", "off")
+
+
+@pytest.fixture(autouse=True)
 def no_model_retry_waits(monkeypatch):
     """Model errors aren't retried in tests unless a test asks for it: a retry waits seconds, and most tests that
     raise a provider error check what happens next (the fallback, the question, the failure)."""

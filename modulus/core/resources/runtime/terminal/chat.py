@@ -427,7 +427,35 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 max_auto_cost=max_cost,
                 on_change=self._save_session_tasks,
             )
+            self._listen_for_claude(task)
         return task.inbox
+
+    def _listen_for_claude(self, task: Task) -> None:
+        """
+        Let Claude Code sessions on this machine message the task (CLAUDE_LISTEN, on unless set to "off"): a
+        message wakes it, marked as from a Claude session rather than the person. Its address is in the
+        live-session list (modulus events --list), where a Claude session finds it.
+        """
+        setting = os.environ.get("MODULUS_CLAUDE_LISTEN") or self._deployment_var("CLAUDE_LISTEN") or "on"
+        if task.inbox is None or str(setting).lower() in ("off", "false", "no"):
+            return
+        from modulus.core import claude_peer
+
+        folder = os.path.basename(os.environ.get("MODULUS_CWD") or os.getcwd()) or "modulus"
+        name = f"Modulus {folder} #{task.id}" + (f" ({task.title})" if task.title else "")
+        try:
+            claude_peer.listen_on_inbox(task.inbox, name)
+        except (OSError, claude_peer.ClaudePeerError) as exc:
+            print(f"[modulus] warning: not listening for Claude sessions: {exc}", file=sys.stderr)
+            return
+        self._notify_session_bus_tasks()
+
+    def claude_address(self, task: Task) -> str | None:
+        """Where Claude sessions reach this task, while it listens."""
+        from modulus.core import claude_peer
+
+        entry = claude_peer.inbox_listener(task.inbox) if task.inbox is not None else None
+        return entry["listener"].address if entry is not None else None
 
     def _make_task_spawner(self, task: Task):
         return lambda prompt, title="": self.start_agent_task(prompt, title=title, parent_task_id=task.id)
@@ -537,7 +565,15 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
     def _session_bus_tasks(self) -> list[dict[str, Any]]:
         with self._input_lock:
-            return [{"id": t.id, "title": t.title} for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)]
+            tasks = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
+        out = []
+        for t in tasks:
+            entry: dict[str, Any] = {"id": t.id, "title": t.title}
+            address = self.claude_address(t)
+            if address:
+                entry["claude_address"] = address
+            out.append(entry)
+        return out
 
     def _attach_bus(self) -> Any:
         app = getattr(self, "_textual_app", None)

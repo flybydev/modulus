@@ -21,8 +21,6 @@ from . import state
 from .state import NoOneToAsk, ask_person
 
 # One listener per task inbox, keyed by id(inbox): the inbox is what a message wakes.
-_listeners: dict[int, dict[str, Any]] = {}
-_listeners_lock = threading.Lock()
 
 
 def _my_session() -> tuple[str, str]:
@@ -33,16 +31,11 @@ def _my_session() -> tuple[str, str]:
 
 
 def _my_listener() -> dict[str, Any] | None:
+    from modulus.core.claude_peer import inbox_listener
     from modulus.core.resources.inbox import current_inbox
 
     inbox = current_inbox()
-    if inbox is None:
-        return None
-    with _listeners_lock:
-        entry = _listeners.get(id(inbox))
-    if entry is not None and not entry["listener"].running:
-        return None
-    return entry
+    return inbox_listener(inbox) if inbox is not None else None
 
 
 def list_claude_sessions() -> str:
@@ -137,7 +130,7 @@ def listen_for_claude(
     task as an automatic message from a Claude session. Stop with stop_listening_for_claude,
     /watchers stop, or /new. Asks the person first; only in an interactive terminal session.
     """
-    from modulus.core.claude_peer import ClaudePeerError, ClaudePeerListener, format_incoming
+    from modulus.core.claude_peer import ClaudePeerError, listen_on_inbox
     from modulus.core.resources.inbox import NoInbox, require_inbox
 
     try:
@@ -158,39 +151,11 @@ def listen_for_claude(
     if (answer or "").strip().lower() not in ("yes", "y"):
         return "Cancelled: user declined to listen for Claude sessions."
 
-    gen_ref: list[int] = []
-
-    senders: set[str] = set()
-
-    def on_message(msg: Any) -> None:
-        if msg.sender.startswith("uds:"):
-            senders.add(_real(msg.sender[4:]))
-        inbox.deliver(format_incoming(msg), generation=gen_ref[0] if gen_ref else None)
-
-    listener = ClaudePeerListener(on_message)
     try:
-        listener.start()
+        entry = listen_on_inbox(inbox, shown)
     except (OSError, ClaudePeerError) as exc:
         return f"Error: could not listen: {exc}"
-
-    def label() -> str:
-        return f"Claude peer listener {listener.address} ({listener.received} received)"
-
-    def cancel() -> None:
-        listener.stop()
-        with _listeners_lock:
-            if _listeners.get(id(inbox), {}).get("listener") is listener:
-                _listeners.pop(id(inbox), None)
-
-    try:
-        unregister, gen = inbox.register(cancel, kind="claude_peer", label=label,
-                                         meta={"address": listener.address})
-    except ValueError as exc:
-        listener.stop()
-        return f"Error: {exc}"
-    gen_ref.append(gen)
-    with _listeners_lock:
-        _listeners[id(inbox)] = {"listener": listener, "name": shown, "unregister": unregister, "senders": senders}
+    listener = entry["listener"]
     return (f"Listening for Claude sessions at {listener.address} as \"{shown}\". A Claude session reaches this "
             f"task by sending to that address; messages you send with send_to_claude carry it too. "
             f"Stop with stop_listening_for_claude or /watchers stop.")
@@ -198,15 +163,11 @@ def listen_for_claude(
 
 def stop_listening_for_claude() -> str:
     """Stop listening for messages from Claude Code sessions in this task."""
-    mine = _my_listener()
-    if mine is None:
-        return "This task isn't listening for Claude sessions."
-    mine["listener"].stop()
-    mine["unregister"]()
+    from modulus.core.claude_peer import stop_on_inbox
     from modulus.core.resources.inbox import current_inbox
 
     inbox = current_inbox()
-    with _listeners_lock:
-        if inbox is not None:
-            _listeners.pop(id(inbox), None)
-    return f"Stopped listening at {mine['listener'].address} ({mine['listener'].received} messages received)."
+    entry = stop_on_inbox(inbox) if inbox is not None else None
+    if entry is None:
+        return "This task isn't listening for Claude sessions."
+    return f"Stopped listening at {entry['listener'].address} ({entry['listener'].received} messages received)."
