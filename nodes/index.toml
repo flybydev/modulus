@@ -6,4 +6,5 @@ source = "discord"
 [[pack]]
 name = "code"
 version = "0.2.0"
-source = "code"
+# Built from the installed Modulus's home template (modulus/core/code_pack.py), so it can't drift from it
+source = "modulus:code"

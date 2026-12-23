@@ -3,10 +3,10 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-The first-party code pack (nodes/code): Modulus's coding agent flow, installable into any project and
+The first-party code pack: Modulus's coding agent flow, installable into any project and
 run as a subflow on a repository the step names (`workspace = ...`), with an approvals setting for
-runs nobody watches. The pack is generated from the home template (scripts/sync_code_pack.py), so the
-two can't drift. Scripted models; a temporary git repository stands in for the product.
+runs nobody watches. The pack is built from the home template when it's installed (core/code_pack.py), so
+the two can't drift. Scripted models; a temporary git repository stands in for the product.
 """
 import subprocess
 import sys
@@ -22,7 +22,6 @@ from modulus.core.project import load_project
 from tests.fakes import ScriptedLLM, tool_call
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-PACK = REPO_ROOT / "nodes" / "code"
 # A command that isn't on the code tools' safe list, so it needs approval
 MAKE_FILE = f"{sys.executable} -c \"open('made.txt', 'w').write('made')\""
 
@@ -54,14 +53,20 @@ def _script(agents, **replies):
         agents[name].llm = agents[name].escalate_llm = ScriptedLLM(*responses)
 
 
-def test_the_pack_matches_the_home_templates_code_agent():
-    # scripts/sync_code_pack.py writes nodes/code from modulus/templates/home; running it changes nothing
-    result = subprocess.run([sys.executable, "scripts/sync_code_pack.py", "--check"], cwd=REPO_ROOT,
-                            capture_output=True, text=True)
-    assert result.returncode == 0, result.stdout + result.stderr
+def test_the_installed_pack_is_the_home_templates_code_agent(app_project):
+    # Installing it copies the template's files as they are, and pack.toml carries its [vars] defaults
+    from modulus.core import code_pack
+    from modulus.core.packs import read_pack_manifest
+
+    pack = app_project / "packs" / "code"
     template = Path(HOME_TEMPLATE)
-    for name in ("flows/code.toml", "agents/code.toml", "functions/code.py", "prompts/code.prompt"):
-        assert (PACK / name).read_text() == (template / name).read_text(), name
+    for name in ("flows/code.toml", "flows/coding.toml", "agents/code.toml", "functions/code.py",
+                 "functions/code_tools/git_flow.py", "functions/code_tools/impact.py", "prompts/code.prompt"):
+        assert (pack / name).read_bytes() == (template / name).read_bytes(), name
+    assert sorted(p.relative_to(pack) for p in pack.rglob("*") if p.is_file()) == sorted(code_pack.pack_files())
+    manifest = read_pack_manifest(pack)
+    assert manifest.name == "code" and manifest.version == code_pack.VERSION
+    assert 'MODEL_STRONG = "' in (pack / "pack.toml").read_text() and "[setup]" not in (pack / "pack.toml").read_text()
 
 
 def test_an_application_runs_the_code_flow_on_its_product(app_project, repo):

@@ -33,6 +33,8 @@ PACK_MANIFEST = "pack.toml"
 LOCK_FILE = "modulus.lock"
 INDEX_FILE = "index.toml"
 REGISTRY_ENV = "MODULUS_REGISTRY"
+# An index entry's source that names a pack built by the installed Modulus, not a folder (modulus:code)
+BUILTIN_SOURCE = "modulus:"
 
 _SEMVER_RE = re.compile(
     r"^(?P<major>0|[1-9]\d*)(?:\.(?P<minor>0|[1-9]\d*))?(?:\.(?P<patch>0|[1-9]\d*))?"
@@ -323,6 +325,13 @@ class LocalRegistry:
         return list(self._entries)
 
     def fetch(self, entry: IndexEntry, dest: Path) -> None:
+        if entry.source.startswith(BUILTIN_SOURCE):
+            # A pack built from the installed Modulus (the code agent, from the home template)
+            from modulus.core import code_pack
+            if entry.source[len(BUILTIN_SOURCE):] != code_pack.NAME:
+                raise PackError(f"Pack '{entry.name}': this Modulus has no built-in pack '{entry.source}'")
+            code_pack.write_pack(dest)
+            return
         src = (self.root / entry.source).resolve()
         if not src.is_dir():
             raise PackError(f"Pack '{entry.name}' {entry.version} source '{entry.source}' does not exist in {self.root}")

@@ -13,7 +13,6 @@ fi
 
 "$PYTHON" -m ruff check modulus tests scripts
 "$PYTHON" -m pyright
-"$PYTHON" scripts/sync_code_pack.py --check
 if [ -n "${CI:-}" ]; then
     HYPOTHESIS_PROFILE=ci "$PYTHON" -m pytest -q
 else

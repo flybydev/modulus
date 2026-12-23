@@ -8,7 +8,7 @@ flow (`type = "discord.interactions"`).
 | Pack | What it provides |
 | --- | --- |
 | [`discord`](discord/) | Slash commands and buttons over HTTP interactions, with questions and progress in a thread per run (trigger), answers posted in the thread (reply), thread tools. |
-| [`code`](code/) | Modulus's coding agent: `code.coding`, runnable as a node on any repository via `workspace`, and `code.code`, a terminal chat around it. |
+| [`code`](../modulus/templates/packs/code/README.md) | Modulus's coding agent: `code.coding`, runnable as a node on any repository via `workspace`, and `code.code`, a terminal chat around it. Built from the home template when it's installed (`source = "modulus:code"` in index.toml), so it has no folder here. |
 
 `cloudrun` and `cloudsql` act on a product an application looks after, not on the service Modulus
 runs as, so they're separate from `gcp`.

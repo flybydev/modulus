@@ -93,7 +93,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Flow engine | `modulus/core/resources/flow/` (`graph.py`, `routing.py`, `engine.py`) |
 | Node types (manifest loading, templates) and built-ins | `modulus/core/nodes/__init__.py`, `modulus/core/nodes/text.py`, `modulus/core/nodes/builtin/<type>/` |
 | Packs (manifests, SemVer ranges, hashing, local registry, lockfile, `modulus install` / `remove`) | `modulus/core/packs.py`, `modulus/cli/commands/packs.py` |
-| First-party packs (registry index and installable packs, e.g. `discord`, `code`) | `nodes/` (`nodes/index.toml`, `nodes/discord/`, `nodes/code/`) |
+| First-party packs (registry index and installable packs, e.g. `discord`; `code` is built from the home template at install, `source = "modulus:code"`) | `nodes/` (`nodes/index.toml`, `nodes/discord/`), `modulus/core/code_pack.py` |
 | Bundled packs (no install: `terminal`, `web`, `api` triggers and replies) | `modulus/packs/` |
 | Serving a flow's triggers (internal runtime), HTTP server, chat page, terminal chat | `modulus/core/resources/deployment.py`, `modulus/core/resources/runtime/`, `modulus/core/resources/runtime/terminal/` (`chat.py`, `task.py`, `task_runner.py`, `textual_app.py`) |
 | Fullscreen TUI dashboard (`/dashboard`: machine telemetry, models/costs, tasks) | `modulus/core/resources/runtime/dashboard/` (`telemetry.py`, `inspector.py`, `view.py`, `loop.py`) |
@@ -200,7 +200,7 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
 Each recipe is a section of `.claude/skills/modulus-contributor/recipes.md` (load the `modulus-contributor` skill, then read it):
 
 - **Add a provider backend**: provider, LLM and embedding classes, registry, editor options, prices, docs, test.
-- **Change the code agent or Flow**: template files, tools, routing, prompts, evals, and what the code agent relies on. After editing the code agent in `modulus/templates/home/`, run `python scripts/sync_code_pack.py` to update `nodes/code` (`scripts/check.sh` runs `--check`).
+- **Change the code agent or Flow**: template files, tools, routing, prompts, evals, and what the code agent relies on. The `code` pack is built from `modulus/templates/home/` when it's installed (`modulus/core/code_pack.py`), so there's no copy to update.
 - **Add a config key or block type**: model, parser, verify, build, editor field, docs.
 - **Add a built-in node type**: `core/nodes/builtin/<type>/` with `node.toml` and `node.py` (a trigger or reply goes in a bundled pack instead, `modulus/packs/<pack>/nodes/<type>/`).
 - **Change the editor**: `kinds.js` fields, `inspector.js`, `interaction.js` shortcuts.
