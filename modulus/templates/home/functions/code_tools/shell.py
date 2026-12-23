@@ -893,6 +893,34 @@ def _sleep_seconds(args: list[str]) -> float:
     return total
 
 
+# The first line of a here-document that cat or tee writes to a file, and the file
+_HEREDOC_WRITE = re.compile(r"^[^\n]*\b(?:cat|tee)\b[^\n]*<<[^\n]*$", re.MULTILINE)
+_WRITE_TARGET = re.compile(r"(?:(?<![0-9&])>>?|\btee\s+(?:-a\s+)?)\s*(['\"]?)([^\s'\"<>;|&]+)\1")
+# A Python program given on stdin that writes files
+_REMOTE_COMMAND = re.compile(r"\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:ssh|scp|rsync)\b")
+_PYTHON_HEREDOC = re.compile(r"\bpython[0-9.]*\s+-\s*<<")
+_PYTHON_WRITES = re.compile(r"\.write_(?:text|bytes)\(|\bopen\([^)\n]*,\s*['\"][wa]")
+_EDIT_TOOLS = ("write_file (a new file, or all of one) or edit_file and multi_edit (part of one): they need no "
+               "approval, show the change, and /undo can take it back, while a shell script that writes files "
+               "asks each time and its edits can't be reviewed")
+
+
+def _writes_workspace_files(command: str) -> bool:
+    """Whether a command writes a workspace file with a here-document or a Python program on stdin."""
+    if _REMOTE_COMMAND.match(command):
+        return False    # the file is on the other machine
+    for line in _HEREDOC_WRITE.findall(command):
+        for _, target in _WRITE_TARGET.findall(line.split("<<", 1)[0] + " " + line.split("<<", 1)[1]):
+            if target in ("/dev/null", "-") or target.startswith("&"):
+                continue
+            try:
+                _resolve(target)
+            except ValueError:
+                continue
+            return True
+    return bool(_PYTHON_HEREDOC.search(command) and _PYTHON_WRITES.search(command))
+
+
 def workaround_reason(command: str, background: bool = False) -> str | None:
     """
     Why a command works around a tool made for the job, with the tool to use instead, or None.
@@ -901,6 +929,8 @@ def workaround_reason(command: str, background: bool = False) -> str | None:
     run_command(background=true, notify=true) does each job better. `a & b & wait` runs jobs side by side
     and waits for them, so it's left alone, as is anything inside an ssh command (a remote job).
     """
+    if _writes_workspace_files(command):
+        return f"Write files in the workspace with {_EDIT_TOOLS}"
     text = _strip_heredocs(command) or command
     try:
         lexer = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")

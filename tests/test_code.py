@@ -1788,3 +1788,22 @@ def test_the_todo_list_survives_a_restart(repo):
     code("todo_write")([])
     state._todos.clear()
     assert "todo list" not in code("now")()
+
+
+@pytest.mark.parametrize("command, refused", [
+    ("cat > pkg/new.py <<'EOF'\nx = 1\nEOF", True),
+    ("cat <<EOF > pkg/new.py\nx = 1\nEOF", True),
+    ("tee pkg/new.py > /dev/null <<'EOF'\nx = 1\nEOF", True),
+    ("python3 - <<'EOF'\nfrom pathlib import Path\np = Path('pkg/calc.py')\np.write_text(p.read_text().replace('a', 'b'))\nEOF", True),
+    ("python - <<'PY'\ns = open('pkg/calc.py').read()\nopen('pkg/calc.py', 'w').write(s)\nPY", True),
+    ("cat > /tmp/notes.txt <<'EOF'\nx\nEOF", False),
+    ("python3 - <<'EOF'\nimport json\nprint(json.dumps({'a': 1}))\nEOF", False),
+    ("cat pkg/calc.py", False),
+    ("git commit -F - <<'EOF'\nmessage\nEOF", False),
+    ("ssh gpu \"cat > run.sh\" <<'EOF'\npython train.py\nEOF", False),
+])
+def test_writing_workspace_files_through_shell_scripts_is_refused_for_the_edit_tools(repo, command, refused):
+    reason = code("workaround_reason")(command)
+    assert bool(reason) is refused, reason
+    if refused:
+        assert "edit_file" in reason and "write_file" in reason
