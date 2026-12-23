@@ -37,6 +37,7 @@ MAX_READ = 20000
 # Tools try_tool ran without an error, with when their file last changed: the build check wants every
 # tool written during a request tried after its last change
 TRIED = ROOT / ".modulus" / "flow" / "tried.json"
+FILE_CLOCK_SLACK = 0.1
 
 
 def _problems(overrides=None) -> list[str]:
@@ -587,7 +588,9 @@ def _untried(since: float) -> list[str]:
     problems = []
     for module, names in _referenced_functions().items():
         path = ROOT / (module + ".py")
-        if not path.is_file() or path.name == "flow.py" or path.stat().st_mtime < since:
+        # A little slack: a file's time comes from a coarser clock than time.time() (on Linux, a few ms), so one
+        # written just after the request began can carry a time from just before it
+        if not path.is_file() or path.name == "flow.py" or path.stat().st_mtime < since - FILE_CLOCK_SLACK:
             continue
         for name in dict.fromkeys(names):
             ref = f"{module}.{name}"

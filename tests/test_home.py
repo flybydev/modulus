@@ -959,3 +959,19 @@ def test_the_home_project_is_left_alone_while_another_session_uses_it(tmp_path, 
     notes = init.refresh_home(home)
     assert (home / "prompts/code_quick.prompt").read_text() != "Changed.\n"
     assert notes and "another session" in notes[0]
+
+
+def test_a_tool_written_just_after_the_request_began_still_counts_as_new(flow_home, monkeypatch):
+    import os
+    t = tools()
+    before = t["baseline"]("")
+    t["write_file"]("functions/calc.py", 'from modulus.core.resources.tool import function\n\n'
+                                         '@function("Double a number")\ndef double(n: int) -> int:\n    return n * 2\n')
+    # The file system's coarser clock stamps it a few milliseconds before the request's start
+    started = json.loads(before)["started"]
+    os.utime(flow_home / "functions/calc.py", (started - 0.004, started - 0.004))
+    load_function("functions/flow.create_agent")("doubler", "Doubles", "Use double.", tools=["functions/calc.double"])
+
+    class Ctx:
+        outputs = {"baseline": before}
+    assert "hasn't been tried" in json.dumps(json.loads(t["check"]("", Ctx())))
