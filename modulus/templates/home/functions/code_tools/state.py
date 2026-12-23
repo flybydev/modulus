@@ -384,6 +384,13 @@ _rex_panes: set = set()
 def _var_raw(name: str):
     """The raw value from [vars] in modulus.toml (falling back to pack.toml when installed as a pack), or None if unset."""
     import tomlkit
+
+    from modulus.core import settings
+
+    # Changed for this session from the chat (/set, /effort, /review ...): wins over the file, from the next call
+    changed = settings.var(name)
+    if changed is not None:
+        return changed
     here = Path(__file__).resolve()
     candidates = [Path("modulus.toml")]
     # When installed at <project>/packs/<name>/functions/code_tools/state.py, also check the host project's modulus.toml

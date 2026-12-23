@@ -1,14 +1,3 @@
-and navigable tasks/agents)
-  /btw       ask a quick side question in the background without interrupting
-or adding to this conversation
-  /thinking  show the models' thinking in full, or just how long they thought
-  /budget    what a reply may cost: /budget 5 (per reply), /budget session 20
-(this chat), /budget off, /budget default
-  /cost      what this chat has cost so far, by agent and by task
-  /profile   list or switch [profile.<name>] from modulus.toml (/profile
-<name>, or /profile default; refused while a task is running)
-  /rewind    go back to an earlier request of the focused task: choose it, then
-take back the conversation, the files, or both
   /diff      what the focused task's last request changed, file by file
   /context   what fills each agent's context: system prompt, tool definitions,
 conversation (estimated)
@@ -17,6 +6,17 @@ files it changed are put back (when the deployment can)
   /image     attach the clipboard image or /image <path>; Ctrl+V pastes it
   /help      this list
   /quit      leave (or Ctrl+D)
+  /review    lines of change from which the reviewer reads it (off: never)
+(REVIEW_LINES: a number; this chat)
+  /tests     which tests a change runs (TEST_SCOPE: auto | related | full; this
+chat)
+  /sandbox   run commands in the system's sandbox (SANDBOX: on | off; this
+chat)
+  /approvals how commands are approved (CODE_APPROVALS: ask | classifier |
+allow; this chat)
+  /merge     approve each change before it merges into your branch
+(MERGE_APPROVAL: ask | off; this chat)
+  /web       reading web pages (WEB_FETCH: ask | allow | off; this chat)
 
 ────────────────────────────────────────────────────────────────────────────────
 > █

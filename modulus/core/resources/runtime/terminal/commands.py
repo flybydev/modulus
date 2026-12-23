@@ -17,6 +17,7 @@ from rich.text import Text
 from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.memory import NotesMemory
+from modulus.core.resources.runtime.terminal import settings_commands
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
     HELP,
@@ -56,7 +57,7 @@ class CommandsMixin:
             if command in ("/quit", "/exit", "/q"):
                 return False
             if command == "/help":
-                for name, what in HELP:
+                for name, what in [*HELP, *settings_commands.help_rows(self)]:
                     self.console.print(Text.assemble(("  " + name.ljust(11), "bold"), (what, "dim")))
             elif command == "/new":
                 from modulus.core.sessions import record_session
@@ -84,6 +85,8 @@ class CommandsMixin:
                     out.print(Text("  New conversation", style="dim"))
                 else:
                     out.print(Text(f"  New conversation for task #{target.id}", style="dim"))
+            elif settings_commands.handles(self, command) and (command != "/compact" or len(text.split()) > 1):
+                settings_commands.run(self, command, text.split()[1:])
             elif command == "/compact":
                 self.compact(task=target)
             elif command == "/sessions":

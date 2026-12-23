@@ -538,7 +538,13 @@ class Activity:
         else:
             parts.append(Rule(style="dim"))
         prompt_label = (f"edit [{selected + 1}/{len(queued)}]> ", f"bold {ACCENT}") if selected is not None else ("> ", "bold")
-        if cursor < len(draft):
+        span = meta.get("selection")
+        if span:
+            # Shift-selected text shows highlighted; the cursor is at one end of it
+            start, end = max(0, span[0]), min(len(draft), span[1])
+            parts.append(Text.assemble(prompt_label, (draft[:start], ""), (draft[start:end], "reverse"),
+                                       (draft[end:], "")))
+        elif cursor < len(draft):
             parts.append(Text.assemble(prompt_label, (draft[:cursor], ""), (draft[cursor], "reverse"), (draft[cursor + 1:], "")))
         else:
             parts.append(Text.assemble(prompt_label, (draft, ""), ("█", "dim")))

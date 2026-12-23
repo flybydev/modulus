@@ -577,3 +577,15 @@ def test_rex_harness_helpers(monkeypatch):
     assert "ready> ok" in frame
     pane.close()
     assert any(c[:2] == ["rex", "close"] for c in calls)
+
+
+def test_a_folder_without_a_skill_file_is_not_a_skill_and_not_a_problem(tmp_path):
+    """Other tools keep folders in skills directories (Claude Code's synced/): they're skipped, not errors."""
+    from modulus.core.skills.loader import scan
+
+    (tmp_path / "synced" / "abc").mkdir(parents=True)
+    (tmp_path / "typo").mkdir()
+    (tmp_path / "typo" / "skill.md").write_text("---\nname: typo\n---\n")
+    skills, problems = scan(tmp_path)
+    assert not skills
+    assert [p.parent.name for p in problems] == ["typo"]

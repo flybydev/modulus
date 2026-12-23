@@ -175,9 +175,13 @@ def init() -> None:
 
 @app.command()
 def update(ctx: typer.Context,
-           ollama: str | None = typer.Option(None, help="The Ollama server Modulus Flow uses, e.g. http://192.168.1.10:11434")) -> None:
-    """Bring the home project (~/.modulus: Modulus code and Modulus Flow) up to date, keeping your modulus.toml settings."""
-    commands.update(Path(ctx.obj).resolve() if ctx.obj else None, ollama_url=ollama)
+           ollama: str | None = typer.Option(None, help="The Ollama server Modulus Flow uses, e.g. http://192.168.1.10:11434"),
+           home_only: bool = typer.Option(False, "--home-only", help="Only update the home project's files, not Modulus itself"),
+           reset_home: bool = typer.Option(False, "--reset-home", help="Replace the home project's files with this version's, losing your edits to them")) -> None:
+    """Upgrade Modulus, then bring the home project (~/.modulus) up to date, keeping your edits and modulus.toml."""
+    if not commands.update(Path(ctx.obj).resolve() if ctx.obj else None, ollama_url=ollama,
+                           reset_home=reset_home, home_only=home_only):
+        raise typer.Exit(1)
 
 
 @app.command()

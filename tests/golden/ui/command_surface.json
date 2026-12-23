@@ -1178,7 +1178,23 @@
     },
     {
       "command": "/compact",
-      "help": "shorten older turns in the focused task's conversation memory so later turns use fewer tokens"
+      "help": "shorten older turns in the focused task's conversation memory now; /compact 2m sets when requests are shortened (compact_at)"
+    },
+    {
+      "command": "/effort",
+      "help": "how hard agents work: /effort low, medium or high sets model effort, compaction and the flow's own settings together"
+    },
+    {
+      "command": "/turns",
+      "help": "rounds of tool calls an agent may make per request (/turns 40, /turns default)"
+    },
+    {
+      "command": "/settings",
+      "help": "every setting these commands change, and what this chat changed"
+    },
+    {
+      "command": "/set",
+      "help": "change any [vars] value (/set REVIEW_ROUNDS 2) or agent setting (/set code.stall_timeout 600) for this chat"
     },
     {
       "command": "/sessions",

@@ -163,9 +163,12 @@ class LiveDeployment:
 
     def _build(self, pull: bool = True) -> Deployment:
         # Imported here: the CLI package imports this module
+        from modulus.core import settings
         from modulus.core.verify import verify_project
 
         project = load_project(self.root, profile=self.profile)
+        # What the chat changed for this session (/set, /effort, /compact 2m) goes over the files
+        settings.apply_to_project(project)
         try:
             config = runnable(project, self.requested)
         except ValueError as e:
@@ -267,6 +270,28 @@ class LiveDeployment:
             self.version += 1
             self.updated = time.time()
             return {"ok": True, "profile": self.profile, "version": self.version}
+
+    def apply_settings(self) -> dict[str, Any]:
+        """
+        Rebuild in place with this session's changed settings (modulus.core.settings), for the next request.
+        Requests already running keep the agents they started with.
+        """
+        with self.reload_lock:
+            try:
+                new = self._build(pull=False)
+            except ReloadError as e:
+                return {"ok": False, "problems": e.problems, "version": self.version}
+            except Exception as e:
+                return {"ok": False, "problems": [f"{type(e).__name__}: {e}"], "version": self.version}
+            assert self.deployment is not None
+            old = self.deployment.config
+            if (new.config.port, new.config.host) != (old.port, old.host):
+                new.config.port, new.config.host = old.port, old.host
+            self.deployment = new
+            self.fingerprints = self._next_fingerprints
+            self.version += 1
+            self.updated = time.time()
+            return {"ok": True, "version": self.version}
 
     def ports(self) -> dict[int, list[str]]:
         """The ports it serves HTTP on, and the trigger nodes each one serves."""

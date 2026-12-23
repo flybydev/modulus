@@ -191,3 +191,15 @@ def test_an_agent_reports_what_fills_its_context():
     assert report["system"] >= 300 and report["tools"] > 10 and report["history"] >= 400
     assert report["tool_count"] == 1 and report["compact_at"] == 60000
     assert agent.context_report("other")["history"] == 0
+
+
+def test_rounds_too_big_to_keep_whole_are_cleared_too():
+    """A dozen file reads a round fills compact_at in three rounds: those can't all be kept as they are."""
+    a = Agent("a", Growing(*[look(n) for n in range(5)], "done"),
+              tools={"look": Function("look", lambda n: f"result {n} " + "x" * 20_000)}, max_iter=20, compact_at=8000)
+    assert a.message("read everything") == "done"
+    assert any("cleared" in w for w in a.last_warnings)
+    last = a.llm.messages[-1]
+    results = [r for m in last for r in m.tool_results]
+    # Only the newest round's result is kept whole; the round before it, within the last three, was cleared
+    assert results[-1].content.startswith("result 4") and results[-2].content == CLEARED

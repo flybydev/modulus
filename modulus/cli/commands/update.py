@@ -3,8 +3,9 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """
-`modulus update`: bring the home project up to date. The home project is created the first time any
-command needs it, so this is only for refreshing it after Modulus itself was upgraded.
+`modulus update`: upgrade Modulus itself (pip, uv, pipx, or git pull for a checkout), then bring the home project's
+files up to date with the new version, keeping the person's edits (refresh_home). `--reset-home` replaces them
+instead, the old behaviour; `--home-only` skips the upgrade.
 """
 from pathlib import Path
 
@@ -20,10 +21,35 @@ def sync_home_files(root: Path, ollama_url: str | None = None) -> None:
     init_home(root, ollama_url=ollama_url, update=True)
 
 
-def update(root: Path | None = None, ollama_url: str | None = None) -> bool:
+def update(root: Path | None = None, ollama_url: str | None = None, reset_home: bool = False,
+           home_only: bool = False) -> bool:
+    import subprocess
+    import sys
+
+    from modulus.cli.commands.init import refresh_home
+    from modulus.core import updates
     from modulus.core.project import home
 
     root = root or home()
     root.mkdir(parents=True, exist_ok=True)
-    sync_home_files(root, ollama_url)
+    if not home_only:
+        ok, said = updates.upgrade()
+        print(f"  {said}")
+        if not ok:
+            return False
+        # The home files come from the new version's templates: let it update them
+        command = [sys.executable, "-c", "import sys; from modulus.main import main; sys.argv = sys.argv[1:]; main()",
+                   "modulus", "update", "--home-only", *(["--reset-home"] if reset_home else []),
+                   *(["--ollama", ollama_url] if ollama_url else [])]
+        return subprocess.run(command).returncode == 0
+    if reset_home or not (root / "modulus.toml").is_file():
+        sync_home_files(root, ollama_url)
+        return True
+    notes = refresh_home(root)
+    for note in notes:
+        print(f"  {note}")
+    if not notes:
+        print("  The home project's files are up to date")
+    if ollama_url:
+        init_home(root, ollama_url=ollama_url)
     return True

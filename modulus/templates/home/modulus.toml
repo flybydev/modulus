@@ -70,6 +70,12 @@ CHECK_COMMANDS = []
 # When tests fail after a change, run them on the files as they were before it too, so only failures it
 # causes count ("false": every failure counts)
 TEST_BASELINE = "true"
+# Which tests a change runs. "auto": a small change (up to SMALL_CHANGE_LINES lines of code in up to 3 files, tests
+# and docs not counted) is settled by its modules' own tests when they pass, a bigger one runs the whole suite;
+# "related": the changed modules' tests whenever there are some; "full": always the whole suite. A change to
+# documentation only, or none at all, runs no tests. /tests changes it for a chat
+TEST_SCOPE = "auto"
+SMALL_CHANGE_LINES = "40"
 # "on": the code agent's commands run in the system's sandbox, able to write only in the workspace and temporary
 # folders (sandbox-exec on macOS, bwrap on Linux)
 SANDBOX = "off"

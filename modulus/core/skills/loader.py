@@ -126,9 +126,11 @@ def scan(folder: Path) -> tuple[dict[str, Skill], dict[Path, str]]:
     for sub in sorted(p for p in folder.iterdir() if p.is_dir() and not p.name.startswith(".")):
         file = sub / SKILL_FILE
         if not file.is_file():
+            # A misnamed SKILL.md is a mistake worth saying; a folder with none isn't a skill at all (other tools
+            # keep their own folders in skills directories, like Claude Code's synced/)
             other = next((f for f in sub.iterdir() if f.name.lower() in ("skill.md", "skills.md")), None)
-            problems[file] = (f"has {other.name} instead of {SKILL_FILE}: rename it" if other is not None
-                              else f"is a folder in {folder} without a {SKILL_FILE}")
+            if other is not None:
+                problems[file] = f"has {other.name} instead of {SKILL_FILE}: rename it"
             continue
         stamp = file.stat().st_mtime_ns
         cached = _cache.get(file)

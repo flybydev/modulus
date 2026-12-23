@@ -57,7 +57,11 @@ def _handle_live_resize(live: Any, console: Console, *, screen: bool = False) ->
             live_render._shape = None
 HELP = [
     ("/new", "start a new conversation for the focused task (only task 1 updates the folder's last session)"),
-    ("/compact", "shorten older turns in the focused task's conversation memory so later turns use fewer tokens"),
+    ("/compact", "shorten older turns in the focused task's conversation memory now; /compact 2m sets when requests are shortened (compact_at)"),
+    ("/effort", "how hard agents work: /effort low, medium or high sets model effort, compaction and the flow's own settings together"),
+    ("/turns", "rounds of tool calls an agent may make per request (/turns 40, /turns default)"),
+    ("/settings", "every setting these commands change, and what this chat changed"),
+    ("/set", "change any [vars] value (/set REVIEW_ROUNDS 2) or agent setting (/set code.stall_timeout 600) for this chat"),
     ("/sessions", "list recent conversations in this folder, switch to one (/sessions <number or id>), or /sessions delete <number, id or all>"),
     ("/memory", "list persistent notes for this repository; /memory forget <name> deletes one"),
     ("/rename", "name the focused task (/rename <name>; also renames task 1's saved session), or another session (/sessions rename <number or id> <name>)"),
@@ -83,6 +87,8 @@ HELP = [
     ("/help", "this list"),
     ("/quit", "leave (or Ctrl+D)"),
 ]
+# Commands the running flow adds (its setting commands, see settings_commands.flow_commands), for completion
+EXTRA_HELP: list[tuple[str, str]] = []
 LIVE_LINES = 4      # lines of what the model is writing shown above the status line
 
 
@@ -130,7 +136,7 @@ def _match_slash_commands(prefix: str) -> list[tuple[str, str, int, int]]:
     pref_matches: list[tuple[str, str, int, int]] = []
     sub_matches: list[tuple[str, str, int, int]] = []
     q = prefix.lower()
-    for cmd, desc in HELP:
+    for cmd, desc in [*HELP, *EXTRA_HELP]:
         if not cmd.startswith("/"):
             continue
         low = cmd.lower()

@@ -989,7 +989,7 @@ def _quick_check(changed: list[str], trusted: bool = False) -> dict | None:
         if not trusted:
             return None
         quick["summary"] = (f"{quick['summary']} (the changed modules' tests: {', '.join(files)}; the whole suite "
-                            f"wasn't run for this small change: `{command}` runs it)")
+                            f"wasn't run for this change, by its size or TEST_SCOPE: `{command}` runs it)")
         quick["command"] = command
         return quick
     if quick["failing"]:
@@ -999,6 +999,49 @@ def _quick_check(changed: list[str], trusted: bool = False) -> dict | None:
     quick["summary"] = f"{quick['summary']} (the changed modules' tests: {', '.join(files)})"
     quick["command"] = command
     return quick
+
+
+# TEST_SCOPE "auto": a change of at most this many lines of code (tests and docs not counted), in at most
+# SMALL_CHANGE_FILES files, is settled by its modules' own tests when they pass; a bigger one runs the whole suite
+SMALL_CHANGE_LINES = 40
+SMALL_CHANGE_FILES = 3
+
+
+def _code_change_size() -> tuple[int, int]:
+    """Lines and files of code changed since the baseline, tests and documentation not counted."""
+    snapshot = _baseline.get(workspace(), {}).get("snapshot")
+    if not snapshot:
+        return 0, 0
+    lines = files = 0
+    for row in _run(["git", "diff", "--numstat", snapshot], 30)[1].splitlines():
+        parts = row.split("\t")
+        if len(parts) < 3 or is_doc_file(parts[2]) or is_test_file(parts[2]):
+            continue
+        files += 1
+        lines += sum(int(n) for n in parts[:2] if n.isdigit())
+    for name in sorted(set(_untracked()) - set(_baseline.get(workspace(), {}).get("untracked", []))):
+        if is_doc_file(name) or is_test_file(name):
+            continue
+        files += 1
+        try:
+            lines += len((workspace() / name).read_text(encoding="utf-8").splitlines())
+        except (OSError, UnicodeDecodeError):
+            pass
+    return lines, files
+
+
+def _related_tests_settle(quick_route: bool) -> bool:
+    """
+    Whether a change's own tests, when they pass, are enough (TEST_SCOPE): "full" never, "related" always,
+    "auto" (the default) for the quick route and for any small change. The whole suite runs otherwise.
+    """
+    scope = (_var("TEST_SCOPE") or "auto").strip().lower()
+    if scope == "full":
+        return False
+    if scope == "related" or quick_route:
+        return True
+    lines, files = _code_change_size()
+    return lines <= int(_var("SMALL_CHANGE_LINES") or SMALL_CHANGE_LINES) and files <= SMALL_CHANGE_FILES
 
 
 def _known() -> set[str]:
@@ -1096,7 +1139,9 @@ def _check(text: str, ctx) -> str:
                               "Take over: check its change with git diff, then fix or redo it. What it said: "
                               + (ctx.outputs.get("quick") or "")[:1500])
         return json.dumps(report)
-    result = _quick_check(changed, trusted=ctx is not None and getattr(ctx, "step", "") == "check_quick")
+    quick_route = ctx is not None and getattr(ctx, "step", "") == "check_quick"
+    scope = (_var("TEST_SCOPE") or "auto").strip().lower()
+    result = None if scope == "full" else _quick_check(changed, trusted=_related_tests_settle(quick_route))
     if result is None:
         result = _test_run()
     if result["command"] is None:

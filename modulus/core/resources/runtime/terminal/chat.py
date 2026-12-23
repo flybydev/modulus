@@ -27,6 +27,7 @@ from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.attachments import ImageStore, with_images
 from modulus.core.resources.human import asking, steering, worker_info
 from modulus.core.resources.llm.prices import money
+from modulus.core.resources.runtime.terminal import settings_commands
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.ask import AskMixin
 from modulus.core.resources.runtime.terminal.btw import BtwMixin
@@ -186,7 +187,14 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
     # ---------- the welcome box and input ----------
 
     def banner(self) -> None:
+        from modulus.core.resources.runtime.terminal import formatting
+
         deployment = self.deployment
+        # The flow's own setting commands complete like the built-in ones
+        try:
+            formatting.EXTRA_HELP[:] = settings_commands.help_rows(self)
+        except Exception:
+            formatting.EXTRA_HELP[:] = []
         node = deployment.config.nodes.get(self.node)
         title = str(node.params.get("title") or self.node) if node else self.node
         info = next((n for n in deployment.info()["nodes"] if n["name"] == self.node), {})
@@ -513,10 +521,11 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         return target_id
 
     ATTACH_COMMANDS = frozenset({"/new", "/compact", "/undo", "/diff", "/context", "/rewind", "/budget", "/watchers",
-                                 "/cost", "/profile", "/hooks", "/parallel"})
+                                 "/cost", "/profile", "/hooks", "/parallel", *settings_commands.COMMANDS})
 
     # The ones that only read or set what the chat holds: they run at once, while a request runs too
-    LIVE_COMMANDS = frozenset({"/budget", "/cost", "/watchers", "/hooks", "/profile", "/parallel"})
+    LIVE_COMMANDS = frozenset({"/budget", "/cost", "/watchers", "/hooks", "/profile", "/parallel",
+                               *(c for c in settings_commands.COMMANDS if c != "/compact")})
 
     def deliver_attached_input(self, task_id: int, text: str) -> dict[str, Any]:
         """Input from an attached viewer or `modulus send`: the person's own input (not session data), marked as attached.
@@ -533,9 +542,11 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             raise ValueError("nothing to deliver")
         if text.startswith("!"):
             raise ValueError("shell escapes are not allowed from an attached viewer")
-        if text.startswith("/") and text.split()[0].lower() not in self.ATTACH_COMMANDS:
+        command = text.split()[0].lower() if text.startswith("/") else ""
+        flow_command = bool(command) and command in settings_commands.flow_commands(self)
+        if command and command not in self.ATTACH_COMMANDS and not flow_command:
             raise ValueError(f"command not allowed from an attached viewer: {text.split()[0]}")
-        if text.startswith("/") and text.split()[0].lower() in self.LIVE_COMMANDS:
+        if command and (command in self.LIVE_COMMANDS or flow_command):
             with self._input_lock:
                 task = self.tasks.tasks.get(task_id)
             if task is None:

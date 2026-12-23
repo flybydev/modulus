@@ -371,6 +371,112 @@ class InputMixin:
             self._queued[idx], self._queued[nxt] = self._queued[nxt], self._queued[idx]
             self._selected_queued = nxt
 
+    # ---------- editing keys beyond typing: words, selection, kill ----------
+
+    # Where a Shift selection in the draft started (the cursor is its other end), or None
+    _sel_anchor: int | None = None
+
+    # The keys _edit_key handles, by what they do
+    WORD_LEFT = ("ctrl+left", "alt+b")
+    WORD_RIGHT = ("ctrl+right", "alt+f")
+    SELECT_KEYS = {"shift+left": "char-", "shift+right": "char+", "ctrl+shift+left": "word-",
+                   "ctrl+shift+right": "word+", "alt+shift+left": "word-", "alt+shift+right": "word+",
+                   "shift+home": "start", "shift+end": "end"}
+
+    def _word_left(self, pos: int) -> int:
+        """Where the word before `pos` starts, as Ctrl+Left moves in a terminal."""
+        text = self._draft
+        while pos > 0 and not text[pos - 1].isalnum():
+            pos -= 1
+        while pos > 0 and text[pos - 1].isalnum():
+            pos -= 1
+        return pos
+
+    def _word_right(self, pos: int) -> int:
+        """Where the word after `pos` ends."""
+        text = self._draft
+        while pos < len(text) and not text[pos].isalnum():
+            pos += 1
+        while pos < len(text) and text[pos].isalnum():
+            pos += 1
+        return pos
+
+    def _draft_selection(self) -> tuple[int, int] | None:
+        """The selected part of the draft as (start, end), or None."""
+        anchor = self._sel_anchor
+        if anchor is None or anchor == self._cursor:
+            return None
+        anchor = max(0, min(anchor, len(self._draft)))
+        return (min(anchor, self._cursor), max(anchor, self._cursor))
+
+    def _selected_draft_text(self) -> str:
+        with self._input_lock:
+            span = self._draft_selection()
+            return self._draft[span[0]:span[1]] if span else ""
+
+    def _cut(self, start: int, end: int) -> None:
+        """Remove draft[start:end] and put the cursor there."""
+        self._draft = self._draft[:start] + self._draft[end:]
+        self._cursor = start
+        self._sel_anchor = None
+        self._slash_idx = 0
+        self._slash_dismissed = False
+        self._history_idx = None
+        self._history_saved = ""
+
+    def _edit_key(self, key: str, printable: bool = False) -> bool:
+        """
+        Word moves, Shift selection and readline's kill keys in the draft. True when `key` was one of them and
+        is done; False to let _feed_key handle it (a key that replaces the selection first removes it).
+        """
+        if key == "ctrl+c":
+            return False          # Ctrl+C copies a selection (see action_help_quit): keep it until then
+        with self._input_lock:
+            if self._selected_queued is not None or self._selected_task is not None:
+                return False
+            if key in self.SELECT_KEYS:
+                if self._sel_anchor is None:
+                    self._sel_anchor = self._cursor
+                move = self.SELECT_KEYS[key]
+                self._cursor = {"char-": max(0, self._cursor - 1), "char+": min(len(self._draft), self._cursor + 1),
+                                "word-": self._word_left(self._cursor), "word+": self._word_right(self._cursor),
+                                "start": 0, "end": len(self._draft)}[move]
+                return True
+            span = self._draft_selection()
+            if key in ("backspace", "delete", "ctrl+h") and span:
+                self._cut(*span)
+                return True
+            if key in self.WORD_LEFT:
+                self._sel_anchor = None
+                self._cursor = self._word_left(self._cursor)
+                return True
+            if key in self.WORD_RIGHT:
+                self._sel_anchor = None
+                self._cursor = self._word_right(self._cursor)
+                return True
+            if key in ("ctrl+w", "alt+backspace", "ctrl+backspace"):
+                if span:
+                    self._cut(*span)
+                else:
+                    self._cut(self._word_left(self._cursor), self._cursor)
+                return True
+            if key in ("alt+d", "ctrl+delete"):
+                self._cut(self._cursor, self._word_right(self._cursor))
+                return True
+            if key == "ctrl+k":
+                self._cut(self._cursor, len(self._draft))
+                return True
+            if key == "ctrl+u":
+                self._cut(0, self._cursor)
+                return True
+            if span and (printable or key in ("enter", "shift+enter")):
+                if key != "enter":
+                    self._cut(*span)      # typing replaces the selection
+                self._sel_anchor = None
+                return False
+            self._sel_anchor = None       # any other key ends the selection
+            return False
+
     @staticmethod
     def _can_run_while_busy(msg: str) -> bool:
         """True for commands that don't interfere with an in-flight reply and can run immediately."""
@@ -380,7 +486,9 @@ class InputMixin:
             return False
         parts = msg.split()
         cmd = parts[0].lower()
-        if cmd in ("/new", "/compact", "/undo", "/rewind", "/resume", "/quit", "/exit", "/q"):
+        if cmd == "/compact":
+            return len(parts) > 1       # /compact 2m only changes a setting; /compact alone shortens memory
+        if cmd in ("/new", "/undo", "/rewind", "/resume", "/quit", "/exit", "/q"):
             return False
         if cmd == "/sessions":
             return len(parts) == 1

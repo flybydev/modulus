@@ -433,34 +433,82 @@ def _live_sessions_on(root: Path) -> int:
         return 0
 
 
+TEMPLATE_VERSION = Path(".modulus") / "template-version"
+
+
+def _package_version() -> str:
+    from importlib import metadata
+
+    try:
+        import tomllib
+        pyproject = Path(__file__).resolve().parents[3] / "pyproject.toml"
+        if pyproject.is_file():
+            return str(tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"])
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        return metadata.version("flyby-modulus")
+    except metadata.PackageNotFoundError:
+        return ""
+
+
 def refresh_home(root: Path) -> list[str]:
     """
     Bring a home project's template files up to this version without losing the person's edits: a file they
     haven't changed since it was installed is replaced; one they changed gets the new version's changes merged
     in (git merge-file); when those collide, their file is kept and the new version is saved beside it as
-    <file>.new. Nothing changes while another live session uses this home, whose running process would reload
-    the new files against its old code. Returns notes for the person (empty when there's nothing to say).
+    <file>.new. A file this version adds is added. Nothing changes while another live session uses this home,
+    whose running process would reload the new files against its old code. Returns notes for the person (empty
+    when there's nothing to say).
+
+    A home installed before bases were kept (0.30) can't tell the person's edits from an older version's: its
+    Python tools (functions/), which have to match this version of Modulus, are replaced and the old file kept as
+    <file>.old; any other file that differs stays theirs, with this version's beside it as <file>.new.
     """
     import subprocess
     import tempfile
 
+    version = _package_version()
+    stamp = root / TEMPLATE_VERSION
+    installed = stamp.read_text(encoding="utf-8").strip() if stamp.is_file() else ""
     if _live_sessions_on(root):
-        return ["the home project's templates weren't updated: another session is using it (they will be when "
-                "modulus starts with no other session running)"]
+        if installed == version:
+            return []
+        return [f"the home project's code agent files are from {'Modulus ' + installed if installed else 'an older Modulus'}"
+                f", not {version}, and can't be updated while another Modulus session uses them: tools this version "
+                f"added are missing, and merges rely on the old code. Quit the other sessions (modulus attach "
+                f"lists them) and start modulus again"]
     notes: list[str] = []
     for source in sorted(HOME_TEMPLATE.rglob("*")):
         if not source.is_file() or "__pycache__" in source.parts:
             continue
         rel = source.relative_to(HOME_TEMPLATE).as_posix()
         target, base = root / rel, root / TEMPLATE_BASE / rel
-        if rel == "modulus.toml" or not target.is_file():
+        if rel == "modulus.toml":
             continue
-        new, mine = source.read_bytes(), target.read_bytes()
+        new = source.read_bytes()
+        if not target.is_file():
+            # Added in this version: nothing of the person's to keep
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(new)
+            _record_base(root, rel, new)
+            notes.append(f"{rel}: added")
+            continue
+        mine = target.read_bytes()
         if not base.is_file():
-            # Installed before bases were kept: a file equal to this version starts being tracked; another is
-            # left as it is, since it can't be told whether the person or an older version made it so
             if mine == new:
                 _record_base(root, rel, new)
+            elif rel.startswith("functions/") and rel.endswith(".py"):
+                # Modulus's own tool code, which has to match the version running it
+                target.with_name(target.name + ".old").write_bytes(mine)
+                target.write_bytes(new)
+                _record_base(root, rel, new)
+                notes.append(f"{rel}: updated (your earlier copy is in {rel}.old)")
+            else:
+                pending = root / (rel + ".new")
+                if not (pending.is_file() and pending.read_bytes() == new):
+                    pending.write_bytes(new)
+                    notes.append(f"{rel}: kept yours; this version's is in {rel}.new to compare")
             continue
         was = base.read_bytes()
         if new == was:
@@ -486,6 +534,9 @@ def refresh_home(root: Path) -> list[str]:
             pending.write_bytes(new)
             notes.append(f"{rel}: you changed it and so did this version; yours is kept and the new one is in "
                          f"{rel}.new to merge by hand")
+    if version and installed != version:
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text(version + "\n", encoding="utf-8")
     return notes
 
 
@@ -532,6 +583,10 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
         shutil.copyfile(source, target)
         added.append(rel)
         _record_base(root, rel, source.read_bytes())
+    if (not existed or update) and _package_version():
+        # Which version's files these are, for refresh_home to tell an out-of-date home from a current one
+        (root / TEMPLATE_VERSION).parent.mkdir(parents=True, exist_ok=True)
+        (root / TEMPLATE_VERSION).write_text(_package_version() + "\n", encoding="utf-8")
     if update and "modulus.toml" not in added and (root / "modulus.toml").is_file():
         merged = merge_settings((root / "modulus.toml").read_text(encoding="utf-8"),
                                 (HOME_TEMPLATE / "modulus.toml").read_text(encoding="utf-8"))

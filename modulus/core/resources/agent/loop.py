@@ -139,6 +139,16 @@ MAX_AGENT_DEPTH = 4
 # Compacting a long request (compact_at): tool results older than the last few rounds are cleared first,
 # and if that isn't enough, the work so far is summarized, keeping the last few rounds as they were
 KEEP_ROUNDS = 3
+# For estimating a message's tokens without a tokenizer
+CHARS_PER_TOKEN = 4
+
+
+def _message_chars(message: Message) -> int:
+    """About how much of the prompt a message takes, in characters."""
+    size = len(message.content or "")
+    size += sum(len(call.raw_arguments or "") or len(str(call.arguments or "")) for call in message.tool_calls)
+    size += sum(len(result.content or "") for result in message.tool_results)
+    return size
 # How much of each tool result the summary model is shown
 SUMMARY_RESULT_CHARS = 4000
 CLEARED = "[cleared to keep the conversation short: call the tool again if you need this]"
@@ -802,9 +812,9 @@ class Agent:
         into the request. Returns whether results were cleared since the last summary.
         """
         rounds = [i for i in range(start + 1, len(messages)) if messages[i].role == "assistant"]
-        if len(rounds) <= KEEP_ROUNDS:
+        keep_from = self._keep_from(messages, rounds)
+        if keep_from is None:
             return cleared
-        keep_from = rounds[-KEEP_ROUNDS]
         if not cleared:
             count = 0
             for message in messages[start + 1:keep_from]:
@@ -833,6 +843,24 @@ class Agent:
         _rebuild(messages)
         warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): summarized the work so far")
         return False
+
+    def _keep_from(self, messages: list[Message], rounds: list[int]) -> int | None:
+        """
+        Where the rounds kept as they are begin: the last KEEP_ROUNDS, or fewer when they alone would take more
+        than half of compact_at (an agent that reads a dozen files a round fills it in three rounds, and keeping
+        them whole would leave nothing to shorten). The last round is always kept. None when nothing is older.
+        """
+        if len(rounds) < 2:
+            return None
+        budget = (self.compact_at or 0) * CHARS_PER_TOKEN // 2
+        keep = rounds[-1]
+        size = sum(_message_chars(m) for m in messages[keep:])
+        for begin in reversed(rounds[-KEEP_ROUNDS:-1]):
+            more = sum(_message_chars(m) for m in messages[begin:keep])
+            if budget and size + more > budget:
+                break
+            size, keep = size + more, begin
+        return keep if keep > rounds[0] else None
 
     def _summarize(self, messages: list[Message],
                    run_guarded: Callable | None = None, touch: Callable[[str | None], None] | None = None,

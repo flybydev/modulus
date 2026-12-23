@@ -1,0 +1,143 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""Settings changed for a chat session (/set, /effort, /compact 2m, ...): the store, and the commands."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from modulus.core import settings
+from tests.tui_helpers import _chat
+
+
+@pytest.mark.parametrize("text, size", [("2000000", 2_000_000), ("2m", 2_000_000), ("200k", 200_000),
+                                        ("1.5M", 1_500_000), ("60_000", 60_000), ("60,000", 60_000)])
+def test_sizes_are_read_as_people_write_them(text, size):
+    assert settings.parse_size(text) == size
+
+
+@pytest.mark.parametrize("text", ["", "two", "-5", "0", "5x"])
+def test_a_size_that_isnt_one_is_refused(text):
+    with pytest.raises(ValueError):
+        settings.parse_size(text)
+
+
+def _project():
+    def agent(**params):
+        return {"agent": SimpleNamespace(params=params)}
+    return SimpleNamespace(vars=SimpleNamespace(values={"REVIEW_LINES": "60", "EFFORT_MID": "low"}),
+                           agents={"code": agent(compact_at=60_000, max_tool_iterations=80),
+                                   "code_triage": agent(max_tool_iterations=1)})
+
+
+def test_changes_are_laid_over_the_project_for_every_agent_or_one():
+    settings.set_var("REVIEW_LINES", "100")
+    settings.set_agent_param("compact_at", 2_000_000)
+    settings.set_agent_param("max_tool_iterations", 40)
+    settings.set_agent_param("compact_at", 90_000, agent="code_triage")
+    project = _project()
+    settings.apply_to_project(project)
+    assert project.vars.values == {"REVIEW_LINES": "100", "EFFORT_MID": "low"}
+    code, triage = project.agents["code"]["agent"].params, project.agents["code_triage"]["agent"].params
+    assert code == {"compact_at": 2_000_000, "max_tool_iterations": 40}
+    assert triage["compact_at"] == 90_000                # its own wins over every agent's
+    assert triage["max_tool_iterations"] == 1            # a single-call agent keeps its one call
+
+
+def test_an_effort_level_sets_its_bundle_and_another_level_replaces_it():
+    flows_own = {"low": {"REVIEW_LINES": "200"}, "high": {"REVIEW_LINES": "30", "TEST_SCOPE": "full"}}
+    settings.set_effort("high", flows_own)
+    assert settings.effort() == "high"
+    assert settings.var("EFFORT_STRONG") == "high" and settings.var("TEST_SCOPE") == "full"
+    assert settings.all_agent_params()["compact_at"] == 120_000
+    settings.set_effort("low", flows_own)
+    assert settings.var("EFFORT_STRONG") == "low" and settings.all_agent_params()["compact_at"] == 40_000
+    assert settings.var("TEST_SCOPE") is None and settings.var("REVIEW_LINES") == "200"   # high's are gone
+    settings.set_effort(None)
+    assert settings.effort() == "medium" and not settings.all_vars() and not settings.all_agent_params()
+    with pytest.raises(ValueError):
+        settings.set_effort("extreme")
+
+
+def _settings_chat():
+    chat, buf = _chat()
+    agent = SimpleNamespace(compact_at=60_000, max_iter=80)
+    chat.deployment.flows = {"coding": SimpleNamespace(agents={"code": agent})}
+    chat.deployment.vars = {"REVIEW_LINES": "60", "TEST_SCOPE": "auto"}
+    # The flow's chat node declares its own setting commands, as the code agent's does
+    chat.deployment.config.nodes = {chat.node: SimpleNamespace(params={
+        "settings": {"review": {"var": "REVIEW_LINES", "number": True, "off": "0", "help": "reviewer threshold"},
+                     "tests": {"var": "TEST_SCOPE", "values": ["auto", "related", "full"]},
+                     "sandbox": {"var": "SANDBOX", "values": ["on", "off"]}},
+        "effort": {"high": {"TEST_SCOPE": "full"}}})}
+    rebuilt = []
+    chat.source.apply_settings = lambda: rebuilt.append(1) or {"ok": True}
+    return chat, buf, rebuilt
+
+
+def test_compact_with_a_size_sets_compact_at_and_rebuilds_without_compacting():
+    chat, buf, rebuilt = _settings_chat()
+    compacted = []
+    chat.compact = lambda task=None: compacted.append(task)
+    chat.handle("/compact 2m", task=chat.tasks.current)
+    assert settings.all_agent_params() == {"compact_at": 2_000_000} and rebuilt == [1] and not compacted
+    assert "compact_at = 2M" in buf.getvalue()
+    chat.handle("/compact", task=chat.tasks.current)
+    assert compacted                                     # alone, it still shortens memory now
+    chat.handle("/compact default", task=chat.tasks.current)
+    assert settings.all_agent_params() == {}
+
+
+def test_setting_commands_change_vars_and_refuse_values_they_dont_take():
+    chat, buf, rebuilt = _settings_chat()
+    chat.handle("/tests related", task=chat.tasks.current)
+    chat.handle("/review off", task=chat.tasks.current)
+    chat.handle("/sandbox on", task=chat.tasks.current)
+    assert settings.all_vars() == {"TEST_SCOPE": "related", "REVIEW_LINES": "0", "SANDBOX": "on"}
+    chat.handle("/tests sometimes", task=chat.tasks.current)
+    assert "takes auto, related, full or default" in buf.getvalue()
+    assert settings.var("TEST_SCOPE") == "related"
+    chat.handle("/tests default", task=chat.tasks.current)
+    assert settings.var("TEST_SCOPE") is None
+    assert len(rebuilt) == 4
+
+
+def test_set_changes_any_var_or_agent_setting_and_settings_lists_them():
+    chat, buf, _ = _settings_chat()
+    chat.handle("/set REVIEW_ROUNDS 2", task=chat.tasks.current)
+    chat.handle("/set code.stall_timeout 600", task=chat.tasks.current)
+    chat.handle("/effort high", task=chat.tasks.current)
+    assert settings.var("REVIEW_ROUNDS") == "2"
+    assert settings.agent_params("code")["stall_timeout"] == 600
+    buf.truncate(0)
+    chat.handle("/settings", task=chat.tasks.current)
+    out = buf.getvalue()
+    assert "/effort" in out and "high" in out and "REVIEW_ROUNDS=2" in out and "TEST_SCOPE=full" in out
+    assert "/tests" in out and "/review" in out and "code.stall_timeout=600" in out
+    assert "code 60k" in out      # what's in force until the next request is built
+
+
+def test_tools_read_a_var_changed_for_the_session():
+    import importlib
+    import sys
+    from pathlib import Path
+
+    home = Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions"
+    sys.path.insert(0, str(home))
+    try:
+        state = importlib.import_module("code_tools.state")
+        settings.set_var("REVIEW_LINES", "123")
+        assert state._var("REVIEW_LINES") == "123"
+    finally:
+        sys.path.remove(str(home))
+
+
+def test_a_flow_without_setting_commands_has_only_the_built_in_ones():
+    chat, buf, _ = _settings_chat()
+    chat.deployment.config.nodes = {}
+    chat.handle("/tests related", task=chat.tasks.current)
+    assert settings.var("TEST_SCOPE") is None
+    chat.handle("/help", task=chat.tasks.current)
+    assert "/settings" in buf.getvalue() and "TEST_SCOPE" not in buf.getvalue()

@@ -56,7 +56,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     shutil.rmtree(home)
 
-    result = runner.invoke(app, ["update", "--ollama", "http://10.0.0.5:11434"])
+    result = runner.invoke(app, ["update", "--home-only", "--ollama", "http://10.0.0.5:11434"])
     assert result.exit_code == 0, result.output
     codes = ["code", "code_ask", "code_commit", "code_explore", "code_quick", "code_review", "code_triage", "code_worker"]
     code_tools = ["__init__.py", "state.py", "files.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "claude.py", "repomap.py", "rewind.py"]
@@ -74,11 +74,13 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     result = runner.invoke(app, ["verify"])
     assert result.exit_code == 0 and "10 agents, 4 flows" in result.output
 
-    # update brings Flow's own files up to date, and keeps modulus.toml
+    # update keeps edits and adds what's missing; --reset-home replaces the files, and keeps modulus.toml
     (home / "prompts/flow.prompt").write_text("old")
     (home / "functions/web.py").unlink()
-    result = runner.invoke(app, ["update"])
-    assert "~ prompts/flow.prompt" in result.output and "+ functions/web.py" in result.output
+    result = runner.invoke(app, ["update", "--home-only"])
+    assert "functions/web.py: added" in result.output and (home / "prompts/flow.prompt").read_text() == "old"
+    result = runner.invoke(app, ["update", "--home-only", "--reset-home"])
+    assert "~ prompts/flow.prompt" in result.output
     assert (home / "prompts/flow.prompt").read_text() != "old"
     assert 'OLLAMA_URL = "http://10.0.0.5:11434"' in (home / "modulus.toml").read_text()
 
@@ -956,9 +958,33 @@ def test_the_home_project_is_left_alone_while_another_session_uses_it(tmp_path, 
     init.init_home(home, quiet=True)
     (template / "prompts/code_quick.prompt").write_text("Changed.\n")
     monkeypatch.setattr(init, "_live_sessions_on", lambda root: 1)
+    assert init.refresh_home(home) == []                    # same version: nothing to say
+    (home / init.TEMPLATE_VERSION).write_text("0.28.1\n")    # installed by an older Modulus
     notes = init.refresh_home(home)
     assert (home / "prompts/code_quick.prompt").read_text() != "Changed.\n"
-    assert notes and "another session" in notes[0]
+    assert notes and "from Modulus 0.28.1" in notes[0] and "another Modulus session" in notes[0]
+
+
+def test_a_home_from_before_bases_gets_new_files_and_this_versions_tools(tmp_path, monkeypatch):
+    """Installed before 0.30: new tool files are added, its Python tools replaced (kept as .old), its edits kept."""
+    init, template = _template_copy(tmp_path, monkeypatch)
+    home = tmp_path / "home"
+    init.init_home(home, quiet=True)
+    shutil.rmtree(home / init.TEMPLATE_BASE)                # no bases: as old homes are
+    (home / init.TEMPLATE_VERSION).unlink()
+    tool, agent = "functions/code_tools/claude.py", "agents/code.toml"
+    (home / tool).unlink()                                  # a tool file that version didn't have
+    old_flow = "functions/code_tools/git_flow.py"
+    (home / old_flow).write_text("# the old merge code\n")
+    (home / agent).write_text((home / agent).read_text().replace("compact_at = 60000", "compact_at = 200000"))
+    notes = init.refresh_home(home)
+    assert (home / tool).read_bytes() == (template / tool).read_bytes()
+    assert (home / old_flow).read_bytes() == (template / old_flow).read_bytes()
+    assert (home / (old_flow + ".old")).read_text() == "# the old merge code\n"
+    assert "compact_at = 200000" in (home / agent).read_text()        # the person's setting is kept
+    assert (home / (agent + ".new")).is_file()
+    assert any(tool in n and "added" in n for n in notes)
+    assert init.refresh_home(home) == []                    # settled
 
 
 def test_a_tool_written_just_after_the_request_began_still_counts_as_new(flow_home, monkeypatch):

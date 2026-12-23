@@ -72,6 +72,23 @@ _KEY_TO_SEQ: dict[str, str] = {
 }
 
 
+class _SelectableStatic(Static):
+    """The input area: what it shows can be selected with the mouse and copied, like the transcript."""
+
+    def update(self, content: Any = "", *, layout: bool = True) -> None:
+        self._shown = content
+        super().update(content, layout=layout)
+
+    def get_selection(self, selection: Selection) -> tuple[str, str] | None:
+        shown = getattr(self, "_shown", None)
+        if shown is None:
+            return None
+        console = Console(width=max(self.size.width, 1), record=True, file=io.StringIO(), color_system=None)
+        console.print(shown)
+        text = "\n".join(line.rstrip() for line in console.export_text().splitlines())
+        return selection.extract(text), "\n"
+
+
 class _SelectableRichLog(RichLog):
     """RichLog with Textual text selection and highlight support."""
 
@@ -396,7 +413,7 @@ class ModulusTerminalApp(App[bool]):
         log.can_focus = False
         yield log
         with Vertical(id="bottom-dock"):
-            yield Static("", id="live-area")
+            yield _SelectableStatic("", id="live-area")
 
     def on_mount(self) -> None:
         self._main_thread_id = threading.get_ident()
@@ -410,6 +427,11 @@ class ModulusTerminalApp(App[bool]):
         self.chat._textual_app = self
         self._last_reflow_width = self.size.width
         self.chat.banner()
+        # "Update available" under the prompt: from the last answer PyPI gave, asked again at most once a day
+        from modulus.core import updates
+
+        self._update_notice = updates.notice()
+        updates.check_in_background(then=lambda: setattr(self, "_update_notice", updates.notice()))
         self.chat._restore_tasks()
         self._start_session_bus()
         # Every task listens for Claude Code sessions from the start (CLAUDE_LISTEN), not only once it has run
@@ -848,6 +870,7 @@ class ModulusTerminalApp(App[bool]):
                 chat._selected_queued,
                 {
                     "cursor": chat._cursor,
+                    "selection": chat._draft_selection(),
                     "slash_idx": chat._slash_idx,
                     "slash_dismissed": chat._slash_dismissed,
                     "history_pos": (chat._history_idx + 1, len(chat._history)) if chat._history_idx is not None else None,
@@ -971,6 +994,9 @@ class ModulusTerminalApp(App[bool]):
         for i, part in enumerate(chrome):
             if isinstance(part, Text) and "queues message" in part.plain:
                 chrome[i] = Text(idle_hint, style="dim")
+                notice = getattr(self, "_update_notice", None)
+                if notice:
+                    chrome.insert(i, Text(notice, style="yellow"))
                 break
         return Group(*chrome)
 
@@ -997,6 +1023,11 @@ class ModulusTerminalApp(App[bool]):
             live_area.update(self._render_question_panel(self._pending_question))
             return
         act = self.chat.tasks.current.activity
+        # A mouse selection in the input area would be wiped by the next redraw: while idle, hold the redraw
+        # until it's copied or cleared (a running reply keeps its status line moving)
+        if act is None and live_area in self.screen.selections and not self._input_changed_since_select():
+            return
+        self._held_input = None
         if act is not None:
             act.input_box = self._snapshot_input
             live_area.update(act._render())
@@ -1004,6 +1035,19 @@ class ModulusTerminalApp(App[bool]):
         else:
             live_area.update(self._render_idle_bottom())
             self._btw_layout = self._idle_activity.btw_layout
+
+    def _input_changed_since_select(self) -> bool:
+        """Whether the draft changed since a selection in the input area began (then the selection goes)."""
+        with self.chat._input_lock:
+            now = (self.chat._draft, self.chat._cursor, len(self.chat._queued), self.chat.tasks.focused)
+        held = getattr(self, "_held_input", None)
+        if held is None:
+            self._held_input = now
+            return False
+        if held != now:
+            self.screen.clear_selection()
+            return True
+        return False
 
     def _scroll_btw(self, delta: int) -> bool:
         """Scroll the /btw box when its answer overflows; True if it handled the event."""
@@ -1063,6 +1107,7 @@ class ModulusTerminalApp(App[bool]):
             self._question_buf += text
             self._refresh_bottom()
             return
+        self.chat._edit_key("paste", printable=True)       # a paste replaces the selection, as typing does
         self.chat._feed_key("\x1b[200~" + text + "\x1b[201~")
         self._refresh_bottom()
 
@@ -1081,6 +1126,12 @@ class ModulusTerminalApp(App[bool]):
         if event.key == "pagedown":
             event.stop()
             self.query_one("#transcript", RichLog).scroll_page_down()
+            return
+
+        # Word moves (Ctrl+arrows; Option+arrows switch tasks), Shift selection and readline's kill keys in the draft
+        if self._pending_question is None and self.chat._edit_key(event.key, printable=bool(event.is_printable)):
+            event.stop()
+            self._refresh_bottom()
             return
 
         # Switch tasks with Alt+Left / Alt+Right (works even while a task has a pending question)
@@ -1157,6 +1208,23 @@ class ModulusTerminalApp(App[bool]):
             return
         if self._pending_question is not None:
             self._resolve_pending_question("")
+            return
+        # With text selected in the draft, Ctrl+C copies it rather than stopping or quitting
+        selected = self.chat._selected_draft_text()
+        if selected:
+            self.copy_to_clipboard(selected)
+            self.chat._sel_anchor = None
+            self._refresh_bottom()
+            return
+        # And so does a mouse selection, in the transcript or the input area
+        try:
+            dragged = self.screen.get_selected_text()
+        except Exception:
+            dragged = None
+        if dragged:
+            self.copy_to_clipboard(dragged)
+            self.screen.clear_selection()
+            self.notify("Copied", timeout=1.5)
             return
         if self._active_event is not None:
             ev = self._active_event

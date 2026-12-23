@@ -1,0 +1,289 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+Chat commands that change a setting for this session: /effort, /compact <size>, /turns, /set for any [vars]
+value or agent setting, and the commands a flow declares for its own settings (`settings` on its terminal.chat
+node: the code agent's /review, /tests, /sandbox ...). /settings lists them.
+
+Each one without a value shows the current one; `default` puts the file's value back. Changes go to
+modulus.core.settings, and the flow is rebuilt at once so the next request uses them; [vars] that tools read as
+they run (the code agent's) apply mid-request too.
+"""
+
+from typing import Any
+
+from rich.text import Text
+
+from modulus.core import settings
+
+DEFAULT_WORDS = ("default", "reset", "unset")
+
+# Commands that set one agent setting for every agent: (param, what it is)
+AGENT_COMMANDS: dict[str, tuple[str, str]] = {
+    "/compact": ("compact_at", "tokens a request may reach before older work is shortened"),
+    "/turns": ("max_tool_iterations", "rounds of tool calls an agent may make per request"),
+}
+COMMANDS = ("/settings", "/set", "/effort", *AGENT_COMMANDS)
+
+
+
+def _chat_node(chat: Any) -> dict[str, Any]:
+    """The flow's terminal.chat node's settings (its params), or {}."""
+    deployment = getattr(chat, "deployment", None)
+    nodes = getattr(getattr(deployment, "config", None), "nodes", None) or {}
+    node = nodes.get(getattr(chat, "node", None)) if hasattr(nodes, "get") else None
+    params = getattr(node, "params", None)
+    return params if isinstance(params, dict) else {}
+
+
+def flow_commands(chat: Any) -> dict[str, dict[str, Any]]:
+    """
+    The setting commands the flow declares on its chat node, by command: `settings = {review = {var =
+    "REVIEW_LINES", number = true, off = "0", help = "..."}, tests = {var = "TEST_SCOPE", values = [...]}}`.
+    """
+    declared = _chat_node(chat).get("settings")
+    commands: dict[str, dict[str, Any]] = {}
+    for name, spec in (declared.items() if isinstance(declared, dict) else []):
+        if isinstance(spec, dict) and isinstance(spec.get("var"), str) and f"/{name}" not in COMMANDS:
+            commands[f"/{name}"] = spec
+    return commands
+
+
+def help_rows(chat: Any) -> list[tuple[str, str]]:
+    """The flow's setting commands as /help shows them."""
+    rows = []
+    for command, spec in flow_commands(chat).items():
+        allowed = " | ".join(spec.get("values") or []) or ("a number" if spec.get("number") else "a value")
+        rows.append((command, f"{spec.get('help') or spec['var']} ({spec['var']}: {allowed}; this chat)"))
+    return rows
+
+
+def handles(chat: Any, command: str) -> bool:
+    return command in COMMANDS or command in flow_commands(chat)
+
+
+# Agent settings and the Agent attribute that holds each, for showing what's in force
+_ATTRIBUTES = {"compact_at": "compact_at", "max_tool_iterations": "max_iter", "stall_timeout": "stall_timeout",
+               "max_cost": "max_cost", "tool_timeout": "tool_timeout"}
+
+
+def _size(n: Any) -> str:
+    """A token count for people: 60k, 1.5M."""
+    if not isinstance(n, (int, float)):
+        return str(n)
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:g}M"
+    if n >= 1_000:
+        return f"{n / 1_000:g}k"
+    return str(int(n))
+
+
+def run(chat: Any, command: str, args: list[str]) -> None:
+    """Run one of COMMANDS for `chat` (a TerminalChat)."""
+    out = chat.console
+    try:
+        if command == "/settings":
+            show(chat)
+            return
+        if command == "/effort":
+            _effort(chat, args)
+        elif command == "/set":
+            _set(chat, args)
+        elif command in flow_commands(chat):
+            _var_command(chat, command, args)
+        elif command in AGENT_COMMANDS:
+            _agent_command(chat, command, args)
+    except ValueError as e:
+        out.print(Text(f"  {e}", style="yellow"))
+
+
+def _rebuild(chat: Any) -> bool:
+    """Rebuild the flow with the changed settings, so the next request uses them. False when it couldn't."""
+    apply = getattr(chat.source, "apply_settings", None)
+    if apply is None:
+        return True
+    result = apply()
+    if result.get("ok"):
+        return True
+    for problem in result.get("problems", ["couldn't apply the change"]):
+        chat.console.print(Text(f"  {problem}", style="yellow"))
+    return False
+
+
+def _running(chat: Any) -> bool:
+    tasks = getattr(chat, "tasks", None)
+    if tasks is None:
+        return False
+    with chat._input_lock:
+        return any(t.status in ("running", "waiting") for t in tasks.tasks.values())
+
+
+def _done(chat: Any, what: str, live: bool) -> None:
+    """Say what changed, and when it takes effect."""
+    when = "now" if live or not _running(chat) else "from the next request (the running one keeps its settings)"
+    chat.console.print(Text.assemble(("  ", ""), (what, "bold"), (f" for this chat, {when}", "dim")))
+
+
+def _effort(chat: Any, args: list[str]) -> None:
+    if not args:
+        level = settings.effort()
+        chat.console.print(Text.assemble(("  Effort: ", "dim"), (level, "bold"),
+                                         ("  (low, medium or high: /effort high; /settings shows what each sets)",
+                                          "dim")))
+        return
+    word = args[0].lower()
+    level = None if word in DEFAULT_WORDS else word
+    extra = _chat_node(chat).get("effort")
+    applied = settings.set_effort(level, extra if isinstance(extra, dict) else None)
+    if _rebuild(chat):
+        parts = [f"{k}={v}" for k, v in applied["vars"].items()] + [f"{k}={v}" for k, v in applied["agents"].items()]
+        _done(chat, f"Effort {level or 'medium'}", live=False)
+        if parts:
+            chat.console.print(Text(f"  {', '.join(parts)}", style="dim"))
+
+
+def _var_command(chat: Any, command: str, args: list[str]) -> None:
+    spec = flow_commands(chat)[command]
+    name, allowed = spec["var"], [str(v) for v in spec.get("values") or []]
+    what = spec.get("help") or name
+    if not args:
+        chat.console.print(Text.assemble((f"  {what}: ", "dim"), (_var_value(chat, name) or "(not set)", "bold"),
+                                         (f"  ({name}; " + (" | ".join(allowed) if allowed else "a number")
+                                          + " | default)", "dim")))
+        return
+    word = args[0].lower()
+    if word in DEFAULT_WORDS:
+        settings.set_var(name, None)
+    else:
+        if word == "off" and "off" in spec:
+            word = str(spec["off"])
+        if spec.get("number") and not allowed:
+            if not word.isdigit():
+                raise ValueError(f"{command} takes a number{', off' if 'off' in spec else ''}, or default")
+        elif allowed and word not in allowed:
+            raise ValueError(f"{command} takes {', '.join(allowed)} or default")
+        settings.set_var(name, word)
+    if _rebuild(chat):
+        _done(chat, f"{name} = {_var_value(chat, name) or '(not set)'}", live=True)
+
+
+def _agent_command(chat: Any, command: str, args: list[str]) -> None:
+    param, what = AGENT_COMMANDS[command]
+    if not args:
+        _show_agent_param(chat, param, what)
+        return
+    word = args[0].lower()
+    if word in DEFAULT_WORDS:
+        settings.set_agent_param(param, None)
+    else:
+        value = settings.parse_size(word)
+        settings.set_agent_param(param, value)
+    if _rebuild(chat):
+        value = settings.all_agent_params().get(param)
+        shown = (_size(value) if param == "compact_at" else str(value)) if value is not None else "each agent's own"
+        _done(chat, f"{param} = {shown}", live=False)
+
+
+def _set(chat: Any, args: list[str]) -> None:
+    if not args:
+        show(chat)
+        return
+    name = args[0]
+    value = " ".join(args[1:]).strip()
+    # NAME (upper case) is a [vars] value; param or agent.param an agent setting
+    if name.isupper() or (name.replace("_", "").isupper()):
+        if not value:
+            chat.console.print(Text.assemble((f"  {name}: ", "dim"), (_var_value(chat, name) or "(not set)", "bold")))
+            return
+        settings.set_var(name, None if value.lower() in DEFAULT_WORDS else value)
+        if _rebuild(chat):
+            _done(chat, f"{name} = {_var_value(chat, name) or '(not set)'}", live=True)
+        return
+    agent, _, param = name.rpartition(".")
+    if not value:
+        _show_agent_param(chat, param, param, only=agent or None)
+        return
+    settings.set_agent_param(param, None if value.lower() in DEFAULT_WORDS else _parse_value(value), agent or None)
+    if _rebuild(chat):
+        _done(chat, f"{name} = {value}", live=False)
+
+
+def _parse_value(text: str) -> Any:
+    """A setting's value from what was typed: a size or number, true or false, else the text."""
+    lowered = text.lower()
+    if lowered in ("true", "on", "yes"):
+        return True
+    if lowered in ("false", "off", "no"):
+        return False
+    try:
+        return settings.parse_size(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+def _var_value(chat: Any, name: str) -> str | None:
+    changed = settings.var(name)
+    if changed is not None:
+        return changed
+    values = getattr(getattr(chat, "deployment", None), "vars", None) or {}
+    value = values.get(name)
+    return None if value in (None, "") else str(value)
+
+
+def _agents(chat: Any) -> dict[str, Any]:
+    agents: dict[str, Any] = {}
+    for flow in (getattr(chat.deployment, "flows", None) or {}).values():
+        for name, agent in (getattr(flow, "agents", None) or {}).items():
+            agents.setdefault(name, agent)
+    return agents
+
+
+def _agent_values(chat: Any, param: str, only: str | None = None) -> str:
+    """What each agent has for `param` now: `code 60.0k · code_ask 60.0k`."""
+    attribute = _ATTRIBUTES.get(param, param)
+    rows = []
+    for name, agent in sorted(_agents(chat).items()):
+        if only and name != only:
+            continue
+        value = getattr(agent, attribute, None)
+        if value is None:
+            continue
+        rows.append(f"{name} {_size(value) if param == 'compact_at' else value}")
+    return " · ".join(rows) or "(not set)"
+
+
+def _show_agent_param(chat: Any, param: str, what: str, only: str | None = None) -> None:
+    chat.console.print(Text.assemble((f"  {what}: ", "dim"), (_agent_values(chat, param, only), "bold")))
+
+
+def show(chat: Any) -> None:
+    """/settings: each setting command with what's in force, and what this chat changed."""
+    from rich.padding import Padding
+    from rich.table import Table
+
+    # A grid, so long values wrap under their own column instead of at the left edge
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(no_wrap=True, style="bold")
+    grid.add_column()
+    grid.add_column(style="dim")
+    grid.add_row("/effort", settings.effort(), "low, medium or high: model effort, compaction and the flow's own")
+    for command, (param, what) in AGENT_COMMANDS.items():
+        grid.add_row(command, _agent_values(chat, param), what)
+    for command, spec in flow_commands(chat).items():
+        grid.add_row(command, _var_value(chat, spec["var"]) or "(not set)",
+                     f"{spec.get('help') or spec['var']} ({spec['var']})")
+    out = chat.console
+    out.print(Padding(grid, (0, 0, 0, 2)))
+    changed = [f"{k}={v}" for k, v in settings.all_vars().items()]
+    changed += [f"{k}={v}" for k, v in settings.all_agent_params().items()]
+    out.print(Padding(Text(f"Changed for this chat: {', '.join(changed) if changed else 'nothing'}", style="dim"),
+                      (0, 0, 0, 2)))
+    out.print(Padding(Text("/set NAME value changes any [vars] value (NAME) or agent setting (compact_at, "
+                           "code.max_tool_iterations); /set NAME default puts the file's back", style="dim"),
+                      (0, 0, 0, 2)))

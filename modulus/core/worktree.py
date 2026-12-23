@@ -17,6 +17,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+# The message of the commit that carries the person's uncommitted files into a flow's worktree
+SNAPSHOT_MESSAGE = "modulus worktree snapshot"
+
 _WORKTREE_APPLY_LOCK = threading.Lock()
 _MERGE_THREAD_LOCK = threading.Lock()
 
@@ -44,7 +47,7 @@ def _snapshot_working_tree(repo_root: str) -> str:
         tree_oid = tree.stdout.strip()
         has_head = subprocess.run(["git", "-C", repo_root, "rev-parse", "--verify", "HEAD"],
                                   capture_output=True, text=True, timeout=60).returncode == 0
-        cmd = ["git", "-C", repo_root, "commit-tree", tree_oid, "-m", "modulus worktree snapshot"]
+        cmd = ["git", "-C", repo_root, "commit-tree", tree_oid, "-m", SNAPSHOT_MESSAGE]
         if has_head:
             cmd[4:4] = ["-p", "HEAD"]
         commit = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=60)
@@ -164,6 +167,19 @@ def _apply_to_working_tree(origin_workspace: str, branch: str, base: str) -> str
     return None if applied.returncode == 0 else (applied.stderr.decode(errors="replace").strip() or "git apply failed")
 
 
+def _snapshot_on(origin_workspace: str, origin_head: str, branch: str) -> str | None:
+    """The snapshot commit (see _snapshot_commit) among `branch`'s commits not on the origin, if there is one."""
+    out = subprocess.run(["git", "-C", origin_workspace, "log", "--format=%H %s", f"{origin_head}..{branch}"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        return None
+    for line in reversed(out.stdout.splitlines()):
+        sha, _, subject = line.partition(" ")
+        if subject == SNAPSHOT_MESSAGE:
+            return sha
+    return None
+
+
 def merge_flow_branch(
     origin_workspace: str,
     origin_branch: str,
@@ -208,6 +224,11 @@ def merge_flow_branch(
         )
         pre_merge_head = head.stdout.strip() if head.returncode == 0 else ""
 
+        if not base and pre_merge_head:
+            # A flow started from a snapshot of the person's uncommitted files carries it as a commit. Callers that
+            # don't pass `base` (a home project's code from an older Modulus) would merge that snapshot into their
+            # branch, committing their uncommitted and untracked files: find it here instead
+            base = _snapshot_on(origin_workspace, pre_merge_head, branch)
         target = branch
         if base and pre_merge_head:
             tip, why = _replay_after(origin_workspace, pre_merge_head, branch, base, verify)

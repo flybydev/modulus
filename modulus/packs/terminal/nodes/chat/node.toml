@@ -27,6 +27,16 @@ function_path = true
 hint = "A function /diff calls with the time the last request started, returning what it changed as a unified diff"
 
 [[field]]
+key = "settings"
+kind = "dict"
+hint = "Setting commands for the chat: {review = {var = \"REVIEW_LINES\", number = true, help = \"...\"}} adds /review"
+
+[[field]]
+key = "effort"
+kind = "dict"
+hint = "[vars] values /effort low and /effort high set for this flow: {low = {REVIEW_LINES = \"200\"}}"
+
+[[field]]
 key = "resume_command"
 kind = "string"
 placeholder = "modulus run <flow> --resume {session}"

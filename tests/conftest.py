@@ -85,6 +85,17 @@ def no_setup_probe(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_session_settings(monkeypatch):
+    """Settings a test changes from the chat (/set, /effort) are forgotten after it, and updates aren't checked."""
+    from modulus.core import settings
+
+    monkeypatch.setenv("MODULUS_UPDATE_CHECK", "off")
+    settings.clear()
+    yield
+    settings.clear()
+
+
+@pytest.fixture(autouse=True)
 def no_claude_listening(monkeypatch):
     """Chats don't listen for Claude Code sessions in tests unless a test asks: each would open a socket."""
     monkeypatch.setenv("MODULUS_CLAUDE_LISTEN", "off")

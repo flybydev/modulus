@@ -116,3 +116,22 @@ def test_saved_program_name_matches_the_path_it_is_invoked_by():
     assert matches("scripts/check.sh", "scripts/check.sh")
     assert not matches("other/check.sh", "scripts/check.sh")
     assert not matches("scripts/check.sh.bak", "check.sh")
+
+
+def test_a_snapshot_commit_is_never_merged_even_when_no_base_is_given(repo, tmp_path):
+    """A home project's code from before snapshots passes no base: the person's untracked files stay uncommitted."""
+    from modulus.core.worktree import SNAPSHOT_MESSAGE, merge_flow_branch
+
+    (repo / "IDEAS.md").write_text("my notes\n")            # untracked in the person's checkout
+    wt = _worktree(repo, tmp_path)
+    (wt / "IDEAS.md").write_text("my notes\n")
+    _git(wt, "add", "-A")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", SNAPSHOT_MESSAGE)
+    (wt / "new.txt").write_text("the work\n")
+    _git(wt, "add", "-A")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "the work")
+    ok, message = merge_flow_branch(str(repo), _git(repo, "branch", "--show-current"), "flow", worktree=str(wt))
+    assert ok, message
+    assert (repo / "new.txt").exists()
+    assert "IDEAS.md" not in _git(repo, "ls-files")         # still the person's, uncommitted
+    assert SNAPSHOT_MESSAGE not in _git(repo, "log", "--format=%s")
