@@ -14,7 +14,6 @@ message marked as coming from a Claude session, and /watchers stop or /new ends 
 
 from __future__ import annotations
 
-import threading
 from typing import Annotated, Any
 
 from . import state
