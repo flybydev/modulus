@@ -4,8 +4,8 @@ This file is for coding agents (and people) who are about to change Modulus. The
 `modulus-contributor` skill (`.claude/skills/`, read by `modulus` and Claude Code alike) is the
 working checklist for a change; this file is the full reference. It covers what the
 code does, where each part lives, how to run and test it, the conventions the code follows, and
-the knowledge each kind of change needs. The [README](README.md) introduces Modulus and `modulus`, and
-[`docs/`](docs) is the user manual, one page per topic.
+what surprises people. The [README](README.md) introduces Modulus, and [`docs/`](docs) is the user
+manual, one page per topic ([`docs/code.md`](docs/code.md) for the code agent).
 
 ## What Modulus is
 
@@ -163,7 +163,7 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
   everything else through `params`. Runtime classes take `(provider, model, params)` or similar and
   read options from `params`. Look at a sibling class before writing a new one, and mirror it.
 - **Secrets.** Enforced by `tests/test_conventions.py::test_no_secrets_logged` (record where a key is with `@env:` or `@file:`, and scrub error messages).
-- **Errors users can act on.** Config problems are reported by `verify.py` as one sentence naming
+- **Errors users can act on.** Config problems are reported by `core/verify/` as one sentence naming
   the file, the block and the fix ("LLM 'x' references non-existent provider 'y': add a
   [provider.y] block"). Runtime warnings print as `[modulus] warning: ...`.
 - **Few dependencies.** The editor and chat page are plain JavaScript with no build step and no
@@ -171,7 +171,7 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
   dependency only when it's the provider's own SDK or clearly unavoidable.
 - **Editing TOML.** Enforced by `tests/test_conventions.py::test_toml_writes_go_through_document`.
 - **Docs.** Plain, direct prose in full sentences, written for users; no emojis anywhere (`tests/test_conventions.py::test_no_emojis`). A change in behavior updates the page in `docs/`
-  (or the README's `modulus` / Modulus code section) that describes it, and `examples/` if they use it.
+  that describes it (`docs/code.md` for the code agent), and `examples/` if they use it.
 - **Commits.** One subject line in the imperative ("Add Gemini and Vertex AI providers"), then a
   short body of what changed and why. No emojis, PR attribution lines included. Agents may commit
   finished, checked work without asking. Pushing always needs the owner's go-ahead.
@@ -201,27 +201,20 @@ Each recipe is a section of `.claude/skills/modulus-contributor/recipes.md` (loa
 - **Change the editor**: `kinds.js` fields, `inspector.js`, `interaction.js` shortcuts.
 - **Add a CLI command**: `cli/commands/<name>.py`, `cli/main.py`, `docs/cli.md`.
 
-## Skills a change needs
+## Before you touch
 
-- **Python 3.11+** with dataclasses, type hints and `typing`. Threads (not asyncio) run flows and
-  agents. The FastAPI server is the only async code.
-- **TOML** and how `tomlkit` keeps formatting: needed for the parser and anything in `editor/document.py`.
-- **LLM APIs**: tool calling, streaming, prompt caching and stop reasons in the OpenAI Responses
-  API, the Anthropic Messages API, Ollama's chat API and Google's `google-genai` SDK (Gemini API and
-  Vertex AI). Read the provider's current docs rather than relying on memory: these APIs change
+- **LLM adapters.** Read the provider's current docs rather than relying on memory: these APIs change
   often, and new models arrive every few weeks. For example, the Anthropic API rejects sampling
   parameters, current Claude models reject edited history under their thinking blocks (so
   compaction drops `Message.raw` and rebuilds turns), and Gemini 3 and later reject tool calls sent
-  back without their thought signatures.
-- **Cost and model choice**: the price of a request is mostly its prompt tokens times its turns, so
-  caching, compaction and handing work to cheaper agents matter more than shaving output.
-- **JSON Schema**: tools describe their parameters with schemas generated from Python type hints
-  in `core/resources/tool.py`.
-- **Graph scheduling**: the flow engine's DAG-plus-loops model (described in `flow/engine.py`'s docstring)
-  before touching how nodes run.
-- **Embeddings and vector search** with numpy, for `core/resources/memory/local.py`.
-- **Plain DOM JavaScript and CSS** for the editor and chat page, with no framework.
-- **FastAPI and HTTP streaming** (newline-delimited JSON) for the HTTP triggers' server and chat page.
+  back without their thought signatures. Every feature has to work on every backend, or fall back
+  gracefully where a model can't support it.
+- **Cost.** The price of a request is mostly its prompt tokens times its turns, so caching, compaction
+  and handing work to cheaper agents matter more than shaving output.
+- **How nodes run.** Read the docstring of `core/resources/flow/engine.py` first: it describes the
+  DAG-plus-loops model. Flows and agents run on threads, not asyncio. The FastAPI server is the only
+  async code.
+- **Tool schemas.** They are generated from Python type hints in `core/resources/tool.py`.
 
 ## Things that surprise people
 

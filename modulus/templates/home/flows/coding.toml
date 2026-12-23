@@ -40,7 +40,7 @@ next = [
 [node.ask]
 agent = "code_ask"
 
-# Before a change: the tests' results on the files as they are, so only new failures count
+# Before a change: a snapshot of the files as they are, so only failures the change causes count
 [node.baseline]
 type = "function"
 function = "functions/code.baseline"
@@ -50,7 +50,7 @@ next = [
     { to = "lead", else = true },
 ]
 
-# Small, fully specified changes, on a mid-priced model. It hands the request to the lead agent
+# Small, fully specified changes, on the quick tier (the cheap one unless set). It hands the request to the lead agent
 # (ESCALATE:) when it turns out not to be small
 [node.quick]
 agent = "code_quick"
@@ -96,7 +96,7 @@ next = [
 type = "template"
 template = "{input.answer}"
 
-# Everything else: the lead agent, on the strongest model, which hands work to cheaper agents itself
+# Everything else: the lead agent, on the mid tier, which hands work to cheaper agents itself
 [node.lead]
 agent = "code"
 # Sent back by the tests or the reviewer, it carries on its own conversation (what it read stays, and

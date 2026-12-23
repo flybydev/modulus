@@ -8,7 +8,7 @@ You're changing Modulus itself. AGENTS.md is the full guide; this is the working
 ## Before changing anything
 
 1. Find the area in AGENTS.md's "Where things live" table, and read the code you'll change and its test file (`tests/test_<area>.py`: one per area, listed in AGENTS.md).
-2. If the change is user-visible, find the page in `docs/` that describes it (or the README's "Modulus code" section for the code agent). You'll update it.
+2. If the change is user-visible, find the page in `docs/` that describes it (`docs/code.md` for the code agent). You'll update it.
 
 ## Making the change
 
@@ -34,7 +34,7 @@ When you notice a mistake that a tool could catch (yours or an earlier change's)
 
 ## Docs
 
-- Update the `docs/` page (or README section) that describes the behavior you changed, in plain, direct sentences written for users. New command: `docs/cli.md` and its topic page. New provider: "Providers" in `docs/agents.md`.
+- Update the `docs/` page that describes the behavior you changed, in plain, direct sentences written for users. New command: `docs/cli.md` and its topic page. New provider: "Providers" in `docs/agents.md`.
 - Check that links still resolve if you renamed or moved a heading.
 
 ## Before you report
@@ -42,5 +42,5 @@ When you notice a mistake that a tool could catch (yours or an earlier change's)
 1. The full test suite passes.
 2. `modulus verify` passes in `examples/memory` if you touched parsing or checks.
 3. Docs are updated, and nothing secret or personal is in the diff.
-4. If the change touches `modulus/templates/home/prompts/`, `agents/code*.toml`, `flows/code.toml`, or `.claude/skills/`, a change to the code agent's prompts, agents or flow, or to a skill, needs an eval comparison (`modulus eval evals/code.toml --runs 3`). It costs money, so say it's needed and leave running it to the owner, then put the numbers in the commit body.
+4. A change to how the code agent behaves (its files under `modulus/templates/home/`: `prompts/code*`, `agents/code*.toml`, `flows/code.toml`, `flows/coding.toml`) or to the instructions in `.claude/skills/` needs an eval comparison (`modulus eval evals/code.toml --runs 3`). It costs money, so say it's needed and leave running it to the owner, then put the numbers in the commit body.
 5. Commit finished, checked work without asking, but never push without the owner's go-ahead: one subject line in the imperative ("Add Gemini and Vertex AI providers"), then a short body of what changed and why.

@@ -28,4 +28,4 @@ Writing it well:
 3. Keep SKILL.md short. Put long reference material (a style guide, an API's details) in other files in the folder, and say in the instructions when to read them.
 4. Put scripts the steps run in the folder too, and refer to them as `{skill_dir}/script.py`: that is replaced with the folder's path when the skill is loaded.
 
-Then run `modulus verify` in the home project (`modulus -p ~/.modulus verify`) to check the frontmatter, and say where the skill is and how to use it.
+Then check the frontmatter by running `modulus verify` in the home project (`modulus --project ~/.modulus verify`), and say where the skill is and how to use it.

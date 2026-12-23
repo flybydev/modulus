@@ -1,0 +1,202 @@
+# Modulus code
+
+`modulus` is a coding agent for the repository you start it in. It reads and searches the code, plans, edits files, runs commands and tests, checks its own work, and reports what it did, in a terminal chat with a live view of every step. It's built to be fast and cheap without cutting corners: several agents share the work, each on the cheapest model that does its part well, and the test suite, not the model's opinion, decides when a change is done.
+
+It's also an ordinary Modulus application. `modulus` is `modulus run code` in your home project; its agents, flow, prompts and tools are files in `~/.modulus` you can read and change; and a test in this repository checks that nothing outside the home template knows it exists. Everything below is built from the features described in the other guides, so a coding agent of your own, or a very different agent, can be built the same way.
+
+## Using it
+
+```bash
+cd ~/code/my-project
+modulus                               # chat with the code agent about this repository
+modulus -m "fix the flaky auth test"  # open the chat and start it with this message (--message)
+modulus start "fix the flaky auth test"  # the same chat in the background, without a terminal (modulus stop ends it)
+modulus --continue                    # carry on the last conversation in this folder (-c)
+modulus --resume <session_id>         # resume a specific conversation by ID (-r)
+modulus -p "fix the flaky auth test"                            # one request, then print the answer and exit
+git diff | modulus -p "review this change"                      # text piped in is added to the request
+modulus -p "..." --output-format json --max-cost 1              # the answer with its cost, run id and trace
+modulus --setup                       # ask the setup questions again
+```
+
+Type a request at the `>` prompt. As it works you see each step, each tool call with the start of what came back, and every edit as a diff with line numbers (added lines on green, removed on red). The status line shows the steps so far (`rules ✓ › triage ✓ › lead ●`), what's happening in words (`code is running run_tests  42s`, `code is thinking  12s`) with the latest line of a long command's output, and the time, tokens and cost so far. Ctrl+C stops it at once, including any command it's running and everything that command started.
+
+A request can start with a word that decides who handles it:
+
+| Prefix | What happens |
+| --- | --- |
+| *(none)* | A cheap triage agent picks the route, and says how sure it is. Anything it's unsure of goes to the lead agent. |
+| `@ask` | A question about the code: answered by an agent that reads but never changes anything. |
+| `@quick` | A small, fully specified change: made by a fast agent, handed to the lead if its change breaks tests or the job turns out not to be small. |
+| `@task` (or `@deep`) | Straight to the lead agent. |
+| `@plan` | The lead explores without changing anything, writes a plan, and asks you to approve it. No file can change until you do. Asked for changes, it revises the plan and asks again. |
+
+In the chat:
+
+| Command | |
+| --- | --- |
+| `/rewind` | Go back to an earlier request of the focused task: pick it, then take back the conversation, the files, or both. |
+| `/undo` | Take back the last request: the files it changed are put back as they were before it, files it created are deleted, and the agents forget the exchange. |
+| `/budget 5` | What each reply may cost, in dollars (`/budget session 20` caps the whole chat, `/budget off` removes both caps, the flow's own `max_cost` included, and `/budget default` brings back the flow's). |
+| `/cost` | What this chat has cost so far, by agent, with tokens in and out. |
+| `/trace` | Every step of the last reply: inputs, tool calls and results, warnings, routes. |
+| `/runs`, `/resume` | Requests that were stopped or failed part way, and carrying one on from where it stopped. |
+| `/task` | Work on several identical tasks in one chat, each with its own conversation, transcript, approvals, and follow-ups. Start one with `/task new [title]` or `/parallel <prompt>`, and switch with `Alt+Left`/`Alt+Right`, `Down` then `Enter`, or `/task <n>`. |
+| `/parallel` | List all tasks (`/parallel`), start a new task immediately (`/parallel <prompt>`), focus one (`/parallel #id`), stop one (`/parallel stop #id`), or dismiss finished ones (`/parallel clear`). |
+| `/hooks` | List lifecycle hooks (`hooks.toml`, `.modulus/hooks.toml`), their source and whether they are approved; see [docs/agents.md](agents.md#lifecycle-hooks). |
+| `/watchers` | List background notify watchers, scheduled wake-ups, and agent-started monitor tasks (`/watchers stop <id>` or `/watchers stop all`). |
+| `/btw` | Ask a quick side question without disturbing the main conversation. |
+| `/image` | Attach the clipboard image to your next message, or `/image <path>` to attach a file. Ctrl+V does the same in the prompt; `@image.png` or a pasted image path also attach. |
+| `/dashboard` | Open a fullscreen TUI dashboard showing machine telemetry, models/costs, and active tasks. |
+| `/sessions` | List, switch, rename, or delete saved sessions. |
+| `/compact` | Shorten the conversation history on demand. |
+| `/thinking` | Toggle showing the models' thinking in full (default) or only how long they thought. |
+| `/new` | Start a new conversation for the focused task. |
+
+To follow or drive a running chat from a second terminal on the same machine, run `modulus attach` (pick a session, or pass its id or prefix). You can send requests and answer questions and approvals; ctrl+c detaches and the session keeps going. `modulus attach --read-only` only watches. A program can do the same without a terminal: `modulus events` prints the session's events as JSON lines, and `modulus answer <session> <question id> <answer>` answers a question by its id. For coding agents, `modulus guide` prints how to use all of this, and `modulus guide --install-claude` installs a Claude Code skill that reads it.
+
+The conversation, its tasks, and pending watchers or timers are kept on disk for a week, so `--continue` and `--resume` bring them back, even after a restart. With `-p`, nobody is there to approve commands, so commands that would ask aren't run, and a `@plan` request answers with its plan.
+
+## First run
+
+The first time, `modulus` asks a few questions, and writes the answers to `~/.modulus/modulus.toml`, where you can change them later:
+
+- **Providers**: one or several of Anthropic, Gemini on Vertex AI (your Google Cloud sign-in, no key), the Gemini API and OpenAI. Each tier can use a different one: the lead on Claude and the searching on Gemini, say.
+- **Keys**: where each key is, never the key itself. Point it at an environment variable or a file you already have (a key file, or one variable in a `.env` file), or type the key once, hidden, and it's saved to `~/.modulus/.secrets/`, readable only by you. Each key is checked by listing the provider's models, which costs nothing, and is sent only to its provider.
+- **Models**: one for each tier, with a suggestion for each provider.
+- **Speed and care**: how hard each tier thinks before it acts.
+
+## How it works
+
+Each request goes through the coder's flow (`flows/code.toml` in your home project):
+
+```
+request ─▶ rules ─▶ triage ─▶ route ─┬─▶ ask ─────────────────────────────────────▶ answer
+           (prefix)  (cheap)         │
+                                     └─▶ baseline ─┬─▶ quick ─▶ check ─┬─▶ answer
+                                         (snapshot) │                  └─▶ lead (tests broke)
+                                                    └─▶ lead ◀──────────────┐
+                                                         │                  │ new test failures,
+                                                         ▼                  │ review findings,
+                                                       check ──▶ review ────┤ or merge failure
+                                                         │         │        │
+                                                         └──▶ merge ────────┘
+                                                               │
+                                                               ▼
+                                                             answer
+```
+
+1. **Routing.** A prefix settles the route without a model. Otherwise the triage agent, on the cheap tier, answers with a route and a confidence; an unclear or unsure answer goes to the lead. A routing mistake costs a little money rather than a wrong answer.
+2. **Baseline.** Before a change, the state of the files is recorded with a git snapshot, without touching anything. The tests aren't run yet.
+3. **The work.** The lead agent (or the quick agent for small changes) reads before it changes anything, keeps a todo list for longer work, and hands work to helpers:
+   - `explore`, on the cheap tier: searches and surveys across many files, reported back with file and line references. Several run at the same time when the lead asks for them in one turn.
+   - `delegate`: a well-specified change, made by a cheaper agent that can edit and run commands.
+   - `review`: a second opinion on the change so far.
+4. **The check.** After a change, the changed modules' own tests run first (`tests/test_<module>.py`, for pytest), so a change that breaks them goes back in seconds; then the whole suite. Only failures the change caused count: when something fails, the same tests run on the snapshot from before the change, in a temporary git worktree, to tell new failures from old ones. Failures are read from pytest, go test, cargo test, Jest and Vitest output. New failures send the lead back, up to three times. A change to documentation only (Markdown, text, images, LICENSE and the like) skips the tests and the review: nothing there can break them.
+5. **The review.** A change of 60 lines or more, test files and documentation not counted, is read by a reviewer agent on the strong tier, which gets the diff with its task (so it doesn't spend turns finding it) and either approves it or sends it back with what's wrong. Any change that weakens tests (removing assertions or tests, adding skip/xfail markers, or collecting fewer tests than at the baseline) is also sent to the reviewer regardless of size. That happens once per request; after a revision, the tests decide.
+6. **The merge.** Once the check and review pass, the flow's `merge` step commits uncommitted work on the flow branch and merges it into the origin branch (re-checking first if anything changed since `check`, and verifying the merged tree if the origin branch moved). If the merge is refused, it sends the reason back to the lead to fix. When you started with uncommitted files, the agents worked on them as they were; a change that needs them is left in your working tree, uncommitted, instead of being committed without them. New files that usually aren't committed are left out of the commit: caches (`__pycache__`, `node_modules`, ...) are dropped, and binaries, images, files of 1 MB or more, dotfiles and files that may hold secrets are copied to your working tree uncommitted, for you to decide. When you're watching, it asks first whether to commit them too.
+7. **Sent back, it carries on.** The lead keeps its whole conversation across rounds, with everything it already read, so a fix after a failed check doesn't start from scratch, and the provider's prompt cache still covers what came before. When the tests still fail after three rounds it asks you: keep fixing, leave those failures as known issues and carry on, or stop. Unmerged work stays on its branch, and your next message carries on from it, also after a restart with `modulus -c`.
+
+The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prompt; lighter agents (`code_ask`, `code_quick`, `code_explore`, `code_worker`) get a pointer to it and read it only when needed. The state of the files (branch, uncommitted changes, recent commits, the todo list) comes after each request instead, so the system prompt stays the same from one request to the next and providers that cache prompts can reuse it.
+
+## Its tools
+
+| Tool | What it does |
+| --- | --- |
+| `read_file` | Reads a file with line numbers, 400 lines at a time unless asked for more. PDFs and Word files are read as text, and images (screenshots, mockups, diagrams) are shown to the model. |
+| `outline` | A file's classes, functions and methods (or headings) with line numbers, without reading it all. |
+| `repo_map` | A ranked outline of the repository's important files and their top-level symbols within a token cap, optionally focused on paths or symbols. A short map is also in the prompt on the first request. Cached in `.modulus/repo_map.json`. |
+| `search` | ripgrep across the workspace: matching lines, or only the files that match, or counts. |
+| `list_files` | Files by glob pattern, skipping what git ignores. |
+| `edit_file`, `multi_edit` | Exact text replacement, one change or several to one file (all or none). A file must be read before it's changed, and read again if something else changed it. |
+| `write_file` | Creates a file, or replaces one it has read. |
+| `run_command` | A shell command in the workspace, stoppable with Ctrl+C. With `background = true`, it starts something that keeps running, like a dev server, and returns at once, logging its whole output to a file. Long output is cut in the middle for the model and saved whole to a file it can read or search. It refuses `nohup`, a trailing `&` (unless the command ends with `wait`) and a `sleep` of 10 seconds or more, and says to use `background = true` instead; and it refuses to write workspace files through a `cat` or `tee` here-document or a Python program on stdin, and says to use the edit tools. |
+| `read_process`, `list_processes`, `stop_process`, `schedule_wakeup`, `start_task`, `notify_person` | What a background command printed since the last look; the background commands running, with their log files; stopping one and everything it started; scheduling an automatic `[automatic]` wake-up after a delay (with optional `every` for recurring timers; `run_command` also accepts `background=true, notify=true` for exit wake-ups and `notify_on="<regex>"` with `notify_cooldown` for live output matches); opening a separate background task without stealing focus (`start_task`); or sending a desktop/terminal notification (`notify_person`). Automatic turns are capped (`AUTO_MAX_TURNS_PER_HOUR`, `AUTO_MAX_COST`, `MAX_AGENT_TASKS`) and governed by `UNATTENDED_APPROVAL_POLICY` (`"deny"` or `"classifier"`). Use `/watchers` to inspect or cancel them; see [Running: background watching](running.md#background-watching-and-automatic-wake-ups). |
+| `list_sessions`, `send_to_session` | Lists live local Modulus sessions and sends a message to another session over a local Unix socket (asking approval the first time per target session). |
+| `helper_result`, `message_helper`, `stop_helper` | Collects the result of, steers, or stops a background `explore`, `delegate`, or `review` helper started with `background=true`. |
+| `list_terminals`, `open_terminal`, `send_terminal`, `wait_terminal`, `watch_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, lists panes in the session (no approval needed), opens a visible pane beside the session (asking permission first) to run a command, sends text or keys to it, waits for it to finish, watches until its screen matches a regex or goes idle, reads its screen, and closes it. |
+| `run_tests` | The repository's tests, compared with before the change. |
+| `read_crash_log` | Lists and reads crash logs saved by previous Modulus runs. |
+| `todo_write` | The task's todo list, shown with each request. |
+| `ask_user` | A question for you, with choices when there are clear options. |
+| `web_search` | Search the public web (documentation, error messages, changelogs) and return titles, URLs and snippets. |
+| `web_fetch` | A page on the public web (documentation, a changelog, an issue) as text, under its title. |
+| `load_skill` | A skill's instructions, when a request matches one: see below. |
+
+**Skills.** Repeatable procedures (how this repository cuts a release, writes a migration, deploys) can live as skills: a folder with a `SKILL.md` of instructions, in the repository's `.modulus/skills/` (or `.claude/skills/`, so Claude Code skills work as they are) or in `~/.modulus/skills/` for every repository. The coder sees only each skill's name and description, and loads the instructions when a request needs them, so a skill costs nothing on the requests that don't. Ask it to write one ("make a skill for how we release"): the home project comes with a `new-skill` skill that tells it how. See [Agents: skills](agents.md#skills).
+
+**Commits.** When you ask it to commit, it loads the home project's `commit` skill: it reads the diff and the repository's recent messages, stages only the files it changed (never your unrelated work), and writes an imperative subject of at most 72 characters with a wrapped body that says why. Modulus adds a `Co-authored-by: Modulus <modulus@flybyrobotics.com>` trailer. You stay the author and the committer, and Modulus shows as a co-author (`COMMIT_COAUTHOR` in `modulus.toml` changes it; `""` turns it off).
+
+**Memory.** `modulus` keeps persistent per-repository notes (shared across sessions and flow worktrees) so facts, preferences, and project context carry over between conversations. Use `/memory` in the terminal chat to list saved notes or `/memory forget <name>` to remove one.
+
+## Safety and permissions
+
+The coder can read anything in the workspace and change files freely when the workspace is a git repository, because git is the undo (outside one, it asks before the first change). Beyond that:
+
+- **Secrets stay put.** Files that hold secrets (keys, `.env` files, SSH and cloud credentials) would be sent to the model's provider if read, so reading one asks you first, whether by `read_file` or a command.
+- **Commands ask.** Reading, searching, read-only git, tests, linters and type checkers run straight away. Anything else asks you, and so does anything with redirects, command substitution, or a setting in front of the program that could change what it runs (`GIT_EXTERNAL_DIFF=...`; harmless ones like `PYTHONPATH` are fine). Every part of a chain (`&&`, `||`, `;`, `|`, a line break) is checked, and the question names each part that needs approval. You can stop being asked for those for the session or always in this workspace; that covers the program and its subcommand, so approving `npm install` doesn't approve `npm publish`.
+- **Other machines.** A command run with `ssh host '...'` is checked like one here. The first read-only one (`ls`, `tail`, `ps`) on a host asks, and you can allow all read-only commands on that host at once; anything else there asks by program and host.
+- **Destructive commands stand out.** Commands that delete, kill or overwrite (`rm -rf`, `pkill`, `git restore`) are labelled as such in the question, with the reason, and so are known traps, such as `ssh host 'pkill -f "name"'`, which also kills the remote shell running it.
+- **Rules that last.** `permissions.toml` in the home project, or `.modulus/permissions.toml` in a repository for a team to share:
+
+  ```toml
+  allow = ["npm install", "make *"]         # run without asking
+  deny = ["git push --force*", "rm -rf *"]  # never run, even when asked
+
+  [workspace."/Users/me/code/app"]          # only in this repository ("always allow" adds rules here)
+  allow = ["docker compose up"]
+  ```
+
+  A pattern without `*` covers the command and the command with more arguments. A deny rule wins over everything, including the commands that would run without asking.
+- **Dangerous commands always ask.** Built-in checks catch destructive commands (`rm -rf /`, deleting `.git` or the workspace, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout .`, `find . -delete`, `dd` to `/dev/`, `mkfs`, `curl ... | sh`, fork bombs, and similar). These always force a one-time `yes`/`no` confirmation with a warning, even when the command is allowed in `permissions.toml` or for the session.
+- **The web, carefully.** `web_search` and `web_fetch` ask before reaching out (`web_fetch` once per site), and `web_fetch` never reads addresses on your machine or private network, even through a redirect. `WEB_FETCH = "allow"` stops asking, `"off"` turns it off.
+- **A sandbox, if you want one.** With `SANDBOX = "on"`, commands run inside the operating system's sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), able to write only in the workspace and temporary folders.
+- **Undo and rewind.** `/undo` puts back what the last request changed; `/rewind` goes several requests back (the last 50 are kept) and asks before overwriting a file you changed yourself since.
+
+These are guardrails against mistakes, not a security boundary: tests run whatever code the workspace holds. Work on code you trust, or turn the sandbox on, or run Modulus in a container.
+
+## Speed and cost
+
+The price of a coding request is mostly its prompt (everything read so far, resent with every model call) times its number of turns. The coder is built around that:
+
+- **The right model for each part.** Routing, searching, answers, small changes, commits, and delegated worker edits on the cheap tier; the lead agent on the mid tier; the reviewer on the strong tier, where careful judgment matters most.
+- **Find before reading.** `search` can list only the matching files, `outline` shows a file's structure, and `read_file` reads part of a file; broad surveys go to `explore`, which reports back a summary rather than filling the lead's context.
+- **Fewer turns.** Read-only tool calls asked for in one turn run at the same time, independent edits go in one turn, and the tests run once after a change (and on the old snapshot only when something fails).
+- **Lighter questions.** The agents that answer questions and search get a pointer to the repository's guide rather than the guide itself, and read it only when a question needs it: a simple question costs about a third of what a change does per model call. The chat history each request replays is capped (`max_history_chars`), so a long chat doesn't make every request dearer.
+- **Shorter prompts.** Older tool results are cleared once a request's prompt reaches its limit (`compact_at`), and the work is summarized by the cheap tier if that's not enough.
+- **Budgets.** Each request may spend $5 (`max_cost` in `flows/code.toml`); `/budget` changes it for a chat. A helper agent's spending counts toward the lead's. At a limit it asks whether to raise it.
+
+Measured on this repository in December 2026 (Gemini 4 on Vertex AI, the default tiers), against Claude Code on the same four tasks, each in a fresh clone and graded by hidden checks: a planted bug, a new command-line option with a test, a formatting fix with tests, and a question about the code.
+
+| | Passed | Time | Cost |
+| --- | --- | --- | --- |
+| `modulus` | 4/4 | 3m 27s | $0.19 |
+| Claude Code | 4/4 | 4m 15s | $1.37 |
+
+The tasks are in [`evals/code.toml`](../evals/code.toml), so you can measure it yourself, on your models, after any change: `modulus eval evals/code.toml`.
+
+## Settings
+
+All in `~/.modulus/modulus.toml`, under `[vars]`:
+
+| Setting | |
+| --- | --- |
+| `PROVIDER_STRONG`, `PROVIDER_MID`, `PROVIDER_CHEAP` | The provider for each tier (`anthropic`, `vertex`, `gemini`, `openai`). `PROVIDER` is the default for all three. `PROVIDER_QUICK` is the quick agent's (the cheap tier's unless set). |
+| `MODEL_STRONG`, `MODEL_MID`, `MODEL_CHEAP` | The model for each tier. `MODEL_QUICK` is the quick agent's (the cheap tier's unless set). |
+| `EFFORT_STRONG`, `EFFORT_MID`, `EFFORT_CHEAP` | How hard each tier thinks: `low`, `medium` or `high` (empty: the model's default). `EFFORT_MID` is the main speed control, since most of the time goes to the lead. |
+| `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` | Where each key is: `@env:NAME`, `@file:path` or `@file:path#NAME`. Empty: the provider's usual environment variable. |
+| `GCP_PROJECT`, `GCP_LOCATION` | For Vertex AI. |
+| `TEST_COMMAND` | How to run the repository's tests (empty: found from its files). |
+| `CHECK_COMMANDS` | Static-check commands run before tests on changed files (empty: detected from project configs such as `ruff`, `pyright`, `mypy`, `tsc`, `eslint`; `CODE_CHECK_COMMANDS` overrides it). |
+| `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests and docs not counted; `0` never), and how many times per request (1). |
+| `WEB_FETCH` | `ask` (once per site), `allow` or `off`. |
+| `SANDBOX` | `on` to run commands in the operating system's sandbox. |
+| `COMMIT_COAUTHOR` | The co-author added to its commits (default `Modulus <modulus@flybyrobotics.com>`; `""` for none). |
+
+`CODE_WORKSPACE` in the environment points it at a folder other than the one you're in.
+
+## Making it yours
+
+The code agent is files in `~/.modulus`: `agents/code*.toml`, `flows/coding.toml` (the work), `flows/code.toml` (a terminal chat that runs `coding` and answers), `functions/code.py` (its tools and the flow nodes that run without a model) and `prompts/code*.prompt`. Change a prompt, swap a model, add a tool or an MCP server, add a node to the flow; `modulus config code` opens it all as node graphs. `modulus update` brings the files up to date with a newer Modulus, keeping your `modulus.toml`.
+
+To judge a change, run the eval before and after: `modulus eval evals/code.toml --runs 3` prints pass rate, time and cost per task, compared with the last run.

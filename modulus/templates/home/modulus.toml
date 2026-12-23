@@ -67,7 +67,8 @@ TEST_COMMAND = ""
 # Static-check commands run before tests on changed files (empty: detected from the repository's config
 # files, e.g. ruff, pyright, mypy, tsc, eslint; override with CODE_CHECK_COMMANDS)
 CHECK_COMMANDS = []
-# Run the tests before each change, so only failures it causes count ("false" for slow test suites)
+# When tests fail after a change, run them on the files as they were before it too, so only failures it
+# causes count ("false": every failure counts)
 TEST_BASELINE = "true"
 # "on": the code agent's commands run in the system's sandbox, able to write only in the workspace and temporary
 # folders (sandbox-exec on macOS, bwrap on Linux)

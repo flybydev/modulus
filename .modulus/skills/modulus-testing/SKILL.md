@@ -5,34 +5,26 @@ description: Write and run offline tests and agent evals for Modulus using its s
 
 # Modulus Testing Conventions
 
-All unit and integration tests in Modulus run offline in a few seconds. Never call a real LLM API or external network service from `pytest`.
+All unit and integration tests in Modulus run offline. Never call a real LLM API or external network service from `pytest`.
 
 ## Running Tests
 
-- Single file while iterating: `pytest -q -p no:cacheprovider tests/test_<area>.py`
-- Filter by name: `pytest -q -p no:cacheprovider -k "<pattern>"`
-- Full suite before finishing: `pytest -q -p no:cacheprovider`
+- While iterating: `.venv/bin/python -m pytest -q tests/test_<area>.py`, or `-k "<pattern>"`
+- Without the slow subprocess and UI tests: `.venv/bin/python -m pytest -q -m "not slow"`
+- Before finishing: `scripts/check.sh` (ruff, pyright, the code pack check and the full suite)
 - Project config check (no model calls): `cd examples/memory && modulus verify`
 
 ## Fakes to Use (Never Call Real Models)
 
-- **Scripted LLM and bag-of-words embedder**: `tests/test_memory.py` — reuse this pattern for agent, flow, and memory tests.
-- **Provider client fakes**: `tests/test_gemini.py` and `tests/test_anthropic.py` (includes a local stand-in for the Anthropic API).
-- **Coder / git workspace tests**: `tests/test_coder.py` — uses a temporary git repository.
-- **Run checkpoints**: `tests/conftest.py` — isolates run checkpoints in a temporary folder.
+- **Scripted LLM, tool calls and bag-of-words embedder**: `tests/fakes.py`
+- **Injected failures and bounded execution**: `tests/faults.py`
+- **Provider clients**: `tests/test_gemini.py` and `tests/test_anthropic.py` (includes a local stand-in for the Anthropic API)
+- **Code agent in a temporary git repository**: `tests/test_code.py`
+- **Terminal UI**: `tests/tui_helpers.py`
 
-## Test File Map
+## Where Tests Go
 
-Put new tests in the matching area file rather than creating scattered files:
-
-- Flow engine & subflows: `tests/test_flow.py`, `tests/test_subflows.py`
-- Nodes & live reload & runs: `tests/test_nodes.py`, `tests/test_live.py`, `tests/test_runs.py`
-- Agents, tools, budgets, compaction, human-in-the-loop: `tests/test_agent_tools.py`, `tests/test_cost.py`, `tests/test_context.py`, `tests/test_human.py`
-- Terminal UI & protocols: `tests/test_terminal_ergonomics.py`, `tests/test_terminal_protocols.py`
-- Coder & home project: `tests/test_coder.py`, `tests/test_home.py`
-- Config, vars, setup, skills, MCP, crash: `tests/test_vars.py`, `tests/test_setup.py`, `tests/test_skills.py`, `tests/test_mcp.py`, `tests/test_crash.py`
-- Editor & documents/PDF: `tests/test_editor.py`, `tests/test_documents.py`, `tests/test_pdf.py`
-- Evals & speed: `tests/test_evals.py`, `tests/test_speed.py`
+There is one test file per area, `tests/test_<area>.py`: list `tests/` and add to the file that covers the code you changed. Concurrency, cancellation, checkpoints and resume need a fault or property test (`test_faults.py`, `test_flow_properties.py`, `test_resume_properties.py`), because example tests rarely catch those bugs.
 
 ## Agent Behavior Evals (Live Models)
 

@@ -1,17 +1,17 @@
 ---
 name: modulus-tui-harness
-description: Test and verify Modulus terminal UI (terminal.py, dashboard.py, terminal_protocols.py) using fast in-process layers and live Rex terminal panes. Use when building, refactoring, or debugging TUI features, keybindings, resize behavior, or visual output.
+description: Test and verify the Modulus terminal UI (terminal/, dashboard/, terminal_protocols.py) using fast in-process layers and live Rex terminal panes. Use when building, refactoring, or debugging TUI features, keybindings, resize behavior, or visual output.
 ---
 
 # Modulus TUI Test Harness
 
-Use a four-layer testing pyramid for Modulus's terminal UI (`modulus/core/resources/runtime/terminal.py`, `dashboard.py`, `terminal_protocols.py`). Keep most checks in fast, offline pytest layers and reserve live Rex panes for real-terminal verification.
+Use a four-layer testing pyramid for Modulus's terminal UI (`terminal/`, `dashboard/` and `terminal_protocols.py` in `modulus/core/resources/runtime/`). Keep most checks in fast, offline pytest layers and reserve live Rex panes for real-terminal verification.
 
 ## Test Layers
 
 1. **Plain state tests (fastest, default)**
    - Test state transitions directly without a terminal: paste collapsing, queued message editing/reordering, `/btw`, `/parallel`, `/dashboard` state, `/` autocomplete, cursor/history, subagent view switching.
-   - Add tests to `tests/test_terminal_ergonomics.py` and `tests/test_terminal_protocols.py`.
+   - Add tests to the matching file: `tests/test_terminal_*.py`, `test_textual_ui.py` or `test_dashboard.py`, with the helpers in `tests/tui_helpers.py`.
 2. **Render snapshot tests**
    - Render components to a fixed-width Rich `Console(width=80, force_terminal=True, record=True)` (or `no_color=True` for plain text assertions).
    - Pin or normalize flaky inputs: timestamps, elapsed durations, spinner frames, and terminal width.
@@ -40,8 +40,8 @@ A small helper module lives at `{skill_dir}/rex_harness.py`:
 
 ## Checklist Before Finishing a TUI Change
 
-- [ ] State logic is covered by offline unit tests in `tests/test_terminal_ergonomics.py` or `tests/test_terminal_protocols.py`.
+- [ ] State logic is covered by offline unit tests in the matching `tests/test_terminal_*.py`, `test_textual_ui.py` or `test_dashboard.py`.
 - [ ] Terminal size is treated as an input (tested at narrow e.g. 60 cols and wide e.g. 120 cols).
 - [ ] Terminal setup and teardown (raw mode, alternate screen, cursor visibility, OSC status) restore cleanly on exit and on exception.
 - [ ] Background logs and warnings do not corrupt the active screen.
-- [ ] Run `pytest -q -p no:cacheprovider tests/test_terminal_ergonomics.py tests/test_terminal_protocols.py`.
+- [ ] Run `.venv/bin/python -m pytest -q tests/test_terminal_*.py tests/test_textual_ui.py tests/test_dashboard.py tests/test_ui_contract.py`.
