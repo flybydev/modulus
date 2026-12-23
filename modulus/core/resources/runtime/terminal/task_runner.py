@@ -728,8 +728,11 @@ class TaskRunnerMixin:
                         if pid:
                             seen_lost_pids.add(pid)
                         pid_label = pid or "process"
+                        log = str(w.get("log") or "").strip()
+                        seen = (f"; what it printed until then is in {log}"
+                                if log and os.path.exists(log) else "")
                         inbox.deliver(
                             f"[automatic] background {pid_label} ({command}) was running when modulus quit "
-                            "and is gone; restart it if it's still needed"
+                            f"and is gone{seen}; restart it if it's still needed"
                         )
             self._save_session_tasks()

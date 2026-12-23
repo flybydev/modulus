@@ -957,3 +957,18 @@ def test_new_command_clears_persisted_watchers(tmp_path, monkeypatch):
     assert old_saved[0]["session_id"] == "sess-new"
     new_saved = session_tasks("code", str(tmp_path), chat.session_id)
     assert not any(t.get("watchers") for t in new_saved)
+
+
+def test_a_lost_background_command_points_to_its_log(tmp_path, monkeypatch):
+    from modulus.core.sessions import record_session
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    log = tmp_path / "p4.log"
+    log.write_text("epoch 1 done\nepoch 2 done\n")
+    record_session("code", str(tmp_path), "sess-log", tasks=[{
+        "id": 1, "title": "", "session_id": "sess-log",
+        "watchers": [{"kind": "notify", "pid": "p4", "command": "python train.py", "log": str(log)}]}])
+    delivered: list[tuple[int, str]] = []
+    chat = _make_persistent_chat(tmp_path, monkeypatch, "sess-log", delivered)
+    chat._restore_tasks()
+    assert f"what it printed until then is in {log}" in delivered[0][1]

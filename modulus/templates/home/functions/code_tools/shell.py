@@ -1632,6 +1632,10 @@ def _start_background(
 
     log_path = output_file(f"{pid}.log")
     log = log_path.open("w", encoding="utf-8")
+    # Saved with the watchers, so after a restart the agent can read what the command printed before it was lost
+    for meta in (notify_meta, pattern_meta):
+        if meta is not None:
+            meta["log"] = log_path.as_posix()
     entry = {"process": process, "output": [], "size": 0, "read": 0, "dropped": 0, "command": command,
              "started": time.time(), "stop_watchers": _stop_watchers, "log": log_path.as_posix()}
 
