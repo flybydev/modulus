@@ -1803,7 +1803,9 @@ def test_the_full_screen_chat_follows_a_resize_in_a_terminal_that_supports_in_ba
     sizes = tmp_path / "sizes.txt"
     pid, fd = pty.fork()
     if pid == 0:
-        os.execv(sys.executable, [sys.executable, str(script), str(sizes)])
+        # COLUMNS and LINES (CI sets them) would stand in for the terminal's real size
+        env = {k: v for k, v in os.environ.items() if k not in ("COLUMNS", "LINES")}
+        os.execve(sys.executable, [sys.executable, str(script), str(sizes)], env)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     try:
         answered = resized = False
