@@ -208,6 +208,18 @@ def prepare(spec: EvalSpec, case: Case, folder: Path) -> Path | None:
     return folder
 
 
+def _back_to_setup(folder: Path) -> None:
+    """
+    Undo the commits the run made on the setup's branch, keeping their changes staged. A coding flow commits
+    and merges its work (the code agent's merge_to_origin), and checks compare against HEAD, so without this
+    finished work would look like no change at all.
+    """
+    head = subprocess.run(["git", "log", "-1", "--format=%H", "--grep=^eval setup$"], cwd=folder,
+                          capture_output=True, text=True).stdout.strip()
+    if head:
+        subprocess.run(["git", "reset", "-q", "--soft", head], cwd=folder, capture_output=True)
+
+
 def _shell(command: Any, folder: Path) -> None:
     done = subprocess.run(_fill(str(command)), shell=True, cwd=folder, capture_output=True, text=True,
                           timeout=CHECK_TIMEOUT)
@@ -413,6 +425,8 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> dict[
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
+    if folder is not None:
+        _back_to_setup(folder)
     graded = grade(case, result.get("response"), folder, result.get("trace"))
     if case.max_seconds is not None and seconds > case.max_seconds:
         graded = {"passed": False, "failed": [*graded["failed"],

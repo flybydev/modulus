@@ -97,6 +97,33 @@ expect_contains = ["adds", ["numbers", "values"]]
     assert not seen[0][1].exists()
 
 
+def test_work_the_flow_committed_still_counts_as_the_change(tmp_path):
+    # The code flow commits and merges its work, and checks compare against HEAD
+    repo = repository(tmp_path)
+    spec = load_eval(write(tmp_path / "evals" / "calc.toml", f'''
+flow = "code"
+workspace = "clone"
+repo = "{repo}"
+
+[[case]]
+name = "fix_add"
+input = "fix add"
+setup = [{{ file = "calc.py", old = "a + b", new = "a - b" }}]
+check = "git diff --name-only HEAD | grep -qx calc.py"
+'''))
+
+    def runner(deployment, text, max_cost):
+        folder = Path(os.environ["MODULUS_CWD"])
+        (folder / "calc.py").write_text("def add(a, b):\n    return a + b\n")
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "fix"], cwd=folder,
+                       check=True, capture_output=True)
+        return {"response": "Fixed", "error": None, "cost": 0.01, "trace": []}
+
+    (fixed,) = run_eval(spec, runner)["results"]
+    assert fixed["passed"], fixed["failed"]
+    assert "calc.py" in fixed["diff"]
+
+
 def test_failed_checks_and_errors_say_what_went_wrong(tmp_path):
     repo = repository(tmp_path)
     spec = load_eval(write(tmp_path / "e.toml", f'''
