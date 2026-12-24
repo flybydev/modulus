@@ -633,7 +633,9 @@ class Activity:
                     row.append("[needs approval] ", style=g_style)
                 else:
                     time_part = f" {t_elapsed}" if t_elapsed else ""
-                    row.append(f"[{t_status}{time_part}{t_doing}] ", style=g_style)
+                    # What a finished task cost stays in its row, since its answer's footer scrolls away
+                    cost_part = f" · {money(float(t['cost']))}" if t_status != "running" and t.get("cost") else ""
+                    row.append(f"[{t_status}{time_part}{t_doing}{cost_part}] ", style=g_style)
                 label = (t.get("title") or t.get("prompt") or "").replace("\n", " ")
                 if label:
                     row.append(clip(label, w_p), style="" if is_sel else "dim")

@@ -834,3 +834,95 @@ def test_idle_enter_runs_queued_message_for_idle_task(tmp_path, monkeypatch):
     assert list(task.queued) == []
 
 
+
+
+def _restorable_chat(tmp_path, monkeypatch, tasks: list[dict]):
+    from modulus.core.resources.runtime.terminal.chat import TerminalChat
+    from modulus.core.runs import RunStore
+    from modulus.core.sessions import record_session
+
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+    store = RunStore(tmp_path, "coder")
+    record_session("coder", str(tmp_path), "sess", "main", tasks=tasks)
+
+    class _Dep:
+        name = "coder"
+        run_store = store
+
+        def new_event(self, node):
+            return SimpleNamespace(cancel=threading.Event(), max_cost=None, error=None, response=None)
+
+    chat = TerminalChat(SimpleNamespace(deployment=_Dep()), node="chat")
+    chat.session_id = "sess"
+    chat.tasks.tasks[1].session_id = "sess"
+    return chat, store
+
+
+def test_a_dismissed_task_stays_dismissed_when_the_session_is_resumed(tmp_path, monkeypatch):
+    """Dismissing task 2 drops it from the saved list; its finished runs must not bring it back on --resume."""
+    chat, store = _restorable_chat(tmp_path, monkeypatch, [{"id": 1, "session_id": "sess", "title": "main"}])
+    store.create("run-1", "chat", "first", "sess").set(status="done", output="one", started=1000.0, finished=1001.0)
+    store.create("run-2", "chat", "dismissed one", "sess-p2").set(status="done", output="two", started=1002.0,
+                                                                  finished=1003.0)
+    store.create("run-3", "chat", "never saved", "sess-p3").set(status="interrupted", started=1004.0)
+
+    chat._restore_tasks()
+
+    assert 2 not in chat.tasks.tasks
+    # An unfinished run still comes back, to be carried on
+    assert 3 in chat.tasks.tasks
+    # and a new task doesn't reuse the dismissed task's number, or its conversation
+    assert chat.tasks.next_id > 3
+
+
+def test_the_focused_task_gets_its_history_back_after_the_banner(tmp_path, monkeypatch):
+    """The banner is printed into task 1's transcript first; task 1's earlier requests must still be restored."""
+    from rich.text import Text
+
+    from modulus.core.resources.runtime.terminal.task import _TaskConsole
+
+    chat, store = _restorable_chat(tmp_path, monkeypatch, [{"id": 1, "session_id": "sess", "title": "main"},
+                                                          {"id": 2, "session_id": "sess-p2", "title": "other"}])
+    store.create("run-1", "chat", "what is new", "sess").set(status="done", output="here is what is new",
+                                                              started=1000.0, finished=1001.0, cost=0.5)
+    store.create("run-2", "chat", "other question", "sess-p2").set(status="done", output="other answer",
+                                                                   started=1002.0, finished=1003.0, cost=0.25)
+    _TaskConsole(chat, chat.tasks.tasks[1]).print(Text("Code banner"))
+
+    chat._restore_tasks()
+
+    t1 = _render_transcript(chat.tasks.tasks[1].transcript)
+    assert "Code banner" in t1 and "what is new" in t1 and "here is what is new" in t1
+    assert t1.index("Code banner") < t1.index("what is new")
+    assert "other answer" in _render_transcript(chat.tasks.tasks[2].transcript)
+    # Restoring again (another /sessions switch) doesn't draw the history twice
+    chat._restore_tasks()
+    assert _render_transcript(chat.tasks.tasks[1].transcript).count("here is what is new") == 1
+
+
+def test_a_finished_task_shows_what_it_cost_in_the_task_list(tmp_path, monkeypatch):
+    """The reply's footer scrolls away; the task's row keeps its cost, also after a resume."""
+    from io import StringIO
+
+    from rich.console import Console
+
+    from modulus.core.resources.runtime.terminal.activity import Activity
+
+    chat, store = _restorable_chat(tmp_path, monkeypatch, [{"id": 1, "session_id": "sess", "title": "main"},
+                                                          {"id": 2, "session_id": "sess-p2", "title": "other"}])
+    store.create("run-1", "chat", "a", "sess").set(status="done", output="x", started=1000.0, finished=1012.0, cost=1.5)
+    store.create("run-1b", "chat", "b", "sess").set(status="done", output="y", started=1020.0, finished=1030.0,
+                                                     cost=0.75)
+    store.create("run-2", "chat", "c", "sess-p2").set(status="done", output="z", started=1002.0, finished=1003.0)
+
+    chat._restore_tasks()
+
+    buf = StringIO()
+    con = Console(file=buf, width=100, force_terminal=False, color_system=None)
+    for part in Activity(con)._render_input_chrome(("", [], None, {"tasks": chat.tasks.snapshot(), "focused_task": 1})):
+        con.print(part)
+    rendered = buf.getvalue()
+    assert "[done 10s · $2.25]" in rendered
+    # Nothing known, nothing shown
+    assert "[done 1s]" in rendered

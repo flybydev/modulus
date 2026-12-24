@@ -61,6 +61,8 @@ class Task:
     started_prompt: str = ""
     # Earlier requests for /rewind: {"started": time, "text": first line of the request}
     requests: list[dict[str, Any]] = field(default_factory=list)
+    # Whether restoring the session has drawn this task's earlier requests and answers
+    history_restored: bool = False
     auto_refusals: deque[str] = field(default_factory=lambda: deque(maxlen=20))
 
 

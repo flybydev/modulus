@@ -26,6 +26,7 @@ from modulus.core import budget, leases, locks
 from modulus.core.models.deployment import REPLY_NODES, SERVER_NODES, DeploymentConfig, NodeConfig
 from modulus.core.nodes import NodeType, NodeTypes, SinkContext, SourceContext, load_node_types
 from modulus.core.reply import with_answer, with_reply_to
+from modulus.core.resources.agent import Budget
 from modulus.core.resources.flow import Flow, FlowError, plain_text
 from modulus.core.resources.human import Waiting, waiting
 from modulus.core.resources.memory import Memory
@@ -797,14 +798,16 @@ class Deployment:
             started = time.monotonic()
             if event.on_event:
                 event.on_event({"event": "flow", "node": node.name, "flow": flow.name})
+            # This run's own budget, under the request's: the flow is shared by every task and helper running it at
+            # once, so reading back its last budget charged this run with whichever of them started last
+            spent = Budget(None, event.budget, owner=f"the flow {flow.name}")
             try:
                 try:
                     result = flow.run(value, session_id=event.session_id, query=event.query, on_event=event.on_event,
-                                      cancel=event.cancel, budget=event.budget, max_cost=event.max_cost,
+                                      cancel=event.cancel, budget=spent, max_cost=event.max_cost,
                                       checkpoint=event.record.checkpoint(node.name) if event.record is not None else None)
                 finally:
-                    spent = getattr(flow, "last_budget", None)
-                    event.cost += spent.spent if spent is not None else 0.0
+                    event.cost += spent.spent
             except FlowError as e:
                 event.trace.append({"node": node.name, "flow": flow.name, "input": value, "output": None,
                                     "steps": e.trace, "error": str(e), "elapsed": round(time.monotonic() - started, 3)})

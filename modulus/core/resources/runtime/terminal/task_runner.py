@@ -22,6 +22,9 @@ from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, dur
 from modulus.core.resources.runtime.terminal.host import ChatHost
 from modulus.core.resources.runtime.terminal.task import Task, _clip_title, _TaskConsole
 
+# Runs that restoring a session carries on
+RESUMED_STATUSES = ("interrupted", "paused", "failed")
+
 
 class TaskRunnerMixin(ChatHost):
     """Mixin for TerminalChat: task selection, /parallel, and session restore."""
@@ -429,8 +432,11 @@ class TaskRunnerMixin(ChatHost):
 
     def _rebuild_task_transcript(self, task: Task, records: list[Any] | None = None) -> None:
         """Rebuild a task's transcript from its conversation memory and run records."""
-        if task.transcript:
+        # Once per task. Not "when its transcript is empty": the focused task's transcript already holds the
+        # banner when the session is restored, and its history was left out while the other tasks got theirs
+        if task.history_restored:
             return
+        task.history_restored = True
         exchanges: list[tuple[str, str]] = []
         deployment = self.deployment
         memories = getattr(deployment, "memories", None) or {}
@@ -486,6 +492,7 @@ class TaskRunnerMixin(ChatHost):
         # 1. Restore saved tasks from the session entry (empty for older entries without a task list).
         saved_watchers: dict[int, list[dict[str, Any]]] = {}
         saved_auto_limits: dict[int, dict[str, Any]] = {}
+        saved_ids: set[int] = set()
         if dep_name:
             for item in session_tasks(dep_name, ws, self.session_id):
                 try:
@@ -494,6 +501,7 @@ class TaskRunnerMixin(ChatHost):
                     continue
                 if legacy and tid != 1:
                     continue
+                saved_ids.add(tid)
                 title = str(item.get("title") or "")
                 sid = str(item.get("session_id") or (self.session_id if tid == 1 else f"{self.session_id}-p{tid}"))
                 raw_parent = item.get("started_by_task")
@@ -538,6 +546,9 @@ class TaskRunnerMixin(ChatHost):
         records_by_sid: dict[str, list[Any]] = {}
         latest_by_sid: dict[str, Any] = {}
         prefix = f"{self.session_id}-p"
+        # A task missing from a saved task list was dismissed: its finished runs don't bring it back, only an
+        # unfinished one, which still needs resuming
+        dismissed: set[int] = set()
         if run_store is not None:
             for record in run_store.list():
                 sid = str(record.data.get("session_id") or "")
@@ -552,7 +563,10 @@ class TaskRunnerMixin(ChatHost):
                         pid = int(suffix)
                         with self._input_lock:
                             self.tasks.next_id = max(self.tasks.next_id, pid + 1)
-                            if pid not in self.tasks.tasks:
+                            if (saved_ids and pid not in saved_ids and pid not in self.tasks.tasks
+                                    and latest_by_sid[sid] is record and record.status not in RESUMED_STATUSES):
+                                dismissed.add(pid)
+                            if pid not in self.tasks.tasks and pid not in dismissed:
                                 desc = record.describe()
                                 prompt_text = desc.get("text") or ""
                                 self.tasks.tasks[pid] = Task(
@@ -593,9 +607,11 @@ class TaskRunnerMixin(ChatHost):
                         task.elapsed = rec_elapsed
                         task.doing = "done"
                         task.result = out
-                    task.spent["cost"] = max(float(task.spent.get("cost") or 0.0), float(record.data.get("cost") or 0.0))
+                    # What the task spent before the restart, for the task list
+                    earlier = sum(float(r.data.get("cost") or 0.0) for r in task_records)
+                    task.spent["cost"] = max(float(task.spent.get("cost") or 0.0), earlier)
                 continue
-            if status not in ("interrupted", "paused", "failed"):
+            if status not in RESUMED_STATUSES:
                 continue
             with self._input_lock:
                 if task.status in ("running", "waiting") or task.thread is not None:

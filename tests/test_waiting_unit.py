@@ -287,3 +287,33 @@ def test_source_start_run_carries_max_cost_and_runs_report_cost(tmp_path):
     assert caps == [0.25]
     row = next(r for r in ctx.runs() if r["id"] == run_id)
     assert "cost" in row and "wait" in row
+
+
+def test_each_run_records_its_own_cost_when_runs_of_one_flow_overlap(tmp_path):
+    """Parallel tasks run the same flow; a run that ends after another started must not record the other's cost."""
+    slow_started, release = threading.Event(), threading.Event()
+
+    class _ByRequestLLM(ScriptedLLM):
+        price = {"input": 1.0, "output": 0.0}
+
+        def chat(self, messages, system=None, tools=None, on_delta=None):
+            text = str(messages[-1])
+            if "slow" in text:
+                slow_started.set()
+                assert release.wait(5)
+                return LLMResponse(text="slow done", input_tokens=500_000, output_tokens=0)  # $0.50
+            return LLMResponse(text="fast done", input_tokens=20_000, output_tokens=0)  # $0.02
+
+    flow = Flow(FlowConfig(name="f", steps={"s": StepConfig(name="s", agent="a")}),
+                {"a": Agent("a", _ByRequestLLM())})
+    dep, store = _build_deployment(tmp_path, flow, [], [])
+    ctx = dep._source_context(dep.config.nodes["src"])
+    slow = ctx.start_run("slow", reply_to={"chat": 1})
+    assert slow_started.wait(5)
+    fast = ctx.start_run("fast", reply_to={"chat": 2})
+    _wait_for_status(store, fast, "done")
+    release.set()
+    slow_rec = _wait_for_status(store, slow, "done")
+
+    assert store.get(fast).data["cost"] == pytest.approx(0.02)
+    assert slow_rec.data["cost"] == pytest.approx(0.50)
