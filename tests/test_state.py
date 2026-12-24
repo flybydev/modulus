@@ -160,6 +160,25 @@ def test_compare_and_swap_holds_across_processes(tmp_path, kind):
     assert int(store.get("counter").data) == 120
 
 
+def test_a_new_sqlite_store_waits_out_another_process_holding_the_lock(tmp_path, monkeypatch):
+    # Switching a new database to WAL can fail at once with "database is locked" while another process opens it
+    import sqlite3
+
+    real = sqlite3.connect
+    calls = {"n": 0}
+
+    def connect(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    store = SQLiteStateStore(tmp_path / "state.db")
+    store.put("x", b"1")
+    assert store.get("x").data == b"1" and calls["n"] >= 2
+
+
 # ----------------------------
 # Choosing the backend
 # ----------------------------

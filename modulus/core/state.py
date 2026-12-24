@@ -208,10 +208,25 @@ class SQLiteStateStore:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.execute("CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, data BLOB NOT NULL, "
-                       "generation TEXT NOT NULL)")
+        import sqlite3
+        import time
+
+        # Several processes can open a new database at once. Switching to WAL needs the database to itself and
+        # can fail at once with "database is locked" instead of waiting, so retry; the mode is kept in the file,
+        # so only the first opener has to switch it.
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                with self._connect() as db:
+                    if db.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                        db.execute("PRAGMA journal_mode=WAL")
+                    db.execute("CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, data BLOB NOT NULL, "
+                               "generation TEXT NOT NULL)")
+                return
+            except sqlite3.OperationalError as e:
+                if ("locked" not in str(e) and "busy" not in str(e)) or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.05)
 
     def _connect(self):
         import sqlite3
