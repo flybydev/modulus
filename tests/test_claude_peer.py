@@ -300,9 +300,11 @@ def _raw_send(path: str, data: bytes) -> None:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(5)
     s.connect(path)
-    s.sendall(data)
-    s.shutdown(socket.SHUT_WR)
     try:
+        s.sendall(data)
+        # The listener may already have closed a connection it refused (an oversized line): macOS then says
+        # "not connected" here, which is the refusal the test waits for, not a failure
+        s.shutdown(socket.SHUT_WR)
         while s.recv(4096):
             pass
     except OSError:
