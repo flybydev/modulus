@@ -51,7 +51,7 @@ def main(ctx: typer.Context,
     # The folder the command was started in, before moving to the project: tools like code's
     # work on it ("the repository you ran `modulus run code` in")
     os.environ["MODULUS_CWD"] = os.getcwd()
-    if ctx.invoked_subcommand in ("skill", "update"):
+    if ctx.invoked_subcommand in ("skill", "update", "pr"):
         ctx.obj = project
         return
     if ctx.invoked_subcommand in ("code", "attach", "events", "answer", "send", "guide", "start", "stop", "mcp"):
@@ -291,6 +291,23 @@ def eval_(file: str = typer.Argument(..., help="The eval file (TOML), relative t
         return
     if not commands.eval_command(file, case, runs, max_cost, compare_last, baseline, output_format,
                                  profile=profile, max_total_cost=max_total_cost, auto=auto):
+        raise typer.Exit(1)
+
+
+@app.command(name="pr")
+def pr_cmd(ctx: typer.Context,
+           pr: str | None = typer.Argument(None, help="PR number or URL (default: current branch's PR)"),
+           repo: str | None = typer.Option(None, "--repo", "-R", help="GitHub repository (OWNER/REPO)"),
+           fix: bool = typer.Option(False, "--fix", help="Run the code agent to fix failing CI checks locally"),
+           push: bool = typer.Option(False, "--push", help="With --fix: prompt for explicit confirmation before pushing "
+                                     "(never merges)"),
+           max_cost: float | None = typer.Option(None, "--max-cost", help="With --fix: max cost in dollars"),
+           profile: str | None = typer.Option(None, "--profile", help="With --fix: use a [profile.<name>] from modulus.toml"),
+           log_lines: int = typer.Option(200, "--log-lines", help="Max tail lines per failing CI check log"),
+           output_format: str = typer.Option("text", "--output-format", help="text or json")) -> None:
+    """Inspect a GitHub pull request's failing checks, optionally fix locally, and push only with explicit confirmation (never merges)."""
+    if not commands.pr_command(pr, repo=repo, fix=fix, push=push, max_cost=max_cost, profile=profile,
+                               log_lines=log_lines, output_format=output_format, project=ctx.obj):
         raise typer.Exit(1)
 
 

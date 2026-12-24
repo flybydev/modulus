@@ -14,6 +14,7 @@ from .init import create_example, init_home
 from .insights import insights
 from .new import new_flow
 from .packs import install, pack_setup, remove
+from .pr import pr_command
 from .run import run
 from .runs import replay, resume, runs
 from .show import show
@@ -42,6 +43,7 @@ __all__ = [
     "install",
     "new_flow",
     "pack_setup",
+    "pr_command",
     "remove",
     "replay",
     "resume",

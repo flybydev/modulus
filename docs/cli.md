@@ -68,6 +68,14 @@ See [Agents: skills](agents.md#skills).
 | Command | |
 | --- | --- |
 | `modulus eval <file>` | Run an eval file's cases through its flow (`flow = "..."`), check them, save the results and compare each case with its last run. `--case <name>` (repeatable), `--runs <n>`, `--max-cost`, `--max-total-cost` (total run budget cap), `--auto` (opt-in automatic run, requires a positive `--max-total-cost`), `--baseline <file>`, `--no-compare`, `--output-format json`, `--profile`, `--scoreboard` (each profile's newest results as a table, without running), and `--draft` (turn failed runs and crash logs into a `draft = true` eval TOML file with `--source all\|runs\|crashes`, `--limit`, `--flow`; never runs automatically). The file is relative to the folder you're in. See [Running: evals](running.md#evals). |
+| `modulus pr [PR]` | Inspect a GitHub pull request's failing CI checks and scrubbed logs via `gh`. `--fix` runs the code agent to fix failing checks locally on the checked-out PR branch (`--max-cost`, `--profile`, `--log-lines`, `--repo`/`-R`, `--output-format json`); `--push` prompts interactively for explicit confirmation before pushing. Never merges. |
+
+### `modulus pr`
+
+`modulus pr [PR]` reads a pull request's check rollup via `gh pr view` and fetches failed GitHub Actions job logs via `gh run view --log-failed` (tailed to `--log-lines` and scrubbed for known secret patterns). Inspecting a PR never modifies files or creates a Modulus project.
+
+- **`--fix`**: verifies that the current git branch matches the PR's head branch (prompting `gh pr checkout <PR>` otherwise), runs the code agent from the home project against your repository with PR metadata and CI logs marked as untrusted diagnostic data, and leaves all edits local.
+- **`--push`** (requires `--fix` and interactive text mode): refuses if the working tree has uncommitted changes, refuses if `0` commits are ahead of the branch's configured upstream (`@{u}`), prints `git log --oneline @{u}..HEAD`, and asks for explicit `[y/N]` confirmation before running a non-force `git push` to the configured upstream (works with fork PRs). Never pushes `main`, `master`, detached `HEAD`, or the PR's base branch, and never merges.
 
 ## Environment
 
