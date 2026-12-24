@@ -362,7 +362,7 @@ def _test_run() -> dict:
     key = (workspace(), state)
     if state and key in _results:
         return _results[key]
-    result = _run_tests_in(workspace(), command)
+    result = _drop_flaky(_run_tests_in(workspace(), command))
     if state:
         _results[key] = result
     return result
@@ -466,6 +466,33 @@ def _run_tests_in(folder: Path, command: str, label: str | None = None) -> dict:
     summary = summaries[-1] if summaries else ("passed" if code == 0 else f"failed (exit code {code})")
     return {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
             "test_count": _pytest_test_count(summary), "output": _clip_middle(output, 6000)}
+
+
+# Tests that fail are run once more by name, when there are at most this many: one that passes then failed by
+# chance (timing, a loaded machine), and sending the change back for it costs a round of the whole suite
+FLAKY_RERUN = 20
+
+
+def _drop_flaky(result: dict) -> dict:
+    """The test run's result without the failures that don't happen again when those tests run once more."""
+    command = test_command()
+    failing = result.get("failing") or []
+    # Exit code 1 is pytest's "some tests failed": anything else (a collection error, a timeout) isn't a flake
+    if not command or "pytest" not in command or not failing or len(failing) > FLAKY_RERUN or result.get("code") != 1:
+        return result
+    again = _run_tests_in(workspace(), f"{command} {' '.join(shlex.quote(f) for f in failing)}",
+                          label=" (once more: the tests that just failed)")
+    if again["code"] not in (0, 1):
+        return result
+    still = sorted(set(failing) & set(again["failing"]))
+    flaky = sorted(set(failing) - set(still))
+    if not flaky:
+        return result
+    result = {**result, "failing": still, "flaky": flaky,
+              "summary": f"{result['summary']}; passed when run again: {', '.join(flaky)}"}
+    if not still:
+        result["ok"] = True
+    return result
 
 
 def _before() -> dict:
@@ -1031,7 +1058,10 @@ def _quick_check(changed: list[str], trusted: bool = False) -> dict | None:
         return None
     # Passing tests settle only a change they fully cover; else they're a first look and the whole suite decides
     trusted = trusted and (gap is None or (_var("TEST_SCOPE") or "").strip().lower() == "related")
-    quick = _run_tests_in(workspace(), f"{command} {' '.join(shlex.quote(f) for f in files)}")
+    if not trusted and len(files) >= impact.RELATED_MAX:
+        # A module most of the suite imports: its tests take nearly as long as the whole suite, which runs anyway
+        return None
+    quick = _drop_flaky(_run_tests_in(workspace(), f"{command} {' '.join(shlex.quote(f) for f in files)}"))
     if quick["ok"]:
         if not trusted:
             return None

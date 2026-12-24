@@ -1935,6 +1935,54 @@ def test_a_quick_change_is_checked_by_its_modules_tests_alone_when_they_pass(rep
     assert "the whole suite wasn't run" not in json.loads(code("check")("", lead))["summary"]
 
 
+def test_a_test_that_passes_when_run_again_does_not_send_the_change_back(repo):
+    from types import SimpleNamespace
+
+    from modulus.core import settings
+
+    # Fails the first time it runs, as a timing-dependent test can on a loaded machine
+    mark = repo.parent / "ran_once"
+    (repo / "tests/test_timing.py").write_text(
+        "from pathlib import Path\n\n\ndef test_timing():\n"
+        f"    mark = Path({str(mark)!r})\n"
+        "    if not mark.exists():\n        mark.write_text('x')\n        assert False\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "timing"], cwd=repo, check=True)
+    settings.set_var("TEST_SCOPE", "full")
+    lead = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
+    code("baseline")("fix add", lead)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    report = json.loads(code("check")("", lead))
+    assert report["passed"], report
+    assert "passed when run again: tests/test_timing.py::test_timing" in report["summary"]
+    assert report["new_failures"] == []
+
+
+def test_a_module_most_tests_import_skips_the_pre_run_of_its_tests(repo, monkeypatch):
+    from types import SimpleNamespace
+
+    from code_tools import git_flow, impact
+
+    from modulus.core import settings
+
+    for i in range(3):
+        (repo / f"tests/test_uses_{i}.py").write_text(f"from pkg.calc import add\n\n\ndef test_{i}():\n    assert add\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "uses"], cwd=repo, check=True)
+    monkeypatch.setattr(impact, "RELATED_MAX", 2)
+    settings.set_var("TEST_SCOPE", "auto")
+    runs = []
+    real = git_flow._run_tests_in
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None: runs.append(command)
+                        or real(folder, command, label))
+    lead = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
+    code("baseline")("fix add", lead)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    json.loads(code("check")("", lead))
+    # Straight to the whole suite: no run limited to the capped selection first
+    assert runs and not any("tests/test_uses" in command for command in runs)
+
+
 @pytest.mark.parametrize("scope, settled", [("full", False), ("related", True)])
 def test_test_scope_decides_between_related_tests_and_the_whole_suite(repo, scope, settled):
     from types import SimpleNamespace
