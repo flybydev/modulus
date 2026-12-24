@@ -452,7 +452,8 @@ class TomlParser:
         from modulus.core.resources.llm.prices import PRICE_KEYS
 
         doc = parse(text).unwrap()
-        known_sections = ("vars", "prices", "setup", "profile", "state", "budget", "packs", "pack_settings")
+        known_sections = ("vars", "prices", "setup", "profile", "state", "budget", "packs", "pack_settings",
+                          "telemetry")
         for section in doc:
             if section not in known_sections:
                 _warn_unknown(section, known_sections, path)
@@ -461,6 +462,10 @@ class TomlParser:
         if not isinstance(state, dict):
             raise ValueError('[state] must be a table like backend = "local"')
         config.state = dict(state)
+        telemetry = doc.get("telemetry", {})
+        if not isinstance(telemetry, dict):
+            raise ValueError('[telemetry] must be a table like endpoint = "http://localhost:4318"')
+        config.telemetry = dict(telemetry)
         budget = doc.get("budget", {})
         if not isinstance(budget, dict):
             raise ValueError("[budget] must be a table like monthly = 50.0")

@@ -306,6 +306,9 @@ def verify_project(project: Project) -> list[str]:
     if not isinstance(backend, str) or backend not in BACKENDS:
         problems.append(f"modulus.toml: [state] backend {backend!r} is unknown; available backends: "
                         f"{', '.join(sorted(BACKENDS))}")
+    if project.vars.telemetry:
+        from modulus.core.telemetry import check as check_telemetry
+        problems += [f"modulus.toml: {p}" for p in check_telemetry(project.vars.telemetry)]
     if project.vars.budget:
         budget = project.vars.budget
         for key in budget:

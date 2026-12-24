@@ -1333,6 +1333,7 @@ class Agent:
             if response.tool_calls and response.text.strip():
                 turn["text"] = response.text.strip()
             emit({"event": "turn_done", "turn": turn["turn"], "max": max_turns, "elapsed": turn["elapsed"],
+                  "model": llm.get_model() if hasattr(llm, "get_model") else None,
                   "input_tokens": response.input_tokens, "output_tokens": response.output_tokens, "context": context,
                   "cached_input_tokens": response.cached_input_tokens,
                   "cache_write_tokens": response.cache_write_tokens, "cost": dollars,

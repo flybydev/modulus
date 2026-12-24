@@ -117,8 +117,10 @@ class Deployment:
                  memories: dict[str, dict[str, Memory]] | None = None, root: Path = Path("."),
                  lock: "threading.Lock | None" = None, runs: dict[str, "Event"] | None = None,
                  vars: dict[str, Any] | None = None, node_types: NodeTypes | None = None,
-                 state: StateStore | None = None):
+                 state: StateStore | None = None, telemetry: dict[str, Any] | None = None):
         self.name = config.name
+        # [telemetry] in force (modulus.core.telemetry.settings), or None: each run is then sent as a trace
+        self.telemetry = telemetry
         self.config = config
         self.flows = flows
         # agent name -> its memories, so they can be inspected through the deployment
@@ -376,8 +378,14 @@ class Deployment:
                 print(f"[modulus] {self.name}: runs can't be saved, so they can't be resumed: {e}", file=sys.stderr)
         watcher = on_event
         sinks = self._conversation_nodes(origin)
+        traced = None
+        if self.telemetry:
+            from modulus.core.telemetry import RunTrace
+            traced = RunTrace(self.telemetry, self.name, event.id, text, session_id)
 
         def track(progress: dict[str, Any]) -> None:
+            if traced is not None:
+                traced.on_event(progress)
             if progress.get("event") == "step":
                 event.step = progress.get("step")
                 if event.record is not None and not progress.get("depth"):
@@ -520,6 +528,8 @@ class Deployment:
         finally:
             with self._runs_lock:
                 self.runs.pop(event.id, None)
+            if traced is not None:
+                traced.finish((event.error or {}).get("message"), event.cost)
         return event
 
     def resume_waiting(self, wait_key: str, answer: str) -> str:

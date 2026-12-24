@@ -176,6 +176,20 @@ warn_at = 0.8    # fraction between 0 and 1 (default: 0.8)
 
 Each node charges its model cost to the month's ledger (`budget/<YYYY-MM>.json` in the project's state store) when it finishes. Before each agent or flow node starts (the nodes that can call a model), a run reads `[budget]` from `modulus.toml`, so a raised cap takes effect without a restart; functions, templates and replies still run when the month is spent, so an answer that's ready still gets sent. When spend reaches `monthly`, runs pause with status `"waiting"` (kind `"budget"`) and resume on the flow's next background sweep (`sweep_every`) once the cap is raised or a new month begins. Run `modulus budget` to see the current month's spend, cap, and waiting runs.
 
+## Traces (OpenTelemetry)
+
+With `[telemetry]` in `modulus.toml`, every run is sent as an OpenTelemetry trace to a collector, so you can see runs in Jaeger, Grafana Tempo, Honeycomb, Datadog or any other tool that takes OTLP:
+
+```toml
+[telemetry]
+endpoint = "http://localhost:4318"          # the collector's OTLP/HTTP address (default: OTEL_EXPORTER_OTLP_ENDPOINT, else this)
+headers = { x-honeycomb-team = "@env:HONEYCOMB_KEY" }
+service_name = "support-bot"                # default: modulus
+content = false                             # true also sends inputs, answers and tool arguments
+```
+
+A trace has a span for the run, one for each node it ran (nested as flows and agent tools nest), one for each model call, with the model, input and output tokens and cost as OpenTelemetry's `gen_ai` attributes, and one for each tool call. Failed runs and tool errors are marked as errors. The spans are built as the run goes and sent when it ends, on a background thread, as OTLP over HTTP in JSON. That needs nothing installed. A collector that can't be reached is reported once and never holds up or fails a run. What people asked and what the agents answered stays out of the trace unless `content = true`, since the collector may be someone else's service. `enabled = false` turns it off without deleting the table. `modulus verify` checks the table.
+
 ## Runtime state
 
 `.modulus/` holds what a project accumulates as it runs, and should be git-ignored:

@@ -18,3 +18,5 @@ class VarsConfig:
     state: dict[str, Any] = field(default_factory=dict)
     # [budget]: monthly spend cap (monthly = dollars, warn_at = fraction between 0 and 1)
     budget: dict[str, Any] = field(default_factory=dict)
+    # [telemetry]: where to send OpenTelemetry traces of runs (endpoint, headers, service_name, content)
+    telemetry: dict[str, Any] = field(default_factory=dict)

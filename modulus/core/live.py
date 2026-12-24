@@ -163,7 +163,7 @@ class LiveDeployment:
 
     def _build(self, pull: bool = True) -> Deployment:
         # Imported here: the CLI package imports this module
-        from modulus.core import settings
+        from modulus.core import settings, telemetry
         from modulus.core.verify import verify_project
 
         project = load_project(self.root, profile=self.profile)
@@ -185,7 +185,8 @@ class LiveDeployment:
         flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
         self._next_fingerprints = _fingerprint(self.root, paths)
         return Deployment(config, flows, memories, root=self.root, lock=self.lock, runs=self.runs,  # type: ignore[arg-type]  # SessionLocks
-                          vars=project.vars.values, state=open_state(self.root, {"state": project.vars.state}))
+                          vars=project.vars.values, state=open_state(self.root, {"state": project.vars.state}),
+                          telemetry=telemetry.settings(project.vars.telemetry, project.vars.values))
 
     def start(self) -> Deployment:
         """Build the first version (`modulus run` pulls models before). Raises ReloadError (or ValueError) if it can't."""
