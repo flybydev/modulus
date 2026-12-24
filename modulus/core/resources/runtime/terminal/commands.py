@@ -305,6 +305,24 @@ class CommandsMixin(ChatHost):
         from modulus.core.build import load_function
         return load_function(str(hook))
 
+    def _pick(self, task: Any, question: str, choices: list[str]) -> str | None:
+        """
+        One of `choices`, for a command that asks: in the full-screen chat as a question card (Textual owns the
+        terminal, so the arrow-key menu can't read it), else with the arrow-key menu. None when it's cancelled.
+        """
+        if getattr(self, "_textual_app", None) is not None and task is not None:
+            from modulus.core.resources.human import NoOneToAsk
+            try:
+                answer = self._make_task_asker(task)(question, choices)
+            except NoOneToAsk:
+                return None
+            return answer if answer in choices else None
+        self._task_console(task).print(Text(f"  {question}", style="bold"))
+        try:
+            return self._choose(choices, allow_other=False)
+        except KeyboardInterrupt:
+            return None
+
     def review_hunks(self, task: Any = None) -> None:
         """
         /review: what the last request changed, one hunk at a time, keeping or taking back each. The ones taken
@@ -348,7 +366,9 @@ class CommandsMixin(ChatHost):
                                                 (f"+{added}", f"bold {DONE}"), " ", (f"-{removed}", "bold red")))
                         for row in rows:
                             out.print(Padding(row, (0, 0, 0, 2)))
-                        picked = self._choose(choices, allow_other=False) or "keep"
+                        picked = self._pick(target, f"Hunk {n} of {total} in {f.path}:", choices)
+                        if picked is None:
+                            raise KeyboardInterrupt
                         if picked.endswith("the rest"):
                             rest = picked
                         take = picked.startswith("take back")
@@ -502,17 +522,12 @@ class CommandsMixin(ChatHost):
             # The number keeps two requests with the same text apart
             labels.append(f"{number}. {when}  {(first[0] if first else '(request)')[:70]}")
         modes = {"both": "both", "conversation only": "conversation", "code only": "code"}
-        try:
-            picked = self._choose(labels, allow_other=False)
-            if picked is None:
-                return
-            picked_index = labels.index(picked)
-            mode = self._choose(list(modes), allow_other=False)
-        except KeyboardInterrupt:
+        picked = self._pick(target, "Rewind to before which request?", labels)
+        mode = self._pick(target, "Rewind what?", list(modes)) if picked is not None else None
+        if picked is None or mode not in modes:
             out.print(Text("  Rewind cancelled", style="dim"))
             return
-        if mode not in modes:
-            return
+        picked_index = labels.index(picked)
         self.rewind(target, len(requests) - 1 - picked_index, modes[mode])
 
     def run_shell(self, command: str, timeout: float = 120.0, task: Any = None) -> None:
