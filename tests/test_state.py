@@ -8,9 +8,11 @@ Durable state behind one interface (modulus.core.state), the run store on top of
 proves itself by passing them.
 """
 import json
+import os
 import subprocess
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -150,7 +152,9 @@ def test_compare_and_swap_holds_across_processes(tmp_path, kind):
         "        except Conflict:\n"
         "            pass\n"
     )
-    procs = [subprocess.Popen([sys.executable, "-c", code, str(folder)]) for _ in range(3)]
+    # The code under test, not whichever Modulus the current folder or an editable install would give
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    procs = [subprocess.Popen([sys.executable, "-c", code, str(folder)], env=env) for _ in range(3)]
     assert all(p.wait(timeout=120) == 0 for p in procs)
     store = SQLiteStateStore(folder) if kind == "SQLiteStateStore" else LocalStateStore(folder)
     assert int(store.get("counter").data) == 120
