@@ -1764,3 +1764,69 @@ def test_review_asks_each_hunk_as_a_question_card_in_the_full_screen_chat(monkey
         assert len(reverted) == 1 and "return a * b" in reverted[0] and "return a + b" not in reverted[0]
 
     _run_with_timeout(_run)
+
+
+RESIZE_APP = """
+import sys
+from textual.app import App
+from modulus.core.resources.runtime.terminal.textual_app import CellMouseDriver
+
+
+class SizeApp(App):
+    def get_driver_class(self):
+        return CellMouseDriver
+
+    def on_resize(self, event):
+        with open(sys.argv[1], "a") as out:
+            out.write(f"{event.size.width}x{event.size.height}\\n")
+
+
+SizeApp().run()
+"""
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not hasattr(__import__("os"), "fork"), reason="needs a pseudo-terminal")
+def test_the_full_screen_chat_follows_a_resize_in_a_terminal_that_supports_in_band_resizes(tmp_path):
+    """Rex, Ghostty and kitty answer Textual's in-band resize query; a pane moved to a phone must still reflow."""
+    import fcntl
+    import os
+    import pty
+    import select
+    import signal
+    import struct
+    import sys
+    import termios
+
+    script = tmp_path / "size_app.py"
+    script.write_text(RESIZE_APP)
+    sizes = tmp_path / "sizes.txt"
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execv(sys.executable, [sys.executable, str(script), str(sizes)])
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+    try:
+        answered = resized = False
+        deadline = time.monotonic() + 20
+        seen = b""
+        while time.monotonic() < deadline:
+            if select.select([fd], [], [], 0.05)[0]:
+                try:
+                    seen += os.read(fd, 65536)
+                except OSError:
+                    break
+            if not answered and b"\x1b[?2048$p" in seen:
+                # Supported, not yet enabled: what such a terminal answers
+                os.write(fd, b"\x1b[?2048;2$y")
+                answered, answered_at = True, time.monotonic()
+            if answered and not resized and time.monotonic() - answered_at > 1.0:
+                fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 49, 0, 0))
+                resized = True
+            if resized and sizes.exists() and "49x45" in sizes.read_text():
+                break
+        assert answered, "the app never asked whether the terminal supports in-band resizes"
+        assert "49x45" in (sizes.read_text() if sizes.exists() else ""), sizes.read_text() if sizes.exists() else ""
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        os.close(fd)

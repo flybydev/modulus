@@ -30,6 +30,7 @@ from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Vertical
 from textual.message import Message
+from textual.messages import InBandWindowResize
 from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import RichLog, Static
@@ -293,6 +294,14 @@ if _LinuxDriver is not None:
 
         def _enable_mouse_pixels(self) -> None:
             pass
+
+        def process_message(self, message: Message) -> None:
+            # A terminal that supports in-band resizes (Rex, Ghostty, kitty) answers Textual's query, and Textual
+            # then ignores SIGWINCH, waiting for in-band reports that this driver never turned on. The app kept its
+            # first size, so a pane moved to a phone drew a wide screen into a narrow one, frame over frame
+            if isinstance(message, InBandWindowResize):
+                return
+            super().process_message(message)
 
 
 class ModulusTerminalApp(App[bool]):
