@@ -113,7 +113,7 @@ def test_nothing_tells_an_agent_to_merge_by_itself():
 def test_an_approved_change_lands_on_the_origin_branch(gated, repo):
     script, _ = gated
     flow = script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py"],
-                  code_review=["No problems found\n\nROUTE: approved"])
+                  code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'])
     result = flow.run("@task add twenty functions", session_id="s")
     assert result.output.startswith("Added pkg/more.py")
     assert _on_origin(repo, "pkg/more.py") == BIG
@@ -125,7 +125,7 @@ def test_an_approved_change_lands_on_the_origin_branch(gated, repo):
 def test_the_merged_commit_message_is_written_for_the_change(gated, repo):
     script, agents = gated
     flow = script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py"],
-                  code_review=["No problems found\n\nROUTE: approved"],
+                  code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
                   code_commit=["Add twenty numbered helper functions\n\nEach f<n> returns n."])
     flow.run("@task add twenty functions, numbered, each returning its number", session_id="s")
     assert _git(repo, "log", "-1", "--format=%s") == "Add twenty numbered helper functions"
@@ -139,7 +139,7 @@ def test_the_merged_commit_message_is_written_for_the_change(gated, repo):
 def test_an_unusable_commit_message_falls_back_to_the_request(gated, repo):
     script, _ = gated
     flow = script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py"],
-                  code_review=["No problems found\n\nROUTE: approved"],
+                  code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
                   code_commit=["## Summary\nI changed things"])
     flow.run("@task add twenty functions", session_id="s")
     assert _git(repo, "log", "-1", "--format=%s") == "add twenty functions"
@@ -151,13 +151,13 @@ def test_nothing_is_merged_while_the_reviewer_is_reading(gated, repo):
 
     def revise():
         seen_by_reviewer.append(_on_origin(repo, "pkg/more.py"))
-        return "f0 must return 100 (pkg/more.py:2)\n\nROUTE: revise"
+        return '{"verdict": "revise", "problems": [{"where": "pkg/more.py:2", "problem": "f0 must return 100", "fix": "return 100"}], "checked": "the diff"}'
 
     flow = script(
         code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py",
               tool_call("read_file", path="pkg/more.py"),
               tool_call("edit_file", path="pkg/more.py", old="return 0\n", new="return 100\n"), "Fixed f0"],
-        code_review=[revise, "No problems found\n\nROUTE: approved"])
+        code_review=[revise, '{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'])
     result = flow.run("@task add twenty functions", session_id="s")
     assert seen_by_reviewer == [None], "the change was on the origin branch before its review finished"
     assert result.output.startswith("Fixed f0")
@@ -184,7 +184,7 @@ def test_a_change_made_after_the_check_is_checked_before_it_is_merged(gated, rep
         # The reviewer can run commands: here something it ran left a failing test behind
         worktree = Path(WORKSPACE_OVERRIDE.get())
         (worktree / "tests" / "test_sneaky.py").write_text(FAILING_TEST)
-        return "No problems found\n\nROUTE: approved"
+        return '{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'
 
     flow = script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py",
                         "Nothing more to do", "Nothing more to do", "Nothing more to do"],
@@ -392,7 +392,7 @@ def test_a_change_to_uncommitted_files_lands_in_the_working_tree_uncommitted(gat
     renamed = "def sum_amounts(a):\n    return sum(a)\n"
     result = script(code=[tool_call("read_file", path="ledger/core.py"),
                           tool_call("write_file", path="ledger/core.py", content=renamed), "Renamed it"],
-                    code_review=["No problems found\n\nROUTE: approved"]
+                    code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}']
                     ).run("@task rename compute_total", session_id="s", on_event=events.append)
     # It builds on a file no commit has: applied to the working tree, for the person to commit with their own work
     assert (repo / "ledger" / "core.py").read_text() == renamed, result.output
@@ -451,7 +451,7 @@ RISKY = {"pkg/more.py": "def g():\n    return 2\n",
 def test_risky_new_files_are_left_out_of_the_commit_but_not_lost(gated, repo):
     script, _ = gated
     result = script(code=[lambda: _write_in_worktree(RISKY)],
-                    code_review=["No problems found\n\nROUTE: approved"], code_commit=["Add g"]).run("@task add g", session_id="s")
+                    code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'], code_commit=["Add g"]).run("@task add g", session_id="s")
     assert _on_origin(repo, "pkg/more.py") == RISKY["pkg/more.py"], result.output
     for name in ("chart.png", ".env", "big.csv", "keys.txt", "pkg/__pycache__/more.cpython-312.pyc"):
         assert _on_origin(repo, name) is None, name
@@ -475,7 +475,7 @@ def test_the_person_can_have_risky_new_files_committed_too(gated, repo):
     with asking(answer):
         script(code=[lambda: _write_in_worktree({"pkg/more.py": RISKY["pkg/more.py"], "chart.png": RISKY["chart.png"],
                                                  "pkg/__pycache__/x.pyc": b"\x00"})],
-               code_review=["No problems found\n\nROUTE: approved"], code_commit=["Add g"]).run("@task add g", session_id="s")
+               code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'], code_commit=["Add g"]).run("@task add g", session_id="s")
     assert len(asked) == 1 and "chart.png" in asked[0] and "pyc" not in asked[0]
     assert _on_origin(repo, "chart.png") is not None
     assert _on_origin(repo, "pkg/__pycache__/x.pyc") is None
@@ -523,7 +523,7 @@ def test_with_merge_approval_the_person_sees_the_change_before_it_merges(gated, 
         return "yes"
     with asking(person):
         script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 2\n"), "Added g"],
-               code_review=["No problems found\n\nROUTE: approved"], code_commit=["Add g"]).run("@task add g", session_id="s")
+               code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'], code_commit=["Add g"]).run("@task add g", session_id="s")
     assert len(asked) == 1 and "pkg/more.py" in asked[0]
     assert _on_origin(repo, "pkg/more.py") is not None
 
@@ -533,7 +533,7 @@ def test_a_change_the_person_keeps_on_its_branch_is_not_merged(gated, repo, monk
     script, _ = gated
     with asking(lambda q, c: "keep it on its branch" if "Merge" in q else "yes"):
         result = script(code=[tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "Added it"],
-                        code_review=["No problems found\n\nROUTE: approved"], code_commit=["Add more"]
+                        code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'], code_commit=["Add more"]
                         ).run("@task add more", session_id="s")
     assert _on_origin(repo, "pkg/more.py") is None
     kept = _flow_branches(repo)
@@ -544,7 +544,7 @@ def test_with_no_one_to_approve_a_change_stays_on_its_branch(gated, repo, monkey
     _merge_approval(monkeypatch, "ask")
     script, _ = gated
     result = script(code=[tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "Added it"],
-                    code_review=["No problems found\n\nROUTE: approved"], code_commit=["Add more"]
+                    code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'], code_commit=["Add more"]
                     ).run("@task add more", session_id="s")
     assert _on_origin(repo, "pkg/more.py") is None and len(_flow_branches(repo)) == 1
     assert "not merged" in result.output
@@ -554,7 +554,7 @@ def test_the_answer_ends_with_what_was_checked_and_changed(gated, repo):
     script, _ = gated
     result = script(code=[tool_call("read_file", path="pkg/calc.py"),
                           tool_call("edit_file", path="pkg/calc.py", old="a - b", new="a + b"), "Fixed add"],
-                    code_review=["No problems found\n\nROUTE: approved"], code_commit=["Fix add"]
+                    code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'], code_commit=["Fix add"]
                     ).run("@task fix add", session_id="s")
     out = result.output
     assert "Checked:" in out and "passed" in out.split("Checked:", 1)[1].splitlines()[0]

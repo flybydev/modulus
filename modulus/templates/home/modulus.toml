@@ -136,6 +136,16 @@ efforts = [
 "claude-sonnet-5" = { input = 2.0, output = 10.0, cached_input = 0.20, cache_write = 2.5 }
 "claude-haiku-5-5" = { input = 0.10, output = 0.50, cached_input = 0.01, cache_write = 0.125 }
 
+# Where run records, leases and the budget ledger are kept (docs/projects.md, Runtime state): one file each
+# under .modulus/ by default, or one SQLite database, which holds up better when several sessions run at once.
+# [state]
+# backend = "sqlite"
+
+# Send each run as an OpenTelemetry trace (runs, nodes, model calls with tokens and cost, tool calls) to a
+# collector such as Jaeger or Grafana Tempo (docs/projects.md, Traces). Inputs and answers stay out unless content = true.
+# [telemetry]
+# endpoint = "http://localhost:4318"
+
 # Named overrides for [vars]. Use with `modulus --profile gemini` (or `modulus run <app> --profile <name>`),
 # or switch mid-session in the terminal chat with `/profile gemini` (and `/profile default` to reset).
 [profile.gemini]

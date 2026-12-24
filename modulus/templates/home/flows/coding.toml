@@ -119,13 +119,19 @@ next = [
     { to = "lead", else = true },
 ]
 
-# A careful read of the change (the diff since the baseline) against the request, on the strongest model
+# A careful read of the change (the diff since the baseline) against the request, on the strongest model.
+# Its answer is JSON with a verdict, so the next step never depends on a label the model may leave out: an answer
+# that doesn't match is sent back to it, and "revise" hands the problems to the lead agent
 [node.review]
 agent = "code_review"
-routes = [
-    { label = "approved", to = "prepare_commit", when = "No problems that need fixing before the change is reported" },
-    { label = "revise", to = "lead", when = "Real problems: a bug, a missed requirement, a broken convention or test" },
+output_schema = { type = "object", required = ["verdict", "problems", "checked"], properties = { verdict = { type = "string", enum = ["approved", "revise"] }, problems = { type = "array", items = { type = "object", required = ["where", "problem", "fix"], properties = { where = { type = "string" }, problem = { type = "string" }, fix = { type = "string" } } } }, checked = { type = "string" } } }
+retries = 1
+next = [
+    { to = "prepare_commit", if = { json = "verdict", value = "approved" } },
+    { to = "lead", else = true },
 ]
+# The tests passed already: a review that fails twice doesn't hold the change back
+on_error = "prepare_commit"
 
 [node.prepare_commit]
 type = "function"

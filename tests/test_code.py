@@ -234,8 +234,8 @@ def test_a_large_change_is_reviewed_and_sent_back_when_the_reviewer_finds_proble
         code=[tool_call("write_file", path="pkg/more.py", content=big), "Added pkg/more.py",
                tool_call("read_file", path="pkg/more.py"),
                tool_call("edit_file", path="pkg/more.py", old="return 0\n", new="return 100\n"), "Fixed f0"],
-        code_review=["f0 must return 100, not 0 (pkg/more.py:2)\n\nROUTE: revise",
-                      "No problems found\n\nROUTE: approved"])
+        code_review=['{"verdict": "revise", "problems": [{"where": "pkg/more.py:2", "problem": "f0 must return 100, not 0", "fix": "return 100"}], "checked": "the diff"}',
+                      '{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'])
     assert flow.run("@task add twenty functions", session_id="s").output == "Fixed f0"
     first_review = agents["code_review"].llm.messages[0][-1].content
     # The reviewer gets the change itself, new file included, not just a command to see it
@@ -261,7 +261,7 @@ def test_deleting_an_assert_sends_change_to_review(code_flow, repo):
             tool_call("edit_file", path="tests/test_calc.py", old="    assert add(2, 3) == 5\n", new="    pass\n"),
             "Removed assertion",
         ],
-        code_review=["Approved\n\nROUTE: approved"],
+        code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
     )
     assert flow.run("@task fix calc", session_id="s").output == "Removed assertion"
     assert len(agents["code_review"].llm.messages) == 1
@@ -282,7 +282,7 @@ def test_adding_a_skip_marker_sends_change_to_review(code_flow, repo):
             ),
             "Skipped test",
         ],
-        code_review=["Approved\n\nROUTE: approved"],
+        code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
     )
     assert flow.run("@task fix calc", session_id="s").output == "Skipped test"
     assert len(agents["code_review"].llm.messages) == 1
@@ -300,7 +300,7 @@ def test_renaming_test_file_sends_change_to_review(code_flow, repo):
             tool_call("run_command", command="git mv tests/test_extra.py tests/helpers_extra.py"),
             "Renamed test file",
         ],
-        code_review=["Approved\n\nROUTE: approved"],
+        code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
     )
     with asking(lambda q, c: "yes"):
         assert flow.run("@task clean up tests", session_id="s").output == "Renamed test file"
@@ -322,7 +322,7 @@ def test_shrinking_parametrize_sends_change_to_review(code_flow, repo):
             tool_call("edit_file", path="tests/test_param.py", old="[1, 2, 3]", new="[1]"),
             "Shrunk parametrize",
         ],
-        code_review=["Approved\n\nROUTE: approved"],
+        code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
     )
     assert flow.run("@task adjust param test", session_id="s").output == "Shrunk parametrize"
     assert len(agents["code_review"].llm.messages) == 1
