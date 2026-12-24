@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import ast
+import contextvars
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import shutil
 import sys
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated
 
@@ -22,13 +24,16 @@ from code_tools.state import (
     _clip_middle,
     _is_git,
     _json,
+    _passed_related,
     _plans,
     _progress,
     _resolve,
     _results,
     _run,
+    _static_results,
     _step_log,
     _stop_flag,
+    _targeted_results,
     _tree_state,
     _var,
     _var_raw,
@@ -307,39 +312,64 @@ def _command_for_files(command: str, changed_files: list[str] | None) -> str | N
     return f"{command} {' '.join(shlex.quote(f) for f in targets)}"
 
 
+def _run_one_static_check(base_cmd: str, cmd: str, root: Path, stop, report) -> tuple[str, list[str], str]:
+    if report is not None:
+        report(f"running static check: {cmd}")
+    try:
+        code, out = run_process(cmd, root, 120, stop)
+    except TimeoutError:
+        code, out = 124, f"{base_cmd} didn't finish in 120s"
+    parsed = _parse_check_findings(out)
+    if code != 0 and not parsed:
+        parsed = [f"{base_cmd} | exit-{code} | failed (exit code {code})"]
+    formatted = f"$ {cmd}\n{out.strip()}" if out.strip() else ""
+    return cmd, parsed, formatted
+
+
+def _static_check_mutates(cmd: str) -> bool:
+    tokens = shlex.split(cmd)
+    return any(t in ("--fix", "--write", "-w", "format", "fmt") or t.startswith("--fix=") for t in tokens)
+
+
 def _run_static_checks(changed_files: list[str] | None = None) -> dict:
-    """Run configured or detected static checks and return normalized findings, output, and notes."""
+    """Run configured or detected static checks in parallel (when read-only) and cache per tree state."""
     commands, notes = check_commands()
     if not commands:
         return {"commands": [], "findings": [], "output": "", "notes": notes}
     root = workspace()
-    findings: list[str] = []
-    outputs: list[str] = []
-    ran: list[str] = []
-    report = _progress()
+    state = _tree_state()
+    files_key = tuple(sorted(changed_files)) if changed_files is not None else None
+    cache_key = (root, state, files_key)
+    if state and cache_key in _static_results:
+        return _static_results[cache_key]
+    jobs: list[tuple[str, str]] = []
     for base_cmd in commands:
         cmd = _command_for_files(base_cmd, changed_files)
-        if cmd is None:
-            continue
-        if report is not None:
-            report(f"running static check: {cmd}")
-        ran.append(cmd)
-        try:
-            code, out = run_process(cmd, root, 120, _stop_flag() or _step_stopped.get("now"))
-        except TimeoutError:
-            code, out = 124, f"{base_cmd} didn't finish in 120s"
-        parsed = _parse_check_findings(out)
-        if code != 0 and not parsed:
-            parsed = [f"{base_cmd} | exit-{code} | failed (exit code {code})"]
-        findings.extend(parsed)
-        if out.strip():
-            outputs.append(f"$ {cmd}\n{out.strip()}")
-    return {
+        if cmd is not None:
+            jobs.append((base_cmd, cmd))
+    report = _progress()
+    stop = _stop_flag() or _step_stopped.get("now")
+    if len(jobs) > 1 and not any(_static_check_mutates(cmd) for _, cmd in jobs):
+        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+            futures = [
+                pool.submit(contextvars.copy_context().run, _run_one_static_check, base, cmd, root, stop, report)
+                for base, cmd in jobs
+            ]
+            outcomes = [f.result() for f in futures]
+    else:
+        outcomes = [_run_one_static_check(base, cmd, root, stop, report) for base, cmd in jobs]
+    ran = [cmd for cmd, _, _ in outcomes]
+    findings = [f for _, parsed, _ in outcomes for f in parsed]
+    outputs = [out for _, _, out in outcomes if out]
+    result = {
         "commands": ran,
         "findings": findings,
         "output": _clip_middle("\n\n".join(outputs), 6000) if outputs else "",
         "notes": notes,
     }
+    if state and _tree_state() == state:
+        _static_results[cache_key] = result
+    return result
 
 PYTEST_FAILED = re.compile(r"^(?:FAILED|ERROR) (\S+)", re.MULTILINE)
 # What failed, by name, in other test runners' output: go test, cargo test, Jest and Vitest
@@ -352,7 +382,21 @@ OTHER_FAILED = [
 PYTEST_SUMMARY = re.compile(r"^=*\s*(.*\d+ (?:passed|failed|error|errors|skipped|deselected).*?)\s*=*$", re.MULTILINE)
 
 
-def _test_run() -> dict:
+def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False) -> dict:
+    """Run a targeted test command or reuse the cached result for this exact tree state."""
+    root = workspace()
+    key = (root, state, cmd)
+    if state and key in _targeted_results:
+        return _targeted_results[key]
+    result = _run_tests_in(root, cmd)
+    if drop_flaky:
+        result = _drop_flaky(result)
+    if state:
+        _targeted_results[key] = result
+    return result
+
+
+def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = None) -> dict:
     """Run the tests on the files as they are now, or reuse the result for this exact state of the files."""
     command = test_command()
     if command is None:
@@ -362,7 +406,22 @@ def _test_run() -> dict:
     key = (workspace(), state)
     if state and key in _results:
         return _results[key]
-    result = _drop_flaky(_run_tests_in(workspace(), command))
+    run_cmd = command
+    if skip_files and "pytest" in command:
+        ignores = " ".join(f"--ignore={shlex.quote(f)}" for f in skip_files)
+        run_cmd = f"{command} {ignores}"
+    result = _drop_flaky(_run_tests_in(workspace(), run_cmd))
+    if skip_files and "pytest" in command:
+        if result["code"] == 5 and not result["failing"]:
+            # All tests in the suite were already run and passed in skip_files
+            result["ok"] = True
+            result["test_count"] = skipped_count
+            result["summary"] = f"all tests already passed ({len(skip_files)} related file(s))"
+        else:
+            if skipped_count is not None and result.get("test_count") is not None:
+                result["test_count"] = result["test_count"] + skipped_count
+            result["summary"] = f"{result['summary']} (+ {len(skip_files)} related file(s) already passed)"
+        result["command"] = command
     if state:
         _results[key] = result
     return result
@@ -397,9 +456,12 @@ def _named_tests(changed: list[str]) -> list[str]:
             candidates = [path]
         else:
             # Split packages are mirrored by tests/test_<package>_<module>.py (terminal/input.py)
+            # or tests/test_<package>.py (flow/engine.py)
             candidates = [Path("tests") / f"test_{path.stem}.py", path.parent / f"test_{path.stem}.py",
                           path.parent / "tests" / f"test_{path.stem}.py",
                           Path("tests") / f"test_{path.parent.name}_{path.stem}.py"]
+            if path.parent.name:
+                candidates.append(Path("tests") / f"test_{path.parent.name}.py")
         found += [c.as_posix() for c in candidates if (root / c).is_file() and c.as_posix() not in found]
     return found
 
@@ -576,7 +638,8 @@ def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
     skip_slow = changed and not paths
     args = " ".join(shlex.quote(f) for f in files) + (f" -k {shlex.quote(keyword)}" if keyword else "")
     marker_arg = " -m 'not slow'" if skip_slow else ""
-    result = _run_tests_in(workspace(), f"{command}{marker_arg} {args}".strip())
+    cmd = f"{command}{marker_arg} {args}".strip()
+    result = _cached_targeted_run(cmd, _tree_state())
     deselected_match = re.search(r"\b(\d+) deselected\b", result["output"]) if skip_slow else None
     deselected = int(deselected_match.group(1)) if deselected_match else 0
     if skip_slow and result["code"] == 5 and deselected > 0:
@@ -1086,9 +1149,11 @@ def _quick_check(changed: list[str], trusted: bool = False) -> dict | None:
     if not trusted and len(files) >= impact.RELATED_MAX:
         # A module most of the suite imports: its tests take nearly as long as the whole suite, which runs anyway
         return None
-    quick = _drop_flaky(_run_tests_in(workspace(), f"{command} {' '.join(shlex.quote(f) for f in files)}"))
+    quick_cmd = f"{command} {' '.join(shlex.quote(f) for f in files)}"
+    quick = _cached_targeted_run(quick_cmd, state, drop_flaky=True)
     if quick["ok"]:
         if not trusted:
+            _passed_related[(workspace(), state)] = (files, quick.get("test_count"))
             return None
         quick["summary"] = (f"{quick['summary']} (the changed modules' tests: {', '.join(files)}; the whole suite "
                             f"wasn't run for this change, by its size or TEST_SCOPE: `{command}` runs it)")
@@ -1245,7 +1310,9 @@ def _check(text: str, ctx) -> str:
     scope = (_var("TEST_SCOPE") or "auto").strip().lower()
     result = None if scope == "full" else _quick_check(changed, trusted=_related_tests_settle(quick_route))
     if result is None:
-        result = _test_run()
+        passed_entry = _passed_related.get((root, state)) if state else None
+        passed_files, passed_count = passed_entry if passed_entry else (None, None)
+        result = _test_run(skip_files=passed_files, skipped_count=passed_count)
     if result["command"] is None:
         if state:
             _baseline.setdefault(root, {})["checked_state"] = state

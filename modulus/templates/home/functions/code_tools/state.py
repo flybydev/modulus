@@ -97,6 +97,9 @@ _plans: dict[Path, str] = {}
 _baseline: dict[Path, dict] = {}
 # The last test results, by the state of the files they ran on: a baseline that's already known
 _results: dict[tuple[Path, str | None], dict] = {}
+_static_results: dict[tuple[Path, str, tuple[str, ...] | None], dict] = {}
+_targeted_results: dict[tuple[Path, str, str], dict] = {}
+_passed_related: dict[tuple[Path, str], tuple[list[str], int | None]] = {}
 
 
 def workspace() -> Path:

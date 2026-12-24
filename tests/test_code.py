@@ -2148,3 +2148,90 @@ def test_revert_takes_back_chosen_hunks_in_the_checkout(repo):
     assert not (repo / "pkg/new.py").exists()
     # Nothing left to match: it says so instead of writing
     assert "changed since" in code("revert")(hunks.patch(files[:1]))
+
+
+def test_static_checks_run_in_parallel_and_cache_per_tree_state(repo, monkeypatch):
+    from code_tools import git_flow
+
+    calls: list[str] = []
+    monkeypatch.setattr(git_flow, "check_commands", lambda: (["check_a", "check_b"], []))
+
+    def fake_run(cmd, cwd, timeout, stop=None):
+        calls.append(cmd)
+        return 0, f"ok {cmd}"
+
+    monkeypatch.setattr(git_flow, "run_process", fake_run)
+    first = git_flow._run_static_checks(["pkg/calc.py"])
+    assert first["commands"] == ["check_a pkg/calc.py", "check_b pkg/calc.py"]
+    assert len(calls) == 2
+
+    # Same tree state: cached, no new subprocesses
+    second = git_flow._run_static_checks(["pkg/calc.py"])
+    assert second == first and len(calls) == 2
+
+    # Modifying a file changes tree state and invalidates the cache
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    git_flow._run_static_checks(["pkg/calc.py"])
+    assert len(calls) == 4
+
+
+def test_targeted_tests_cache_and_full_suite_skips_already_passed_related_files(repo, monkeypatch):
+    from code_tools import git_flow
+
+    (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n")
+    ran: list[str] = []
+    real_run = git_flow._run_tests_in
+
+    def spy_run(folder, command, label=None):
+        ran.append(command)
+        return real_run(folder, command, label)
+
+    monkeypatch.setattr(git_flow, "_run_tests_in", spy_run)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+
+    # Repeated targeted run on the same tree state hits the cache
+    out1 = code("run_tests")(paths=["tests/test_calc.py"])
+    out2 = code("run_tests")(paths=["tests/test_calc.py"])
+    assert out1 == out2 and len(ran) == 1
+
+    # Full suite with skip_files passes --ignore, succeeds on exit code 5, and preserves test_count
+    res = git_flow._test_run(skip_files=["tests/test_calc.py"], skipped_count=1)
+    assert res["ok"] is True
+    assert res["test_count"] == 1
+    assert any("--ignore=tests/test_calc.py" in cmd for cmd in ran)
+
+
+def test_check_does_not_flag_test_weakening_when_related_files_are_skipped(repo, monkeypatch):
+    from types import SimpleNamespace
+
+    from code_tools import git_flow
+
+    (repo / ".gitignore").write_text("__pycache__/\n*.pyc\n")
+    (repo / "tests/test_other.py").write_text("def test_other():\n    assert True\n")
+    subprocess.run(["git", "add", ".gitignore", "tests/test_other.py"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=T", "-c", "user.email=t@x", "commit", "-qm", "add other test"],
+                   cwd=repo, check=True)
+    ctx = SimpleNamespace(step="check", stopped=lambda: False, log=lambda *a, **k: None, outputs={})
+    code("baseline")("fix calc", ctx)
+    # Simulate a baseline that collected 2 tests (test_calc + test_other)
+    code("_baseline")[repo]["test_count"] = 2
+
+    # Make a non-small code change so _quick_check passes but is not trusted, falling back to _test_run(skip_files=...)
+    monkeypatch.setattr(git_flow, "SMALL_CHANGE_LINES", 1)
+    monkeypatch.setattr(git_flow, "REVIEW_LINES", 1000)
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    # fix bug\n    return a + b\n")
+
+    report = json.loads(git_flow._check("", ctx))
+    assert report["passed"] is True
+    assert "test_changes" not in report
+    assert report["verdict"] == "done"
+    assert "related file(s) already passed" in report["summary"]
+
+
+def test_named_tests_finds_parent_package_test_file(repo):
+    from code_tools import git_flow
+
+    (repo / "pkg/sub").mkdir(parents=True)
+    (repo / "pkg/sub/engine.py").write_text("x = 1\n")
+    (repo / "tests/test_sub.py").write_text("def test_ok():\n    assert True\n")
+    assert "tests/test_sub.py" in git_flow._named_tests(["pkg/sub/engine.py"])

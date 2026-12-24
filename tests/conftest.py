@@ -198,7 +198,8 @@ def repo(tmp_path, monkeypatch, _template_repo):
     monkeypatch.setenv("CODE_WORKSPACE", str(root))
     # What the coder remembers for a session (approvals, reads, baselines) starts empty for each test
     _code("stop_all")()
-    for state in ("_approved", "_read", "_baseline", "_results", "_todos", "_edits_allowed", "_sites", "_plans"):
+    for state in ("_approved", "_read", "_baseline", "_results", "_static_results", "_targeted_results",
+                  "_passed_related", "_todos", "_edits_allowed", "_sites", "_plans"):
         _code(state).clear()
     monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
     return root

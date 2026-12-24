@@ -503,6 +503,9 @@ from code_tools.state import (
     _json as _json,
 )
 from code_tools.state import (
+    _passed_related as _passed_related,
+)
+from code_tools.state import (
     _plans as _plans,
 )
 from code_tools.state import (
@@ -536,10 +539,16 @@ from code_tools.state import (
     _sites as _sites,
 )
 from code_tools.state import (
+    _static_results as _static_results,
+)
+from code_tools.state import (
     _step_log as _step_log,
 )
 from code_tools.state import (
     _stop_flag as _stop_flag,
+)
+from code_tools.state import (
+    _targeted_results as _targeted_results,
 )
 from code_tools.state import (
     _todos as _todos,
