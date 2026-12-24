@@ -16,11 +16,13 @@ import pytest
 
 from modulus.core import leases
 from modulus.core.runs import RunStore
-from modulus.core.state import Conflict, LocalStateStore, MemoryStateStore, open_state
+from modulus.core.state import Conflict, LocalStateStore, MemoryStateStore, SQLiteStateStore, open_state
 
 
-@pytest.fixture(params=["local", "memory"])
+@pytest.fixture(params=["local", "memory", "sqlite"])
 def store(request, tmp_path):
+    if request.param == "sqlite":
+        return SQLiteStateStore(tmp_path / ".modulus" / "state.db")
     return LocalStateStore(tmp_path / ".modulus") if request.param == "local" else MemoryStateStore()
 
 
@@ -131,12 +133,13 @@ def test_local_readers_never_see_a_half_written_value(tmp_path):
     assert bad == []
 
 
-def test_local_compare_and_swap_holds_across_processes(tmp_path):
-    folder = tmp_path / ".modulus"
+@pytest.mark.parametrize("kind", ["LocalStateStore", "SQLiteStateStore"])
+def test_compare_and_swap_holds_across_processes(tmp_path, kind):
+    folder = tmp_path / ".modulus" / ("state.db" if kind == "SQLiteStateStore" else "")
     code = (
         "import sys\n"
-        "from modulus.core.state import LocalStateStore, Conflict\n"
-        "store = LocalStateStore(sys.argv[1])\n"
+        f"from modulus.core.state import {kind} as Store, Conflict\n"
+        "store = Store(sys.argv[1])\n"
         "for _ in range(40):\n"
         "    while True:\n"
         "        e = store.get('counter')\n"
@@ -149,7 +152,8 @@ def test_local_compare_and_swap_holds_across_processes(tmp_path):
     )
     procs = [subprocess.Popen([sys.executable, "-c", code, str(folder)]) for _ in range(3)]
     assert all(p.wait(timeout=120) == 0 for p in procs)
-    assert int(LocalStateStore(folder).get("counter").data) == 120
+    store = SQLiteStateStore(folder) if kind == "SQLiteStateStore" else LocalStateStore(folder)
+    assert int(store.get("counter").data) == 120
 
 
 # ----------------------------
@@ -161,6 +165,15 @@ def test_the_default_backend_is_the_projects_modulus_folder(tmp_path):
     assert isinstance(store, LocalStateStore)
     store.put("x", b"1")
     assert (tmp_path / ".modulus" / "x").read_bytes() == b"1"
+
+
+def test_the_sqlite_backend_keeps_everything_in_one_file_that_outlives_the_store(tmp_path):
+    store = open_state(tmp_path, {"state": {"backend": "sqlite"}})
+    assert isinstance(store, SQLiteStateStore)
+    store.put("runs/flow/a.json", b"{}")
+    assert (tmp_path / ".modulus" / "state.db").is_file() and not (tmp_path / ".modulus" / "runs").exists()
+    again = open_state(tmp_path, {"state": {"backend": "sqlite", "path": ".modulus/state.db"}})
+    assert again.get("runs/flow/a.json").data == b"{}"
 
 
 def test_the_memory_backend_can_be_chosen(tmp_path):

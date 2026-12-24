@@ -9,7 +9,8 @@ Everything Modulus keeps between requests (run records, leases, later memories) 
 StateStore: byte values under relative "/"-separated keys, each with a generation that changes on
 every write. A write can say which generation it expects (compare-and-swap), so several processes or
 instances sharing one store never overwrite each other unnoticed. LocalStateStore keeps one file per
-key in a project's .modulus folder; MemoryStateStore is for tests. Other backends register in BACKENDS.
+key in a project's .modulus folder; SQLiteStateStore keeps them all in one SQLite file
+(`[state] backend = "sqlite"`); MemoryStateStore is for tests. Other backends register in BACKENDS.
 """
 from __future__ import annotations
 
@@ -196,10 +197,94 @@ class LocalStateStore:
         return sorted(keys)
 
 
+class SQLiteStateStore:
+    """
+    One SQLite database file (the standard library's sqlite3, no server): every key a row. A write takes the
+    database's write lock (BEGIN IMMEDIATE) before checking the generation, so compare-and-swap holds across
+    threads and processes, and many keys cost one file instead of one each. WAL mode lets readers carry on while
+    a write runs. Each call opens its own connection: sqlite3 connections can't be shared between threads.
+    """
+
+    def __init__(self, path: str | Path):
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, data BLOB NOT NULL, "
+                       "generation TEXT NOT NULL)")
+
+    def _connect(self):
+        import sqlite3
+
+        # isolation_level=None: transactions are begun here, explicitly, so a write can take the lock first
+        return _Closing(sqlite3.connect(self.path, timeout=30, isolation_level=None))
+
+    def get(self, key: str) -> Entry | None:
+        with self._connect() as db:
+            row = db.execute("SELECT data, generation FROM state WHERE key = ?", (check_key(key),)).fetchone()
+        return Entry(bytes(row[0]), row[1]) if row else None
+
+    def put(self, key: str, data: bytes, *, if_generation: Any = ANY) -> str:
+        import uuid
+
+        key = check_key(key)
+        generation = uuid.uuid4().hex
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute("SELECT generation FROM state WHERE key = ?", (key,)).fetchone()
+                _check(row[0] if row else None, if_generation, key)
+                db.execute("INSERT INTO state (key, data, generation) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE "
+                           "SET data = excluded.data, generation = excluded.generation", (key, data, generation))
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+        return generation
+
+    def delete(self, key: str, *, if_generation: Any = ANY) -> None:
+        key = check_key(key)
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                row = db.execute("SELECT generation FROM state WHERE key = ?", (key,)).fetchone()
+                _check(row[0] if row else None, if_generation, key)
+                db.execute("DELETE FROM state WHERE key = ?", (key,))
+                db.execute("COMMIT")
+            except BaseException:
+                db.execute("ROLLBACK")
+                raise
+
+    def list(self, prefix: str) -> list[str]:
+        with self._connect() as db:
+            rows = db.execute("SELECT key FROM state WHERE substr(key, 1, ?) = ? ORDER BY key",
+                              (len(prefix), prefix)).fetchall()
+        return [row[0] for row in rows]
+
+
+class _Closing:
+    """A sqlite3 connection that closes at the end of a with block (sqlite3's own only ends a transaction)."""
+
+    def __init__(self, connection: Any):
+        self.connection = connection
+
+    def __enter__(self) -> Any:
+        return self.connection
+
+    def __exit__(self, *exc: Any) -> None:
+        self.connection.close()
+
+
+def _sqlite(root: Path, config: dict[str, Any]) -> StateStore:
+    path = Path(str(config.get("path") or ".modulus/state.db")).expanduser()
+    return SQLiteStateStore(path if path.is_absolute() else Path(root) / path)
+
+
 # Backends by name; packs can add their own. Each takes (project_root, [state] table).
 BACKENDS: dict[str, Callable[[Path, dict[str, Any]], StateStore]] = {
     "local": lambda root, config: LocalStateStore(Path(root) / ".modulus"),
     "memory": lambda root, config: MemoryStateStore(),
+    "sqlite": _sqlite,
 }
 
 

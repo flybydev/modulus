@@ -187,3 +187,13 @@ Each node charges its model cost to the month's ledger (`budget/<YYYY-MM>.json` 
 | `evals/` | Eval results |
 | `sessions/` | The last conversation per flow and folder, for `--continue` |
 | `run/` | Running flows' ports and tokens, for Apply and the Test pane (readable only by you) |
+
+Run records, leases and locks, the monthly budget ledger and when each schedule last fired go through the project's state store, which every process serving the project shares. Writes to it are compare-and-swap, so two processes never overwrite each other's changes unnoticed. `[state]` in `modulus.toml` chooses where it keeps them:
+
+```toml
+[state]
+backend = "sqlite"              # local (the default), sqlite, or memory
+path = ".modulus/state.db"      # sqlite only: the database file, relative to the project
+```
+
+`local` keeps one file per value under `.modulus/` (the `runs/` folder above, `budget/`, `schedules/`). `sqlite` keeps them all in one SQLite database, which holds up better with many runs and with several processes writing at once, such as a chat page, an API and a schedule serving the same project; it needs nothing installed (Python's own `sqlite3`). `memory` keeps nothing after the process ends, for tests. Changing the backend starts from an empty store: earlier runs stay in the old one.
