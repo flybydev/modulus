@@ -1958,6 +1958,38 @@ def test_a_test_that_passes_when_run_again_does_not_send_the_change_back(repo):
     assert report["new_failures"] == []
 
 
+def test_only_the_failing_tests_run_on_the_files_from_before_the_change(repo, monkeypatch):
+    from types import SimpleNamespace
+
+    from code_tools import git_flow
+
+    from modulus.core import settings
+
+    # test_calc fails before the change and after it: an old failure, settled without a second whole suite
+    (repo / "pkg/other.py").write_text("def two():\n    return 2\n")
+    (repo / "tests/test_other.py").write_text("from pkg.other import two\n\n\ndef test_two():\n    assert two() == 2\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other"], cwd=repo, check=True)
+    settings.set_var("TEST_SCOPE", "full")
+    runs = []
+    real = git_flow._run_tests_in
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None: runs.append((folder, command))
+                        or real(folder, command, label))
+    lead = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
+    code("baseline")("tidy two", lead)
+    (repo / "pkg/other.py").write_text("def two():\n    return 1 + 1\n")
+    report = json.loads(code("check")("", lead))
+    assert report["passed"] and report["new_failures"] == [], report
+    on_snapshot = [command for folder, command in runs if folder != repo]
+    assert on_snapshot and all("tests/test_calc.py::test_add" in command for command in on_snapshot)
+
+    # A test the change breaks is still a new failure
+    code("baseline")("break two", lead)
+    (repo / "pkg/other.py").write_text("def two():\n    return 3\n")
+    report = json.loads(code("check")("", lead))
+    assert not report["passed"] and report["new_failures"] == ["tests/test_other.py::test_two"]
+
+
 def test_a_module_most_tests_import_skips_the_pre_run_of_its_tests(repo, monkeypatch):
     from types import SimpleNamespace
 

@@ -495,11 +495,35 @@ def _drop_flaky(result: dict) -> dict:
     return result
 
 
-def _before() -> dict:
+def _on_snapshot(command: str) -> dict | None:
+    """Run a test command on the baseline's snapshot in a temporary git worktree (None if it can't be made)."""
+    import tempfile
+
+    root = workspace()
+    before = _baseline.get(root, {})
+    folder = Path(tempfile.mkdtemp(prefix="modulus-baseline-"))
+    try:
+        if _run(["git", "worktree", "add", "--detach", "--quiet", str(folder), before["snapshot"]], 120)[0] != 0:
+            return None
+        # Files git doesn't track yet aren't in the snapshot: copy the ones there were before the change
+        for name in before.get("untracked", []):
+            source, target = root / name, folder / name
+            if source.is_file():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, target)
+        return _run_tests_in(folder, command)
+    finally:
+        _run(["git", "worktree", "remove", "--force", str(folder)], 60)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def _before(failing: list[str] | None = None) -> dict:
     """
     The tests' results before the change, worked out only when they're needed (something fails now):
     run on the baseline's snapshot in a temporary git worktree, so the change in the workspace stays as
-    it is. Results already known for that state of the files are reused.
+    it is. Results already known for that state of the files are reused. Given the pytest tests that fail
+    now (a few), only those run there: whether they failed before is all a check needs, in seconds rather
+    than a second run of the whole suite.
     """
     root = workspace()
     before = _baseline.get(root, {})
@@ -512,21 +536,22 @@ def _before() -> dict:
     if cached is not None and cached["command"] == command:
         result = cached
     else:
-        import tempfile
-        folder = Path(tempfile.mkdtemp(prefix="modulus-baseline-"))
-        try:
-            if _run(["git", "worktree", "add", "--detach", "--quiet", str(folder), before["snapshot"]], 120)[0] != 0:
-                return before
-            # Files git doesn't track yet aren't in the snapshot: copy the ones there were before the change
-            for name in before.get("untracked", []):
-                source, target = root / name, folder / name
-                if source.is_file():
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, target)
-            result = _run_tests_in(folder, command)
-        finally:
-            _run(["git", "worktree", "remove", "--force", str(folder)], 60)
-            shutil.rmtree(folder, ignore_errors=True)
+        if failing and "pytest" in command and len(failing) <= FLAKY_RERUN:
+            known = before.setdefault("failed_before", {})
+            unknown = [name for name in failing if name not in known]
+            if unknown:
+                some = _on_snapshot(f"{command} {' '.join(shlex.quote(name) for name in unknown)}")
+                # Exit codes 0 and 1: every test ran (a test the change added isn't there before, and pytest
+                # then stops with a usage error: the whole suite decides)
+                if some is not None and some["code"] in (0, 1):
+                    for name in unknown:
+                        known[name] = name in some["failing"]
+            if all(name in known for name in failing):
+                was = [name for name in failing if known[name]]
+                return {**before, "command": command, "failing": was, "ok": not was}
+        result = _on_snapshot(command)
+        if result is None:
+            return before
     before.update(command=command, failing=result["failing"], ok=result["ok"], summary=result["summary"])
     return before
 
@@ -584,7 +609,7 @@ def run_tests(paths: Annotated[list[str] | None, "Test files or folders to run (
     result = _test_run()
     if result["command"] is None:
         return result["summary"]
-    before = _before() if not result["ok"] else _baseline.get(workspace(), {})
+    before = _before(result["failing"]) if not result["ok"] else _baseline.get(workspace(), {})
     lines = [f"$ {result['command']}", f"Result: {result['summary']}"]
     if "failing" in before and before.get("command") == result["command"]:
         new = sorted(set(result["failing"]) - set(before["failing"]))
@@ -1070,7 +1095,7 @@ def _quick_check(changed: list[str], trusted: bool = False) -> dict | None:
         quick["command"] = command
         return quick
     if quick["failing"]:
-        before = _before()
+        before = _before(quick["failing"])
         if not set(quick["failing"]) - set(before.get("failing", [])) - _known():
             return None       # they failed before the change too: the whole suite decides
     quick["summary"] = f"{quick['summary']} (the changed modules' tests: {', '.join(files)})"
@@ -1236,7 +1261,7 @@ def _check(text: str, ctx) -> str:
         new = sorted(set(result["failing"]) - _known())
         passed = not new and bool(result["failing"])
     else:
-        before = _before()
+        before = _before(result["failing"])
         new = sorted(set(result["failing"]) - set(before.get("failing", [])) - _known())
         # Without names for what failed (not pytest), only a run that failed before too is a pass
         passed = not new and (bool(result["failing"]) or before.get("ok") is False)
