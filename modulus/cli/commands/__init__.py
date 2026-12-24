@@ -7,7 +7,7 @@ from .attach import answer_question, attach, events, send, start, stop
 from .budget import budget
 from .code import code
 from .config import config
-from .eval import eval_command, eval_scoreboard
+from .eval import eval_command, eval_draft_command, eval_scoreboard
 from .flow import flow
 from .guide import guide
 from .init import create_example, init_home
@@ -31,6 +31,7 @@ __all__ = [
     "code",
     "config",
     "eval_command",
+    "eval_draft_command",
     "eval_scoreboard",
     "events",
     "flow",

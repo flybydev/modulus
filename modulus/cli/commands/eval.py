@@ -40,14 +40,20 @@ def _behaviour_line(now: dict, before: dict | None) -> str:
 
 def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_cost: float | None = None,
                  compare_last: bool = True, baseline: str | None = None, output_format: str = "text",
-                 profile: str | None = None) -> bool:
+                 profile: str | None = None, max_total_cost: float | None = None,
+                 auto: bool = False) -> bool:
     try:
         spec = load_eval(_eval_path(file))
     except EvalError as e:
-        print(f"{Fore.RED}{e}{Style.RESET_ALL}")
+        print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=sys.stderr if output_format == "json" else sys.stdout)
         return False
     if max_cost is not None:
         spec.max_cost = max_cost
+    effective_total = spec.max_total_cost if max_total_cost is None else max_total_cost
+    if auto and (effective_total is None or effective_total <= 0):
+        print(f"{Fore.RED}--auto requires a positive --max-total-cost budget cap (e.g. --max-total-cost 1.0){Style.RESET_ALL}",
+              file=sys.stderr if output_format == "json" else sys.stdout)
+        return False
     from modulus.core.project import home
     if Path.cwd().resolve() == home().resolve() and not (Path("flows") / f"{spec.deployment}.toml").is_file():
         # The home project's applications (code, Flow) are added the first time they're used
@@ -68,7 +74,8 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
     # Progress from the deployment goes to stderr, so the table (or JSON) is all that's on stdout
     try:
         with contextlib.redirect_stdout(sys.stderr) if not text else contextlib.nullcontext():
-            result = run_eval(spec, deployment_runner(Path("."), profile=profile), cases, runs, show)
+            result = run_eval(spec, deployment_runner(Path("."), profile=profile), cases, runs, show,
+                              max_total_cost=max_total_cost)
         result["profile"] = profile
     except EvalError as e:
         print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=sys.stderr if not text else sys.stdout)
@@ -83,6 +90,9 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
         return summary["passed"] == summary["cases"]
     print(f"\n{summary['passed']}/{summary['cases']} passed in {duration(summary['seconds'])} for {money(summary['cost'])}"
           f"  {Style.DIM}(saved to {saved}){Style.RESET_ALL}")
+    if result.get("budget_exhausted"):
+        print(f"{Fore.YELLOW}Stopped at total budget cap {money(result['max_total_cost'])} "
+              f"({result.get('skipped_cases', 0)} case(s) skipped).{Style.RESET_ALL}")
     print(_behaviour_line(summary, (previous or {}).get("summary")))
     if previous:
         print(f"\nCompared with each case's last run (the newest from {time.strftime('%b %d %H:%M', time.localtime(previous.get('started') or 0))}):")
@@ -114,4 +124,49 @@ def eval_scoreboard(file: str) -> bool:
         print(f"No saved results for {spec.name} yet: run `modulus eval {file}` (with --profile for other models).")
         return True
     print(format_scoreboard(rows))
+    return True
+
+
+def eval_draft_command(file: str, *, source: str = "all", limit: int = 10, flow: str | None = None,
+                       max_cost: float | None = None, max_total_cost: float | None = None,
+                       auto: bool = False, output_format: str = "text",
+                       profile: str | None = None) -> bool:
+    """Draft an eval TOML file from failed runs and/or crash logs (never auto-runs unreviewed drafts)."""
+    from modulus.core.eval_drafts import CrashNote, collect_drafts, write_draft_eval
+
+    text = output_format != "json"
+    err_stream = sys.stderr if not text else sys.stdout
+    if auto:
+        print(f"{Fore.RED}--auto cannot be combined with --draft: review the drafted cases, add real checks, "
+              f"and remove draft = true before running{Style.RESET_ALL}", file=err_stream)
+        return False
+    crash_notes: list[CrashNote] = []
+    try:
+        drafts = collect_drafts(Path("."), source=source, limit=limit, deployment=flow,
+                                flow=flow or "code", crash_notes=crash_notes)
+    except EvalError as e:
+        print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=err_stream)
+        return False
+    if not drafts and not crash_notes:
+        if text:
+            print("No failed runs or crash logs found to draft.")
+        else:
+            print(json.dumps({"drafted": 0, "crash_notes": 0, "file": None}))
+        return True
+    out_path = _eval_path(file)
+    write_draft_eval(
+        drafts,
+        out_path,
+        flow=flow,
+        max_cost=1.0 if max_cost is None else max_cost,
+        max_total_cost=max_total_cost,
+        crash_notes=crash_notes,
+    )
+    if text:
+        print(f"Drafted {len(drafts)} case(s) to {out_path}"
+              + (f" (+ {len(crash_notes)} crash note(s))" if crash_notes else ""))
+        print(f"Review, add checks, and remove `draft = true`, then run: modulus eval {file}")
+    else:
+        print(json.dumps({"drafted": len(drafts), "crash_notes": len(crash_notes), "file": str(out_path),
+                          "cases": [d.name for d in drafts]}))
     return True

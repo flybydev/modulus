@@ -306,10 +306,15 @@ With `workspace = "clone"`, each case runs in a fresh clone of the git repositor
 | `--case <name>` | Only this case (repeatable). |
 | `--runs 3` | Each case several times: models vary from run to run. |
 | `--max-cost` | What each case may spend (default: the eval's `max_cost`, else $2). |
+| `--max-total-cost` | Total budget cap for the whole eval run (also configurable as top-level `max_total_cost` in the TOML). Stops cleanly before starting a case when the remaining budget is below `max_cost`. |
+| `--auto` | Opt-in flag for automatic/unattended eval runs; requires a positive `--max-total-cost` (or `max_total_cost` in the file) and cannot be combined with `--draft`. |
+| `--draft` | Draft eval cases from failed runs and crash logs into `<file>` (with `--source all\|runs\|crashes`, `--limit`, `--flow`). Writes `draft = true` so `modulus eval` refuses to run it until you review the prompts, add real checks, and remove `draft = true`. |
 | `--profile <name>` | Run with a `[profile.<name>]` from modulus.toml, as `modulus --profile` does. A run is compared only with earlier runs of the same profile. |
 | `--scoreboard` | Don't run: print a table of each profile's newest results (passed, time, cost, workarounds such as `sleep` or `nohup`, and the date), best first, to compare models on the same cases. |
 | `--baseline <file>` | Compare with a particular saved run instead of the last. |
 | `--no-compare` | Don't compare. |
 | `--output-format json` | Everything, answers and diffs included. |
+
+Drafted evals scrub known secret patterns, but still contain real user prompts (paths, names, hostnames) — keep drafts under a git-ignored path such as `.modulus/drafts.toml` and review them before committing.
 
 Results are saved to `.modulus/evals/<eval>/`, and each case's run id points into [run history](#run-history) for the full trace. An eval runs real models and costs money; this repository's `evals/code.toml` cost about $0.20 a run on the default Gemini tiers when it had four cases, and costs more now that it has ten. A model on your own machine runs it for nothing.

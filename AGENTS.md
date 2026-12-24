@@ -109,7 +109,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `state.js` (state, `h()` helper, schema helpers), `graph.js` (graph model, history, copy and paste), `api.js` (load and save), `canvas.js` (layout, viewport, rendering), `inspector.js` (inspector, prompt and file editors), `interaction.js` (menus, pointer, keyboard, boot), `library.js` (sidebar, file cache, wiring of buttons) |
 | Home project template: the code agent and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/` (`repomap.py`: the `repo_map` tool and the prompt's map; `rewind.py`: `/undo` and `/rewind`; `git_flow.py`: flow branches and `merge_to_origin`), `functions/flow.py`, `agents/code*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/coding.toml`, `flows/flow.toml`, `flows/building.toml`, `prompts/`) |
-| Evals (`modulus eval`) and the code agent's benchmark tasks | `modulus/core/evals.py`, `modulus/cli/commands/eval.py`, `evals/code.toml` |
+| Evals (`modulus eval`) and the code agent's benchmark tasks | `modulus/core/evals.py`, `modulus/core/eval_drafts.py`, `modulus/cli/commands/eval.py`, `evals/code.toml` |
 | What agents did in saved sessions, and the workarounds to tune away (`modulus insights`) | `modulus/core/insights.py`, `modulus/cli/commands/insights.py` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
 

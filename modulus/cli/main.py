@@ -264,18 +264,33 @@ def eval_(file: str = typer.Argument(..., help="The eval file (TOML), relative t
           runs: int = typer.Option(1, "--runs", help="Run each case this many times"),
           max_cost: float | None = typer.Option(None, "--max-cost", help="The most each case may cost, in dollars "
                                                    "(default: the eval's max_cost, else $2)"),
+          max_total_cost: float | None = typer.Option(None, "--max-total-cost", help="Total budget cap for the whole "
+                                                      "eval run, in dollars (required with --auto)"),
           compare_last: bool = typer.Option(True, "--compare/--no-compare", help="Compare with the last saved run"),
           baseline: str | None = typer.Option(None, "--baseline", help="Compare with this saved results file instead"),
           output_format: str = typer.Option("text", "--output-format", help="text or json"),
           profile: str | None = typer.Option(None, "--profile", help="Use a [profile.<name>] from modulus.toml"),
           scoreboard: bool = typer.Option(False, "--scoreboard", help="Print each profile's newest results as a "
-                                          "table instead of running")) -> None:
+                                          "table instead of running"),
+          draft: bool = typer.Option(False, "--draft", help="Draft eval cases into FILE from failed runs/crashes "
+                                     "(writes draft = true; never runs automatically)"),
+          source: str = typer.Option("all", "--source", help="With --draft: all, runs, or crashes"),
+          limit: int = typer.Option(10, "--limit", help="With --draft: max number of cases to draft"),
+          flow: str | None = typer.Option(None, "--flow", help="With --draft: target flow name"),
+          auto: bool = typer.Option(False, "--auto", help="Opt-in automatic eval run (requires --max-total-cost)")) -> None:
     """Run an eval's cases through its flow, check the answers, and compare with the last run."""
     if scoreboard:
         if not commands.eval_scoreboard(file):
             raise typer.Exit(1)
         return
-    if not commands.eval_command(file, case, runs, max_cost, compare_last, baseline, output_format, profile=profile):
+    if draft:
+        if not commands.eval_draft_command(file, source=source, limit=limit, flow=flow, max_cost=max_cost,
+                                           max_total_cost=max_total_cost, auto=auto, output_format=output_format,
+                                           profile=profile):
+            raise typer.Exit(1)
+        return
+    if not commands.eval_command(file, case, runs, max_cost, compare_last, baseline, output_format,
+                                 profile=profile, max_total_cost=max_total_cost, auto=auto):
         raise typer.Exit(1)
 
 

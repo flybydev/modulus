@@ -67,7 +67,7 @@ See [Agents: skills](agents.md#skills).
 
 | Command | |
 | --- | --- |
-| `modulus eval <file>` | Run an eval file's cases through its flow (`flow = "..."`), check them, save the results and compare each case with its last run. `--case <name>` (repeatable), `--runs <n>`, `--max-cost`, `--baseline <file>`, `--no-compare`, `--output-format json`, `--profile`, and `--scoreboard` (each profile's newest results as a table, without running). The file is relative to the folder you're in. See [Running: evals](running.md#evals). |
+| `modulus eval <file>` | Run an eval file's cases through its flow (`flow = "..."`), check them, save the results and compare each case with its last run. `--case <name>` (repeatable), `--runs <n>`, `--max-cost`, `--max-total-cost` (total run budget cap), `--auto` (opt-in automatic run, requires a positive `--max-total-cost`), `--baseline <file>`, `--no-compare`, `--output-format json`, `--profile`, `--scoreboard` (each profile's newest results as a table, without running), and `--draft` (turn failed runs and crash logs into a `draft = true` eval TOML file with `--source all\|runs\|crashes`, `--limit`, `--flow`; never runs automatically). The file is relative to the folder you're in. See [Running: evals](running.md#evals). |
 
 ## Environment
 

@@ -75,6 +75,7 @@ class EvalSpec:
     repo: Path | None = None       # the repository a clone is made from
     env: dict[str, str] = field(default_factory=dict)
     max_cost: float | None = DEFAULT_MAX_COST
+    max_total_cost: float | None = None
 
 
 def _fill(text: str, eval_dir: Path | None = None) -> str:
@@ -98,6 +99,9 @@ def load_eval(path: Path) -> EvalSpec:
         raise EvalError(f"{path}: can't be read: {e}") from None
     except Exception as e:
         raise EvalError(f"{path}: isn't valid TOML: {e}") from None
+    if data.get("draft"):
+        raise EvalError(f"{path}: draft eval file (draft = true) — review the cases, add real checks, "
+                        "and remove draft = true before running")
     if "deployment" in data and "flow" not in data:
         raise EvalError(f'{path}: evals name a flow since Modulus 0.23: write flow = "{data["deployment"]}" '
                         f'(`modulus migrate` in Modulus 0.32 does it)')
@@ -175,9 +179,15 @@ def load_eval(path: Path) -> EvalSpec:
     if len(set(names)) != len(names):
         raise EvalError(f"{path}: case names repeat: give each case its own name")
     max_cost = data.get("max_cost", DEFAULT_MAX_COST)
+    raw_total = data.get("max_total_cost")
+    max_total_cost: float | None = None
+    if raw_total is not None:
+        if isinstance(raw_total, bool) or not isinstance(raw_total, (int, float)) or raw_total <= 0:
+            raise EvalError(f"{path}: max_total_cost must be a positive number")
+        max_total_cost = float(raw_total)
     return EvalSpec(path.stem, path, deployment, cases, workspace, repo,
                     {str(k): _fill(str(v), path.parent) for k, v in (data.get("env") or {}).items()},
-                    float(max_cost) if max_cost else None)
+                    float(max_cost) if max_cost else None, max_total_cost)
 
 
 def prepare(spec: EvalSpec, case: Case, folder: Path) -> Path | None:
@@ -394,8 +404,10 @@ def _turns(trace: list[dict[str, Any]]) -> int:
     return count(trace)
 
 
-def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> dict[str, Any]:
+def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path,
+             max_cost: float | None = None) -> dict[str, Any]:
     """Set up, run and grade one case. Its environment (the workspace, `env`) is put back afterwards."""
+    case_budget = spec.max_cost if max_cost is None else max_cost
     folder = prepare(spec, case, scratch / case.name)
     changed = dict(spec.env)
     if folder is not None:
@@ -413,9 +425,9 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> dict[
                 return remaining.pop(0) if len(remaining) > 1 else remaining[0]
 
             with asking(_asker):
-                result = runner(spec.deployment, case.input, spec.max_cost)
+                result = runner(spec.deployment, case.input, case_budget)
         else:
-            result = runner(spec.deployment, case.input, spec.max_cost)
+            result = runner(spec.deployment, case.input, case_budget)
     except Exception as e:
         result = {"response": None, "error": {"message": f"{type(e).__name__}: {e}"}, "cost": 0.0, "trace": []}
     finally:
@@ -446,25 +458,48 @@ def run_case(spec: EvalSpec, case: Case, runner: Runner, scratch: Path) -> dict[
 
 
 def run_eval(spec: EvalSpec, runner: Runner, cases: list[str] | None = None, runs: int = 1,
-             on_result: Callable[[dict[str, Any]], None] | None = None) -> dict[str, Any]:
+             on_result: Callable[[dict[str, Any]], None] | None = None,
+             *, max_total_cost: float | None = None) -> dict[str, Any]:
     """Run the eval's cases (or the named ones) `runs` times each. Returns the whole result, ready to save."""
     chosen = [c for c in spec.cases if not cases or c.name in cases]
     missing = set(cases or []) - {c.name for c in spec.cases}
     if missing:
         raise EvalError(f"{spec.path}: no case named {', '.join(sorted(missing))}")
+    budget_cap = spec.max_total_cost if max_total_cost is None else max_total_cost
+    if budget_cap is not None and budget_cap <= 0:
+        raise EvalError("max_total_cost must be a positive number")
     results = []
+    spent = 0.0
+    budget_exhausted = False
+    total_planned = len(chosen) * runs
     scratch = Path(tempfile.mkdtemp(prefix=f"modulus-eval-{spec.name}-"))
     try:
         for n in range(runs):
             for case in chosen:
-                result = {**run_case(spec, case, runner, scratch), "run": n + 1}
+                if budget_cap is not None:
+                    remaining = budget_cap - spent
+                    if remaining <= 0 or (spec.max_cost is not None and remaining < spec.max_cost):
+                        budget_exhausted = True
+                        break
+                case_budget = spec.max_cost
+                if budget_cap is not None and case_budget is None:
+                    case_budget = max(0.0, budget_cap - spent)
+                result = {**run_case(spec, case, runner, scratch, max_cost=case_budget), "run": n + 1}
+                spent += float(result.get("cost") or 0.0)
                 results.append(result)
                 if on_result:
                     on_result(result)
+            if budget_exhausted:
+                break
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    return {"eval": spec.name, "file": str(spec.path), "deployment": spec.deployment, "started": time.time(),
-            "results": results, "summary": summarize(results)}
+    out: dict[str, Any] = {"eval": spec.name, "file": str(spec.path), "deployment": spec.deployment,
+                           "started": time.time(), "results": results, "summary": summarize(results)}
+    if budget_cap is not None:
+        out["max_total_cost"] = budget_cap
+        out["budget_exhausted"] = budget_exhausted
+        out["skipped_cases"] = total_planned - len(results)
+    return out
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:

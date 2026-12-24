@@ -446,3 +446,114 @@ def test_the_repositorys_eval_cases_set_up_files_that_exist(name):
             path = root / step["file"]
             assert path.is_file(), f"{name} case {case['name']}: {step['file']} doesn't exist"
             assert step["old"] in path.read_text(encoding="utf-8"), f"{name} case {case['name']}: text not found"
+
+
+def test_run_eval_stops_when_max_total_cost_is_reached(tmp_path):
+    eval_file = tmp_path / "budget.toml"
+    eval_file.write_text(
+        'flow = "demo"\nmax_cost = 0.5\nmax_total_cost = 0.85\n\n'
+        '[[case]]\nname = "one"\ninput = "first"\nexpect_contains = "ok"\n\n'
+        '[[case]]\nname = "two"\ninput = "second"\nexpect_contains = "ok"\n\n'
+        '[[case]]\nname = "three"\ninput = "third"\nexpect_contains = "ok"\n',
+        encoding="utf-8",
+    )
+    spec = load_eval(eval_file)
+    budgets: list[float | None] = []
+
+    def runner(_dep, _prompt, max_cost):
+        budgets.append(max_cost)
+        return {"response": "ok", "error": None, "cost": 0.45, "trace": []}
+
+    result = run_eval(spec, runner)
+    # After case one spends 0.45, remaining is 0.40 (< max_cost 0.5): stop cleanly instead of starting a doomed case
+    assert [r["case"] for r in result["results"]] == ["one"]
+    assert budgets == [pytest.approx(0.5)]
+    assert result["budget_exhausted"] is True
+    assert result["skipped_cases"] == 2
+    assert result["max_total_cost"] == pytest.approx(0.85)
+
+    with pytest.raises(EvalError, match="max_total_cost must be a positive number"):
+        run_eval(spec, runner, max_total_cost=0.0)
+
+
+def test_draft_eval_from_failed_runs_and_crashes_is_safe_and_filters_by_flow(tmp_path):
+    from modulus.core.crash import record_crash
+    from modulus.core.eval_drafts import CrashNote, collect_drafts, write_draft_eval
+    from modulus.core.runs import RunStore
+
+    code_store = RunStore(tmp_path, "code")
+    failed = code_store.create("run-fail-1", "code", "Fix bug with token sk-ant-secret1234567890abcdef", "sess-1")
+    failed.set(status="failed", error="ValueError: bad token sk-ant-secret1234567890abcdef")
+    # Interrupted run without an error (e.g. Ctrl+C) must NOT be drafted
+    interrupted_ok = code_store.create("run-int-1", "code", "Ctrl+C exit", "sess-1")
+    interrupted_ok.set(status="interrupted")
+    done = code_store.create("run-done-1", "code", "This one succeeded", "sess-1")
+    done.set(status="done", output="ok")
+
+    flow_store = RunStore(tmp_path, "flow")
+    other_failed = flow_store.create("run-flow-1", "flow", "Other deployment failure", "sess-2")
+    other_failed.set(status="failed", error="RuntimeError: flow error")
+
+    try:
+        raise RuntimeError("boom on sk-ant-secret1234567890abcdef")
+    except RuntimeError as exc:
+        record_crash(type(exc), exc, exc.__traceback__, project_root=tmp_path,
+                     command=["modulus", "run", "code", "-p", "repro crash"])
+    try:
+        raise RuntimeError("interactive crash without prompt")
+    except RuntimeError as exc:
+        record_crash(type(exc), exc, exc.__traceback__, project_root=tmp_path,
+                     command=["modulus", "run", "code"])
+
+    crash_notes: list[CrashNote] = []
+    drafts = collect_drafts(tmp_path, source="all", limit=10, deployment="code", flow="code", crash_notes=crash_notes)
+    assert len(drafts) == 2
+    assert {d.source for d in drafts} == {"run", "crash"}
+    assert all(d.flow == "code" for d in drafts)
+    assert any(d.input == "repro crash" for d in drafts)
+    assert len(crash_notes) == 1
+
+    out_path = tmp_path / "evals" / "drafts.toml"
+    write_draft_eval(drafts, out_path, flow="code", max_cost=0.5, max_total_cost=1.5, crash_notes=crash_notes)
+    raw = out_path.read_text(encoding="utf-8")
+    assert "sk-ant-secret1234567890abcdef" not in raw
+    assert "draft = true" in raw
+    assert 'workspace = "clone"' in raw
+    assert "interactive crash without prompt" in raw
+
+    # Unreviewed draft files must be refused by load_eval
+    with pytest.raises(EvalError, match="draft = true"):
+        load_eval(out_path)
+
+
+def test_eval_draft_cli_refuses_auto_and_curated_auto_requires_budget_cap(tmp_path, monkeypatch, capsys):
+    from modulus.cli.commands.eval import eval_command, eval_draft_command
+    from modulus.core.runs import RunStore
+
+    store = RunStore(tmp_path, "code")
+    failed = store.create("run-fail-2", "code", "Explain the crash", "sess-2")
+    failed.set(status="failed", error="RuntimeError: failed")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+
+    # Default --draft writes the file with draft = true and never runs
+    assert eval_draft_command("draft.toml", flow="code") is True
+    assert (tmp_path / "draft.toml").is_file()
+    assert "draft = true" in (tmp_path / "draft.toml").read_text(encoding="utf-8")
+
+    # --draft + --auto is always refused
+    assert eval_draft_command("draft.toml", auto=True, max_total_cost=1.0) is False
+    assert "cannot be combined" in capsys.readouterr().out
+
+    # Curated eval with --auto requires a positive --max-total-cost
+    curated = tmp_path / "curated.toml"
+    curated.write_text('flow = "demo"\n[[case]]\nname = "a"\ninput = "hi"\nexpect_contains = "ok"\n', encoding="utf-8")
+    assert eval_command("curated.toml", auto=True) is False
+    assert "max-total-cost" in capsys.readouterr().out
+
+    # load_eval error in json mode goes to stderr, not stdout
+    assert eval_command("draft.toml", output_format="json") is False
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "draft = true" in captured.err
