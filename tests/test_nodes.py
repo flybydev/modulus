@@ -439,6 +439,18 @@ class SlowStreamLLM(ScriptedLLM):
         return LLMResponse(text="word " * 200)
 
 
+class UntilStoppedLLM(ScriptedLLM):
+    """Streams until the request is stopped (its on_delta raises), or 30 seconds at most."""
+
+    def chat(self, messages, system=None, tools=None, on_delta=None, timeout=None):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            time.sleep(0.01)
+            if on_delta:
+                on_delta("text", "word ")
+        return LLMResponse(text="gave up waiting to be stopped")
+
+
 def test_a_stopped_flow_stops_inside_the_agent():
     import threading
     llm = SlowStreamLLM()
@@ -461,7 +473,8 @@ def test_requests_can_be_stopped_by_id_and_free_the_deployment():
 
     from modulus.core.resources.runtime import build_app
 
-    team = {"a": Agent("a", SlowStreamLLM())}
+    # Busy until stopped, however slow the machine is to queue the second request
+    team = {"a": Agent("a", UntilStoppedLLM())}
     config = DeploymentConfig("d", 8080, nodes={
         "ask": NodeConfig("ask", "api", ["f"]), "chat": NodeConfig("chat", "chat", ["f"]),
         "f": NodeConfig("f", "flow", ["ask", "chat"]),
@@ -478,16 +491,20 @@ def test_requests_can_be_stopped_by_id_and_free_the_deployment():
         lines = response.iter_lines()
         run = json.loads(next(lines))
         assert run["event"] == "run"
+        # Not fixed sleeps, for a busy machine: the first request is in step a (it reports "run" before it takes
+        # the deployment's lock), and only then does the second start, and wait behind it
+        def until(check):
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                listed = client.get("/_modulus/deployments").json()[0]["runs"]
+                if check(listed):
+                    break
+                time.sleep(0.05)
+            return listed
+        until(lambda listed: any(r["id"] == run["id"] and r.get("step") == "a" for r in listed))
         waiter = threading.Thread(target=ask)
         waiter.start()
-        # Until the first request is in step a and the second waits behind it (not a fixed sleep: a busy machine)
-        deadline = time.monotonic() + 15
-        while True:
-            listed = client.get("/_modulus/deployments").json()[0]["runs"]
-            mine = [r for r in listed if r["id"] == run["id"]]
-            if (mine and mine[0].get("step") == "a" and any(r["waiting"] for r in listed)) or time.monotonic() > deadline:
-                break
-            time.sleep(0.05)
+        listed = until(lambda listed: any(r["waiting"] for r in listed))
         assert {r["id"] for r in listed} >= {run["id"]} and any(r["waiting"] for r in listed)
         assert client.post(f"/_modulus/deployments/d/stop/{run['id']}").json() == {"stopped": [run["id"]]}
         events = [json.loads(line) for line in lines if line]
