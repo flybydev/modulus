@@ -45,6 +45,69 @@ PATTERNS: dict[str, tuple[str, str]] = {
 _COMPILED = {name: re.compile(regex, re.MULTILINE) for name, (regex, _) in PATTERNS.items()}
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 
+# Pipes that only trim output, dropped when asking whether a command was run again
+_TRIM = re.compile(r"\s*\|\s*(?:head|tail|cut|grep|sort|uniq|wc)\b[^|;&]*$")
+_VERIFY = re.compile(r"\b(?:pytest|ruff|pyright|mypy|tsc|eslint|jest|vitest|cargo\s+(?:test|check|clippy|build)|"
+                     r"go\s+(?:test|vet|build)|npm\s+(?:test|run\s+(?:test|lint|build|check))|make\s+(?:test|check)|"
+                     r"scripts/check\.sh|node\s+--check)\b")
+_LOOK = re.compile(r"^(?:grep|egrep|rg|ag|find|ls|cat|head|tail|sed\s+-n|wc|tree|file|stat|git\s+(?:log|show|"
+                   r"status|diff|grep|blame|ls-files))\b")
+TOOL_KINDS = {
+    "navigation": {"search", "read_file", "list_files", "outline", "repo_map", "definition", "find_files"},
+    "verification": {"run_tests", "check"},
+    "edits": {"edit_file", "multi_edit", "write_file", "undo", "rewind"},
+    "planning": {"todo_write", "load_skill", "remember", "recall", "note", "notes", "ask_user", "schedule_wakeup"},
+    "git and merging": {"merge_to_origin", "commit"},
+}
+
+
+# Why a tool call failed, from the start of its error: the first that matches names the cause
+ERROR_CAUSES: list[tuple[str, str]] = [
+    ("needed approval, no one to give it", r"needs a person's approval, and no one can approve"),
+    ("edit without reading the file first", r"with read_file before changing it"),
+    ("file changed since it was read", r"changed since you read it"),
+    ("edit text not found or not unique", r"didn't apply|isn't in |appears \d+ times|no match for old"),
+    ("arguments of the wrong shape", r"invalid arguments|start each item with|one item in progress"),
+    ("tool not loaded or unknown", r"unknown tool|isn't loaded yet"),
+    ("outside the workspace", r"outside the workspace"),
+    ("file or target missing", r"doesn't exist|not found|No such file"),
+    ("the person said no", r"didn't run it|declined|didn't allow|said: no"),
+    ("no one to ask", r"no one can answer"),
+    ("timed out or stopped", r"timed out|stopped after"),
+    ("blocked or rate-limited", r"blocked|rate limit|CAPTCHA|HTTP 4\d\d|HTTP 5\d\d"),
+]
+_ERROR_CAUSES = [(name, re.compile(regex)) for name, regex in ERROR_CAUSES]
+
+
+def error_cause(result: str) -> str:
+    """The cause of a failed tool call (ERROR_CAUSES), or "other"."""
+    head = result[:300]
+    return next((name for name, regex in _ERROR_CAUSES if regex.search(head)), "other")
+
+
+def command_kind(command: str) -> str:
+    """What a shell command was for: verification, navigation, git and merging, or running commands."""
+    if _VERIFY.search(command):
+        return "verification"
+    parts = [p.strip() for p in re.split(r"&&|\|\||;|\n|\|", command) if p.strip()]
+    parts = [re.sub(r"^cd\s+\S+$", "", p) for p in parts]
+    parts = [p for p in parts if p]
+    if parts and all(_LOOK.match(re.sub(r"^(?:\w+=\S+\s+)+", "", p)) for p in parts):
+        return "navigation"
+    if parts and parts[0].startswith("git "):
+        return "git and merging"
+    return "running commands"
+
+
+def tool_kind(name: str, arguments: dict[str, Any] | None = None) -> str:
+    """The activity a tool call belongs to, for where the cost went."""
+    if name == "run_command":
+        return command_kind(str((arguments or {}).get("command") or ""))
+    for kind, names in TOOL_KINDS.items():
+        if name in names:
+            return kind
+    return "other tools"
+
 
 def command_patterns(command: str) -> list[str]:
     """The PATTERNS a shell command matches, in PATTERNS' order."""
@@ -70,6 +133,14 @@ class Report:
     errors: int = 0
     denied: int = 0
     images_read: int = 0
+    # Failed tool calls by cause (error_cause), with an example of each
+    error_causes: Counter = field(default_factory=Counter)
+    error_examples: dict[str, str] = field(default_factory=dict)
+    # Commands run again in the same request, the same apart from a trimming pipe: the first output wasn't enough
+    reruns: int = 0
+    # Where model calls' cost went, from run traces: kind -> [turns, dollars] (see add_runs)
+    spend: dict[str, list[float]] = field(default_factory=dict)
+    runs: int = 0
     tools: Counter = field(default_factory=Counter)
     patterns: Counter = field(default_factory=Counter)
     examples: dict[str, str] = field(default_factory=dict)
@@ -82,6 +153,9 @@ class Report:
             self.tools[name] += 1
             if call.get("is_error"):
                 self.errors += 1
+                cause = error_cause(result)
+                self.error_causes[cause] += 1
+                self.error_examples.setdefault(cause, f"{name}: {_one_line(result)[:110]}")
             if result.startswith("not run") or "denied" in result[:200].lower():
                 self.denied += 1
             if name == "read_file" and str(arguments.get("path", "")).lower().endswith(IMAGE_SUFFIXES):
@@ -104,12 +178,50 @@ class Report:
         for turn in turns:
             self.turns += 1
             self.add_tools(turn.get("tools") or [])
+            self._count_reruns(turn.get("tools") or [])
             for helper in turn.get("helpers") or []:
                 self.add_tools(helper.get("calls") or [])
+                self._count_reruns(helper.get("calls") or [])
+
+    def _count_reruns(self, calls: list[dict[str, Any]]) -> None:
+        seen: set[str] = set()
+        for call in calls:
+            if call.get("name") != "run_command":
+                continue
+            arguments = call.get("arguments") or {}
+            command = _TRIM.sub("", str(arguments.get("command") or "").strip()) if isinstance(arguments, dict) else ""
+            if not command:
+                continue
+            if command in seen:
+                self.reruns += 1
+            seen.add(command)
+
+    def add_runs(self, records: list[dict[str, Any]]) -> None:
+        """
+        Where the cost went: each model call's cost from the runs' traces, split evenly over the kinds of the tool
+        calls it made (a call that made none wrote an answer).
+        """
+        for record in records:
+            self.runs += 1
+            for step in _steps(record.get("trace")):
+                calls = step.get("tool_calls") or []
+                for turn in step.get("turns") or []:
+                    if not isinstance(turn, dict):
+                        continue
+                    dollars = float(turn.get("cost") or 0)
+                    picked = [calls[i] for i in turn.get("calls") or [] if isinstance(i, int) and 0 <= i < len(calls)]
+                    kinds = [tool_kind(str(c.get("name") or ""), _arguments(c)) for c in picked if isinstance(c, dict)]
+                    kinds = kinds or ["answers"]
+                    for kind in kinds:
+                        entry = self.spend.setdefault(kind, [0.0, 0.0])
+                        entry[0] += 1 / len(kinds)
+                        entry[1] += dollars / len(kinds)
 
     def to_dict(self) -> dict[str, Any]:
         per = {name: round(100 * n / self.commands, 1) for name, n in self.patterns.items()} if self.commands else {}
         return {"sessions": self.sessions, "turns": self.turns, "commands": self.commands, "errors": self.errors,
+                "error_causes": dict(self.error_causes.most_common()), "reruns": self.reruns, "runs": self.runs,
+                "spend": {kind: {"turns": round(t, 1), "cost": round(c, 4)} for kind, (t, c) in self._spend_order()},
                 "denied": self.denied, "images_read": self.images_read, "tools": dict(self.tools.most_common()),
                 "patterns": dict(self.patterns.most_common()), "per_100_commands": per,
                 "examples": self.examples}
@@ -117,7 +229,21 @@ class Report:
     def summary(self) -> str:
         sessions = f"{self.sessions} session{'' if self.sessions == 1 else 's'}"
         lines = [f"{sessions}, {self.turns} requests, {sum(self.tools.values())} tool calls, "
-                 f"{self.commands} commands ({self.errors} errors, {self.denied} denied)"]
+                 f"{self.commands} commands ({self.errors} errors, {self.denied} denied; {self.reruns} commands run "
+                 "again in the same request with only a trimming pipe changed)"]
+        if self.error_causes:
+            lines.append("")
+            lines.append("Why tool calls failed:")
+            for cause, n in self.error_causes.most_common():
+                lines.append(f"  {cause:<36} {n:>5}   e.g. {self.error_examples.get(cause, '')}")
+        total = sum(c for _, c in self.spend.values())
+        if self.spend:
+            lines.append("")
+            lines.append(f"Where the model calls' cost went ({self.runs} runs, ${total:.2f}; a call's cost is split "
+                         "over the tools it called):")
+            for kind, (turns, dollars) in self._spend_order():
+                share = 100 * dollars / total if total else 0
+                lines.append(f"  {kind:<26} {share:5.1f}%  ${dollars:8.2f}  {turns:7.0f} calls")
         if self.tools:
             lines.append("")
             lines.append("Tools: " + ", ".join(f"{name} {n}" for name, n in self.tools.most_common(12)))
@@ -134,6 +260,57 @@ class Report:
         lines.append(f"\nBuilt-in ways used: background=true {self.patterns['background=true']}, "
                      f"images read {self.images_read}")
         return "\n".join(lines)
+
+
+    def _spend_order(self) -> list[tuple[str, list[float]]]:
+        return sorted(self.spend.items(), key=lambda item: -item[1][1])
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _arguments(call: dict[str, Any]) -> dict[str, Any]:
+    arguments = call.get("arguments")
+    if isinstance(arguments, str):
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return {}
+    return arguments if isinstance(arguments, dict) else {}
+
+
+def _steps(trace: Any) -> list[dict[str, Any]]:
+    """Every step in a run's trace with model turns, subflows' steps included."""
+    found: list[dict[str, Any]] = []
+    stack = [trace]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            if isinstance(item.get("turns"), list):
+                found.append(item)
+            stack.extend(v for k, v in item.items() if k not in ("turns", "tool_calls"))
+        elif isinstance(item, list):
+            stack.extend(item)
+    return found
+
+
+def load_runs(project: Path, since_days: float | None = None) -> list[dict[str, Any]]:
+    """The project's saved runs (`.modulus/runs/<deployment>/<id>.json`), for where their cost went."""
+    root = Path(project) / ".modulus" / "runs"
+    cutoff = time.time() - since_days * 86400 if since_days is not None else None
+    found = []
+    for file in root.glob("*/*.json") if root.is_dir() else []:
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if cutoff is not None and float(data.get("updated") or data.get("started") or 0) < cutoff:
+            continue
+        found.append(data)
+    return found
 
 
 @dataclass

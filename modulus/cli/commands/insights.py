@@ -8,12 +8,15 @@ from pathlib import Path
 
 import typer
 
-from modulus.core.insights import load_sessions, report_for
+from modulus.core.insights import load_runs, load_sessions, report_for
 
 
 def insights(since: float | None = None, session: str | None = None, as_json: bool = False) -> int:
     sessions = load_sessions(Path.cwd(), since_days=since, session=session)
     report = report_for(sessions)
+    # One session's view leaves out the cost by kind: runs aren't kept by session
+    if session is None:
+        report.add_runs(load_runs(Path.cwd(), since_days=since))
     if as_json:
         typer.echo(json.dumps(report.to_dict(), indent=2))
         return 0

@@ -10,7 +10,15 @@ from pathlib import Path
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
-from modulus.core.insights import PATTERNS, Report, command_patterns, load_sessions
+from modulus.core.insights import (
+    PATTERNS,
+    Report,
+    command_kind,
+    command_patterns,
+    error_cause,
+    load_runs,
+    load_sessions,
+)
 
 
 def _command(command: str, background: bool = False, result: str = "exit code 0", is_error: bool = False) -> dict:
@@ -67,6 +75,62 @@ def test_a_report_counts_tools_patterns_and_errors():
     assert data["commands"] == 4 and data["patterns"]["nohup"] == 1
     # Shares, for comparing sessions of different lengths
     assert data["per_100_commands"]["nohup"] == 25.0
+
+
+def test_failed_tool_calls_are_grouped_by_cause():
+    report = Report()
+    report.add_tools([
+        _command("git log", result="Error: this command needs a person's approval, and no one can approve it here.",
+                 is_error=True),
+        {"name": "edit_file", "arguments": {}, "is_error": True,
+         "result": "Error: read a.py with read_file before changing it (cat in run_command doesn't count)"},
+        {"name": "run_tests", "arguments": {}, "is_error": True,
+         "result": "Error: invalid arguments: arguments.paths: expected array or null, got str"},
+        {"name": "web_fetch", "arguments": {}, "is_error": True, "result": "Error: something new"},
+    ])
+    assert report.errors == 4
+    assert report.error_causes == {"needed approval, no one to give it": 1, "edit without reading the file first": 1,
+                                   "arguments of the wrong shape": 1, "other": 1}
+    assert report.error_examples["other"] == "web_fetch: Error: something new"
+    assert error_cause("Error: tests/x.py changed since you read it") == "file changed since it was read"
+    assert "Why tool calls failed:" in report.summary()
+
+
+def test_a_command_run_again_with_only_its_trimming_pipe_changed_is_counted():
+    report = Report()
+    report.add_turns([{"tools": [_command("pytest -q | tail -3"), _command("pytest -q | tail -40"),
+                                 _command("pytest -q -k x"), _command("ls")]},
+                      {"tools": [_command("ls")]}])
+    # Once: the second pytest; ls is run again only in another request
+    assert report.reruns == 1
+
+
+def test_commands_are_sorted_into_what_they_were_for():
+    assert command_kind("cd repo && .venv/bin/python -m pytest -q tests/test_a.py") == "verification"
+    assert command_kind("grep -rn foo src | head -5; ls tests") == "navigation"
+    assert command_kind("git status --short") == "navigation"
+    assert command_kind("git commit -qm x") == "git and merging"
+    assert command_kind("python3 -c 'import x'") == "running commands"
+
+
+def test_where_the_cost_went_is_split_over_the_tools_each_model_call_made(tmp_path):
+    step = {"step": "lead", "tool_calls": [{"name": "search", "arguments": {"pattern": "def f"}},
+                                           {"name": "edit_file", "arguments": "{}"},
+                                           {"name": "run_command", "arguments": {"command": "pytest -q"}}],
+            "turns": [{"turn": 1, "calls": [0, 1], "cost": 0.10}, {"turn": 2, "calls": [2], "cost": 0.05},
+                      {"turn": 3, "calls": [], "cost": 0.02}]}
+    run = {"id": "r1", "trace": [{"node": "chat@flow", "steps": [{"step": "coding", "flow": {"steps": [step]}}]}]}
+    folder = tmp_path / ".modulus" / "runs" / "code"
+    folder.mkdir(parents=True)
+    (folder / "r1.json").write_text(json.dumps(run))
+    (folder / "broken.json").write_text("{")
+    report = Report()
+    report.add_runs(load_runs(tmp_path))
+    spend = {kind: [round(t, 2), round(c, 3)] for kind, (t, c) in report.spend.items()}
+    assert spend == {"navigation": [0.5, 0.05], "edits": [0.5, 0.05], "verification": [1.0, 0.05],
+                     "answers": [1.0, 0.02]}
+    text = report.summary()
+    assert "Where the model calls' cost went (1 runs, $0.17" in text and "navigation" in text
 
 
 def test_nested_helper_calls_are_counted():
