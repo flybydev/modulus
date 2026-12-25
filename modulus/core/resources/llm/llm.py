@@ -15,6 +15,8 @@ from modulus.core.resources.tool import ToolSpec
 class LLM(ABC):
     # Dollars per million tokens ({"input", "output", ...}), set by build_llms; None when unknown
     price = None
+    # Whether a subscription is known to cover the calls (they cost $0): said where costs are shown
+    subscription = False
 
     def __init__(self, provider: Provider, model: str, params: dict | None = None):
         pass

@@ -14,10 +14,11 @@ call answers the held request with the result. When Claude Code answers without 
 the process ends. To the agent it is one more model.
 
 Usage comes from Claude Code's stream (one entry per API call; a call's content arrives in several events with the
-same usage, so it is counted once by message id). A refused sign-in (an expired login, an invalid key) is raised as
-ClaudeCodeSignInError, which the agent loop treats like any provider's refused credentials: it asks the person to
-run `claude /login` and retry, or waits while unattended. Earlier turns of the conversation go in as a transcript at
-the start of the request: Claude Code can't be given an assistant's earlier tool calls.
+same usage, so it is counted once by message id). Signed in with a claude.ai subscription, calls cost nothing here;
+billed to an API key, they cost the model's price (see ClaudeCodeLLM.price). A refused sign-in (an expired login, an
+invalid key) is raised as ClaudeCodeSignInError, which the agent loop treats like any provider's refused credentials:
+it asks the person to run `claude /login` and retry, or waits while unattended. Earlier turns of the conversation go
+in as a transcript at the start of the request: Claude Code can't be given an assistant's earlier tool calls.
 """
 import json
 import os
@@ -46,6 +47,9 @@ GATHER = 0.3
 # a budget, an error), or after this long without a call either way (seconds); checked every REAP_EVERY seconds
 IDLE_LIMIT = 6 * 3600
 REAP_EVERY = 30
+# The init event's apiKeySource when no API key is used: the login pays
+NO_KEY = ("none", "oauth")
+FREE = {"input": 0.0, "output": 0.0, "cached_input": 0.0, "cache_write": 0.0}
 SIGN_IN = re.compile(r"/login|invalid api key|oauth token|authentication_error|not logged in|"
                      r"credentials? (?:have |has )?expired|please log ?in", re.IGNORECASE)
 
@@ -241,6 +245,22 @@ class ClaudeCodeLLM(LLM):
         self.provider = provider
         self.model = model
         self.params = params or {}
+        self._price: dict[str, float] | None = None
+        # Whether Claude Code said, as its last request started, that an API key pays
+        self._key_pays = False
+
+    @property
+    def price(self) -> dict[str, float] | None:  # type: ignore[override]
+        """Zero while a claude.ai subscription pays, else the price build_llms set. May run `claude auth status` once."""
+        return FREE if not self._key_pays and self.provider.subscription() else self._price
+
+    @price.setter
+    def price(self, price: dict[str, float] | None) -> None:
+        self._price = price
+
+    @property
+    def subscription(self) -> bool:  # type: ignore[override]
+        return not self._key_pays and self.provider.known_subscription()
 
     def get_model(self) -> str:
         return self.model
@@ -345,7 +365,9 @@ class ClaudeCodeLLM(LLM):
                 raise RuntimeError(f"Claude Code stopped without an answer (exit code {code}): "
                                    f"{problem[:300] or 'no output'}")
             kind = event.get("type")
-            if kind == "assistant":
+            if kind == "system" and event.get("subtype") == "init":
+                self._key_pays = str(event.get("apiKeySource") or "none") not in NO_KEY
+            elif kind == "assistant":
                 message = event.get("message") or {}
                 request.model = message.get("model") or request.model
                 if message.get("id") and isinstance(message.get("usage"), dict):

@@ -3,12 +3,15 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """Claude Code as a provider (`type = "claude_code"`): a stand-in `claude` that speaks its stream and calls the MCP tools."""
+import io
 import json
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from rich.console import Console
 
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.human import asking
@@ -16,11 +19,16 @@ from modulus.core.resources.llm.claude_code_llm import ClaudeCodeLLM, _prompt, _
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 from modulus.core.resources.tool import Function
+from tests.tui_helpers import _chat
 
 # The stand-in: follows the steps in $FAKE_CLAUDE_STEPS (one list per run, by run number), logs what it got
 FAKE = r'''
 import json, os, sys, threading, urllib.request
 args = sys.argv[1:]
+if args == ["auth", "status"]:
+    open(os.environ["FAKE_CLAUDE_LOG"] + ".auth", "a").write("asked\n")
+    print(os.environ["FAKE_CLAUDE_AUTH"])
+    sys.exit(0)
 log = os.environ["FAKE_CLAUDE_LOG"]
 runs = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
 steps = json.load(open(os.environ["FAKE_CLAUDE_STEPS"]))[len(runs)]
@@ -36,7 +44,8 @@ def rpc(method, params, id=1):
 def emit(event):
     print(json.dumps(event), flush=True)
 
-emit({"type": "system", "subtype": "init", "model": model})
+emit({"type": "system", "subtype": "init", "model": model,
+      "apiKeySource": os.environ["FAKE_CLAUDE_KEY_SOURCE"]})
 rpc("initialize", {"protocolVersion": "2025-06-18"})
 entry["tools"] = [t["name"] for t in rpc("tools/list", {})["result"]["tools"]]
 for n, step in enumerate(steps):
@@ -66,6 +75,12 @@ open(log, "a").write(json.dumps(entry) + "\n")
 '''
 
 
+SUBSCRIPTION = json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"})
+PRICE = {"input": 4.0, "output": 20.0, "cached_input": 0.2, "cache_write": 5.0}
+# One call of the stand-in at PRICE: 10 fresh, 1000 cached and 100 written tokens in, 20 out
+CALL_COST = (10 * 4.0 + 1000 * 0.2 + 100 * 5.0 + 20 * 20.0) / 1_000_000
+
+
 @pytest.fixture
 def fake_claude(tmp_path, monkeypatch):
     program = tmp_path / "claude"
@@ -74,6 +89,10 @@ def fake_claude(tmp_path, monkeypatch):
     log, steps = tmp_path / "log.jsonl", tmp_path / "steps.json"
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(log))
     monkeypatch.setenv("FAKE_CLAUDE_STEPS", str(steps))
+    monkeypatch.setenv("FAKE_CLAUDE_AUTH", SUBSCRIPTION)
+    monkeypatch.setenv("FAKE_CLAUDE_KEY_SOURCE", "none")
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
 
     def run(*runs):
         steps.write_text(json.dumps(list(runs)))
@@ -149,6 +168,93 @@ def test_a_request_whose_agent_is_gone_is_ended_with_its_process(fake_claude):
     server.reap_once()
     assert server.requests == {} and request.closed and request.process.poll() is not None
     assert not Path(request.workdir).exists()
+
+
+def test_a_subscription_costs_nothing_and_is_asked_about_once(fake_claude, tmp_path):
+    llm, _ = fake_claude([{"answer": "one"}], [{"answer": "two"}], [{"answer": "three"}])
+    llm.price = PRICE
+    # Another agent has a provider and a model of its own, for the same program
+    other = ClaudeCodeLLM(ClaudeCodeProvider(params=llm.provider.params), "claude-opus-5-6")
+    other.price = PRICE
+    assert not llm.subscription    # not known yet, and asking here runs nothing
+    assert not (tmp_path / "log.jsonl.auth").exists()
+    first, second = Agent("a", llm), Agent("b", other)
+    for agent in (first, first, second):
+        agent.message("hello")
+        assert agent.last_cost == 0 and agent.last_turns[0]["input_tokens"] == 1110
+    assert llm.subscription and other.subscription
+    assert (tmp_path / "log.jsonl.auth").read_text() == "asked\n"
+
+
+@pytest.mark.parametrize("env", [
+    {"ANTHROPIC_API_KEY": "test-key"},
+    {"FAKE_CLAUDE_KEY_SOURCE": "/login managed key"},
+    {"FAKE_CLAUDE_AUTH": json.dumps({"loggedIn": True, "authMethod": "api_key", "apiProvider": "firstParty"})},
+    {"FAKE_CLAUDE_AUTH": json.dumps({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "bedrock"})},
+    {"FAKE_CLAUDE_AUTH": "error: unknown command 'auth'"},
+], ids=["key in the environment", "key named by the init event", "key login", "another cloud", "no auth status"])
+def test_calls_a_subscription_does_not_cover_cost_the_models_price(fake_claude, monkeypatch, env):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    llm, _ = fake_claude([{"answer": "hi"}])
+    llm.price = PRICE
+    agent = Agent("a", llm)
+    agent.message("hello")
+    assert agent.last_cost == pytest.approx(CALL_COST) and not llm.subscription
+
+
+def test_signing_in_again_asks_who_pays_again(fake_claude, monkeypatch):
+    llm, _ = fake_claude()
+    llm.price = PRICE
+    monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps({"loggedIn": False, "authMethod": "none"}))
+    assert llm.price == PRICE
+    monkeypatch.setenv("FAKE_CLAUDE_AUTH", SUBSCRIPTION)    # signed out isn't remembered
+    assert llm.price["input"] == 0
+    monkeypatch.setenv("FAKE_CLAUDE_AUTH", json.dumps({"loggedIn": True, "authMethod": "api_key"}))
+    assert llm.price["input"] == 0
+    llm.provider.reset()
+    assert llm.price == PRICE
+
+
+def test_cost_and_the_dashboard_say_a_subscription_pays(fake_claude):
+    from modulus.core.resources.runtime.dashboard import DashboardState
+    llm, _ = fake_claude([{"answer": "hi"}])
+    llm.price = PRICE
+    agent = Agent("a", llm)
+    agent.message("hello")
+    chat, buf = _chat()
+    chat.deployment.flows = {"main": SimpleNamespace(agents={"a": agent})}
+    chat.spent.update(requests=1, cost=agent.last_cost, input=1110, output=20)
+    chat.handle("/cost")
+    assert "$0.0000 (subscription) over 1 reply" in buf.getvalue()
+    out = io.StringIO()
+    Console(file=out, width=140).print(DashboardState(chat).render(width=140, height=40))
+    assert "$0 (subscription)" in out.getvalue()
+
+
+@pytest.mark.parametrize("model, labelled", [("unpriced-model", False), ("claude-opus-5-5", True)])
+def test_cost_names_the_subscription_only_when_no_other_agent_could_be_free(fake_claude, model, labelled):
+    llm, _ = fake_claude([{"answer": "hi"}])
+    agent = Agent("a", llm)
+    agent.message("hello")
+    # A $0 total can hide the other agent's calls when its model has no known price, not when it has one
+    other = SimpleNamespace(llm=SimpleNamespace(model=model, params={}))
+    chat, buf = _chat()
+    chat.deployment.flows = {"main": SimpleNamespace(agents={"a": agent, "b": other})}
+    chat.spent.update(requests=1, cost=0.0, input=1110, output=20)
+    chat.handle("/cost")
+    assert "over 1 reply" in buf.getvalue() and ("(subscription)" in buf.getvalue()) == labelled
+
+
+def test_the_dashboard_does_not_ask_claude_who_pays(fake_claude, tmp_path):
+    from modulus.core.resources.runtime.dashboard import DashboardState
+    llm, _ = fake_claude()
+    chat, _ = _chat()
+    chat.deployment.flows = {"main": SimpleNamespace(agents={"a": Agent("a", llm)})}
+    out = io.StringIO()
+    Console(file=out, width=140).print(DashboardState(chat).render(width=140, height=40))
+    assert "claude-opus-5-6" in out.getvalue() and "(subscription)" not in out.getvalue()
+    assert not (tmp_path / "log.jsonl.auth").exists()
 
 
 def test_earlier_turns_go_in_as_a_transcript():

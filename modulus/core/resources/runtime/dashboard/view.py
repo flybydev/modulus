@@ -300,7 +300,9 @@ class DashboardState:
         if info["rows"]:
             for r in info["rows"]:
                 price = r["price"]
-                if price:
+                if r["subscription"]:
+                    p_str = "$0 (subscription)"
+                elif price:
                     p_str = f"in ${price['input']:g} / out ${price['output']:g}"
                 else:
                     p_str = "n/a"

@@ -89,6 +89,23 @@ def _iter_deployment_agents(deployment: Any) -> list[tuple[str, Any]]:
     return found
 
 
+def on_subscription(deployment: Any) -> bool:
+    """
+    Whether a $0 total means a subscription paid: it's known to cover an agent, and every other agent's model has a
+    price, so its calls would have shown. An agent with no known price (or a free model) could have made them instead.
+    """
+    covered = False
+    for _, agent in _iter_deployment_agents(deployment):
+        llm = getattr(agent, "llm", None)
+        if getattr(llm, "subscription", False) is True:
+            covered = True
+            continue
+        price = price_for(_agent_model(agent), getattr(llm, "params", None) or {}, getattr(deployment, "prices", None))
+        if not any((price or {}).values()):
+            return False
+    return covered
+
+
 def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> dict[str, Any]:
     """Collect configured providers, models, pricing, and session/live token & cost usage."""
     deployment = getattr(chat, "deployment", None)
@@ -161,6 +178,7 @@ def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> dict[str, 
             "provider": provider,
             "model": model,
             "price": price,
+            "subscription": getattr(llm, "subscription", False) is True,
             "cost": agent_costs.get(agent_name, 0.0),
         })
 
@@ -172,6 +190,7 @@ def collect_provider_model_info(chat: DashboardChatProtocol | Any) -> dict[str, 
                 "provider": "—",
                 "model": "—",
                 "price": None,
+                "subscription": False,
                 "cost": c,
             })
 
