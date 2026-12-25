@@ -630,7 +630,7 @@ class Agent:
                                    for sub in self.last_subagents]
                         memory.append(session_id, self.name,
                                       Turn(query, reply, tools, time.time(), getattr(self, "last_images", []),
-                                           helpers))
+                                           helpers, self._provider_session()))
                         self.last_memory_events.append(MemoryEvent(memory.name, "save", "saved turn"))
                 elif isinstance(memory, VectorMemory) and self.remember == "exchanges" and not memory.read_only:
                     # Failed exchanges ("the gimbal didn't respond") would be recalled later as if
@@ -645,6 +645,12 @@ class Agent:
                     self.last_memory_events.append(MemoryEvent(memory.name, "save", "saved exchange"))
             except Exception as e:
                 self.last_memory_events.append(MemoryEvent(memory.name, "save", f"{type(e).__name__}: {e}", True))
+
+    def _provider_session(self) -> dict[str, Any] | None:
+        """The last request's final reply as its provider returned it, when it names a session the provider keeps."""
+        messages = self.last_conversation.messages if self.last_conversation is not None else []
+        raw = messages[-1].raw if messages and messages[-1].role == "assistant" else None
+        return raw if raw and raw.get("session") else None
 
     def _run_hooks(self, event: str, payload: dict[str, Any], tool_name: str | None = None):
         """Run the hooks for `event`, show each run as an event, and return them (None without hooks)."""
@@ -1689,7 +1695,7 @@ def _replay(turns: list[Turn]) -> list[Message]:
             messages.append(Message(role="assistant", tool_calls=calls))
             messages.append(Message(role="tool", tool_results=[
                 ToolResult(call.id, call.name, t["result"], t["is_error"]) for call, t in zip(calls, turn.tools)]))
-        messages.append(Message(role="assistant", content=turn.reply))
+        messages.append(Message(role="assistant", content=turn.reply, raw=turn.session))
     return messages
 
 

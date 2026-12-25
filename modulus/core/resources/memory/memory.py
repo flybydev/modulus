@@ -46,11 +46,15 @@ class Turn:
     # What helper agents did for this turn ({"agent", "tool", "calls"}): kept for looking back (modulus
     # insights), never replayed to the model, whose history holds only its own calls
     helpers: list[dict[str, Any]] = field(default_factory=list)
+    # The reply's Message.raw when it names a session its provider keeps (Claude Code), for a later request to resume
+    session: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {"user": self.user, "reply": self.reply, "tools": self.tools, "at": self.at}
         if self.helpers:
             out["helpers"] = self.helpers
+        if self.session:
+            out["session"] = self.session
         return out
 
 

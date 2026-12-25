@@ -20,6 +20,7 @@ import re
 import threading
 import time
 from collections import deque
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -88,7 +89,7 @@ class LocalConversationMemory(ConversationMemory):
         except (OSError, ValueError):
             return
         turns = [Turn(t.get("user", ""), t.get("reply", ""), t.get("tools", []), t.get("at", 0.0),
-                      self._read_images(t.get("images", [])), t.get("helpers", []))
+                      self._read_images(t.get("images", [])), t.get("helpers", []), t.get("session"))
                  for t in data.get("turns", [])]
         if turns and turns[-1].at >= time.time() - self.ttl:
             self._turns[key] = deque(turns, maxlen=self.max_turns)
@@ -220,7 +221,8 @@ class LocalConversationMemory(ConversationMemory):
                     reply="Earlier turns:\n" + "\n".join(lines),
                     at=older[-1].at,
                 )
-                kept = [summary] + recent
+                # A provider's own session still holds the older turns whole
+                kept = [summary] + [replace(t, session=None) for t in recent]
                 self._turns[key] = deque(kept, maxlen=self.max_turns)
                 file = self._file(key)
                 if file is not None and file.is_file():

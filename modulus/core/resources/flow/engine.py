@@ -714,8 +714,9 @@ class Flow:
         for name, f in saved.get("final", {}).items():
             agent, index = self.agents.get(f.get("agent")), f.get("entry")
             if agent is not None and index is not None and index < len(trace):
-                final[name] = (agent, f["output"], f["answered"], [ToolCallRecord(**c) for c in f["tool_calls"]],
-                               trace[index])
+                # A fork: the agent itself remembers the last conversation of whichever request it answered
+                final[name] = (agent.fork(), f["output"], f["answered"],
+                               [ToolCallRecord(**c) for c in f["tool_calls"]], trace[index])
         return (pending, dict(saved.get("last_output", {})), dict(saved.get("runs", {})),
                 {(a, b): n for a, b, n in saved.get("loop_counts", [])}, [tuple(r) for r in saved.get("results", [])],
                 trace, final, list(saved.get("gave_up", [])), list(saved.get("extra_rounds", [])))

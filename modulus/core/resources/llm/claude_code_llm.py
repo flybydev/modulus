@@ -17,8 +17,14 @@ Usage comes from Claude Code's stream (one entry per API call; a call's content 
 same usage, so it is counted once by message id). Signed in with a claude.ai subscription, calls cost nothing here;
 billed to an API key, they cost the model's price (see ClaudeCodeLLM.price). A refused sign-in (an expired login, an
 invalid key) is raised as ClaudeCodeSignInError, which the agent loop treats like any provider's refused credentials:
-it asks the person to run `claude /login` and retry, or waits while unattended. Earlier turns of the conversation go
-in as a transcript at the start of the request: Claude Code can't be given an assistant's earlier tool calls.
+it asks the person to run `claude /login` and retry, or waits while unattended.
+
+Claude Code keeps each request's session on disk, and every reply names it (Message.raw). A later request whose
+messages hold such a reply from the same model resumes that session and sends only what came after it, so the model
+still has every tool result it saw. It resumes into a copy (`--fork-session`): the session a reply names never grows
+past that reply, so /undo, a retry, or two requests that carry on from the same reply don't see each other's work.
+Without a session to resume, earlier turns go in as a transcript at the start of the request: Claude Code can't be
+given an assistant's earlier tool calls.
 """
 import json
 import os
@@ -30,6 +36,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -39,6 +46,10 @@ from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall, 
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 
 MCP_NAME = "modulus"
+# Names this adapter's replies in Message.raw
+PROVIDER = "claude_code"
+# How much of each tool result a transcript keeps (characters)
+TRANSCRIPT_RESULT_CHARS = 2000
 # How long a tool may run before Claude Code gives up on it (milliseconds): the agent loop has its own limits
 TOOL_TIMEOUT_MS = 24 * 3600 * 1000
 # After a tool call arrives, how long to wait for others Claude Code calls alongside it (seconds)
@@ -64,6 +75,10 @@ class ClaudeCodeSignInError(RuntimeError):
     status_code = 401
 
 
+class _ResumeFailed(RuntimeError):
+    """Claude Code stopped before the model wrote anything: it doesn't know the session it was to resume (any more)."""
+
+
 class _Request:
     """One `claude -p` run: its process, the tools it may call, and the calls waiting for their results."""
 
@@ -78,6 +93,8 @@ class _Request:
         self.text: list[str] = []
         self.thinking: list[str] = []
         self.model: str | None = None
+        self.session: str | None = None    # Claude Code's session id, as its stream names it
+        self.resumed = False               # it carries on from an earlier request's session
         self.stderr: list[str] = []
         self.touched = time.monotonic()
         self.owner = threading.current_thread()
@@ -286,44 +303,66 @@ class ClaudeCodeLLM(LLM):
             for result in last.tool_results or []:
                 request.answer(result.tool_call_id, result.content, result.is_error)
         else:
-            request = self._start(server, messages, system, tools or [])
+            session, since = _resumable(messages, self.model)
+            # The person's message came in with the tool results: the request that waits for them is replaced
+            replaced = server.holding([r.tool_call_id for m in since for r in m.tool_results or []])
+            if replaced is not None:
+                server.finish(replaced)
+            request = self._start(server, _since(since) if session else _prompt(messages), system, tools or [], session)
         try:
-            return self._next(server, request, on_delta, timeout, cancel)
+            try:
+                return self._next(server, request, on_delta, timeout, cancel)
+            except _ResumeFailed:
+                server.finish(request)
+                request = self._start(server, _prompt(messages), system, tools or [])
+                return self._next(server, request, on_delta, timeout, cancel)
         except BaseException:
             # Failed, stopped or timed out: nothing will call back for this request
             server.finish(request)
             raise
 
-    def _start(self, server: _Server, messages: list[Message], system: str | None, tools: list[ToolSpec]) -> _Request:
+    def _start(self, server: _Server, prompt: str, system: str | None, tools: list[ToolSpec],
+               session: str | None = None) -> _Request:
+        """Run Claude Code on `prompt`, carrying on from `session` when there is one."""
         request = _Request(secrets.token_hex(12), tools)
         server.add(request)
         try:
-            self._launch(server, request, messages, system)
+            self._launch(server, request, prompt, system, session)
         except BaseException:
             server.finish(request)
             raise
         return request
 
-    def _launch(self, server: _Server, request: _Request, messages: list[Message], system: str | None) -> None:
+    def _launch(self, server: _Server, request: _Request, prompt: str, system: str | None,
+                session: str | None) -> None:
         config = {"mcpServers": {MCP_NAME: {"type": "http", "url": server.url(request.token)}}}
         config_path = os.path.join(request.workdir, "mcp.json")
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(config, f)
         args = [self.provider.program(), "-p", "--output-format", "stream-json", "--verbose",
                 "--model", self.model, "--tools", "", "--mcp-config", config_path, "--strict-mcp-config",
-                "--allowedTools", f"mcp__{MCP_NAME}", "--no-session-persistence",
+                "--allowedTools", f"mcp__{MCP_NAME}",
                 "--setting-sources", str(self.params.get("setting_sources", "")),
                 *[str(a) for a in self.params.get("extra_args") or []]]
+        if session:
+            request.resumed = True
+            args += ["--resume", session, "--fork-session"]
+        else:
+            request.session = str(uuid.uuid4())
+            args += ["--session-id", request.session]
         if system:
             args += ["--system-prompt", join_system(system) or ""]
         if self.params.get("effort"):
             args += ["--effort", str(self.params["effort"])]
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(TOOL_TIMEOUT_MS)}
-        request.process = subprocess.Popen(args, cwd=request.workdir, env=env, stdin=subprocess.PIPE,
+        request.process = subprocess.Popen(args, cwd=_session_folder(self.model), env=env, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         assert request.process.stdin is not None
-        request.process.stdin.write(_prompt(messages))
-        request.process.stdin.close()
+        try:
+            request.process.stdin.write(prompt)
+            request.process.stdin.close()
+        except BrokenPipeError:
+            pass    # it stopped before reading: _drain says why, from its output
         threading.Thread(target=_read_events, args=(request,), daemon=True).start()
 
     def _next(self, server: _Server, request: _Request, on_delta, timeout: float | None,
@@ -367,10 +406,13 @@ class ClaudeCodeLLM(LLM):
                 problem = "".join(request.stderr).strip()
                 if SIGN_IN.search(problem):
                     raise ClaudeCodeSignInError(f"Claude Code's sign-in was refused: {problem[:300]}")
+                if request.resumed and request.model is None:
+                    raise _ResumeFailed(problem[:300])
                 raise RuntimeError(f"Claude Code stopped without an answer (exit code {code}): "
                                    f"{problem[:300] or 'no output'}")
             kind = event.get("type")
             if kind == "system" and event.get("subtype") == "init":
+                request.session = event.get("session_id") or request.session
                 self._key_pays = str(event.get("apiKeySource") or "none") not in NO_KEY
             elif kind == "assistant":
                 message = event.get("message") or {}
@@ -391,7 +433,10 @@ class ClaudeCodeLLM(LLM):
                 if event.get("is_error") or str(event.get("subtype") or "success") != "success":
                     if SIGN_IN.search(answer):
                         raise ClaudeCodeSignInError(f"Claude Code's sign-in was refused: {answer[:300]}")
+                    if request.resumed and request.model is None:
+                        raise _ResumeFailed(answer[:300])
                     raise RuntimeError(f"Claude Code failed ({event.get('subtype')}): {answer[:300] or 'no answer'}")
+                request.session = event.get("session_id") or request.session
                 request.text = [answer] if answer else request.text[-1:]
                 return self._response(request, [], "end_turn")
 
@@ -405,7 +450,9 @@ class ClaudeCodeLLM(LLM):
                                input_tokens=(fresh + read + written) if usage else None,
                                output_tokens=sum(int(u.get("output_tokens") or 0) for u in usage) if usage else None,
                                cached_input_tokens=read if usage else None, cache_write_tokens=written if usage else None,
-                               model=request.model)
+                               model=request.model,
+                               raw={"provider": PROVIDER, "session": request.session, "model": self.model}
+                               if request.session else None)
         request.usage, request.text, request.thinking = {}, [], []
         return response
 
@@ -443,14 +490,51 @@ def _text_of(message: dict[str, Any]) -> str:
     return " ".join(str(b.get("text") or "") for b in message.get("content") or [] if isinstance(b, dict))
 
 
+def _session_folder(model: str) -> str:
+    """Where Claude Code runs for `model`, the same every time: it finds a session by the folder it ran in."""
+    user = f"-{os.getuid()}" if hasattr(os, "getuid") else ""
+    folder = os.path.join(tempfile.gettempdir(), f"modulus-claude-code{user}", re.sub(r"[^A-Za-z0-9_-]", "-", model))
+    os.makedirs(os.path.dirname(folder), mode=0o700, exist_ok=True)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    return folder
+
+
+def _resumable(messages: list[Message], model: str) -> tuple[str | None, list[Message]]:
+    """The latest session of `model` that a reply in `messages` names, with the messages after it; else None and all."""
+    for i in range(len(messages) - 1, -1, -1):
+        raw = messages[i].raw if messages[i].role == "assistant" else None
+        if raw and raw.get("provider") == PROVIDER and raw.get("model") == model and raw.get("session"):
+            return str(raw["session"]), messages[i + 1:]
+    return None, messages
+
+
+def _since(messages: list[Message]) -> str:
+    """What a resumed session hasn't seen: the newest message, after any tool results and turns before it."""
+    if messages and messages[-1].role == "user":
+        earlier, current = messages[:-1], messages[-1].content
+    else:
+        earlier, current = messages, "Carry on."
+    if not earlier:
+        return current
+    return "Since your last message here:\n\n" + "\n\n".join(_transcript(earlier)) + "\n\nNow:\n\n" + current
+
+
 def _prompt(messages: list[Message]) -> str:
     """The request for Claude Code: the conversation so far as a transcript, then the newest message."""
     turns = [m for m in messages if m.role in ("user", "assistant", "tool")]
     newest = next((i for i in range(len(turns) - 1, -1, -1) if turns[i].role == "user"), None)
     if newest is None:
         return ""
+    lines = _transcript(turns[:newest])
+    current = str(turns[newest].content or "")
+    if not lines:
+        return current
+    return "Earlier in this conversation:\n\n" + "\n\n".join(lines) + "\n\nNow:\n\n" + current
+
+
+def _transcript(messages: list[Message]) -> list[str]:
     lines = []
-    for m in turns[:newest]:
+    for m in messages:
         if m.role == "user":
             lines.append(f"The person: {m.content}")
         elif m.role == "assistant":
@@ -458,8 +542,5 @@ def _prompt(messages: list[Message]) -> str:
             lines.append(f"You: {m.content}" + (f" (you called: {calls})" if calls else ""))
         else:
             for r in m.tool_results or []:
-                lines.append(f"Result of {r.name}: {r.content[:2000]}")
-    current = str(turns[newest].content or "")
-    if not lines:
-        return current
-    return "Earlier in this conversation:\n\n" + "\n\n".join(lines) + "\n\nNow:\n\n" + current
+                lines.append(f"Result of {r.name}: {r.content[:TRANSCRIPT_RESULT_CHARS]}")
+    return lines
