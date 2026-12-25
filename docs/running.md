@@ -37,7 +37,7 @@ While it works, the status line at the bottom shows:
 - the steps so far, done and running (`rules ✓ › triage ✓ › lead ●`);
 - what's happening, in words, with how long it's been going on: `coder is running run_tests  42s`, `coder is thinking  12s`, `coder is waiting for its model`;
 - the latest line of a long command's or test run's output (`........ [ 61%]`), so a slow step visibly gets somewhere;
-- the time so far, the running agent's turn and context, the tokens sent and written, and the cost. Tokens and cost always show, zero included; after `/resume` they count the whole run, including what it spent before it stopped (saved while it runs).
+- the time so far, the running agent's turn and context, the tokens sent and written, and the cost. Tokens and cost always show, zero included; after `/resume` they count the whole run, including what it spent before it stopped (saved while it runs). When a reply ends, a line under it gives how long it took, its steps, tokens and cost, and the time it finished (`done at 14:32`); `/trace` shows every step.
 
 A tool can attach a diff to its result for the screen (`ToolOutput(text, diff=...)`, see [Agents](agents.md#python-functions)), and a long-running tool or function step can report progress through `ctx.log(text)` or a `log` event. The reply is rendered as Markdown.
 

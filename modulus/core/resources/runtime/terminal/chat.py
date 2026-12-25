@@ -1252,7 +1252,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         asked = getattr(activity, "questions", 0)
         if asked:
             footer.append(f"asked you {asked} time{'s' if asked != 1 else ''}")
-        footer.append("/trace for every step")
+        # When it finished, so a reply read later (or on a phone) says how old it is
+        footer.append(f"done at {time.strftime('%H:%M')}")
         out.print(Text("  " + " · ".join(footer), style="dim"))
         out.print()
 

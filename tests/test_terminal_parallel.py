@@ -443,6 +443,9 @@ def test_parallel_view_renders_identical_activity_formatting(monkeypatch):
     assert "500 tokens sent" in done_out
     assert "120 written" in done_out
     assert "$0.02" in done_out
+    # When it finished, instead of the old "/trace for every step" hint
+    import re
+    assert re.search(r"done at \d\d:\d\d", done_out) and "/trace for every step" not in done_out
 
 
 def test_parallel_view_clips_to_terminal_height_preserving_tail_and_chrome():
