@@ -535,7 +535,8 @@ class Agent:
                     history += sum(len(t.user) + len(t.reply) + len(_json.dumps(t.tools, default=str))
                                    for t in turns)
         return {"system": tokens(len(system)), "tools": tokens(tool_chars), "tool_count": len(sent),
-                "deferred": len(self.deferred), "history": tokens(history), "compact_at": self.compact_at}
+                "deferred": len(self.deferred), "history": tokens(history),
+                "compact_at": None if getattr(self.llm, "manages_context", False) else self.compact_at}
 
     def _system_prompt(self, injected_prompt: str | None, memory_context: str | None = None) -> str | None:
         # The date only, not the time, so the prompt (and a provider's prompt cache) changes once a day
@@ -918,17 +919,19 @@ class Agent:
 
     def _compact(self, messages: list[Message], start: int, cleared: bool, chat_raw, warn, tokens: int | None,
                  run_guarded: Callable | None = None, touch: Callable[[str | None], None] | None = None,
-                 effective_cancel: Any = None) -> bool:
+                 effective_cancel: Any = None) -> tuple[bool, str]:
         """
         Shorten this request's work in `messages` (everything after index `start`, the request) in place.
         The first time, clear the results of tool calls older than the last KEEP_ROUNDS rounds; if the
         prompt is still too long after that (cleared=True), summarize everything but those last rounds
-        into the request. Returns whether results were cleared since the last summary.
+        into the request. Returns whether results were cleared since the last summary, and what it did:
+        "summarized" (there's nothing more it can do if the request is still too long after that), "empty" (the
+        model gave no summary), "cleared", or "" (nothing is old enough to shorten).
         """
         rounds = [i for i in range(start + 1, len(messages)) if messages[i].role == "assistant"]
         keep_from = self._keep_from(messages, rounds)
         if keep_from is None:
-            return cleared
+            return cleared, ""
         if not cleared:
             count = 0
             for message in messages[start + 1:keep_from]:
@@ -940,7 +943,7 @@ class Agent:
             if count:
                 _rebuild(messages)
                 warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): cleared {count} older tool results")
-                return True
+                return True, "cleared"
         if self.compact_llm is not None:
             summary = self._summarize(
                 messages[:keep_from],
@@ -949,14 +952,14 @@ class Agent:
         else:
             summary = chat_raw(messages[:keep_from] + [Message(role="user", content=SUMMARY_REQUEST)]).text.strip()
         if not summary:
-            return cleared
+            return cleared, "empty"
         request = messages[start]
         messages[start] = Message(role="user", images=request.images, content=(
             f"{request.content}\n\n## Your work on this so far (summarized to keep the conversation short)\n\n{summary}"))
         del messages[start + 1:keep_from]
         _rebuild(messages)
         warn(f"the request reached {tokens} tokens (compact_at = {self.compact_at}): summarized the work so far")
-        return False
+        return False, "summarized"
 
     def _keep_from(self, messages: list[Message], rounds: list[int]) -> int | None:
         """
@@ -1237,6 +1240,7 @@ class Agent:
             return True
 
         def chat() -> LLMResponse:
+            nonlocal manages_context
             check()
             # `at` (when the call started) and `prompt` (a key of the tools and system prompt it was sent with) let
             # `modulus insights` tell why a call missed the provider's prompt cache: a long gap, or a changed prefix
@@ -1373,6 +1377,7 @@ class Agent:
                             raise Stopped() from e
                     raise
             touch("processing")
+            manages_context = getattr(llm, "manages_context", False)
             if llm is not self.llm:
                 turn["model"] = llm.get_model()
             asked_for = llm.get_model() if hasattr(llm, "get_model") else None
@@ -1432,6 +1437,10 @@ class Agent:
         stuck = None
         broke = None
         cleared = False
+        manages_context = False     # whether the model that answered last keeps its own context (a fallback may not)
+        compacted = ""              # what the last compaction did (see _compact)
+        exhausted = False           # it went as far as it can: the next call shows if that was enough
+        compact_again_at = 0        # after one that wasn't enough, the size at which it's worth trying again
         stop_continues = 0
         corrections = 0
         for _ in range(self.max_iter):
@@ -1632,11 +1641,25 @@ class Agent:
                 warn(f"stopped calling tools: spent {money(broke.spent)} of its {money(broke.limit)} budget (max_cost)")
                 break
             # Between rounds (never inside one: a tool call and its result stay together)
-            if self.compact_at and (response.input_tokens or 0) >= self.compact_at:
-                cleared = self._compact(
-                    messages, start, cleared, chat_raw, warn, response.input_tokens,
-                    run_guarded=run_guarded, touch=touch, effective_cancel=effective_cancel,
-                )
+            size = response.input_tokens or 0
+            if self.compact_at and size and not manages_context:
+                if size < self.compact_at:
+                    compact_again_at = 0
+                elif exhausted:
+                    # What's left (the system prompt, the tools, the newest rounds) is too long by itself
+                    if not any("shortening it didn't" in w for w in self.last_warnings):
+                        warn(f"the request still has {size} tokens: shortening it didn't bring it under compact_at = "
+                             f"{self.compact_at}, so it's tried again only once the request has grown a good deal")
+                    compact_again_at = size + self.compact_at // 2
+                exhausted = False
+                if size >= max(self.compact_at, compact_again_at):
+                    before = compacted
+                    cleared, compacted = self._compact(
+                        messages, start, cleared, chat_raw, warn, size,
+                        run_guarded=run_guarded, touch=touch, effective_cancel=effective_cancel,
+                    )
+                    # An empty summary is asked for once more
+                    exhausted = compacted == "summarized" or compacted == before == "empty"
             if self._checkpoint is not None:
                 self._save_checkpoint(self._original_input, messages, start, system)
 

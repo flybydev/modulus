@@ -17,6 +17,9 @@ class LLM(ABC):
     price = None
     # Whether a subscription is known to cover the calls (they cost $0): said where costs are shown
     subscription = False
+    # Whether the model's side keeps and shortens the conversation itself: the tokens it reports are then its own
+    # context's, which shortening the agent's messages can't shrink, so the agent doesn't (compact_at)
+    manages_context = False
 
     def __init__(self, provider: Provider, model: str, params: dict | None = None):
         pass

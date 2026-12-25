@@ -370,6 +370,16 @@ def test_compacting_a_conversation_leaves_its_claude_code_session_behind(fake_cl
     assert _resumed(runs()[3]) is None and "[compacted earlier conversation]" in runs()[3]["prompt"]
 
 
+def test_a_request_past_compact_at_is_left_to_claude_code(fake_claude):
+    # Every call of the stand-in reports 1110 tokens: Claude Code's own context, whatever the agent's messages hold
+    llm, runs = fake_claude([*[{"call": [{"name": "add", "arguments": {"a": n, "b": 10 ** 90}}]} for n in range(6)],
+                             {"answer": "done"}])
+    tool, ran = adder()
+    agent = Agent("a", llm, tools={"add": tool}, max_iter=10, compact_at=1000)
+    assert agent.message("add them up") == "done"
+    assert len(ran) == 6 and not agent.last_warnings and len(runs()) == 1
+
+
 def test_earlier_turns_go_in_as_a_transcript():
     messages = [Message(role="user", content="fix the bug"),
                 Message(role="assistant", content="Looking.", tool_calls=[ToolCall("1", "read_file", {"path": "a"})]),

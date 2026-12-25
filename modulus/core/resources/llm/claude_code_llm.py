@@ -263,6 +263,9 @@ def _the_server() -> _Server:
 
 
 class ClaudeCodeLLM(LLM):
+    # Claude Code holds the conversation in its own session, and compacts it itself
+    manages_context = True
+
     def __init__(self, provider: ClaudeCodeProvider, model: str, params: dict | None = None):
         self.provider = provider
         self.model = model

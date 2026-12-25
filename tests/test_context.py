@@ -50,6 +50,75 @@ def test_without_compact_at_nothing_is_shortened():
     assert not any(CLEARED in r.content for m in a.llm.messages[-1] for r in m.tool_results)
 
 
+class Sized(ScriptedLLM):
+    """Each call reports the next of `sizes` as its prompt's tokens, whatever the messages hold."""
+
+    def __init__(self, sizes, *responses):
+        super().__init__(*responses)
+        self.sizes = iter(sizes)
+
+    def chat(self, messages, system=None, tools=None, on_delta=None):
+        response = super().chat(messages, system, tools, on_delta)
+        response.input_tokens = next(self.sizes)
+        return response
+
+
+def sized_agent(sizes):
+    a = Agent("a", Sized(sizes, *[look(n) for n in range(len(sizes) - 1)], "done"), max_iter=30, compact_at=8000,
+              tools={"look": Function("look", lambda n: f"result {n} " + "x" * 500)})
+    a.compact_llm = ScriptedLLM(*["a summary"] * len(sizes))
+    return a
+
+
+def test_a_model_that_manages_its_own_context_is_left_to_it():
+    a = sized_agent([9000 + 1000 * n for n in range(12)])
+    a.llm.manages_context = True
+    assert a.message("investigate") == "done"
+    assert not a.last_warnings and not a.compact_llm.messages
+    assert not any(CLEARED in r.content for m in a.llm.messages[-1] for r in m.tool_results)
+    assert a.context_report()["compact_at"] is None
+
+
+def test_a_fallback_that_does_not_manage_its_context_is_compacted():
+    class Down(ScriptedLLM):
+        manages_context = True
+
+        def chat(self, *args, **kwargs):
+            raise ConnectionError("overloaded")
+    a = sized_agent([9000] * 8)
+    fallback, a.llm = a.llm, Down()
+    a.llm.fallback = fallback
+    assert a.message("investigate") == "done"
+    assert any("cleared" in w for w in a.last_warnings)
+
+
+def test_compaction_that_does_not_help_is_not_repeated_on_every_call():
+    a = sized_agent([9000] * 16)
+    assert a.message("investigate") == "done"
+    assert len(a.compact_llm.messages) == 1
+    assert len([w for w in a.last_warnings if "didn't bring it under" in w]) == 1
+    assert len([w for w in a.last_warnings if "cleared" in w]) == 1
+
+
+def test_a_summary_that_comes_back_empty_is_asked_for_only_once_more():
+    a = sized_agent([9000] * 16)
+    a.compact_llm = ScriptedLLM(*[""] * 16)
+    assert a.message("investigate") == "done"
+    assert len(a.compact_llm.messages) == 2
+
+
+def test_compaction_is_tried_again_once_the_request_has_grown_or_was_short_again():
+    # Cleared, summarized and still 9000: held until 13000 (half of compact_at more), then tried again
+    grown = sized_agent([9000] * 8 + [12_900] * 3 + [13_000] * 6)
+    grown.message("investigate")
+    assert len(grown.compact_llm.messages) == 2
+    assert len([w for w in grown.last_warnings if "didn't bring it under" in w]) == 1
+    # Under compact_at in between: the next time over it is an ordinary one
+    short = sized_agent([9000] * 8 + [5000] * 3 + [9000] * 6)
+    short.message("investigate")
+    assert len(short.compact_llm.messages) == 2
+
+
 def test_a_context_function_joins_the_prompt_and_a_failing_one_only_warns():
     a = Agent("a", ScriptedLLM("ok", "ok"), context=lambda: "Workspace: /repo, branch main")
     a.message("hi")
