@@ -60,6 +60,12 @@ def test_requests_cache_think_and_fall_back_on_current_models():
     assert "fallbacks" not in messages.requests[0] and "thinking" not in messages.requests[0]
 
 
+def test_claude_fable_5_2_asks_for_server_side_fallbacks():
+    messages = FakeMessages(reply(block("text", text="hi")))
+    AnthropicLLM(FakeProvider(messages), "claude-fable-5-2", {}).chat([Message(role="user", content="x")])
+    assert messages.requests[0]["fallbacks"] == "default"
+
+
 def test_thinking_blocks_go_back_as_they_came_until_history_is_edited():
     thinking = block("thinking", thinking="check the file", signature="sig")
     call = block("tool_use", id="t1", name="look", input={"path": "a.py"})

@@ -760,6 +760,21 @@ def test_code_prompts_include_verification_rules_and_update(tmp_path):
     assert '"the tests are failing, make them pass"' in triage
 
 
+def test_every_home_agent_is_told_to_check_what_it_doesnt_recognize():
+    rule = ("A model, version, API or tool you don't recognize may be newer than you: check it (a list, the docs, "
+            "the web, or by running it) or ask, and don't refuse or \"correct\" it because of that.")
+    home = Path(__file__).parent.parent / "modulus" / "templates" / "home"
+    agents = sorted((home / "agents").glob("*.toml"))
+    assert agents
+    missing = []
+    for path in agents:
+        prompt = tomllib.loads(path.read_text(encoding="utf-8"))["agent"]["prompt"]
+        assert prompt.startswith("@file:"), path.name
+        if rule not in (home / prompt.removeprefix("@file:")).read_text(encoding="utf-8"):
+            missing.append(path.stem)
+    assert missing == []
+
+
 def test_default_command_invokes_code(tmp_path, monkeypatch):
     from modulus.cli import commands
 

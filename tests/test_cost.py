@@ -3,6 +3,8 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 """What model calls cost: prices, cost per call and per step, and budgets (max_cost) that stop a request."""
+import tomllib
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +20,7 @@ from modulus.core.resources.llm.prices import cost, money, price_for
 from modulus.core.resources.tool import Function
 from tests.fakes import ScriptedLLM
 
+HOME_TEMPLATE = Path(__file__).parent.parent / "modulus" / "templates" / "home"
 PRICE = {"input": 1.0, "output": 10.0, "cached_input": 0.1}
 
 
@@ -49,6 +52,15 @@ def test_cached_tokens_cost_less_and_cache_writes_more():
     assert cost(written, 1_000_000, 0, cache_write_tokens=1_000_000) == pytest.approx(1.25)
     assert cost(None, 10, 10) is None
     assert money(0.004213) == "$0.0042" and money(12.5) == "$12.50"
+
+
+def test_a_call_on_claude_fable_5_2_is_priced():
+    price = price_for("claude-fable-5-2", {})
+    # 200k fresh input at $8, 500k read from the cache at $0.20, 300k written to it at $10, 100k output at $40
+    assert cost(price, 1_000_000, 100_000, cached_input_tokens=500_000, cache_write_tokens=300_000) == \
+        pytest.approx(1.60 + 0.10 + 3.00 + 4.00)
+    template = tomllib.loads((HOME_TEMPLATE / "modulus.toml").read_text(encoding="utf-8"))
+    assert template["prices"]["claude-fable-5-2"] == price
 
 
 def test_an_agent_adds_up_its_calls_and_stops_when_its_budget_is_spent():

@@ -23,6 +23,7 @@ _warned_lock = threading.Lock()
 # are Anthropic's published rate where it gives one, else 0.1x input. Claude on Vertex AI or Bedrock is
 # priced by those platforms: set [prices] for it.
 DEFAULT_PRICES: dict[str, dict[str, float]] = {
+    "claude-fable-5-2": {"input": 8.0, "output": 40.0, "cached_input": 0.20, "cache_write": 10.0},
     "claude-fable-5-1": {"input": 10.0, "output": 50.0, "cached_input": 0.25, "cache_write": 12.5},
     "claude-opus-5-5": {"input": 4.0, "output": 20.0, "cached_input": 0.20, "cache_write": 5.0},
     "claude-opus-5": {"input": 5.0, "output": 25.0, "cached_input": 0.50, "cache_write": 6.25},

@@ -14,7 +14,7 @@ from modulus.core.resources.tool import ToolSpec
 SAMPLING_PARAMS = ("temperature", "top_p", "top_k")
 DEFAULT_MAX_TOKENS = 16000
 # Models whose refusals the API can retry on another model itself (`fallbacks: "default"`)
-FALLBACK_MODELS = ("claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5")
+FALLBACK_MODELS = ("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5")
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 # Blocks from before a mid-reply fallback that aren't sent back (the model that took over never saw them)
 BEFORE_FALLBACK_DROPPED = ("thinking", "redacted_thinking", "tool_use", "server_tool_use")

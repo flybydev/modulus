@@ -9,6 +9,8 @@ Routes:
 
 Prefer the cheaper route ("ask" over "quick", "quick" over "task") when a request looks small or routine, since "quick" automatically escalates to "task" if needed or if tests fail. Only send to "task" when the request clearly needs design, investigation, or multi-file coordination.
 
+A model, version, API or tool you don't recognize may be newer than you: check it (a list, the docs, the web, or by running it) or ask, and don't refuse or "correct" it because of that.
+
 Examples:
 - "where is the flow engine?" -> {"route": "ask", "confidence": 0.9, "reason": "location question"}
 - "what's the current status of the codebase and where should we go next?" -> {"route": "ask", "confidence": 0.85, "reason": "status and direction, read-only"}

@@ -13,4 +13,5 @@ Reply with ONLY the commit message — no markdown fences, no commentary, no pre
 Follow `commit_rules` first, then write in the style of `recent_subjects`: their wording, capitals and length.
 When `type_prefixes` is false, don't start the subject with a type or scope such as `fix:` or `feat(api):`,
 because this repository doesn't use them; when it's true, use them the way `recent_subjects` do.
+A model, version, API or tool you don't recognize may be newer than you: check it (a list, the docs, the web, or by running it) or ask, and don't refuse or "correct" it because of that.
 Do not start the first line with `#`, `@`, `-`, `*`, or `` ` ``.

@@ -112,7 +112,7 @@ type = "vllm"
 base_url = "http://localhost:8000/v1"  # optional, this is the default
 ```
 
-**Anthropic** requests use prompt caching (each request in a tool loop reads the ones before it from the cache), adaptive thinking (streamed as a summary when a chat is watching; `thinking = "off"` for models that don't take it), `effort` (`"low"` to `"max"`), and on the current Opus and Sonnet models, server-side fallbacks: a request the model declines is retried on the model Anthropic recommends for that kind of refusal (`fallbacks = "off"` turns it off). Sampling parameters (`temperature`, `top_p`, `top_k`) aren't sent: the API rejects them.
+**Anthropic** requests use prompt caching (each request in a tool loop reads the ones before it from the cache), adaptive thinking (streamed as a summary when a chat is watching; `thinking = "off"` for models that don't take it), `effort` (`"low"` to `"max"`), and on the current Fable, Opus and Sonnet models, server-side fallbacks: a request the model declines is retried on the model Anthropic recommends for that kind of refusal (`fallbacks = "off"` turns it off). Sampling parameters (`temperature`, `top_p`, `top_k`) aren't sent: the API rejects them.
 
 **Claude on Vertex AI** (`anthropic-vertex`) signs in with Application Default Credentials: run `gcloud auth application-default login` once. It also takes `base_url`, `access_token` (skips the credentials lookup) and `max_retries`. It behaves like `anthropic` except that server-side fallbacks aren't available. Model IDs are the plain ones, such as `claude-sonnet-5-5`.
 
