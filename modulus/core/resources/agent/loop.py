@@ -258,6 +258,9 @@ class ToolCallRecord:
     arguments: dict[str, Any] | None
     result: str
     is_error: bool
+    # Seconds it took, and the part of them it waited for the person's answer (an approval), for modulus insights
+    elapsed: float | None = None
+    waited: float | None = None
 
     def summary(self) -> str:
         args = json.dumps(self.arguments) if self.arguments is not None else "?"
@@ -402,6 +405,8 @@ class Agent:
         # requests, like uncommitted files. In the system prompt it would change the start of every request,
         # and the provider's prompt cache of the conversation would be lost each time
         self.turn_context = turn_context
+        # Tool call id -> (seconds, seconds waiting for the person), until the call's record takes them
+        self._timings: dict[str, tuple[float, float]] = {}
         # The skills it may load (modulus.core.skills.SkillSet): their names and descriptions join the system
         # prompt, and its load_skill tool returns one's instructions
         self.skills = skills
@@ -480,6 +485,7 @@ class Agent:
         twin._watchdog, twin._effective_cancel = None, None
         twin.depth, twin.chain, twin.caller, twin.busy = 0, (), None, False
         twin._loaded, twin._tool_specs = [], []
+        twin._timings = {}
         twin.budget = Budget()
         return twin
 
@@ -665,6 +671,15 @@ class Agent:
         return run
 
     def _run_tool(self, call: ToolCall) -> ToolResult:
+        """Run one tool call, keeping how long it took and how much of that it waited for the person (_timings)."""
+        clock = PausableClock()
+        try:
+            with pause_on_ask(clock):
+                return self._run_tool_now(call)
+        finally:
+            self._timings[call.id] = (round(clock.elapsed() + clock.waited, 3), round(clock.waited, 3))
+
+    def _run_tool_now(self, call: ToolCall) -> ToolResult:
         if self.hooks is None or call.name not in self.tools or call.arguments is None:
             return self._call_tool(call)
         payload = {"arguments": call.arguments}
@@ -758,6 +773,7 @@ class Agent:
         self._original_input = input_text
         self.budget = Budget(self.max_cost, self.parent_budget, owner=f"the agent {self.name}")
         self.last_tool_calls = []
+        self._timings = {}
         self.last_memory_events = []
         self.last_thinking = []
         self.last_turns = []
@@ -883,7 +899,8 @@ class Agent:
             for r in results:
                 if self.last_turns:
                     self.last_turns[-1].setdefault("calls", []).append(len(self.last_tool_calls))
-                self.last_tool_calls.append(ToolCallRecord(r.name, args_by_id.get(r.tool_call_id, {}), r.content, r.is_error))
+                self.last_tool_calls.append(ToolCallRecord(r.name, args_by_id.get(r.tool_call_id, {}), r.content, r.is_error,
+                                                           *self._timings.pop(r.tool_call_id, (None, None))))
             messages.append(Message(
                 role="tool",
                 content="\n".join(r.content for r in results),
@@ -1597,7 +1614,8 @@ class Agent:
                     result.content += FAILURE_NOTE.format(n=FAILURE_STREAK)
             for call, result in zip(response.tool_calls, results):
                 self.last_turns[-1]["calls"].append(len(self.last_tool_calls))
-                self.last_tool_calls.append(ToolCallRecord(call.name, call.arguments, result.content, result.is_error))
+                self.last_tool_calls.append(ToolCallRecord(call.name, call.arguments, result.content, result.is_error,
+                                                           *self._timings.pop(call.id, (None, None))))
             messages.append(Message(role="tool", tool_results=results))
             interject()
             if stuck:

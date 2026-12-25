@@ -145,6 +145,9 @@ class Report:
     # (see add_runs): cause -> [misses, prompt tokens sent again]
     cache: dict[str, list[int]] = field(default_factory=dict)
     cache_misses: dict[str, list[int]] = field(default_factory=dict)
+    # Where the time went, from run traces (0.42 and later): seconds in model calls, in each kind of tool call,
+    # and waiting for the person's answers
+    seconds: dict[str, float] = field(default_factory=dict)
     tools: Counter = field(default_factory=Counter)
     patterns: Counter = field(default_factory=Counter)
     examples: dict[str, str] = field(default_factory=dict)
@@ -209,6 +212,7 @@ class Report:
             self.runs += 1
             for step in _steps(record.get("trace")):
                 self._count_cache(step)
+                self._count_time(step)
                 calls = step.get("tool_calls") or []
                 for turn in step.get("turns") or []:
                     if not isinstance(turn, dict):
@@ -228,6 +232,7 @@ class Report:
                 "error_causes": dict(self.error_causes.most_common()), "reruns": self.reruns, "runs": self.runs,
                 "cache": {m: {"prompt_tokens": p, "cached_tokens": c} for m, (p, c) in self.cache.items()},
                 "cache_misses": {k: {"calls": n, "tokens": t} for k, (n, t) in self.cache_misses.items()},
+                "seconds": {k: round(v, 1) for k, v in self.seconds.items()},
                 "spend": {kind: {"turns": round(t, 1), "cost": round(c, 4)} for kind, (t, c) in self._spend_order()},
                 "denied": self.denied, "images_read": self.images_read, "tools": dict(self.tools.most_common()),
                 "patterns": dict(self.patterns.most_common()), "per_100_commands": per,
@@ -238,6 +243,12 @@ class Report:
         lines = [f"{sessions}, {self.turns} requests, {sum(self.tools.values())} tool calls, "
                  f"{self.commands} commands ({self.errors} errors, {self.denied} denied; {self.reruns} commands run "
                  "again in the same request with only a trimming pipe changed)"]
+        if self.seconds:
+            total_s = sum(self.seconds.values())
+            lines.append("")
+            lines.append(f"Where the time went ({total_s / 60:.0f} minutes; tool calls side by side each count):")
+            for kind, secs in sorted(self.seconds.items(), key=lambda item: -item[1]):
+                lines.append(f"  {kind:<26} {100 * secs / total_s if total_s else 0:5.1f}%  {secs / 60:7.1f} min")
         if self.cache:
             lines.append("")
             lines.append("Prompt cache (the share of prompt tokens read from it, which cost about a tenth):")
@@ -275,6 +286,17 @@ class Report:
                      f"images read {self.images_read}")
         return "\n".join(lines)
 
+
+    def _count_time(self, step: dict[str, Any]) -> None:
+        calls = [c for c in step.get("tool_calls") or [] if isinstance(c, dict) and c.get("elapsed") is not None]
+        if not calls:
+            return
+        add = lambda kind, value: self.seconds.__setitem__(kind, self.seconds.get(kind, 0.0) + max(0.0, value))  # noqa: E731
+        add("model calls", sum(float(t.get("elapsed") or 0) for t in step.get("turns") or [] if isinstance(t, dict)))
+        for call in calls:
+            waited = float(call.get("waited") or 0)
+            add("waiting for the person", waited)
+            add(tool_kind(str(call.get("name") or ""), _arguments(call)), float(call["elapsed"]) - waited)
 
     def _count_cache(self, step: dict[str, Any]) -> None:
         """

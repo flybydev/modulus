@@ -160,6 +160,41 @@ def test_cache_misses_are_explained_by_a_gap_a_changed_prompt_a_fallback_or_comp
     assert report.cache == {} and report.cache_misses == {}
 
 
+def test_where_the_time_went_counts_model_calls_tool_kinds_and_waiting_for_the_person():
+    step = {"turns": [{"elapsed": 4.0}, {"elapsed": 6.0}], "tool_calls": [
+        {"name": "run_command", "arguments": {"command": "pytest -q"}, "elapsed": 300.0, "waited": 60.0},
+        {"name": "read_file", "arguments": {"path": "a.py"}, "elapsed": 0.5, "waited": 0.0}]}
+    report = Report()
+    report.add_runs([{"trace": [step]}])
+    assert report.seconds == {"model calls": 10.0, "waiting for the person": 60.0, "verification": 240.0,
+                              "navigation": 0.5}
+    assert "Where the time went" in report.summary()
+    # Runs from before tool calls were timed add nothing
+    report = Report()
+    report.add_runs([{"trace": [{"turns": [{"elapsed": 4.0}], "tool_calls": [{"name": "read_file"}]}]}])
+    assert report.seconds == {}
+
+
+def test_a_tool_calls_time_and_its_wait_for_the_person_are_recorded():
+    from modulus.core.resources.agent import Agent
+    from modulus.core.resources.human import ask_user, asking
+    from modulus.core.resources.tool import Function
+    from tests.fakes import ScriptedLLM, tool_call
+
+    def approve() -> str:
+        """Ask."""
+        return ask_user("Go?", ["yes", "no"])
+
+    def slow_yes(question, choices):
+        time.sleep(0.2)
+        return "yes"
+    agent = Agent("a", ScriptedLLM(tool_call("approve"), "done"), tools={"approve": Function("approve", approve)})
+    with asking(slow_yes):
+        assert agent.message("go") == "done"
+    [record] = agent.last_tool_calls
+    assert record.waited is not None and record.waited >= 0.2 and record.elapsed >= record.waited
+
+
 def test_nested_helper_calls_are_counted():
     report = Report()
     report.add_tools([{"name": "delegate", "arguments": {}, "result": "ok",
