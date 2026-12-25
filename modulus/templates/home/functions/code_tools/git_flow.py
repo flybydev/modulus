@@ -1782,6 +1782,19 @@ PLAIN_DOTFILES = re.compile(r"^\.(gitignore|gitattributes|gitkeep|editorconfig|d
 # Text that is almost always a credential
 SECRET_TEXT = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}|"
                          r"\bsk-(ant-)?[A-Za-z0-9_-]{20,}|\bxox[abpr]-[A-Za-z0-9-]{10,}|\bAIza[0-9A-Za-z_-]{35}\b")
+# A match that names itself as made up (a test's fixture, a docs example) rather than a random credential
+PLACEHOLDER_SECRET = re.compile(r"fake|dummy|example|placeholder|secret|test|redacted|x{6,}|0{6,}|123456|abcdef",
+                                re.IGNORECASE)
+
+
+def _secret_line(text: str) -> int | None:
+    """The line of the first likely credential in `text`, skipping obvious placeholders; None if there's none."""
+    for match in SECRET_TEXT.finditer(text):
+        if match.group(0).startswith("-----BEGIN") or not PLACEHOLDER_SECRET.search(match.group(0)):
+            return text.count("\n", 0, match.start()) + 1
+    return None
+
+
 # New files at least this big are left out of a commit unless the person says otherwise (bytes)
 LARGE_NEW_FILE = 1_000_000
 
@@ -1816,8 +1829,8 @@ def _held_back(files: list[str]) -> dict[str, str]:
             continue
         if b"\0" in head[:8000] or head.startswith(b"\x89PNG"):
             held[rel] = "binary"
-        elif SECRET_TEXT.search(head.decode("utf-8", errors="replace")):
-            held[rel] = "looks like it holds a secret"
+        elif (line := _secret_line(head.decode("utf-8", errors="replace"))) is not None:
+            held[rel] = f"looks like it holds a secret on line {line}"
     return held
 
 

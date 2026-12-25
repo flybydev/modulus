@@ -37,7 +37,7 @@ While it works, the status line at the bottom shows:
 - the steps so far, done and running (`rules ✓ › triage ✓ › lead ●`);
 - what's happening, in words, with how long it's been going on: `coder is running run_tests  42s`, `coder is thinking  12s`, `coder is waiting for its model`;
 - the latest line of a long command's or test run's output (`........ [ 61%]`), so a slow step visibly gets somewhere;
-- the time so far, the running agent's turn and context, the tokens sent and written, and the cost.
+- the time so far, the running agent's turn and context, the tokens sent and written, and the cost. Tokens and cost always show, zero included; after `/resume` they count the whole run, including what it spent before it stopped (saved while it runs).
 
 A tool can attach a diff to its result for the screen (`ToolOutput(text, diff=...)`, see [Agents](agents.md#python-functions)), and a long-running tool or function step can report progress through `ctx.log(text)` or a `log` event. The reply is rendered as Markdown.
 
@@ -90,7 +90,7 @@ A terminal chat can hold several tasks at once. Every task is identical: each ha
 
 ### What the chat shows
 
-The chat follows the agents: each one's steps, tool calls (with the first and last line of what they returned, where test runners and builds put their verdict), changes as diffs, and its notes between calls, drawn as Markdown. A flow's plumbing (function, template and reply steps) is left out unless a step fails or reports checks, which show as one line (`✓ checks: 2 passed`). `/trace` shows every step of the last reply; set `MODULUS_SHOW_STEPS=1` to print them all as they run. An approval shows where the command runs (the repository's name), the command as highlighted shell code, and what needs approving. The chat redraws on every resize, down to a phone's width, where the status line drops its token counts.
+The chat follows the agents: each one's steps, tool calls (with the first and last line of what they returned, where test runners and builds put their verdict), changes as diffs, and its notes between calls, drawn as Markdown. A flow's plumbing (function, template and reply steps) is left out unless a step fails or reports checks, which show as one line (`✓ checks: 2 passed`). `/trace` shows every step of the last reply; set `MODULUS_SHOW_STEPS=1` to print them all as they run. An approval shows where the command runs (the repository's name), the command as highlighted shell code, and what needs approving. The chat redraws on every resize, down to a phone's width, where the status line shortens its token counts (`↑1148.3k ↓32.9k`) and drops the context size.
 
 ### Background watching and automatic wake-ups
 

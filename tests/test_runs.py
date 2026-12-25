@@ -149,6 +149,61 @@ def test_a_deployment_keeps_paused_and_failed_runs_and_resumes_them(tmp_path):
         deployment.resume(failed.id)
 
 
+def test_a_runs_tokens_and_cost_are_saved_as_it_goes_and_carried_on_when_it_resumes(tmp_path, monkeypatch):
+    from modulus.core.resources import deployment as deployment_module
+    from modulus.core.resources.llm.llm import LLMResponse
+
+    monkeypatch.setattr(deployment_module, "USAGE_SAVE_INTERVAL", 0)
+    team = agents(a=[LLMResponse(text="A", input_tokens=1200, output_tokens=30)],
+                  b=[LLMResponse(text="B", input_tokens=2000, output_tokens=50)],
+                  c=[LLMResponse(text="C", input_tokens=500, output_tokens=7)])
+    # Each model call costs a cent, as a priced model's would
+    monkeypatch.setattr(type(team["a"]), "_record_call_cost", lambda self, llm, response: self.budget.charge(0.01) or 0.01)
+    deployment = deployment_with(team, tmp_path)
+    event = deployment.new_event("chat")
+    paused = deployment.push("chat", "go", "s1", on_event=stop_at("b", event.cancel), event=event)
+    # Saved while it ran, not only once it stopped: a run whose process is killed keeps its count
+    saved = json.loads((tmp_path / ".modulus/runs/d" / f"{paused.id}.json").read_text())
+    assert saved["usage"] == {"cost": 0.01, "input_tokens": 1200, "output_tokens": 30}
+
+    seen = []
+    resumed = deployment.resume(paused.id, on_event=seen.append)
+    assert seen[0] == {"event": "usage_carried", "cost": 0.01, "input_tokens": 1200, "output_tokens": 30}
+    assert resumed.response == "C" and round(resumed.cost, 6) == 0.03
+    [done] = deployment.run_store.list()
+    assert done.data["usage"] == {"cost": 0.03, "input_tokens": 3700, "output_tokens": 87}
+    assert done.data["cost"] == 0.03
+
+
+def test_a_run_saved_without_its_totals_resumes_from_its_cost_or_from_zero():
+    from modulus.core.resources.deployment import carried_usage
+
+    assert carried_usage({"cost": 4.22}) == {"cost": 4.22, "input_tokens": 0, "output_tokens": 0}
+    assert carried_usage({}) == {"cost": 0.0, "input_tokens": 0, "output_tokens": 0}
+
+
+def test_the_status_line_always_shows_tokens_and_cost_a_phone_too():
+    from modulus.core.resources.runtime.terminal import Activity
+
+    for width, expected in ((100, ["↑ 0 sent", "↓ 0", "$0.0000", "ctrl+c to stop"]), (40, ["↑0 ↓0", "$0.0000"])):
+        out = io.StringIO()
+        console = Console(file=out, width=width, color_system=None)
+        activity = Activity(console)
+        activity.on_event({"event": "step", "flow": "f", "step": "merge", "agent": None, "type": "function"})
+        console.print(activity)
+        assert all(part in out.getvalue() for part in expected), out.getvalue()
+    # A resumed run's line says what the whole run has spent
+    out = io.StringIO()
+    console = Console(file=out, width=100, color_system=None)
+    activity = Activity(console)
+    activity.on_event({"event": "usage_carried", "cost": 4.22, "input_tokens": 1_148_300, "output_tokens": 32_900})
+    activity.on_event({"event": "step", "flow": "f", "step": "merge", "agent": None, "type": "function"})
+    console.print(activity)
+    assert "↑ 1148.3k sent" in out.getvalue() and "$4.22" in out.getvalue()
+    # Not counted again in the session's spending: that was counted when it was spent
+    assert activity.cost == 0 and activity.input_tokens == 0
+
+
 def _newer_format_run(tmp_path):
     store = RunStore(tmp_path, "d")
     record = store.create("f1", "chat", "go", None)

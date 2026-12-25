@@ -100,6 +100,8 @@ class Activity:
         self.questions = 0
         # Dollars the request's model calls cost so far, for models with known prices
         self.cost = 0.0
+        # (sent, written, dollars) a resumed run had spent before this request (usage_carried)
+        self.carried: tuple[int, int, float] = (0, 0, 0.0)
         self.stopping = False
         self.view_index: int | None = None
         self.lock = threading.RLock()
@@ -246,6 +248,11 @@ class Activity:
         state = self._find(e)
         if state is not None:
             state.turn, state.max_turns, state.text = e.get("turn", 0), e.get("max", 0), ""
+
+    def _on_usage_carried(self, e):
+        # A resumed run's totals from before, shown on the line so it says what the whole run has cost; kept apart
+        # from this request's own, which are what the chat adds to the session's spending (counted already)
+        self.carried = (int(e.get("input_tokens") or 0), int(e.get("output_tokens") or 0), float(e.get("cost") or 0))
 
     def _on_turn_done(self, e):
         # Every call counts toward the totals, also one whose step isn't on screen
@@ -503,16 +510,20 @@ class Activity:
         # The running agent's context (its last prompt), then what every call so far sent and wrote:
         # each call sends the whole conversation again, so what's sent adds up much faster than the context.
         # A narrow screen (a phone) keeps the line to what matters most: time, turn, cost, how to stop
+        # Tokens and cost always show, zero included, so a missing number is never a question; a narrow screen
+        # (a phone) gets them in short form, without the context size
         narrow = self.console.width < 60
         if state is not None and state.context_used and not narrow:
             details.append(f"context {tokens(state.context_used)}")
-        if self.input_tokens and not narrow:
-            details.append(f"↑ {tokens(self.input_tokens)} sent")
-        if self.output_tokens and not narrow:
-            details.append(f"↓ {tokens(self.output_tokens)}")
-        if self.cost:
-            details.append(money(self.cost))
-        details.append("ctrl+c to stop")
+        sent, written, cost = (self.input_tokens + self.carried[0], self.output_tokens + self.carried[1],
+                               self.cost + self.carried[2])
+        if narrow:
+            details.append(f"↑{tokens(sent)} ↓{tokens(written)}")
+        else:
+            details.append(f"↑ {tokens(sent)} sent")
+            details.append(f"↓ {tokens(written)}")
+        details.append(money(cost))
+        details.append("^C stops" if narrow else "ctrl+c to stop")
         doing = self._doing(state)
         doing.append(f"\n  {' · '.join(details)}", style="dim")
         self.spinner.update(text=doing)

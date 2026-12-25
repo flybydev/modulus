@@ -1243,12 +1243,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             grid.add_row(Text("⏺", style=f"bold {ACCENT}"), Markdown(event.response or "*(empty answer)*"))
             out.print(grid)
         footer = [duration(elapsed), f"{activity.steps} step{'s' if activity.steps != 1 else ''}"]
-        if activity.input_tokens:
-            footer.append(f"{tokens(activity.input_tokens)} tokens sent")
-        if activity.output_tokens:
-            footer.append(f"{tokens(activity.output_tokens)} written")
-        if activity.cost:
-            footer.append(money(activity.cost))
+        # Tokens and cost always show; a resumed run's include what it spent before it was resumed
+        sent, written, dollars = (activity.input_tokens + activity.carried[0],
+                                  activity.output_tokens + activity.carried[1], activity.cost + activity.carried[2])
+        footer.append(f"{tokens(sent)} tokens sent")
+        footer.append(f"{tokens(written)} written")
+        footer.append(money(dollars) + (" in all" if any(activity.carried) else ""))
         asked = getattr(activity, "questions", 0)
         if asked:
             footer.append(f"asked you {asked} time{'s' if asked != 1 else ''}")

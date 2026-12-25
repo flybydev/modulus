@@ -56,7 +56,7 @@ from modulus.core.resources.flow.graph import (
     take_edges,
 )
 from modulus.core.resources.flow.routing import pick_route, route_prompt
-from modulus.core.resources.human import Waiting, asking_as, replaying
+from modulus.core.resources.human import PausableClock, Waiting, asking_as, pause_on_ask, replaying
 from modulus.core.worktree import _flow_worktree, in_flow_worktree
 
 MAX_STEP_RUNS = 200
@@ -781,17 +781,20 @@ class Flow:
         stop = threading.Event()
         result: dict[str, Any] = {}
 
+        # Time spent waiting for the person's answer doesn't count against the step's timeout
+        clock = PausableClock()
+
         def work():
             try:
-                result["output"] = run(stop)
+                with pause_on_ask(clock):
+                    result["output"] = run(stop)
             except BaseException as e:
                 result["error"] = e
 
         # With a copy of the context, so tools in it can still ask the person running the request (human.py)
         worker = threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True)
         worker.start()
-        deadline = time.monotonic() + step.timeout
-        while worker.is_alive() and time.monotonic() < deadline:
+        while worker.is_alive() and clock.elapsed() < step.timeout:
             if cancel is not None and cancel.is_set():
                 stop.set()
             worker.join(0.05)
@@ -829,20 +832,23 @@ class Flow:
         # A node can't be stopped from outside, so one that runs out of time is left to finish on its own
         result: dict[str, Any] = {}
 
+        # Time spent waiting for the person's answer (a merge's "commit these files?") doesn't count
+        clock = PausableClock()
+
         def work():
             try:
-                result["output"] = node_type.run(ctx.input, step.params, ctx)
+                with pause_on_ask(clock):
+                    result["output"] = node_type.run(ctx.input, step.params, ctx)
             except BaseException as e:
                 result["error"] = e
 
         # With a copy of the context, so tools in it can still ask the person running the request (human.py)
         worker = threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True)
         worker.start()
-        deadline = time.monotonic() + step.timeout
         while worker.is_alive():
             if cancel is not None and cancel.is_set():
                 raise Stopped()
-            remaining = deadline - time.monotonic()
+            remaining = step.timeout - clock.elapsed()
             if remaining <= 0:
                 raise TimeoutError(f"timed out after {step.timeout:g}s")
             worker.join(min(0.1, remaining))

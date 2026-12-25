@@ -462,7 +462,23 @@ def test_risky_new_files_are_left_out_of_the_commit_but_not_lost(gated, repo):
     out = result.output
     assert "left out of the commit" in out
     assert "chart.png (binary)" in out and ".env (may hold secrets)" in out and "big.csv (1200 KB)" in out
-    assert "keys.txt (looks like it holds a secret)" in out
+    assert "keys.txt (looks like it holds a secret on line 1)" in out
+
+
+def test_a_made_up_key_in_a_test_is_not_held_back_but_a_random_one_is(gated, repo):
+    from code_tools.git_flow import _secret_line
+
+    # A test of secret scrubbing holds a fake key: committing it is the point
+    assert _secret_line('log = "FAILED with sk-ant-secret1234567890abcdef"\n') is None
+    assert _secret_line("KEY = 'ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'") is None
+    assert _secret_line("a\nb\nkey = sk-ant-api03-Qm9vK2pLr8sTzW4yN7hJcVbX1dF5gA\n") == 3
+    assert _secret_line("-----BEGIN RSA PRIVATE KEY-----\n") == 1
+    script, _ = gated
+    fixture = "FAILED test_upload with sk-ant-secret1234567890abcdef\n"
+    result = script(code=[lambda: _write_in_worktree({"pkg/more.py": RISKY["pkg/more.py"], "tests/fixtures/ci.log": fixture})],
+           code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
+           code_commit=["Add g"]).run("@task add g", session_id="s")
+    assert _on_origin(repo, "tests/fixtures/ci.log") == fixture, result.output
 
 
 def test_the_person_can_have_risky_new_files_committed_too(gated, repo):

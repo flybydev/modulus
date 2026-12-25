@@ -24,6 +24,7 @@ from modulus.core.resources.agent.watchdog import StallError, StallWatchdog
 from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import (
     NoOneToAsk,
+    PausableClock,
     Waiting,
     ask_user,
     can_ask,
@@ -316,6 +317,25 @@ class _TimerPause:
     def paused(self) -> bool:
         with self._lock:
             return self._count > 0
+
+
+class _DeadlineShift:
+    """Moves the agent's request deadline later by the time `ask_user` waited, so answering slowly isn't a timeout."""
+
+    def __init__(self, agent: Any):
+        self._agent = agent
+        self._clock = PausableClock()
+        self._shifted = 0.0
+
+    def pause(self) -> None:
+        self._clock.pause()
+
+    def resume(self) -> None:
+        self._clock.resume()
+        waited = self._clock.waited
+        if getattr(self._agent, "_deadline", None) is not None and waited > self._shifted:
+            self._agent._deadline += waited - self._shifted
+        self._shifted = waited
 
 
 def _check_tool_call_results(messages: list[Message]) -> None:
@@ -1094,7 +1114,7 @@ class Agent:
 
         self._effective_cancel = effective_cancel
         try:
-            with pause_on_ask(watchdog):
+            with pause_on_ask(watchdog), pause_on_ask(_DeadlineShift(self)):
                 return self._loop_body(
                     messages, system, start, tool_specs, emit, context, max_turns,
                     repeats, warn, watchdog, effective_cancel,

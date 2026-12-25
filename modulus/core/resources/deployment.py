@@ -36,6 +36,36 @@ from modulus.core.state import Conflict, LocalStateStore, StateStore
 CONVERSATION_HOOKS = ("ask", "progress", "failed", "notify")
 
 
+# How often a running run's file is rewritten just to keep its token and cost totals current (seconds): a
+# crash loses at most this much of the count, and a large run file isn't rewritten after every model call
+USAGE_SAVE_INTERVAL = 5.0
+
+
+def carried_usage(data: dict[str, Any]) -> dict[str, Any]:
+    """A run's saved totals: {"cost", "input_tokens", "output_tokens"}, zero for what wasn't saved."""
+    saved = data.get("usage")
+    usage: dict[str, Any] = saved if isinstance(saved, dict) else {}
+    return {"cost": float(usage.get("cost") or data.get("cost") or 0.0),
+            "input_tokens": int(usage.get("input_tokens") or 0), "output_tokens": int(usage.get("output_tokens") or 0)}
+
+
+def _record_usage(record: Any, progress: dict[str, Any], last_save: list[float]) -> None:
+    """Add one model call to the run's saved totals, saving the file at most every USAGE_SAVE_INTERVAL."""
+    with record._lock:
+        usage = record.data.get("usage")
+        if not isinstance(usage, dict):
+            usage = record.data["usage"] = carried_usage(record.data)
+        usage["cost"] = round(float(usage.get("cost") or 0) + float(progress.get("cost") or 0), 6)
+        usage["input_tokens"] = int(usage.get("input_tokens") or 0) + int(progress.get("input_tokens") or 0)
+        usage["output_tokens"] = int(usage.get("output_tokens") or 0) + int(progress.get("output_tokens") or 0)
+    if time.monotonic() - last_save[0] >= USAGE_SAVE_INTERVAL:
+        last_save[0] = time.monotonic()
+        try:
+            record.save()
+        except OSError:
+            pass
+
+
 @dataclass
 class Event:
     """One value travelling through the deployment, from the node it started at."""
@@ -356,6 +386,12 @@ class Deployment:
         event = event or Event(record.data["node"], reply_to=reply_to)
         event.id, event.origin, event.record, event.reply_to = record.id, record.data["node"], record, reply_to
         record.set(status="running", pid=os.getpid(), error=None)
+        # What the run spent before, for the chat to show the whole run's totals (a run saved before 0.41.1 has only
+        # its cost, or nothing when it never stopped cleanly: then the count starts again). The cost itself needn't
+        # be carried: the flow's checkpoints bring back what its finished steps spent.
+        usage = carried_usage(record.data)
+        if on_event is not None and any(usage.values()):
+            on_event({"event": "usage_carried", **usage})
         return self.push(record.data["node"], record.data["text"], record.data.get("session_id"), on_event, event,
                          reply_to=reply_to)
 
@@ -384,9 +420,13 @@ class Deployment:
             from modulus.core.telemetry import RunTrace
             traced = RunTrace(self.telemetry, self.name, event.id, text, session_id)
 
+        last_usage_save = [time.monotonic()]
+
         def track(progress: dict[str, Any]) -> None:
             if traced is not None:
                 traced.on_event(progress)
+            if progress.get("event") == "turn_done" and event.record is not None:
+                _record_usage(event.record, progress, last_usage_save)
             if progress.get("event") == "step":
                 event.step = progress.get("step")
                 if event.record is not None and not progress.get("depth"):

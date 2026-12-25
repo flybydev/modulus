@@ -104,7 +104,8 @@ A node fails when its model or service can't be reached, its function raises, an
 [node.fetch]
 type = "http"
 url = "https://api.example.com/weather?city={input|url}"
-timeout = 10          # seconds the node may take (default: no limit, 30s for an HTTP request)
+timeout = 10          # seconds the node may take, not counting time spent waiting for your answers
+                      # (default: no limit, 30s for an HTTP request)
 retries = 2           # run it again up to twice...
 retry_delay = 1       # ...waiting 1s, then 2s (doubling each time)
 on_error = "apology"  # then send the error to this node, or "@exit" to answer with the error

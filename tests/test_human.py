@@ -54,6 +54,20 @@ def test_a_tool_inside_a_step_with_a_timeout_can_still_ask():
     assert agent.last_tool_calls[0].result == "kept it"
 
 
+def test_a_slow_answer_does_not_time_out_the_agent_or_its_step():
+    import time
+
+    agent = Agent("a", TimedLLM(tool_call("dangerous"), "done"), tools={"dangerous": Function("dangerous", dangerous)})
+    config = FlowConfig("f", steps={"a": StepConfig("a", agent="a", timeout=0.3)})
+
+    def slow(question, choices):
+        time.sleep(0.6)
+        return "yes"
+    with asking(slow):
+        assert Flow(config, {"a": agent}).run("go").output == "done"
+    assert agent.last_tool_calls[0].result == "deleted"
+
+
 def test_the_terminal_chat_asks_and_passes_the_answer_back(monkeypatch):
     agent = Agent("a", ScriptedLLM(tool_call("dangerous"), "All gone"), tools={"dangerous": Function("dangerous", dangerous)})
     parser = TomlParser()

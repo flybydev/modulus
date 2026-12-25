@@ -28,6 +28,7 @@ timeouts (they run with a copy of the context), and not into other requests.
 """
 import contextvars
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Protocol
@@ -196,6 +197,42 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
             wait_key = waiter(question, norm_choices)
         raise Waiting(wait_key, question, norm_choices)
     raise NoOneToAsk()
+
+
+class PausableClock:
+    """
+    Seconds since it started, not counting the time `ask_user` spent waiting for the person: a step's
+    `timeout` limits the work, not how long someone takes to answer (register it with `pause_on_ask`).
+    """
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._start = time.monotonic()
+        self._count = 0
+        self._since = 0.0
+        self._waited = 0.0
+
+    def pause(self) -> None:
+        with self._lock:
+            if self._count == 0:
+                self._since = time.monotonic()
+            self._count += 1
+
+    def resume(self) -> None:
+        with self._lock:
+            if self._count > 0:
+                self._count -= 1
+                if self._count == 0:
+                    self._waited += time.monotonic() - self._since
+
+    @property
+    def waited(self) -> float:
+        """Seconds spent waiting for answers so far."""
+        with self._lock:
+            return self._waited + (time.monotonic() - self._since if self._count else 0.0)
+
+    def elapsed(self) -> float:
+        return time.monotonic() - self._start - self.waited
 
 
 @contextmanager

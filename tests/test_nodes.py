@@ -659,3 +659,28 @@ def test_downstream_sinks_stops_at_reply_nodes(tmp_path):
     assert [s.name for s in dep._downstream_sinks("api")] == ["sb"]
     dep.push("src", "hi")
     assert dep.node_types.get("sink_b").module().CALLS == []
+
+
+def test_waiting_for_the_persons_answer_does_not_count_against_a_nodes_timeout(tmp_path, monkeypatch):
+    from modulus.core.resources.human import asking
+
+    types = project(tmp_path, monkeypatch)
+    (tmp_path / "functions").mkdir()
+    # A merge that asks "commit these files too?" and is answered after its step's time is up
+    (tmp_path / "functions/merge.py").write_text(
+        "import time\nfrom modulus.core.resources.human import ask_user\n\n"
+        "def merge(text):\n    time.sleep(0.05)\n    return 'merged: ' + ask_user('Commit them too?', ['yes', 'no'])\n")
+    flow = Flow(FlowConfig("f", steps={"merge": node("merge", "function", function="functions/merge.merge", timeout=0.3)}),
+                {}, types, tmp_path)
+
+    def slow_answer(question, choices):
+        time.sleep(0.6)
+        return "yes"
+    with asking(slow_answer):
+        assert flow.run("x").output == "merged: yes"
+    # The work itself is still timed
+    (tmp_path / "functions/slow.py").write_text("import time\n\ndef wait(text):\n    time.sleep(1)\n    return text\n")
+    slow = Flow(FlowConfig("f", steps={"wait": node("wait", "function", function="functions/slow.wait", timeout=0.3)}),
+                {}, types, tmp_path)
+    with asking(slow_answer), pytest.raises(FlowError, match="timed out after 0.3s"):
+        slow.run("x")
