@@ -167,7 +167,8 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
             except Exception as exc:
                 problem = f"the check couldn't run: {exc}"
             if problem:
-                return None, f"without your uncommitted files it fails: {problem}"
+                # Said as what was seen, not as a cause: the copy also lacks what the checkout's tools rely on
+                return None, f"a check failed on the change applied without your uncommitted files: {problem}"
         return tip, None
     finally:
         git("worktree", "remove", "--force", path)

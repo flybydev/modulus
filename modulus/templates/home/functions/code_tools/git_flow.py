@@ -128,6 +128,15 @@ def _find_tool(name: str) -> str | None:
     return name if shutil.which(name) else None
 
 
+def _venv_python(tool: str) -> str | None:
+    """The Python next to a tool found in a virtualenv (.venv/bin/pyright -> .venv/bin/python), or None."""
+    path = Path(shlex.split(tool)[0]) if tool else None
+    if path is None or not path.is_absolute():
+        return None
+    python = path.parent / "python"
+    return str(python) if python.is_file() and os.access(python, os.X_OK) else None
+
+
 def _parse_configured_checks(raw) -> list[str] | None:
     """Parse CHECK_COMMANDS (list or string) into a list of commands, or None if unset."""
     if raw is None:
@@ -205,7 +214,10 @@ def check_commands() -> tuple[list[str], list[str]]:
     if (root / "pyrightconfig.json").is_file() or "[tool.pyright]" in pyproject:
         tool = _find_tool("pyright")
         if tool:
-            commands.append(tool)
+            # Told which Python to read packages from: run in a copy of the tree (the merge's re-check), it finds no
+            # virtualenv of its own, and every third-party import reads as unresolved
+            python = _venv_python(tool)
+            commands.append(f"{tool} --pythonpath {shlex.quote(python)}" if python else tool)
         else:
             notes.append("pyright not installed (skipped)")
 

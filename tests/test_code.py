@@ -508,6 +508,23 @@ def test_static_check_missing_tool_is_skipped_with_note(code_flow, repo, monkeyp
     assert "nonexistent_linter_xyz not installed (skipped)" in check_step["output"]
 
 
+def test_pyright_from_a_virtualenv_is_told_its_python(repo, monkeypatch):
+    # The merge's re-check runs in a copy of the tree in a temporary folder: without the interpreter, pyright finds
+    # no virtualenv there and every third-party import reads as unresolved
+    monkeypatch.delenv("CODE_CHECK_COMMANDS", raising=False)
+    (repo / "pyrightconfig.json").write_text("{}")
+    bin_dir = repo / ".venv/bin"
+    bin_dir.mkdir(parents=True)
+    for name in ("pyright", "python"):
+        (bin_dir / name).write_text("#!/bin/sh\n")
+        (bin_dir / name).chmod(0o755)
+    from code_tools import git_flow
+
+    commands, _ = git_flow.check_commands()
+    [pyright] = [c for c in commands if "pyright" in c]
+    assert pyright == f"{bin_dir / 'pyright'} --pythonpath {bin_dir / 'python'}"
+
+
 def test_npx_static_check_commands_are_safe():
     from code_tools.shell import command_is_safe
     assert command_is_safe("npx tsc --noEmit")
