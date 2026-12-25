@@ -1219,15 +1219,22 @@ def _known() -> set[str]:
 def check(text: str, ctx) -> str:
     """The check step (see _check); what it found is kept for the answer's evidence (see _evidence)."""
     reported = _check(text, ctx)
+    _record_evidence(reported)
+    return reported
+
+
+def _record_evidence(reported: str) -> None:
+    """Keep a passing check's command and result for the answer, with the files it was about (checked_state)."""
     try:
         data = json.loads(reported)
     except ValueError:
-        return reported
+        return
     if isinstance(data, dict) and data.get("passed"):
         what = data.get("summary") or ""
-        _baseline.setdefault(workspace(), {})["evidence"] = (f"`{data['command']}`: {what}" if data.get("command")
-                                                             else what)
-    return reported
+        base = _baseline.setdefault(workspace(), {})
+        base["evidence"] = f"`{data['command']}`: {what}" if data.get("command") else what
+        # A result from before a later change isn't shown as this change's (see _evidence)
+        base["evidence_state"] = base.get("checked_state")
 
 
 def _evidence(since: str) -> str:
@@ -1236,8 +1243,9 @@ def _evidence(since: str) -> str:
     file with its added and removed lines, from git rather than from what the agent said it did.
     """
     lines = []
-    checked = _baseline.get(workspace(), {}).get("evidence")
-    if checked:
+    base = _baseline.get(workspace(), {})
+    checked = base.get("evidence")
+    if checked and base.get("evidence_state") == base.get("checked_state"):
         lines.append(f"Checked: {checked}")
     stats = _run(["git", "diff", "--numstat", f"{since}..HEAD"], 30)[1].splitlines()
     files = []

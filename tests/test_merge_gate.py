@@ -10,6 +10,7 @@ branch was checked in exactly that tree, and on the merged result when the origi
 These are acceptance tests for the merge gate: the flow runs with worktree isolation against a real
 git repository, with scripted models.
 """
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -632,3 +633,16 @@ def test_the_answer_ends_with_what_was_checked_and_changed(gated, repo):
     assert "Checked:" in out and "passed" in out.split("Checked:", 1)[1].splitlines()[0]
     changed = out.split("Changed:", 1)[1].splitlines()[0]
     assert "pkg/calc.py (+1 -1)" in changed
+
+
+def test_the_checked_line_is_only_a_result_about_the_merged_files(gated, monkeypatch, tmp_path):
+    from code_tools import git_flow
+
+    monkeypatch.setattr(git_flow, "workspace", lambda: tmp_path)
+    monkeypatch.setattr(git_flow, "_run", lambda args, timeout: (0, ""))
+    git_flow._baseline[tmp_path] = {"checked_state": "a"}
+    git_flow._record_evidence(json.dumps({"passed": True, "command": "pytest", "summary": "1 failed, 1672 passed"}))
+    assert git_flow._evidence("main") == "Checked: `pytest`: 1 failed, 1672 passed"
+    # The files changed after that check and the checks that followed didn't record a result: it isn't this change's
+    git_flow._baseline[tmp_path]["checked_state"] = "b"
+    assert git_flow._evidence("main") == ""
