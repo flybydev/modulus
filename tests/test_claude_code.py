@@ -407,3 +407,19 @@ def test_a_long_tool_result_keeps_its_start_and_end_so_claude_code_shows_it_inli
     assert len(fitted) < MAX_RESULT_CHARS + 500 and fitted.startswith("start") and fitted.endswith("END")
     assert "characters cut from the middle" in fitted and "offset and limit" in fitted
     assert _fit("short") == "short"
+
+
+def test_only_the_part_of_the_system_prompt_that_stays_the_same_is_claude_codes_system_prompt(fake_claude):
+    """It comes first in every request: the workspace's state in it would make every request miss the prompt cache."""
+    from modulus.core.resources.llm.messages import SYSTEM_BOUNDARY
+
+    llm, runs = fake_claude([{"answer": "one"}], [{"answer": "two"}])
+    first = llm.chat([Message(role="user", content="first")], system="Be brief." + SYSTEM_BOUNDARY + "Branch: a, 1 file changed")
+    llm.chat([Message(role="user", content="first"), first.to_message(), Message(role="user", content="second")],
+             system="Be brief." + SYSTEM_BOUNDARY + "Branch: a, 2 files changed")
+    one, two = runs()
+    prompts = [run["args"][run["args"].index("--system-prompt") + 1] for run in (one, two)]
+    assert prompts == ["Be brief.", "Be brief."]
+    # What changes goes with the request, before it
+    assert one["prompt"].startswith("Branch: a, 1 file changed") and one["prompt"].endswith("first")
+    assert two["prompt"].startswith("Branch: a, 2 files changed") and two["prompt"].endswith("second")

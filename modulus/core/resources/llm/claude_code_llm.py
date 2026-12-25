@@ -42,7 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from modulus.core.resources.llm.llm import LLM, ToolSpec
-from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall, join_system
+from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall, split_system
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 
 MCP_NAME = "modulus"
@@ -353,8 +353,15 @@ class ClaudeCodeLLM(LLM):
         else:
             request.session = str(uuid.uuid4())
             args += ["--session-id", request.session]
-        if system:
-            args += ["--system-prompt", join_system(system) or ""]
+        # Only the part of the system prompt that stays the same goes in as Claude Code's system prompt: it comes
+        # first in every request, so a part that changes (the workspace's state, the date) would make the whole
+        # request miss the prompt cache, the resumed session's history included. The changing part goes with the
+        # new message instead, which is sent uncached anyway
+        static, dynamic = split_system(system)
+        if static:
+            args += ["--system-prompt", static]
+        if dynamic.strip():
+            prompt = f"{dynamic.strip()}\n\n{prompt}"
         if self.params.get("effort"):
             args += ["--effort", str(self.params["effort"])]
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(TOOL_TIMEOUT_MS)}
