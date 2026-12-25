@@ -76,7 +76,8 @@ Every setting command shows its current value without one, and takes `default` t
 | `/btw` | Ask a quick side question in the background, without interrupting or adding to this conversation. |
 | `/hooks` | List lifecycle hooks (`hooks.toml` and `.modulus/hooks.toml`), where each comes from and whether it's approved. |
 | `/profile` | List the `[profile.<name>]` blocks in `modulus.toml`, or switch to one (`/profile <name>`, `/profile default`); refused while a task is running. |
-| `/restart` | Start this chat again on the installed Modulus, keeping the conversation and its tasks' sessions: after `modulus update` in another terminal, the line under the prompt says a newer version is installed (checked twice a minute). Refused while a task is running. `modulus send <session> /restart` does it from a script once the chat is idle. |
+| `/update` | Update Modulus and start this chat again on the new version, keeping the conversation and its tasks' sessions: the chat closes, `modulus update` runs (the package, then the home project's files), and the same command starts again with `--resume`. The line under the prompt says when a newer version is on PyPI. Refused while a task is running. |
+| `/restart` | Start this chat again on the installed Modulus, keeping the conversation: after `modulus update` in another terminal (the line under the prompt says a newer version is installed, checked twice a minute), or to load changes to Modulus itself in a checkout. Refused while a task is running. `modulus send <session> /update` or `/restart` does it from a script once the chat is idle. |
 | `/help`, `/quit` | |
 
 ### Tasks
@@ -86,7 +87,7 @@ A terminal chat can hold several tasks at once. Every task is identical: each ha
 - **Start a task:** `/parallel <prompt>` starts a new task right away with that prompt; `/task new [title]` opens an idle task ready for your next message.
 - **Switch tasks:** press `Alt+Left` or `Alt+Right`, press `Down` to highlight a task in the task list then `Enter` to focus it, or run `/task <n>` (or `/parallel #n`).
 - **Approvals and follow-ups:** when a tool asks a question or waits for approval in any task, switch to that task and answer as usual; typing while a task is running queues follow-ups for that task.
-- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/diff`, `/context`, `/undo`, `/rewind`, `/resume`, `/image`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/watchers`, `/help`, `/restart` and `/quit` apply to the whole chat.
+- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/diff`, `/context`, `/undo`, `/rewind`, `/resume`, `/image`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/watchers`, `/help`, `/update`, `/restart` and `/quit` apply to the whole chat.
 - **Resume:** `--resume` and `--continue` bring back every task from the session, with its transcript and any unfinished runs.
 
 ### What the chat shows

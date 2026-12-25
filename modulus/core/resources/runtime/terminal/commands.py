@@ -46,6 +46,8 @@ class CommandsMixin(ChatHost):
 
     # Set by /restart: the command line that starts this chat again once it has closed (see restart_argv)
     restart_argv: list[str] | None = None
+    # Set by /update: upgrade Modulus (as `modulus update` does) before starting again
+    update_first = False
 
     def handle(self, text: str, task: Any = None) -> bool:
         """Run a message or a /command. Returns False to quit."""
@@ -60,14 +62,17 @@ class CommandsMixin(ChatHost):
             command = text.split()[0].lower()
             if command in ("/quit", "/exit", "/q"):
                 return False
-            if command == "/restart":
+            if command in ("/restart", "/update"):
                 busy = [t.id for t in self.tasks.tasks.values() if t.activity is not None]
                 if busy:
-                    self.console.print(Text(f"  Task {', '.join(f'#{n}' for n in busy)} is running: /restart once it's "
-                                            "done, or stop it first", style="yellow"))
+                    self.console.print(Text(f"  Task {', '.join(f'#{n}' for n in busy)} is running: {command} once "
+                                            "it's done, or stop it first", style="yellow"))
                     return True
                 self.restart_argv = restart_argv(self.session_id)
-                self.console.print(Text("  Restarting, keeping this conversation...", style="dim"))
+                self.update_first = command == "/update"
+                self.console.print(Text("  Updating Modulus, then restarting with this conversation..."
+                                        if self.update_first else "  Restarting, keeping this conversation...",
+                                        style="dim"))
                 return False
             if command == "/help":
                 for name, what in [*HELP, *settings_commands.help_rows(self)]:

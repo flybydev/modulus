@@ -137,8 +137,8 @@ def notice() -> str | None:
     if not latest or not current or _key(latest) <= _key(current):
         return None
     if checkout is not None:
-        return f"Update available: {latest} (this checkout has {current}): git pull in {checkout}"
-    return f"Update available: {latest} (you have {current}): pip install -U {PACKAGE}"
+        return f"Update available: {latest} (this checkout has {current}): /update pulls it (git pull in {checkout})"
+    return f"Update available: {latest} (you have {current}): /update installs it and restarts, keeping the conversation"
 
 
 def upgrade_command() -> tuple[list[str] | None, str]:

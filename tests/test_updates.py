@@ -23,7 +23,8 @@ def _setup(tmp_path, monkeypatch, latest, current, checkout=None):
 
 def test_a_newer_release_says_how_to_update(tmp_path, monkeypatch):
     _setup(tmp_path, monkeypatch, "0.34.0", "0.33.0")
-    assert updates.notice() == "Update available: 0.34.0 (you have 0.33.0): pip install -U flyby-modulus"
+    assert updates.notice() == ("Update available: 0.34.0 (you have 0.33.0): /update installs it and restarts, "
+                                "keeping the conversation")
 
 
 def test_a_checkout_is_told_to_pull(tmp_path, monkeypatch):

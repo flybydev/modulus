@@ -481,6 +481,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     signal.signal(signal.SIGTERM, interrupt)
 
     restart: list[str] | None = None
+    update_first = False
     try:
         if terminals:
             from modulus.core.resources.runtime.terminal import TerminalChat
@@ -491,14 +492,20 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
                                 headless=headless)
             chat.run()
             restart = chat.restart_argv
+            update_first = chat.update_first
         else:
             runner.wait()
     except KeyboardInterrupt:
         print("Shutting down...")
     finally:
         runner.stop()
+    if restart and update_first:
+        # /update: what `modulus update` does (the package, then the new version updates the home project's files)
+        from modulus.cli.commands.update import update
+        if not update():
+            print("  The update didn't finish: starting again on the version that's installed")
     if restart:
-        # /restart: the same command in the folder it was started in, now on the installed Modulus
+        # /restart and /update: the same command in the folder it was started in, now on the installed Modulus
         os.chdir(os.environ.get("MODULUS_CWD") or os.getcwd())
         os.execv(restart[0], restart)
     return True

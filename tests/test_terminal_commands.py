@@ -857,4 +857,8 @@ def test_restart_starts_the_same_chat_again_with_its_conversation():
     assert "Task #2 is running" in buf.getvalue()
     del chat.tasks.tasks[2]
     assert chat.handle("/restart") is False
-    assert chat.restart_argv is not None and chat.restart_argv[-2:] == ["--resume", "sess1"]
+    assert chat.restart_argv is not None and chat.restart_argv[-2:] == ["--resume", "sess1"] and not chat.update_first
+    # /update: the same, after updating
+    chat, buf = _chat()
+    assert chat.handle("/update") is False and chat.update_first and chat.restart_argv[-2:] == ["--resume", "sess1"]
+    assert "Updating Modulus" in buf.getvalue()

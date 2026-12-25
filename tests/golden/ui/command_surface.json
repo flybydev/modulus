@@ -1338,8 +1338,12 @@
       "help": "this list"
     },
     {
+      "command": "/update",
+      "help": "update Modulus and start this chat again on the new version, keeping the conversation"
+    },
+    {
       "command": "/restart",
-      "help": "start this chat again on the installed Modulus, keeping the conversation (after an update)"
+      "help": "start this chat again on the installed Modulus, keeping the conversation"
     },
     {
       "command": "/quit",
