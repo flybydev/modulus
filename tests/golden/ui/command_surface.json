@@ -1289,6 +1289,10 @@
       "help": "this list"
     },
     {
+      "command": "/restart",
+      "help": "start this chat again on the installed Modulus, keeping the conversation (after an update)"
+    },
+    {
       "command": "/quit",
       "help": "leave (or Ctrl+D)"
     }

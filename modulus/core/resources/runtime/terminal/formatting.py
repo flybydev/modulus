@@ -85,6 +85,7 @@ HELP = [
     ("/undo", "take back the focused task's last request: agents forget it, and files it changed are put back (when the deployment can)"),
     ("/image", "attach the clipboard image or /image <path>; Ctrl+V pastes it"),
     ("/help", "this list"),
+    ("/restart", "start this chat again on the installed Modulus, keeping the conversation (after an update)"),
     ("/quit", "leave (or Ctrl+D)"),
 ]
 # Commands the running flow adds (its setting commands, see settings_commands.flow_commands), for completion

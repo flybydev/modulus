@@ -841,3 +841,20 @@ def test_review_with_a_number_still_sets_the_threshold(monkeypatch):
     chat.handle("/review 200")
     chat.handle("/review")
     assert called == [("set", ["200"]), "review"]
+
+
+def test_restart_starts_the_same_chat_again_with_its_conversation():
+    from modulus.core.resources.runtime.terminal.commands import restart_argv
+
+    argv = restart_argv("9384db9ebeed", ["/usr/bin/python3", "--resume", "old", "-m", "hi", "-c", "--profile", "local"])
+    assert argv[-4:] == ["--profile", "local", "--resume", "9384db9ebeed"] and "hi" not in argv and "old" not in argv
+    assert restart_argv(None, ["x", "run", "code"])[-3:] == ["run", "code", "--continue"]
+
+    chat, buf = _chat()
+    busy = SimpleNamespace(id=2, activity=object())
+    chat.tasks.tasks[2] = busy
+    assert chat.handle("/restart") is True and chat.restart_argv is None
+    assert "Task #2 is running" in buf.getvalue()
+    del chat.tasks.tasks[2]
+    assert chat.handle("/restart") is False
+    assert chat.restart_argv is not None and chat.restart_argv[-2:] == ["--resume", "sess1"]

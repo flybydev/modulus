@@ -17,6 +17,8 @@ def _setup(tmp_path, monkeypatch, latest, current, checkout=None):
     cache.parent.mkdir(parents=True)
     cache.write_text(json.dumps({"checked": 0, "latest": latest}))
     monkeypatch.setattr(updates, "installed", lambda: (current, checkout))
+    # This process started on `current`
+    monkeypatch.setattr(updates, "_running", [])
 
 
 def test_a_newer_release_says_how_to_update(tmp_path, monkeypatch):
@@ -121,3 +123,16 @@ def test_version_option_prints_the_version_without_touching_a_project(tmp_path, 
     assert "(editable, /src/modulus)" in CliRunner().invoke(cli_main.app, ["--version"]).output
     # The eager option answers before the home project would be created
     assert not (tmp_path / "home").exists()
+
+
+def test_a_newer_version_installed_while_the_chat_runs_offers_a_restart(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch, "0.41.1", "0.41.1")
+    assert updates.running() == "0.41.1" and updates.notice() is None
+    # modulus update, in another terminal
+    monkeypatch.setattr(updates, "installed", lambda: ("0.42.0", None))
+    assert updates.running() == "0.41.1"
+    assert updates.notice() == ("Modulus 0.42.0 is installed (this session runs 0.41.1): /restart to use it, "
+                                "keeping the conversation")
+    # Said even with the PyPI check off: it's about this machine, not PyPI
+    monkeypatch.setenv("MODULUS_UPDATE_CHECK", "off")
+    assert "/restart" in updates.notice()

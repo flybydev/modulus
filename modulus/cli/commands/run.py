@@ -480,20 +480,27 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, interrupt)
 
+    restart: list[str] | None = None
     try:
         if terminals:
             from modulus.core.resources.runtime.terminal import TerminalChat
             name, node = terminals[0]
             if len(terminals) > 1:
                 print(f"{Fore.YELLOW}Several flows have a terminal chat; chatting with {name}.{Style.RESET_ALL}")
-            TerminalChat(runner.lives[name], node, session_id=session_id, first_message=message,
-                         headless=headless).run()
+            chat = TerminalChat(runner.lives[name], node, session_id=session_id, first_message=message,
+                                headless=headless)
+            chat.run()
+            restart = chat.restart_argv
         else:
             runner.wait()
     except KeyboardInterrupt:
         print("Shutting down...")
     finally:
         runner.stop()
+    if restart:
+        # /restart: the same command in the folder it was started in, now on the installed Modulus
+        os.chdir(os.environ.get("MODULUS_CWD") or os.getcwd())
+        os.execv(restart[0], restart)
     return True
 
 

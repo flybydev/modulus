@@ -44,6 +44,9 @@ class CommandsMixin(ChatHost):
             return _TaskConsole(self, target)
         return self.console
 
+    # Set by /restart: the command line that starts this chat again once it has closed (see restart_argv)
+    restart_argv: list[str] | None = None
+
     def handle(self, text: str, task: Any = None) -> bool:
         """Run a message or a /command. Returns False to quit."""
         if not text:
@@ -56,6 +59,15 @@ class CommandsMixin(ChatHost):
         if text.startswith("/"):
             command = text.split()[0].lower()
             if command in ("/quit", "/exit", "/q"):
+                return False
+            if command == "/restart":
+                busy = [t.id for t in self.tasks.tasks.values() if t.activity is not None]
+                if busy:
+                    self.console.print(Text(f"  Task {', '.join(f'#{n}' for n in busy)} is running: /restart once it's "
+                                            "done, or stop it first", style="yellow"))
+                    return True
+                self.restart_argv = restart_argv(self.session_id)
+                self.console.print(Text("  Restarting, keeping this conversation...", style="dim"))
                 return False
             if command == "/help":
                 for name, what in [*HELP, *settings_commands.help_rows(self)]:
@@ -970,3 +982,27 @@ class CommandsMixin(ChatHost):
                                         (f"  ({st['route']['how']})", "dim")), 2))
         elif st.get("next"):
             out.print(pad(Text("⎿  → " + ", ".join(st["next"]), style="dim"), 2))
+
+
+def restart_argv(session_id: str | None, argv: list[str] | None = None) -> list[str]:
+    """
+    The command line that starts this chat again with its conversation: the same command, without what only made
+    sense once (-c, --resume, -m and their values), and with --resume of this session.
+    """
+    import sys
+    argv = list(sys.argv if argv is None else argv)
+    program = argv[0] if argv else ""
+    start = [os.path.abspath(program)] if os.path.basename(program) == "modulus" and os.path.isfile(program) else \
+        [sys.executable, "-m", "modulus.main"]
+    rest, skip = [], False
+    for arg in argv[1:]:
+        if skip:
+            skip = False
+            continue
+        if arg in ("--resume", "-r", "--message", "-m"):
+            skip = True
+            continue
+        if arg in ("--continue", "-c") or arg.startswith(("--resume=", "--message=")):
+            continue
+        rest.append(arg)
+    return start + rest + (["--resume", session_id] if session_id else ["--continue"])

@@ -487,7 +487,9 @@ class ModulusTerminalApp(App[bool]):
         # "Update available" under the prompt: from the last answer PyPI gave, asked again at most once a day
         from modulus.core import updates
 
+        updates.running()
         self._update_notice = updates.notice()
+        self._notice_checked = time.monotonic()
         updates.check_in_background(then=lambda: setattr(self, "_update_notice", updates.notice()))
         self.chat._restore_tasks()
         self._start_session_bus()
@@ -1061,6 +1063,11 @@ class ModulusTerminalApp(App[bool]):
 
     def _tick(self) -> None:
         chat = self.chat
+        # A newer Modulus installed while this chat runs (modulus update elsewhere) shows as /restart, checked twice a minute
+        if time.monotonic() - getattr(self, "_notice_checked", 0.0) > 30:
+            from modulus.core import updates
+            self._notice_checked = time.monotonic()
+            self._update_notice = updates.notice()
         act = chat.tasks.current.activity
         if act is not None:
             chat._drain_immediate_commands(act)

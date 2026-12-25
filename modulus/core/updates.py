@@ -112,12 +112,28 @@ def check_in_background(then: Callable[[], None] | None = None) -> None:
     threading.Thread(target=work, name="modulus-update-check", daemon=True).start()
 
 
+_running: list[str | None] = []
+
+
+def running() -> str | None:
+    """The version this process started with: the first answer of installed(), which later reflects an update."""
+    if not _running:
+        _running.append(installed()[0])
+    return _running[0]
+
+
 def notice() -> str | None:
-    """`Update available: 0.34.0 (you have 0.33.0): pip install -U flyby-modulus`, or None."""
+    """
+    `Update available: 0.34.0 (you have 0.33.0): pip install -U flyby-modulus`, or, once a newer version was
+    installed while this process ran, that /restart uses it; or None.
+    """
+    started = running()
+    current, checkout = installed()
+    if current and started and _key(current) > _key(started):
+        return f"Modulus {current} is installed (this session runs {started}): /restart to use it, keeping the conversation"
     if not enabled():
         return None
     latest = latest_known()
-    current, checkout = installed()
     if not latest or not current or _key(latest) <= _key(current):
         return None
     if checkout is not None:
