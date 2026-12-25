@@ -15,7 +15,7 @@ from rich.console import Console
 
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.human import asking
-from modulus.core.resources.llm.claude_code_llm import ClaudeCodeLLM, _prompt, _the_server
+from modulus.core.resources.llm.claude_code_llm import MAX_RESULT_CHARS, ClaudeCodeLLM, _fit, _prompt, _the_server
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 from modulus.core.resources.tool import Function
@@ -275,3 +275,12 @@ def test_a_missing_claude_says_how_to_install_it(tmp_path):
         provider.program()
     assert "claude /login" in provider.sign_in_hint()
     assert not Path(tmp_path / "nowhere").exists()
+
+
+def test_a_long_tool_result_keeps_its_start_and_end_so_claude_code_shows_it_inline():
+    # Claude Code saves a longer one to a file its model can't read here, and the model calls the tool again
+    text = "start\n" + "x" * 100_000 + "\nEND"
+    fitted = _fit(text)
+    assert len(fitted) < MAX_RESULT_CHARS + 500 and fitted.startswith("start") and fitted.endswith("END")
+    assert "characters cut from the middle" in fitted and "offset and limit" in fitted
+    assert _fit("short") == "short"

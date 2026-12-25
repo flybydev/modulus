@@ -50,6 +50,11 @@ REAP_EVERY = 30
 # The init event's apiKeySource when no API key is used: the login pays
 NO_KEY = ("none", "oauth")
 FREE = {"input": 0.0, "output": 0.0, "cached_input": 0.0, "cache_write": 0.0}
+# Claude Code saves a tool result longer than about 50,000 characters to a file and shows the model only its start,
+# expecting it to read the file with its own tools, which are turned off here: the model then calls the tool again,
+# and again. Longer results keep their start and end, and say how to get the rest (measured 2026-12-25: 45 KB came
+# inline, 50 KB was saved)
+MAX_RESULT_CHARS = 40_000
 SIGN_IN = re.compile(r"/login|invalid api key|oauth token|authentication_error|not logged in|"
                      r"credentials? (?:have |has )?expired|please log ?in", re.IGNORECASE)
 
@@ -219,7 +224,7 @@ class _Server:
             with request.lock:
                 request.waiting.pop(call_id, None)
             text, is_error = (box + ["", False])[:2] if box else ("", False)
-            return {"result": {"content": [{"type": "text", "text": text}], "isError": bool(is_error)}}
+            return {"result": {"content": [{"type": "text", "text": _fit(str(text))}], "isError": bool(is_error)}}
         if method == "ping":
             return {"result": {}}
         return {"error": {"code": -32601, "message": f"unknown method {method}"}}
@@ -421,6 +426,17 @@ def _read_events(request: _Request) -> None:
     # All of stderr first: an early exit's reason (a refused sign-in) is read from it
     reader.join(timeout=10)
     request.events.put(None)
+
+
+def _fit(text: str) -> str:
+    """A tool result short enough for Claude Code to show the model whole: the start and the end of a longer one."""
+    if len(text) <= MAX_RESULT_CHARS:
+        return text
+    keep = MAX_RESULT_CHARS // 2
+    cut = len(text) - 2 * keep
+    return (f"{text[:keep]}\n\n[... {cut} characters cut from the middle: the result is longer than can be shown at once. "
+            f"Don't call the tool again the same way; ask for less (read_file with offset and limit, a narrower "
+            f"search or path)]\n\n{text[-keep:]}")
 
 
 def _text_of(message: dict[str, Any]) -> str:
