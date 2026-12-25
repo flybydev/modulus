@@ -943,3 +943,21 @@ def test_settings_that_stop_a_restarted_chat_from_starting_are_dropped(capsys, r
     settings.set_var("PROVIDER", "nonsense")
     assert run_cmd.start_flows(SimpleNamespace(start=start), ["app"]) == ["app"]
     assert settings.all_vars() == {} and "settings" in capsys.readouterr().out
+
+
+def test_the_terminal_is_put_back_before_a_restart_starts_the_new_chat():
+    """/restart and /update replace the process: the keyboard protocol and modes the chat turned on are turned off."""
+    import io
+
+    from modulus.cli.commands.run import TERMINAL_RESET, reset_terminal
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+    out = Tty()
+    reset_terminal(out)
+    assert out.getvalue() == TERMINAL_RESET and "\x1b[<99u" in TERMINAL_RESET and "\x1b[?1049l" in TERMINAL_RESET
+    # Not a terminal (piped): nothing is written
+    piped = io.StringIO()
+    reset_terminal(piped)
+    assert piped.getvalue() == ""

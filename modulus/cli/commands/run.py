@@ -375,6 +375,26 @@ def setup_if_needed(setup: bool, interactive: bool) -> bool:
     return True
 
 
+# What a full-screen chat may leave on, turned off before /restart or /update starts the new process: seen
+# 2026-12-25, the terminal still had the kitty keyboard protocol on after /update, so it sent Enter as ESC [13u, which
+# the new chat read as Escape and the text "[13u". Also mouse and focus reports, bracketed paste, in-band resize
+# reports and the alternate screen; the new chat turns on what it uses
+TERMINAL_RESET = ("\x1b[<99u"
+                  "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1015l\x1b[?1004l"
+                  "\x1b[?2004l\x1b[?2048l\x1b[?1049l\x1b[?25h")
+
+
+def reset_terminal(stream: Any = None) -> None:
+    """Put the terminal back as a shell expects it before another program takes it over (see TERMINAL_RESET)."""
+    stream = stream or sys.stdout
+    try:
+        if stream.isatty():
+            stream.write(TERMINAL_RESET)
+            stream.flush()
+    except (OSError, ValueError):
+        pass
+
+
 def take_restart_settings() -> dict[str, Any]:
     """What the chat this one replaces left in RESTART_ENV ({} otherwise), taken out so commands run here don't get it."""
     try:
@@ -550,6 +570,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         # /restart and /update: the same command in the folder it was started in, now on the installed Modulus
         os.chdir(os.environ.get("MODULUS_CWD") or os.getcwd())
         os.environ[RESTART_ENV] = json.dumps(keep, default=str)
+        reset_terminal()
         os.execv(restart[0], restart)
     return True
 
