@@ -46,6 +46,16 @@ def _snapshot_working_tree(repo_root: str) -> str:
         "GIT_COMMITTER_EMAIL": os.environ.get("GIT_COMMITTER_EMAIL", "modulus@local"),
     }
     try:
+        # Start from the real index: in an empty one every file is untracked, so `add -A` would drop the tracked files
+        # an ignore rule covers (.modulus/skills/ when .modulus/ is excluded). copy2 keeps the index's time, which git
+        # compares with the files' times to notice edits made just after it was written.
+        index = subprocess.run(["git", "-C", repo_root, "rev-parse", "--git-path", "index"],
+                               capture_output=True, text=True, timeout=60)
+        if index.returncode != 0:
+            raise RuntimeError(f"couldn't find the git index: {index.stderr.strip() or index.stdout.strip()}")
+        real_idx = Path(repo_root) / index.stdout.strip()
+        if real_idx.is_file():
+            shutil.copy2(real_idx, tmp_idx)
         add = subprocess.run(["git", "-C", repo_root, "add", "-A"], capture_output=True, text=True, env=env, timeout=60)
         if add.returncode != 0:
             raise RuntimeError(f"couldn't snapshot working tree: {add.stderr.strip() or add.stdout.strip()}")

@@ -23,6 +23,7 @@ from modulus.core.project import load_project
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking
 from modulus.core.runs import RunStore
+from modulus.core.worktree import _snapshot_working_tree
 from tests.fakes import LLMResponse, ScriptedLLM, tool_call
 
 BIG = "".join(f"def f{n}():\n    return {n}\n\n\n" for n in range(20))
@@ -373,6 +374,35 @@ def test_uncommitted_files_are_in_the_worktree_and_announced(gated, repo):
     assert seen == ["x = 1\n"]
     assert (repo / "wip.py").read_text() == "x = 1\n"
     assert _flow_branches(repo) == []
+
+
+def test_the_snapshot_keeps_tracked_files_git_ignores_but_not_untracked_ones(repo):
+    skill, edited, removed = (f".modulus/skills/{name}/SKILL.md" for name in ("x", "edited", "removed"))
+    for name in (skill, edited, removed):
+        _commit_on_origin(repo, name, "as committed\n", f"Add {name}")
+    # As rewind.py does, to keep the runtime state out of `git status`: it covers the tracked skills too
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text(".modulus/\n")
+    (repo / ".modulus/runs").mkdir()
+    (repo / ".modulus/runs/r.json").write_text("{}")
+    (repo / edited).write_text("edited, not committed\n")
+    (repo / removed).unlink()
+    (repo / "wip.py").write_text("x = 1\n")
+    # Tracked since `git add -f`, though no commit has it yet
+    (repo / ".modulus/staged.md").write_text("staged\n")
+    _git(repo, "add", "-f", ".modulus/staged.md")
+    before = _git(repo, "status", "--porcelain")
+
+    snapshot = _snapshot_working_tree(str(repo))
+
+    files = _git(repo, "ls-tree", "-r", "--name-only", snapshot).splitlines()
+    assert [f for f in files if f.startswith(".modulus/")] == [edited, skill, ".modulus/staged.md"]
+    assert "wip.py" in files
+    assert _git(repo, "show", f"{snapshot}:{skill}") == "as committed"
+    assert _git(repo, "show", f"{snapshot}:{edited}") == "edited, not committed"
+    # The person's own index is as it was
+    assert _git(repo, "status", "--porcelain") == before
 
 
 def test_uncommitted_files_alone_are_not_taken_for_this_requests_change(gated, repo):
