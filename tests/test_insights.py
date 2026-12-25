@@ -175,6 +175,26 @@ def test_where_the_time_went_counts_model_calls_tool_kinds_and_waiting_for_the_p
     assert report.seconds == {}
 
 
+def test_how_long_requests_took_to_start_is_shown_by_route():
+    def run(route, first, own, worktree, **more):
+        steps = [{"step": "rules", "output": "{}"}, {"step": "triage", "turns": [{"at": 1000 + first}]},
+                 {"step": "route", "output": json.dumps({"route": route})},
+                 {"step": route, "turns": [{"at": 1000 + own}, {"at": 1000 + own + 30}]}]
+        return {"started": 1000.0, "worktree_seconds": {"total": worktree, "tidy": 0.1, "snapshot": 0.05},
+                "trace": [{"node": "chat@flow", "steps": [{"step": "coding", "trace": steps}]}], **more}
+
+    report = Report()
+    report.add_runs([run("ask", 0.5, 2.0, 0.4), run("ask", 0.7, 3.0, 0.6), run("ask", 9.0, 20.0, 0.5),
+                     run("quick", 1.0, 4.0, 0.25),
+                     run("ask", 5.0, 5.0, 5.0, worktree_seconds=None),   # from before the worktree was timed
+                     {"started": 1000.0, "worktree_seconds": {"total": 1.0}, "trace": [{"step": "x", "turns": []}]}])
+    startup = report.to_dict()["startup"]
+    assert startup["ask"] == {"runs": 3, "first_model_call": 0.7, "route_agent": 3.0, "worktree": 0.5, "tidy": 0.1,
+                              "snapshot": 0.05}
+    assert startup["quick"]["runs"] == 1 and startup["quick"]["route_agent"] == 4.0
+    assert "How long requests took to start, by route" in report.summary()
+
+
 def test_a_tool_calls_time_and_its_wait_for_the_person_are_recorded():
     from modulus.core.resources.agent import Agent
     from modulus.core.resources.human import ask_user, asking

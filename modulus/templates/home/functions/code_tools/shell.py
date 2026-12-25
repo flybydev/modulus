@@ -44,6 +44,7 @@ from code_tools.state import (
 from modulus.core.resources.human import NoOneToAsk
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.tool import function
+from modulus.core.worktree import in_read_only_checkout
 
 if TYPE_CHECKING:
     from modulus.core.resources.llm.llm import LLM
@@ -152,7 +153,8 @@ REMOTE_READS = {
     # Only printing lines (sed -n '10,20p' file): a script can also write files and run commands
     "sed": lambda a: len(a) > 1 and a[0] == "-n" and bool(re.fullmatch(r"(\d+|\$)?(,(\d+|\$))?p", a[1]))
         and not any(x.startswith("-") for x in a[2:]),
-    "git": lambda a: _git_safe(a) and not any(x.startswith("--o") or x.startswith("--ext-diff") for x in a),
+    # --output and grep's --open-files-in-pager, however shortened
+    "git": lambda a: _git_safe(a) and not any(x.startswith(("--o", "--ext-diff")) and x != "--oneline" for x in a),
 }
 
 
@@ -212,6 +214,26 @@ def _remote_segments(command: str) -> list[list[str]] | None:
     if cleaned is None or "`" in cleaned or "$(" in cleaned:
         return None
     return _segments(cleaned, files=False)
+
+
+def _only_reads(command: str) -> bool:
+    """
+    Whether a command changes nothing here whatever has been approved: every part of it is in REMOTE_READS, by its
+    plain name (a path could be a script of the repository's), with no substitution and no redirect to a file.
+    """
+    segments = _remote_segments(command)
+    for tokens in segments or []:
+        program, args = _program(tokens)
+        if program is None or not any(token == program for token in tokens[:len(tokens) - len(args)]):
+            return False
+        rule = REMOTE_READS.get(program, False)
+        if rule is False or (rule is not None and not rule(args)):
+            return False
+        # grep -O runs a program on what it finds, `remote -v update` fetches, and `reflog expire` deletes entries
+        if program == "git" and (any(a.startswith("-O") for a in args) or (args[0] == "remote" and len(args) > 2)
+                                 or (args[0] == "reflog" and args[1:2] not in ([], ["show"]))):
+            return False
+    return bool(segments)
 
 
 def _ssh_keys(args: list[str], allow: list[str]) -> list[str] | None:
@@ -1408,7 +1430,14 @@ def run_command(command: Annotated[str, "The command line"],
     workaround = workaround_reason(command, background)
     if workaround:
         raise ValueError(f"not run: {workaround}")
-    if not command_is_safe(command):
+    read_only = in_read_only_checkout()
+    if read_only:
+        # No worktree keeps this from the person's files, so no approval, saved rule or sandbox makes it run
+        if not _only_reads(command):
+            raise ValueError("not run: this request works in the person's own checkout, where only commands that read "
+                             "run (ls, grep, git log, ...: no tests, scripts, substitutions or redirects). Answer "
+                             "from reading, or say that running it takes sending the request again with @quick")
+    elif not command_is_safe(command):
         refused = _sandbox_or_approve(command)
         if refused:
             raise ValueError(refused)
@@ -1416,7 +1445,8 @@ def run_command(command: Annotated[str, "The command line"],
     if background:
         return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown)
     seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
-    scanned = rewind.before_command()
+    # Nothing it does needs undoing, and what the person saves meanwhile isn't this request's
+    scanned = None if read_only else rewind.before_command()
     try:
         use_sandbox = sandbox_on()
         code, output = run_process(command, workspace(), seconds, _stop_flag(), sandbox=use_sandbox,

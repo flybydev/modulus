@@ -36,7 +36,8 @@ NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 CONDITION_OPS = ("==", "!=", ">", ">=", "<", "<=", "contains", "in", "exists")
 CONDITION_KEYS = {"contains", "regex", "json", "op", "value", "function", "not"}
 # Settings every step has, whatever its type; the rest of a step's keys belong to its type
-STEP_SETTINGS = {"type", "agent", "flow", "next", "routes", "retries", "retry_delay", "timeout", "on_error", "lock", "lock_ttl"}
+STEP_SETTINGS = {"type", "agent", "flow", "next", "routes", "retries", "retry_delay", "timeout", "on_error", "lock", "lock_ttl",
+                 "isolation"}
 
 # The named blocks an agent file can hold besides its [agent] table. Their names are local to the file.
 AGENT_SECTIONS = ("provider", "llm", "embedding", "memory", "tool")
@@ -325,6 +326,10 @@ class TomlParser:
         lock_ttl = block.get("lock_ttl")
         if lock_ttl is not None and (isinstance(lock_ttl, bool) or not isinstance(lock_ttl, (int, float))):
             raise ValueError(f"{owner} has invalid 'lock_ttl': expected a positive number of seconds")
+        isolation = block.get("isolation")
+        if isolation is not None and isolation != "none":
+            raise ValueError(f"{owner} has invalid 'isolation': expected 'none' (a node that only reads, so it doesn't "
+                             f"need the flow's worktree)")
 
         return StepConfig(
             name=name,
@@ -340,6 +345,7 @@ class TomlParser:
             on_error=on_error,
             lock=lock,
             lock_ttl=float(lock_ttl) if lock_ttl is not None else 600.0,
+            isolation=isolation,
         )
 
     def parse_flow_text(self, name: str, text: str, path: str = "flow") -> FlowConfig:

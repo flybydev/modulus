@@ -648,6 +648,16 @@ def test_flow_isolation_worktree_parsing():
         parser.parse_flow_text("f", '[flow]\nisolation = "invalid"\n[node.a]\nagent = "a"')
 
 
+def test_a_node_can_say_it_does_not_need_the_flows_worktree():
+    parser = TomlParser()
+    cfg = parser.parse_flow_text("f", '[flow]\nisolation = "worktree"\n[node.a]\nagent = "a"\nisolation = "none"\n'
+                                      '[node.b]\nagent = "a"')
+    assert cfg.steps["a"].isolation == "none" and cfg.steps["b"].isolation is None
+    assert "isolation" not in cfg.steps["a"].params
+    with pytest.raises(ValueError, match="node.a has invalid 'isolation'"):
+        parser.parse_flow_text("f", '[node.a]\nagent = "a"\nisolation = "worktree"')
+
+
 def test_flow_isolation_worktree_runs_in_separate_worktree(tmp_path, monkeypatch):
     import subprocess
     from pathlib import Path

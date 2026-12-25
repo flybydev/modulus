@@ -19,6 +19,7 @@ import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import build_flows
+from modulus.core.insights import Report, load_runs
 from modulus.core.project import load_project
 from modulus.core.resources.agent import WORKSPACE_OVERRIDE
 from modulus.core.resources.human import asking
@@ -323,6 +324,113 @@ def test_a_question_changes_nothing_and_leaves_no_branch(gated, repo):
     assert flow.run("where is add?", session_id="s").output == "It's in pkg/calc.py:1"
     assert _git(repo, "rev-parse", "HEAD") == before
     assert _flow_branches(repo) == []
+
+
+def test_a_run_records_how_long_its_worktree_took_for_insights(gated, repo, tmp_path):
+    script, _ = gated
+    (repo / "draft.txt").write_text("mine\n")   # uncommitted, so there is a snapshot to time
+    store = RunStore(tmp_path / "runs", "code")
+    for name, reply in (("task", {"code": ["Nothing to change"]}), ("ask", {"code_ask": ["It's in pkg/calc.py:1"]})):
+        flow = script(code_triage=['{"route": "%s", "confidence": 0.95, "reason": "x"}' % name], **reply)  # noqa: UP031
+        record = store.create(name, "chat", "look at add", name)
+        result = flow.run("look at add", session_id=name, checkpoint=record.checkpoint("coding"))
+        record.finish(result.output, 0.0, result.trace)
+    took = store.get("task").data["worktree_seconds"]
+    assert took["snapshot"] > 0 and took["tidy"] > 0 and took["total"] >= took["snapshot"] + took["tidy"] - 0.002
+    report = Report()
+    report.add_runs(load_runs(tmp_path / "runs"))
+    [task], [ask] = report.startup["task"], report.startup["ask"]
+    assert task["worktree"] == took["total"] and 0 < task["first_model_call"] <= task["route_agent"]
+    # A question has no worktree to wait for, and still counts
+    assert ask["worktree"] == 0.0 and ask["route_agent"] > 0
+
+
+# ----------------------------
+# Questions are answered in the person's checkout, read-only
+# ----------------------------
+
+def test_a_question_is_answered_in_the_checkout_without_a_worktree(gated, repo, tmp_path, monkeypatch):
+    script, _ = gated
+    monkeypatch.setenv("MODULUS_CWD", str(repo / "pkg"))   # it works from the root, wherever it was started
+    seen = []
+
+    def look(reply):
+        def answer():
+            seen.append((Path(WORKSPACE_OVERRIDE.get()).resolve(), _flow_branches(repo)))
+            return reply
+        return answer
+    flow = script(code_triage=[look('{"route": "ask", "confidence": 0.95, "reason": "question"}')],
+                  code_ask=[look("It's in pkg/calc.py:1")])
+    record = RunStore(tmp_path, "code").create("r1", "chat", "where is add?", "s")
+    assert flow.run("where is add?", session_id="s", checkpoint=record.checkpoint("coding")).output
+    assert seen == [(repo.resolve(), [])] * 2
+    assert "worktree" not in record.data and "kept_branch" not in record.data
+
+
+@pytest.mark.parametrize("route,agent", [("quick", "code_quick"), ("task", "code")])
+def test_a_route_that_can_change_files_still_runs_in_its_own_worktree(gated, repo, route, agent):
+    script, _ = gated
+    seen = []
+
+    def look():
+        seen.append((Path(WORKSPACE_OVERRIDE.get()).resolve() != repo.resolve(), len(_flow_branches(repo))))
+        return "Nothing to change"
+    script(**{agent: [look]}).run(f"@{route} look", session_id="s")
+    assert seen == [(True, 1)]
+    assert _flow_branches(repo) == []
+
+
+def test_only_nodes_that_cannot_edit_do_without_the_worktree(_template_home):
+    project = load_project(_template_home)
+    steps = project.flows["coding"].steps
+    without = {name for name, step in steps.items() if step.isolation == "none"}
+    assert without == {"rules", "triage", "route", "ask"}
+    # What could change files, except run_command, which only reads there. A new tool has to be added here on purpose
+    reads = {"read_file", "outline", "definition", "references", "list_files", "search", "run_command",
+             "read_crash_log", "notes", "read_process", "stop_process", "list_processes"}
+    for name in without:
+        if steps[name].agent:
+            assert set(project.agents[steps[name].agent]["agent"].tools) <= reads, name
+
+
+def test_a_question_cannot_change_the_checkout_whatever_was_approved(gated, repo, monkeypatch):
+    script, _ = gated
+    monkeypatch.setenv("CODE_APPROVALS", "allow")
+    asked = []
+    commands = ["touch made.txt", "echo x > made.txt", "python -m pytest -q", "git log --oneline -1"]
+    flow = script(code_ask=[*[tool_call("run_command", command=c) for c in commands], "Done"])
+    with asking(lambda q, c: asked.append(q) or "yes"):
+        result = flow.run("@ask change something", session_id="s")
+    calls = [c for step in result.trace for c in step.get("tool_calls") or []]
+    assert [c["is_error"] for c in calls] == [True, True, True, False]
+    assert "the person's own checkout" in calls[0]["result"]
+    assert asked == [] and _git(repo, "status", "--porcelain") == ""
+
+
+def test_a_deny_rule_still_stops_a_reading_command_in_a_question(gated, repo):
+    script, _ = gated
+    Path("permissions.toml").write_text('deny = ["git log*"]\n')   # the home project's: the fixture works from it
+    commands = ["git log -1", "git status && git log -1", "git status"]
+    flow = script(code_ask=[*[tool_call("run_command", command=c) for c in commands], "Done"])
+    result = flow.run("@ask what changed?", session_id="s")
+    calls = [c for step in result.trace for c in step.get("tool_calls") or []]
+    assert [c["is_error"] for c in calls] == [True, True, False]
+    assert all("deny = 'git log*'" in c["result"] for c in calls[:2])
+
+
+def test_a_question_after_unmerged_work_sees_it_and_keeps_it(gated, repo, tmp_path):
+    script, _ = gated
+    store = RunStore(tmp_path, "code")
+    _request(script(code=FAILING_ROUNDS), store, "r1", "@task add a test")
+    [branch] = _flow_branches(repo)
+    seen = []
+
+    def look():
+        seen.append((Path(WORKSPACE_OVERRIDE.get()) / "tests" / "test_x.py").is_file())
+        return "You added a test"
+    _request(script(code_ask=[look]), store, "r2", "@ask what did you change?")
+    assert seen == [True] and _flow_branches(repo) == [branch]
+    assert store.get("r2").data["kept_branch"]["branch"] == branch
 
 
 # ----------------------------

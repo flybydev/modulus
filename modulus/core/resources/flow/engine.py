@@ -34,7 +34,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,7 +57,7 @@ from modulus.core.resources.flow.graph import (
 )
 from modulus.core.resources.flow.routing import pick_route, route_prompt
 from modulus.core.resources.human import PausableClock, Waiting, asking_as, pause_on_ask, replaying
-from modulus.core.worktree import _flow_worktree, in_flow_worktree
+from modulus.core.worktree import _flow_worktree, _read_only_checkout, in_flow_worktree
 
 MAX_STEP_RUNS = 200
 # Steps that may run at the same time in one flow
@@ -197,10 +197,11 @@ class Flow:
         def _execute() -> FlowResult:
             # A flow run as a node gets a worktree too, unless the flow running it already works in one
             if self.config.isolation == "worktree" and (depth == 0 or workspace is not None or not in_flow_worktree()):
-                with _flow_worktree(self.name, checkpoint=checkpoint, on_event=on_event):
+                with ExitStack() as workspaces:
+                    isolate = self._isolation(workspaces, checkpoint, on_event)
                     return self._run_impl(input_text, session_id=session_id, query=query,
                                           on_event=on_event, cancel=cancel, depth=depth,
-                                          checkpoint=checkpoint, budget=budget, max_cost=max_cost)
+                                          checkpoint=checkpoint, budget=budget, max_cost=max_cost, isolate=isolate)
             return self._run_impl(input_text, session_id=session_id, query=query,
                                   on_event=on_event, cancel=cancel, depth=depth,
                                   checkpoint=checkpoint, budget=budget, max_cost=max_cost)
@@ -214,10 +215,29 @@ class Flow:
                 WORKSPACE_OVERRIDE.reset(tok)
         return _execute()
 
+    def _isolation(self, workspaces: ExitStack, checkpoint, on_event) -> Callable[[], None] | None:
+        """
+        Start an isolated run in its worktree, or, when some steps don't need one (isolation = "none"), in the
+        person's checkout, read-only: then this returns what makes the worktree, to call before the first step that
+        needs it. A run that has a worktree already (it's resumed, or carries on from work its session's last
+        request left unmerged) starts in that one, so every step sees that work and the record keeps it.
+        """
+        def enter() -> None:
+            workspaces.close()
+            workspaces.enter_context(_flow_worktree(self.name, checkpoint=checkpoint, on_event=on_event))
+
+        has_one = checkpoint is not None and checkpoint.record.data.get("worktree")
+        if has_one or all(step.isolation != "none" for step in self.config.steps.values()):
+            enter()
+            return None
+        workspaces.enter_context(_read_only_checkout(checkpoint))
+        return enter
+
     def _run_impl(self, input_text: str, session_id: str | None = None, query: str | None = None,
                   on_event: Callable[[dict[str, Any]], None] | None = None,
                   cancel: threading.Event | None = None, depth: int = 0, checkpoint=None,
-                  budget: Budget | None = None, max_cost: float | None = None) -> FlowResult:
+                  budget: Budget | None = None, max_cost: float | None = None,
+                  isolate: Callable[[], None] | None = None) -> FlowResult:
         query = query if query is not None else input_text
         limit = self.config.params.get("max_cost") if max_cost is None else max_cost
         budget = Budget(limit, budget, owner=f"the flow {self.name}")
@@ -505,6 +525,9 @@ class Flow:
                                 self.name, None, trace, stopped=True)
             batch = self._ready(pending) if parallel else [self._next_ready(pending)]
             batch = batch[:MAX_STEP_RUNS - steps_run]
+            if isolate is not None and any(self.config.steps[name].isolation != "none" for name in batch):
+                isolate()
+                isolate = None
             active = set(pending) | set(batch)
             inboxes = [(name, pending.pop(name)) for name in batch]
             for name, inbox in inboxes:

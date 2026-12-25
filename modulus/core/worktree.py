@@ -389,6 +389,37 @@ _IN_FLOW_WORKTREE: ContextVar[bool] = ContextVar("modulus_in_flow_worktree", def
 _FLOW_RUN: ContextVar[Any] = ContextVar("modulus_flow_run", default=None)
 
 
+# Set while an isolated flow runs nodes that don't need its worktree (isolation = "none") in the person's checkout
+_READ_ONLY_CHECKOUT: ContextVar[bool] = ContextVar("modulus_read_only_checkout", default=False)
+
+
+def in_read_only_checkout() -> bool:
+    """Whether tools work in the person's own checkout for a flow that isolates its changes, so must not change it."""
+    return _READ_ONLY_CHECKOUT.get()
+
+
+@contextmanager
+def _read_only_checkout(checkpoint=None):
+    """
+    Run the nodes of an isolated flow that don't need its worktree in the person's checkout, read-only. They work
+    from the repository's root, as they would in the worktree, wherever in it Modulus was started.
+    """
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+
+    if checkpoint is not None:
+        # A run that ends without a worktree spent nothing on one; making one replaces this
+        checkpoint.record.data.setdefault("worktree_seconds", {"total": 0.0, "tidy": 0.0, "snapshot": 0.0})
+    base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
+    top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    tok_ws = WORKSPACE_OVERRIDE.set(top.stdout.strip() if top.returncode == 0 else WORKSPACE_OVERRIDE.get())
+    tok_read = _READ_ONLY_CHECKOUT.set(True)
+    try:
+        yield
+    finally:
+        _READ_ONLY_CHECKOUT.reset(tok_read)
+        WORKSPACE_OVERRIDE.reset(tok_ws)
+
+
 def in_flow_worktree() -> bool:
     """Whether the current run is already inside a flow's worktree (see _flow_worktree)."""
     return _IN_FLOW_WORKTREE.get()
@@ -547,7 +578,12 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
 
     `on_event` is told, as "warning" events, when the run starts on a kept branch and when the worktree includes
     the person's uncommitted files.
+
+    The run's record keeps how long its first worktree took to be ready (`worktree_seconds`: the total, and in it
+    tidying up after earlier flows and the snapshot), for `modulus insights`.
     """
+    started = time.monotonic()
+    took = {"tidy": 0.0, "snapshot": 0.0}
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
     repo_root = None
@@ -606,11 +642,14 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         orig_br = subprocess.run(["git", "-C", repo_root, "rev-parse", "--abbrev-ref", "HEAD"],
                                  capture_output=True, text=True)
         origin_branch = orig_br.stdout.strip() if orig_br.returncode == 0 else "HEAD"
+        tidying = time.monotonic()
         tidy_flow_branches(repo_root, origin_branch)
+        took["tidy"] = time.monotonic() - tidying
         safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", flow_name).strip("-") or "flow"
         branch = f"modulus/{safe_name}-{secrets.token_hex(4)}"
         wt_dir = tempfile.mkdtemp(prefix=f"modulus-flow-{safe_name}-")
         start = "HEAD"
+        snapshotting = time.monotonic()
         snapshot_of = uncommitted_files(repo_root)
         if snapshot_of:
             try:
@@ -619,6 +658,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
                 snapshot_of = []
                 print(f"[modulus] warning: couldn't include the uncommitted files in the worktree: {exc}",
                       file=sys.stderr)
+        took["snapshot"] = time.monotonic() - snapshotting
         add = subprocess.run(["git", "-C", repo_root, "worktree", "add", "-b", branch, wt_dir, start],
                              capture_output=True, text=True)
         if add.returncode != 0:
@@ -630,6 +670,10 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         left_in = saved_wt.get("path") if carried and isinstance(saved_wt, dict) else None
         if left_in:
             checkpoint.record.own_worktree(left_in)
+        # The first only: a resumed run's worktree isn't part of how long the request took to start
+        if not (checkpoint.record.data.get("worktree_seconds") or {}).get("total"):
+            took["total"] = time.monotonic() - started
+            checkpoint.record.data["worktree_seconds"] = {k: round(v, 3) for k, v in took.items()}
         checkpoint.record.set(worktree={
             "path": wt_dir,
             "branch": branch,

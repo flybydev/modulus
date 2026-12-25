@@ -94,6 +94,8 @@ class StepConfig:
     on_error: str | None = None
     lock: str | None = None
     lock_ttl: float = 600.0
+    # "none": in a flow with isolation = "worktree", this step only reads, so it doesn't need the worktree
+    isolation: str | None = None
 
     def __post_init__(self):
         self.next = [EdgeConfig(e) if isinstance(e, str) else e for e in self.next]

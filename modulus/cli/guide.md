@@ -93,6 +93,7 @@ Things that surprise supervisors:
 - The coding flow (`modulus`, `modulus run code`) works in a temporary git worktree on its own branch
   (`modulus/coding-<id>`), not in the folder it was started in; the agent merges the branch back when
   it's done. A file it writes mid-task is in the worktree, not the repository's folder, until then.
+  Questions (`@ask`) are answered in the folder itself, read-only.
   The worktree starts from the last commit: a `warning` names uncommitted files it doesn't have. Unmerged
   work stays on its branch, and the conversation's next request carries on from it.
 - At a budget cap, or when the tests still fail after the last round of fixing, it asks how to go on

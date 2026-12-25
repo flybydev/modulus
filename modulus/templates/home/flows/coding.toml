@@ -6,13 +6,15 @@ max_rounds = 3
 on_max_rounds = "give_up"
 # The most one request may cost, in dollars, across every agent in it
 max_cost = 5.0
-# Run each flow in its own git branch/worktree so concurrent runs don't collide
+# Run each flow in its own git branch/worktree so concurrent runs don't collide. It's made when the first node that
+# can change files is reached: the ones with isolation = "none" only read, in your checkout, so a question starts sooner
 isolation = "worktree"
 
 # A leading @ask, @quick or @task (@deep) picks the route without asking a model
 [node.rules]
 type = "function"
 function = "functions/code.route_rules"
+isolation = "none"
 next = [
     { to = "triage", if = { json = "route", value = "triage" } },
     { to = "route", else = true },
@@ -21,6 +23,7 @@ next = [
 # A cheap model picks the route: JSON with the route and how sure it is
 [node.triage]
 agent = "code_triage"
+isolation = "none"
 retries = 1
 next = ["route"]
 # If it fails anyway, the lead agent takes the request
@@ -31,14 +34,17 @@ on_error = "route"
 [node.route]
 type = "function"
 function = "functions/code.route"
+isolation = "none"
 next = [
     { to = "ask", if = { json = "route", value = "ask" } },
     { to = "baseline", else = true },
 ]
 
-# Questions: answered without changing anything
+# Questions: answered without changing anything. Its agent has no tools that edit, and run_command runs only what
+# reads while there's no worktree
 [node.ask]
 agent = "code_ask"
+isolation = "none"
 
 # Before a change: a snapshot of the files as they are, so only failures the change causes count
 [node.baseline]

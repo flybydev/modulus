@@ -85,6 +85,27 @@ def test_which_commands_run_without_asking(command, safe):
     assert code("command_is_safe")(command) is safe
 
 
+@pytest.mark.parametrize("command, reads", [
+    ("git log --oneline -5 && git status", True), ("grep -rn add pkg | head -3", True), ("sed -n '1,5p' a.py", True),
+    ("ls missing 2> /dev/null", True), ("git remote -v", True), ("git reflog", True),
+    # Allowed without asking in a worktree, where what they write can't touch the person's files
+    ("python -m pytest -q", False), ("ruff check --fix", False), ("npm test", False), ("go fmt ./...", False),
+    ("echo x > a.py", False), ("sort -o a.py a.py", False), ("sed 's/a/b/w a.py' b.py", False),
+    ("git diff --output=a.py", False), ("cat $(ls)", False),
+    ("find . -name '*.py'", True), ("find . -fprintf a.py x", False), ("find . -fprint0 a.py", False),
+    ("find . -delete", False), ("find . -exec rm {} +", False), ("uniq -c a.py", False), ("sort a.py | uniq -c", True),
+    ("uniq a.py b.py", False), ("tree -L 2", True), ("tree -o a.py", False), ("rg add pkg", True),
+    ("rg --pre ./x add", False), ("rg --pre=./x add", False),
+    # Programs that only look like ones that read
+    ("./ls", False), ("X=./ls; $X", False), ("git grep -Orm add", False), ("git remote -v update", False),
+    ("git reflog expire --all", False), ("git commit -m x", False), ("", False),
+])
+def test_which_commands_only_read(repo, command, reads):
+    code("run_command")   # loads code_tools
+    from code_tools.shell import _only_reads
+    assert _only_reads(command) is reads
+
+
 @pytest.mark.parametrize("command", [
     "F=$(git diff --name-only | grep py); ruff check $F",
     "F=`git diff --name-only | grep py`; ruff check $F",

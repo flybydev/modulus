@@ -21,6 +21,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 # Where a command word can start: the beginning, after a separator, or inside a quoted remote command
@@ -149,6 +150,8 @@ class Report:
     # Where the time went, from run traces (0.42 and later): seconds in model calls, in each kind of tool call,
     # and waiting for the person's answers
     seconds: dict[str, float] = field(default_factory=dict)
+    # How long requests took to start, by the route they took (see _startup): one entry per run
+    startup: dict[str, list[dict[str, float]]] = field(default_factory=dict)
     tools: Counter = field(default_factory=Counter)
     patterns: Counter = field(default_factory=Counter)
     examples: dict[str, str] = field(default_factory=dict)
@@ -211,6 +214,8 @@ class Report:
         """
         for record in records:
             self.runs += 1
+            if (began := _startup(record)) is not None:
+                self.startup.setdefault(began[0], []).append(began[1])
             for step in _steps(record.get("trace")):
                 self._count_cache(step)
                 self._count_time(step)
@@ -234,6 +239,7 @@ class Report:
                 "cache": {m: {"prompt_tokens": p, "cached_tokens": c} for m, (p, c) in self.cache.items()},
                 "cache_misses": {k: {"calls": n, "tokens": t} for k, (n, t) in self.cache_misses.items()},
                 "seconds": {k: round(v, 1) for k, v in self.seconds.items()},
+                "startup": {route: {"runs": len(runs), **_medians(runs)} for route, runs in self.startup.items()},
                 "spend": {kind: {"turns": round(t, 1), "cost": round(c, 4)} for kind, (t, c) in self._spend_order()},
                 "denied": self.denied, "images_read": self.images_read, "tools": dict(self.tools.most_common()),
                 "patterns": dict(self.patterns.most_common()), "per_100_commands": per,
@@ -250,6 +256,16 @@ class Report:
             lines.append(f"Where the time went ({total_s / 60:.0f} minutes; tool calls side by side each count):")
             for kind, secs in sorted(self.seconds.items(), key=lambda item: -item[1]):
                 lines.append(f"  {kind:<26} {100 * secs / total_s if total_s else 0:5.1f}%  {secs / 60:7.1f} min")
+        if self.startup:
+            lines.append("")
+            lines.append("How long requests took to start, by route (medians, in seconds; the worktree is part of the "
+                         "time to the route agent's first model call):")
+            lines.append(f"  {'route':<8} {'runs':>5} {'first model call':>17} {'route agent':>12} {'worktree':>9} "
+                         f"{'tidying':>8} {'snapshot':>9}")
+            for route, runs in sorted(self.startup.items()):
+                m = _medians(runs)
+                lines.append(f"  {route:<8} {len(runs):>5} {m['first_model_call']:>17.2f} {m['route_agent']:>12.2f} "
+                             f"{m['worktree']:>9.2f} {m['tidy']:>8.2f} {m['snapshot']:>9.2f}")
         if self.cache:
             lines.append("")
             lines.append("Prompt cache (the share of prompt tokens read from it, which cost about a tenth):")
@@ -358,6 +374,49 @@ def _arguments(call: dict[str, Any]) -> dict[str, Any]:
         except ValueError:
             return {}
     return arguments if isinstance(arguments, dict) else {}
+
+
+def _startup(record: dict[str, Any]) -> tuple[str, dict[str, float]] | None:
+    """
+    The route a run took and how long it took to start, in seconds from when it was sent: to its first model call (the
+    triage agent's, unless a prefix picked the route), to the first one of the agent the route leads to, and how much
+    of that was making its worktree. None for a run without a route or from before the worktree was timed.
+    """
+    took, started = record.get("worktree_seconds"), record.get("started")
+    steps = _routed(record.get("trace"))
+    if not isinstance(took, dict) or not started or steps is None:
+        return None
+    at = next(i for i, step in enumerate(steps) if step.get("step") == "route")
+    try:
+        route = json.loads(steps[at].get("output") or "")["route"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+    def calls(some: list[dict[str, Any]]) -> list[float]:
+        return [float(t["at"]) - float(started) for step in _steps(some) for t in step["turns"]
+                if isinstance(t, dict) and t.get("at")]
+    every, own = calls(steps), calls(steps[at + 1:])
+    if not own:
+        return None
+    return str(route), {"first_model_call": min(every), "route_agent": min(own),
+                        "worktree": float(took.get("total") or 0), "tidy": float(took.get("tidy") or 0),
+                        "snapshot": float(took.get("snapshot") or 0)}
+
+
+def _routed(trace: Any) -> list[dict[str, Any]] | None:
+    """The steps of the flow in a run's trace that has a step named "route" (the coding flow), or None."""
+    if isinstance(trace, dict):
+        trace = list(trace.values())
+    elif isinstance(trace, list) and any(isinstance(s, dict) and s.get("step") == "route" for s in trace):
+        return [s for s in trace if isinstance(s, dict)]
+    for item in trace if isinstance(trace, list) else []:
+        if isinstance(item, (dict, list)) and (found := _routed(item)) is not None:
+            return found
+    return None
+
+
+def _medians(runs: list[dict[str, float]]) -> dict[str, float]:
+    return {key: round(median(run[key] for run in runs), 3) for key in runs[0]}
 
 
 def _steps(trace: Any) -> list[dict[str, Any]]:

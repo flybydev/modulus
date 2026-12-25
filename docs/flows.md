@@ -62,6 +62,7 @@ The first node gets the request as it is. Every other node gets the request and 
 | `input = "{request}"` | On a flow node: what the inner flow gets, as a template. |
 | `timeout`, `retries`, `retry_delay`, `on_error` | See [when a node fails](#when-a-node-fails). |
 | `lock`, `lock_ttl` | Run the node in one run at a time across the flow's runs. See [locked nodes](#locked-nodes). |
+| `isolation = "none"` | In a flow with `isolation = "worktree"`: this node only reads, so it doesn't need the worktree. The worktree is made just before the first node without this setting; until then nodes work in the person's checkout, where the code agent's `run_command` runs only commands that read. Its other tools aren't restricted, so give such a node an agent that can't edit files. A run that already has a worktree (it was resumed, or carries on from unmerged work) uses it for every node. |
 
 When a loop runs an agent several times, only its final answer is saved to its memory.
 
