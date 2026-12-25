@@ -680,11 +680,16 @@
       }
     },
     {
-      "description": "Run the workspace's tests (the project's test command) and report what passed and failed, compared with before the current change. Skip for documentation-only edits unless asked. To iterate on a small change run only part of the suite (pytest): `changed=true` runs the tests of the files changed so far, `paths` runs the given test files or folders, `keyword` is a -k filter. Without arguments it runs everything: do that once before finishing a code change.",
+      "description": "Run the workspace's tests (the project's test command) and report what passed and failed, compared with before the current change. Skip for documentation-only edits unless asked. To iterate on a small change run only part of the suite (pytest): `changed=true` runs the tests of the files changed so far, `paths` runs the given test files or folders, `keyword` is a -k filter. Without arguments it runs everything: do that once before finishing a code change. To show that a new test fails without your change, pass its file in `paths` with `before_change=true`: it runs as it is now on the code from before the change, and the workspace isn't touched.",
       "name": "run_tests",
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "before_change": {
+            "default": false,
+            "description": "Run the test files in `paths`, as they are now, on the other files as they were when the request started (pytest only)",
+            "type": "boolean"
+          },
           "changed": {
             "default": false,
             "description": "Run the tests belonging to the files changed so far",

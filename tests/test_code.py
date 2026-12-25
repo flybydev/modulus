@@ -851,6 +851,109 @@ def test_run_tests_can_run_part_of_the_suite(repo):
     assert "snapshot" in code("run_tests")(changed=True)
 
 
+def _start_request():
+    from types import SimpleNamespace
+
+    code("baseline")("fix add", SimpleNamespace(outputs={"route": '{"route": "task"}'}, step="baseline"))
+
+
+def test_run_tests_before_change_says_which_new_tests_fail_on_the_old_code(repo):
+    _start_request()
+    fixed = "def add(a, b):\n    return a + b\n"
+    (repo / "pkg/calc.py").write_text(fixed)
+    new_test = ("from pkg.calc import add\n\n\ndef test_adds():\n    assert add(2, 3) == 5\n\n\n"
+                "def test_zero():\n    assert add(0, 0) == 0\n")
+    (repo / "tests/test_new.py").write_text(new_test)
+    assert "2 passed" in code("run_tests")(paths=["tests/test_new.py"])
+
+    before = code("run_tests")(paths=["tests/test_new.py"], before_change=True)
+    assert "1 failed, 1 passed" in before
+    assert "Failing before the change: tests/test_new.py::test_adds\n" in before
+
+    # One test by name, and one that passes either way
+    only = code("run_tests")(paths=["tests/test_new.py::test_zero"], before_change=True)
+    assert "1 passed" in only and "None of these tests fail before the change" in only
+
+    # The workspace keeps the change, and the temporary worktree is gone
+    assert (repo / "pkg/calc.py").read_text() == fixed and (repo / "tests/test_new.py").read_text() == new_test
+    listed = subprocess.run(["git", "worktree", "list"], cwd=repo, capture_output=True, text=True, check=True).stdout
+    assert len(listed.splitlines()) == 1
+
+
+def test_run_tests_before_change_copies_only_the_tests_of_a_folder(repo):
+    _start_request()
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    (repo / "tests/conftest.py").write_text("import pytest\n\n\n@pytest.fixture\ndef five():\n    return 5\n")
+    (repo / "tests/test_new.py").write_text(
+        "from pkg.calc import add\n\n\ndef test_five(five):\n    assert add(2, 3) == five\n")
+
+    # The file alone: the fixture it needs is new too, and the result says so
+    alone = code("run_tests")(paths=["tests/test_new.py"], before_change=True)
+    assert "Changed test support files" in alone and "tests/conftest.py" in alone
+
+    # Every test file under the folder, and none of the changed code beside them
+    whole = code("run_tests")(paths=["."], keyword="five", before_change=True)
+    assert "Failing before the change: tests/test_new.py::test_five\n" in whole
+    assert "fixture 'five' not found" not in whole and "Changed test support files" not in whole
+
+
+def test_run_tests_before_change_tells_a_test_that_cannot_load_from_one_that_fails(repo):
+    _start_request()
+    (repo / "pkg/added.py").write_text("def three():\n    return 3\n")
+    (repo / "tests/test_added.py").write_text(
+        "from pkg.added import three\n\n\ndef test_three():\n    assert three() == 3\n")
+    before = code("run_tests")(paths=["tests/test_added.py"], before_change=True)
+    assert "Couldn't be loaded before the change (see why below): tests/test_added.py\n" in before
+    assert "pkg.added" in before and "Failing before the change" not in before
+
+
+def test_run_tests_before_change_works_in_a_folder_inside_the_repository(repo, monkeypatch):
+    app = repo / "app"
+    (app / "tests").mkdir(parents=True)
+    (app / "pyproject.toml").write_text('[tool.pytest.ini_options]\npythonpath = ["."]\n')
+    (app / "price.py").write_text("def total(a, b):\n    return a - b\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "app"], cwd=repo, check=True)
+    monkeypatch.setenv("CODE_WORKSPACE", str(app))
+    _start_request()
+    (app / "price.py").write_text("def total(a, b):\n    return a + b\n")
+    (app / "tests/test_price.py").write_text(
+        "from price import total\n\n\ndef test_total():\n    assert total(1, 2) == 3\n\n\n"
+        "def test_nothing():\n    assert total(0, 0) == 0\n")
+    before = code("run_tests")(paths=["tests/test_price.py"], before_change=True)
+    assert "Failing before the change: tests/test_price.py::test_total\n" in before and "1 passed" in before
+
+
+def test_run_tests_before_change_names_untracked_files_that_already_have_the_change(repo):
+    (repo / "pkg/draft.py").write_text("def two():\n    return 1\n")
+    (repo / "pkg/untouched.py").write_text("def one():\n    return 1\n")
+    _start_request()
+    (repo / "tests/test_draft.py").write_text(
+        "from pkg.draft import two\nfrom pkg.untouched import one\n\n\ndef test_two():\n    assert two() == one() + 1\n")
+    # Nothing untracked edited yet: the result can be relied on
+    before = code("run_tests")(paths=["tests/test_draft.py"], before_change=True)
+    assert "Failing before the change: tests/test_draft.py::test_two\n" in before
+    assert "Not tracked by git" not in before
+
+    # Git has no copy of the draft from before the edit, so passing proves nothing, and the result says so
+    (repo / "pkg/draft.py").write_text("def two():\n    return 2\n")
+    after = code("run_tests")(paths=["tests/test_draft.py"], before_change=True)
+    assert "1 passed" in after and "None of these tests fail" not in after
+    assert "doesn't show they pass without the change" in after
+    assert "changed during this request, so used here as they are now: pkg/draft.py\n" in after
+
+
+def test_run_tests_before_change_says_what_it_needs(repo):
+    run_tests = code("run_tests")
+    assert "no git snapshot" in run_tests(paths=["tests/test_calc.py"], before_change=True)
+    _start_request()
+    assert "in paths" in run_tests(before_change=True)
+    assert "isn't a test file" in run_tests(paths=["pkg/calc.py"], before_change=True)
+    assert "doesn't exist" in run_tests(paths=["tests/test_gone.py"], before_change=True)
+    with pytest.raises(ValueError, match="outside the workspace"):
+        run_tests(paths=["../outside"], before_change=True)
+
+
 def test_run_tests_handles_slow_marker(repo):
     from types import SimpleNamespace
 

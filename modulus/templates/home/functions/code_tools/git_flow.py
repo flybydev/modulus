@@ -575,8 +575,11 @@ def _drop_flaky(result: dict) -> dict:
     return result
 
 
-def _on_snapshot(command: str) -> dict | None:
-    """Run a test command on the baseline's snapshot in a temporary git worktree (None if it can't be made)."""
+def _on_snapshot(command: str, current: list[str] | None = None) -> dict | None:
+    """
+    Run a test command on the baseline's snapshot in a temporary git worktree (None if it can't be made), with the
+    `current` files (relative to the workspace) as they are now.
+    """
     import tempfile
 
     root = workspace()
@@ -585,13 +588,16 @@ def _on_snapshot(command: str) -> dict | None:
     try:
         if _run(["git", "worktree", "add", "--detach", "--quiet", str(folder), before["snapshot"]], 120)[0] != 0:
             return None
+        # The worktree holds the whole repository: a workspace that's a folder inside it is that folder there too
+        base = folder / _run(["git", "rev-parse", "--show-prefix"], 10)[1].strip()
+        base.mkdir(parents=True, exist_ok=True)
         # Files git doesn't track yet aren't in the snapshot: copy the ones there were before the change
-        for name in before.get("untracked", []):
-            source, target = root / name, folder / name
+        for name in [*before.get("untracked", []), *(current or [])]:
+            source, target = root / name, base / name
             if source.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target)
-        return _run_tests_in(folder, command)
+        return _run_tests_in(base, command)
     finally:
         _run(["git", "worktree", "remove", "--force", str(folder)], 60)
         shutil.rmtree(folder, ignore_errors=True)
@@ -677,14 +683,84 @@ def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
     return "\n".join(lines)
 
 
+def _tests_before_change(paths: list[str], keyword: str) -> str:
+    """Run test files as they are now on the files from before the change: a test of the change should fail there."""
+    command = test_command()
+    if command is None:
+        return "no test command found (set TEST_COMMAND)"
+    if "pytest" not in command:
+        return "before_change needs pytest"
+    root = workspace()
+    before = _baseline.get(root, {})
+    if not before.get("snapshot"):
+        return "can't run tests on the code from before the change: there's no git snapshot from the start of the request"
+    copied: list[str] = []
+    args: list[str] = []
+    for name in paths:
+        # A test's own name can follow its file: tests/test_a.py::test_x
+        file, *test = name.split("::", 1)
+        full = _resolve(file)
+        rel = full.relative_to(root).as_posix()
+        if full.is_dir():
+            listed = _run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", rel], 30)[1]
+            found = [f for f in listed.split("\0") if f and is_test_file(f) and (root / f).is_file()]
+            if not found:
+                return f"no test files in {rel}"
+        elif not full.is_file():
+            return f"{rel} doesn't exist"
+        elif not is_test_file(rel):
+            return f"{rel} isn't a test file: before_change copies only tests, so the code stays as it was before the change"
+        else:
+            found = [rel]
+        copied += [f for f in found if f not in copied]
+        args.append("::".join([rel, *test]))
+    cmd = f"{command} {' '.join(shlex.quote(a) for a in args)}" + (f" -k {shlex.quote(keyword)}" if keyword else "")
+    result = _on_snapshot(cmd, copied)
+    if result is None:
+        return "can't run tests on the code from before the change: git couldn't make a temporary worktree of it"
+    # The snapshot has no copy of a file git didn't track, so one edited since can only be used as it is now
+    edited = [f for f in before.get("untracked", []) if f not in copied and (root / f).is_file()
+              and (root / f).stat().st_mtime > before.get("at", 0)]
+    lines = [f"$ {cmd}  (these tests as they are now, on the code from before the change)", f"Result: {result['summary']}"]
+    if result["code"] == 0 and edited:
+        lines.append("These tests pass here, but that doesn't show they pass without the change: some files may "
+                     "already have it (below).")
+    elif result["code"] == 0:
+        lines.append("None of these tests fail before the change, so they don't show what it fixes or adds.")
+    elif result["code"] == 1 and result["failing"]:
+        lines.append("Failing before the change: " + ", ".join(result["failing"]))
+    elif result["failing"]:
+        lines.append("Couldn't be loaded before the change (see why below): " + ", ".join(result["failing"]))
+    else:
+        lines.append(f"The tests didn't run (exit code {result['code']}), so this shows nothing about the change.")
+    helpers = [f for f in changed_files_since_baseline() or [] if is_test_file(f) and f not in copied
+               and not Path(f).name.startswith("test_") and not Path(f).stem.endswith("_test") and (root / f).is_file()]
+    if helpers:
+        lines.append("Changed test support files, used here as they were before the change (add them to paths if these "
+                     "tests need them): " + ", ".join(helpers[:10]))
+    if edited:
+        lines.append("Not tracked by git and changed during this request, so used here as they are now: "
+                     + ", ".join(edited[:10]))
+    lines.append(result["output"])
+    return "\n".join(lines)
+
+
 @function("Run the workspace's tests (the project's test command) and report what passed and failed, "
           "compared with before the current change. Skip for documentation-only edits unless asked. "
           "To iterate on a small change run only part of the suite (pytest): `changed=true` runs the tests of "
           "the files changed so far, `paths` runs the given test files or folders, `keyword` is a -k filter. "
-          "Without arguments it runs everything: do that once before finishing a code change.")
+          "Without arguments it runs everything: do that once before finishing a code change. "
+          "To show that a new test fails without your change, pass its file in `paths` with `before_change=true`: "
+          "it runs as it is now on the code from before the change, and the workspace isn't touched.")
 def run_tests(paths: Annotated[list[str] | None, "Test files or folders to run (pytest only)"] = None,
               keyword: Annotated[str, "pytest -k expression selecting tests by name"] = "",
-              changed: Annotated[bool, "Run the tests belonging to the files changed so far"] = False) -> str:
+              changed: Annotated[bool, "Run the tests belonging to the files changed so far"] = False,
+              before_change: Annotated[bool, "Run the test files in `paths`, as they are now, on the other files as "
+                                             "they were when the request started (pytest only)"] = False) -> str:
+    if before_change:
+        if changed or not paths:
+            return "before_change needs the test files to run in paths (and not changed)"
+        return _tests_before_change(paths, keyword)
     if paths or keyword or changed:
         return _targeted_tests(paths or [], keyword, changed)
     result = _test_run()
