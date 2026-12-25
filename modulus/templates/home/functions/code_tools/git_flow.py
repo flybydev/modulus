@@ -1275,8 +1275,9 @@ def _check(text: str, ctx) -> str:
     # A resumed run's leftover work, committed when its worktree closed, is part of the change: back in the working
     # tree it is checked as changed (a clean tree would look like nothing changed) and committed with a real message
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH
-    if ORIGIN_BRANCH.get():
-        _unfold_leftovers(ORIGIN_BASE.get() or ORIGIN_BRANCH.get())
+    origin = ORIGIN_BRANCH.get()
+    if origin:
+        _unfold_leftovers(ORIGIN_BASE.get() or origin)
     before = _baseline.get(root, {})
     state = _tree_state()
     changed = _run(["git", "status", "--porcelain"], 30)[1].splitlines() if state else []
