@@ -35,7 +35,7 @@ from modulus.core.resources.human import (
     pause_on_ask,
     steer_requested,
 )
-from modulus.core.resources.llm.llm import LLM
+from modulus.core.resources.llm.llm import CALLER_THREAD, LLM
 from modulus.core.resources.llm.messages import (
     SYSTEM_BOUNDARY,
     Image,
@@ -1200,6 +1200,8 @@ class Agent:
             timer_pause = _TimerPause() if timeout_limit is not None else None
             with pause_on_ask(timer_pause):
                 ctx = contextvars.copy_context()
+            # The call runs in its own thread, but it's made for this one (see CALLER_THREAD)
+            ctx.run(CALLER_THREAD.set, threading.current_thread())
 
             def _worker():
                 try:

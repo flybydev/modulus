@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import contextvars
 import dataclasses
 import threading
 from abc import ABC, abstractmethod
@@ -10,6 +11,16 @@ from collections.abc import Callable
 from modulus.core.resources.llm.messages import LLMResponse, Message
 from modulus.core.resources.provider import Provider
 from modulus.core.resources.tool import ToolSpec
+
+# The thread a model call is made for. The agent loop makes each call from a short-lived thread (so its watchdog can
+# give up on a hung call), and sets this to its own thread: a provider that keeps work running between calls
+# (claude_code, holding Claude Code while the agent runs its tools) must wait for that thread, not the call's.
+CALLER_THREAD: contextvars.ContextVar[threading.Thread | None] = contextvars.ContextVar("llm_caller_thread", default=None)
+
+
+def caller_thread() -> threading.Thread:
+    """The thread the current model call is made for: the agent's, else the current one."""
+    return CALLER_THREAD.get() or threading.current_thread()
 
 
 class LLM(ABC):

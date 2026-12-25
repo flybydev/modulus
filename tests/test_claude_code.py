@@ -197,6 +197,24 @@ def test_a_request_whose_agent_is_gone_is_ended_with_its_process(fake_claude):
     assert not Path(request.workdir).exists()
 
 
+def test_the_reaper_leaves_a_request_whose_agent_is_running_a_tool(fake_claude):
+    # With a stall watchdog, the agent loop makes each model call from a short-lived thread, which is gone by the
+    # time the tools run: a reaper tick during a long tool (tests, an approval) used to end Claude Code mid-call
+    llm, runs = fake_claude([{"call": [{"name": "slow", "arguments": {}}]}, {"answer": "done"}])
+    reaped = []
+
+    def slow() -> str:
+        """A tool that runs past a reaper tick."""
+        server = _the_server()
+        server.reap_once()
+        reaped.append(len(server.requests))
+        return "finished"
+    agent = Agent("a", llm, tools={"slow": Function("slow", slow)})
+    agent.stall_timeout = 60
+    assert agent.message("go") == "done"
+    assert reaped == [1] and len(runs()) == 1 and runs()[0]["results"] == [["finished"]]
+
+
 def test_a_subscription_costs_nothing_and_is_asked_about_once(fake_claude, tmp_path):
     llm, _ = fake_claude([{"answer": "one"}], [{"answer": "two"}], [{"answer": "three"}])
     llm.price = PRICE

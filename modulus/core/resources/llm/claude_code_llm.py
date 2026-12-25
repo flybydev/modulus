@@ -41,7 +41,7 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from modulus.core.resources.llm.llm import LLM, ToolSpec
+from modulus.core.resources.llm.llm import LLM, ToolSpec, caller_thread
 from modulus.core.resources.llm.messages import Image, LLMResponse, Message, ToolCall, split_system
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 
@@ -97,7 +97,7 @@ class _Request:
         self.resumed = False               # it carries on from an earlier request's session
         self.stderr: list[str] = []
         self.touched = time.monotonic()
-        self.owner = threading.current_thread()
+        self.owner = caller_thread()
         self.lock = threading.Lock()
         self.closed = False
         self.workdir = tempfile.mkdtemp(prefix="modulus-claude-code-")
@@ -305,7 +305,7 @@ class ClaudeCodeLLM(LLM):
         request = server.holding(pending) if pending else None
         if request is not None and last is not None:
             request.touched = time.monotonic()
-            request.owner = threading.current_thread()
+            request.owner = caller_thread()
             for result in last.tool_results or []:
                 request.answer(result.tool_call_id, result.content, result.is_error, result.images)
         else:
