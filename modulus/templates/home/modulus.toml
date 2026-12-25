@@ -165,3 +165,13 @@ PROVIDER_STRONG = "anthropic"
 MODEL_CHEAP = "claude-haiku-5-5"
 MODEL_MID = "claude-sonnet-5-5"
 MODEL_STRONG = "claude-opus-5-5"
+
+# Every tier through Claude Code on this machine, signed in with `claude /login` (no API key needed)
+[profile.claude_code]
+PROVIDER = "claude_code"
+PROVIDER_CHEAP = "claude_code"
+PROVIDER_MID = "claude_code"
+PROVIDER_STRONG = "claude_code"
+MODEL_CHEAP = "claude-haiku-5-5"
+MODEL_MID = "claude-sonnet-5-5"
+MODEL_STRONG = "claude-opus-5-5"

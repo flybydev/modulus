@@ -17,10 +17,11 @@ from modulus.core.resources.embedding import (
     OpenAIEmbeddingModel,
     VLLMEmbeddingModel,
 )
-from modulus.core.resources.llm import LLM, VLLMLLM, AnthropicLLM, GeminiLLM, OllamaLLM, OpenAILLM
+from modulus.core.resources.llm import LLM, VLLMLLM, AnthropicLLM, ClaudeCodeLLM, GeminiLLM, OllamaLLM, OpenAILLM
 from modulus.core.resources.provider import (
     AnthropicProvider,
     AnthropicVertexProvider,
+    ClaudeCodeProvider,
     GeminiProvider,
     OllamaProvider,
     OpenAIProvider,
@@ -47,6 +48,8 @@ BACKENDS = {
     "gemini": Backend(GeminiProvider, GeminiLLM, GeminiEmbeddingModel, key_env=("GEMINI_API_KEY", "GOOGLE_API_KEY")),
     "anthropic-vertex": Backend(AnthropicVertexProvider, AnthropicLLM, None, requires_api_key=False),
     "vertex": Backend(VertexProvider, GeminiLLM, GeminiEmbeddingModel, requires_api_key=False),
+    # Claude Code on this machine, signed in with `claude /login` (or ANTHROPIC_API_KEY): no key on the block
+    "claude_code": Backend(ClaudeCodeProvider, ClaudeCodeLLM, None, requires_api_key=False),
     "vllm": Backend(VLLMProvider, VLLMLLM, VLLMEmbeddingModel, requires_api_key=False, key_env=("VLLM_API_KEY",)),
 }
 

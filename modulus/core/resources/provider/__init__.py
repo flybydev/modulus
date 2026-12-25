@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 from .anthropic_provider import AnthropicProvider, AnthropicVertexProvider
+from .claude_code_provider import ClaudeCodeProvider
 from .gemini_provider import GeminiProvider, VertexProvider
 from .ollama_provider import OllamaProvider
 from .openai_provider import OpenAIProvider
@@ -12,6 +13,7 @@ from .vllm_provider import VLLMProvider
 __all__ = [
     "AnthropicProvider",
     "AnthropicVertexProvider",
+    "ClaudeCodeProvider",
     "GeminiProvider",
     "OllamaProvider",
     "OpenAIProvider",
