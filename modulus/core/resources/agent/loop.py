@@ -5,6 +5,7 @@
 import contextvars
 import copy
 import datetime
+import hashlib
 import inspect
 import json
 import re
@@ -336,6 +337,13 @@ class _DeadlineShift:
         if getattr(self._agent, "_deadline", None) is not None and waited > self._shifted:
             self._agent._deadline += waited - self._shifted
         self._shifted = waited
+
+
+def _prompt_key(system: str | None, tool_specs: list[Any]) -> str:
+    """A short key of what comes before the conversation in a model call: the system prompt and the tools."""
+    tools = sorted(json.dumps({"name": t.name, "description": t.description, "parameters": t.parameters},
+                              sort_keys=True, default=str) for t in tool_specs or [])
+    return hashlib.sha256(json.dumps([system or "", tools]).encode()).hexdigest()[:12]
 
 
 def _check_tool_call_results(messages: list[Message]) -> None:
@@ -1207,7 +1215,10 @@ class Agent:
 
         def chat() -> LLMResponse:
             check()
-            turn = {"turn": len(self.last_turns) + 1, "text": "", "calls": []}
+            # `at` (when the call started) and `prompt` (a key of the tools and system prompt it was sent with) let
+            # `modulus insights` tell why a call missed the provider's prompt cache: a long gap, or a changed prefix
+            turn = {"turn": len(self.last_turns) + 1, "text": "", "calls": [], "at": round(time.time(), 3),
+                    "prompt": _prompt_key(system, tool_specs)}
             self.last_turns.append(turn)
             touch(f"llm turn {turn['turn']}")
             emit({"event": "turn", "turn": turn["turn"], "max": max_turns})
@@ -1341,6 +1352,9 @@ class Agent:
             touch("processing")
             if llm is not self.llm:
                 turn["model"] = llm.get_model()
+            asked_for = llm.get_model() if hasattr(llm, "get_model") else None
+            if response.model and asked_for and response.model != asked_for and not response.model.startswith(asked_for):
+                turn["served_by"] = response.model
             if response.thinking:
                 self.last_thinking.append(response.thinking)
             self.last_stop_reason = response.stop_reason

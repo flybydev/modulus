@@ -156,6 +156,8 @@ class LLMResponse:
     cache_write_tokens: int | None = None
     # The reply as the provider returned it, for Message.raw
     raw: dict[str, Any] | None = None
+    # The model that wrote the reply, when the provider says (a server-side fallback can answer with another)
+    model: str | None = None
 
     def to_message(self) -> Message:
         return Message(role="assistant", content=self.text, tool_calls=list(self.tool_calls), raw=self.raw)

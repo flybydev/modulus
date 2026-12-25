@@ -189,3 +189,19 @@ def test_verify_anthropic_provider_checks_key_and_ant_auth_login(monkeypatch):
 
     monkeypatch.setattr(setup, "anthropic_signed_in", lambda: True)
     assert list(verify_provider(resources, {})) == []
+
+
+def test_each_model_call_records_when_it_started_its_prompt_key_and_a_fallback_model():
+    call = block("tool_use", id="t1", name="look", input={"path": "a.py"})
+    first = reply(call, stop="tool_use")
+    first.model = "claude-opus-5-5"
+    second = reply(block("text", text="done"))
+    # A server-side fallback answered the second call
+    second.model = "claude-opus-5"
+    messages = FakeMessages(first, second)
+    agent = Agent("a", AnthropicLLM(FakeProvider(messages), "claude-opus-5-5", {}),
+                  tools={"look": Function("look", lambda path: "contents")})
+    assert agent.message("go") == "done"
+    one, two = agent.last_turns
+    assert one["at"] <= two["at"] and one["prompt"] == two["prompt"] and len(one["prompt"]) == 12
+    assert "served_by" not in one and two["served_by"] == "claude-opus-5"

@@ -236,4 +236,5 @@ class AnthropicLLM(LLM):
                "content": [b.model_dump(mode="json", exclude_none=True) for b in content]}
         return LLMResponse(text=text, tool_calls=tool_calls, stop_reason=stop_reason, thinking="\n\n".join(thinking_parts),
                            input_tokens=prompt, output_tokens=getattr(usage, "output_tokens", None),
-                           cached_input_tokens=cached, cache_write_tokens=written, raw=raw)
+                           cached_input_tokens=cached, cache_write_tokens=written, raw=raw,
+                           model=served if isinstance(served := getattr(response, "model", None), str) else None)
