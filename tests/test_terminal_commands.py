@@ -153,13 +153,14 @@ def test_pick_session_reprompts_on_invalid_input(tmp_path, monkeypatch, capsys):
     run_cmd.session_for("demo", ws, carry_on=False)
 
     monkeypatch.setattr("sys.stdin", SimpleNamespace(isatty=lambda: True))
-    answers = iter(["99", "bogus", "2"])
+    # Neither can be the start of a session id (hex), which a number like 99 sometimes is
+    answers = iter(["9999999999999", "bogus", "2"])
     monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
 
     picked = run_cmd.pick_session("demo", ws)
     assert picked == s1
     out = capsys.readouterr().out
-    assert "No session matching '99'" in out
+    assert "No session matching '9999999999999'" in out
     assert "No session matching 'bogus'" in out
     # Picking s1 moves it to the top for --continue
     assert run_cmd.session_for("demo", ws, carry_on=True) == s1

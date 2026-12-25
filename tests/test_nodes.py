@@ -480,8 +480,14 @@ def test_requests_can_be_stopped_by_id_and_free_the_deployment():
         assert run["event"] == "run"
         waiter = threading.Thread(target=ask)
         waiter.start()
-        time.sleep(0.3)
-        listed = client.get("/_modulus/deployments").json()[0]["runs"]
+        # Until the first request is in step a and the second waits behind it (not a fixed sleep: a busy machine)
+        deadline = time.monotonic() + 15
+        while True:
+            listed = client.get("/_modulus/deployments").json()[0]["runs"]
+            mine = [r for r in listed if r["id"] == run["id"]]
+            if (mine and mine[0].get("step") == "a" and any(r["waiting"] for r in listed)) or time.monotonic() > deadline:
+                break
+            time.sleep(0.05)
         assert {r["id"] for r in listed} >= {run["id"]} and any(r["waiting"] for r in listed)
         assert client.post(f"/_modulus/deployments/d/stop/{run['id']}").json() == {"stopped": [run["id"]]}
         events = [json.loads(line) for line in lines if line]
