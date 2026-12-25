@@ -2235,3 +2235,66 @@ def test_named_tests_finds_parent_package_test_file(repo):
     (repo / "pkg/sub/engine.py").write_text("x = 1\n")
     (repo / "tests/test_sub.py").write_text("def test_ok():\n    assert True\n")
     assert "tests/test_sub.py" in git_flow._named_tests(["pkg/sub/engine.py"])
+
+
+def test_run_python_uses_workspace_pythonpath_and_project_venv(repo, tmp_path, monkeypatch):
+    from code_tools import shell
+
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    (repo / "mymod.py").write_text("VALUE = 42\n", encoding="utf-8")
+    (repo / "src").mkdir()
+    (repo / "src" / "srcmod.py").write_text("SRC_VALUE = 99\n", encoding="utf-8")
+    monkeypatch.setattr(shell, "_sandbox_or_approve", lambda _cmd: None)
+    monkeypatch.setattr(shell, "sandbox_on", lambda: False)
+
+    out = code("run_python")("import mymod, srcmod; print(mymod.VALUE + srcmod.SRC_VALUE)")
+    assert out.startswith("exit code 0\n")
+    assert "141" in out
+
+    with pytest.raises(ValueError, match="empty"):
+        code("run_python")("   ")
+
+    # Local .venv/bin/python is preferred when present
+    venv_py = repo / ".venv" / "bin" / "python"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.symlink_to(sys.executable)
+    assert shell._project_python(repo) == str(venv_py)
+
+    # In a worktree without .venv, ORIGIN_WORKSPACE's .venv/bin/python is used
+    wt = tmp_path / "worktree"
+    wt.mkdir()
+    tok = ORIGIN_WORKSPACE.set(str(repo))
+    try:
+        assert shell._project_python(wt) == str(venv_py)
+    finally:
+        ORIGIN_WORKSPACE.reset(tok)
+
+
+def test_run_python_guards_secrets_file_writes_and_still_running(repo, monkeypatch):
+    from code_tools import shell
+    from code_tools.state import StillRunning
+
+    monkeypatch.setattr(shell, "_sandbox_or_approve", lambda _cmd: None)
+    monkeypatch.setattr(shell, "sandbox_on", lambda: False)
+
+    # Secret file access triggers _secrets_allowed
+    seen: list[str] = []
+    monkeypatch.setattr(shell, "_secrets_allowed", lambda path: seen.append(path))
+    monkeypatch.setattr(shell, "run_process", lambda *a, **kw: (0, "ok"))
+    code("run_python")("print(open('.env').read())")
+    assert seen == [".env"]
+
+    # Workspace file writes are refused
+    with pytest.raises(ValueError, match="Write files in the workspace"):
+        code("run_python")("from pathlib import Path; Path('x.txt').write_text('hi')")
+
+    # StillRunning is caught and handed off to background tracking
+    def _raise_still(*a, **kw):
+        raise StillRunning(None, ["waiting\n"], None, 10.0, 5.0)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(shell, "run_process", _raise_still)
+    monkeypatch.setattr(shell, "_keep_in_background", lambda _cmd, _e: "p99")
+    handoff = code("run_python")("import time; time.sleep(10)")
+    assert "moved to the background as p99" in handoff
+    assert "waiting" in handoff

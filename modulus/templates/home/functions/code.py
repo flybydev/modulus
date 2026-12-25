@@ -254,6 +254,9 @@ from code_tools.meta import (
     undo_to_checkpoint as undo_to_checkpoint,
 )
 from code_tools.repomap import (
+    definition as definition,
+)
+from code_tools.repomap import (
     repo_map as repo_map,
 )
 from code_tools.rex import (
@@ -420,6 +423,9 @@ from code_tools.shell import (
 )
 from code_tools.shell import (
     run_command as run_command,
+)
+from code_tools.shell import (
+    run_python as run_python,
 )
 from code_tools.shell import (
     save_rule as save_rule,

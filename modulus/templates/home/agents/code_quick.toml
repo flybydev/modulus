@@ -5,7 +5,7 @@ llm = "cheap"
 # Brief workspace context: reads AGENTS.md only when a change needs it, saving ~4k tokens per turn
 context = "functions/code.environment_brief"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_tests", "ask_user", "read_crash_log", "notes", "read_process", "stop_process", "list_processes", "checkpoint", "undo_to_checkpoint"]
+tools = ["read_file", "outline", "definition", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "ask_user", "read_crash_log", "notes", "read_process", "stop_process", "list_processes", "checkpoint", "undo_to_checkpoint"]
 # Skills: the home project's skills/, account-wide (~/.agents/skills, ~/.claude/skills), and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
@@ -65,6 +65,10 @@ function = "functions/code.read_file"
 type = "function"
 function = "functions/code.outline"
 
+[tool.definition]
+type = "function"
+function = "functions/code.definition"
+
 [tool.list_files]
 type = "function"
 function = "functions/code.list_files"
@@ -88,6 +92,10 @@ function = "functions/code.write_file"
 [tool.run_command]
 type = "function"
 function = "functions/code.run_command"
+
+[tool.run_python]
+type = "function"
+function = "functions/code.run_python"
 
 [tool.checkpoint]
 type = "function"

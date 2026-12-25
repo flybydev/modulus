@@ -19,10 +19,10 @@ from pathlib import Path
 from typing import Annotated
 
 from code_tools.files import python_definitions
-from code_tools.state import SKIP_DIRS, _is_git, _run, workspace
+from code_tools.state import MAX_LINE_CHARS, SENSITIVE, SKIP_DIRS, _is_git, _run, _secrets_allowed, workspace
 from modulus.core.resources.tool import function
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 MAX_FILE_BYTES = 400_000
 MAX_FILES = 20_000
 RECENT_DAYS = 14
@@ -83,6 +83,11 @@ WORD = re.compile(r"[A-Za-z_]\w{2,}")
 
 def extract(path: str, text: str) -> list[list]:
     """The definitions in a file as [depth, signature, name], in order. Unknown kinds of file have none."""
+    return [entry[:3] for entry in _extract_located(path, text)]
+
+
+def _extract_located(path: str, text: str) -> list[list]:
+    """The definitions in a file as [depth, signature, name, lineno, end_lineno], in order."""
     suffix = Path(path).suffix.lower()
     if suffix == ".py":
         try:
@@ -90,13 +95,14 @@ def extract(path: str, text: str) -> list[list]:
         except (SyntaxError, ValueError, RecursionError):
             return []
         lines = text.splitlines()
-        return [[depth, lines[node.lineno - 1].strip()[:MAX_SIGNATURE], node.name]
+        return [[depth, lines[node.lineno - 1].strip()[:MAX_SIGNATURE], node.name,
+                 node.lineno, getattr(node, "end_lineno", None)]
                 for depth, node in python_definitions(tree)]
     patterns = LANGUAGES.get(suffix)
     if not patterns:
         return []
     found = []
-    for line in text.splitlines():
+    for lineno, line in enumerate(text.splitlines(), 1):
         if len(line) > 300 or not line.strip():
             continue
         for pattern in patterns:
@@ -104,7 +110,7 @@ def extract(path: str, text: str) -> list[list]:
             if match:
                 indent = len(line) - len(line.lstrip())
                 depth = 0 if indent == 0 else 1
-                found.append([depth, line.strip().rstrip("{").strip()[:MAX_SIGNATURE], match.group("name")])
+                found.append([depth, line.strip().rstrip("{").strip()[:MAX_SIGNATURE], match.group("name"), lineno, None])
                 break
     return found
 
@@ -178,7 +184,7 @@ def analyze(root: Path, names: list[str]) -> dict[str, dict]:
         except (OSError, UnicodeDecodeError):
             text = ""    # binary or unreadable: listed by name only
         words = sorted(set(WORD.findall(text))) if text and Path(name).suffix.lower() in (LANGUAGES.keys() | {".py"}) else []
-        result[name] = {"mtime": stat.st_mtime_ns, "size": stat.st_size, "defs": extract(name, text), "words": words}
+        result[name] = {"mtime": stat.st_mtime_ns, "size": stat.st_size, "defs": _extract_located(name, text), "words": words}
     if changed or set(cached) != set(result):
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -219,7 +225,7 @@ def build_graph(files: dict[str, dict]) -> tuple[dict[str, set[str]], dict[str, 
     # or a local variable, not a reference to that class.
     definers: dict[str, set[str]] = {}
     for path, info in files.items():
-        for depth, _, name in info["defs"]:
+        for depth, _, name, *_ in info["defs"]:
             if depth == 0 and len(name) >= 3 and not (name.startswith("__") and name.endswith("__")) and name not in COMMON_NAMES:
                 definers.setdefault(name, set()).add(path)
     users: dict[str, int] = {}
@@ -303,7 +309,7 @@ def _visible(info: dict) -> list:
 def _full(path: str, info: dict, methods: bool = True) -> str:
     defs = [d for d in _visible(info) if methods or d[0] == 0]
     block = [path + ":" if defs else path]
-    for depth, signature, _ in defs[:MAX_DEFS_PER_FILE]:
+    for depth, signature, *_ in defs[:MAX_DEFS_PER_FILE]:
         block.append("  " + "  " * depth + signature)
     if len(defs) > MAX_DEFS_PER_FILE:
         block.append(f"  ... {len(defs) - MAX_DEFS_PER_FILE} more")
@@ -375,6 +381,107 @@ def build_map(max_tokens: int, focus: list[str] | None = None, brief: bool = Fal
 def repo_map(focus: Annotated[list[str], "Paths, folders or symbol names to centre the map on"] = None,  # type: ignore[assignment]
              max_tokens: Annotated[int, "Roughly how many tokens the map may take"] = 2000) -> str:
     return build_map(max_tokens, focus)
+
+
+MAX_DEF_MATCHES = 5
+
+
+def _slice_definition(lines: list[str], lineno: int, end_lineno: int | None, max_lines: int) -> tuple[list[str], bool]:
+    """Return numbered lines for a definition starting at 1-based `lineno`, and whether it was truncated."""
+    start = max(0, lineno - 1)
+    if start >= len(lines):
+        return [], False
+    cap = max(1, max_lines)
+    if end_lineno is not None and end_lineno >= lineno:
+        stop = min(len(lines), end_lineno, start + cap)
+        truncated = end_lineno > stop
+    else:
+        base_indent = len(lines[start]) - len(lines[start].lstrip())
+        stop = start + 1
+        limit = min(len(lines), start + cap)
+        ended = False
+        while stop < limit:
+            line = lines[stop]
+            stripped = line.strip()
+            if stripped:
+                indent = len(line) - len(line.lstrip())
+                if indent <= base_indent:
+                    if stripped.startswith("}"):
+                        stop += 1
+                    ended = True
+                    break
+            stop += 1
+        truncated = not ended and stop < len(lines)
+    numbered = []
+    for i in range(start, stop):
+        line = lines[i]
+        if len(line) > MAX_LINE_CHARS:
+            line = f"{line[:MAX_LINE_CHARS]}... (+{len(line) - MAX_LINE_CHARS} chars)"
+        numbered.append(f"{i + 1:6d}\t{line}")
+    return numbered, truncated
+
+
+@function("Look up a symbol (class, function, or Class.method) in the repository index and return its file, line "
+          "number, and code in one call. Prefer this over search + read_file when you know the symbol's name.",
+          read_only=True)
+def definition(
+    symbol: Annotated[str, "Symbol name, e.g. MyClass, my_func, or MyClass.my_method"],
+    path: Annotated[str, "Optional file or folder prefix to narrow the lookup"] = "",
+    max_lines: Annotated[int, "Maximum lines of code to return per match"] = 120,
+) -> str:
+    query = symbol.strip().strip("`")
+    if not query:
+        return "Provide a symbol name to look up."
+    owner, member = query.rsplit(".", 1) if "." in query else (None, query)
+    norm_path = path.strip().strip("`").removeprefix("./").rstrip("/")
+    root = workspace()
+    files = analyze(root, candidate_files(root))
+
+    matches: list[tuple[bool, int, str, int, int | None]] = []
+    for file_path, info in files.items():
+        if norm_path and not (
+            file_path == norm_path
+            or file_path.startswith(norm_path + "/")
+            or file_path.endswith("/" + norm_path)
+        ):
+            continue
+        current_owner: str | None = None
+        for entry in info["defs"]:
+            depth, _, name = entry[0], entry[1], entry[2]
+            lineno = entry[3] if len(entry) > 3 else None
+            end_lineno = entry[4] if len(entry) > 4 else None
+            if depth == 0:
+                current_owner = name
+            if owner is not None:
+                if depth > 0 and current_owner == owner and name == member and lineno is not None:
+                    matches.append((_is_test(file_path), depth, file_path, lineno, end_lineno))
+            elif name == member and lineno is not None:
+                matches.append((_is_test(file_path), depth, file_path, lineno, end_lineno))
+
+    if not matches:
+        where = f" under '{norm_path}'" if norm_path else ""
+        return f"No definition found for '{query}'{where}. Use search if it is a variable, constant, or re-export."
+
+    matches.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    shown = matches[:MAX_DEF_MATCHES]
+    blocks: list[str] = []
+    for _, _, file_path, lineno, end_lineno in shown:
+        target = root / file_path
+        if SENSITIVE.search(target.as_posix()):
+            _secrets_allowed(file_path)
+        try:
+            text = target.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            blocks.append(f"{file_path}:{lineno}\n(could not read file: {exc})")
+            continue
+        numbered, truncated = _slice_definition(text.splitlines(), lineno, end_lineno, max_lines)
+        block = [f"{file_path}:{lineno}", *numbered]
+        if truncated:
+            block.append(f"[... truncated at {max_lines} lines; use read_file for the rest]")
+        blocks.append("\n".join(block))
+    if len(matches) > MAX_DEF_MATCHES:
+        blocks.append(f"[{len(matches) - MAX_DEF_MATCHES} more match(es) not shown; pass path to narrow]")
+    return "\n\n".join(blocks)
 
 
 # The map in the system prompt, built on a session's first request and kept so the prompt (and the

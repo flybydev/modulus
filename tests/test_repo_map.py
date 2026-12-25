@@ -242,4 +242,53 @@ def test_detail_never_increases_down_the_ranking(rm, repo):
                 levels[-1] = 2
             elif line.startswith("  ") and levels:
                 levels[-1] = max(levels[-1], 1)
-        assert levels == sorted(levels, reverse=True), (cap, levels)
+        assert levels == sorted(levels, reverse=True)
+
+
+def test_definition_tool_returns_file_line_and_code(rm, repo):
+    make(repo, {
+        "pkg/widget.py": (
+            "class Widget:\n"
+            "    def render(self, x: int) -> int:\n"
+            "        return x + 1\n\n"
+            "def helper(name: str) -> str:\n"
+            "    return f'hi {name}'\n"
+        ),
+        "tests/test_widget.py": "def helper() -> str:\n    return 'test'\n",
+    })
+    out = code("definition")("helper")
+    assert out.startswith("pkg/widget.py:5\n")
+    assert "def helper(name: str) -> str:" in out
+    assert "return f'hi {name}'" in out
+
+    method_out = code("definition")("Widget.render")
+    assert method_out.startswith("pkg/widget.py:2\n")
+    assert "def render(self, x: int) -> int:" in method_out
+
+    test_out = code("definition")("helper", path="tests")
+    assert test_out.startswith("tests/test_widget.py:1\n")
+
+    missing = code("definition")("DoesNotExist")
+    assert "No definition found for 'DoesNotExist'" in missing
+
+
+def test_definition_guards_secrets_clips_long_lines_and_handles_closing_brace(rm, repo, monkeypatch):
+    # 1. Sensitive file triggers _secrets_allowed
+    make(repo, {".secrets/keys.py": "def api_key():\n    return 'supersecret'\n"})
+    seen: list[str] = []
+    monkeypatch.setattr(rm, "_secrets_allowed", lambda path: seen.append(path))
+    code("definition")("api_key")
+    assert seen == [".secrets/keys.py"]
+
+    # 2. Long lines are clipped at MAX_LINE_CHARS
+    long_body = "x" * (rm.MAX_LINE_CHARS + 50)
+    make(repo, {"longline.py": f"def big():\n    return '{long_body}'\n"})
+    out = code("definition")("big")
+    assert "... (+" in out
+
+    # 3. Non-Python block whose closing `}` lands on max_lines is NOT falsely marked truncated
+    make(repo, {"app.js": "function greet() {\n  return 1;\n}\nfunction nextFn() {\n  return 2;\n}\n"})
+    js_out = code("definition")("greet", max_lines=3)
+    assert "function greet()" in js_out
+    assert "}" in js_out
+    assert "truncated" not in js_out

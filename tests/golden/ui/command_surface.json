@@ -87,6 +87,33 @@
       }
     },
     {
+      "description": "Look up a symbol (class, function, or Class.method) in the repository index and return its file, line number, and code in one call. Prefer this over search + read_file when you know the symbol's name.",
+      "name": "definition",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "max_lines": {
+            "default": 120,
+            "description": "Maximum lines of code to return per match",
+            "type": "integer"
+          },
+          "path": {
+            "default": "",
+            "description": "Optional file or folder prefix to narrow the lookup",
+            "type": "string"
+          },
+          "symbol": {
+            "description": "Symbol name, e.g. MyClass, my_func, or MyClass.my_method",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "Hand a well-defined change to a cheaper agent that edits files in its own git worktree: renames, adding a test you've described, applying the same change in several places, mechanical updates. Several delegate calls in one turn run in parallel and their changes are applied back to the workspace automatically. Each result ends with a `[delegate result]` JSON line: status (applied, no_changes or conflict), files_changed, diff_stat, tests (the worker's last test run, or null) and conflicts (with the patch, when it couldn't be applied). The lead's check runs the full test suite afterwards, so workers shouldn't count on running ignored-folder tools like .venv. Say exactly what to change and where.",
       "name": "delegate",
       "parameters": {
@@ -626,6 +653,28 @@
         },
         "required": [
           "command"
+        ],
+        "type": "object"
+      }
+    },
+    {
+      "description": "Run a Python snippet in the project's interpreter (.venv/venv, falling back to the current Python) with PYTHONPATH set to the workspace root (and src/ if present). Prefer this over `run_command` with `python -c`. Output is cut in the middle when it's long.",
+      "name": "run_python",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "description": "Python source code to execute",
+            "type": "string"
+          },
+          "timeout": {
+            "default": 120,
+            "description": "Seconds before it's stopped (default 120, at most 900)",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code"
         ],
         "type": "object"
       }

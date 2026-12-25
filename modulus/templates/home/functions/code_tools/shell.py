@@ -1327,6 +1327,85 @@ def run_command(command: Annotated[str, "The command line"],
     return f"exit code {code}\n{_clip_saved(output) if output else '(no output)'}"
 
 
+def _project_python(folder: Path) -> str:
+    """Return the project's virtualenv Python (checking ORIGIN_WORKSPACE for worktrees), or sys.executable."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+
+    candidates: list[Path] = [folder]
+    origin = ORIGIN_WORKSPACE.get()
+    if origin:
+        origin_path = Path(origin)
+        if origin_path != folder:
+            candidates.append(origin_path)
+    for base in candidates:
+        for name in (".venv", "venv"):
+            py = base / name / "bin" / "python"
+            if py.exists():
+                return str(py)
+    return sys.executable
+
+
+def _pythonpath_for(folder: Path) -> str:
+    """Build PYTHONPATH with the workspace root (and src/ if present) ahead of any existing PYTHONPATH."""
+    parts = [str(folder)]
+    src = folder / "src"
+    if src.is_dir():
+        parts.append(str(src))
+    existing = os.environ.get("PYTHONPATH", "")
+    if existing:
+        parts.append(existing)
+    return os.pathsep.join(parts)
+
+
+@function("Run a Python snippet in the project's interpreter (.venv/venv, falling back to the current Python) with "
+          "PYTHONPATH set to the workspace root (and src/ if present). Prefer this over `run_command` with "
+          "`python -c`. Output is cut in the middle when it's long.")
+def run_python(
+    code: Annotated[str, "Python source code to execute"],
+    timeout: Annotated[int, f"Seconds before it's stopped (default {COMMAND_TIMEOUT}, at most {TEST_TIMEOUT})"]
+    = COMMAND_TIMEOUT,
+) -> str:
+    if not code.strip():
+        raise ValueError("the Python snippet is empty")
+    folder = workspace()
+    python_bin = _project_python(folder)
+    cmd = f"{shlex.quote(python_bin)} -c {shlex.quote(code)}"
+    rule = denied_by(cmd)
+    if rule:
+        raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
+                         f"do without it, or ask the person")
+    touched = [t for t in re.split(r"[\s'\"(),=]+", code) if t and SENSITIVE.search(os.path.expanduser(t))]
+    if touched:
+        _secrets_allowed(", ".join(touched[:3]))
+    if _PYTHON_WRITES.search(code):
+        raise ValueError(f"not run: Write files in the workspace with {_EDIT_TOOLS}")
+    refused = _sandbox_or_approve(cmd)
+    if refused:
+        raise ValueError(refused)
+    seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
+    env = {"PYTHONPATH": _pythonpath_for(folder)}
+    scanned = rewind.before_command()
+    try:
+        use_sandbox = sandbox_on()
+        exit_code, output = run_process(cmd, folder, seconds, _stop_flag(), env=env, sandbox=use_sandbox,
+                                        quiet=_quiet_limit())
+    except StillRunning as e:
+        rewind.after_command(scanned)
+        pid = _keep_in_background(cmd, e)
+        so_far = "".join(e.output).rstrip()
+        return (f"Still running after {e.elapsed:.0f}s, the last {e.quiet:.0f}s without output or using the CPU here, "
+                f"so it was moved to the background as {pid} (nothing was stopped).\n"
+                f"{_clip_middle(so_far, 4000) if so_far else '(no output yet)'}\n"
+                f"read_process(\"{pid}\", wait=60) waits for what it prints next; stop_process(\"{pid}\") stops it.")
+    except TimeoutError as e:
+        rewind.after_command(scanned)
+        raise ValueError(f"stopped after {seconds}s without finishing. Output so far:\n"
+                         f"{_clip_saved(str(e), 4000)}")
+    rewind.after_command(scanned)
+    output = output.rstrip()
+    return f"exit code {exit_code}\n{_clip_saved(output) if output else '(no output)'}"
+
+
 _saved = itertools.count(1)
 
 
