@@ -176,6 +176,16 @@ def _start_type_check(path: str, before: str | None, after: str) -> None:
     threading.Thread(target=work, args=(after, lines), daemon=True).start()
 
 
+def syntax_problems(path: str, before: str | None, after: str) -> str:
+    """after_edit for a file outside the workspace, which the project's linter and type checker have no say in."""
+    if (_var("EDIT_DIAGNOSTICS") or "on").lower() == "off":
+        return ""
+    had = _syntax(path, before) if before is not None else []
+    problems = [p for p in _syntax(path, after) if p not in had]
+    return (f"\n\nThis edit introduced problems in {path} (fix them now):\n"
+            + "\n".join(f"  {p}" for p in problems[:8])) if problems else ""
+
+
 def after_edit(path: str, before: str | None, after: str) -> str:
     """What the edit of `path` from `before` (None: a new file) to `after` introduced, as text to append, or ""."""
     if (_var("EDIT_DIAGNOSTICS") or "on").lower() == "off":

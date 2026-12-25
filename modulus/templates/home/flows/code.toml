@@ -24,6 +24,7 @@ sandbox = { var = "SANDBOX", values = ["on", "off"], help = "run commands in the
 approvals = { var = "CODE_APPROVALS", values = ["ask", "auto", "allow"], help = "how commands are approved" }
 merge = { var = "MERGE_APPROVAL", values = ["ask", "off"], help = "approve each change before it merges into your branch" }
 web = { var = "WEB_FETCH", values = ["ask", "allow", "off"], help = "reading web pages" }
+add-dir = { var = "CODE_ADDED_DIRS", folders = true, help = "read and change files in a folder outside the workspace without asking" }
 
 # What /effort low and /effort high set besides the models' effort and compact_at
 [node.chat.effort]

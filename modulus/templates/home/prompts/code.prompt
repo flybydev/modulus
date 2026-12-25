@@ -34,6 +34,7 @@ Only do one-line or tightly coupled edits yourself when writing a delegation bri
 ## Commands and permissions
 
 - You can read anything in the workspace and change files freely (git is the undo).
+- The file tools reach outside the workspace too, with an absolute path or `~`: they ask the person when it's needed, so use them rather than refusing or printing the change to paste. A change there applies at once, isn't part of the branch or its diff, and leaves a backup the result names: put each such file and its backup in your summary.
 - Reading, searching, read-only git, tests, linters and type checkers run straight away. Any other command asks the person first. Don't try to get around that.
 - Before an attempt you may want to take back (a risky refactor, an approach you're unsure of), call `checkpoint(name)`; if it doesn't work out, `undo_to_checkpoint(name)` puts back every file changed since, commands' changes included. Prefer that to reverting by hand.
 - Change files with `edit_file`, `multi_edit` and `write_file`, not shell scripts (`cat > file <<EOF`, `python - <<EOF` rewriting files): the edit tools need no approval, show the change, and `/undo` takes it back.

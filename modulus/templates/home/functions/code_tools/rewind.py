@@ -10,16 +10,22 @@ root. Restoring "since T" puts back, in the origin, every file changed by a requ
 that started at or after T, one file at a time, and only files a request touched. Other tasks' requests are never
 read. A file whose contents differ from what modulus last wrote is left alone unless the person agrees to
 overwrite it. Git history is never rewritten.
+
+A file changed outside the workspace is recorded under its absolute path, so it's put back the same way. Git can't
+undo it and a merge doesn't carry it, so it also gets a backup in the home project's state (back_up), and the
+request's list of such files (outside_changes) goes into the answer and the review.
 """
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
-from code_tools.state import NoOneToAsk, _is_git, _run, ask_person, workspace
+from code_tools.state import SENSITIVE, NoOneToAsk, _is_git, _run, ask_person, workspace
 
 KEEP_REQUESTS = 50
 MAX_FILE_BYTES = 5_000_000
@@ -27,6 +33,9 @@ MAX_TOTAL_BYTES = 200_000_000
 # Beyond this many files a shell command isn't scanned for changes (too slow to compare)
 MAX_SCANNED = 5000
 NOTHING_CHANGED = "The request didn't change any files."
+# Backups kept of each file changed outside the workspace
+KEEP_BACKUPS = 10
+OUTSIDE_DIFF_CHARS = 20_000
 
 # The running request's folder, by the store it belongs to (one per session and task)
 _current: dict[Path, Path] = {}
@@ -35,6 +44,9 @@ _sessions: dict[Path, str] = {}
 # The agent's own checkpoints in the running request (see checkpoint), by name, and when the request started
 _checkpoints: dict[Path, dict[str, float]] = {}
 _started: dict[Path, float] = {}
+# The session of the last request in each origin checkout: a helper's own worktree isn't in _sessions
+_origin_sessions: dict[Path, str] = {}
+_listing = threading.Lock()
 
 
 def _origin() -> Path:
@@ -98,13 +110,14 @@ def begin_request(at: float, session: str | None = None) -> None:
     """A new request of `session` starts: later changes are recorded under it, and its old requests are pruned."""
     root = workspace()
     _hide_from_git(root)
-    _sessions[root] = _safe(session)
+    _sessions[root] = _origin_sessions[_origin()] = _safe(session)
     folder = _store() / f"{at:020.6f}"
     folder.mkdir(parents=True, exist_ok=True)
     _save(folder, {"at": at, "files": {}})
     _current[_store()] = folder
     _checkpoints[_store()] = {}
     _started[_store()] = at
+    (_store() / OUTSIDE).unlink(missing_ok=True)
     prune()
 
 
@@ -206,6 +219,116 @@ def _prune_tree() -> None:
             first.rmdir()
 
 
+def _name(file: Path) -> str:
+    """How the manifest names a file: relative to the workspace, or its whole path outside it."""
+    root = workspace()
+    return file.relative_to(root).as_posix() if root in file.parents else file.as_posix()
+
+
+# The files the running request changed outside the workspace, in its session and task's folder:
+# path -> {"backup": path or null for a file it created, "later": backups of what someone else wrote since, "wrote": hash}
+OUTSIDE = "outside.json"
+
+
+def _outside_file() -> Path:
+    from modulus.core.session_bus import current_session_context
+    if current_session_context() or workspace() in _sessions:
+        return _store() / OUTSIDE
+    return _store(_origin_sessions.get(_origin())) / OUTSIDE
+
+
+def _outside() -> dict[str, dict]:
+    try:
+        return json.loads(_outside_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def back_up(file: Path) -> Path | None:
+    """
+    Before a write outside the workspace: keep the file as it is now in the home project's state, and return where
+    (None: there's no file yet). A request that writes a file again keeps its first backup, the file as it was
+    before the request, unless someone else changed it in between.
+    """
+    from modulus.core.project import home
+    if not file.is_file():
+        return None
+    listed = _outside().get(file.as_posix())
+    if listed and listed.get("wrote") == _hash(file):
+        latest = [listed["backup"], *listed["later"]][-1]
+        if latest is None:
+            return None
+        if Path(latest).is_file():
+            return Path(latest)
+    kept = home() / ".modulus" / "backups"
+    if SENSITIVE.search(file.as_posix()):
+        kept /= ".secrets"    # so the copy still counts as a secret file, away from the folder that says it is
+    folder = kept / f"{hashlib.sha256(file.as_posix().encode()).hexdigest()[:12]}-{file.name}"
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    now = time.time_ns()
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now // 10**9))
+    backup = folder / f"{stamp}-{now % 10**9:09d}-{file.name}"
+    with os.fdopen(os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(file.read_bytes())
+    for old in sorted(folder.iterdir())[:-KEEP_BACKUPS]:
+        old.unlink(missing_ok=True)
+    return backup
+
+
+def note_outside(file: Path, backup: Path | None) -> None:
+    """After a write outside the workspace: list it for the request's answer and review."""
+    at = _outside_file()
+    if not at.parent.is_dir():    # no request is running
+        return
+    with _listing:
+        listed = _outside()
+        kept = str(backup) if backup else None
+        entry = listed.setdefault(file.as_posix(), {"backup": kept, "later": []})
+        if kept and kept not in (entry["backup"], *entry["later"]):
+            entry["later"].append(kept)
+        entry["wrote"] = _hash(file)
+        at.write_text(json.dumps(listed), encoding="utf-8")
+
+
+def outside_changes() -> list[tuple[Path, Path | None]]:
+    """The files this request changed outside the workspace and hasn't put back, each with its backup (None: new)."""
+    found = []
+    for name, entry in sorted(_outside().items()):
+        file, backup = Path(name), Path(entry["backup"]) if entry["backup"] else None
+        if _hash(file) != (_hash(backup) if backup else None):
+            found.append((file, backup))
+    return found
+
+
+def outside_note() -> str:
+    """What an answer says about them, or "" when there are none."""
+    changed = outside_changes()
+    if not changed:
+        return ""
+    listed = _outside()
+    lines = []
+    for file, backup in changed:
+        later = listed[file.as_posix()]["later"]
+        since = f"; as someone else left it since: {', '.join(later)}" if later else ""
+        lines.append(f"- {file} ({f'as it was: {backup}' if backup else 'new file'}{since})")
+    return "Changed outside the workspace, at once (not part of the branch, its diff or its merge):\n" + "\n".join(lines)
+
+
+def outside_diff() -> str:
+    """The changes outside the workspace for the reviewer, whose git diff doesn't have them. Secret files are only named."""
+    import difflib
+    parts = []
+    for file, backup in outside_changes():
+        if SENSITIVE.search(file.as_posix()):
+            parts.append(f"(changed: {file}, which may hold secrets, so it isn't shown)")
+            continue
+        old, new = ([] if f is None or not f.is_file() else f.read_text(encoding="utf-8", errors="replace").splitlines()
+                    for f in (backup, file))
+        parts.append("\n".join(difflib.unified_diff(old, new, f"{file} (before)", f"{file} (now)", lineterm="")))
+    text = "\n".join(parts)
+    return text if len(text) <= OUTSIDE_DIFF_CHARS else text[:OUTSIDE_DIFF_CHARS] + "\n[... cut]"
+
+
 def _blob(folder: Path, rel: str) -> Path:
     return folder / hashlib.sha256(rel.encode()).hexdigest()
 
@@ -215,7 +338,7 @@ def record(file: Path, original: bytes | None = None, known: bool = False) -> No
     folder = _current.get(_store())
     if folder is None or not folder.is_dir():
         return
-    rel = file.relative_to(workspace()).as_posix()
+    rel = _name(file)
     data = _manifest(folder)
     if rel in data["files"]:
         return
@@ -239,7 +362,7 @@ def wrote(file: Path) -> None:
     folder = _current.get(_store())
     if folder is None or not folder.is_dir():
         return
-    rel = file.relative_to(workspace()).as_posix()
+    rel = _name(file)
     data = _manifest(folder)
     if rel in data["files"]:
         data["files"][rel]["wrote"] = _hash(file)
@@ -389,7 +512,7 @@ def restore(since: float, session: str | None = None, into: Path | None = None) 
             deleted.append(rel)
         else:
             continue
-        if dirty_now is not None and rel not in dirty_now:
+        if dirty_now is not None and rel not in dirty_now and not Path(rel).is_absolute():
             committed.append(rel)
     for folder in folders:
         shutil.rmtree(folder, ignore_errors=True)

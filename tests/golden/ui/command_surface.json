@@ -167,7 +167,7 @@
             "type": "string"
           },
           "path": {
-            "description": "File, relative to the workspace",
+            "description": "File, relative to the workspace, or an absolute path outside it (the person may be asked)",
             "type": "string"
           },
           "replace_all": {
@@ -246,7 +246,7 @@
         "properties": {
           "path": {
             "default": ".",
-            "description": "Folder to look in, relative to the workspace",
+            "description": "Folder to look in, relative to the workspace, or an absolute path outside it (the person may be asked)",
             "type": "string"
           },
           "pattern": {
@@ -381,7 +381,7 @@
             "type": "array"
           },
           "path": {
-            "description": "File, relative to the workspace",
+            "description": "File, relative to the workspace, or an absolute path outside it (the person may be asked)",
             "type": "string"
           }
         },
@@ -457,7 +457,7 @@
         "additionalProperties": false,
         "properties": {
           "path": {
-            "description": "File, relative to the workspace",
+            "description": "File, relative to the workspace, or an absolute path outside it (the person may be asked)",
             "type": "string"
           }
         },
@@ -503,7 +503,7 @@
             "type": "integer"
           },
           "path": {
-            "description": "File, relative to the workspace",
+            "description": "File, relative to the workspace, or an absolute path outside it (the person may be asked)",
             "type": "string"
           }
         },
@@ -836,7 +836,7 @@
           },
           "path": {
             "default": ".",
-            "description": "Folder or file to search, relative to the workspace",
+            "description": "Folder or file to search, relative to the workspace, or an absolute path outside it (the person may be asked)",
             "type": "string"
           },
           "pattern": {
@@ -1145,7 +1145,7 @@
             "type": "string"
           },
           "path": {
-            "description": "File, relative to the workspace",
+            "description": "File, relative to the workspace, or an absolute path outside it (the person may be asked)",
             "type": "string"
           }
         },

@@ -90,6 +90,39 @@ def test_compact_with_a_size_sets_compact_at_and_rebuilds_without_compacting():
     assert settings.all_agent_params() == {}
 
 
+def test_add_dir_adds_a_folder_lists_them_and_refuses_broad_or_missing_ones(tmp_path, monkeypatch):
+    import tomllib
+
+    from modulus.cli.commands.init import HOME_TEMPLATE
+    from modulus.core.resources.runtime.terminal import settings_commands
+    home = tmp_path / "home"
+    (home / "My Notes").mkdir(parents=True)
+    (home / "b").mkdir()
+    (home / "a.txt").write_text("x")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("MODULUS_CWD", str(home / "b"))
+    chat, buf, _ = _settings_chat()
+    node = chat.deployment.config.nodes[chat.node]
+    with open(f"{HOME_TEMPLATE}/flows/code.toml", "rb") as f:
+        node.params["settings"] = tomllib.load(f)["node"]["chat"]["settings"]
+    said = lambda text: (buf.truncate(0), buf.seek(0), chat.handle(text, task=chat.tasks.current), " ".join(buf.getvalue().split()))[-1]  # noqa: E731
+    assert "No folders added" in said("/add-dir")
+    for given, why in (("~/gone", "does not exist"), ("~", "too broad"), ("/", "too broad"), (str(tmp_path), "too broad"),
+                       ("~/a.txt", "not a folder")):
+        assert why in said(f"/add-dir {given}") and settings.var("CODE_ADDED_DIRS") is None
+    said("/add-dir ~/My Notes")
+    said("/add-dir ../b")
+    both = [str((home / name).resolve()) for name in ("My Notes", "b")]
+    assert settings.var("CODE_ADDED_DIRS") == ":".join(both)
+    listed = said("/add-dir").replace(" ", "")
+    assert all(folder.replace(" ", "") in listed for folder in both)
+    assert "/add-dir" in dict(settings_commands.help_rows(chat))
+    monkeypatch.setenv("CODE_ADDED_DIRS", "/from/env")
+    assert "/from/env" in said("/add-dir")
+    said("/add-dir default")
+    assert settings.var("CODE_ADDED_DIRS") is None
+
+
 def test_setting_commands_change_vars_and_refuse_values_they_dont_take():
     chat, buf, rebuilt = _settings_chat()
     chat.handle("/tests related", task=chat.tasks.current)

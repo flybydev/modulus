@@ -145,9 +145,14 @@ def _resolve_read(path: str) -> Path:
         return _resolve(path)
     except ValueError:
         full = Path(os.path.expanduser(path)).resolve()
-        if output_root() in full.parents or full in planning_notes():
+        if readable_outside(full):
             return full
         raise
+
+
+def readable_outside(full: Path) -> bool:
+    """Whether a path outside the workspace is one of the agent's own to read: saved output, or a planning note."""
+    return output_root() in full.parents or full in planning_notes()
 
 
 # Folders of dependencies, builds and caches: notes git ignores there aren't the project's
@@ -452,7 +457,10 @@ def _tree_state() -> str:
 _rex_panes: set = set()
 
 def _var_raw(name: str):
-    """The raw value from [vars] in modulus.toml (falling back to pack.toml when installed as a pack), or None if unset."""
+    """
+    The raw value for a [vars] name, or None if unset: changed in this chat, then the [profile.<name>] in use, then
+    [vars] in modulus.toml (falling back to pack.toml when installed as a pack).
+    """
     import tomlkit
     import tomlkit.exceptions
 
@@ -471,9 +479,10 @@ def _var_raw(name: str):
     for candidate in candidates:
         try:
             with open(candidate, encoding="utf-8") as f:
-                vars_table = tomlkit.parse(f.read()).unwrap().get("vars", {})
-                if name in vars_table:
-                    return vars_table[name]
+                data = tomlkit.parse(f.read()).unwrap()
+            for table in (data.get("profile", {}).get(settings.profile(), {}), data.get("vars", {})):
+                if name in table:
+                    return table[name]
         except (OSError, ValueError, tomlkit.exceptions.ParseError):
             continue
     return None

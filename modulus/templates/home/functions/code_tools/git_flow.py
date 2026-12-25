@@ -1219,6 +1219,9 @@ def _review_diff(diff_command: str, new_files: list[str]) -> str:
         text += f"\n--- new file: {name}\n" + "\n".join(f"+{line}" for line in body.splitlines())
     if len(text) > REVIEW_DIFF_CHARS:
         text = text[:REVIEW_DIFF_CHARS] + f"\n[... diff cut at {REVIEW_DIFF_CHARS} characters: run `{diff_command}` for the rest]"
+    outside = rewind.outside_diff()
+    if outside:
+        text += f"\n\nChanged outside the workspace too (applied already; git diff doesn't have it):\n{outside}"
     return text
 
 
@@ -1857,6 +1860,21 @@ def _unfold_leftovers(base: str) -> int:
 
 def merge(text: str, ctx) -> str:
     """
+    Flow step: merge the request's change (see _merge), and name in the answer the files it changed outside the
+    workspace, with their backups: no branch, diff or merge has those.
+    """
+    result = _merge(text, ctx)
+    note = rewind.outside_note()
+    if not note:
+        return result
+    data = json.loads(result)
+    if data["verdict"] not in ("fix", "recheck"):    # those come back here
+        data["answer"] = "\n\n".join(part for part in (data["answer"], note) if part)
+    return json.dumps(data)
+
+
+def _merge(text: str, ctx) -> str:
+    """
     Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
     origin branch. Returns JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer".
     """
@@ -2214,7 +2232,8 @@ def give_up(text: str, ctx) -> str:
             return json.dumps({**data, "verdict": "continue", "note": note})
     where = f"on branch `{branch}`" if branch else "in the workspace"
     parts = [lead, "---", details, f"The changes were kept {where} (`git diff` shows them), and your next message "
-                                   f"here carries on from them. Tell me how to proceed."]
+                                   f"here carries on from them. Tell me how to proceed.",
+             rewind.outside_note()]
     return json.dumps({"verdict": "stopped", "answer": "\n\n".join(p for p in parts if p)})
 
 

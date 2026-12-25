@@ -55,7 +55,8 @@ def help_rows(chat: Any) -> list[tuple[str, str]]:
     """The flow's setting commands as /help shows them."""
     rows = []
     for command, spec in flow_commands(chat).items():
-        allowed = " | ".join(spec.get("values") or []) or ("a number" if spec.get("number") else "a value")
+        allowed = " | ".join(spec.get("values") or []) or (
+            "a number" if spec.get("number") else "a folder to add" if spec.get("folders") else "a value")
         rows.append((command, f"{spec.get('help') or spec['var']} ({spec['var']}: {allowed}; this chat)"))
     return rows
 
@@ -148,6 +149,9 @@ def _var_command(chat: Any, command: str, args: list[str]) -> None:
     spec = flow_commands(chat)[command]
     name, allowed = spec["var"], [str(v) for v in spec.get("values") or []]
     what = spec.get("help") or name
+    if spec.get("folders"):
+        _folders_command(chat, command, name, " ".join(args).strip("'\""))
+        return
     if not args:
         chat.console.print(Text.assemble((f"  {what}: ", "dim"), (_var_value(chat, name) or "(not set)", "bold"),
                                          (f"  ({name}; " + (" | ".join(allowed) if allowed else "a number")
@@ -167,6 +171,34 @@ def _var_command(chat: Any, command: str, args: list[str]) -> None:
         settings.set_var(name, word)
     if _rebuild(chat):
         _done(chat, f"{name} = {_var_value(chat, name) or '(not set)'}", live=True)
+
+
+def _folders_command(chat: Any, command: str, name: str, given: str) -> None:
+    """A setting that lists folders (`folders = true`): each use adds one, and without one it lists them."""
+    import os
+    from pathlib import Path
+
+    listed = [f for f in (settings.var(name) or "").split(os.pathsep) if f]
+    if not given:
+        started = [f"{f} (from {name} in the environment)" for f in os.environ.get(name, "").split(os.pathsep) if f]
+        shown = "\n".join(f"  {f}" for f in [*listed, *started]) or f"  No folders added ({command} <path> adds one, for this chat)"
+        chat.console.print(Text(shown, style="dim"))
+        return
+    if given.lower() in DEFAULT_WORDS:
+        listed = []
+    else:
+        base = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
+        folder, home = (base / os.path.expanduser(given)).resolve(), Path.home().resolve()
+        if not folder.is_dir():
+            raise ValueError(f"{folder} {'is a file, not a folder' if folder.exists() else 'does not exist'}")
+        if folder == home or folder in home.parents or folder == Path(folder.anchor):
+            raise ValueError(f"{folder} is too broad: it holds nearly everything. Add the folder you mean inside it")
+        if os.pathsep in str(folder):
+            raise ValueError(f"{folder} can't be added: its name has a {os.pathsep!r} in it")
+        listed = [*(f for f in listed if f != str(folder)), str(folder)]
+    settings.set_var(name, os.pathsep.join(listed) or None)
+    if _rebuild(chat):
+        _done(chat, f"{name} = {', '.join(listed) or '(none)'}", live=True)
 
 
 def _agent_command(chat: Any, command: str, args: list[str]) -> None:

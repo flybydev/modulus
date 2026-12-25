@@ -9,7 +9,7 @@ Whatever the action (a command, a path, a terminal pane, the network), the first
 
 1. a deny rule the person saved refuses it;
 2. hard limits (secrets, dangerous commands) ask the person, with only yes or no;
-3. an allow rule the person saved, or CODE_APPROVALS = "allow" for ordinary actions in the workspace;
+3. an allow rule the person saved, a folder they added (/add-dir), or CODE_APPROVALS = "allow" for ordinary actions in the workspace;
 4. the sandbox contains it;
 5. CODE_APPROVALS = "auto": a cheap model answers allow, or ask. It can't refuse;
 6. the person is asked, and can have the answer remembered for the session or for good;
@@ -22,14 +22,15 @@ import re
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from code_tools import state
-from code_tools.state import SENSITIVE, _approved, _clip_middle, workspace
+from code_tools.state import SENSITIVE, _approved, _clip_middle, _plans, readable_outside, workspace
 from modulus.core.resources.human import NoOneToAsk, Waiting, is_unattended, report_unattended
 from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.worktree import in_read_only_checkout
 
 if TYPE_CHECKING:
     from modulus.core.resources.llm.llm import LLM
@@ -52,6 +53,8 @@ class Action:
     summary: str = ""
     command: str = ""
     path: Path | None = None
+    # What a write puts in the file, for the person and the classifier: the path alone doesn't say what they'd allow
+    change: str = ""
     # What "don't ask again" remembers: still-unapproved command keys (`git push`), folders (`write: /etc`), ...
     # Empty: only this once can be approved
     keys: tuple[str, ...] = ()
@@ -258,7 +261,9 @@ def _saved(action: Action) -> bool:
     # A repository may come with rules for its commands, but it doesn't open folders, sites or panes to the agent
     allow = [*action.remembered, *_rules(own=True)[0]]
     if action.path is not None:
-        return any(_covers(rule, action, "") for rule in allow)
+        path = action.path.resolve()
+        return (any(_covers(rule, action, "") for rule in allow)
+                or any(path == folder or folder in path.parents for folder in added_folders()))
     return bool(action.keys) and all(any(_covers(rule, action, key) for rule in allow) for key in action.keys)
 
 
@@ -272,21 +277,104 @@ def _in_workspace(path: Path) -> bool:
     return path == root or root in path.parents
 
 
-def path_action(kind: Literal["read", "write"], path: Path) -> Action:
+def _too_broad(folder: Path) -> bool:
+    """The home folder and those above it: allowing one would cover nearly everything."""
+    home = Path.home().resolve()
+    return folder == home or folder in home.parents or folder == Path(folder.anchor)
+
+
+def added_folders() -> list[Path]:
+    """
+    Folders outside the workspace the person added for this session (/add-dir, which sets CODE_ADDED_DIRS), or for
+    one run with that environment variable. Not from modulus.toml: a cloned project's could open folders by itself.
+    """
+    from modulus.core import settings
+    listed = f"{settings.var('CODE_ADDED_DIRS') or ''}{os.pathsep}{os.environ.get('CODE_ADDED_DIRS') or ''}"
+    # Relative to where the person started modulus: the process itself runs in the project's folder
+    base = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
+    folders = [(base / os.path.expanduser(name)).resolve() for name in listed.split(os.pathsep) if name.strip()]
+    return [f for f in folders if not _too_broad(f)]
+
+
+def path_action(kind: Literal["read", "write"], path: Path, change: str = "") -> Action:
     """The action of reading or changing `path`. "Don't ask again" covers the folder it's in."""
     path = Path(os.path.expanduser(path)).resolve()
     folder = path if path.is_dir() else path.parent
-    # Remembering the home folder, or one above it, would cover nearly everything: only the file is remembered
-    home = Path.home().resolve()
-    covered = path if folder == home or folder in home.parents else folder
+    # In a folder that's too broad only the file is remembered, and the folder itself never is
+    covered = folder if not _too_broad(folder) else path if path != folder else None
+    where = "" if _in_workspace(path) else " (outside the workspace)"
+    shown = f"\n\n{_first_lines(change)}" if change else ""
     if SENSITIVE.search(path.as_posix()):
-        return secrets_action(str(path)) if kind == "read" else Action(
-            kind, f"Change {path}?\n\nWarning: it may hold secrets (keys, passwords).", path=path, secrets=str(path),
-            doing=f"change {path}", needs=f"changing {path} needs a person's approval, and no one can approve it here")
-    verb, ing = ("Read", "reading") if kind == "read" else ("Change", "changing")
-    return Action(kind, f"{verb} {path}?\n\nNeeds your approval: `{kind}: {covered}`", summary=f"{kind} {path}",
-                  path=path, keys=(f"{kind}: {covered}",), doing=f"{verb.lower()} {path}",
-                  needs=f"{ing} {path} needs a person's approval, and no one can approve it here")
+        # With its path, so a deny rule for the folder holds
+        return replace(secrets_action(str(path)), path=path) if kind == "read" else Action(
+            kind, f"Change {path}{where}?{shown}\n\nWarning: it may hold secrets (keys, passwords).", path=path,
+            secrets=str(path), doing=f"change {path}",
+            needs=f"changing {path}{where} needs a person's approval, and no one can approve it here")
+    verb, ing = ("Read from", "reading") if kind == "read" else ("Write to", "changing")
+    return Action(kind, f"{verb} {_tilde(folder)}/{where}?\n\n  {path}{shown}"
+                  + (f"\n\nNeeds your approval: `{kind}: {covered}`" if covered else ""), summary=f"{kind} {path}",
+                  path=path, change=change, keys=(f"{kind}: {covered}",) if covered else (),
+                  doing=f"{'read' if kind == 'read' else 'change'} {path}",
+                  needs=f"{ing} {path}{where} needs a person's approval, and no one can approve it here",
+                  otherwise=f"`/add-dir {folder}` in the chat allows its folder for a session" if covered == folder else "")
+
+
+def _tilde(folder: Path) -> str:
+    home = Path.home().resolve()
+    return f"~/{folder.relative_to(home).as_posix()}" if home in folder.parents else folder.as_posix().rstrip("/")
+
+
+def _first_lines(text: str, most: int = 30) -> str:
+    lines = text.splitlines()
+    more = [f"  [... {len(lines) - most} more lines]"] if len(lines) > most else []
+    return "\n".join([*(f"  {line[:300]}" for line in lines[:most]), *more])
+
+
+def reach(path: str, kind: Literal["read", "write"], change: str = "") -> Path:
+    """
+    The file a tool may read or write at `path`: anywhere in the workspace, and outside it with a yes from permit().
+    Raises when it may not. `change` is what a write puts there, for whoever decides.
+    """
+    root = workspace()    # raises for one that's too broad, whatever the path
+    full = (root / os.path.expanduser(path)).resolve()
+    if _in_workspace(full):
+        return full
+    if kind == "read" and readable_outside(full):
+        return full
+    if kind == "write":
+        if in_read_only_checkout():
+            raise ValueError(f"{path} is outside the workspace, and this request only reads: nothing was written. "
+                             f"Changing it takes sending the request again with @quick")
+        if _plans.get(root) == "pending":
+            raise ValueError("this is a @plan request: write your plan and ask the person to approve it with ask_user "
+                             "(choices \"approve\" and \"change it\") before changing any file")
+    _keep_to_worktree(path, full)
+    refused = permit(path_action(kind, full, change))
+    if refused:
+        raise ValueError(refused)
+    return full
+
+
+def _keep_to_worktree(path: str, full: Path) -> None:
+    """
+    Raise for a path in the person's checkout while the agent works in a worktree of it: it has its own copy, and a
+    change there would skip the branch, its checks and its merge. Files git ignores have no copy, so they may be asked for.
+    """
+    import subprocess
+
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    origin = Path(ORIGIN_WORKSPACE.get() or workspace()).resolve()
+    if origin == workspace() or (full != origin and origin not in full.parents):
+        return
+    rel = full.relative_to(origin).as_posix()
+    try:
+        ignored = subprocess.run(["git", "-C", str(origin), "check-ignore", "-q", "--", rel],
+                                 capture_output=True, timeout=10).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        ignored = False
+    if not ignored:
+        raise ValueError(f"{path} is outside the workspace: it's in the person's checkout, and you work in a worktree "
+                         f"of it. Use {rel} (relative to the workspace), and the merge brings your change there")
 
 
 def secrets_action(what: str) -> Action:
@@ -524,13 +612,14 @@ def classify(action: Action) -> Verdict:
     from modulus.core.resources.llm.messages import Message
 
     what = action.command or action.summary or action.question
-    if len(what) > _CLASSIFIER_ACTION_CHARS:
+    if len(what) + len(action.change) > _CLASSIFIER_ACTION_CHARS:
         return Verdict("ask", "it's too long to judge")
     request, earlier = _conversation()
     asked = {
         "workspace": str(workspace()),
         "action": {"kind": action.kind, "what": action.brief, **({"command": action.command} if action.command else {}),
                    **({"path": str(action.path)} if action.path else {}),
+                   **({"change": action.change} if action.change else {}),
                    **({"destructive": action.destructive} if action.destructive else {})},
         "person_request": request,
         "earlier_messages": earlier,

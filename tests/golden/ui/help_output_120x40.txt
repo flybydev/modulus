@@ -1,5 +1,3 @@
-forgets them)
-  /resume    carry on with the latest of those runs in the focused task (/resume <id or number> for another)
   /task      switch to a task (/task <n>) or create a new idle task (/task new [title]); Alt+Left/Right or Down+Enter
 also switch
   /parallel  list all tasks (/parallel), start a new task (/parallel <prompt>), focus one (/parallel #id), /parallel
@@ -33,6 +31,8 @@ reviewer reads it (off: never) (REVIEW_LINES: a number; this chat)
   /approvals how commands are approved (CODE_APPROVALS: ask | auto | allow; this chat)
   /merge     approve each change before it merges into your branch (MERGE_APPROVAL: ask | off; this chat)
   /web       reading web pages (WEB_FETCH: ask | allow | off; this chat)
+  /add-dir   read and change files in a folder outside the workspace without asking (CODE_ADDED_DIRS: a folder to add;
+this chat)
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 > █
