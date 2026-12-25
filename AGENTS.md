@@ -118,7 +118,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 
 ```bash
 uv venv && uv pip install -e '.[dev]'     # or: python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
-scripts/check.sh                          # lint and full test suite (~87s, offline): run this before reporting
+scripts/check.sh                          # lint and full test suite, in parallel (~2.5 min, offline): run this before reporting
 .venv/bin/python -m pytest -q -m "not slow"  # skip slow subprocess/UI tests while iterating
 cd examples/memory && modulus verify      # check a project without running it
 ```
@@ -128,10 +128,13 @@ Before tagging a release, also run the full suite in a CI-like environment: with
 ```bash
 ci_home=$(mktemp -d "$HOME/.cache/modulus-ci.XXXX")
 env -u REX_BLOCK -u REX_SERVER -u ANTHROPIC_API_KEY CI=1 HOME="$ci_home" \
-    PATH="<PATH without the folder containing rex>" .venv/bin/python -m pytest -q -p no:cacheprovider
+    PATH="<PATH without the folder containing rex>" .venv/bin/python -m pytest -q -p no:cacheprovider -n auto
 rm -rf "$ci_home"
 ```
 
+- Tests run in parallel (`check.sh` uses pytest-xdist's `-n auto`), so each test keeps to its own temporary
+  folders and environment, takes a free port rather than a fixed one, and waits for background work with a
+  deadline rather than assuming it has finished: a busy machine makes a race show up.
 - Tests never call a real model or network service (enforced by `tests/conftest.py::no_network`). They use fakes: a scripted LLM and a
   bag-of-words embedder in `tests/fakes.py`, fault-injecting fakes and bounded-execution helpers in
   `tests/faults.py`, fake Gemini and Anthropic clients (and a local

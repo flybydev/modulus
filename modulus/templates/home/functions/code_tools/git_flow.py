@@ -396,6 +396,24 @@ def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False) -> dict
     return result
 
 
+# pytest command -> whether pytest-xdist loads with it (see _parallel)
+_xdist: dict[str, bool] = {}
+
+
+def _parallel(command: str) -> str:
+    """
+    The whole suite on every core: ` -n auto` when the command is pytest and the project has pytest-xdist, unless
+    TEST_PARALLEL = "off" or the command already says how. Targeted runs of a few files stay serial: starting a
+    worker per core costs more than they take.
+    """
+    if "pytest" not in command or " -n " in f" {command} " or (_var("TEST_PARALLEL") or "auto").lower() == "off":
+        return ""
+    if command not in _xdist:
+        code, _ = _run([*shlex.split(command), "-p", "xdist", "--version"], 60)
+        _xdist[command] = code == 0
+    return " -n auto" if _xdist[command] else ""
+
+
 def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = None) -> dict:
     """Run the tests on the files as they are now, or reuse the result for this exact state of the files."""
     command = test_command()
@@ -406,10 +424,10 @@ def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = N
     key = (workspace(), state)
     if state and key in _results:
         return _results[key]
-    run_cmd = command
+    run_cmd = command + _parallel(command)
     if skip_files and "pytest" in command:
         ignores = " ".join(f"--ignore={shlex.quote(f)}" for f in skip_files)
-        run_cmd = f"{command} {ignores}"
+        run_cmd = f"{run_cmd} {ignores}"
     result = _drop_flaky(_run_tests_in(workspace(), run_cmd))
     if skip_files and "pytest" in command:
         if result["code"] == 5 and not result["failing"]:

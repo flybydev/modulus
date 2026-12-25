@@ -486,7 +486,8 @@ def test_stop_ends_a_session_and_waits_for_it_to_leave(monkeypatch, capsys):
     monkeypatch.setattr(attach.os, "kill", lambda pid, sig: killed.append((pid, sig)))
     assert attach.stop() == 0
     import signal
-    assert killed == [(4242, signal.SIGTERM)]
+    # os.kill is patched for the whole process: another test's thread may probe a pid (signal 0) meanwhile
+    assert [(pid, sig) for pid, sig in killed if sig != 0] == [(4242, signal.SIGTERM)]
     assert json.loads(capsys.readouterr().out) == {"session_id": "abc123", "stopped": True}
 
 

@@ -215,6 +215,8 @@ def test_an_answer_carries_on_from_the_pending_question(project):
 
     response = client.post("/hooks/inbox/answer", json={"wait_key": wait_key, "answer": "blue"})
     assert response.status_code == 200 and response.json()["resumed"] == run_id
+    # The resumed run finishes in the background: on a busy machine (tests in parallel) not straight away
+    _wait_for(lambda: RunStore(project, "main").get(run_id).status == "done")
     sent = _sent(project)
     assert sent == [{"kind": "send", "reply_to": {"chat": "c1"}, "message": "Painted it blue"}]
     # The model saw the answer as the tool's result, and wasn't asked to start over

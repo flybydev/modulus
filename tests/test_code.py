@@ -2143,6 +2143,25 @@ def test_a_type_checker_runs_after_an_edit_and_its_errors_on_changed_lines_come_
     assert "Type errors" not in str(code("read_file")("pkg/calc.py"))
 
 
+def test_the_whole_suite_runs_on_every_core_when_the_project_has_pytest_xdist(repo, monkeypatch):
+    from code_tools import git_flow
+
+    probes = []
+
+    def fake_run(args, timeout):
+        probes.append(args)
+        return (0 if "with-xdist" in args[0] else 4), ""
+    monkeypatch.setattr(git_flow, "_run", fake_run)
+    monkeypatch.setattr(git_flow, "_xdist", {})
+    assert git_flow._parallel("/p/with-xdist/python -m pytest -q") == " -n auto"
+    assert git_flow._parallel("/p/with-xdist/python -m pytest -q") == " -n auto" and len(probes) == 1  # asked once
+    assert probes[0][-3:] == ["-p", "xdist", "--version"]
+    assert git_flow._parallel("/p/plain/python -m pytest -q") == ""
+    assert git_flow._parallel("npm test") == "" and git_flow._parallel("/p/with-xdist/python -m pytest -n 4") == ""
+    monkeypatch.setattr(git_flow, "_var", lambda name, **kw: "off" if name == "TEST_PARALLEL" else None)
+    assert git_flow._parallel("/p/with-xdist/python -m pytest -q") == ""
+
+
 def test_commands_run_with_the_repositorys_own_virtualenv(repo):
     """`python` in a command is the project's (.venv), as if activated, not whatever the system has first."""
     import sys

@@ -13,8 +13,13 @@ fi
 
 "$PYTHON" -m ruff check modulus tests scripts
 "$PYTHON" -m pyright
+# The tests on every core when pytest-xdist is installed (it is with .[dev]): about 2 minutes instead of 7
+PARALLEL=()
+if "$PYTHON" -c "import xdist" 2>/dev/null; then
+    PARALLEL=(-n auto)
+fi
 if [ -n "${CI:-}" ]; then
-    HYPOTHESIS_PROFILE=ci "$PYTHON" -m pytest -q
+    HYPOTHESIS_PROFILE=ci "$PYTHON" -m pytest -q "${PARALLEL[@]}"
 else
-    "$PYTHON" -m pytest -q
+    "$PYTHON" -m pytest -q "${PARALLEL[@]}"
 fi
