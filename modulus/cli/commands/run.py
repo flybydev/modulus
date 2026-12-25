@@ -18,6 +18,7 @@ from colorama import Fore, Style
 from colorama import init as colorama_init
 
 from modulus.cli.pick import choose_flow, runnable_flows
+from modulus.core import settings
 from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, runnable, write_run_file
 from modulus.core.project import CHAT_TRIGGERS, PROJECT_FILE, load_project, relative_path
 from modulus.core.resources.attachments import ImageError, load_image, with_images
@@ -50,6 +51,10 @@ from modulus.core.sessions import (
 )
 
 colorama_init()
+
+# What a chat's /restart leaves for the chat it starts (TerminalChat.session_settings, as JSON). In the environment
+# rather than the command line, which other users can see: a /set value may be a key
+RESTART_ENV = "MODULUS_RESTART_SETTINGS"
 
 
 def _running(live: LiveDeployment) -> Deployment:
@@ -103,6 +108,8 @@ class Runner:
         except ValueError as e:
             result["problems"] = [str(e)]
             return result
+        # Changed before a /restart: checked, and their models pulled, like the files' own
+        settings.apply_to_project(project)
         if name not in project.flows:
             error = project.errors.get(relative_path("flow", name))
             result["problems"] = [error or f"there's no flow called {name}"]
@@ -368,6 +375,35 @@ def setup_if_needed(setup: bool, interactive: bool) -> bool:
     return True
 
 
+def take_restart_settings() -> dict[str, Any]:
+    """What the chat this one replaces left in RESTART_ENV ({} otherwise), taken out so commands run here don't get it."""
+    try:
+        saved = json.loads(os.environ.pop(RESTART_ENV, "") or "{}")
+    except ValueError:
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
+def start_flows(runner: Any, names: list[str]) -> list[str]:
+    """
+    Start the flows, and return those that did. When none does with the settings kept from before a /restart (one
+    may not suit the new version), they are dropped and the flows start with the files' own.
+    """
+    changed = bool(settings.all_vars() or settings.all_agent_params())
+    try:
+        started = [name for name in names if runner.start(name)["ok"]]
+    except Exception as e:
+        if not changed:
+            raise
+        print(f"  {type(e).__name__}: {e}")
+        started = []
+    if started or not changed:
+        return started
+    print(f"{Fore.YELLOW}Trying again without the settings changed in the chat before it restarted{Style.RESET_ALL}")
+    settings.clear()
+    return [name for name in names if runner.start(name)["ok"]]
+
+
 def run(deployment_name: str | None = None, open_browser: bool = True, pull: bool = True,
         everything: bool = False, session_id: str | None = None, prompt: str | None = None,
         output_format: str = "text", max_cost: float | None = None, carry_on: bool = False,
@@ -389,6 +425,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     command was started in. A project with a [setup] table asks its questions the first time (or with
     `setup`).
     """
+    kept = take_restart_settings()
     if not Path(PROJECT_FILE).is_file():
         print(f"No {PROJECT_FILE} in this directory. Run `modulus example <folder>` to create a project.")
         return False
@@ -449,7 +486,8 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             return False
 
     runner = Runner(pull, profile=profile)
-    started = [name for name in names if runner.start(name)["ok"]]
+    settings.restore(kept.get("settings") or {})
+    started = start_flows(runner, names)
     if not started:
         return False
     if len(started) < len(names):
@@ -482,6 +520,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
 
     restart: list[str] | None = None
     update_first = False
+    keep: dict[str, Any] = {}
     try:
         if terminals:
             from modulus.core.resources.runtime.terminal import TerminalChat
@@ -490,8 +529,11 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
                 print(f"{Fore.YELLOW}Several flows have a terminal chat; chatting with {name}.{Style.RESET_ALL}")
             chat = TerminalChat(runner.lives[name], node, session_id=session_id, first_message=message,
                                 headless=headless)
+            if kept:
+                chat.restore_session_settings(kept)
             chat.run()
             restart = chat.restart_argv
+            keep = chat.session_settings()
             update_first = chat.update_first
         else:
             runner.wait()
@@ -507,6 +549,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     if restart:
         # /restart and /update: the same command in the folder it was started in, now on the installed Modulus
         os.chdir(os.environ.get("MODULUS_CWD") or os.getcwd())
+        os.environ[RESTART_ENV] = json.dumps(keep, default=str)
         os.execv(restart[0], restart)
     return True
 

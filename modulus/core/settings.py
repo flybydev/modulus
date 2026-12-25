@@ -5,7 +5,8 @@
 """
 Settings changed for this session from the chat: `/set`, `/effort`, `/compact 2m`, `/turns 40` and the like.
 
-They sit on top of the files and last until the chat ends; nothing is written to modulus.toml. Two kinds:
+They sit on top of the files and last until the chat ends (/restart and /update hand them to the chat they start,
+see `snapshot`); nothing is written to modulus.toml. Two kinds:
 
 - [vars] values (`REVIEW_LINES`, `SANDBOX`, `EFFORT_MID`, ...). Tools that read a var when they run (the code
   agent's do, through `code_tools.state._var`) see a change at once, mid-request too. Values used to build agents
@@ -127,6 +128,20 @@ def clear() -> None:
         _vars.clear()
         _agents.clear()
         _effort.update(level=None, vars=[], agents=[])
+
+
+def snapshot() -> dict[str, Any]:
+    """Every change, as JSON values, for `restore` in the process a /restart starts."""
+    with _lock:
+        return {"vars": dict(_vars), "agents": dict(_agents), "effort": dict(_effort)}
+
+
+def restore(saved: dict[str, Any]) -> None:
+    """Make the changes in a `snapshot` again."""
+    with _lock:
+        _vars.update(saved.get("vars") or {})
+        _agents.update(saved.get("agents") or {})
+        _effort.update(saved.get("effort") or {})
 
 
 def apply_to_project(project: Any) -> None:

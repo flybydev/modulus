@@ -14,6 +14,7 @@ from rich.padding import Padding
 from rich.rule import Rule
 from rich.text import Text
 
+from modulus.core import settings
 from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.memory import NotesMemory
@@ -68,7 +69,8 @@ class CommandsMixin(ChatHost):
                     self.console.print(Text(f"  Task {', '.join(f'#{n}' for n in busy)} is running: {command} once "
                                             "it's done, or stop it first", style="yellow"))
                     return True
-                self.restart_argv = restart_argv(self.session_id)
+                # The profile in use now (/profile may have changed it), when the source has profiles
+                self.restart_argv = restart_argv(self.session_id, profile=getattr(self.source, "profile", KEEP))
                 self.update_first = command == "/update"
                 self.console.print(Text("  Updating Modulus, then restarting with this conversation..."
                                         if self.update_first else "  Restarting, keeping this conversation...",
@@ -201,6 +203,21 @@ class CommandsMixin(ChatHost):
         else:
             self.send(text)
         return True
+
+    def session_settings(self) -> dict[str, Any]:
+        """
+        What was changed for this chat, as JSON values, for the chat a /restart starts: /set, /effort and the like,
+        /thinking, and /budget with what was spent, so a session budget doesn't start over.
+        """
+        return {"settings": settings.snapshot(), "show_thinking": self.show_thinking, "spent": self.spent,
+                "request_limit": self.request_limit, "session_limit": self.session_limit}
+
+    def restore_session_settings(self, saved: dict[str, Any]) -> None:
+        """Carry on with the chat's own part of `session_settings` (the rest is restored before the flow is built)."""
+        self.show_thinking = saved.get("show_thinking", self.show_thinking)
+        self.spent.update(saved.get("spent") or {})
+        self.request_limit = saved.get("request_limit")
+        self.session_limit = saved.get("session_limit")
 
     def dashboard_command(self) -> None:
         """Open the fullscreen TUI dashboard showing machine stats, models/costs, and tasks/agents."""
@@ -991,25 +1008,33 @@ class CommandsMixin(ChatHost):
             out.print(pad(Text("⎿  → " + ", ".join(st["next"]), style="dim"), 2))
 
 
-def restart_argv(session_id: str | None, argv: list[str] | None = None) -> list[str]:
+# restart_argv's `profile` when it isn't known: the command line's --profile stays
+KEEP: Any = object()
+
+
+def restart_argv(session_id: str | None, argv: list[str] | None = None, profile: str | None = KEEP) -> list[str]:
     """
     The command line that starts this chat again with its conversation: the same command, without what only made
-    sense once (-c, --resume, -m and their values), and with --resume of this session.
+    sense once (-c, --resume, -m and their values), and with --resume of this session. `profile` replaces its
+    --profile (None: the default, without one).
     """
     import sys
     argv = list(sys.argv if argv is None else argv)
     program = argv[0] if argv else ""
     start = [os.path.abspath(program)] if os.path.basename(program) == "modulus" and os.path.isfile(program) else \
         [sys.executable, "-m", "modulus.main"]
+    dropped = ["--resume", "-r", "--message", "-m"] + (["--profile"] if profile is not KEEP else [])
     rest, skip = [], False
     for arg in argv[1:]:
         if skip:
             skip = False
             continue
-        if arg in ("--resume", "-r", "--message", "-m"):
+        if arg in dropped:
             skip = True
             continue
-        if arg in ("--continue", "-c") or arg.startswith(("--resume=", "--message=")):
+        if arg in ("--continue", "-c") or arg.startswith(tuple(f"{d}=" for d in dropped if d.startswith("--"))):
             continue
         rest.append(arg)
+    if profile is not KEEP and profile is not None:
+        rest += ["--profile", profile]
     return start + rest + (["--resume", session_id] if session_id else ["--continue"])

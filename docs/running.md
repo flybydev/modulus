@@ -58,7 +58,7 @@ Ctrl+C stops a reply at once, including any command a tool is running (twice at 
 | `/set` | Any other setting, for this chat: `/set NAME value` for a `[vars]` value (upper case), `/set compact_at 2m` for an agent setting on every agent, `/set code.stall_timeout 600` for one agent's. `default` as the value puts the file's back. |
 | `/settings` | What each of these commands is set to, and what this chat changed. |
 
-Every setting command shows its current value without one, and takes `default` to go back to the files. Changes last until the chat ends; nothing is written to `modulus.toml`. Agent settings (`compact_at`, `/turns`, a model's effort) take effect from the next request; a request already running keeps its own.
+Every setting command shows its current value without one, and takes `default` to go back to the files. Changes last until the chat ends, and `/restart` and `/update` keep them; nothing is written to `modulus.toml`. Agent settings (`compact_at`, `/turns`, a model's effort) take effect from the next request; a request already running keeps its own.
 | `/sessions` | List recent sessions for this folder, or switch to one (`/sessions 2`, `/sessions <id>`). `/sessions delete 2` (a number, an id or `all`) forgets sessions and their conversation memory; `/sessions rename 2 <name>` names another one. |
 | `/memory` | List persistent notes for the current repository; `/memory forget <name>` deletes a note after confirming. |
 | `/rename` | Name this conversation (`/rename parser fix`): `/sessions` and `--resume` show the name instead of the first message. |
@@ -76,8 +76,8 @@ Every setting command shows its current value without one, and takes `default` t
 | `/btw` | Ask a quick side question in the background, without interrupting or adding to this conversation. |
 | `/hooks` | List lifecycle hooks (`hooks.toml` and `.modulus/hooks.toml`), where each comes from and whether it's approved. |
 | `/profile` | List the `[profile.<name>]` blocks in `modulus.toml`, or switch to one (`/profile <name>`, `/profile default`); refused while a task is running. |
-| `/update` | Update Modulus and start this chat again on the new version, keeping the conversation and its tasks' sessions: the chat closes, `modulus update` runs (the package, then the home project's files), and the same command starts again with `--resume`. The line under the prompt says when a newer version is on PyPI. Refused while a task is running. |
-| `/restart` | Start this chat again on the installed Modulus, keeping the conversation: after `modulus update` in another terminal (the line under the prompt says a newer version is installed, checked twice a minute), or to load changes to Modulus itself in a checkout. Refused while a task is running. `modulus send <session> /update` or `/restart` does it from a script once the chat is idle. |
+| `/update` | Update Modulus and start this chat again on the new version, keeping the conversation and its tasks' sessions: the chat closes, `modulus update` runs (the package, then the home project's files), and the same command starts again with `--resume`. The chat keeps the profile in use (`/profile`), the settings changed for it (`/set`, `/effort` and the like, `/thinking`), and its `/budget` and what it has spent; if the flow can't start with the changed settings, it says so and starts with the files' own. The line under the prompt says when a newer version is on PyPI. Refused while a task is running. |
+| `/restart` | Start this chat again on the installed Modulus, keeping the conversation, profile, settings and budget as `/update` does: after `modulus update` in another terminal (the line under the prompt says a newer version is installed, checked twice a minute), or to load changes to Modulus itself in a checkout. Refused while a task is running. `modulus send <session> /update` or `/restart` does it from a script once the chat is idle. |
 | `/help`, `/quit` | |
 
 ### Tasks

@@ -5,9 +5,11 @@
 import importlib
 import io
 import json
+import os
 import time
 from types import SimpleNamespace
 
+import pytest
 from rich.console import Console
 
 from modulus.core.resources.memory.conversation import LocalConversationMemory
@@ -863,3 +865,81 @@ def test_restart_starts_the_same_chat_again_with_its_conversation():
     chat, buf = _chat()
     assert chat.handle("/update") is False and chat.update_first and chat.restart_argv[-2:] == ["--resume", "sess1"]
     assert "Updating Modulus" in buf.getvalue()
+
+
+@pytest.mark.parametrize("command", ["/restart", "/update"])
+@pytest.mark.parametrize("started_with, active, kept", [
+    (["run", "code"], "cheap", ["run", "code", "--profile", "cheap"]),
+    (["--profile", "local", "--no-open"], "cheap", ["--no-open", "--profile", "cheap"]),
+    (["--profile=local"], "cheap", ["--profile", "cheap"]),
+    (["--profile", "local"], None, []),          # /profile default, in a chat started on another
+    (["run", "code"], None, ["run", "code"]),
+])
+def test_restart_and_update_keep_the_active_profile(monkeypatch, command, started_with, active, kept):
+    monkeypatch.setattr("sys.argv", ["modulus-test", *started_with])
+    chat, _ = _chat()
+    chat.source.profile = active
+    assert chat.handle(command) is False
+    assert chat.restart_argv is not None and chat.restart_argv[3:] == [*kept, "--resume", "sess1"]
+
+
+def test_a_restarted_chat_has_the_settings_changed_before_it(tmp_path, monkeypatch):
+    from typer.testing import CliRunner
+
+    from modulus.cli.main import app
+    from modulus.core import settings
+
+    (tmp_path / "modulus.toml").write_text('[vars]\nGREETING = "hi"\n[profile.formal]\nGREETING = "hello"\n')
+    (tmp_path / "flows").mkdir()
+    (tmp_path / "flows" / "app.toml").write_text(
+        '[node.chat]\ntype = "terminal.chat"\nnext = ["say"]\n'
+        '[node.say]\ntype = "template"\ntemplate = "{input}"\nnext = ["answer"]\n'
+        '[node.answer]\ntype = "terminal.reply"\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    monkeypatch.setattr(run_cmd.signal, "signal", lambda *a: None)
+    started, chats = [], []
+    monkeypatch.setattr(run_cmd.os, "execv", lambda program, argv: started.append((argv, dict(os.environ))))
+
+    def first(chat):
+        chat.spent.update(cost=1.5, requests=2)
+        for command in ("/profile formal", "/effort high", "/set NAME secret-value", "/set code.stall_timeout 600",
+                        "/budget 3", "/budget session 20", "/thinking", "/restart"):
+            chat.handle(command)
+    monkeypatch.setattr(TerminalChat, "run", first)
+    argv = ["--project", str(tmp_path), "run", "app"]
+    monkeypatch.setattr("sys.argv", ["modulus-test", *argv])
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code == 0 and len(started) == 1, result.output
+    argv, environment = started[0]
+    assert "secret-value" not in " ".join(argv)      # `ps` shows a command line to every user
+
+    # The new process: nothing in memory, only its command line and environment
+    settings.clear()
+    for name in set(environment) - set(os.environ):
+        monkeypatch.setenv(name, environment[name])
+    monkeypatch.setattr(TerminalChat, "run", lambda chat: chats.append((chat, dict(os.environ))))
+    result = CliRunner().invoke(app, argv[3:])
+    assert result.exit_code == 0 and len(chats) == 1, result.output
+    chat, environment = chats[0]
+    assert chat.source.profile == "formal" and chat.deployment.vars["GREETING"] == "hello"
+    assert settings.effort() == "high" and chat.deployment.vars["EFFORT_STRONG"] == "high"
+    assert settings.var("NAME") == "secret-value" and settings.agent_params("code")["stall_timeout"] == 600
+    assert (chat.request_limit, chat.session_limit, chat.show_thinking) == (3, 20, False)
+    assert chat.spent["cost"] == 1.5 and chat.spent["requests"] == 2      # so the session budget doesn't start over
+    assert "secret-value" not in str(environment)    # not left for the commands the chat runs
+    settings.set_effort("medium")                    # still an effort level, not separate changes
+    assert settings.var("EFFORT_STRONG") is None and settings.var("NAME") == "secret-value"
+
+
+@pytest.mark.parametrize("raises", [False, True])
+def test_settings_that_stop_a_restarted_chat_from_starting_are_dropped(capsys, raises):
+    from modulus.core import settings
+
+    def start(name):
+        if settings.all_vars() and raises:
+            raise TypeError("bad value")
+        return {"ok": not settings.all_vars()}
+    settings.set_var("PROVIDER", "nonsense")
+    assert run_cmd.start_flows(SimpleNamespace(start=start), ["app"]) == ["app"]
+    assert settings.all_vars() == {} and "settings" in capsys.readouterr().out
