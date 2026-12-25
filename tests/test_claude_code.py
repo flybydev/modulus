@@ -5,13 +5,14 @@
 """Claude Code as a provider (`type = "claude_code"`): a stand-in `claude` that speaks its stream and calls the MCP tools."""
 import json
 import sys
+import threading
 from pathlib import Path
 
 import pytest
 
 from modulus.core.resources.agent import Agent
 from modulus.core.resources.human import asking
-from modulus.core.resources.llm.claude_code_llm import ClaudeCodeLLM, _prompt
+from modulus.core.resources.llm.claude_code_llm import ClaudeCodeLLM, _prompt, _the_server
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 from modulus.core.resources.tool import Function
@@ -129,6 +130,25 @@ def test_an_expired_sign_in_asks_to_log_in_again_and_carries_on(fake_claude):
     with asking(person):
         assert Agent("a", llm).message("hello") == "Signed in again."
     assert len(asked) == 1 and "claude /login" in asked[0] and len(runs()) == 2
+    # Nothing of the refused request is left: no process, no folder, no held calls
+    assert _the_server().requests == {}
+
+
+def test_a_request_whose_agent_is_gone_is_ended_with_its_process(fake_claude):
+    llm, _ = fake_claude([{"call": [{"name": "add", "arguments": {"a": 1, "b": 2}}]}, {"answer": "never"}])
+    tool, _ = adder()
+    got = []
+    # The agent's thread gets a tool call, then stops without sending the result (Ctrl+C, a budget)
+    worker = threading.Thread(target=lambda: got.append(llm.chat([Message(role="user", content="go")],
+                                                                 tools=[tool.spec()])))
+    worker.start()
+    worker.join(timeout=30)
+    assert got and got[0].tool_calls[0].name == "add"
+    server = _the_server()
+    [request] = server.requests.values()
+    server.reap_once()
+    assert server.requests == {} and request.closed and request.process.poll() is not None
+    assert not Path(request.workdir).exists()
 
 
 def test_earlier_turns_go_in_as_a_transcript():

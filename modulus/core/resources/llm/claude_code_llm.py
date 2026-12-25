@@ -43,8 +43,10 @@ MCP_NAME = "modulus"
 TOOL_TIMEOUT_MS = 24 * 3600 * 1000
 # After a tool call arrives, how long to wait for others Claude Code calls alongside it (seconds)
 GATHER = 0.3
-# A request whose agent stopped calling back (stopped, out of budget) is ended after this long (seconds)
-IDLE_LIMIT = 1800
+# A request is ended when the thread whose agent made it has finished (the agent stopped between calls: Ctrl+C,
+# a budget, an error), or after this long without a call either way (seconds); checked every REAP_EVERY seconds
+IDLE_LIMIT = 6 * 3600
+REAP_EVERY = 30
 SIGN_IN = re.compile(r"/login|invalid api key|oauth token|authentication_error|not logged in|"
                      r"credentials? (?:have |has )?expired|please log ?in", re.IGNORECASE)
 
@@ -70,12 +72,43 @@ class _Request:
         self.model: str | None = None
         self.stderr: list[str] = []
         self.touched = time.monotonic()
+        self.owner = threading.current_thread()
+        self.lock = threading.Lock()
+        self.closed = False
         self.workdir = tempfile.mkdtemp(prefix="modulus-claude-code-")
 
+    def hold(self, call_id: str) -> tuple[threading.Event, list] | None:
+        """Register a tool call waiting for its result; None once the request has ended."""
+        with self.lock:
+            if self.closed:
+                return None
+            self.waiting[call_id] = (threading.Event(), [])
+            return self.waiting[call_id]
+
+    def answer(self, call_id: str, text: str, is_error: bool) -> None:
+        with self.lock:
+            held = self.waiting.get(call_id)
+        if held is not None:
+            held[1][:] = [text, is_error]
+            held[0].set()
+
+    def holds(self, call_ids: list[str]) -> bool:
+        with self.lock:
+            return any(i in self.waiting for i in call_ids)
+
     def end(self) -> None:
+        """Stop Claude Code, answer its held tool calls so their threads finish, and remove the temporary folder."""
+        with self.lock:
+            self.closed = True
+            held = list(self.waiting.values())
         if self.process is not None and self.process.poll() is None:
             self.process.kill()
-        for answered, box in list(self.waiting.values()):
+        if self.process is not None:
+            try:
+                self.process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
+        for answered, box in held:
             box[:] = ["The request ended before the tool ran.", True]
             answered.set()
         shutil.rmtree(self.workdir, ignore_errors=True)
@@ -103,7 +136,7 @@ class _Server:
 
             def do_POST(self) -> None:
                 token = self.path.strip("/").split("/")[-1]
-                request = server.requests.get(token)
+                request = server.get(token)
                 try:
                     message = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
                 except ValueError:
@@ -128,6 +161,39 @@ class _Server:
         self.http.daemon_threads = True
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
         self.port = self.http.server_address[1]
+        threading.Thread(target=self._reap, daemon=True).start()
+
+    def add(self, request: _Request) -> None:
+        with self.lock:
+            self.requests[request.token] = request
+
+    def get(self, token: str) -> _Request | None:
+        with self.lock:
+            return self.requests.get(token)
+
+    def holding(self, call_ids: list[str]) -> _Request | None:
+        """The request a tool call result belongs to, by the ids of the calls it holds."""
+        with self.lock:
+            requests = list(self.requests.values())
+        return next((r for r in requests if r.holds(call_ids)), None)
+
+    def finish(self, request: _Request) -> None:
+        with self.lock:
+            self.requests.pop(request.token, None)
+        request.end()
+
+    def _reap(self) -> None:
+        """End requests whose agent is gone (its thread finished) or that have sat idle for IDLE_LIMIT."""
+        while True:
+            time.sleep(REAP_EVERY)
+            self.reap_once()
+
+    def reap_once(self) -> None:
+        with self.lock:
+            requests = list(self.requests.values())
+        for request in requests:
+            if not request.owner.is_alive() or time.monotonic() - request.touched > IDLE_LIMIT:
+                self.finish(request)
 
     def answer(self, request: _Request, message: dict[str, Any]) -> dict[str, Any]:
         method, params = message.get("method"), message.get("params") or {}
@@ -141,11 +207,14 @@ class _Server:
         if method == "tools/call":
             name = str(params.get("name") or "")
             call_id = f"cc_{secrets.token_hex(6)}"
-            answered, box = threading.Event(), []
-            request.waiting[call_id] = (answered, box)
+            held = request.hold(call_id)
+            if held is None:
+                return {"result": {"content": [{"type": "text", "text": "The request has ended."}], "isError": True}}
+            answered, box = held
             request.calls.put((call_id, name, params.get("arguments") or {}))
             answered.wait()
-            request.waiting.pop(call_id, None)
+            with request.lock:
+                request.waiting.pop(call_id, None)
             text, is_error = (box + ["", False])[:2] if box else ("", False)
             return {"result": {"content": [{"type": "text", "text": text}], "isError": bool(is_error)}}
         if method == "ping":
@@ -184,23 +253,34 @@ class ClaudeCodeLLM(LLM):
              on_delta: Callable[[str, str], None] | None = None, timeout: float | None = None,
              cancel: threading.Event | None = None) -> LLMResponse:
         server = _the_server()
-        self._end_idle(server)
         last = messages[-1] if messages else None
         pending = [r.tool_call_id for r in (last.tool_results or [])] if last is not None and last.role == "tool" else []
-        request = next((r for r in server.requests.values() if any(i in r.waiting for i in pending)), None)
+        request = server.holding(pending) if pending else None
         if request is not None and last is not None:
+            request.touched = time.monotonic()
+            request.owner = threading.current_thread()
             for result in last.tool_results or []:
-                answered, box = request.waiting.get(result.tool_call_id, (None, None))
-                if answered is not None and box is not None:
-                    box[:] = [result.content, result.is_error]
-                    answered.set()
+                request.answer(result.tool_call_id, result.content, result.is_error)
         else:
             request = self._start(server, messages, system, tools or [])
-        return self._next(server, request, on_delta, timeout, cancel)
+        try:
+            return self._next(server, request, on_delta, timeout, cancel)
+        except BaseException:
+            # Failed, stopped or timed out: nothing will call back for this request
+            server.finish(request)
+            raise
 
     def _start(self, server: _Server, messages: list[Message], system: str | None, tools: list[ToolSpec]) -> _Request:
         request = _Request(secrets.token_hex(12), tools)
-        server.requests[request.token] = request
+        server.add(request)
+        try:
+            self._launch(server, request, messages, system)
+        except BaseException:
+            server.finish(request)
+            raise
+        return request
+
+    def _launch(self, server: _Server, request: _Request, messages: list[Message], system: str | None) -> None:
         config = {"mcpServers": {MCP_NAME: {"type": "http", "url": server.url(request.token)}}}
         config_path = os.path.join(request.workdir, "mcp.json")
         with open(config_path, "w", encoding="utf-8") as f:
@@ -221,7 +301,6 @@ class ClaudeCodeLLM(LLM):
         request.process.stdin.write(_prompt(messages))
         request.process.stdin.close()
         threading.Thread(target=_read_events, args=(request,), daemon=True).start()
-        return request
 
     def _next(self, server: _Server, request: _Request, on_delta, timeout: float | None,
               cancel: threading.Event | None) -> LLMResponse:
@@ -230,10 +309,8 @@ class ClaudeCodeLLM(LLM):
         calls: list[ToolCall] = []
         while True:
             if cancel is not None and cancel.is_set():
-                self._finish(server, request)
                 raise RuntimeError("stopped")
             if deadline is not None and time.monotonic() > deadline:
-                self._finish(server, request)
                 raise TimeoutError(f"Claude Code didn't answer within {timeout:g}s")
             try:
                 call_id, name, arguments = request.calls.get(timeout=0.05)
@@ -251,7 +328,7 @@ class ClaudeCodeLLM(LLM):
                 pass
             done = self._drain(request, on_delta)
             if done is not None:
-                self._finish(server, request)
+                server.finish(request)
                 return done
 
     def _drain(self, request: _Request, on_delta) -> LLMResponse | None:
@@ -306,24 +383,13 @@ class ClaudeCodeLLM(LLM):
         request.usage, request.text, request.thinking = {}, [], []
         return response
 
-    @staticmethod
-    def _finish(server: _Server, request: _Request) -> None:
-        server.requests.pop(request.token, None)
-        request.end()
-
-    @staticmethod
-    def _end_idle(server: _Server) -> None:
-        for request in list(server.requests.values()):
-            if request.waiting and time.monotonic() - request.touched > IDLE_LIMIT:
-                server.requests.pop(request.token, None)
-                request.end()
-
 
 def _read_events(request: _Request) -> None:
     process = request.process
     assert process is not None and process.stdout is not None and process.stderr is not None
     stderr = process.stderr
-    threading.Thread(target=lambda: request.stderr.extend(stderr), daemon=True).start()
+    reader = threading.Thread(target=lambda: request.stderr.extend(stderr), daemon=True)
+    reader.start()
     for line in process.stdout:
         try:
             event = json.loads(line)
@@ -331,6 +397,8 @@ def _read_events(request: _Request) -> None:
             continue
         if isinstance(event, dict):
             request.events.put(event)
+    # All of stderr first: an early exit's reason (a refused sign-in) is read from it
+    reader.join(timeout=10)
     request.events.put(None)
 
 
