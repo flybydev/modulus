@@ -137,14 +137,57 @@ def output_file(name: str) -> Path:
 
 
 def _resolve_read(path: str) -> Path:
-    """A path to read: one inside the workspace, or a saved command output (which lives outside it)."""
+    """
+    A path to read: one inside the workspace, a saved command output (which lives outside it), or one of the notes
+    planning_notes() lists in the person's checkout (a worktree doesn't have the files git ignores).
+    """
     try:
         return _resolve(path)
     except ValueError:
         full = Path(os.path.expanduser(path)).resolve()
-        if output_root() in full.parents:
+        if output_root() in full.parents or full in planning_notes():
             return full
         raise
+
+
+# Folders of dependencies, builds and caches: notes git ignores there aren't the project's
+_NOT_NOTES = (".venv", "venv", "env", "node_modules", "site-packages", ".git", "dist", "build", ".modulus",
+              "__pycache__", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache", "target", "vendor")
+PLANNING_NOTES_SHOWN = 12
+
+
+def planning_notes() -> list[Path]:
+    """
+    Markdown notes in the person's checkout that git ignores (a roadmap, design notes kept out of the repository),
+    outside dependency and build folders, at most PLANNING_NOTES_SHOWN. search and list_files skip ignored files,
+    and a worktree doesn't have them, so without this an agent asked where to go next can't find the plan.
+    """
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    try:
+        root = Path(ORIGIN_WORKSPACE.get() or workspace()).resolve()
+    except ValueError:
+        return []
+    excluded = [f":(exclude,glob)**/{name}/**" for name in _NOT_NOTES]
+    try:
+        out = subprocess.run(["git", "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--",
+                              "*.md", *excluded], cwd=root, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    names = sorted(n for n in out.stdout.split("\0") if n and not set(Path(n).parts) & set(_NOT_NOTES))
+    return [root / n for n in names[:PLANNING_NOTES_SHOWN]]
+
+
+def planning_notes_brief() -> str:
+    """The line naming planning_notes() for an agent's environment, or "" when there are none."""
+    notes = planning_notes()
+    if not notes:
+        return ""
+    root = workspace()
+    shown = [str(p.relative_to(root)) if root in p.parents else str(p) for p in notes]
+    return ("Notes git ignores (search and list_files skip them; read them with read_file at these paths), such as "
+            "plans and design notes: " + ", ".join(shown))
 
 
 def _shown(path: Path) -> str:

@@ -657,6 +657,35 @@ def test_recent_commits_leave_out_the_ones_modulus_worktrees_make(repo):
     assert "Fix add" in now and SNAPSHOT_MESSAGE not in now and LEFTOVER_MESSAGE not in now
 
 
+def test_notes_git_ignores_are_named_and_readable_from_a_worktree(repo, tmp_path):
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+
+    (repo / ".gitignore").write_text("design/\n.venv/\nsecret.txt\n")
+    (repo / "design").mkdir()
+    (repo / "design/ROADMAP.md").write_text("Next: ship the github pack\n")
+    (repo / ".venv/lib").mkdir(parents=True)
+    (repo / ".venv/lib/README.md").write_text("a dependency's notes\n")
+    (repo / "secret.txt").write_text("not a note\n")
+    assert "design/ROADMAP.md" in code("environment_brief")() and ".venv/lib/README.md" not in code("environment_brief")()
+    assert "design/ROADMAP.md" in code("environment")()
+
+    # In a worktree the ignored notes aren't there: they're named, and read, in the person's checkout
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    origin, inside = ORIGIN_WORKSPACE.set(str(repo)), WORKSPACE_OVERRIDE.set(str(worktree))
+    try:
+        roadmap = str((repo / "design/ROADMAP.md").resolve())
+        assert roadmap in code("environment_brief")()
+        assert "ship the github pack" in code("read_file")(roadmap)
+        # Nothing else of the checkout becomes readable
+        for other in ("secret.txt", ".venv/lib/README.md", "pkg/calc.py"):
+            with pytest.raises(ValueError):
+                code("read_file")(str((repo / other).resolve()))
+    finally:
+        WORKSPACE_OVERRIDE.reset(inside)
+        ORIGIN_WORKSPACE.reset(origin)
+
+
 def test_a_new_task_starts_without_the_last_tasks_todo_list(repo):
     from types import SimpleNamespace
 

@@ -20,6 +20,7 @@ from code_tools.state import (
     _todos,
     _var,
     load_todos,
+    planning_notes_brief,
     save_todos,
     workspace,
 )
@@ -113,6 +114,9 @@ def environment() -> str:
             cut = f"\n[... cut at {GUIDE_CHARS} characters: read {name} for the rest]" if len(text) > GUIDE_CHARS else ""
             parts.append(f"## The repository's guide ({name}): follow it\n\n{text[:GUIDE_CHARS]}{cut}")
             break
+    notes = planning_notes_brief()
+    if notes:
+        parts.append(notes)
     repo = repo_map_brief()
     if repo:
         parts.append(repo)
@@ -135,6 +139,9 @@ def environment_brief() -> str:
     if guide:
         parts.append(f"The repository's guide is {guide}: read it (or the part you need, with search) when a question "
                      f"is about how the code is organized or how changes are made here.")
+    notes = planning_notes_brief()
+    if notes:
+        parts.append(notes)
     return "\n\n".join(parts)
 
 def read_crash_log(crash_id: str = "latest", list_recent: bool = False) -> str:
