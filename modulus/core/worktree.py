@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -19,6 +20,10 @@ from pathlib import Path
 
 # The message of the commit that carries the person's uncommitted files into a flow's worktree
 SNAPSHOT_MESSAGE = "modulus worktree snapshot"
+
+# A flow worktree nothing has touched for this long, with nothing uncommitted, is removed when the next flow starts:
+# a paused or failed run keeps its branch and record, and a resume makes the worktree again from the branch (seconds)
+IDLE_WORKTREE_SECONDS = 24 * 3600
 
 _WORKTREE_APPLY_LOCK = threading.Lock()
 _MERGE_THREAD_LOCK = threading.Lock()
@@ -420,14 +425,69 @@ def _commit_leftovers(wt_dir: str, branch: str, message: str) -> str | None:
     return None if commit.returncode == 0 else commit.stderr.strip() or commit.stdout.strip() or "git commit --trailer 'Co-authored-by: Modulus <modulus@flybyrobotics.com>' failed"
 
 
+def _last_touched(path: str) -> float:
+    """When anything in a worktree last changed: its folder, its own git files (HEAD, index), or a file in it."""
+    newest = 0.0
+    git_dir = subprocess.run(["git", "-C", path, "rev-parse", "--absolute-git-dir"], capture_output=True, text=True)
+    places = [path] + ([os.path.join(git_dir.stdout.strip(), n) for n in ("HEAD", "index", "logs/HEAD")]
+                       if git_dir.returncode == 0 else [])
+    for place in places:
+        try:
+            newest = max(newest, os.path.getmtime(place))
+        except OSError:
+            pass
+    for folder, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in (".git", "node_modules", ".venv", "__pycache__")]
+        for name in files:
+            try:
+                newest = max(newest, os.path.getmtime(os.path.join(folder, name)))
+            except OSError:
+                pass
+    return newest
+
+
+def _remove_idle_worktrees(repo_root: str) -> list[str]:
+    """
+    Remove flow worktrees (a modulus/... branch, in the temporary folder) that nothing has touched for
+    IDLE_WORKTREE_SECONDS and that have nothing uncommitted. They are paused or failed runs no one resumed: the
+    branch is kept, with the run's work committed on it, and resuming the run makes a worktree from it again.
+    Returns the folders removed.
+    """
+    listed = subprocess.run(["git", "-C", repo_root, "worktree", "list", "--porcelain"], capture_output=True, text=True)
+    removed: list[str] = []
+    temp = os.path.realpath(tempfile.gettempdir())
+    path = branch = None
+    for line in listed.stdout.splitlines() + [""]:
+        if line.startswith("worktree "):
+            path, branch = line.split(" ", 1)[1], None
+        elif line.startswith("branch "):
+            branch = line.split(" ", 1)[1].removeprefix("refs/heads/")
+        elif not line and path:
+            here, path = path, None
+            if not (branch or "").startswith("modulus/") or not os.path.realpath(here).startswith(temp):
+                continue
+            if not os.path.basename(here).startswith("modulus-flow-"):
+                continue
+            if time.time() - _last_touched(here) < IDLE_WORKTREE_SECONDS:
+                continue
+            status = subprocess.run(["git", "-C", here, "status", "--porcelain"], capture_output=True, text=True)
+            if status.returncode != 0 or status.stdout.strip():
+                continue
+            if subprocess.run(["git", "-C", repo_root, "worktree", "remove", here], capture_output=True).returncode == 0:
+                removed.append(here)
+    return removed
+
+
 def tidy_flow_branches(repo_root: str, origin_branch: str) -> list[str]:
     """
     Clear what earlier flows left behind, so it doesn't pile up: worktree registrations whose folder is gone (flow
-    worktrees live in the temporary folder, which the system cleans), and flow branches (modulus/...) that no
+    worktrees live in the temporary folder, which the system cleans), flow worktrees idle for a day with nothing
+    uncommitted (see _remove_idle_worktrees), and flow branches (modulus/...) that no
     worktree uses and that have nothing beyond `origin_branch` (their work is there already). A branch with
     unmerged commits is kept: it may be work to carry on. Returns the branches deleted.
     """
     subprocess.run(["git", "-C", repo_root, "worktree", "prune"], capture_output=True)
+    _remove_idle_worktrees(repo_root)
     listed = subprocess.run(["git", "-C", repo_root, "worktree", "list", "--porcelain"], capture_output=True, text=True)
     in_use = {line.split(" ", 1)[1].removeprefix("refs/heads/") for line in listed.stdout.splitlines()
               if line.startswith("branch ")}

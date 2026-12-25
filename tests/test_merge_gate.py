@@ -521,6 +521,40 @@ def test_merged_flow_branches_and_dead_worktrees_are_tidied_but_unmerged_work_is
     assert str(dead) not in _git(repo, "worktree", "list")
 
 
+def test_a_flow_worktree_idle_for_a_day_is_removed_but_its_branch_kept(repo, tmp_path):
+    import os
+    import time
+
+    from modulus.core.worktree import IDLE_WORKTREE_SECONDS, tidy_flow_branches
+
+    def flow_worktree(name, idle):
+        path = tmp_path / f"modulus-flow-coding-{name}"
+        _git(repo, "worktree", "add", "-q", "-b", f"modulus/coding-{name}", str(path))
+        (path / "work.py").write_text("x = 1\n")
+        _git(path, "add", "-A")
+        _git(path, "commit", "-qm", "Work of a paused run")
+        if idle:
+            old = time.time() - IDLE_WORKTREE_SECONDS - 60
+            git_dir = Path(_git(path, "rev-parse", "--absolute-git-dir"))
+            for place in [*path.rglob("*"), path, *(git_dir / n for n in ("HEAD", "index", "logs/HEAD"))]:
+                if place.exists():
+                    os.utime(place, (old, old))
+        return path
+
+    stale = flow_worktree("stale", idle=True)
+    recent = flow_worktree("recent", idle=False)
+    dirty = flow_worktree("dirty", idle=True)
+    (dirty / "work.py").write_text("x = 2\n")
+    old = time.time() - IDLE_WORKTREE_SECONDS - 60
+    os.utime(dirty / "work.py", (old, old))
+    tidy_flow_branches(str(repo), _git(repo, "branch", "--show-current"))
+    listed = _git(repo, "worktree", "list")
+    assert str(stale) not in listed and not stale.exists()
+    assert str(recent) in listed and str(dirty) in listed
+    # The paused run's work stays on its branch, for a resume to make the worktree again
+    assert "modulus/coding-stale" in _git(repo, "branch", "--format=%(refname:short)").split()
+
+
 def _merge_approval(monkeypatch, value):
     from code_tools import git_flow
     real = git_flow._var
