@@ -319,7 +319,14 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         return self.run_request(self.tasks.current, text)
 
     def _drain_task_interjections(self, task: Task) -> list[str]:
-        """Pop all non-slash/non-bang queued messages for a specific task."""
+        """
+        Pop the queued messages the person typed here (not commands) for the running request to take in. Input from
+        `modulus send` or an attached viewer stays queued for a request of its own, as deliver_attached_input
+        promises: taken in mid-request, it could land in an agent that can't act on it (the one writing the commit
+        message) and be gone with that request, as a coordinating session's task once was.
+        """
+        from modulus.core.resources.runtime.terminal.textual_app import AttachedText
+
         with self._input_lock:
             task.steer_now.clear()
             if task.selected_queued is not None and task.id == self.tasks.focused:
@@ -329,7 +336,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             while task.queued:
                 item = task.queued.popleft()
                 expanded = self._pastes.expand(item).strip()
-                if not expanded or expanded.startswith(("/", "!")):
+                if not expanded or expanded.startswith(("/", "!")) or isinstance(item, AttachedText):
                     keep.append(item)
                 else:
                     take.append(expanded)

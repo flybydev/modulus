@@ -999,6 +999,18 @@ def test_a_message_queued_behind_a_resumed_run_starts_when_it_ends(short_home: P
     asyncio.run(_run())
 
 
+def test_a_sent_message_waits_for_its_own_request_instead_of_joining_the_running_one():
+    from modulus.core.resources.runtime.terminal.textual_app import AttachedText
+
+    # A running request takes in what the person types meanwhile, but a message from `modulus send` or an attached
+    # viewer is a request of its own: taken in, it could land in an agent that can't act on it and be lost
+    chat = make_chat(responder=lambda t: "ok")
+    task = chat.tasks.current
+    task.queued.extend(["also check the docs", AttachedText("Next task: add /permissions mode")])
+    assert chat._drain_task_interjections(task) == ["also check the docs"]
+    assert list(task.queued) == ["Next task: add /permissions mode"]
+
+
 def test_a_stopped_task_keeps_its_queued_messages(short_home: Path, monkeypatch):
     seen: list[str] = []
     chat = make_chat(responder=lambda t: (seen.append(t), "ok")[1])
