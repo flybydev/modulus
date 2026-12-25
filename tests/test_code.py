@@ -1138,7 +1138,12 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
 
     # send_terminal: safe text and keys work on known pane without asking
     assert "sent text" in code("send_terminal")("block:new-1", text="echo hi")
-    assert calls[-1] == ["/usr/local/bin/rex", "send", "-b", "block:new-1", "--", "echo hi\n"]
+    assert calls[-2:] == [
+        ["/usr/local/bin/rex", "send", "-b", "block:new-1", "--", "echo hi"],
+        ["/usr/local/bin/rex", "send-key", "-b", "block:new-1", "enter"],
+    ]
+    assert "sent text" in code("send_terminal")("block:new-1", text="echo hi", enter=False)
+    assert calls[-1] == ["/usr/local/bin/rex", "send", "-b", "block:new-1", "--", "echo hi"]
     assert "sent key ctrl-c" in code("send_terminal")("block:new-1", key="ctrl-c")
     assert calls[-1] == ["/usr/local/bin/rex", "send-key", "-b", "block:new-1", "ctrl-c"]
 

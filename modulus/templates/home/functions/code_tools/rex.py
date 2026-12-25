@@ -354,10 +354,13 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
             refused = _approve(stripped)
             if refused:
                 raise ValueError(refused)
-        payload = text + ("\n" if enter and not text.endswith("\n") else "")
-        code, output = _run([rex, "send", "-b", target, "--", payload], timeout=15)
+        code, output = _run([rex, "send", "-b", target, "--", text], timeout=15)
         if code != 0:
             raise ValueError(f"rex send failed (exit {code}): {output.strip() or 'no output'}")
+        if enter:
+            code, output = _run([rex, "send-key", "-b", target, "enter"], timeout=15)
+            if code != 0:
+                raise ValueError(f"rex send-key failed (exit {code}): {output.strip() or 'no output'}")
         return f"sent text to Rex pane {target}"
 
     if target not in _rex_panes:
