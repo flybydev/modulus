@@ -1589,34 +1589,36 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
 
 
 COMMIT_DIFF_CHARS = 6000
+COMMIT_RULES_CHARS = 1500
 _UNUSABLE_SUBJECT_STARTS = ("#", "@", "-", "*", "`")
-
-
-def _commit_subject(request: str) -> str:
-    """One-line commit subject (<= 72 chars) from the request, without a leading @route prefix."""
-    text = (request or "").strip()
-    parts = text.split(maxsplit=1)
-    if parts and parts[0].lower() in PREFIXES:
-        text = parts[1].strip() if len(parts) > 1 else ""
-    subject = " ".join(text.splitlines()).strip()
-    if len(subject) > 72:
-        subject = subject[:69].rstrip() + "..."
-    return subject or "Apply changes"
-
-
-def _usable_commit_message(raw: str) -> str | None:
-    """Return `raw` stripped if it is a usable git commit message, else None."""
-    cleaned = (raw or "").strip()
-    if not cleaned:
-        return None
-    first = cleaned.splitlines()[0].strip()
-    if not first or len(first) > 72 or first.startswith(_UNUSABLE_SUBJECT_STARTS):
-        return None
-    return cleaned
+# A subject's length limit: the usual one, or up to the second where the repository's own subjects run longer
+SUBJECT_CHARS, LONGEST_SUBJECT_CHARS = 72, 120
+# "fix(profile): ", "feat: ": the prefixes of conventional commits
+_SUBJECT_PREFIX = re.compile(r"^(?:(?:feat|fix|docs|style|refactor|perf|tests?|build|ci|chore|revert)(?:\([^)]*\))?"
+                             r"|\w+\([^)]*\))!?:(?:\s+|$)", re.IGNORECASE)
+_PREFIX_RULE = re.compile(r"conventional.commits?|\btype\(|\b(?:feat|fix|chore)(?:\([^)]*\))?:", re.IGNORECASE)
+# A rule against them: the negation comes just before the prefix, in the same clause ("Don't use `feat:` prefixes"), so
+# "chore: changes that don't touch src" isn't one, or it follows as "Conventional Commits aren't used here"
+_PREFIX_BAN = re.compile(r"(?:\b(?:no|not|never|without|avoid)\b|n't\b)(?!\s+(?:longer|more)\s+than)[^.,;:!?]{0,60}?"
+                         r"(?:conventional.commits?|\btype\(|\b(?:feat|fix|chore)(?:\([^)]*\))?:|\b(?:type|scope)\W+prefix)"
+                         r"|(?:conventional.commits?|prefix(?:es)?)\s+(?:(?:are|is)\s+not|aren't|isn't)\b", re.IGNORECASE)
+# How an answer says what was done, as a commit's subject says it
+_IMPERATIVE = {
+    "added": "add", "allowed": "allow", "bumped": "bump", "changed": "change", "cleaned": "clean",
+    "converted": "convert", "corrected": "correct", "created": "create", "deleted": "delete", "disabled": "disable",
+    "documented": "document", "dropped": "drop", "enabled": "enable", "extended": "extend", "fixed": "fix",
+    "handled": "handle", "implemented": "implement", "improved": "improve", "introduced": "introduce", "kept": "keep",
+    "made": "make", "moved": "move", "prevented": "prevent", "refactored": "refactor", "removed": "remove",
+    "renamed": "rename", "replaced": "replace", "restored": "restore", "reworked": "rework", "rewrote": "rewrite",
+    "simplified": "simplify", "stopped": "stop", "switched": "switch", "updated": "update", "wrote": "write",
+}
 
 
 def _commit_rules(root: Path) -> str:
-    """Extract commit-related rules from AGENTS.md or CONTRIBUTING.md, if present."""
+    """
+    What AGENTS.md and CONTRIBUTING.md say about commit messages: only the paragraphs and list items about them, since
+    whole sections are long enough that cutting them to size loses the rule itself.
+    """
     snippets: list[str] = []
     for name in ("AGENTS.md", "CONTRIBUTING.md"):
         path = root / name
@@ -1626,12 +1628,140 @@ def _commit_rules(root: Path) -> str:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        # Collect markdown sections whose heading or body mentions commits
-        sections = re.split(r"(?m)^(?=#{1,6}\s)", text)
-        matched = [s.strip() for s in sections if re.search(r"\bcommits?\b", s, re.IGNORECASE)]
-        if matched:
-            snippets.append(f"From {name}:\n" + "\n\n".join(matched))
-    return _clip_middle("\n\n".join(snippets), 1500) if snippets else ""
+        blocks: list[tuple[bool, list[str]]] = [(False, [])]    # (under a heading about commits, its lines)
+        about, fenced = 0, False                                # that heading's level, 0 outside one
+        for line in text.splitlines():
+            if line.lstrip().startswith("```"):
+                fenced = not fenced
+            heading = None if fenced else re.match(r"(#{1,6})\s+(.*)", line)
+            if heading:
+                level = len(heading.group(1))
+                if not about or level <= about:
+                    about = level if re.search(r"\bcommits?\b", heading.group(2), re.IGNORECASE) else 0
+                blocks.append((bool(about), []))
+            elif not fenced and (not line.strip() or re.match(r"[-*+]\s|\d+[.)]\s", line)):
+                blocks.append((bool(about), [line] if line.strip() else []))
+            else:
+                blocks[-1][1].append(line)
+        found = [(under, "\n".join(lines).strip()) for under, lines in blocks if lines]
+        mentions = [b for under, b in found if under or re.search(r"\bcommits?\b", b, re.IGNORECASE)]
+        messages = [b for under, b in found if under or (b in mentions and re.search(
+            r"message|subject|imperative|prefix|conventional", b, re.IGNORECASE))]
+        if mentions:
+            snippets.append(f"From {name}:\n" + "\n\n".join(messages or mentions))
+    return _clip_middle("\n\n".join(snippets), COMMIT_RULES_CHARS) if snippets else ""
+
+
+def _recent_subjects(count: int = 20) -> list[str]:
+    """The subjects of the repository's latest commits, without merges and the ones Modulus's worktrees make."""
+    from modulus.core.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
+
+    code, out = _run(["git", "log", "--no-merges", f"-{count + 5}", "--format=%s"], 10)
+    if code != 0:      # no commits yet
+        return []
+    return [s for s in out.splitlines() if s.strip() and not s.startswith((LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE))][:count]
+
+
+def _uses_prefixes(rules: str, recent: list[str]) -> bool:
+    """
+    Whether the repository's commits start with type(scope): as its rules say, else (they don't say, or say both) as
+    most recent ones do.
+    """
+    sentences = re.split(r"(?<=[.!?])\s+|\n\s*\n|\n(?=\s*[-*+]\s)", rules)
+    banned = [s for s in sentences if _PREFIX_BAN.search(s)]
+    asked = [s for s in sentences if _PREFIX_RULE.search(s) and s not in banned]
+    if bool(banned) != bool(asked):
+        return bool(asked)
+    return bool(recent) and 2 * sum(bool(_SUBJECT_PREFIX.match(s)) for s in recent) >= len(recent)
+
+
+def _subject_limit(recent: list[str]) -> int:
+    """How long a subject may be: 72 characters, or as long as the repository's when a quarter or more are longer."""
+    longer = [len(s) for s in recent if len(s) > SUBJECT_CHARS]
+    return min(max(longer), LONGEST_SUBJECT_CHARS) if longer and 4 * len(longer) >= len(recent) else SUBJECT_CHARS
+
+
+def _cut_off_request(subject: str, request: str) -> bool:
+    """Whether a subject is the request's first words, stopped in the middle of a sentence."""
+    words = request.split()
+    if words and words[0].lower() in PREFIXES:
+        words = words[1:]
+    asked, start = " ".join(words).lower(), " ".join(subject.split()).rstrip(".…'\" ").lower()
+    rest = asked[len(start):]
+    return len(start) >= 30 and asked.startswith(start) and bool(rest) and rest[0] not in ".!?;:,"
+
+
+def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None = None,
+                           request: str = "") -> tuple[str | None, str]:
+    """
+    The commit agent's message ready to use, or None when it can't be, and what was wrong with it ("" for nothing).
+    A type(scope): prefix the repository doesn't use is taken off rather than losing the message.
+    """
+    recent = recent or []
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None, "it was empty"
+    first, _, rest = cleaned.partition("\n")
+    first, problem = first.strip(), ""
+    prefix = _SUBJECT_PREFIX.match(first)
+    if prefix and prefix.end() == len(first):
+        return None, "its subject was only a prefix"
+    if prefix and not _uses_prefixes(rules, recent):
+        problem = f"the prefix \"{prefix.group(0).strip()}\" isn't used in this repository"
+        first = first[prefix.end():]
+        if re.match(r"[a-z]+(\s|$)", first) and 2 * sum(s[0].isupper() for s in recent) >= len(recent):
+            first = first[0].upper() + first[1:]
+    limit = _subject_limit(recent)
+    if first.startswith(_UNUSABLE_SUBJECT_STARTS):
+        return None, f"its first line starts with \"{first[0]}\", so it isn't a subject"
+    if len(first) > limit:
+        return None, f"its subject has {len(first)} characters, more than {limit}"
+    if first.endswith(("...", "…")) or _cut_off_request(first, request):
+        return None, "its subject is cut off"
+    return f"{first}\n{rest}" if rest else first, problem
+
+
+def _subject_from_answer(answer: str, limit: int) -> str | None:
+    """What the answer's opening says was done ("Added a retry to fetch."), as a subject; None when it doesn't say."""
+    opening = re.split(r"\n\s*\n", (answer or "").strip())[0].replace("*", "").replace("`", "")
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", opening):
+        said = re.match(r"(?:[-#>]+\s+)?(?:I(?:'ve| have)?\s+)?(\w+)\s+(?!(?:it|this|that|them|everything|both|all)\b)(\S.*)",
+                        sentence.strip(), re.IGNORECASE)
+        verb = _IMPERATIVE.get(said.group(1).lower()) if said else None
+        if said is None or verb is None:
+            continue
+        rest = re.sub(r"\b(and|then) (\w+)\b", lambda m: f"{m[1]} {_IMPERATIVE.get(m[2].lower(), m[2])}", said.group(2))
+        subject = f"{verb.capitalize()} {rest}".rstrip(".!: ")
+        if len(subject) > limit:
+            # The first clause alone, when that says enough
+            subject = re.split(r"[,;:]\s|\s\(|\s(?:so|because|which)\s", subject)[0].rstrip()
+        if len(subject) <= limit and len(subject.split()) >= 2:
+            return subject
+    return None
+
+
+def _subject_from_files(limit: int) -> str:
+    """A subject naming the staged files: code before tests and docs, the most changed first."""
+    size: dict[str, int] = {}
+    for row in _run(["git", "diff", "--cached", "--numstat", "--no-renames", "-z"], 30)[1].split("\0"):
+        added, _, more = row.partition("\t")
+        removed, _, name = more.partition("\t")
+        if name:
+            size[name] = sum(int(n) for n in (added, removed) if n.isdigit())
+    fields = _run(["git", "diff", "--cached", "--name-status", "--no-renames", "-z"], 30)[1].split("\0")
+    kinds = set(fields[0:-1:2])
+    verb = "Add" if kinds == {"A"} else "Remove" if kinds == {"D"} else "Update"
+    files = sorted(size, key=lambda f: (is_test_file(f) or is_doc_file(f), -size[f], f))
+    names = [Path(f).name for f in files]
+    if not files:
+        return "Update files"
+    if len(files) == 1:
+        choices = [f"{verb} {files[0]}", f"{verb} {names[0]}"]
+    elif len(files) == 2:
+        choices = [f"{verb} {names[0]} and {names[1]}"]
+    else:
+        choices = [f"{verb} {names[0]} and {len(files) - 1} other files"]
+    return next((c for c in choices if len(c) <= limit), f"{verb} {len(files)} file{'s' if len(files) > 1 else ''}")
 
 
 def _coauthor_trailer_args(message: str) -> list[str]:
@@ -1688,7 +1818,7 @@ def prepare_commit(text: str, ctx) -> str:
                 continue
             parts.append(f"+++ new file: {rel}\n{body[:1500]}")
     clipped_diff = _clip_middle("\n\n".join(parts), COMMIT_DIFF_CHARS) if parts else ""
-    rules = _commit_rules(root)
+    rules, recent = _commit_rules(root), _recent_subjects()
 
     payload: dict[str, object] = {
         "needed": True,
@@ -1697,6 +1827,9 @@ def prepare_commit(text: str, ctx) -> str:
         "stat": stat,
         "new_files": untracked[:50],
         "diff": clipped_diff,
+        "recent_subjects": recent,
+        "subject_limit": _subject_limit(recent),
+        "type_prefixes": _uses_prefixes(rules, recent),
     }
     if rules:
         payload["commit_rules"] = rules
@@ -1775,16 +1908,16 @@ def merge(text: str, ctx) -> str:
     held: dict[str, str] = {}
     caches: list[str] = []
     staged = False
+    message: str | None = None
+    wrong = ""          # what was wrong with the commit agent's message
+    recent = _recent_subjects()
     if status:
-        raw_msg = ""
-        if ctx is not None and not (text or "").startswith(f"Step '{commit_step}' failed:"):
+        if ctx is not None and (text or "").startswith(f"Step '{commit_step}' failed:"):
+            wrong = " ".join(text.split())[:200]
+        elif ctx is not None:
             candidate = ctx.outputs.get(commit_step)
             if isinstance(candidate, str) and candidate == text:
-                raw_msg = candidate
-        message = _usable_commit_message(raw_msg)
-        if not message:
-            subject = _commit_subject(getattr(ctx, "request", "") if ctx is not None else "")
-            message = f"{subject}\n\n{answer}" if answer else subject
+                message, wrong = _usable_commit_message(candidate, _commit_rules(root), recent, request)
         caches, held = _gate_new_files()
         _run(["git", "add", "-A"], 60)
         if caches or held:
@@ -1803,6 +1936,14 @@ def merge(text: str, ctx) -> str:
             identity += ["-c", "user.name=modulus"]
         if _run(["git", "config", "user.email"], 10)[0] != 0:
             identity += ["-c", "user.email=modulus@localhost"]
+        if message is None:
+            limit = _subject_limit(recent)
+            subject = _subject_from_answer(answer, limit) or _subject_from_files(limit)
+            message = f"{subject}\n\n{answer}" if answer else subject
+            if wrong:
+                wrong = f"Commit message: the commit agent's was rejected ({wrong}), so this one is written from the change."
+        elif wrong:
+            wrong = f"Commit message: {wrong}, so it was taken off."
         trailer_args = _coauthor_trailer_args(message)
         code, out = _run(["git", *identity, "commit", *trailer_args, "-m", message], 60)
         if code != 0:
@@ -1815,6 +1956,8 @@ def merge(text: str, ctx) -> str:
                 "branch": branch,
                 "reason": out.strip(),
             })
+        if wrong:
+            answer = f"{answer}\n\n{wrong}" if answer else wrong
 
     if not branch:
         sha = _run(["git", "rev-parse", "--short", "HEAD"], 10)[1].strip()

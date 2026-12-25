@@ -138,13 +138,123 @@ def test_the_merged_commit_message_is_written_for_the_change(gated, repo):
     assert not any("uncommitted work from run" in s for s in subjects), subjects
 
 
-def test_an_unusable_commit_message_falls_back_to_the_request(gated, repo):
-    script, _ = gated
-    flow = script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added pkg/more.py"],
+LONG_REQUEST = ("@task Next task, as 0.47.3: under the claude_code provider, the agent loop's compaction runs on every "
+                "model call once a request passes compact_at")
+
+
+def _merge_with_message(script, message, answer="Added twenty numbered functions.\n\nEach returns its number.",
+                        request=LONG_REQUEST):
+    return script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), answer],
                   code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
-                  code_commit=["## Summary\nI changed things"])
-    flow.run("@task add twenty functions", session_id="s")
-    assert _git(repo, "log", "-1", "--format=%s") == "add twenty functions"
+                  code_commit=[message]).run(request, session_id="s").output
+
+
+@pytest.mark.parametrize("message, why", [
+    ("## Summary\nI changed things", 'starts with "#"'),
+    ("fix(profile):\n\nIt was lost.", "only a prefix"),
+    ("Add " + "many " * 30 + "functions", "characters, more than 72"),
+    ("Next task, as 0.47.3: under the claude_code provider, the agent loop'...", "cut off"),
+    ("Next task, as 0.47.3: under the claude_code provider, the agent", "cut off"),
+])
+def test_an_unusable_commit_message_is_replaced_by_one_from_the_change_and_says_why(gated, repo, message, why):
+    script, _ = gated
+    output = _merge_with_message(script, message)
+    assert _git(repo, "log", "-1", "--format=%s") == "Add twenty numbered functions"
+    assert "Commit message: the commit agent's was rejected" in output and why in output
+
+
+@pytest.mark.parametrize("answer", ["All of it is done, and the tests pass.", "Fixed it.", "Added " + "very " * 30 + "much"])
+def test_an_answer_that_does_not_say_what_was_done_leaves_the_subject_to_the_files(gated, repo, answer):
+    script, _ = gated
+    _merge_with_message(script, "# no", answer=answer)
+    assert _git(repo, "log", "-1", "--format=%s") == "Add pkg/more.py"
+
+
+def test_a_failed_commit_step_is_said_and_the_message_comes_from_the_change(gated, repo):
+    script, _ = gated
+
+    def broken():
+        raise ValueError("no such model")
+    output = _merge_with_message(script, broken)
+    assert _git(repo, "log", "-1", "--format=%s") == "Add twenty numbered functions"
+    assert "was rejected" in output and "no such model" in output
+
+
+def test_a_type_prefix_the_repository_does_not_use_is_taken_off(gated, repo):
+    script, _ = gated
+    for n in range(2):
+        _commit_on_origin(repo, f"n{n}.txt", "x", f"Add n{n}")
+    output = _merge_with_message(script, "fix(profile): apply kept profile after a restart\n\nIt was lost.")
+    assert _git(repo, "log", "-1", "--format=%s") == "Apply kept profile after a restart"
+    assert "It was lost." in _git(repo, "log", "-1", "--format=%b")
+    assert '"fix(profile):" isn\'t used in this repository' in output
+
+
+def test_a_type_prefix_stays_where_the_repository_uses_them(gated, repo):
+    script, agents = gated
+    for n in range(4):
+        _commit_on_origin(repo, f"n{n}.txt", "x", f"feat(api): add n{n}")
+    output = _merge_with_message(script, "fix(profile): apply kept profile")
+    assert _git(repo, "log", "-1", "--format=%s") == "fix(profile): apply kept profile"
+    assert "Commit message:" not in output
+    assert '"type_prefixes": true' in agents["code_commit"].llm.messages[0][-1].content
+
+
+def test_a_rule_against_type_prefixes_wins_over_the_recent_commits(gated, repo):
+    script, _ = gated
+    for n in range(4):
+        _commit_on_origin(repo, f"n{n}.txt", "x", f"feat(api): add n{n}")
+    _commit_on_origin(repo, "AGENTS.md", "# Guide\n\n- Commits: an imperative subject. Don't use `feat:` prefixes.\n",
+                      "docs: say how to commit")
+    _merge_with_message(script, "fix(profile): Apply kept profile")
+    assert _git(repo, "log", "-1", "--format=%s") == "Apply kept profile"
+
+
+PREFIXED, PLAIN = ["feat(api): add a", "fix: b"], ["Add a", "Fix b"]
+
+
+@pytest.mark.parametrize("rules, recent, uses", [
+    # Rules that ask for prefixes, with a negation about something else
+    ("Commit types:\n- feat: A new feature\n- chore: Other changes that don't modify src or test files", PLAIN, True),
+    ("Commits: use Conventional Commits (feat:, fix:), without a trailing period.", PLAIN, True),
+    ("Commit subjects are no longer than 72 characters and start with feat: or fix:", PLAIN, True),
+    # Rules against them
+    ("Commits: don't use `feat:` prefixes.", PREFIXED, False),
+    ("Write commit subjects with no type(scope): prefixes.", PREFIXED, False),
+    ("Conventional Commits aren't used here.", PREFIXED, False),
+    # Both, or neither: the recent commits decide
+    ("Use Conventional Commits.\n\nNever use fix: for a refactor.", PREFIXED, True),
+    ("Use Conventional Commits.\n\nNever use fix: for a refactor.", PLAIN, False),
+    ("Commits: one imperative subject line.", PREFIXED, True),
+    ("", PLAIN, False),
+])
+def test_whether_a_repository_uses_type_prefixes(rules, recent, uses):
+    from modulus.core.build import load_function
+    prepare = load_function(f"{HOME_TEMPLATE}/functions/code.prepare_commit")
+    assert prepare.__globals__["_uses_prefixes"](rules, recent) is uses
+
+
+def test_a_subject_may_be_as_long_as_the_repositorys_own(gated, repo):
+    script, _ = gated
+    for n in range(4):
+        _commit_on_origin(repo, f"n{n}.txt", "x", f"Add file number {n} " + "and say why it is here " * 3 + "in full")
+    subject = "Skip compaction for a model that keeps its own context, and stop repeating it"
+    assert len(subject) > 72
+    _merge_with_message(script, subject)
+    assert _git(repo, "log", "-1", "--format=%s") == subject
+
+
+def test_the_commit_agent_gets_the_commit_rule_out_of_a_long_guide_and_the_recent_subjects(gated, repo):
+    script, agents = gated
+    filler = "".join(f"- **Rule {n}.** {'Keep things tidy. ' * 12}\n" for n in range(20))
+    rule = '- **Commits.** One subject line in the imperative, then a\n  short body of what changed and why.\n'
+    _commit_on_origin(repo, "AGENTS.md", f"# Guide\n\n## Conventions\n\n{filler}{rule}{filler}", "Write the guide")
+    _merge_with_message(script, "Add functions")
+    content = agents["code_commit"].llm.messages[0][-1].content
+    sent, _ = json.JSONDecoder().raw_decode(content, content.index('{"needed"'))
+    assert "One subject line in the imperative" in sent["commit_rules"] and "Rule 3" not in sent["commit_rules"]
+    assert sent["recent_subjects"][0] == "Write the guide" and sent["type_prefixes"] is False
+    assert not any("worktree snapshot" in s for s in sent["recent_subjects"])
 
 
 def test_nothing_is_merged_while_the_reviewer_is_reading(gated, repo):
