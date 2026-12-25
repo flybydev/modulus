@@ -577,10 +577,10 @@ def _search_references(root: Path, files: dict[str, dict], member: str, suffixes
 
 def _server_references(root: Path, files: dict[str, dict], member: str,
                        matches: list[tuple[bool, int, str, int, int | None]],
-                       ) -> tuple[str, set[tuple[str, int]], set[tuple[str, int]]]:
+                       ) -> tuple[str, set[tuple[str, int]], dict[str, set[tuple[str, int]]]]:
     """
-    The language server's name, the uses it found, and those a search finds in files changed so recently that the
-    server may not have read them again yet. Raises ServerError when it can't say.
+    The language server's name, the uses it found, and those only a search finds in files the server may have
+    missed, by which files those are. Raises ServerError when it can't say.
     """
     suffixes = {Path(match[2]).suffix.lower() for match in matches}
     if not matches:
@@ -603,12 +603,20 @@ def _server_references(root: Path, files: dict[str, dict], member: str,
         raise language_server.ServerError("its definition couldn't be read")
     stamps = {name: (info["mtime"], info["size"]) for name, info in files.items() if name.lower().endswith(suffix)}
     server, found, recent = language_server.find_references(root, suffix, places, stamps, _stop_flag())
+    # It read the files it found something in, and those it was asked about
+    read = {name for name, _ in found} | {match[2] for match in matches}
     found -= {(match[2], match[3]) for match in matches}
     if not found:
-        return server, set(), set()
+        return server, set(), {}
     searched = _search_references(root, {name: files[name] for name in recent}, member, suffixes)
-    # In those files the server's line numbers may be old ones too
-    return server, {use for use in found if use[0] not in recent or use in searched}, searched - found
+    analyzed = language_server.analyzed(server, root)
+    outside = {name: files[name] for name in stamps
+               if name not in recent and name not in read and (analyzed is None or not analyzed(name))}
+    unsure = "may not" if analyzed is None else "doesn't"
+    # In files that just changed the server's line numbers may be old ones too
+    return server, {use for use in found if use[0] not in recent or use in searched}, {
+        "in files changed moments ago": searched - found,
+        f"in files it {unsure} analyze": _search_references(root, outside, member, suffixes)}
 
 
 @function("List where a symbol (class, function, or Class.method) is used: each use as file:line with the line, grouped "
@@ -629,30 +637,36 @@ def references(
     if norm_path and not matches:
         return f"No definition found for '{query}' under '{norm_path}': path is where it's defined, not where it's used."
     member = query.rsplit(".", 1)[-1]
-    unread: set[tuple[str, int]] = set()
+    missed: dict[str, set[tuple[str, int]]] = {}
     try:
-        server, found, unread = _server_references(root, files, member, matches)
+        server, found, missed = _server_references(root, files, member, matches)
         how = f"by {server}"
         why = f"{server} found none"
     except language_server.ServerError as exc:
         found, how, why = set(), "", str(exc)
-    if not found and not unread:
+    extra: set[tuple[str, int]] = set().union(*missed.values())
+    if not found and not extra:
         # An empty answer is checked too: a server that is still indexing, or skips a folder, gives one
         found = _search_references(root, files, member, {Path(match[2]).suffix.lower() for match in matches})
         how = (f"by whole-word search for {member} ({why}); comments and strings are left out, and other symbols "
                f"with this name are included")
 
-    found = found | unread
+    server_files = {name for name, _ in found}
+    found = found | extra
     secret = {name for name, _ in found if SENSITIVE.search((root / name).as_posix())}
-    uses = sorted((use for use in found if use[0] not in secret), key=lambda use: (_is_test(use[0]), *use))
+    # The server's files first: many matches of a common word mustn't push them past the cap
+    uses = sorted((use for use in found if use[0] not in secret),
+                  key=lambda use: (use[0] not in server_files, _is_test(use[0]), *use))
     note = f"\n[uses in {', '.join(sorted(secret))} not shown: it may hold secrets]" if secret else ""
-    if unread:
-        note += (f"\n[search]: the file changed moments ago and {how.removeprefix('by ')} may not have read it again yet, "
-                 f"so this is a whole-word match, maybe of another {member}")
     defined = f", defined at {', '.join(f'{m[2]}:{m[3]}' for m in matches[:MAX_DEF_MATCHES])}" if matches else ""
     if not uses:
         return f"No uses of {query} found {how}{defined}.{note}"
     count = len({name for name, _ in uses})
+    shown_extra = extra & set(uses)
+    if shown_extra:
+        how = f"{len(uses) - len(shown_extra)} {how}" + "".join(
+            f", {len(more & shown_extra)} more {where}, by search" for where, more in missed.items() if more & shown_extra)
+        note += f"\n[by search]: a whole-word match, maybe of another {member}"
     out = [f"{len(uses)} line(s) in {count} file(s) use {query}, {how}{defined}"]
     lines: list[str] = []
     current = None
@@ -666,7 +680,7 @@ def references(
                 lines = []
         line = lines[lineno - 1].strip() if 0 < lineno <= len(lines) else ""
         out.append(f"{name}:{lineno}: {line[:MAX_REFERENCE_CHARS]}{'...' if len(line) > MAX_REFERENCE_CHARS else ''}"
-                   + ("  [search]" if (name, lineno) in unread else ""))
+                   + ("  [by search]" if (name, lineno) in extra else ""))
     rest = uses[MAX_REFERENCES:]
     if rest:
         out.append(f"\n[{len(rest)} more in {len({name for name, _ in rest})} file(s) not shown]")

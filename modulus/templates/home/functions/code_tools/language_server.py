@@ -19,6 +19,7 @@ import signal
 import subprocess
 import threading
 import time
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -347,6 +348,49 @@ def find_references(root: Path, suffix: str, places: list[tuple[str, int, int]],
             with _servers_lock:
                 _servers[(root, suffix)] = f"{server.name} is too slow here"
         raise
+
+
+# What pyright leaves out when the project's settings don't say
+PYRIGHT_EXCLUDE = ["**/node_modules", "**/__pycache__", "**/.*"]
+
+
+def _path_pattern(pattern: str) -> str:
+    """A pyright path pattern (a file or folder, with **, * and ?) as a regular expression for it and what's under it."""
+    if pattern.startswith(("/", "~")) or "$" in pattern or ".." in pattern.split("/"):
+        raise ValueError(f"{pattern} isn't a path in the workspace")
+    parts = [part for part in pattern.split("/") if part not in ("", ".")]
+    regex = ""
+    for i, part in enumerate(parts):
+        if part == "**":
+            regex += "(?:[^/]+/)*"
+        else:
+            regex += re.escape(part).replace(r"\*", "[^/]*").replace(r"\?", "[^/]")
+            regex += "/" if i < len(parts) - 1 else "(?:/|$)"
+    return regex
+
+
+def analyzed(server: str, root: Path) -> Callable[[str], bool] | None:
+    """
+    Which of the workspace's files a server looks for uses in: pyright only reads what the project's settings
+    include, often the package without its tests. None when that can't be told (pylsp stops after some files).
+    """
+    if not server.startswith("pyright"):
+        return None
+    try:
+        if (root / "pyrightconfig.json").is_file():
+            settings = json.loads((root / "pyrightconfig.json").read_text(encoding="utf-8"))
+        elif (root / "pyproject.toml").is_file():
+            project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+            settings = project.get("tool", {}).get("pyright", {})
+        else:
+            settings = {}
+        if "extends" in settings:
+            return None
+        include = re.compile("|".join(_path_pattern(p) for p in settings.get("include") or ["**"]))
+        exclude = [re.compile(_path_pattern(p)) for p in settings.get("exclude", PYRIGHT_EXCLUDE)]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None        # comments in the JSON, or something else this doesn't read
+    return lambda name: bool(include.match(name)) and not any(p.match(name) for p in exclude)
 
 
 def stop_servers() -> None:

@@ -180,15 +180,16 @@ def test_the_server_is_started_once_and_told_what_changed_on_disk(server, repo):
 def test_a_use_in_a_file_the_server_has_not_read_yet_is_found_by_search(server, repo, servers, monkeypatch):
     old = ["pkg/use%20my.py", 5]
     server(found=[old])
-    assert "[search]" not in references("Widget.render")
+    assert "[by search]" not in references("Widget.render")
     write(repo, {"pkg/new.py": "from pkg.widget import Widget\n\nWidget().render()\n"})
     out = references("Widget.render")       # the server still answers with the old use only
-    assert "by pyright-langserver" in out and uses(out) == ["pkg/new.py:3", "pkg/use my.py:5"]
-    assert "pkg/new.py:3: Widget().render()  [search]" in out and "\n[search]: the file changed moments ago" in out
-    assert "[search]" in references("Widget.render")       # nor on the next question
+    assert uses(out) == ["pkg/use my.py:5", "pkg/new.py:3"]
+    assert "1 by pyright-langserver, 1 more in files changed moments ago, by search" in out.splitlines()[0]
+    assert "pkg/new.py:3: Widget().render()  [by search]" in out
+    assert "[by search]" in references("Widget.render")       # nor on the next question
     server(found=[old, ["pkg/new.py", 3]])
     out = references("Widget.render")
-    assert uses(out) == ["pkg/new.py:3", "pkg/use my.py:5"] and "[search]" not in out
+    assert uses(out) == ["pkg/new.py:3", "pkg/use my.py:5"] and "[by search]" not in out
     # After a while its answer stands alone
     server(found=[old])
     monkeypatch.setattr(servers, "REREAD_WAIT", 0)
@@ -241,6 +242,44 @@ def test_a_server_starting_in_one_workspace_does_not_block_another_and_can_be_st
     stop.set()
     thread.join(5)
     assert ended == ["stopped"] and hanging.process.poll() is not None
+
+
+MORE = {"pkg/noise.py": "window.render()\n", "tests/test_render.py": "Widget().render()\n# render\nrender = 1\n",
+        "tools/gen.py": "Widget().render()\n"}
+
+
+@pytest.mark.parametrize("config", [
+    {"pyproject.toml": '[tool.pyright]\ninclude = ["pkg"]\n'},
+    {"pyproject.toml": '[tool.pyright]\ninclude = ["tests"]\n', "pyrightconfig.json": '{"include": ["./pkg/**/*.py"]}'},
+    {"pyrightconfig.json": '{"exclude": ["**/test_*", "tool?"]}'},
+])
+def test_files_the_server_does_not_analyze_are_searched_too(server, repo, config):
+    write(repo, {**MORE, **config})
+    server(found=[["pkg/use%20my.py", 5]])
+    out = references("Widget.render")
+    assert out.splitlines()[0] == ("4 line(s) in 3 file(s) use Widget.render, 1 by pyright-langserver, 3 more in files "
+                                   "it doesn't analyze, by search, defined at pkg/widget.py:2")
+    # Not pkg/noise.py, which the server did read: that's another render
+    assert uses(out) == ["pkg/use my.py:5", "tools/gen.py:1", "tests/test_render.py:1", "tests/test_render.py:3"]
+    assert out.count("  [by search]\n") == 3 and "pkg/use my.py:5: Widget().render()\n" in out
+    assert out.endswith("[by search]: a whole-word match, maybe of another render")
+
+
+@pytest.mark.parametrize("name, config", [("pylsp", "{}"), ("pyright-langserver", '{// notes\n"include": ["pkg"]}'),
+                                          ("pyright-langserver", '{"extends": "base.json"}')])
+def test_every_file_without_an_answer_is_searched_when_what_the_server_reads_is_unknown(server, repo, name, config):
+    write(repo, {**MORE, "pyrightconfig.json": config})
+    server(name, found=[["pkg/use%20my.py", 5]])
+    out = references("Widget.render")
+    assert f"1 by {name}, 4 more in files it may not analyze, by search" in out
+    assert "pkg/noise.py:1: window.render()  [by search]" in out
+
+
+def test_the_servers_uses_come_before_a_long_list_from_the_search(server, repo):
+    write(repo, {"a.py": "Widget().render()\n" * 100, "pyrightconfig.json": '{"include": ["pkg"]}'})
+    server(found=[["pkg/use%20my.py", 5]])
+    out = references("Widget.render")
+    assert uses(out)[:2] == ["pkg/use my.py:5", "a.py:1"] and "[41 more in 1 file(s) not shown]" in out
 
 
 def test_an_empty_answer_right_after_the_start_is_asked_again(server):
