@@ -27,7 +27,16 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from code_tools import state
-from code_tools.state import SENSITIVE, _approved, _clip_middle, _plans, readable_outside, workspace
+from code_tools.state import (
+    SENSITIVE,
+    _approved,
+    _clip_middle,
+    _plans,
+    in_session_folder,
+    readable_outside,
+    session_folder,
+    workspace,
+)
 from modulus.core.resources.human import NoOneToAsk, Waiting, is_unattended, report_unattended
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.worktree import in_read_only_checkout
@@ -338,6 +347,10 @@ def reach(path: str, kind: Literal["read", "write"], change: str = "") -> Path:
     root = workspace()    # raises for one that's too broad, whatever the path
     full = (root / os.path.expanduser(path)).resolve()
     if _in_workspace(full):
+        return full
+    if in_session_folder(full):
+        # The session's own folder: the agent's to read and write, like the workspace
+        session_folder(create=True)
         return full
     if kind == "read" and readable_outside(full):
         return full

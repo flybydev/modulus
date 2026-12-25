@@ -22,6 +22,7 @@ from code_tools.state import (
     load_todos,
     planning_notes_brief,
     save_todos,
+    session_folder,
     workspace,
 )
 from modulus.core.resources.human import NoOneToAsk
@@ -245,6 +246,10 @@ def now() -> str:
                 f"{crash.get('exception_type')}: {msg}. "
                 f"Use read_crash_log to inspect the full traceback if asked about it."
             )
+    folder = session_folder()
+    if folder is not None:
+        parts.append(f"Your session folder: {folder}. It's yours to read and write without asking, and it's kept from "
+                     "one request to the next (the worktree isn't): keep briefs, logs and notes there.")
     todos = load_todos(root)
     if todos:
         parts.append("Your todo list so far:\n" + "\n".join(todos))

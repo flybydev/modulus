@@ -150,6 +150,28 @@ def _resolve_read(path: str) -> Path:
         raise
 
 
+def session_folder(create: bool = False) -> Path | None:
+    """
+    A folder of this chat session's own, outside every worktree, kept across its requests (a worktree is made again
+    for each one): for briefs, logs and notes the agent keeps for itself. None outside a terminal chat session.
+    """
+    from modulus.core.session_bus import current_session_context
+
+    session = str((current_session_context() or {}).get("session_id") or "")
+    if not session or not re.fullmatch(r"[\w.-]+", session):
+        return None
+    home = Path(os.environ.get("MODULUS_HOME") or Path.home() / ".modulus").expanduser()
+    folder = (home / ".modulus" / "session-files" / session).resolve()
+    if create:
+        folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def in_session_folder(full: Path) -> bool:
+    folder = session_folder()
+    return folder is not None and (full == folder or folder in full.parents)
+
+
 def readable_outside(full: Path) -> bool:
     """Whether a path outside the workspace is one of the agent's own to read: saved output, or a planning note."""
     return output_root() in full.parents or full in planning_notes()

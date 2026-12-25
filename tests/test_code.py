@@ -703,6 +703,36 @@ def test_notes_git_ignores_are_named_and_readable_from_a_worktree(repo, tmp_path
         ORIGIN_WORKSPACE.reset(origin)
 
 
+def test_a_session_folder_is_the_agents_own_across_requests(repo, tmp_path, monkeypatch):
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    from modulus.core.resources.human import asking
+    from modulus.core.session_bus import with_session_context
+
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+    asked = []
+
+    def person(question, choices):
+        asked.append(question)
+        return "no"
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    with with_session_context("abc123def456", 1, str(repo)), asking(person):
+        inside = WORKSPACE_OVERRIDE.set(str(worktree))
+        try:
+            now = code("now")()
+            folder = (tmp_path / "home" / ".modulus" / "session-files" / "abc123def456").resolve()
+            assert f"Your session folder: {folder}" in now
+            # Written in one request's worktree, read in the next, without a question
+            code("write_file")(str(folder / "brief.md"), "Task 3: /permissions mode\n")
+            assert "Task 3" in code("read_file")(str(folder / "brief.md"))
+            # Nothing else outside the worktree opens up: that still asks, and "no" refuses
+            with pytest.raises(ValueError):
+                code("write_file")(str(tmp_path / "elsewhere.md"), "x\n")
+        finally:
+            WORKSPACE_OVERRIDE.reset(inside)
+    assert len(asked) == 1 and "elsewhere.md" in asked[0]
+
+
 def test_a_new_task_starts_without_the_last_tasks_todo_list(repo):
     from types import SimpleNamespace
 
