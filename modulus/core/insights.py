@@ -141,6 +141,10 @@ class Report:
     # Where model calls' cost went, from run traces: kind -> [turns, dollars] (see add_runs)
     spend: dict[str, list[float]] = field(default_factory=dict)
     runs: int = 0
+    # The provider's prompt cache by model: [prompt tokens, read from the cache], and its misses by cause
+    # (see add_runs): cause -> [misses, prompt tokens sent again]
+    cache: dict[str, list[int]] = field(default_factory=dict)
+    cache_misses: dict[str, list[int]] = field(default_factory=dict)
     tools: Counter = field(default_factory=Counter)
     patterns: Counter = field(default_factory=Counter)
     examples: dict[str, str] = field(default_factory=dict)
@@ -204,6 +208,7 @@ class Report:
         for record in records:
             self.runs += 1
             for step in _steps(record.get("trace")):
+                self._count_cache(step)
                 calls = step.get("tool_calls") or []
                 for turn in step.get("turns") or []:
                     if not isinstance(turn, dict):
@@ -221,6 +226,8 @@ class Report:
         per = {name: round(100 * n / self.commands, 1) for name, n in self.patterns.items()} if self.commands else {}
         return {"sessions": self.sessions, "turns": self.turns, "commands": self.commands, "errors": self.errors,
                 "error_causes": dict(self.error_causes.most_common()), "reruns": self.reruns, "runs": self.runs,
+                "cache": {m: {"prompt_tokens": p, "cached_tokens": c} for m, (p, c) in self.cache.items()},
+                "cache_misses": {k: {"calls": n, "tokens": t} for k, (n, t) in self.cache_misses.items()},
                 "spend": {kind: {"turns": round(t, 1), "cost": round(c, 4)} for kind, (t, c) in self._spend_order()},
                 "denied": self.denied, "images_read": self.images_read, "tools": dict(self.tools.most_common()),
                 "patterns": dict(self.patterns.most_common()), "per_100_commands": per,
@@ -231,6 +238,13 @@ class Report:
         lines = [f"{sessions}, {self.turns} requests, {sum(self.tools.values())} tool calls, "
                  f"{self.commands} commands ({self.errors} errors, {self.denied} denied; {self.reruns} commands run "
                  "again in the same request with only a trimming pipe changed)"]
+        if self.cache:
+            lines.append("")
+            lines.append("Prompt cache (the share of prompt tokens read from it, which cost about a tenth):")
+            for model, (prompt, cached) in sorted(self.cache.items(), key=lambda item: -item[1][0]):
+                lines.append(f"  {model:<36} {100 * cached / prompt if prompt else 0:5.1f}% of {prompt / 1e6:.1f}M tokens")
+            for cause, (n, tokens) in sorted(self.cache_misses.items(), key=lambda item: -item[1][1]):
+                lines.append(f"  missed: {cause:<44} {n:>4} calls, {tokens / 1e6:6.2f}M tokens sent again")
         if self.error_causes:
             lines.append("")
             lines.append("Why tool calls failed:")
@@ -262,8 +276,51 @@ class Report:
         return "\n".join(lines)
 
 
+    def _count_cache(self, step: dict[str, Any]) -> None:
+        """
+        How much of each model call's prompt came from the provider's cache, and why a call read little of it when
+        the call before had written it: the cache expired in a long gap, the tools or system prompt changed, another
+        model answered, or the history was rewritten (compaction). Models whose calls never read the cache are left out.
+        """
+        turns = [t for t in step.get("turns") or [] if isinstance(t, dict)]
+        if not any(t.get("cached_input_tokens") for t in turns):
+            return
+        model = str(step.get("model") or "?")
+        totals = self.cache.setdefault(model, [0, 0])
+        for k, turn in enumerate(turns):
+            prompt, cached = int(turn.get("input_tokens") or 0), int(turn.get("cached_input_tokens") or 0)
+            totals[0] += prompt
+            totals[1] += cached
+            if k == 0:
+                continue
+            before = turns[k - 1]
+            if cached >= 0.5 * int(before.get("input_tokens") or 0):
+                continue
+            cause = _miss_cause(before, turn)
+            entry = self.cache_misses.setdefault(cause, [0, 0])
+            entry[0] += 1
+            entry[1] += prompt - cached
+
     def _spend_order(self) -> list[tuple[str, list[float]]]:
         return sorted(self.spend.items(), key=lambda item: -item[1][1])
+
+
+# How long a provider keeps a prompt cache entry without use (Anthropic's default; Gemini's implicit cache is similar)
+CACHE_LIFETIME = 300
+
+
+def _miss_cause(before: dict[str, Any], turn: dict[str, Any]) -> str:
+    """Why a model call read little of the cache the call before it wrote (see Report._count_cache)."""
+    if turn.get("served_by") or before.get("served_by"):
+        return "another model answered (a fallback)"
+    if int(turn.get("input_tokens") or 0) < 0.8 * int(before.get("input_tokens") or 0):
+        return "the history was rewritten (compaction)"
+    if turn.get("prompt") and before.get("prompt") and turn["prompt"] != before["prompt"]:
+        return "the tools or system prompt changed"
+    if turn.get("at") and before.get("at"):
+        gap = float(turn["at"]) - float(before["at"]) - float(before.get("elapsed") or 0)
+        return "the cache expired (a gap over 5 minutes)" if gap > CACHE_LIFETIME else "unexplained"
+    return "unknown (a run from before 0.42)"
 
 
 def _one_line(text: str) -> str:

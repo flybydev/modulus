@@ -133,6 +133,33 @@ def test_where_the_cost_went_is_split_over_the_tools_each_model_call_made(tmp_pa
     assert "Where the model calls' cost went (1 runs, $0.17" in text and "navigation" in text
 
 
+def test_cache_misses_are_explained_by_a_gap_a_changed_prompt_a_fallback_or_compaction():
+    def turn(prompt, cached, at, key="k1", **more):
+        return {"input_tokens": prompt, "cached_input_tokens": cached, "at": at, "elapsed": 5, "prompt": key, **more}
+
+    step = {"model": "claude-x", "tool_calls": [], "turns": [
+        turn(10_000, 0, 0), turn(12_000, 10_000, 10),
+        turn(13_000, 0, 10 + 5 + 400),                          # a test run of almost 7 minutes before it
+        turn(14_000, 13_000, 430), turn(15_000, 0, 440, key="k2"),   # a tool was loaded
+        turn(16_000, 15_000, 450), turn(17_000, 0, 460, served_by="claude-y"),
+        turn(18_000, 17_000, 470), turn(6_000, 0, 480),         # compaction
+        turn(7_000, 6_000, 490), turn(8_000, 0, 500),           # nothing explains it
+        {"input_tokens": 9_000, "cached_input_tokens": 0},       # an older run's turn
+    ]}
+    report = Report()
+    report.add_runs([{"trace": [step]}])
+    assert report.cache["claude-x"][0] == sum(t["input_tokens"] for t in step["turns"])
+    assert {cause: n for cause, (n, _) in report.cache_misses.items()} == {
+        "the cache expired (a gap over 5 minutes)": 1, "the tools or system prompt changed": 1,
+        "another model answered (a fallback)": 1, "the history was rewritten (compaction)": 1, "unexplained": 1,
+        "unknown (a run from before 0.42)": 1}
+    assert "Prompt cache" in report.summary()
+    # A model that never reads its cache (a local server) is left out
+    report = Report()
+    report.add_runs([{"trace": [{"model": "local", "turns": [turn(1000, 0, 0), turn(2000, 0, 10)]}]}])
+    assert report.cache == {} and report.cache_misses == {}
+
+
 def test_nested_helper_calls_are_counted():
     report = Report()
     report.add_tools([{"name": "delegate", "arguments": {}, "result": "ok",
