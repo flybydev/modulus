@@ -155,6 +155,72 @@ class Report:
     tools: Counter = field(default_factory=Counter)
     patterns: Counter = field(default_factory=Counter)
     examples: dict[str, str] = field(default_factory=dict)
+    # Decisions on actions that needed approval, by what happened (see add_decisions)
+    approvals: Counter = field(default_factory=Counter)
+    # The sessions with a logged decision: how many questions each put to the person
+    asked_by_session: Counter = field(default_factory=Counter)
+
+    def add_decisions(self, decisions: list[dict[str, Any]]) -> None:
+        """
+        Count the lines of the decisions log (see load_decisions). The classifier and the person agree when it said
+        ask and they didn't say yes: a no, or an answer in their own words ("other", which declines the action too).
+        Any yes is a disagreement. A classifier that gave no usable answer ("none") is counted apart, not in the rate.
+        """
+        for line in decisions:
+            if line.get("outcome") == "waiting":
+                # Asked somewhere an answer comes later: the decision is logged again, with the answer, when it does
+                self.approvals["waiting"] += 1
+                continue
+            classifier = line.get("classifier")
+            said = classifier.get("answer") if isinstance(classifier, dict) else None
+            person, session = line.get("person"), line.get("session")
+            self.approvals["decisions"] += 1
+            if session:
+                self.asked_by_session[str(session)] += 1 if person else 0
+            if said == "allow" and not person and line.get("outcome") == "allowed":
+                self.approvals["classifier_allowed"] += 1
+            if said == "none":
+                self.approvals["classifier_no_answer"] += 1
+            if not person:
+                continue
+            self.approvals["asked_person"] += 1
+            if line.get("hard_limit"):
+                self.approvals["hard_limits"] += 1
+            if person == "other":
+                self.approvals["person_other"] += 1
+            if said in ("allow", "ask"):
+                self.approvals["both_answered"] += 1
+                self.approvals["agreed"] += (said == "allow") == str(person).startswith("yes")
+
+    def _approvals(self) -> dict[str, Any]:
+        names = ("decisions", "classifier_allowed", "classifier_no_answer", "asked_person", "hard_limits", "person_other",
+                 "both_answered", "agreed", "waiting")
+        both, sessions = self.approvals["both_answered"], len(self.asked_by_session)
+        return {**{name: self.approvals[name] for name in names},
+                "agreement": round(self.approvals["agreed"] / both, 3) if both else None,
+                "sessions": sessions,
+                "questions_per_session": round(sum(self.asked_by_session.values()) / sessions, 2) if sessions else None}
+
+    def approvals_summary(self) -> str:
+        """The decisions as text, "" when there are none."""
+        a = self._approvals()
+        if not a["decisions"] and not a["waiting"]:
+            return ""
+        lines = ["Approvals (every project's, from the home project's log):",
+                 f"  {a['decisions']} decisions: the classifier allowed {a['classifier_allowed']} without asking, "
+                 f"{a['asked_person']} reached the person ({a['hard_limits']} of them hard limits)"]
+        if a["both_answered"]:
+            lines.append(f"  Where the classifier and the person both answered, they agreed on {a['agreed']} of "
+                         f"{a['both_answered']} ({100 * a['agreement']:.0f}%; a yes to what it wouldn't allow is a "
+                         "disagreement, a no or an answer in the person's own words isn't)")
+        if a["classifier_no_answer"]:
+            lines.append(f"  The classifier gave no usable answer {a['classifier_no_answer']} times (not in the rate)")
+        if a["sessions"]:
+            lines.append(f"  {a['questions_per_session']:g} questions per session, over {a['sessions']} sessions with "
+                         "a decision")
+        if a["waiting"]:
+            lines.append(f"  {a['waiting']} questions were left waiting for an answer from elsewhere (not in the decisions)")
+        return "\n".join(lines)
 
     def add_tools(self, calls: list[dict[str, Any]]) -> None:
         for call in calls:
@@ -243,7 +309,7 @@ class Report:
                 "spend": {kind: {"turns": round(t, 1), "cost": round(c, 4)} for kind, (t, c) in self._spend_order()},
                 "denied": self.denied, "images_read": self.images_read, "tools": dict(self.tools.most_common()),
                 "patterns": dict(self.patterns.most_common()), "per_100_commands": per,
-                "examples": self.examples}
+                "examples": self.examples, "approvals": self._approvals()}
 
     def summary(self) -> str:
         sessions = f"{self.sessions} session{'' if self.sessions == 1 else 's'}"
@@ -286,6 +352,8 @@ class Report:
             for kind, (turns, dollars) in self._spend_order():
                 share = 100 * dollars / total if total else 0
                 lines.append(f"  {kind:<26} {share:5.1f}%  ${dollars:8.2f}  {turns:7.0f} calls")
+        if approvals := self.approvals_summary():
+            lines += ["", approvals]
         if self.tools:
             lines.append("")
             lines.append("Tools: " + ", ".join(f"{name} {n}" for name, n in self.tools.most_common(12)))
@@ -447,6 +515,33 @@ def load_runs(project: Path, since_days: float | None = None) -> list[dict[str, 
         if not isinstance(data, dict):
             continue
         if cutoff is not None and float(data.get("updated") or data.get("started") or 0) < cutoff:
+            continue
+        found.append(data)
+    return found
+
+
+def load_decisions(file: Path, since_days: float | None = None, session: str | None = None) -> list[dict[str, Any]]:
+    """
+    The approval decisions logged in `file` (one JSON object per line), optionally only recent ones or one session's
+    (by prefix). A line that can't be read is skipped, and a missing file holds none.
+    """
+    cutoff = time.time() - since_days * 86400 if since_days is not None else None
+    try:
+        # Not splitlines: an action's text may hold other line breaks (U+2028), which JSON leaves as they are
+        lines = file.read_text(encoding="utf-8", errors="replace").split("\n")
+    except OSError:
+        return []
+    found = []
+    for line in lines:
+        try:
+            data = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(data, dict) or not isinstance(data.get("at"), (int, float)) or "outcome" not in data:
+            continue
+        if cutoff is not None and data["at"] < cutoff:
+            continue
+        if session and not str(data.get("session") or "").startswith(session):
             continue
         found.append(data)
     return found

@@ -8,7 +8,8 @@ from pathlib import Path
 
 import typer
 
-from modulus.core.insights import load_runs, load_sessions, report_for
+from modulus.core.insights import load_decisions, load_runs, load_sessions, report_for
+from modulus.core.project import home
 
 
 def insights(since: float | None = None, session: str | None = None, as_json: bool = False) -> int:
@@ -17,12 +18,16 @@ def insights(since: float | None = None, session: str | None = None, as_json: bo
     # One session's view leaves out the cost by kind: runs aren't kept by session
     if session is None:
         report.add_runs(load_runs(Path.cwd(), since_days=since))
+    # One log for the person, whichever project they work in
+    report.add_decisions(load_decisions(home() / ".modulus" / "approvals.jsonl", since_days=since, session=session))
     if as_json:
         typer.echo(json.dumps(report.to_dict(), indent=2))
         return 0
     if not sessions:
         typer.echo("No saved sessions here: conversations are kept on disk by agents with `persist = true` "
                    "in their conversation memory (the code agent's are).")
+        if approvals := report.approvals_summary():
+            typer.echo(f"\n{approvals}")
         return 0
     typer.echo(report.summary())
     return 0

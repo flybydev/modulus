@@ -7,6 +7,7 @@ import json
 import time
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from modulus.cli.main import app
@@ -244,6 +245,86 @@ def test_the_command_prints_a_summary_and_json(tmp_path, monkeypatch):
     assert data["sessions"] == 1 and data["patterns"]["nohup"] == 1
     text = CliRunner().invoke(app, ["insights"])
     assert text.exit_code == 0 and "nohup" in text.output and "1 session" in text.output
+
+
+def _decision(classifier=None, person=None, outcome="allowed", session="s1", at=None, **more) -> str:
+    return json.dumps({"at": time.time() if at is None else at, "session": session, "workspace": "project",
+                       "kind": "command", "action": "make\u2028x", "keys": ["make"], "mode": "auto", "hard_limit": False,
+                       "classifier": {"answer": classifier, "reason": "r"} if classifier else None,
+                       "person": person, "outcome": outcome, **more}, ensure_ascii=False)
+
+
+def _log_decisions(*lines: str) -> None:
+    from modulus.core.project import home
+    file = home() / ".modulus" / "approvals.jsonl"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+def _insights(*args: str):
+    result = CliRunner().invoke(app, ["insights", *args])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    (tmp_path / "modulus.toml").write_text("[vars]\n")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def test_approvals_are_counted_with_how_often_the_classifier_and_the_person_agreed(project):
+    _write_session(project, "s1", [[_command("ls")]])
+    _log_decisions(
+        _decision("allow"), _decision("allow"), _decision("allow", session="s2"),
+        _decision("ask", "no", "declined"), _decision("ask", "other", "declined"),              # agreed
+        _decision("ask", "yes"), _decision("ask", "yes, for this session"), _decision("ask", "yes, always"),
+        _decision("none", "yes"),                                                                # no usable answer
+        _decision(None, "yes", hard_limit=True, session="s2"), _decision(None, "no", "declined", session=None),
+        _decision("ask", None, "declined", session="s3"),                                        # no one to ask
+        _decision("ask", None, "waiting"),                                                       # logged again later
+        "{broken", "[]", '{"at": "yesterday", "outcome": "allowed"}', "")
+    approvals = json.loads(_insights("--json"))["approvals"]
+    assert approvals == {"decisions": 12, "classifier_allowed": 3, "classifier_no_answer": 1, "asked_person": 8,
+                         "hard_limits": 1, "person_other": 1, "both_answered": 5, "agreed": 2, "waiting": 1,
+                         "agreement": 0.4, "sessions": 3, "questions_per_session": 2.33}
+    text = _insights()
+    assert "12 decisions: the classifier allowed 3 without asking, 8 reached the person (1 of them hard limits)" in text
+    assert "they agreed on 2 of 5 (40%" in text and "2.33 questions per session, over 3 sessions" in text
+    assert "1 session, 1 requests" in text
+
+
+def test_approvals_follow_the_since_and_session_filters(project):
+    old = time.time() - 30 * 86400
+    _log_decisions(_decision("allow", at=old), _decision("ask", "no", "declined", session="abc123"), _decision("allow"))
+    def count(*args):
+        return json.loads(_insights("--json", *args))["approvals"]["decisions"]
+    assert (count(), count("--since", "7"), count("--session", "abc"), count("--session", "zzz")) == (3, 2, 1, 0)
+    # The log is the person's, so it's shown in a project without saved sessions too
+    assert "No saved sessions here" in _insights() and "3 decisions" in _insights()
+
+
+def test_no_decisions_say_nothing_about_approvals(project):
+    _write_session(project, "s1", [[_command("ls")]])
+    assert "Approvals" not in _insights()                       # no log
+    _log_decisions()
+    assert "Approvals" not in _insights()
+    empty = json.loads(_insights("--json"))["approvals"]
+    assert empty["decisions"] == 0 and empty["agreement"] is None and empty["questions_per_session"] is None
+
+
+def test_insights_reads_the_log_the_code_agent_writes(project):
+    from modulus.cli.commands.init import HOME_TEMPLATE
+    from modulus.core.build import load_function
+    from modulus.core.resources.human import asking
+
+    load_function(f"{HOME_TEMPLATE}/functions/code.permit")
+    from code_tools import permissions
+    with asking(lambda question, choices: "no"):
+        assert permissions.permit(permissions.Action("command", "Run it?", command="git reset --hard", danger="x"))
+    approvals = json.loads(_insights("--json"))["approvals"]
+    assert approvals["asked_person"] == approvals["hard_limits"] == 1
 
 
 def test_every_pattern_has_a_hint():

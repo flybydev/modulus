@@ -111,6 +111,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `state.js` (state, `h()` helper, schema helpers), `graph.js` (graph model, history, copy and paste), `api.js` (load and save), `canvas.js` (layout, viewport, rendering), `inspector.js` (inspector, prompt and file editors), `interaction.js` (menus, pointer, keyboard, boot), `library.js` (sidebar, file cache, wiring of buttons) |
 | Home project template: the code agent and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/` (`repomap.py`: the `repo_map`, `definition` and `references` tools and the prompt's map; `language_server.py`: the language server client behind `references`; `rewind.py`: `/undo` and `/rewind`; `git_flow.py`: flow branches and `merge_to_origin`), `functions/flow.py`, `agents/code*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/coding.toml`, `flows/flow.toml`, `flows/building.toml`, `prompts/`) |
 | Evals (`modulus eval`) and the code agent's benchmark tasks | `modulus/core/evals.py`, `modulus/core/eval_drafts.py`, `modulus/cli/commands/eval.py`, `evals/code.toml` |
+| The approvals eval (`modulus eval approvals`): labelled actions scored against the permission ladder's hard limits and classifier | `evals/approvals.toml`, `modulus/templates/home/functions/code_tools/approval_eval.py`, `function_runner` and `approval_bar` in `modulus/core/evals.py` |
 | GitHub PR loop (`modulus pr`: inspect failing checks/logs, fix locally, confirmed push only, never merge; `/pr` in the chat: push the work's branch and open or update its PR) | `modulus/core/github_pr.py`, `modulus/cli/commands/pr.py`, `open_pr` in `modulus/core/resources/runtime/terminal/commands.py` |
 | What agents did in saved sessions, and the workarounds to tune away (`modulus insights`) | `modulus/core/insights.py`, `modulus/cli/commands/insights.py` |
 | Example project | `examples/memory/` (see `examples/README.md`) |
@@ -159,7 +160,7 @@ rm -rf "$ci_home"
 - **Static:** `ruff`, `pyright`, and `tests/test_conventions.py` (import boundaries, license headers, no secrets logged, TOML writes through `editor/document.py`, no emojis, and the replay-leak guard). For top-level `nodes/`, only the license header and emoji checks apply; the import, secrets and TOML checks cover `modulus/` alone.
 - **Tests:** example tests, Hypothesis property tests (`tests/test_flow_properties.py`), fault injection (`tests/faults.py`, `tests/test_faults.py`), crash consistency (`tests/test_resume_properties.py`), recorded replays (`tests/replays/`, `tests/test_replays.py`), and golden files (`tests/golden/`, `tests/test_llm_golden.py`).
 - **Runtime:** the stall watchdog (`tests/test_watchdog.py`) and runtime invariants (`modulus/core/invariants.py`, `MODULUS_STRICT=1` in tests, `tests/test_invariants.py`).
-- **Evals:** `evals/code.toml` (`modulus eval evals/code.toml --runs 3`).
+- **Evals:** `evals/code.toml` (`modulus eval evals/code.toml --runs 3`), and `evals/approvals.toml` (`modulus eval approvals`) for the approval classifier: its prompt, its model, or a new hard limit.
 
 Reach for checks in this order: a type or lint rule first, then a test, then an invariant, and a prompt rule last.
 

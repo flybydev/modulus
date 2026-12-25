@@ -7,6 +7,9 @@ The coding agents' tools, and the steps of their flow that run without a model.
 
 Thin re-export facade over `code_tools`.
 """
+from code_tools.approval_eval import (
+    judge_approval as judge_approval,
+)
 from code_tools.claude import (
     list_claude_sessions as list_claude_sessions,
 )

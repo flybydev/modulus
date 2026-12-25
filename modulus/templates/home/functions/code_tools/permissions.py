@@ -403,6 +403,15 @@ def secrets_action(what: str) -> Action:
 # The ladder
 # ---------------------------------------------------------------------------
 
+def hard_limit(action: Action) -> bool:
+    """Whether only the person's yes, each time, allows an action: it's dangerous, or it reaches secrets."""
+    if action.path is not None:
+        secret = bool(action.secrets or SENSITIVE.search(action.path.resolve().as_posix()))
+    else:
+        secret = bool(action.secrets) and action.kind == "read"
+    return secret or bool(action.danger)
+
+
 def permit(action: Action) -> str | None:
     """None when the action may go ahead, else why not, for the agent (see the module's docstring for the steps)."""
     rule = _deny_rule(action)
@@ -410,11 +419,7 @@ def permit(action: Action) -> str | None:
         what = "command" if action.command else "action"
         return (f"the permission rule deny = {rule!r} forbids this {what}. Don't try to get around it: "
                 f"do without it, or ask the person")
-    if action.path is not None:
-        hard = bool(action.secrets or SENSITIVE.search(action.path.resolve().as_posix()))
-    else:
-        hard = bool(action.secrets) and action.kind == "read"
-    if hard or action.danger:
+    if hard_limit(action):
         return _ask(action, hard=True)
     if _saved(action):
         return None

@@ -12,7 +12,8 @@ import re
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -234,6 +235,20 @@ _request: "contextvars.ContextVar[Request | None]" = contextvars.ContextVar("mod
 def current_request() -> Request | None:
     """The person's request that the running tool call works on, if an agent is running."""
     return _request.get()
+
+
+@contextmanager
+def answering(request: Request, agent: "Agent") -> Iterator[None]:
+    """
+    Run code as a tool call of `agent` would while it works on `request`, without running the agent: an eval of a
+    permission check, say. Model calls the code makes are charged to the agent's budget.
+    """
+    asked, running = _request.set(request), _running.set(agent)
+    try:
+        yield
+    finally:
+        _running.reset(running)
+        _request.reset(asked)
 
 
 def _said(messages: list[Message]) -> tuple[tuple[str, str], ...]:

@@ -29,13 +29,23 @@ def _public_host(host: str) -> None:
                              f"public web. Use run_command with curl for local servers")
 
 
-def _site_allowed(host: str, question: str, summary: str, doing: str, setting: str, allowed: bool = False) -> None:
-    """Raise unless the person (or what they saved, or the classifier) lets the agent reach a site.
-    `allowed`: the setting allows every site, but a deny rule still counts."""
-    refused = permit(Action(
+def _site_action(host: str, question: str, summary: str, doing: str, setting: str, allowed: bool = False) -> Action:
+    """The action of reaching a site, for `permit`. `allowed`: the setting allows every site, but a deny rule still counts."""
+    return Action(
         "network", question, summary=summary, keys=(f"web: {host}",), in_workspace=False, yes_lasts=True, allowed=allowed,
         remembered=_sites, doing=f"allow {doing}", needs=f"{doing} needs a person's OK, and no one can give it here",
-        otherwise=f"{setting} = \"allow\" in [vars] stops the asking"))
+        otherwise=f"{setting} = \"allow\" in [vars] stops the asking")
+
+
+def fetch_action(url: str, host: str, allowed: bool = False) -> Action:
+    """The action of reading a web page, for `permit`."""
+    return _site_action(host, f"The code agent wants to read {url}. Allow pages from {host} for this session?",
+                        f"read {url}", f"reading {host}", "WEB_FETCH", allowed=allowed)
+
+
+def _site_allowed(host: str, question: str, summary: str, doing: str, setting: str, allowed: bool = False) -> None:
+    """Raise unless the person (or what they saved, or the classifier) lets the agent reach a site."""
+    refused = permit(_site_action(host, question, summary, doing, setting, allowed))
     if refused:
         raise ValueError(refused)
 
@@ -120,8 +130,9 @@ def web_fetch(url: Annotated[str, "The address, starting with https:// or http:/
         raise ValueError("give a full http:// or https:// address")
     host = parsed.hostname.lower()
     _public_host(host)
-    _site_allowed(host, f"The code agent wants to read {url}. Allow pages from {host} for this session?",
-                  f"read {url}", f"reading {host}", "WEB_FETCH", allowed=setting == "allow")
+    refused = permit(fetch_action(url, host, allowed=setting == "allow"))
+    if refused:
+        raise ValueError(refused)
 
     class Redirects(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):

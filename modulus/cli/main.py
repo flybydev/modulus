@@ -259,7 +259,8 @@ def flow(setup: bool = typer.Option(False, "--setup", help="Ask the setup questi
 
 
 @app.command(name="eval")
-def eval_(file: str = typer.Argument(..., help="The eval file (TOML), relative to the folder you're in"),
+def eval_(file: str = typer.Argument(..., help="The eval file (TOML), relative to the folder you're in, or the name "
+                                              "of one in its evals/ folder"),
           case: list[str] = typer.Option([], "--case", help="Only this case (repeatable)"),
           runs: int = typer.Option(1, "--runs", help="Run each case this many times"),
           max_cost: float | None = typer.Option(None, "--max-cost", help="The most each case may cost, in dollars "

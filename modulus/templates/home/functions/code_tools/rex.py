@@ -136,24 +136,40 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
         needs=f"{needs} needs a person's approval, and no one can approve it here")
 
 
+def _other_pane_action(verb: str, doing: str, needs: str, target: str, question: str, command: str = "") -> Action:
+    summary = f"{doing}: {target}" + (f", with the text: {command}" if command else "")
+    return _pane_action(question, f"rex:{verb} {target}", f"{needs} `{target}`", doing, needs,
+                        command=command, summary=summary, other=True)
+
+
 def _other_pane(verb: str, doing: str, needs: str, target: str, question: str, command: str = "") -> None:
     """Raise unless the agent may do something with a pane it didn't open."""
-    summary = f"{doing}: {target}" + (f", with the text: {command}" if command else "")
-    refused = permit(_pane_action(question, f"rex:{verb} {target}", f"{needs} `{target}`", doing, needs,
-                                  command=command, summary=summary, other=True))
+    refused = permit(_other_pane_action(verb, doing, needs, target, question, command))
     if refused:
         raise ValueError(refused)
 
 
-def _approve_rex_open(command: str, direction: str) -> str | None:
-    """None when a Rex terminal pane may be opened (and run `command`, if given), else why not."""
+def send_action(target: str, text: str) -> Action:
+    """The action of typing `text` into a pane the agent didn't open, for `permit`."""
+    return _other_pane_action("send", "send text to this Rex terminal pane", "sending to another Rex terminal pane",
+                              target, f"Send text to Rex terminal pane `{target}`?\n\n  {text.strip() or text}",
+                              command=text.strip())
+
+
+def open_action(command: str, direction: str) -> Action:
+    """The action of opening a Rex terminal pane (and running `command` in it, if given), for `permit`."""
     if command:
         body = f"Open a new Rex terminal pane ({direction}) in {workspace()} and run:\n\n  $ {command}"
     else:
         body = f"Open a new Rex terminal pane ({direction}) in {workspace()}?"
-    return permit(_pane_action(body, "rex:open", "opening Rex panes", "open a Rex terminal pane",
-                               "opening a Rex terminal pane", command=command,
-                               summary="open a terminal pane" + (f" and run: {command}" if command else "")))
+    return _pane_action(body, "rex:open", "opening Rex panes", "open a Rex terminal pane",
+                        "opening a Rex terminal pane", command=command,
+                        summary="open a terminal pane" + (f" and run: {command}" if command else ""))
+
+
+def _approve_rex_open(command: str, direction: str) -> str | None:
+    """None when a Rex terminal pane may be opened (and run `command`, if given), else why not."""
+    return permit(open_action(command, direction))
 
 
 @function("Open a new Rex terminal pane beside the current session and optionally run a shell command in it. "
@@ -327,8 +343,9 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
             if secrets:
                 _secrets_allowed(secrets)
         if target not in _rex_panes:
-            _other_pane("send", "send text to this Rex terminal pane", "sending to another Rex terminal pane", target,
-                        f"Send text to Rex terminal pane `{target}`?\n\n  {stripped or text}", command=stripped)
+            refused = permit(send_action(target, text))
+            if refused:
+                raise ValueError(refused)
         elif stripped and not command_is_safe(stripped):
             refused = _approve(stripped)
             if refused:

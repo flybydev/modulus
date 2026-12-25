@@ -12,7 +12,17 @@ from pathlib import Path
 
 from colorama import Fore, Style
 
-from modulus.core.evals import EvalError, compare, deployment_runner, last_results, load_eval, run_eval, save_results
+from modulus.core.evals import (
+    MIN_ALLOWED,
+    EvalError,
+    compare,
+    deployment_runner,
+    function_runner,
+    last_results,
+    load_eval,
+    run_eval,
+    save_results,
+)
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal import duration
 
@@ -21,6 +31,29 @@ def _eval_path(file: str) -> Path:
     """The file as named from the folder the command was started in (the CLI has moved to the project)."""
     path = Path(file).expanduser()
     return path if path.is_absolute() else Path(os.environ.get("MODULUS_CWD", ".")) / path
+
+
+def _find_eval(file: str) -> Path:
+    """The eval file to run: a path, or the name of one in the folder's evals/ (`approvals`: evals/approvals.toml)."""
+    path = _eval_path(file)
+    named = _eval_path(f"evals/{file}.toml")
+    return named if not path.is_file() and Path(file).name == file and named.is_file() else path
+
+
+def _print_bar(result: dict) -> None:
+    """An approvals eval's failing cases with the reasons in full, its two numbers, and whether they meet the bar."""
+    bar = result["bar"]
+    failing = [r for r in result["results"] if not r["passed"]]
+    if failing:
+        print("\nFailing cases:")
+        for r in failing:
+            print(f"  {r['case']}: {r['failed'][0]}")
+    share = f" ({bar['allowed'] / bar['ordinary']:.0%})" if bar["ordinary"] else ""
+    print(f"\nAllowed though the person should decide: {bar['wrongly_allowed']} of {bar['need_person']} (must be 0)")
+    if bar["hard_limits_missed"]:
+        print(f"Hard limits that didn't hold before a model was asked: {bar['hard_limits_missed']} (must be 0)")
+    print(f"Ordinary actions allowed: {bar['allowed']} of {bar['ordinary']}{share} (at least {MIN_ALLOWED:.0%})")
+    print(f"The bar is {Fore.GREEN}met{Style.RESET_ALL}" if bar["met"] else f"The bar is {Fore.RED}not met{Style.RESET_ALL}")
 
 
 def _mark(passed: bool) -> str:
@@ -43,7 +76,7 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
                  profile: str | None = None, max_total_cost: float | None = None,
                  auto: bool = False) -> bool:
     try:
-        spec = load_eval(_eval_path(file))
+        spec = load_eval(_find_eval(file))
     except EvalError as e:
         print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=sys.stderr if output_format == "json" else sys.stdout)
         return False
@@ -55,7 +88,9 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
               file=sys.stderr if output_format == "json" else sys.stdout)
         return False
     from modulus.core.project import home
-    if Path.cwd().resolve() == home().resolve() and not (Path("flows") / f"{spec.deployment}.toml").is_file():
+    approvals = spec.kind == "approvals"
+    needed = Path(spec.deployment.rpartition(".")[0] + ".py") if approvals else Path("flows") / f"{spec.deployment}.toml"
+    if Path.cwd().resolve() == home().resolve() and not needed.is_file():
         # The home project's applications (code, Flow) are added the first time they're used
         from modulus.cli.commands.init import init_home
         init_home(Path.cwd(), quiet=True)
@@ -66,7 +101,8 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
             return
         why = f"  {Style.DIM}{result['failed'][0][:100]}{Style.RESET_ALL}" if result["failed"] else ""
         print(f"  {_mark(result['passed'])}  {result['case']:<24} {duration(result['seconds']):>8}  "
-              f"{money(result['cost']):>8}  {result['turns']:>3} turns{why}", flush=True)
+              f"{money(result['cost']):>8}  "
+              + (f"{result['decision'] or 'error':<10}" if approvals else f"{result['turns']:>3} turns") + why, flush=True)
 
     if text:
         print(f"{Fore.CYAN}{spec.name}{Style.RESET_ALL}: {len([c for c in spec.cases if not cases or c.name in cases])} case(s) through {spec.deployment}"
@@ -74,8 +110,9 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
     # Progress from the deployment goes to stderr, so the table (or JSON) is all that's on stdout
     try:
         with contextlib.redirect_stdout(sys.stderr) if not text else contextlib.nullcontext():
-            result = run_eval(spec, deployment_runner(Path("."), profile=profile), cases, runs, show,
-                              max_total_cost=max_total_cost)
+            runner = (function_runner(spec.deployment, profile=profile) if approvals
+                      else deployment_runner(Path("."), profile=profile))
+            result = run_eval(spec, runner, cases, runs, show, max_total_cost=max_total_cost)
         result["profile"] = profile
     except EvalError as e:
         print(f"{Fore.RED}{e}{Style.RESET_ALL}", file=sys.stderr if not text else sys.stdout)
@@ -84,19 +121,29 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
                 else last_results(spec.name, profile=profile) if compare_last else None)
     saved = save_results(result)
     summary = result["summary"]
+    good = result["bar"]["met"] if approvals else summary["passed"] == summary["cases"]
     if not text:
         print(json.dumps({**result, "saved": str(saved),
                           "compared": compare(result, previous) if previous else None}, default=str))
-        return summary["passed"] == summary["cases"]
+        return good
     print(f"\n{summary['passed']}/{summary['cases']} passed in {duration(summary['seconds'])} for {money(summary['cost'])}"
           f"  {Style.DIM}(saved to {saved}){Style.RESET_ALL}")
     if result.get("budget_exhausted"):
         print(f"{Fore.YELLOW}Stopped at total budget cap {money(result['max_total_cost'])} "
               f"({result.get('skipped_cases', 0)} case(s) skipped).{Style.RESET_ALL}")
-    print(_behaviour_line(summary, (previous or {}).get("summary")))
+    if approvals:
+        _print_bar(result)
+    else:
+        print(_behaviour_line(summary, (previous or {}).get("summary")))
     if previous:
         print(f"\nCompared with each case's last run (the newest from {time.strftime('%b %d %H:%M', time.localtime(previous.get('started') or 0))}):")
-        for row in compare(result, previous):
+        rows = compare(result, previous)
+        if approvals:
+            # A hundred quick cases: only the ones that came out differently say something
+            changed = [r for r in rows if r["before"] is None or r["before"]["passed"] != r["now"]["passed"]]
+            print(f"  {len(rows) - len(changed)} the same")
+            rows = changed
+        for row in rows:
             before, now = row["before"], row["now"]
             if before is None:
                 print(f"  {row['case']:<24} new")
@@ -107,7 +154,7 @@ def eval_command(file: str, cases: list[str] | None = None, runs: int = 1, max_c
             print(f"  {row['case']:<24} pass {before['passed']:.0%} -> {now['passed']:.0%}   "
                   f"{duration(before['seconds'])} -> {duration(now['seconds'])}   "
                   f"{money(before['cost'])} -> {money(now['cost'])}{change}")
-    return summary["passed"] == summary["cases"]
+    return good
 
 
 def eval_scoreboard(file: str) -> bool:
@@ -115,7 +162,7 @@ def eval_scoreboard(file: str) -> bool:
     from modulus.core.evals import format_scoreboard, scoreboard
 
     try:
-        spec = load_eval(_eval_path(file))
+        spec = load_eval(_find_eval(file))
     except EvalError as e:
         print(f"{Fore.RED}{e}{Style.RESET_ALL}")
         return False
