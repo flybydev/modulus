@@ -2113,6 +2113,31 @@ def test_only_problems_an_edit_introduces_are_reported(repo, monkeypatch):
     assert diagnostics.after_edit("pkg/a.py", "import os\n", "import os\nnope\n") == ""
 
 
+def test_a_type_checker_runs_after_an_edit_and_its_errors_on_changed_lines_come_with_the_next_result(repo, monkeypatch,
+                                                                                                       tmp_path):
+    """pyright or mypy, when the static checks use one, in the background: only errors on the lines the edit changed."""
+    import sys
+    import time
+
+    from code_tools import diagnostics
+
+    checker = tmp_path / "pyright"
+    checker.write_text("import sys\nf = sys.argv[1]\n"
+                       "print(f'  /abs/{f}:1:1 - error: an old problem on a line the edit left alone')\n"
+                       "print(f'  /abs/{f}:2:12 - error: Operator \"-\" not supported for types')\n")
+    monkeypatch.setattr(diagnostics, "_type_checker", lambda: [sys.executable, str(checker)])
+    out = str(code("edit_file")("pkg/calc.py", "return a - b", "return a - b  # changed"))
+    assert "Type errors" not in out    # still running
+    deadline = time.monotonic() + 20
+    while not diagnostics._found and time.monotonic() < deadline:
+        time.sleep(0.05)
+    told = str(code("read_file")("pkg/calc.py"))
+    assert "Type errors on lines you changed" in told and "line 2: Operator" in told
+    assert "an old problem" not in told
+    # Told once
+    assert "Type errors" not in str(code("read_file")("pkg/calc.py"))
+
+
 def test_commands_run_with_the_repositorys_own_virtualenv(repo):
     """`python` in a command is the project's (.venv), as if activated, not whatever the system has first."""
     import sys

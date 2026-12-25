@@ -85,7 +85,7 @@ def read_file(path: Annotated[str, "File, relative to the workspace"],
     if not lines:
         return f"({path} is empty)"
     more = f"\n[{len(lines) - end} more lines: read on with offset={end + 1}]" if end < len(lines) else ""
-    return "\n".join(shown) + more
+    return "\n".join(shown) + more + diagnostics.found_since()
 
 
 def _did_you_mean(path: str) -> str:
