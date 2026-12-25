@@ -1327,6 +1327,10 @@
       "help": "what the focused task's last request changed, file by file"
     },
     {
+      "command": "/pr",
+      "help": "push the branch the focused task's work is on and open its GitHub pull request, or update the open one (asks first, never merges)"
+    },
+    {
       "command": "/context",
       "help": "what fills each agent's context: system prompt, tool definitions, conversation (estimated)"
     },

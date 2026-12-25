@@ -494,7 +494,7 @@ class InputMixin(ChatHost):
         cmd = parts[0].lower()
         if cmd == "/compact":
             return len(parts) > 1       # /compact 2m only changes a setting; /compact alone shortens memory
-        if cmd in ("/new", "/undo", "/rewind", "/resume", "/quit", "/exit", "/q"):
+        if cmd in ("/new", "/undo", "/rewind", "/resume", "/pr", "/quit", "/exit", "/q"):
             return False
         if cmd == "/sessions":
             return len(parts) == 1

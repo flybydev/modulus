@@ -77,6 +77,17 @@ See [Agents: skills](agents.md#skills).
 - **`--fix`**: verifies that the current git branch matches the PR's head branch (prompting `gh pr checkout <PR>` otherwise), runs the code agent from the home project against your repository with PR metadata and CI logs marked as untrusted diagnostic data, and leaves all edits local.
 - **`--push`** (requires `--fix` and interactive text mode): refuses if the working tree has uncommitted changes, refuses if `0` commits are ahead of the branch's configured upstream (`@{u}`), prints `git log --oneline @{u}..HEAD`, and asks for explicit `[y/N]` confirmation before running a non-force `git push` to the configured upstream (works with fork PRs). Never pushes `main`, `master`, detached `HEAD`, or the PR's base branch, and never merges.
 
+### `/pr` in the chat
+
+`/pr` opens a pull request for the work the chat just did, with the GitHub CLI (`gh`, signed in) and a GitHub remote.
+
+- **Which branch:** the flow branch the last request left unmerged, or else the branch you're on, which the work was merged into. It says which, and lists the commits. A flow branch that starts from a copy of your uncommitted files isn't pushed, since that would publish them, and neither is one whose worktree still has uncommitted edits.
+- **Where it goes:** the branch's upstream, or `origin` (with `-u`) when it has none or only tracks `main`, `master` or the base branch.
+- **What it says:** the title is the last commit's subject. The body is that commit's message, the `Checked:` and `Changed:` lines the merge recorded, and what that request cost. They're included only when the commit that request merged is part of the pull request; otherwise the body says no check was recorded (so too for work applied uncommitted, and for requests from before 0.48.0).
+- **When the branch has an open pull request:** it pushes, then replaces the part of the body `/pr` wrote. When someone else wrote the body, it adds a comment instead. The title stays as it is.
+
+It always asks before pushing, naming the branch and the remote. It never force-pushes, never pushes `main`, `master` or the base branch, and never merges. On `main`, make a branch first (`git switch -c <name>`).
+
 ## Environment
 
 | Variable | |

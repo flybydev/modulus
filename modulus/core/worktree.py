@@ -17,6 +17,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
+from typing import Any
 
 # The message of the commit that carries the person's uncommitted files into a flow's worktree
 SNAPSHOT_MESSAGE = "modulus worktree snapshot"
@@ -366,6 +367,12 @@ def merge_flow_branch(
                     f"your uncommitted edits are preserved in `git stash list`.",
                 )
 
+        run = _FLOW_RUN.get()
+        landed = subprocess.run(["git", "-C", origin_workspace, "rev-parse", "HEAD"], capture_output=True, text=True)
+        if run is not None and landed.returncode == 0:
+            # What the run's check was about: /pr shows it only for a branch that has this commit
+            run.set(merged_commit=landed.stdout.strip())
+
         if delete_branch:
             if worktree:
                 subprocess.run(["git", "-C", worktree, "checkout", "--detach"], capture_output=True)
@@ -378,6 +385,8 @@ def merge_flow_branch(
 
 # Set while a flow runs in its own worktree: a flow it runs as a node works in the same one
 _IN_FLOW_WORKTREE: ContextVar[bool] = ContextVar("modulus_in_flow_worktree", default=False)
+# The record of the run whose flow worktree this is, for merge_flow_branch to note the commit it landed
+_FLOW_RUN: ContextVar[Any] = ContextVar("modulus_flow_run", default=None)
 
 
 def in_flow_worktree() -> bool:
@@ -652,6 +661,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
     tok_orig_ws = ORIGIN_WORKSPACE.set(repo_root)
     tok_orig_br = ORIGIN_BRANCH.set(origin_branch)
     tok_base = ORIGIN_BASE.set(snapshot)
+    tok_run = _FLOW_RUN.set(checkpoint.record if checkpoint is not None else None)
     completed = False
     try:
         yield
@@ -661,6 +671,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         ORIGIN_WORKSPACE.reset(tok_orig_ws)
         ORIGIN_BRANCH.reset(tok_orig_br)
         ORIGIN_BASE.reset(tok_base)
+        _FLOW_RUN.reset(tok_run)
         preserved = False
         status = subprocess.run(
             ["git", "-C", wt_dir, "status", "--porcelain"],

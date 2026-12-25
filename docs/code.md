@@ -37,6 +37,7 @@ In the chat:
 | --- | --- |
 | `/rewind` | Go back to an earlier request of the focused task: pick it, then take back the conversation, the files, or both. |
 | `/undo` | Take back the last request: the files it changed are put back as they were before it, files it created are deleted, and the agents forget the exchange. |
+| `/pr` | Push the work's branch and open a GitHub pull request with the merge's check results and cost in its body, or update the open one. It asks before pushing, and never merges (see [`/pr`](cli.md#pr-in-the-chat)). |
 | `/budget 5` | What each reply may cost, in dollars (`/budget session 20` caps the whole chat, `/budget off` removes both caps, the flow's own `max_cost` included, and `/budget default` brings back the flow's). |
 | `/cost` | What this chat has cost so far, by agent, with tokens in and out. |
 | `/trace` | Every step of the last reply: inputs, tool calls and results, warnings, routes. |

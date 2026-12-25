@@ -72,6 +72,7 @@ Every setting command shows its current value without one, and takes `default` t
 | `/dashboard` | Open a fullscreen TUI dashboard showing machine stats (CPU, GPU when available, RAM, disk, battery when present, network), live sparkline graphs over time (CPU, GPU, battery, network RX/TX), configured providers/models with pricing and session cost, and all active agents, subagents, and tasks. Use arrow keys and Enter to open a task or agent's live view, `x` to stop a running task, `d` to dismiss a finished one, and `Esc` or `q` to return. |
 | `/new` | A new conversation for the focused task: agents with conversation memory forget this one. |
 | `/diff` | What the focused task's last request changed, file by file, whether it was merged or not. |
+| `/pr` | Push the branch the focused task's work is on and open its GitHub pull request, or update the open one, after asking (see [`/pr`](cli.md#pr-in-the-chat)). |
 | `/context` | What fills each agent's context before a request's own work: system prompt, tool definitions and conversation, estimated in tokens. |
 | `/btw` | Ask a quick side question in the background, without interrupting or adding to this conversation. |
 | `/hooks` | List lifecycle hooks (`hooks.toml` and `.modulus/hooks.toml`), where each comes from and whether it's approved. |
@@ -87,7 +88,7 @@ A terminal chat can hold several tasks at once. Every task is identical: each ha
 - **Start a task:** `/parallel <prompt>` starts a new task right away with that prompt; `/task new [title]` opens an idle task ready for your next message.
 - **Switch tasks:** press `Alt+Left` or `Alt+Right`, press `Down` to highlight a task in the task list then `Enter` to focus it, or run `/task <n>` (or `/parallel #n`).
 - **Approvals and follow-ups:** when a tool asks a question or waits for approval in any task, switch to that task and answer as usual; typing while a task is running queues follow-ups for that task.
-- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/diff`, `/context`, `/undo`, `/rewind`, `/resume`, `/image`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/watchers`, `/help`, `/update`, `/restart` and `/quit` apply to the whole chat.
+- **Command scope:** `/new`, `/compact`, `/rename`, `/trace`, `/diff`, `/pr`, `/context`, `/undo`, `/rewind`, `/resume`, `/image`, and `!command` apply to the focused task. `/sessions`, `/runs`, `/budget`, `/cost`, `/thinking`, `/profile`, `/btw`, `/dashboard`, `/task`, `/parallel`, `/watchers`, `/help`, `/update`, `/restart` and `/quit` apply to the whole chat.
 - **Resume:** `--resume` and `--continue` bring back every task from the session, with its transcript and any unfinished runs.
 
 ### What the chat shows

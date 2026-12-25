@@ -2,7 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-"""GitHub pull request inspection, CI log retrieval, and explicitly confirmed push.
+"""GitHub pull request inspection, CI log retrieval, explicitly confirmed push, and opening or updating a PR.
 
 By design this module never merges pull requests (no `gh pr merge` call exists) and
 never force-pushes or pushes without explicit confirmation (`confirmed=True`).
@@ -11,6 +11,7 @@ never force-pushes or pushes without explicit confirmation (`confirmed=True`).
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 from collections.abc import Callable
@@ -81,6 +82,24 @@ def _default_runner(cmd: list[str], *, cwd: Path | None = None, timeout: int = 6
         text=True,
         timeout=timeout,
         check=False,
+    )
+
+
+def quiet_runner(cmd: list[str], *, cwd: Path | None = None, timeout: int = 600) -> subprocess.CompletedProcess[str]:
+    """
+    A runner for inside the terminal chat, which owns the terminal: git, ssh and gh fail instead of prompting on
+    it for a password. A push gets time for the repository's pre-push hook.
+    """
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd is not None else None,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+        stdin=subprocess.DEVNULL,
+        start_new_session=True,
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"},
     )
 
 
@@ -281,12 +300,20 @@ def commits_ahead_of_upstream(cwd: Path | None = None, *, runner: Runner = _defa
     return count, (log_proc.stdout or "").strip() if log_proc.returncode == 0 else ""
 
 
-def push_branch(branch: str, *, base_branch: str | None = None, cwd: Path | None = None,
-                confirmed: bool = False, runner: Runner = _default_runner) -> str:
-    """Push the current branch to its configured upstream only when explicitly confirmed.
+@dataclass
+class PushTarget:
+    """Where a branch is pushed."""
+    remote: str
+    branch: str
+    set_upstream: bool = False
 
-    Refuses without `confirmed=True`, refuses protected/empty/detached/`base_branch`,
-    requires a configured upstream, and never force-pushes.
+
+def push_branch(branch: str, *, base_branch: str | None = None, cwd: Path | None = None,
+                confirmed: bool = False, target: PushTarget | None = None, runner: Runner = _default_runner) -> str:
+    """Push a branch only when explicitly confirmed: the current one to its configured upstream, or `branch` to `target`.
+
+    Refuses without `confirmed=True`, refuses protected/empty/detached/`base_branch` (on either side of the push),
+    requires a configured upstream or a `target`, and never force-pushes.
     """
     if not confirmed:
         raise PRError("Refusing to push without explicit confirmation (confirmed=True)")
@@ -295,9 +322,243 @@ def push_branch(branch: str, *, base_branch: str | None = None, cwd: Path | None
         raise PRError(f"Refusing to push protected, detached, or empty branch: {branch!r}")
     if base_branch and clean_branch == base_branch.strip():
         raise PRError(f"Refusing to push directly to the PR base branch: {clean_branch!r}")
-    upstream = upstream_ref(cwd=cwd, runner=runner)
-    proc = _run_cmd(["git", "push"], cwd=cwd, runner=runner)
+    if target is None:
+        upstream = upstream_ref(cwd=cwd, runner=runner)
+        command = ["git", "push"]
+    else:
+        if target.branch in PROTECTED_BRANCHES or target.branch == (base_branch or "").strip():
+            raise PRError(f"Refusing to push to {target.remote}/{target.branch}")
+        upstream = f"{target.remote}/{target.branch}"
+        # A full refspec: the branch needn't be checked out, and push.default has no say in where it goes
+        command = ["git", "push", *(["-u"] if target.set_upstream else []), target.remote,
+                   f"refs/heads/{clean_branch}:refs/heads/{target.branch}"]
+    proc = _run_cmd(command, cwd=cwd, runner=runner)
     if proc.returncode != 0:
         err = scrub_secrets((proc.stderr or proc.stdout or "").strip())
         raise PRError(f"git push to {upstream} failed: {err or f'exit code {proc.returncode}'}")
     return scrub_secrets((proc.stdout or proc.stderr or "").strip())
+
+
+# What /pr writes in a PR's body sits between these, so updating it leaves the rest of the body as people wrote it
+BLOCK_START = "<!-- modulus:pr -->"
+BLOCK_END = "<!-- /modulus:pr -->"
+_MERGED_RE = re.compile(r"^Merged \S+ into (\S+)\.$", re.M)
+_EVIDENCE_RE = re.compile(r"^(?:Checked|Changed): .+$", re.M)
+# The owner in a remote's URL: https://host/owner/repo, ssh://git@host/owner/repo or git@host:owner/repo
+_OWNER_RE = re.compile(r"^(?:\w+://[^/]+/|(?:[^/@]+@)?[^/:]+:)([^/]+)/[^/]+/?$")
+_TITLE_CHARS = 250     # GitHub refuses a title over 256
+
+
+@dataclass
+class MergedRun:
+    """What a run that merged its work recorded about it."""
+    commit: str             # what the merge landed
+    evidence: list[str]     # its "Checked:" and "Changed:" lines
+    cost: float | None = None
+
+
+@dataclass
+class ChatWork:
+    """The branch a chat's last work is on, and what its runs recorded."""
+    branch: str
+    where: str                                              # what the branch is, for the person
+    merged: list[MergedRun] = field(default_factory=list)   # newest first, whichever branch they went into
+    cost: float | None = None                               # of the request that left the flow branch
+
+
+@dataclass
+class PRPlan:
+    """What /pr is about to push and open or update, to show the person before anything happens."""
+    branch: str
+    target: PushTarget
+    base: str
+    title: str
+    body: str
+    block: str
+    commits: list[str]
+    head: str
+    open_pr: dict[str, Any] | None = None
+
+
+def _git(args: list[str], cwd: Path, runner: Runner) -> str | None:
+    """A git command's output, or None when it failed."""
+    proc = _run_cmd(["git", *args], cwd=cwd, runner=runner)
+    return (proc.stdout or "").strip() if proc.returncode == 0 else None
+
+
+def chat_work(records: list[Any], session: str | None, cwd: Path, *, runner: Runner = _default_runner) -> ChatWork:
+    """
+    The branch to open a PR for: the flow branch the session's last request left unmerged (as the next request
+    would carry on from it, see RunStore.carry_worktree), or else the branch checked out in `cwd`. `records` are
+    the deployment's runs, newest first.
+    """
+    from modulus.core.worktree import has_work
+
+    mine = [r for r in records if session and r.data.get("session_id") == session]
+    if any(r.status in ("running", "waiting") for r in mine):
+        raise PRError("A request is still running or waiting in this task: run /pr once it's done")
+    for record in mine:
+        left = record.data.get("worktree") or record.data.get("kept_branch")
+        if not isinstance(left, dict) or not has_work(left):
+            continue
+        branch, origin = str(left["branch"]), str(left.get("origin_branch") or "HEAD")
+        if left.get("base"):
+            raise PRError(f"The last request's work is on {branch}, which starts from a copy of your uncommitted "
+                          f"files: pushing it would publish them. Commit or stash them and ask for the work to be "
+                          f"merged, then run /pr again")
+        folder = Path(str(left.get("path") or ""))
+        unfinished = bool(left.get("path")) and folder.is_dir() and bool(git_status_porcelain(folder, runner=runner))
+        if unfinished or _git(["rev-list", "--count", f"{origin}..refs/heads/{branch}"], cwd, runner) == "0":
+            raise PRError(f"The last request's work on {branch} isn't all committed yet: finish it (/resume, or send "
+                          f"a message), then run /pr again")
+        return ChatWork(branch, f"the flow branch, not merged into {origin}", cost=record.data.get("cost"))
+
+    branch = current_git_branch(cwd, runner=runner)
+    if branch == "HEAD":
+        raise PRError("No branch is checked out here (detached HEAD): git switch -c <name>, then run /pr again")
+    work = ChatWork(branch, "the branch you're on")
+    for record in mine:
+        output = str(record.data.get("output") or "")
+        commit = record.data.get("merged_commit")
+        # The merge's own lines come last: the agent's answer before them may quote others
+        merged = next(reversed(list(_MERGED_RE.finditer(output))), None)
+        if merged is None or not commit:
+            continue
+        if not work.merged and merged.group(1) == branch:
+            work.where = "the branch you're on, which the last change was merged into"
+        work.merged.append(MergedRun(str(commit), _EVIDENCE_RE.findall(output[merged.end():]),
+                                     record.data.get("cost")))
+    if branch in PROTECTED_BRANCHES:
+        raise PRError(f"The work is on {branch}, {work.where}, and /pr doesn't push {branch}: make a branch from it "
+                      f"(git switch -c <name>), then run /pr again")
+    return work
+
+
+def _push_target(branch: str, base: str, cwd: Path, runner: Runner) -> PushTarget:
+    """The branch's upstream, or its own name on origin when it has none (or only tracks the branch it came from)."""
+    remote = _git(["config", f"branch.{branch}.remote"], cwd, runner)
+    merge = (_git(["config", f"branch.{branch}.merge"], cwd, runner) or "").removeprefix("refs/heads/")
+    if remote and remote != "." and merge and merge != base and merge not in PROTECTED_BRANCHES:
+        return PushTarget(remote, merge)
+    return PushTarget("origin", branch, set_upstream=True)
+
+
+def _gh_json(args: list[str], cwd: Path, runner: Runner) -> Any:
+    proc = _run_cmd(["gh", *args], cwd=cwd, runner=runner)
+    if proc.returncode != 0:
+        err = scrub_secrets((proc.stderr or proc.stdout or "").strip())
+        raise PRError(f"gh {' '.join(args[:2])} failed: {err or f'exit code {proc.returncode}'}")
+    try:
+        return json.loads(proc.stdout or "")
+    except ValueError as exc:
+        raise PRError(f"gh {' '.join(args[:2])} returned invalid JSON: {exc}") from exc
+
+
+def _public(text: str) -> str:
+    """Text for a pull request: without secrets, or the person's home folder in a check's command."""
+    return scrub_secrets(text).replace(str(Path.home()), "~")
+
+
+def _evidence_block(work: ChatWork, commits: set[str]) -> str:
+    """The newest check, and its request's cost, of a change among the pull request's own `commits`."""
+    from modulus.core.resources.llm.prices import money
+
+    run = next((r for r in work.merged if r.commit in commits), None)
+    lines = (run.evidence if run else []) or ["No check was recorded for this change."]
+    cost = run.cost if run else work.cost
+    if cost is not None:
+        lines = [*lines, f"Cost: {money(cost)} for the request that made this change"]
+    return "\n\n".join([BLOCK_START, *(_public(line) for line in lines), BLOCK_END])
+
+
+def _refuse_base(branch: str, base: str) -> None:
+    if branch == base:
+        raise PRError(f"The work is on {base}, the branch a PR would go into: make a branch from it "
+                      f"(git switch -c <name>), then run /pr again")
+
+
+def plan_pr(work: ChatWork, cwd: Path, *, runner: Runner = _default_runner) -> PRPlan:
+    """What pushing `work` and opening (or updating) its PR would do. Changes nothing."""
+    if not _git(["remote"], cwd, runner):
+        raise PRError("This repository has no remote: create one on GitHub and add it "
+                      "(git remote add origin <url>), then run /pr again")
+    try:
+        repo = _gh_json(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"], cwd, runner)
+    except PRError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError):
+            raise PRError("/pr needs the GitHub CLI: install gh (https://cli.github.com), sign in with "
+                          "`gh auth login`, then run /pr again") from exc
+        raise PRError(f"{exc}\n/pr needs a GitHub remote (git remote -v lists yours) and gh signed in "
+                      f"(gh auth login)") from exc
+    base = str((repo.get("defaultBranchRef") or {}).get("name") or "") if isinstance(repo, dict) else ""
+    if not base:
+        raise PRError("The GitHub repository has no default branch yet: push one first, then run /pr again")
+    _refuse_base(work.branch, base)
+
+    target = _push_target(work.branch, base, cwd, runner)
+    url = _git(["remote", "get-url", "--push", target.remote], cwd, runner)
+    if url is None:
+        raise PRError(f"There's no remote named {target.remote}: add it (git remote add {target.remote} <url>), "
+                      f"or give {work.branch} an upstream, then run /pr again")
+    match = _OWNER_RE.match(url)
+    owner = match.group(1).lower() if match else ""
+    repo_owner = str(repo.get("nameWithOwner") or "").split("/")[0].lower()
+    head = f"{owner}:{target.branch}" if owner and owner != repo_owner else target.branch
+
+    listed = _gh_json(["pr", "list", "--head", target.branch, "--state", "open", "--json",
+                       "number,url,body,baseRefName,headRepositoryOwner,isCrossRepository"], cwd, runner)
+
+    def ours(pr: dict[str, Any]) -> bool:
+        # --head matches the name alone: someone else's fork may have a branch called the same
+        if owner:
+            return str((pr.get("headRepositoryOwner") or {}).get("login") or "").lower() == owner
+        return not pr.get("isCrossRepository")
+    open_pr = next((pr for pr in listed if ours(pr)), None) if isinstance(listed, list) else None
+    if open_pr:
+        base = str(open_pr.get("baseRefName") or base)
+        _refuse_base(work.branch, base)
+        _refuse_base(target.branch, base)
+
+    commits: list[str] = []
+    own: set[str] = set()
+    for ref in (f"refs/remotes/{target.remote}/{base}", f"refs/heads/{base}"):
+        log = _git(["log", "--oneline", f"{ref}..refs/heads/{work.branch}"], cwd, runner)
+        if log is not None:
+            commits = log.splitlines()
+            own = set((_git(["rev-list", f"{ref}..refs/heads/{work.branch}"], cwd, runner) or "").split())
+            if not commits:
+                raise PRError(f"{work.branch} has no commits that {base} doesn't: there's nothing to open a PR for")
+            break
+
+    message = _git(["log", "-1", "--no-merges", "--format=%s%n%b", f"refs/heads/{work.branch}"], cwd, runner)
+    if not message:
+        raise PRError(f"Couldn't read the last commit of {work.branch}")
+    subject, _, rest = message.partition("\n")
+    block = _evidence_block(work, own)
+    body = "\n\n".join(part for part in (_public(rest.strip()), block) if part)
+    return PRPlan(work.branch, target, base, _public(subject)[:_TITLE_CHARS], body, block, commits, head, open_pr)
+
+
+def submit_pr(plan: PRPlan, cwd: Path, *, confirmed: bool = False, runner: Runner = _default_runner) -> str:
+    """Push the plan's branch, then open its PR or update the open one. Returns what was done, with the PR's URL."""
+    push_branch(plan.branch, base_branch=plan.base, cwd=cwd, confirmed=confirmed, target=plan.target, runner=runner)
+    where = f"{plan.target.remote}/{plan.target.branch}"
+    if plan.open_pr is None:
+        args = ["pr", "create", "--head", plan.head, "--base", plan.base, "--title", plan.title, "--body", plan.body]
+        done = "opened"
+    else:
+        number, old = str(plan.open_pr["number"]), str(plan.open_pr.get("body") or "")
+        start, end = old.find(BLOCK_START), old.find(BLOCK_END)
+        if 0 <= start < end:
+            body = old[:start] + plan.block + old[end + len(BLOCK_END):]
+            args, done = ["pr", "edit", number, "--body", body], "updated"
+        else:
+            # Someone else wrote this body: a comment leaves it alone
+            args, done = ["pr", "comment", number, "--body", plan.block], "commented on"
+    proc = _run_cmd(["gh", *args], cwd=cwd, runner=runner)
+    if proc.returncode != 0:
+        err = scrub_secrets((proc.stderr or proc.stdout or "").strip())
+        raise PRError(f"Pushed {plan.branch} to {where}, but gh {' '.join(args[:2])} failed: "
+                      f"{err or f'exit code {proc.returncode}'}")
+    url = str(plan.open_pr.get("url") or "") if plan.open_pr else (proc.stdout or "").strip()
+    return f"Pushed {plan.branch} to {where} and {done} the pull request: {url}"

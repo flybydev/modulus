@@ -139,6 +139,8 @@ class CommandsMixin(ChatHost):
                 self.undo(task=target)
             elif command == "/diff":
                 self.show_diff(task=target)
+            elif command == "/pr":
+                self.open_pr(task=target)
             elif command == "/context":
                 self.show_context(task=target)
             elif command == "/image":
@@ -472,6 +474,54 @@ class CommandsMixin(ChatHost):
             out.print(header)
             for row in rows:
                 out.print(Padding(row, (0, 0, 0, 2)))
+
+    def open_pr(self, task: Any = None) -> None:
+        """/pr: push the branch the focused task's work is on, and open its pull request or update the open one."""
+        from modulus.core import github_pr
+
+        target = self._active_task(task)
+        out = self._task_console(target)
+        if not self.interactive and getattr(self, "_textual_app", None) is None:
+            out.print(Text("  /pr asks before it pushes, and there's no one to ask here", style="yellow"))
+            return
+        sid = getattr(target, "session_id", None) or getattr(self, "session_id", None)
+        cwd = Path(os.environ.get("MODULUS_CWD") or os.getcwd())
+        store = getattr(self.deployment, "run_store", None)
+        run = github_pr.quiet_runner
+        try:
+            work = github_pr.chat_work(store.list() if store is not None else [], sid, cwd, runner=run)
+            plan = github_pr.plan_pr(work, cwd, runner=run)
+            uncommitted = len(github_pr.git_status_porcelain(cwd, runner=run).splitlines())
+            out.print(Text(f"  {plan.branch} ({work.where})"))
+            for line in plan.commits[:10]:
+                out.print(Text(f"    {line}", style="dim"))
+            if len(plan.commits) > 10:
+                out.print(Text(f"    and {len(plan.commits) - 10} more commits", style="dim"))
+            if uncommitted:
+                out.print(Text(f"  {uncommitted} uncommitted file(s) in your working tree won't be in it", style="yellow"))
+            if plan.open_pr is None:
+                out.print(Text(f"  Title: {plan.title}"))
+                shown, then = plan.body, f"open a pull request into {plan.base}"
+            else:
+                shown, then = plan.block, f"update pull request #{plan.open_pr['number']}"
+            for line in shown.splitlines():
+                if line.strip() and not line.startswith("<!--"):
+                    out.print(Text(f"    {line}", style="dim"))
+            where = plan.target.remote if plan.target.branch == plan.branch else \
+                f"{plan.target.remote}/{plan.target.branch}"
+            was = target.status if target is not None else None
+            answer = self._pick(target, f"Push {plan.branch} to {where} and {then}?", ["yes", "no"])
+            if target is not None and was not in ("running", "waiting"):
+                # Asking marked the task as running, which would leave it so (see profile_command)
+                with self._input_lock:
+                    target.status = was
+            if answer != "yes":
+                out.print(Text("  Nothing was pushed", style="dim"))
+                return
+            out.print(Text("  Pushing...", style="dim"))
+            out.print(Text("  " + github_pr.submit_pr(plan, cwd, confirmed=True, runner=run)))
+        except github_pr.PRError as e:
+            out.print(Text("  " + str(e).replace("\n", "\n  "), style="yellow"))
 
     def undo(self, task: Any = None) -> None:
         """Take back the last request: its turns leave the memories and its file changes are put back."""

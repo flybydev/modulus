@@ -1,5 +1,3 @@
-  /trace     every step of the focused task's last reply: inputs, tool calls, outputs and routes
-  /runs      runs that were paused (Ctrl+C), failed, or cut off when modulus stopped (/runs delete <number, id or all>
 forgets them)
   /resume    carry on with the latest of those runs in the focused task (/resume <id or number> for another)
   /task      switch to a task (/task <n>) or create a new idle task (/task new [title]); Alt+Left/Right or Down+Enter
@@ -18,6 +16,8 @@ task is running)
   /rewind    go back to an earlier request of the focused task: choose it, then take back the conversation, the files,
 or both
   /diff      what the focused task's last request changed, file by file
+  /pr        push the branch the focused task's work is on and open its GitHub pull request, or update the open one
+(asks first, never merges)
   /context   what fills each agent's context: system prompt, tool definitions, conversation (estimated)
   /undo      take back the focused task's last request: agents forget it, and files it changed are put back (when the
 deployment can)

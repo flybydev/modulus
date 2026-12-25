@@ -81,6 +81,7 @@ HELP = [
     ("/profile", "list or switch [profile.<name>] from modulus.toml (/profile <name>, or /profile default; refused while a task is running)"),
     ("/rewind", "go back to an earlier request of the focused task: choose it, then take back the conversation, the files, or both"),
     ("/diff", "what the focused task's last request changed, file by file"),
+    ("/pr", "push the branch the focused task's work is on and open its GitHub pull request, or update the open one (asks first, never merges)"),
     ("/context", "what fills each agent's context: system prompt, tool definitions, conversation (estimated)"),
     ("/undo", "take back the focused task's last request: agents forget it, and files it changed are put back (when the deployment can)"),
     ("/image", "attach the clipboard image or /image <path>; Ctrl+V pastes it"),
