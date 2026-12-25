@@ -1130,7 +1130,8 @@ class Agent:
 
         # Images the person attached that this model can't take are left out of what it's sent (see
         # LLM.without_unsupported_images): say so where the person sees it, instead of only on stderr
-        if self.last_images and not self.llm.accepts_images():
+        accepts = getattr(self.llm, "accepts_images", None)
+        if self.last_images and callable(accepts) and not accepts():
             warn(f"{self.llm.get_model()} can't take images, so the {len(self.last_images)} attached image(s) were "
                  "left out: use a profile whose model reads images")
 
