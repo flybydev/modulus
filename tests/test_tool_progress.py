@@ -20,15 +20,18 @@ from modulus.core.resources.agent.watchdog import StallError
 from modulus.core.resources.tool import Function
 from tests.fakes import ScriptedLLM, tool_call
 
-TALKATIVE = (f'{sys.executable} -c "import time\nfor i in range(16):\n    print(\'test\', i, flush=True)\n'
+# Each runs longer than 2 x stall_timeout (STALL), so only what the test is about keeps it alive; the limit is a
+# second rather than less so a busy machine (tests in parallel) doesn't stall the watchdog's own thread past it
+STALL = 1.0
+TALKATIVE = (f'{sys.executable} -c "import time\nfor i in range(30):\n    print(\'test\', i, flush=True)\n'
              f'    time.sleep(0.1)"')
-SILENT = f'{sys.executable} -c "import time; time.sleep(2.0)"'
+SILENT = f'{sys.executable} -c "import time; time.sleep(3.0)"'
 
 
 def _agent(on_event=None):
     run_tests = load_function(f"{HOME_TEMPLATE}/functions/code.run_tests")
     agent = Agent("a", ScriptedLLM(tool_call("run_tests"), "done"),
-                  tools={"run_tests": Function("run_tests", run_tests)}, stall_timeout=0.3)
+                  tools={"run_tests": Function("run_tests", run_tests)}, stall_timeout=STALL)
     agent.on_event = on_event
     return agent
 
@@ -38,7 +41,7 @@ def test_a_tool_that_keeps_printing_is_not_a_stall(repo, monkeypatch, watching):
     monkeypatch.setenv("CODE_TEST_COMMAND", TALKATIVE)
     events = []
     agent = _agent(events.append if watching else None)
-    # 1.6s of steady output, with stall_timeout = 0.3 (abort after 0.6s of silence)
+    # 3s of steady output, with stall_timeout = 1.0 (abort after 2s of silence)
     assert agent.message("run the tests") == "done"
     if watching:
         assert any(e.get("event") == "log" for e in events)
