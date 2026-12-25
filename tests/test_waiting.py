@@ -269,5 +269,6 @@ def test_without_a_trigger_that_can_ask_the_agent_hears_no_one_is_there(project)
     deployment, llm, client = _serve(project, tool_call("ask", question="Which color?"), "I'll pick blue myself")
     run_id = _start(client)
     assert _sent(project)[0]["message"] == "I'll pick blue myself"
-    assert RunStore(project, "main").get(run_id).status == "done"
+    # The reply is sent before the run is recorded as done
+    _wait_for(lambda: RunStore(project, "main").get(run_id).status == "done")
     assert len(llm.messages) == 2

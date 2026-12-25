@@ -266,7 +266,9 @@ def test_a_command_opens_a_thread_and_the_answer_lands_in_it(project, discord):
     request_message = _request_message(discord)
     assert "add sign-out" in request_message["content"]
     thread = request_message["id"]
-    assert any(m == "POST" and p.endswith(f"/channels/c1/messages/{thread}/threads") for m, p, _, _ in discord.calls)
+    # The thread is opened in the background, after the command is acknowledged
+    _wait_for(lambda: any(m == "POST" and p.endswith(f"/channels/c1/messages/{thread}/threads")
+                          for m, p, _, _ in discord.calls))
     answer = _wait_for(lambda: [m for m in discord.posted(thread) if "Added sign-out" in (m.get("content") or "")])
     assert "<@u1>" in answer[0]["content"]
     # The run's text came from the command's template

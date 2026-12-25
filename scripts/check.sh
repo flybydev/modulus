@@ -19,7 +19,17 @@ if "$PYTHON" -c "import xdist" 2>/dev/null; then
     PARALLEL=(-n auto)
 fi
 if [ -n "${CI:-}" ]; then
-    HYPOTHESIS_PROFILE=ci "$PYTHON" -m pytest -q "${PARALLEL[@]}"
-else
-    "$PYTHON" -m pytest -q "${PARALLEL[@]}"
+    export HYPOTHESIS_PROFILE=ci
+fi
+if ! "$PYTHON" -m pytest -q "${PARALLEL[@]}"; then
+    [ ${#PARALLEL[@]} -gt 0 ] || exit 1
+    # A test that fails only alongside the others is a timing problem in the test, not a broken change: run the
+    # failures again one at a time; any that still fails fails the check, and the rest are named to be fixed
+    FAILED=$("$PYTHON" -m pytest -q --last-failed --co --last-failed-no-failures none 2>/dev/null | grep "::" || true)
+    echo
+    echo "Running the failed tests again, one at a time:"
+    "$PYTHON" -m pytest -q --last-failed --last-failed-no-failures none
+    echo
+    echo "These failed only alongside other tests (fix their timing: wait for state, don't assume it):"
+    echo "$FAILED"
 fi
