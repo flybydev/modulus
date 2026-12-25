@@ -476,7 +476,8 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         session_id = session_id or session_for(deployment_name, ws, carry_on)
         piped = piped_input()
         if piped.strip():
-            prompt = f"{prompt}\n\n## Input\n\n{piped}"
+            # Named as what the request is about, so "this" in the request reads as the piped text
+            prompt = f"{prompt}\n\n## Input piped to this request (what it refers to)\n\n{piped}"
         return headless_flow(deployment_name, prompt, session_id, output_format, max_cost, profile=profile, images=images)
     if not everything:
         chosen = choose_flow(project, deployment_name, "run")

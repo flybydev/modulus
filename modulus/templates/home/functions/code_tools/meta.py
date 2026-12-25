@@ -213,7 +213,12 @@ def now() -> str:
                              f"conversation: they are merged with yours, so carry on from them.")
         if status:
             parts.append("\n".join(status[:30]) + (f"\n[... {len(status) - 30} more]" if len(status) > 30 else ""))
-        log = _run(["git", "log", "--oneline", "-8"], 10)[1].strip()
+        # Without the commits Modulus's own worktrees make (a snapshot of the person's uncommitted files, a stopped
+        # run's leftovers): they aren't anyone's work, and an agent took one for the latest change
+        from modulus.core.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
+        lines = _run(["git", "log", "--oneline", "-12"], 10)[1].strip().splitlines()
+        log = "\n".join([line for line in lines
+                          if not line.split(" ", 1)[-1].startswith((SNAPSHOT_MESSAGE, LEFTOVER_MESSAGE))][:8])
         if log:
             parts.append("Recent commits:\n" + log)
     crash = latest_crash(cwd=str(orig_ws or root))

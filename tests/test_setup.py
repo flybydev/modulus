@@ -158,6 +158,8 @@ def test_any_flow_carries_on_this_folders_last_conversation_and_runs_one_request
     assert result.exit_code == 0, result.output
     name, prompt, used, fmt, cost = asked[0]
     assert name == "echo" and prompt.startswith("review this") and "diff --git a/x b/x" in prompt
+    # Named as what the request is about, so "this" in it reads as the piped text
+    assert "## Input piped to this request (what it refers to)" in prompt
     assert (fmt, cost) == ("json", 0.5) and used == run_module.session_for("echo", str(repo), True)
 
 

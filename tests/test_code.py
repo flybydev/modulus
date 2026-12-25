@@ -646,6 +646,17 @@ def test_the_system_prompt_holds_what_rarely_changes_and_each_request_gets_the_w
     assert "M pkg/calc.py" in now and "Fix add" in now and "Recent commits:" in now
 
 
+def test_recent_commits_leave_out_the_ones_modulus_worktrees_make(repo):
+    import subprocess
+
+    from modulus.core.worktree import LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE
+
+    for message in ("Fix add", SNAPSHOT_MESSAGE, f"{LEFTOVER_MESSAGE} abc123"):
+        subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", message], cwd=repo, check=True)
+    now = code("now")()
+    assert "Fix add" in now and SNAPSHOT_MESSAGE not in now and LEFTOVER_MESSAGE not in now
+
+
 def test_a_new_task_starts_without_the_last_tasks_todo_list(repo):
     from types import SimpleNamespace
 
