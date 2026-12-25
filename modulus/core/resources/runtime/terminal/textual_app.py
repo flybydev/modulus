@@ -204,6 +204,11 @@ def capture_output() -> Iterator[io.StringIO]:
         _captured.reset(token)
 
 
+def output_is_captured() -> bool:
+    """Whether the running command's output goes back to a program that sent it (capture_output)."""
+    return bool(_captured.get())
+
+
 class _TextualConsoleProxy:
     """Routes TerminalChat.console.print() into Textual's RichLog transcript."""
 
@@ -1077,7 +1082,20 @@ class ModulusTerminalApp(App[bool]):
                 imm = chat._immediate_commands.popleft() if chat._immediate_commands else None
             if imm is not None:
                 self._dispatch_text(chat._pastes.expand(imm).strip())
+        self._start_queued()
         self._refresh_bottom()
+
+    def _start_queued(self) -> None:
+        """
+        Start what waits on idle tasks. A task's own worker takes the next message when it ends, but one can still
+        be left: queued just as the worker ended, or while a run resumed at startup was going. A stopped task keeps
+        its queue, and so does one whose queued message is being edited.
+        """
+        with self.chat._input_lock:
+            waiting = [t for t in self.chat.tasks.tasks.values()
+                       if t.queued and t.status != "stopped" and t.selected_queued is None]
+        for task in waiting:
+            self.on_modulus_terminal_app__inbox_deliver(self._InboxDeliver(task))
 
     def _refresh_bottom(self) -> None:
         try:

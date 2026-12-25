@@ -932,6 +932,62 @@ def test_a_restarted_chat_has_the_settings_changed_before_it(tmp_path, monkeypat
     assert settings.var("EFFORT_STRONG") is None and settings.var("NAME") == "secret-value"
 
 
+@pytest.mark.parametrize("command", ["/restart", "/update"])
+def test_a_restarted_chats_agents_use_the_kept_profiles_provider(tmp_path, monkeypatch, command):
+    from typer.testing import CliRunner
+
+    from modulus.cli.main import app
+    from modulus.core import settings
+
+    (tmp_path / "modulus.toml").write_text(
+        '[vars]\nPROVIDER = "anthropic"\nPROVIDER_CHEAP = "@var:PROVIDER"\nMODEL_CHEAP = "claude-haiku-5-5"\n'
+        '[profile.claude_code]\nPROVIDER = "claude_code"\nMODEL_CHEAP = "claude-opus-5-5"\n')
+    for folder in ("flows", "agents"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "agents" / "triage.toml").write_text(
+        '[agent]\nprompt = "Pick a route"\nllm = "cheap"\n'
+        '[provider.main]\ntype = "@var:PROVIDER_CHEAP"\n'
+        '[llm.cheap]\nprovider = "main"\nmodel = "@var:MODEL_CHEAP"\n')
+    (tmp_path / "flows" / "app.toml").write_text(
+        '[node.chat]\ntype = "terminal.chat"\nnext = ["triage"]\n'
+        '[node.triage]\nagent = "triage"\nnext = ["answer"]\n'
+        '[node.answer]\ntype = "terminal.reply"\n')
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(run_cmd.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(importlib.import_module("modulus.cli.commands.update"), "update", lambda: True)
+    started, used = [], []
+    monkeypatch.setattr(run_cmd.os, "execv", lambda program, argv: started.append((argv, dict(os.environ))))
+
+    def models(chat):
+        return {(type(agent.llm.provider).__name__, agent.llm.get_model())
+                for flow in chat.deployment.flows.values() for agent in flow.agents.values()}
+
+    def first(chat):
+        used.append(models(chat))
+        for text in ("/profile claude_code", "/set NAME kept"):
+            chat.handle(text)
+        used.append(models(chat))
+        chat.handle(command)
+    monkeypatch.setattr(TerminalChat, "run", first)
+    argv = ["--project", str(tmp_path), "run", "app"]
+    monkeypatch.setattr("sys.argv", ["modulus-test", *argv])
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code == 0 and len(started) == 1, result.output
+
+    # The new process: nothing in memory, only its command line and environment
+    argv, environment = started[0]
+    settings.clear()
+    for name in set(environment) - set(os.environ):
+        monkeypatch.setenv(name, environment[name])
+    monkeypatch.setattr(TerminalChat, "run", lambda chat: used.append(models(chat)))
+    result = CliRunner().invoke(app, argv[3:])
+    assert result.exit_code == 0 and settings.var("NAME") == "kept", result.output
+    switched = {("ClaudeCodeProvider", "claude-opus-5-5")}
+    assert used == [{("AnthropicProvider", "claude-haiku-5-5")}, switched, switched]
+
+
 @pytest.mark.parametrize("raises", [False, True])
 def test_settings_that_stop_a_restarted_chat_from_starting_are_dropped(capsys, raises):
     from modulus.core import settings

@@ -125,7 +125,7 @@ class CommandsMixin(ChatHost):
             elif command == "/cost":
                 self.print_cost()
             elif command == "/profile":
-                self.profile_command(text.split()[1:])
+                self.profile_command(text.split()[1:], task=target)
             elif command == "/rename":
                 self.rename_command(text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else "", task=target)
             elif command == "/runs":
@@ -224,7 +224,14 @@ class CommandsMixin(ChatHost):
         from modulus.core.resources.runtime.dashboard import run_dashboard
         run_dashboard(self)
 
-    def profile_command(self, args: list[str]) -> None:
+    def _sent_by_program(self) -> bool:
+        """Whether the command came over the session bus: it answers with text, since no one there sees a menu."""
+        if getattr(self, "_textual_app", None) is None:
+            return False
+        from modulus.core.resources.runtime.terminal.textual_app import output_is_captured
+        return output_is_captured()
+
+    def profile_command(self, args: list[str], task: Any = None) -> None:
         """List [profile.<name>] tables from modulus.toml, or switch to one mid-session."""
         set_profile = getattr(self.source, "set_profile", None)
         if set_profile is None:
@@ -242,7 +249,7 @@ class CommandsMixin(ChatHost):
                 return
             label = active if active is not None else "default"
             self.console.print(Text(f"  Active profile: {label}", style="dim"))
-            if not self.interactive or self._in_watch:
+            if not self.interactive or self._in_watch or self._sent_by_program():
                 for name in sorted(profiles):
                     marker = "* " if name == active else "  "
                     summary = ", ".join(f"{k}={_safe_profile_value(k, v)}" for k, v in profiles[name].items())
@@ -257,10 +264,12 @@ class CommandsMixin(ChatHost):
                 tag = " (active)" if name == active else ""
                 options.append((name, f"{name}{tag}" + (f"  {summary}" if summary else "")))
             labels = [opt[1] for opt in options]
-            try:
-                picked = self._choose(labels, allow_other=False)
-            except KeyboardInterrupt:
-                return
+            was = task.status if task is not None else None
+            picked = self._pick(task, "Switch to which profile?", labels)
+            if task is not None and was not in ("running", "waiting"):
+                # Asking marked the task as running: that's this command, not a request the switch would disturb
+                with self._input_lock:
+                    task.status = was
             if picked is None or picked not in labels:
                 return
             target = options[labels.index(picked)][0]
