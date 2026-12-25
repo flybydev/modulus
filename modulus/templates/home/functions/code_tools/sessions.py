@@ -60,21 +60,64 @@ def list_sessions() -> str:
     return "\n".join(lines)
 
 
+def _opened_here(entry: dict) -> bool:
+    """Whether a live session runs in a Rex pane this session opened (open_terminal): one it started, as a worker."""
+    from .rex import _rex_panes
+
+    block = str(entry.get("rex_block") or "")
+    tail = block.rsplit(":", 1)[-1]
+    return bool(tail) and any(str(p).rsplit(":", 1)[-1] == tail for p in _rex_panes)
+
+
+def _in_pane(block: str, other_than: str, wait: float = 5.0, mine: str | None = None) -> dict | None:
+    """The live session now running in Rex pane `block`, other than session `other_than`: /new starts a new session
+    (and ID) in the same pane, so a worker is followed by its pane. Waits up to `wait` seconds for it to appear."""
+    from modulus.core.session_bus import current_session_context, list_live_sessions
+
+    tail = block.rsplit(":", 1)[-1]
+    # A watcher's thread has no session context: it passes the session it belongs to
+    mine = mine if mine is not None else str((current_session_context() or {}).get("session_id") or "")
+    deadline = time.monotonic() + wait
+    while True:
+        for entry in list_live_sessions():
+            if (str(entry.get("rex_block") or "").rsplit(":", 1)[-1] == tail
+                    and str(entry.get("session_id") or "") not in (other_than, mine)):
+                return entry
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.1)
+
+
+def _find_session(query: str) -> tuple[dict | None, str]:
+    """The live session `query` names (an ID or a unique prefix), or None and why not."""
+    from modulus.core.session_bus import list_live_sessions
+
+    live = list_live_sessions()
+    exact = [e for e in live if str(e.get("session_id") or "") == query]
+    matches = exact or [e for e in live if str(e.get("session_id") or "").startswith(query)]
+    if not matches:
+        return None, f"Error: no live session matching '{query}'."
+    if len(matches) > 1:
+        ids = ", ".join(str(e.get("session_id") or "")[:8] for e in matches)
+        return None, f"Error: ambiguous session prefix '{query}' matches multiple sessions: {ids}."
+    return matches[0], ""
+
+
 def send_to_session(
     session: Annotated[str, "Target session ID or unique short ID prefix from list_sessions"],
     text: Annotated[str, "Message text to deliver to the target session"],
     task: Annotated[int | None, "Optional target task number (default: task 1)"] = None,
+    fresh: Annotated[bool, "For a session you started: begin a new conversation first (/new), so a new task doesn't "
+                           "carry the last one's history"] = False,
 ) -> str:
     """Send a message to another live local Modulus session over its Unix socket.
 
-    Refuses to message the current session. Asks the person for approval the first
-    time this chat messages a given target session, then remembers for this chat.
+    To a session running in a Rex pane this session opened (a worker it started), the message is a request of its
+    own, as if typed there: it waits its turn when the worker is busy, and is never lost in a running request. To any
+    other session it is data marked as from this session, and the first message to it asks the person.
+    Refuses to message the current session.
     """
-    from modulus.core.session_bus import (
-        current_session_context,
-        list_live_sessions,
-        send_session_message,
-    )
+    from modulus.core.session_bus import current_session_context, send_session_message
 
     query = (session or "").strip()
     if not query:
@@ -88,22 +131,48 @@ def send_to_session(
     my_task = ctx.get("task_id")
     my_folder = str(ctx.get("folder") or "")
 
-    live = list_live_sessions()
-    exact = [e for e in live if str(e.get("session_id") or "") == query]
-    matches = exact or [e for e in live if str(e.get("session_id") or "").startswith(query)]
-    if not matches:
-        return f"Error: no live session matching '{query}'."
-    if len(matches) > 1:
-        ids = ", ".join(str(e.get("session_id") or "")[:8] for e in matches)
-        return f"Error: ambiguous session prefix '{query}' matches multiple sessions: {ids}."
-
-    target = matches[0]
+    target, problem = _find_session(query)
+    if target is None:
+        return problem
     target_sid = str(target.get("session_id") or "")
     short_target = target_sid[:8]
     target_folder = str(target.get("folder") or "unknown folder")
 
     if my_sid and target_sid == my_sid:
         return f"Error: cannot send a message to this session itself ({short_target})."
+
+    if _opened_here(target):
+        # A worker this session started takes its messages as its person's own requests, as `modulus send` does
+        from modulus.core.session_bus import AttachConnection
+
+        to_task = 1 if task is None else task
+
+        def send(sid: str, message: str) -> dict:
+            connection = AttachConnection(sid)
+            try:
+                return connection.send_and_wait(to_task, message)
+            finally:
+                connection.close()
+        renamed = ""
+        try:
+            if fresh:
+                send(target_sid, "/new")
+                # /new starts a new session in the same pane: send the task there
+                after = _in_pane(str(target.get("rex_block") or ""), other_than=target_sid)
+                if after is None:
+                    return (f"Error: session {short_target} started a new conversation, but its new session didn't "
+                            "appear; list_sessions shows it")
+                target_sid = str(after.get("session_id") or "")
+                renamed = f" (its new session is {target_sid[:8]}: use that ID from now on)"
+            outcome = send(target_sid, body)
+        except (OSError, TimeoutError) as exc:
+            return f"Error: session {short_target} didn't confirm the message: {exc}"
+        how = "queued: it starts when the current request ends" if outcome.get("queued") else "started"
+        return (f"Sent to session {target_sid[:8]} task #{to_task} as a request ({how})"
+                + (", in a new conversation" if fresh else "") + renamed
+                + ". watch_session wakes you when it finishes or asks; it follows the pane through /new.")
+    if fresh:
+        return "Error: fresh=true is only for a session you started (in a pane you opened with open_terminal)."
 
     approval_key = (my_sid, target_sid)
     if approval_key not in state._approved_sessions:
@@ -124,3 +193,93 @@ def send_to_session(
         return f"Error: {res.get('error', 'failed to deliver message')}"
     delivered_task = res.get("task", 1 if task is None else task)
     return f"Sent message to session {short_target} task #{delivered_task}."
+
+
+def watch_session(
+    session: Annotated[str, "Session ID or unique short ID prefix from list_sessions"],
+) -> str:
+    """Wake this task when another live session finishes a request, asks a question, or closes.
+
+    Use it instead of timers to follow a worker: call it, then end your reply. It keeps watching until the session
+    closes, following the worker's pane through /new; /watchers lists it and can cancel it.
+    """
+    import threading
+
+    from modulus.core.resources.inbox import require_inbox
+    from modulus.core.session_bus import AttachConnection, current_session_context
+
+    target, problem = _find_session((session or "").strip())
+    if target is None:
+        return problem
+    target_sid = str(target.get("session_id") or "")
+    short = target_sid[:8]
+    me = str((current_session_context() or {}).get("session_id") or "")
+    if target_sid == me:
+        return "Error: this session can't watch itself."
+    inbox = require_inbox()
+    try:
+        connection = AttachConnection(target_sid, interactive=False)
+    except OSError as exc:
+        return f"Error: couldn't reach session {short}: {exc}"
+    stopped = threading.Event()
+    current = {"connection": connection}
+    pane = str(target.get("rex_block") or "")
+
+    def cancel() -> None:
+        stopped.set()
+        current["connection"].close()
+    unregister, generation = inbox.register(cancel, kind="session", label=f"session {short}: finishes, asks or closes",
+                                            meta={"session": target_sid})
+    asked = {str(q.get("id")) for q in connection.snapshot.get("questions") or [] if isinstance(q, dict)}
+
+    def wake(text: str) -> None:
+        if not stopped.is_set():
+            inbox.deliver(f"[automatic] session {target_sid[:8]} {text}", generation)
+
+    def follow() -> None:
+        nonlocal target_sid
+        try:
+            while not stopped.is_set():
+                ended = _follow(current["connection"])
+                if "session ended" not in ended or not pane:
+                    break
+                # /new started a new session in the same pane: keep following the worker there
+                after = _in_pane(pane, other_than=target_sid, mine=me)
+                if after is None:
+                    break
+                target_sid = str(after.get("session_id") or "")
+                try:
+                    current["connection"] = AttachConnection(target_sid, interactive=False)
+                except OSError:
+                    break
+                asked.update(str(q.get("id")) for q in current["connection"].snapshot.get("questions") or []
+                             if isinstance(q, dict))
+            if not stopped.is_set():
+                wake("closed, or stopped sending events")
+        finally:
+            unregister()
+            current["connection"].close()
+
+    def _follow(conn) -> str:
+        """Wake on what the session does until its stream ends; returns how it ended."""
+        for message in conn.messages():
+            if stopped.is_set():
+                return "stopped"
+            kind = message.get("type")
+            if kind == "task_done":
+                said = str(message.get("result") or message.get("error") or "").strip()
+                wake(f"task #{message.get('task')} finished ({message.get('status')})"
+                     + (f": {said[:600]}" if said else ""))
+            elif kind == "closed":
+                return str(message.get("message") or "closed")
+            for question in ([message] if kind == "question" else message.get("questions") or []):
+                qid = str(question.get("id")) if isinstance(question, dict) else ""
+                if qid and qid not in asked:
+                    asked.add(qid)
+                    what = question.get("summary") or question.get("question") or ""
+                    wake(f"asks ({question.get('kind') or 'question'} {qid}): {str(what)[:600]} "
+                         f"(answer with `modulus answer {target_sid[:8]} {qid} \"...\"`)")
+        return "dropped"
+    threading.Thread(target=follow, name=f"watch-session-{short}", daemon=True).start()
+    return (f"Watching session {short}: you'll be woken when it finishes a request, asks something, or closes. "
+            "End your reply now.")

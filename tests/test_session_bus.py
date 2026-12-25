@@ -627,6 +627,52 @@ def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monke
     asyncio.run(_run())
 
 
+def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(short_home, monkeypatch):
+    """A session in a pane the coordinator opened takes its messages as requests (fresh ones on asking), and
+    watch_session wakes the coordinator when the worker finishes one."""
+    import sys
+
+    from modulus.core.resources.inbox import TaskInbox, with_inbox
+    from modulus.core.session_bus import with_session_context
+
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    monkeypatch.setenv("MODULUS_CWD", str(short_home))
+    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
+    # Both chats run in this process: the worker's registry entry names this pane, which the coordinator opened
+    monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
+    funcs_dir = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
+    if funcs_dir not in sys.path:
+        sys.path.insert(0, funcs_dir)
+    from code_tools import rex as code_rex
+    from code_tools.sessions import send_to_session, watch_session
+    monkeypatch.setattr(code_rex, "_rex_panes", {"block:0000-worker-pane"})
+
+    worker_got: list[str] = []
+    chat_c = make_chat(lambda text, *a, **kw: "ok")
+    chat_c.session_id = "cccc11112222"
+    chat_w = make_chat(lambda text, *a, **kw: (worker_got.append(text), "task done")[1])
+    chat_w.session_id = "wwww33334444"
+    woken: list[str] = []
+    inbox = TaskInbox(woken.append)
+
+    async def _run():
+        app_c = ModulusTerminalApp(chat_c)
+        app_w = ModulusTerminalApp(chat_w)
+        async with app_c.run_test(size=(100, 30)):
+            async with app_w.run_test(size=(100, 30)):
+                with with_session_context(chat_c.session_id, 1, str(short_home)), with_inbox(inbox):
+                    assert "Watching session wwww3333" in watch_session("wwww")
+                    sent = send_to_session("wwww", "Task 3: add /permissions mode", fresh=True)
+                    assert "as a request" in sent and "new conversation" in sent
+                assert await _wait_for(lambda: worker_got and woken, tries=200)
+                # The worker took it as its person's own request, not as data from another session
+                assert worker_got == ["Task 3: add /permissions mode"]
+                assert any("task #1 finished (done)" in w for w in woken), woken
+        inbox.cancel_all(close=True)
+
+    asyncio.run(_run())
+
+
 def test_sessions_command_marks_live_sessions(short_home, monkeypatch):
     """/sessions marks currently running sessions with [live]."""
     from modulus.core.sessions import record_session

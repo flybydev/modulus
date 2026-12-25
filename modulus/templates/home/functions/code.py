@@ -313,6 +313,9 @@ from code_tools.sessions import (
 from code_tools.sessions import (
     send_to_session as send_to_session,
 )
+from code_tools.sessions import (
+    watch_session as watch_session,
+)
 from code_tools.shell import (
     _FORK_BOMB as _FORK_BOMB,
 )
