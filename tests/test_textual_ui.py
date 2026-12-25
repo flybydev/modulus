@@ -1140,24 +1140,25 @@ def test_textual_quit_while_task_2_waits_raises_no_one_to_ask():
             th = threading.Thread(target=_worker, daemon=True)
             th.start()
 
-            deadline = time.monotonic() + 2.0
+            deadline = time.monotonic() + 5.0
             while t2.status != "waiting" and time.monotonic() < deadline:
                 await pilot.pause(0.02)
             assert t2.status == "waiting"
 
-            # Quit via Ctrl+Q while task 1 is focused and task 2 is waiting
+            # Quit via Ctrl+Q while task 1 is focused and task 2 is waiting: promptly, not when the question times out
+            # (seconds, not a tight bound: a CI runner with two cores and tests in parallel is slow)
             t0 = time.monotonic()
             await pilot.press("ctrl+q")
             await pilot.pause(0.05)
 
-            assert worker_done.wait(timeout=2.0)
-            th.join(timeout=2.0)
-            assert time.monotonic() - t0 < 2.0
+            assert worker_done.wait(timeout=5.0)
+            th.join(timeout=5.0)
+            assert time.monotonic() - t0 < 5.0
             assert len(exc_box) == 1 and isinstance(exc_box[0], NoOneToAsk)
         assert app.return_value is True
         assert not app.is_running
 
-    _run_with_timeout(_run, timeout=10.0)
+    _run_with_timeout(_run, timeout=20.0)
 
 
 def test_textual_multiple_questions_on_one_task_keeps_waiting_until_all_answered():

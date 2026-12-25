@@ -36,7 +36,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
           ruff check --select F821,F822,TC004 modulus tests
-          pytest -q -n auto
+          ./scripts/check.sh
 
   publish:
     needs: test

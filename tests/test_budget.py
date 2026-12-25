@@ -170,7 +170,9 @@ def test_runs_stop_starting_steps_once_the_month_is_over_budget(project):
     store = RunStore(project, "main")
     assert [store.get(r).status for r in (first, second, third)] == ["done", "done", "waiting"]
     assert len(llm.messages) == 2
-    told = [e for e in _outbox(project) if e["kind"] == "notify" and e["reply_to"] == {"chat": "three"}]
+    # The notice is written just after the run is saved as waiting
+    told = _wait_for(lambda: [e for e in _outbox(project)
+                              if e["kind"] == "notify" and e["reply_to"] == {"chat": "three"}])
     assert len(told) == 1 and "budget" in told[0]["text"].lower()
 
 
