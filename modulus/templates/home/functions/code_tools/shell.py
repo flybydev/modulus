@@ -401,11 +401,95 @@ def _prepare(command: str) -> str | None:
     return stripped.replace("2>&1", " ").replace("2>/dev/null", " ")
 
 
+# Stands in a command for the output of a $(...) or backticks in it, which can be any text
+SUBSTITUTED = "\ue000"
+# Allowed programs that some options make write, delete or show secrets: their rules look for those options, which a
+# substitution's output could hold (and ssh's arguments run on the other host)
+_OPTIONS_MATTER = {"find", "sed", "ps", "ssh"}
+_MAX_NESTING = 8
+
+
+def _take_substitutions(text: str, start: int = 0, depth: int = 0,
+                        inside: bool = False) -> tuple[str, list[str], int] | None:
+    """
+    The text with SUBSTITUTED in place of each $(...) and backticks, the commands inside those, and where it
+    stopped: the end or, `inside` a $(...), its closing parenthesis. None when it can't be read for certain
+    (unclosed, a comment, $'...', ${x:-...}, arithmetic, a subshell), so the command asks.
+    """
+    if depth > _MAX_NESTING:
+        return None
+    out: list[str] = []
+    inner: list[str] = []
+    quoted = False    # in double quotes, where substitutions still run
+    i, n = start, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            if text[i + 1:i + 2] in ("", "\n"):
+                return None
+            out.append(text[i:i + 2])
+            i += 2
+        elif c == "'" and not quoted:
+            end = text.find("'", i + 1)
+            if end == -1:
+                return None
+            out.append(text[i:end + 1])
+            i = end + 1
+        elif c == "`":
+            m = re.compile(r"`((?:[^`\\]|\\.)*)`", re.DOTALL).match(text, i)
+            if not m or (quoted and '\\"' in m.group(1)):
+                return None
+            contents = re.sub(r"\\([$`\\])", r"\1", m.group(1))
+            if _take_substitutions(contents, 0, depth + 1) is None:
+                return None
+            inner.append(contents)
+            out.append(SUBSTITUTED)
+            i = m.end()
+        elif text.startswith("$(", i):
+            found = _take_substitutions(text, i + 2, depth + 1, inside=True)
+            if found is None:
+                return None
+            inner.append(text[i + 2:found[2]])
+            out.append(SUBSTITUTED)
+            i = found[2] + 1
+        elif text.startswith("$[", i) or (not quoted and text.startswith("$'", i)) or (
+                text.startswith("${", i) and not re.compile(r"\$\{\w+\}").match(text, i)):
+            return None
+        elif c == "#" and not quoted and (i == start or text[i - 1] in " \t\r\n;&|()"):
+            return None
+        elif inside and not quoted and c == ")":
+            return "".join(out), inner, i
+        elif inside and not quoted and c == "(":
+            return None
+        else:
+            if c == '"':
+                quoted = not quoted
+            out.append(c)
+            i += 1
+    return None if quoted or inside else ("".join(out), inner, n)
+
+
+def _split(command: str) -> tuple[list[list[str]], list[str]] | None:
+    """A command's parts, as _segments gives them, and the commands in its substitutions; None if it can't be read."""
+    cleaned = _prepare(command)
+    if cleaned is None:
+        return None
+    inner: list[str] = []
+    if "`" in cleaned or "$(" in cleaned:
+        # Quotes nest in a substitution, which finding here-documents doesn't follow
+        found = None if "<<" in command else _take_substitutions(cleaned)
+        if found is None:
+            return None
+        cleaned, inner, _ = found
+    segments = _segments(cleaned)
+    return None if segments is None else (segments, inner)
+
+
 def _redirect_target_ok(target: str, writing: bool) -> bool:
     """A redirect target that is /dev/null or a plain path inside the workspace (never .git or .modulus)."""
     if target == "/dev/null":
         return True
-    if not target or any(c in target for c in "$`*?[~{\\") or target.startswith("-"):
+    if not target or any(c in target for c in "$`*?[~{\\" + SUBSTITUTED) or target.startswith("-"):
         return False
     try:
         root = workspace().resolve()
@@ -422,6 +506,7 @@ def _segments(command: str, files: bool = True) -> list[list[str]] | None:
     a redirect to or from anywhere but /dev/null or a file in the workspace). A line break outside quotes ends
     a command for the shell, so it ends a part here too; inside quotes (a commit message's body) it's text.
     A part that only sets a variable to a literal value is dropped, and `$NAME` as a program becomes the value.
+    One set from a substitution is dropped too, but `$NAME` stays as it is: its value isn't known.
     Without `files` (the command runs on another host) only /dev/null can be redirected to.
     """
     try:
@@ -457,6 +542,7 @@ def _segments(command: str, files: bool = True) -> list[list[str]] | None:
             segments[-1].append(token)
     segments = [s for s in segments if s]
     variables: dict[str, str] = {}
+    unknown: set[str] = set()    # set from a substitution somewhere in the command
     result: list[list[str]] = []
     for seg in segments:
         if all(ASSIGNMENT.match(t) for t in seg):
@@ -471,13 +557,17 @@ def _segments(command: str, files: bool = True) -> list[list[str]] | None:
                     result.append(seg)
                     break
                 # Only a literal path, and never a variable the environment already has (PATH, ...)
-                if name in os.environ or not re.fullmatch(r"[\w./+-]+", value):
+                if name in os.environ or not re.fullmatch(rf"[\w./+{SUBSTITUTED}-]+", value):
                     found = {}
                     result.append(seg)    # kept as it is: it asks
                     break
+                if SUBSTITUTED in value:
+                    unknown.add(name)
                 found[name] = value
             else:
                 variables.update(found)
+                for name in unknown:
+                    variables.pop(name, None)
             continue
         head = re.fullmatch(r"\$(\w+)|\$\{(\w+)\}", seg[0])
         if head and (head.group(1) or head.group(2)) in variables:
@@ -491,7 +581,15 @@ def denied_by(command: str) -> str | None:
     _, deny = _rules()
     if not deny:
         return None
-    parts = [" ".join(seg) for seg in (_segments(_prepare(command) or "") or [])] + [command]
+    parts = [command]
+    waiting = [command]
+    while waiting:
+        part = waiting.pop()
+        segments, inner = _split(part) or ([], [])
+        # The text as written too: it can often be split when its substitutions can't be read
+        segments = segments + (_segments(_prepare(part) or "") or [])
+        parts += [" ".join(seg) for seg in segments]
+        waiting += inner
     return next((rule for rule in deny for part in parts if _matches(part, rule)), None)
 
 
@@ -499,6 +597,12 @@ def _segment_safe(tokens: list[str], allow: list[str] | None = None) -> bool:
     program, args = _program(tokens)
     if program is None:
         return False
+    if any(SUBSTITUTED in token for token in tokens[-len(args) - 1:]):
+        # Its output could be the program, or options no one approved, so only SAFE_COMMANDS counts
+        if SUBSTITUTED in tokens[-len(args) - 1] or program in _OPTIONS_MATTER:
+            return False
+        rule = SAFE_COMMANDS.get(program, False)
+        return rule is None or (rule is not False and bool(rule(args)))
     if _approval_key(program, args) in _approved:
         return True
     if allow and any(_matches(" ".join(tokens), rule) for rule in allow):
@@ -982,18 +1086,27 @@ def workaround_reason(command: str, background: bool = False) -> str | None:
     return None
 
 
-def command_is_safe(command: str) -> bool:
-    """True when every program in the command is one that runs without asking, with no redirects or substitution."""
+def command_is_safe(command: str, _assigned: frozenset[str] = frozenset()) -> bool:
+    """
+    True when every program in the command, and in its substitutions ($(...) and backticks), is one that runs
+    without asking, with no redirects outside the workspace. `_assigned` is for the commands in a substitution:
+    the variables the command around them sets.
+    """
     if dangerous_reason(command):
         return False
-    cleaned = _prepare(command)
-    if cleaned is None or "`" in cleaned or "$(" in cleaned:
+    split = _split(command)
+    if split is None:
         return False
-    segments = _segments(cleaned)
-    if segments is None:
-        return False
+    segments, inner = split
+    if inner:
+        _assigned |= set(re.findall(r"([A-Za-z_]\w*)=", command))
+    if _assigned:
+        # A variable may hold a substitution's output, so using it counts as one
+        segments = [[token + SUBSTITUTED if _assigned & set(re.findall(r"\$\{?(\w+)", token)) else token
+                     for token in segment] for segment in segments]
     allow = _rules()[0]
-    return all(_segment_safe(segment, allow) for segment in segments)
+    return (all(_segment_safe(segment, allow) for segment in segments)
+            and all(command_is_safe(part, _assigned) for part in inner))
 
 
 def _unapproved_keys(command: str) -> list[str] | None:
@@ -1285,7 +1398,7 @@ def run_command(command: Annotated[str, "The command line"],
     if rule:
         raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
                          f"do without it, or ask the person")
-    touched = [t for t in command.replace("=", " ").split() if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))]
+    touched = [t for t in re.split(r"[\s=()`<]+", command) if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))]
     if touched:
         # Even an otherwise safe command (cat) would send a secret file to the model's provider
         _secrets_allowed(", ".join(touched[:3]))

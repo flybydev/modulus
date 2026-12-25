@@ -78,11 +78,86 @@ def test_finding_files_and_text(repo):
     ("git diff --stat", True), ("ls -la | head -3", True), ("python -m pytest -q", True),
     ("PYTHONPATH=. pytest -q", True), ("uv run pytest -q", True), ("git log --oneline -5 && git status", True),
     ("rm -rf pkg", False), ("echo hi > /etc/f", False), ("python script.py", False), ("git commit -m x", False),
-    ("git push", False), ("find . -delete", False), ("cat $(ls)", False), ("sed -i '' s/a/b/ f", False),
+    ("git push", False), ("find . -delete", False), ("cat $(ls)", True), ("sed -i '' s/a/b/ f", False),
     ("LD_PRELOAD=x ls", False), ("npm install", False), ("npm test", True),
 ])
 def test_which_commands_run_without_asking(command, safe):
     assert code("command_is_safe")(command) is safe
+
+
+@pytest.mark.parametrize("command", [
+    "F=$(git diff --name-only | grep py); ruff check $F",
+    "F=`git diff --name-only | grep py`; ruff check $F",
+    "git diff $(git merge-base main HEAD) -- pkg",
+    'echo "on $(git branch --show-current): $(git status --short | wc -l)"',
+    "cat $(dirname $(git ls-files | head -1))/calc.py",
+    r"cat `dirname \`git ls-files\``",
+    "echo $(grep -c 'b)' pkg/calc.py)",
+    "PYTHONPATH=$(pwd) pytest -q",
+    "grep '$(rm x)' pkg/calc.py",                     # single quotes: text, not a substitution
+])
+def test_a_substitution_of_safe_commands_runs_without_asking(repo, command):
+    assert code("command_is_safe")(command)
+
+
+@pytest.mark.parametrize("command", [
+    "echo $(rm -rf x)", "echo $(curl https://example.com)", "echo `rm -rf x`", "echo `curl https://example.com`",
+    "F=$(rm -rf x); ruff check $F", 'echo "$(rm -rf x)"', "echo $(git status; rm x)", "echo $(git status) $(rm x)",
+    "echo $(cat $(rm x))", r"echo `cat \`rm x\``", "echo $(cat `rm x`)", "echo $(git status); rm x",
+    "echo $(ls > /etc/f)", "echo $(ls", "echo `ls", "PATH=$(pwd); git status",
+    # What a safe command prints can be the program, or an option that writes, deletes or runs something
+    "$(echo rm) -rf x", "$(echo rm x)/ls", "F=$(echo rm); $F x", "F=$(echo rm x); $F/ls",
+    "F=$(echo rm); false && F=ls; $F x", "F=ls; F=$(echo rm); $F x",
+    "find . $(echo -delete)", "F=$(echo -delete); find . $F", "F=$(echo -delete); echo $(find . $F)",
+    "F=$(echo -delete); uv run find . ${F}", "sed $(echo -i) s/a/b/ f", "git $(echo push)", "ls > $(echo /etc/f)",
+    # Quoting that hides a substitution, or where it ends
+    "echo $'\\'' $(rm x) '", "echo \"${X:-\"'$(rm x)'\"}\"", "echo $(ls # '\nrm x\n# ')",
+    "echo \"$(echo \"<<'E'\n$(rm x)\nE\n\")\"", "echo `ls # '\nrm x\n# '`", "echo $(cat `ls # '\nrm x\n# '`)",
+    "echo `echo $'\\\\'' $(rm x) '`",
+    # Arithmetic runs substitutions in single quotes, and in a variable's value
+    "echo $['$(touch x)']", "echo \"$['$(touch x)']\"", "F=$(echo 'a[$(touch x)]'); echo $[F]",
+    "F=`echo 'a[$(touch x)]'`; echo $[F]", "F=$(echo 'a[$(touch x)]'); echo $((F))",
+])
+def test_a_substitution_that_could_do_harm_still_asks(repo, command):
+    assert not code("command_is_safe")(command)
+
+
+def test_a_saved_approval_does_not_cover_what_a_substitution_adds(repo, tmp_path, monkeypatch):
+    _allow(repo, tmp_path, monkeypatch, allow='["git push", "make *"]')
+    safe = code("command_is_safe")
+    assert safe("git push") and safe("echo $(make version)")
+    assert not safe("git push $(echo --force)") and not safe("F=$(echo --force); git push $F")
+
+
+@pytest.mark.parametrize("command", ["echo $(git log -1)", "echo `git log -1`", "echo $(cat $(git log -1))",
+                                     "git log $(git merge-base main HEAD)"])
+def test_deny_rules_reach_into_substitutions(repo, tmp_path, monkeypatch, command):
+    _allow(repo, tmp_path, monkeypatch, allow="[]", deny='["git log"]')
+    with pytest.raises(ValueError, match="forbids this command"):
+        code("run_command")(command)
+
+
+@pytest.mark.parametrize("before", ["cd ${D:-.} && ", "# publish\n", "echo \"$((1 + 2))\"; "])
+def test_deny_rules_hold_beside_a_substitution_that_cannot_be_read(repo, tmp_path, monkeypatch, before):
+    _allow(repo, tmp_path, monkeypatch, allow="[]", deny='["git push --force"]')
+    assert code("denied_by")(before + 'git push --force origin "$(git branch --show-current)"') == "git push --force"
+
+
+@pytest.mark.parametrize("command", ["echo $(cat .env)", "echo `cat .env`", 'echo "$(<.env)"'])
+def test_a_secret_file_in_a_substitution_asks(repo, command):
+    (repo / ".env").write_text("KEY=hidden\n")
+    asked = []
+    with asking(lambda question, choices: asked.append(question) or "no"):
+        with pytest.raises(ValueError):
+            code("run_command")(command)
+    assert len(asked) == 1 and ".env" in asked[0] and "Run this command" not in asked[0]
+
+
+def test_run_command_runs_a_safe_substitution_without_asking(repo):
+    def no_question(question, choices):
+        raise AssertionError(f"asked: {question}")
+    with asking(no_question):
+        assert "pkg/calc.py" in code("run_command")("F=$(git ls-files | grep calc.py); echo $F")
 
 
 def test_other_commands_ask_and_can_be_allowed_for_the_session(repo):
