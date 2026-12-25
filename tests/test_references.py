@@ -169,6 +169,10 @@ def test_the_server_is_started_once_and_told_what_changed_on_disk(server, repo):
     write(repo, {"pkg/new.py": "x = 1\n", "pkg/other.py": "changed = True\n"})
     (repo / "tests/test_widget.py").unlink()
     references("helper")
+    # The last message, closing the file, has no answer to wait for: the server may still be about to read it
+    deadline = time.monotonic() + 10
+    while len(sent(server.log(), "textDocument/didClose")) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
     messages = server.log()
     assert len(sent(messages, "initialize")) == 1 and len(sent(messages, "textDocument/references")) == 2
     [told] = sent(messages, "workspace/didChangeWatchedFiles")
