@@ -185,7 +185,7 @@ def test_a_run_saved_without_its_totals_resumes_from_its_cost_or_from_zero():
 def test_the_status_line_always_shows_tokens_and_cost_a_phone_too():
     from modulus.core.resources.runtime.terminal import Activity
 
-    for width, expected in ((100, ["↑ 0 sent", "↓ 0", "$0.0000", "ctrl+c to stop"]), (40, ["↑0 ↓0", "$0.0000"])):
+    for width, expected in ((100, ["↑ 0", "↓ 0", "$0.0000", "ctrl+c to stop"]), (40, ["↑0 ↓0", "$0.0000"])):
         out = io.StringIO()
         console = Console(file=out, width=width, color_system=None)
         activity = Activity(console)
@@ -199,7 +199,7 @@ def test_the_status_line_always_shows_tokens_and_cost_a_phone_too():
     activity.on_event({"event": "usage_carried", "cost": 4.22, "input_tokens": 1_148_300, "output_tokens": 32_900})
     activity.on_event({"event": "step", "flow": "f", "step": "merge", "agent": None, "type": "function"})
     console.print(activity)
-    assert "↑ 1148.3k sent" in out.getvalue() and "$4.22" in out.getvalue()
+    assert "↑ 1148.3k" in out.getvalue() and "$4.22" in out.getvalue()
     # Not counted again in the session's spending: that was counted when it was spent
     assert activity.cost == 0 and activity.input_tokens == 0
 

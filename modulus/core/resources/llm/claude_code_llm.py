@@ -33,10 +33,9 @@ from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from modulus.core.resources.llm.llm import LLM
+from modulus.core.resources.llm.llm import LLM, ToolSpec
 from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall, join_system
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
-from modulus.core.resources.tool import ToolSpec
 
 MCP_NAME = "modulus"
 # How long a tool may run before Claude Code gives up on it (milliseconds): the agent loop has its own limits

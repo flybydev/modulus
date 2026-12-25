@@ -440,8 +440,7 @@ def test_parallel_view_renders_identical_activity_formatting(monkeypatch):
     done_out = _render_task_transcript(2)
     assert "⏺" in done_out
     assert "Plan complete." in done_out
-    assert "500 tokens sent" in done_out
-    assert "120 written" in done_out
+    assert "↑ 500 ↓ 120" in done_out and "tokens sent" not in done_out
     assert "$0.02" in done_out
     # When it finished, instead of the old "/trace for every step" hint
     import re

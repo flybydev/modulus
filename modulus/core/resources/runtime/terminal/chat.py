@@ -1246,8 +1246,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         # Tokens and cost always show; a resumed run's include what it spent before it was resumed
         sent, written, dollars = (activity.input_tokens + activity.carried[0],
                                   activity.output_tokens + activity.carried[1], activity.cost + activity.carried[2])
-        footer.append(f"{tokens(sent)} tokens sent")
-        footer.append(f"{tokens(written)} written")
+        footer.append(f"↑ {tokens(sent)} ↓ {tokens(written)}")
         footer.append(money(dollars) + (" in all" if any(activity.carried) else ""))
         asked = getattr(activity, "questions", 0)
         if asked:

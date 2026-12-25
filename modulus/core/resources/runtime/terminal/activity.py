@@ -520,7 +520,7 @@ class Activity:
         if narrow:
             details.append(f"↑{tokens(sent)} ↓{tokens(written)}")
         else:
-            details.append(f"↑ {tokens(sent)} sent")
+            details.append(f"↑ {tokens(sent)}")
             details.append(f"↓ {tokens(written)}")
         details.append(money(cost))
         details.append("^C stops" if narrow else "ctrl+c to stop")

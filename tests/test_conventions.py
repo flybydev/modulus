@@ -280,6 +280,8 @@ IMPORT_BOUNDARY_ALLOWLIST: dict[tuple[str, str], str] = {
 # Third-party SDK top-level packages allowed per LLM adapter in modulus/core/resources/llm/.
 _LLM_ADAPTER_SDKS: dict[str, frozenset[str]] = {
     "anthropic_llm.py": frozenset({"anthropic"}),
+    # Runs the `claude` program: the standard library only
+    "claude_code_llm.py": frozenset(),
     "gemini_llm.py": frozenset({"google"}),
     "ollama_llm.py": frozenset({"ollama", "httpx"}),
     "openai_llm.py": frozenset({"openai"}),
