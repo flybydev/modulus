@@ -1149,6 +1149,9 @@ class Agent:
     def _loop(self, messages: list[Message], system: str | None, start: int) -> tuple[str, bool]:
         tool_specs = [tool.spec() for name, tool in self.tools.items() if name not in self.deferred]
         self._loaded, self._tool_specs = [], tool_specs
+        if getattr(self.llm, "tools_fixed_per_request", False):
+            # Loaded later, a tool would be named but not callable: send them all now (the provider caches them)
+            self.load_tools(list(self.deferred))
         # A kept conversation already loaded some tools in earlier rounds: send them again.
         for message in messages:
             for call in message.tool_calls:

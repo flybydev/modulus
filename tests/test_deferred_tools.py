@@ -93,3 +93,12 @@ def test_load_tools_without_a_running_agent_is_an_error():
     from modulus.core.resources.agent.deferred import LoadTools
     with pytest.raises(RuntimeError):
         LoadTools({"later": Echo("later")}).run({"names": ["later"]})
+
+
+def test_a_model_whose_tools_are_fixed_per_request_gets_every_tool_from_the_start():
+    # claude_code starts Claude Code with its tool list: a tool loaded mid-request would be named but not callable
+    a, llm = agent(tool_call("later"), "done")
+    llm.tools_fixed_per_request = True
+    a.message("go", session_id="s")
+    assert llm.tool_names[0] == ["now", "load_tools", "later", "other"]
+    assert a.last_tool_calls[0].result == "later ran"

@@ -31,6 +31,9 @@ class LLM(ABC):
     # Whether the model's side keeps and shortens the conversation itself: the tokens it reports are then its own
     # context's, which shortening the agent's messages can't shrink, so the agent doesn't (compact_at)
     manages_context = False
+    # Whether the tools offered are fixed for a whole request on the model's side (claude_code starts Claude Code
+    # with its tool list): a tool loaded later in the request couldn't be called, so every tool is sent from the start
+    tools_fixed_per_request = False
 
     def __init__(self, provider: Provider, model: str, params: dict | None = None):
         pass
