@@ -570,6 +570,28 @@
       }
     },
     {
+      "description": "List where a symbol (class, function, or Class.method) is used: each use as file:line with the line, grouped by file. Prefer this over search to find callers before changing something. It asks a language server when one is installed (it tells same-named symbols apart), else searches for the whole word, and says which.",
+      "name": "references",
+      "parameters": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "default": "",
+            "description": "Optional file or folder of the definition, when several symbols have this name",
+            "type": "string"
+          },
+          "symbol": {
+            "description": "Symbol name, e.g. MyClass, my_func, or MyClass.my_method",
+            "type": "string"
+          }
+        },
+        "required": [
+          "symbol"
+        ],
+        "type": "object"
+      }
+    },
+    {
       "description": "A ranked outline of the repository: its most important files and their top-level classes, functions and methods with signatures, within a token cap. Files that many others use come first. Use it to find where code lives before searching. Pass focus (file paths, folders or symbol names) to rank those and the files that use or are used by them higher.",
       "name": "repo_map",
       "parameters": {

@@ -11,15 +11,27 @@ or close to what the request names rank higher still. Each file's symbols and wo
 and size in .modulus/repo_map.json, so a second call only re-reads what changed.
 """
 import ast
+import io
 import json
 import math
 import re
 import subprocess
+import tokenize
 from pathlib import Path
 from typing import Annotated
 
+from code_tools import language_server
 from code_tools.files import python_definitions
-from code_tools.state import MAX_LINE_CHARS, SENSITIVE, SKIP_DIRS, _is_git, _run, _secrets_allowed, workspace
+from code_tools.state import (
+    MAX_LINE_CHARS,
+    SENSITIVE,
+    SKIP_DIRS,
+    _is_git,
+    _run,
+    _secrets_allowed,
+    _stop_flag,
+    workspace,
+)
 from modulus.core.resources.tool import function
 
 CACHE_VERSION = 2
@@ -421,22 +433,9 @@ def _slice_definition(lines: list[str], lineno: int, end_lineno: int | None, max
     return numbered, truncated
 
 
-@function("Look up a symbol (class, function, or Class.method) in the repository index and return its file, line "
-          "number, and code in one call. Prefer this over search + read_file when you know the symbol's name.",
-          read_only=True)
-def definition(
-    symbol: Annotated[str, "Symbol name, e.g. MyClass, my_func, or MyClass.my_method"],
-    path: Annotated[str, "Optional file or folder prefix to narrow the lookup"] = "",
-    max_lines: Annotated[int, "Maximum lines of code to return per match"] = 120,
-) -> str:
-    query = symbol.strip().strip("`")
-    if not query:
-        return "Provide a symbol name to look up."
+def _find_definitions(query: str, norm_path: str, files: dict[str, dict]) -> list[tuple[bool, int, str, int, int | None]]:
+    """Where `query` (a name, or Class.method) is defined under `norm_path`: (is a test, depth, file, line, end line)."""
     owner, member = query.rsplit(".", 1) if "." in query else (None, query)
-    norm_path = path.strip().strip("`").removeprefix("./").rstrip("/")
-    root = workspace()
-    files = analyze(root, candidate_files(root))
-
     matches: list[tuple[bool, int, str, int, int | None]] = []
     for file_path, info in files.items():
         if norm_path and not (
@@ -457,12 +456,29 @@ def definition(
                     matches.append((_is_test(file_path), depth, file_path, lineno, end_lineno))
             elif name == member and lineno is not None:
                 matches.append((_is_test(file_path), depth, file_path, lineno, end_lineno))
+    matches.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+    return matches
 
+
+@function("Look up a symbol (class, function, or Class.method) in the repository index and return its file, line "
+          "number, and code in one call. Prefer this over search + read_file when you know the symbol's name.",
+          read_only=True)
+def definition(
+    symbol: Annotated[str, "Symbol name, e.g. MyClass, my_func, or MyClass.my_method"],
+    path: Annotated[str, "Optional file or folder prefix to narrow the lookup"] = "",
+    max_lines: Annotated[int, "Maximum lines of code to return per match"] = 120,
+) -> str:
+    query = symbol.strip().strip("`")
+    if not query:
+        return "Provide a symbol name to look up."
+    norm_path = path.strip().strip("`").removeprefix("./").rstrip("/")
+    root = workspace()
+    files = analyze(root, candidate_files(root))
+    matches = _find_definitions(query, norm_path, files)
     if not matches:
         where = f" under '{norm_path}'" if norm_path else ""
         return f"No definition found for '{query}'{where}. Use search if it is a variable, constant, or re-export."
 
-    matches.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
     shown = matches[:MAX_DEF_MATCHES]
     blocks: list[str] = []
     for _, _, file_path, lineno, end_lineno in shown:
@@ -482,6 +498,179 @@ def definition(
     if len(matches) > MAX_DEF_MATCHES:
         blocks.append(f"[{len(matches) - MAX_DEF_MATCHES} more match(es) not shown; pass path to narrow]")
     return "\n\n".join(blocks)
+
+
+MAX_REFERENCES = 60
+MAX_REFERENCE_CHARS = 200
+QUOTED = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'')
+HASH_COMMENTS = {".rb", ".sh", ".bash", ".zsh"}
+
+
+def _source_lines(text: str) -> list[str]:
+    """A file's lines as compilers and language servers count them (splitlines also breaks at form feeds)."""
+    return re.split(r"\r\n|\r|\n", text)
+
+
+def _word(name: str) -> re.Pattern:
+    return re.compile(rf"(?<!\w){re.escape(name)}(?!\w)")
+
+
+def _utf16_column(line: str, name: str) -> int | None:
+    """Where `name` starts in a line, in the UTF-16 units the language server protocol counts in (an emoji is two)."""
+    at = _word(name).search(line)
+    return len(line[:at.start()].encode("utf-16-le")) // 2 if at else None
+
+
+def _word_lines(path: str, text: str, name: str) -> set[int]:
+    """The lines of a file that have `name` as a whole word, outside comments and strings where that's easy to tell."""
+    word = _word(name)
+    suffix = Path(path).suffix.lower()
+    if suffix == ".py":
+        found = set()
+        try:
+            for token in tokenize.generate_tokens(io.StringIO(text).readline):
+                if token.type == tokenize.NAME and token.string == name:
+                    found.add(token.start[0])
+                elif token.type == tokenize.STRING and "f" in token.string.split(token.string[-1], 1)[0].lower():
+                    # Before Python 3.12 an f-string is one token, with the code in its braces
+                    found.update(token.start[0] + i for i, line in enumerate(token.string.split("\n"))
+                                 if any(word.search(code) for code in re.findall(r"\{([^{}]*)\}", line)))
+            return found
+        except (tokenize.TokenError, SyntaxError):
+            pass        # not valid Python: every line with the word
+    found = set()
+    for lineno, line in enumerate(_source_lines(text), 1):
+        if name not in line:
+            continue
+        if suffix in HASH_COMMENTS:
+            line = "" if line.lstrip().startswith("#") else line
+        elif suffix != ".py":
+            # In Rust ' also starts a lifetime
+            line = (re.sub(r'"(?:\\.|[^"\\])*"', '""', line) if suffix == ".rs" else QUOTED.sub('""', line))
+            line = "" if line.lstrip().startswith(("/*", "* ", "*/")) else line.split("//", 1)[0]
+        if word.search(line):
+            found.add(lineno)
+    return found
+
+
+def _search_references(root: Path, files: dict[str, dict], member: str, suffixes: set[str]) -> set[tuple[str, int]]:
+    """Uses of a name by whole word, in files of the languages it's defined in (`suffixes`; none: any language)."""
+    def family(suffix: str) -> object:
+        return ".py" if suffix == ".py" else id(LANGUAGES[suffix]) if suffix in LANGUAGES else None
+
+    families = {family(s) for s in suffixes}
+    found: set[tuple[str, int]] = set()
+    for name, info in files.items():
+        kind = family(Path(name).suffix.lower())
+        if kind is None or (families and kind not in families):
+            continue
+        if WORD.fullmatch(member) and member not in info["words"]:
+            continue
+        try:
+            text = (root / name).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        defined = {entry[3] for entry in info["defs"] if entry[2] == member and len(entry) > 3}
+        found |= {(name, line) for line in _word_lines(name, text, member) - defined}
+    return found
+
+
+def _server_references(root: Path, files: dict[str, dict], member: str,
+                       matches: list[tuple[bool, int, str, int, int | None]],
+                       ) -> tuple[str, set[tuple[str, int]], set[tuple[str, int]]]:
+    """
+    The language server's name, the uses it found, and those a search finds in files changed so recently that the
+    server may not have read them again yet. Raises ServerError when it can't say.
+    """
+    suffixes = {Path(match[2]).suffix.lower() for match in matches}
+    if not matches:
+        raise language_server.ServerError("its definition isn't in the index")
+    if len(suffixes) > 1 or not suffixes <= language_server.SERVERS.keys():
+        raise language_server.ServerError(f"no language server is used for {', '.join(sorted(suffixes))} files")
+    if len(matches) > MAX_DEF_MATCHES:
+        raise language_server.ServerError(f"it has {len(matches)} definitions; pass path or Class.method to pick one")
+    [suffix] = suffixes
+    places = []
+    for _, _, file_path, lineno, _ in matches:
+        try:
+            line = _source_lines((root / file_path).read_text(encoding="utf-8"))[lineno - 1]
+        except (OSError, UnicodeDecodeError, IndexError):
+            continue
+        column = _utf16_column(line, member)
+        if column is not None:
+            places.append((file_path, lineno - 1, column))
+    if not places:
+        raise language_server.ServerError("its definition couldn't be read")
+    stamps = {name: (info["mtime"], info["size"]) for name, info in files.items() if name.lower().endswith(suffix)}
+    server, found, recent = language_server.find_references(root, suffix, places, stamps, _stop_flag())
+    found -= {(match[2], match[3]) for match in matches}
+    if not found:
+        return server, set(), set()
+    searched = _search_references(root, {name: files[name] for name in recent}, member, suffixes)
+    # In those files the server's line numbers may be old ones too
+    return server, {use for use in found if use[0] not in recent or use in searched}, searched - found
+
+
+@function("List where a symbol (class, function, or Class.method) is used: each use as file:line with the line, grouped "
+          "by file. Prefer this over search to find callers before changing something. It asks a language server when "
+          "one is installed (it tells same-named symbols apart), else searches for the whole word, and says which.",
+          read_only=True)
+def references(
+    symbol: Annotated[str, "Symbol name, e.g. MyClass, my_func, or MyClass.my_method"],
+    path: Annotated[str, "Optional file or folder of the definition, when several symbols have this name"] = "",
+) -> str:
+    query = symbol.strip().strip("`")
+    if not query:
+        return "Provide a symbol name to look up."
+    norm_path = path.strip().strip("`").removeprefix("./").rstrip("/")
+    root = workspace()
+    files = analyze(root, candidate_files(root))
+    matches = _find_definitions(query, norm_path, files)
+    if norm_path and not matches:
+        return f"No definition found for '{query}' under '{norm_path}': path is where it's defined, not where it's used."
+    member = query.rsplit(".", 1)[-1]
+    unread: set[tuple[str, int]] = set()
+    try:
+        server, found, unread = _server_references(root, files, member, matches)
+        how = f"by {server}"
+        why = f"{server} found none"
+    except language_server.ServerError as exc:
+        found, how, why = set(), "", str(exc)
+    if not found and not unread:
+        # An empty answer is checked too: a server that is still indexing, or skips a folder, gives one
+        found = _search_references(root, files, member, {Path(match[2]).suffix.lower() for match in matches})
+        how = (f"by whole-word search for {member} ({why}); comments and strings are left out, and other symbols "
+               f"with this name are included")
+
+    found = found | unread
+    secret = {name for name, _ in found if SENSITIVE.search((root / name).as_posix())}
+    uses = sorted((use for use in found if use[0] not in secret), key=lambda use: (_is_test(use[0]), *use))
+    note = f"\n[uses in {', '.join(sorted(secret))} not shown: it may hold secrets]" if secret else ""
+    if unread:
+        note += (f"\n[search]: the file changed moments ago and {how.removeprefix('by ')} may not have read it again yet, "
+                 f"so this is a whole-word match, maybe of another {member}")
+    defined = f", defined at {', '.join(f'{m[2]}:{m[3]}' for m in matches[:MAX_DEF_MATCHES])}" if matches else ""
+    if not uses:
+        return f"No uses of {query} found {how}{defined}.{note}"
+    count = len({name for name, _ in uses})
+    out = [f"{len(uses)} line(s) in {count} file(s) use {query}, {how}{defined}"]
+    lines: list[str] = []
+    current = None
+    for name, lineno in uses[:MAX_REFERENCES]:
+        if name != current:
+            current = name
+            out.append("")
+            try:
+                lines = _source_lines((root / name).read_text(encoding="utf-8", errors="replace"))
+            except OSError:
+                lines = []
+        line = lines[lineno - 1].strip() if 0 < lineno <= len(lines) else ""
+        out.append(f"{name}:{lineno}: {line[:MAX_REFERENCE_CHARS]}{'...' if len(line) > MAX_REFERENCE_CHARS else ''}"
+                   + ("  [search]" if (name, lineno) in unread else ""))
+    rest = uses[MAX_REFERENCES:]
+    if rest:
+        out.append(f"\n[{len(rest)} more in {len({name for name, _ in rest})} file(s) not shown]")
+    return "\n".join(out) + note
 
 
 # The map in the system prompt, built on a session's first request and kept so the prompt (and the

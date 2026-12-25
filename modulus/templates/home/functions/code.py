@@ -257,6 +257,9 @@ from code_tools.repomap import (
     definition as definition,
 )
 from code_tools.repomap import (
+    references as references,
+)
+from code_tools.repomap import (
     repo_map as repo_map,
 )
 from code_tools.rex import (

@@ -53,7 +53,8 @@ _VERIFY = re.compile(r"\b(?:pytest|ruff|pyright|mypy|tsc|eslint|jest|vitest|carg
 _LOOK = re.compile(r"^(?:grep|egrep|rg|ag|find|ls|cat|head|tail|sed\s+-n|wc|tree|file|stat|git\s+(?:log|show|"
                    r"status|diff|grep|blame|ls-files))\b")
 TOOL_KINDS = {
-    "navigation": {"search", "read_file", "list_files", "outline", "repo_map", "definition", "find_files"},
+    "navigation": {"search", "read_file", "list_files", "outline", "repo_map", "definition", "references",
+                   "find_files"},
     "verification": {"run_tests", "check"},
     "edits": {"edit_file", "multi_edit", "write_file", "undo", "rewind"},
     "planning": {"todo_write", "load_skill", "remember", "recall", "note", "notes", "ask_user", "schedule_wakeup"},

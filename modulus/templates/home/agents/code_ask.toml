@@ -5,7 +5,7 @@ llm = "cheap"
 # The workspace, and where its guide is: questions and searches read the guide only when they need it
 context = "functions/code.environment_brief"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "definition", "list_files", "search", "run_command", "read_crash_log", "notes", "read_process", "stop_process", "list_processes"]
+tools = ["read_file", "outline", "definition", "references", "list_files", "search", "run_command", "read_crash_log", "notes", "read_process", "stop_process", "list_processes"]
 # Skills: the home project's skills/, account-wide (~/.agents/skills, ~/.claude/skills), and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
@@ -67,6 +67,10 @@ function = "functions/code.outline"
 [tool.definition]
 type = "function"
 function = "functions/code.definition"
+
+[tool.references]
+type = "function"
+function = "functions/code.references"
 
 [tool.list_files]
 type = "function"

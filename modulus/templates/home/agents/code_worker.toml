@@ -4,7 +4,7 @@ prompt = "@file:prompts/code_worker.prompt"
 llm = "cheap"
 # Brief workspace context: the lead agent passes the task details, so we don't resend AGENTS.md
 context = "functions/code.environment_brief"
-tools = ["read_file", "outline", "definition", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "read_process", "stop_process", "list_processes", "checkpoint", "undo_to_checkpoint"]
+tools = ["read_file", "outline", "definition", "references", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "read_process", "stop_process", "list_processes", "checkpoint", "undo_to_checkpoint"]
 # Skills: the home project's skills/, account-wide (~/.agents/skills, ~/.claude/skills), and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
@@ -45,6 +45,10 @@ function = "functions/code.outline"
 [tool.definition]
 type = "function"
 function = "functions/code.definition"
+
+[tool.references]
+type = "function"
+function = "functions/code.references"
 
 [tool.list_files]
 type = "function"
