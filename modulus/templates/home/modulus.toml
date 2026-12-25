@@ -91,10 +91,13 @@ WEB_FETCH = "ask"
 REVIEW_LINES = "60"
 # How many times one request's change may go to the reviewer; after that the tests decide
 REVIEW_ROUNDS = "1"
-# Approval policy for unattended automatic turns: "deny" (refuse without blocking) or "classifier" (cheap-tier model judges run_command)
+# Approval policy for unattended automatic turns: "deny" (refuse without blocking) or "classifier" (the cheap-tier model judges run_command: what it doesn't allow is refused)
 UNATTENDED_APPROVAL_POLICY = "deny"
-# Command approval mode for run_command: "ask" (default), "classifier" (cheap-tier model judges every command), or "allow" (run without asking; SANDBOX and secrets-file guard still apply)
-CODE_APPROVALS = "ask"
+# How the code agent's actions (commands, terminal panes, web pages) get approved: "auto" (the cheap-tier model lets
+# through what you asked for and ordinary work, and you're asked about the rest), "ask" (you're asked about each), or
+# "allow" (ordinary actions in the workspace run without asking). Dangerous commands and files that hold secrets ask
+# in every mode. "yes, always" saves a rule in permissions.toml
+CODE_APPROVALS = "auto"
 # Desktop/terminal notifications when a watcher or automatic turn needs you ("on" or "off")
 NOTIFY_PERSON = "on"
 # Maximum notify_person calls per hour per chat

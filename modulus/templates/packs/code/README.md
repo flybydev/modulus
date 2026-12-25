@@ -16,7 +16,7 @@ Point a flow node at `code.coding` and set `workspace` to the product repository
 # modulus.toml
 [vars]
 PRODUCT_DIR = "/path/to/product"
-CODE_APPROVALS = "classifier"
+CODE_APPROVALS = "allow"
 ```
 
 ```toml
@@ -30,8 +30,8 @@ workspace = "@var:PRODUCT_DIR"
 
 Set `CODE_APPROVALS` in your project's `[vars]` (or environment) to control how `run_command` handles commands outside the safe list:
 
-- `"ask"` (default): ask the person running the session (or fail when no one can answer).
-- `"classifier"`: use the triage classifier to allow or refuse commands on every run.
-- `"allow"`: run commands without asking. `SANDBOX` still applies when set, and the secrets-file guard still asks.
+- `"auto"` (default; `"classifier"` is its old name): the triage agent's model allows what the request asked for and ordinary development work. It doesn't refuse: the person running the session is asked about the rest (or it's declined when no one can answer).
+- `"ask"`: ask the person running the session about each (or decline when no one can answer).
+- `"allow"`: run ordinary commands without asking. `SANDBOX` still applies when set, and secret files, dangerous commands and destructive ones still ask.
 
-Unattended applications should set `"classifier"` or `"allow"` so command approvals do not turn into questions for end users.
+Applications whose end users can answer questions should set `"allow"`, so ordinary commands don't turn into questions for them.

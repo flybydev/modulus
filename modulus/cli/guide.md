@@ -99,7 +99,11 @@ Things that surprise supervisors:
 - At a budget cap, or when the tests still fail after the last round of fixing, it asks how to go on
   (a `question`) rather than ending. Answer it, or the task waits.
 - Long requests are shortened at an agent's `compact_at` (tokens); the chat says so with a `warning`.
-- Commands the code agent may run without asking are listed in `~/.modulus/permissions.toml`;
+- Commands the code agent may run without asking are listed in `~/.modulus/permissions.toml`. For the
+  rest, `CODE_APPROVALS` decides: `auto` (the default) has a cheap model allow what was asked for and
+  asks the person otherwise, `ask` always asks, `allow` runs ordinary commands. An approval's choices are
+  `yes`, `yes, for this session`, `yes, always` and `no` (only `yes` and `no` for a dangerous command).
+  With `-p`, what would ask is declined;
   automatic turns refuse anything that needs approval unless `UNATTENDED_APPROVAL_POLICY` says
   otherwise (see docs/running.md).
 

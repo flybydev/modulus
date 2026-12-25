@@ -39,6 +39,7 @@ EFFORT_LEVELS: dict[str, dict[str, dict[str, Any]]] = {
 }
 # What the last /effort set, so the next one (or medium) clears exactly that
 _effort: dict[str, Any] = {"level": None, "vars": [], "agents": []}
+_profile: str | None = None
 
 
 def parse_size(text: str) -> int:
@@ -117,6 +118,19 @@ def set_effort(level: str | None, extra: dict[str, dict[str, Any]] | None = None
     return {"vars": values, "agents": dict(bundle["agents"])}
 
 
+def use_profile(name: str | None) -> None:
+    """Record the [profile.<name>] the running deployment was built with (LiveDeployment does)."""
+    global _profile
+    with _lock:
+        _profile = name
+
+
+def profile() -> str | None:
+    """The profile requests run with now, for a tool that loads the project to use one of its models."""
+    with _lock:
+        return _profile
+
+
 def effort() -> str:
     with _lock:
         return _effort["level"] or "medium"
@@ -124,7 +138,9 @@ def effort() -> str:
 
 def clear() -> None:
     """Forget every change (a new process starts this way; tests call it)."""
+    global _profile
     with _lock:
+        _profile = None
         _vars.clear()
         _agents.clear()
         _effort.update(level=None, vars=[], agents=[])

@@ -186,7 +186,7 @@ def test_other_commands_ask_and_can_be_allowed_for_the_session(repo):
 
     def person(question, choices):
         asked.append(question)
-        return choices[1]   # "yes, and don't ask again for touch"
+        return choices[1]   # "yes, for this session"
     with asking(person):
         assert code("run_command")("touch a.txt").startswith("exit code 0")
         assert code("run_command")("touch b.txt").startswith("exit code 0")
@@ -583,16 +583,16 @@ def test_dont_ask_again_covers_the_subcommand_not_the_whole_program(repo):
     offered = []
 
     def person(question, choices):
-        offered.append(choices[1])
-        return choices[1]              # "yes, and don't ask again for ..."
+        offered.append((question.rsplit("\n\n", 1)[1], choices[1]))
+        return choices[1]              # "yes, for this session"
     with asking(person):
         code("run_command")("git config --get user.name || true")
         code("run_command")("git config --get user.email || true")    # same program and subcommand: no question
         code("run_command")("git tag v1")                              # another subcommand: asked again
         code("run_command")("touch a.txt")
         code("run_command")("touch b.txt")                             # a file isn't a subcommand: no question
-    assert offered == ["yes, and don't ask again for `git config`", "yes, and don't ask again for `git tag`",
-                       "yes, and don't ask again for `touch`"]
+    assert offered == [(f"Needs your approval: `{key}`", "yes, for this session") for key in
+                       ("git config", "git tag", "touch")]
 
 
 def test_stopping_the_request_kills_a_running_command(repo):
@@ -698,6 +698,7 @@ def test_permission_rules_allow_and_deny_commands_and_always_allow_saves_one(rep
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.chdir(home)
+    monkeypatch.setenv("MODULUS_HOME", str(home))
     safe = code("command_is_safe")
     assert not safe("make build")
     (home / "permissions.toml").write_text(f'allow = ["npm install"]\ndeny = ["git push --force*"]\n\n'
@@ -712,7 +713,7 @@ def test_permission_rules_allow_and_deny_commands_and_always_allow_saves_one(rep
     with pytest.raises(ValueError, match="make deploy"):
         code("run_command")("make deploy")
 
-    # "Always allow" saves the rule for this workspace, and keeps what was in the file
+    # "yes, always" saves the rule for the person, and keeps what was in the file
     with asking(lambda question, choices: choices[2]):
         assert "exit code" in code("run_command")("touch made.txt")
     saved = (home / "permissions.toml").read_text()
@@ -1268,11 +1269,11 @@ def test_a_chained_command_asks_about_each_part_that_needs_approval(repo):
 
     def person(question, choices):
         asked.append((question, choices))
-        return choices[1]              # "yes, and don't ask again for ..."
+        return choices[1]              # "yes, for this session"
     with asking(person):
         code("run_command")("git add pkg/calc.py && git commit -qm one --allow-empty")
     question, choices = asked[0]
-    assert choices[1] == "yes, and don't ask again for `git add`, `git commit`"
+    assert choices == ["yes", "yes, for this session", "yes, always", "no"]
     assert "Needs your approval: `git add`, `git commit`" in question
     # Both are allowed now: the same chain runs without asking
     with asking(lambda q, c: pytest.fail("asked again")):
@@ -1285,7 +1286,7 @@ def test_a_chained_command_asks_about_each_part_that_needs_approval(repo):
     with asking(lambda q, c: asked.append((q, c)) or "no"):
         with pytest.raises(ValueError, match="declined"):
             code("run_command")("git add pkg/calc.py && git commit -qm three --allow-empty")
-    assert asked[0][1][1] == "yes, and don't ask again for `git commit`"
+    assert asked[0][0].endswith("Needs your approval: `git commit`") and asked[0][1][1] == "yes, for this session"
     # A part that can't be approved for good (a risky environment setting) leaves only this once
     asked.clear()
     with asking(lambda q, c: asked.append((q, c)) or "no"):
@@ -1432,7 +1433,8 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
     with asking(lambda q, c: asked.append((q, c)) or c[1]):
         code("open_terminal")("npm run dev")
     assert len(asked) == 1
-    assert any("always allow" in c for c in asked[0][1])
+    assert "yes, always" in asked[0][1]
+    assert "Needs your approval: opening Rex panes, `npm run`" in asked[0][0]
     # Second call with same unsafe command runs without asking again
     with asking(lambda q, c: (_ for _ in ()).throw(AssertionError("should not ask again"))):
         code("open_terminal")("npm run dev")
@@ -1792,21 +1794,21 @@ def test_hooks_gate_and_follow_the_coders_real_tools(repo, tmp_path):
 # --- Commands on other hosts, destructive commands, and quiet ones ---
 
 
-READ_BUILD1 = "yes, and don't ask again for `ssh build1: read-only commands`"
+READ_BUILD1 = "Needs your approval: `ssh build1: read-only commands`"
 
 
 def test_a_host_is_approved_once_for_read_only_commands(repo):
     asked = []
 
     def person(question, choices):
-        asked.append(choices)
+        asked.append((question, choices))
         return choices[1] if len(choices) > 2 else "no"
     safe = code("command_is_safe")
     # An unknown host asks, even for ls: connecting to it sends something there
     assert not safe("ssh build1 'ls -la /tmp'")
     with asking(person), pytest.raises(ValueError):
         code("_approve")("ssh build1 'ls -la /tmp'")
-        assert asked[0][1] == READ_BUILD1
+        assert asked[0][0].endswith(READ_BUILD1) and asked[0][1][1] == "yes, for this session"
         for command in ("ssh build1 'tail -50 /var/log/x.log | grep error'", "ssh -o BatchMode=yes build1 ps aux",
                         "ssh build1 'cd /srv && cat out.txt 2>/dev/null'", "ssh build1 'ls' && git status",
                         "ssh build1 'date +%s'", "ssh build1 'sed -n 10,20p x'", "ssh build1 'sort x | uniq -c'",
@@ -1849,6 +1851,7 @@ def test_a_program_is_allowed_per_host(repo):
 def test_allowing_a_host_for_good_saves_the_scoped_rule(repo, tmp_path, monkeypatch):
     (tmp_path / "home").mkdir()
     monkeypatch.chdir(tmp_path / "home")
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
     with asking(lambda q, c: c[2]):
         assert code("_approve")("ssh build1 uptime") is None
     assert "ssh build1: read-only commands" in Path("permissions.toml").read_text()
@@ -2113,7 +2116,6 @@ def test_with_the_sandbox_on_only_commands_it_cant_contain_ask(repo, monkeypatch
 
     settings = {"SANDBOX": "on", "SANDBOX_NETWORK": network}
     monkeypatch.setattr(state, "_var", lambda name: settings.get(name))
-    monkeypatch.setattr(shell, "_var", lambda name: settings.get(name))
     asked = []
     with asking(lambda q, c: asked.append(q) or "no"):
         shell._sandbox_or_approve(command)
@@ -2131,7 +2133,6 @@ def test_code_approvals_allow_still_asks_for_destructive_commands(repo, monkeypa
 
     settings = {"CODE_APPROVALS": "allow"}
     monkeypatch.setattr(state, "_var", lambda name: settings.get(name))
-    monkeypatch.setattr(shell, "_var", lambda name: settings.get(name))
     asked = []
     with asking(lambda q, c: asked.append(q) or "no"):
         shell._sandbox_or_approve(command)

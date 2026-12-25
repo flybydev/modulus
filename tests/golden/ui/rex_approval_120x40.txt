@@ -27,14 +27,14 @@
 
 
 
-
-
-
 ╭────────────────────────────────────────────────────── Question ──────────────────────────────────────────────────────╮
 │ Read Rex terminal pane block:pane-2?                                                                                 │
+│                                                                                                                      │
+│ Needs your approval: reading another Rex terminal pane block:pane-2                                                  │
 │   1. yes                                                                                                             │
-│   2. no                                                                                                              │
+│   2. yes, for this session                                                                                           │
+│   3. no                                                                                                              │
 │                                                                                                                      │
 │ > █                                                                                                                  │
-│ press 1-2 to choose, or type answer · enter submits                                                                  │
+│ press 1-3 to choose, or type answer · enter submits                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

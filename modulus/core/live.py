@@ -184,6 +184,7 @@ class LiveDeployment:
 
         flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
         self._next_fingerprints = _fingerprint(self.root, paths)
+        settings.use_profile(self.profile)
         return Deployment(config, flows, memories, root=self.root, lock=self.lock, runs=self.runs,  # type: ignore[arg-type]  # SessionLocks
                           vars=project.vars.values, state=open_state(self.root, {"state": project.vars.state}),
                           telemetry=telemetry.settings(project.vars.telemetry, project.vars.values))

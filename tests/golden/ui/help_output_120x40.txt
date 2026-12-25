@@ -30,7 +30,7 @@ deployment can)
 reviewer reads it (off: never) (REVIEW_LINES: a number; this chat)
   /tests     which tests a change runs (TEST_SCOPE: auto | related | full; this chat)
   /sandbox   run commands in the system's sandbox (SANDBOX: on | off; this chat)
-  /approvals how commands are approved (CODE_APPROVALS: ask | classifier | allow; this chat)
+  /approvals how commands are approved (CODE_APPROVALS: ask | auto | allow; this chat)
   /merge     approve each change before it merges into your branch (MERGE_APPROVAL: ask | off; this chat)
   /web       reading web pages (WEB_FETCH: ask | allow | off; this chat)
 

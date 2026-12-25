@@ -253,6 +253,18 @@ from code_tools.meta import (
 from code_tools.meta import (
     undo_to_checkpoint as undo_to_checkpoint,
 )
+from code_tools.permissions import (
+    PERMISSIONS as PERMISSIONS,
+)
+from code_tools.permissions import (
+    approval_mode as approval_mode,
+)
+from code_tools.permissions import (
+    permit as permit,
+)
+from code_tools.permissions import (
+    save_rule as save_rule,
+)
 from code_tools.repomap import (
     definition as definition,
 )
@@ -321,9 +333,6 @@ from code_tools.shell import (
 )
 from code_tools.shell import (
     BACKGROUND_OUTPUT as BACKGROUND_OUTPUT,
-)
-from code_tools.shell import (
-    PERMISSIONS as PERMISSIONS,
 )
 from code_tools.shell import (
     READING as READING,
@@ -429,9 +438,6 @@ from code_tools.shell import (
 )
 from code_tools.shell import (
     run_python as run_python,
-)
-from code_tools.shell import (
-    save_rule as save_rule,
 )
 from code_tools.shell import (
     schedule_wakeup as schedule_wakeup,

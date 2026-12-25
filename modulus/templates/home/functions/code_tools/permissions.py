@@ -1,0 +1,639 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+One permission model for everything the code agent does that a person may want a say in: `permit(action)`.
+
+Whatever the action (a command, a path, a terminal pane, the network), the first step that decides wins:
+
+1. a deny rule the person saved refuses it;
+2. hard limits (secrets, dangerous commands) ask the person, with only yes or no;
+3. an allow rule the person saved, or CODE_APPROVALS = "allow" for ordinary actions in the workspace;
+4. the sandbox contains it;
+5. CODE_APPROVALS = "auto": a cheap model answers allow, or ask. It can't refuse;
+6. the person is asked, and can have the answer remembered for the session or for good;
+7. with no one to ask, it's declined, with why and what would allow it (`_no_one_to_ask`).
+"""
+
+import json
+import os
+import re
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+from code_tools import state
+from code_tools.state import SENSITIVE, _approved, _clip_middle, workspace
+from modulus.core.resources.human import NoOneToAsk, Waiting, is_unattended, report_unattended
+from modulus.core.resources.human import ask_user as ask_person
+
+if TYPE_CHECKING:
+    from modulus.core.resources.llm.llm import LLM
+
+Kind = Literal["command", "write", "read", "terminal", "network"]
+
+YES = "yes"
+YES_SESSION = "yes, for this session"
+YES_ALWAYS = "yes, always"
+NO = "no"
+
+
+@dataclass(frozen=True)
+class Action:
+    """Something the agent wants to do, with what `permit` needs to decide on it and to ask about it."""
+    kind: Kind
+    # The question the person is asked. It shows all of what they'd approve
+    question: str
+    # The action in one line, for the classifier and the log ("": the command, or the question's first line)
+    summary: str = ""
+    command: str = ""
+    path: Path | None = None
+    # What "don't ask again" remembers: still-unapproved command keys (`git push`), folders (`write: /etc`), ...
+    # Empty: only this once can be approved
+    keys: tuple[str, ...] = ()
+    # Why it's dangerous (a hard limit) or destructive (its question stands out, and mode "allow" doesn't cover it)
+    danger: str | None = None
+    destructive: str | None = None
+    # What it reads that may hold secrets. On its own (kind "read") that's a hard limit. On a command, the person
+    # was asked about the secrets already, and the rest isn't left to a model
+    secrets: str = ""
+    # What the tool can judge better than `keys` can: the deny rule a command matches, whether the person's rules
+    # (or the tool's own setting) allow all of it, and whether it runs in a sandbox that contains it
+    denied: str | None = None
+    allowed: bool = False
+    contained: bool = False
+    # Whether it stays in the workspace, so CODE_APPROVALS = "allow" covers it. A path is checked, whatever this says
+    in_workspace: bool = True
+    # Whether the answer can be saved for good (not for a pane, whose id means nothing tomorrow)
+    lasting: bool = True
+    # The question asks about the whole session, so "yes" is remembered for it
+    yes_lasts: bool = False
+    # Where answers for the session are kept
+    remembered: set = field(default_factory=lambda: _approved)
+    # For messages: "the person declined to <doing>", what needs approval, and what else to know when no one can give it
+    doing: str = "run this command"
+    needs: str = "this command needs a person's approval, and no one can approve it here"
+    otherwise: str = ""
+    # Fields for a chat to lay the question out (see ask_user)
+    details: dict[str, Any] | None = None
+
+    @property
+    def brief(self) -> str:
+        return self.summary or self.command or next(iter(self.question.strip().splitlines()), "")
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """What the classifier said: "allow", "ask", or "none" when it gave no answer that can be used."""
+    answer: Literal["allow", "ask", "none"]
+    reason: str
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+def _setting(name: str) -> str:
+    return (os.environ.get(name) or state._var(name) or "").strip().lower()
+
+
+def approval_mode() -> Literal["ask", "auto", "allow"]:
+    """How actions get approved (CODE_APPROVALS): "auto" unless it's set; "classifier" is auto's old name."""
+    raw = _setting("CODE_APPROVALS")
+    if raw in ("", "auto", "classifier"):
+        return "auto"
+    # A value that isn't one of these (a typo) gets the mode that lets the least through
+    return "allow" if raw == "allow" else "ask"
+
+
+def _unattended_approval_policy() -> str:
+    """Return the unattended approval policy: 'deny' (default) or 'classifier'."""
+    return "classifier" if _setting("UNATTENDED_APPROVAL_POLICY") == "classifier" else "deny"
+
+
+# ---------------------------------------------------------------------------
+# Rules that last: permissions.toml
+# ---------------------------------------------------------------------------
+
+# Rules for every workspace and per workspace in the home project, and the workspace's own (which a
+# team can keep in the repository):
+#   allow = ["npm install", "make *"]          deny = ["git push --force*"]
+#   [workspace."/path/to/repo"]  allow = [...]
+# "ssh HOST: read-only commands" lets commands that only read (REMOTE_READS) run on HOST, and
+# "ssh HOST: make install" a program there; "ssh HOST" is every command on it.
+# "read: FOLDER" and "write: FOLDER" cover the files under a folder outside the workspace, "web: SITE" pages
+# from a site, and "rex:open" opening Rex panes.
+# A pattern without * matches the command and the command followed by more arguments ("npm install"
+# covers "npm install left-pad"); * matches anything. A program is matched by its last path part, so
+# "check.sh" covers "scripts/check.sh --fast" too; write a path in the pattern to match only that path.
+# Deny wins over allow and over SAFE_COMMANDS.
+PERMISSIONS = "permissions.toml"
+_saving = threading.Lock()
+
+
+def _user_file() -> Path:
+    from modulus.core.project import home
+    return home() / PERMISSIONS
+
+
+def _permission_workspace() -> Path:
+    """The workspace that owns persistent permission rules (the origin repo when running in a worktree)."""
+    from modulus.core.resources.agent import ORIGIN_WORKSPACE
+    orig = ORIGIN_WORKSPACE.get()
+    if orig:
+        return Path(orig).resolve()
+    return workspace()
+
+
+def _rules(own: bool = False) -> tuple[list[str], list[str]]:
+    """
+    The allow and deny patterns that apply to this workspace. With `own`, only the allows in the person's home
+    project: any other file, the project's modulus runs in too, may have come with a repository.
+    """
+    import tomlkit
+    allow: list[str] = []
+    deny: list[str] = []
+    perm_root = _permission_workspace()
+    root = str(perm_root)
+    files = [(Path.cwd() / PERMISSIONS, True), (perm_root / ".modulus" / PERMISSIONS, False)]
+    # Installed in another project, the code agent runs there: what the person saved for themselves still counts
+    user = _user_file().resolve()
+    if user != files[0][0].resolve():
+        files.insert(0, (_user_file(), True))
+    if workspace() != perm_root:
+        files.append((workspace() / ".modulus" / PERMISSIONS, False))
+    for file, scoped in files:
+        try:
+            data = tomlkit.parse(file.read_text(encoding="utf-8")).unwrap() if file.is_file() else {}
+        except Exception as e:
+            print(f"[modulus] warning: {file} can't be read, so its rules don't apply: {e}", file=sys.stderr)
+            continue
+        tables = [data] + ([data.get("workspace", {}).get(root, {})] if scoped else [])
+        for table in tables:
+            if not own or file.resolve() == user:
+                allow += [str(p) for p in table.get("allow", []) or []]
+            deny += [str(p) for p in table.get("deny", []) or []]
+    return allow, deny
+
+
+def _matches(command: str, pattern: str) -> bool:
+    import fnmatch
+    command, pattern = " ".join(command.split()), " ".join(pattern.split())
+    # A saved rule names the program by its last path part (`check.sh`), so it also covers the program
+    # as invoked (`scripts/check.sh`, `./check.sh`), as _approval_key and _program do. A pattern that
+    # itself names a path matches as written.
+    head, _, rest = command.partition(" ")
+    if "/" in head and "/" not in pattern.split(" ")[0]:
+        command = os.path.basename(head) + (" " + rest if rest else "")
+    if "*" in pattern or "?" in pattern:
+        return fnmatch.fnmatchcase(command, pattern)
+    return command == pattern or command.startswith(pattern + " ")
+
+
+def save_rule(pattern: str, everywhere: bool = False) -> Path:
+    """
+    Always allow `pattern`: in this workspace (in the permissions.toml of the project modulus runs in), or
+    `everywhere` this person works (in the home project's).
+    """
+    import tomlkit
+    file = _user_file() if everywhere else Path.cwd() / PERMISSIONS
+    with _saving:
+        doc = tomlkit.parse(file.read_text(encoding="utf-8")) if file.is_file() else tomlkit.document()
+        if not file.is_file():
+            file.parent.mkdir(parents=True, exist_ok=True)
+            doc.add(tomlkit.comment("Commands the code agent may run without asking, and ones it may never run (see README)"))
+        table: Any = doc
+        if not everywhere:
+            workspaces = doc.setdefault("workspace", tomlkit.table(is_super_table=True))
+            root = str(_permission_workspace())
+            if root not in workspaces:
+                workspaces[root] = tomlkit.table()
+            table = workspaces[root]
+        rules = table.setdefault("allow", tomlkit.array())
+        if pattern not in rules:
+            rules.append(pattern)
+        file.write_text(tomlkit.dumps(doc), encoding="utf-8")
+    return file
+
+
+def _folder_rule(rule: str) -> tuple[str, Path] | None:
+    """A `read: FOLDER` or `write: FOLDER` rule as its kind and folder."""
+    kind, _, folder = rule.partition(": ")
+    if kind not in ("read", "write") or not folder.strip():
+        return None
+    return kind, Path(os.path.expanduser(folder.strip())).resolve()
+
+
+def _covers(rule: str, action: Action, key: str, denies: bool = False) -> bool:
+    """Whether a rule is about an action's key. Allowing writes to a folder allows reads; denying reads denies writes."""
+    if action.path is None:
+        # A broad allow ("*") was written for commands: a site or a pane takes a rule about sites or panes
+        prefix = next((p for p in ("web:", "rex:") if key.startswith(p)), "")
+        return _matches(key, rule) and (denies or rule.startswith(prefix))
+    found = _folder_rule(rule)
+    if found is None:
+        return False
+    kind, folder = found
+    wider = "read" if denies else "write"
+    path = action.path.resolve()
+    return kind in (action.kind, wider) and (path == folder or folder in path.parents)
+
+
+def _deny_rule(action: Action) -> str | None:
+    if action.denied or action.kind == "command":
+        return action.denied
+    deny = _rules()[1]
+    keys = action.keys or ("",)
+    return next((rule for rule in deny for key in keys if _covers(rule, action, key, denies=True)), None)
+
+
+def _saved(action: Action) -> bool:
+    """Whether the person's answers, for this session or saved, allow all of the action."""
+    if action.kind == "command" or action.allowed:
+        return action.allowed
+    # A repository may come with rules for its commands, but it doesn't open folders, sites or panes to the agent
+    allow = [*action.remembered, *_rules(own=True)[0]]
+    if action.path is not None:
+        return any(_covers(rule, action, "") for rule in allow)
+    return bool(action.keys) and all(any(_covers(rule, action, key) for rule in allow) for key in action.keys)
+
+
+# ---------------------------------------------------------------------------
+# Paths
+# ---------------------------------------------------------------------------
+
+def _in_workspace(path: Path) -> bool:
+    root = workspace()
+    path = path.resolve()
+    return path == root or root in path.parents
+
+
+def path_action(kind: Literal["read", "write"], path: Path) -> Action:
+    """The action of reading or changing `path`. "Don't ask again" covers the folder it's in."""
+    path = Path(os.path.expanduser(path)).resolve()
+    folder = path if path.is_dir() else path.parent
+    # Remembering the home folder, or one above it, would cover nearly everything: only the file is remembered
+    home = Path.home().resolve()
+    covered = path if folder == home or folder in home.parents else folder
+    if SENSITIVE.search(path.as_posix()):
+        return secrets_action(str(path)) if kind == "read" else Action(
+            kind, f"Change {path}?\n\nWarning: it may hold secrets (keys, passwords).", path=path, secrets=str(path),
+            doing=f"change {path}", needs=f"changing {path} needs a person's approval, and no one can approve it here")
+    verb, ing = ("Read", "reading") if kind == "read" else ("Change", "changing")
+    return Action(kind, f"{verb} {path}?\n\nNeeds your approval: `{kind}: {covered}`", summary=f"{kind} {path}",
+                  path=path, keys=(f"{kind}: {covered}",), doing=f"{verb.lower()} {path}",
+                  needs=f"{ing} {path} needs a person's approval, and no one can approve it here")
+
+
+def secrets_action(what: str) -> Action:
+    """The action of reading `what`, which may hold secrets, for the model."""
+    return Action("read", f"The code agent wants to read {what}, which may hold secrets (keys, passwords). Its "
+                          f"contents would be sent to the model's provider. Allow it?",
+                  summary=f"read {what}", secrets=what)
+
+
+# ---------------------------------------------------------------------------
+# The ladder
+# ---------------------------------------------------------------------------
+
+def permit(action: Action) -> str | None:
+    """None when the action may go ahead, else why not, for the agent (see the module's docstring for the steps)."""
+    rule = _deny_rule(action)
+    if rule:
+        what = "command" if action.command else "action"
+        return (f"the permission rule deny = {rule!r} forbids this {what}. Don't try to get around it: "
+                f"do without it, or ask the person")
+    if action.path is not None:
+        hard = bool(action.secrets or SENSITIVE.search(action.path.resolve().as_posix()))
+    else:
+        hard = bool(action.secrets) and action.kind == "read"
+    if hard or action.danger:
+        return _ask(action, hard=True)
+    if _saved(action):
+        return None
+    mode = approval_mode()
+    near = action.in_workspace if action.path is None else _in_workspace(action.path)
+    if mode == "allow" and near and not action.destructive:
+        return None
+    if action.contained:
+        return None
+    if is_unattended():
+        return _no_one_to_ask(action)
+    verdict = None
+    if mode == "auto" and not action.secrets:
+        verdict = classify(action)
+        if verdict.answer == "allow":
+            _log(action, verdict, None, "allowed")
+            return None
+    return _ask(action, verdict)
+
+
+def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> str | None:
+    """Ask the person, and remember what they say to. A hard limit is only ever approved this once."""
+    if is_unattended():
+        return _no_one_to_ask(action, verdict, hard)
+    keys = () if hard else action.keys
+    choices = [YES]
+    if keys and not action.yes_lasts:
+        choices.append(YES_SESSION)
+    if keys and action.lasting:
+        choices.append(YES_ALWAYS)
+    choices.append(NO)
+    try:
+        answer = ask_person(action.question, choices, danger=action.danger or action.destructive,
+                            details=action.details)
+    except NoOneToAsk:
+        return _no_one_to_ask(action, verdict, hard)
+    except Waiting:
+        _log(action, verdict, None, "waiting", hard)
+        raise
+    chosen = _choice(answer)
+    _log(action, verdict, chosen or "other", "declined" if chosen in (None, NO) else "allowed", hard)
+    if chosen is None or chosen == NO:
+        return _declined(action, answer if chosen is None else "")
+    if keys and (chosen != YES or action.yes_lasts):
+        action.remembered.update(keys)
+    if keys and action.lasting and chosen == YES_ALWAYS:
+        in_workspace = "in this workspace" in answer
+        for key in keys:
+            try:
+                save_rule(key, everywhere=not in_workspace)
+            except Exception as e:
+                # They said yes: it goes ahead, and is remembered for this session at least
+                print(f"[modulus] warning: {key!r} couldn't be saved in {PERMISSIONS}: {e}", file=sys.stderr)
+    return None
+
+
+def _choice(answer: str) -> str | None:
+    """The choice an answer is, or None for the person's own words. The longer choices from before 0.51 still count."""
+    text = answer.strip().lower()
+    if text in (YES, YES_SESSION, YES_ALWAYS, NO):
+        return text
+    if text.startswith("yes, and don't ask again"):
+        return YES_SESSION
+    if text.startswith("yes, and always allow"):
+        return YES_ALWAYS
+    return None
+
+
+def _declined(action: Action, said: str) -> str:
+    if action.secrets and action.kind == "read":
+        return (f"{action.secrets} may hold secrets, and reading it wasn't allowed. Work without it; ask the "
+                f"person for the specific value you need if there's no other way" + (f". They said: {said}" if said else ""))
+    if said:
+        return f"the person didn't {action.doing.replace('this command', 'it')}, and said: {said}"
+    return f"the person declined to {action.doing}. Ask them what to do instead, or do without it"
+
+
+def _no_one_to_ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> str | None:
+    """
+    What happens to an action that needs the person when they can't answer: an unattended turn, or a request from
+    somewhere no one can (`-p`, an API). The one place that decides it.
+    """
+    if is_unattended():
+        shown = action.command if len(action.command) <= 80 else action.command[:77] + "..."
+        if action.danger:
+            report_unattended(f"automatic turn refused: run `{shown}` (dangerous: {action.danger})")
+            _log(action, verdict, None, "declined", hard)
+            return (f"this command was refused in an unattended automatic turn because it is dangerous "
+                    f"({action.danger}). Report this to the person and do not try to work around it.")
+        if (_unattended_approval_policy() == "classifier" and action.kind == "command"
+                and not hard and not action.secrets):
+            verdict = classify(action)
+            allowed = verdict.answer == "allow"
+            report_unattended(f"automatic turn classifier {'approved' if allowed else 'refused'}: run `{shown}` "
+                              f"({verdict.reason})")
+            _log(action, verdict, None, "allowed" if allowed else "declined")
+            return None if allowed else (
+                f"the unattended classifier refused this command ({verdict.reason}). "
+                "Report this to the person and do not try to work around it.")
+        report_unattended(action.question)
+    _log(action, verdict, None, "declined", hard)
+    if action.secrets and action.kind == "read":
+        return _declined(action, "")
+    message = action.needs
+    if verdict is not None:
+        message += f" (the classifier didn't allow it: {verdict.reason})"
+    message += ". " + _what_would_allow(action, hard)
+    return message + (f". {action.otherwise}" if action.otherwise else "")
+
+
+def _what_would_allow(action: Action, hard: bool) -> str:
+    if hard:
+        return "Only a person's yes allows it, each time"
+    ways = []
+    if action.keys and action.lasting:
+        ways.append(f"a rule in permissions.toml (allow = {json.dumps(list(action.keys), ensure_ascii=False)})")
+    mode = approval_mode()
+    if is_unattended():
+        if action.kind == "command" and not action.secrets and _unattended_approval_policy() == "deny":
+            ways.append('UNATTENDED_APPROVAL_POLICY = "classifier"')
+    elif mode == "ask" and not action.secrets:
+        ways.append('CODE_APPROVALS = "auto"')
+    if mode != "allow" and not action.destructive and action.in_workspace and (
+            action.path is None or _in_workspace(action.path)):
+        ways.append('CODE_APPROVALS = "allow"')
+    if not ways:
+        return "Only a person's yes allows it"
+    return f"The person can allow it with {' or '.join(ways)}: that's for them to change, not you"
+
+
+# ---------------------------------------------------------------------------
+# The classifier
+# ---------------------------------------------------------------------------
+
+_CLASSIFIER_CACHE: tuple[Any, "LLM"] | None = None
+_CLASSIFIER_CACHE_LOCK = threading.Lock()
+_CLASSIFIER_TIMEOUT = 30.0
+# An action longer than this isn't judged: cutting it would hide a part from the classifier
+_CLASSIFIER_ACTION_CHARS = 20_000
+_CLASSIFIER_REQUEST_CHARS = 6_000
+_CLASSIFIER_TURNS, _CLASSIFIER_TURN_CHARS = 6, 1_000
+# How messages that a program put in the conversation start: nobody's permission
+_NOT_A_PERSON = ("[automatic]", "[agent-started", "[from session ")
+
+
+def _load_classifier_prompt() -> str:
+    prompt_path = Path(__file__).resolve().parent.parent.parent / "prompts" / "unattended_classifier.prompt"
+    if prompt_path.exists():
+        return prompt_path.read_text(encoding="utf-8").strip()
+    return (
+        "Judge whether a coding agent's action may go ahead without asking the person, who may be away (an unattended "
+        'turn). Allow it only when you are sure. Reply with JSON: {"decision": "allow"|"ask", "reason": "<one line>"}.'
+    )
+
+
+def _get_classifier_llm() -> "LLM | None":
+    global _CLASSIFIER_CACHE
+    from modulus.core import settings
+    from modulus.core.build import build_llms, build_providers
+    from modulus.core.project import find_root, load_project
+
+    root = find_root()
+    # The model of the profile and settings in use now: /profile and /set change them during a chat
+    key = (root, settings.profile(), repr(sorted(settings.all_vars().items())))
+    with _CLASSIFIER_CACHE_LOCK:
+        if _CLASSIFIER_CACHE is not None and _CLASSIFIER_CACHE[0] == key:
+            return _CLASSIFIER_CACHE[1]
+    project = load_project(root, profile=settings.profile())
+    settings.apply_to_project(project)
+    agent_name = (
+        "code_triage" if "code_triage" in project.agents
+        else "code.code_triage" if "code.code_triage" in project.agents
+        else next(iter(project.agents), None)
+    )
+    if agent_name is None:
+        return None
+    agent_cfg = project.agent_resources(agent_name)
+    providers = build_providers(agent_cfg)
+    llms = build_llms(agent_cfg, providers)
+    agent_model = agent_cfg.get("agent")
+    llm = llms[agent_model.llm] if (agent_model is not None and agent_model.llm in llms) else next(iter(llms.values()), None)
+    if llm is not None:
+        with _CLASSIFIER_CACHE_LOCK:
+            _CLASSIFIER_CACHE = (key, llm)
+    return llm
+
+
+def _conversation() -> tuple[str | None, list[dict[str, str]]]:
+    """The person's latest message (None in an unattended turn), and the last few messages before it."""
+    from modulus.core.resources.agent import current_request
+
+    request = current_request()
+    if request is None:
+        return None, []
+    said = []
+    for role, text in (*request.earlier, ("user", request.text)):
+        who = "agent" if role == "assistant" else "program" if text.lstrip().startswith(_NOT_A_PERSON) else "person"
+        said.append({"from": who, "text": text})
+    latest = None
+    if not is_unattended():
+        at = next((i for i in reversed(range(len(said))) if said[i]["from"] == "person"), None)
+        if at is not None:
+            latest = _clip_middle(said.pop(at)["text"], _CLASSIFIER_REQUEST_CHARS)
+    return latest, [{**m, "text": _clip_middle(m["text"], _CLASSIFIER_TURN_CHARS)} for m in said[-_CLASSIFIER_TURNS:]]
+
+
+def classify(action: Action) -> Verdict:
+    """Ask the cheap-tier model whether an action may go ahead without the person. Any doubt or failure isn't a yes."""
+    from modulus.core.resources.agent import running_agent
+    from modulus.core.resources.llm.messages import Message
+
+    what = action.command or action.summary or action.question
+    if len(what) > _CLASSIFIER_ACTION_CHARS:
+        return Verdict("ask", "it's too long to judge")
+    request, earlier = _conversation()
+    asked = {
+        "workspace": str(workspace()),
+        "action": {"kind": action.kind, "what": action.brief, **({"command": action.command} if action.command else {}),
+                   **({"path": str(action.path)} if action.path else {}),
+                   **({"destructive": action.destructive} if action.destructive else {})},
+        "person_request": request,
+        "earlier_messages": earlier,
+        "unattended": is_unattended(),
+    }
+    try:
+        llm = _get_classifier_llm()
+        if llm is None:
+            return Verdict("none", "classifier model unavailable")
+        # JSON, so nothing in a command or a message can pass for another field
+        response = llm.chat([Message(role="user", content=json.dumps(asked, ensure_ascii=False, indent=1))],
+                            system=_load_classifier_prompt(), timeout=_CLASSIFIER_TIMEOUT)
+        agent = running_agent()
+        if agent is not None:
+            agent._record_call_cost(llm, response)
+        text = (getattr(response, "text", None) or "").strip()
+        # Strip optional markdown code fences
+        if text.startswith("```"):
+            text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
+        data = json.loads(text)
+    except Exception as exc:
+        return Verdict("none", _one_line(f"classifier error: {exc}"))
+    if not isinstance(data, dict):
+        return Verdict("none", "invalid classifier response")
+    # "approve" and "refuse" are what the prompt asked for before 0.51: a person's own copy may still say them
+    decision = {"allow": "allow", "approve": "allow", "ask": "ask", "refuse": "ask"}.get(
+        str(data.get("decision") or "").strip().lower())
+    reason = _one_line(str(data.get("reason") or "")) or "no reason given"
+    if decision is None:
+        return Verdict("none", f"invalid classifier response: {reason}")
+    return Verdict("allow" if decision == "allow" else "ask", reason)
+
+
+def _one_line(text: str, limit: int = 120) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+# ---------------------------------------------------------------------------
+# The log
+# ---------------------------------------------------------------------------
+
+# Passwords as command lines hold them, on top of the key shapes scrub_secrets knows
+_CREDENTIALS = [
+    (re.compile(r"(://[^/\s:@]*:)[^@\s]+(?=@)"), r"\1<redacted>"),
+    (re.compile(r"(?i)(--?[\w-]*(?:password|passwd|token|secret|api-?key)[ =]+)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
+    (re.compile(r"(?i)(\b\w*(?:password|passwd|token|secret|api[-_]?key)\w*\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
+    (re.compile(r"((?:^|\s)(?:-u|--user)[ =]?[^\s:]+:)\S+"), r"\1<redacted>"),
+    (re.compile(r"(?i)(authorization:\s*(?:\w+\s+)?)[^\s'\"]+"), r"\1<redacted>"),
+    (re.compile(r"(?i)(cookie:\s*)[^'\"\n]+"), r"\1<redacted>"),
+    (re.compile(r"(\b(?:mysql\w*|mariadb[\w-]*|sshpass)\b[^|;&\n]*?\s-p\s?)(\"[^\"]*\"|'[^']*'|\S+)"), r"\1<redacted>"),
+]
+
+
+def decisions_file() -> Path:
+    """Where decisions are logged, one JSON object per line: beside the home project's sessions and runs."""
+    from modulus.core.project import home
+    return home() / ".modulus" / "approvals.jsonl"
+
+
+def _scrubbed(text: str, limit: int = 300) -> str:
+    from modulus.core.crash import scrub_secrets
+    # Before cutting it: half a key doesn't look like one
+    text = scrub_secrets(text)
+    for pattern, clean in _CREDENTIALS:
+        text = pattern.sub(clean, text)
+    return _one_line(text, limit)
+
+
+def _logged_key(key: str, action: str) -> str:
+    """A key for the log. Its subcommand is a guess (`deploy --password word`): a word that was scrubbed goes here too."""
+    first, *rest = key.split()
+    return _scrubbed(key if all(word.strip(":") in action for word in rest) else first)
+
+
+def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: str, hard: bool = False) -> None:
+    """Add a decision the classifier or the person had a part in to the log. A log that can't be written is skipped."""
+    from modulus.core.session_bus import current_session_context
+
+    whole = _scrubbed(action.brief, limit=len(action.brief) + 1000)
+    line = json.dumps({
+        "at": round(time.time(), 3),
+        "session": (current_session_context() or {}).get("session_id"),
+        "workspace": _permission_workspace().name,
+        "kind": action.kind,
+        "action": _one_line(whole, 300),
+        "keys": [_logged_key(key, whole) for key in action.keys],
+        "mode": approval_mode(),
+        "unattended": is_unattended(),
+        "hard_limit": hard,
+        "destructive": bool(action.danger or action.destructive),
+        "classifier": {"answer": verdict.answer, "reason": _scrubbed(verdict.reason)} if verdict is not None else None,
+        "person": person,
+        "outcome": outcome,
+    }, ensure_ascii=False) + "\n"
+    try:
+        file = decisions_file()
+        file.parent.mkdir(parents=True, exist_ok=True)
+        # One append per line, so sessions side by side don't mix theirs
+        handle = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(handle, line.encode("utf-8", errors="replace"))
+        finally:
+            os.close(handle)
+    except OSError:
+        pass

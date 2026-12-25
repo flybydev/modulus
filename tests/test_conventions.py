@@ -67,7 +67,7 @@ TOML_WRITE_ALLOWLIST: dict[str, str] = {
     "modulus/cli/commands/flow.py": "scaffolds a new home modulus.toml on first run",
     "modulus/cli/commands/init.py": "scaffolds a new project modulus.toml",
     "modulus/core/setup_detect.py": "legacy setup writer; should move to editor/document.py",
-    "modulus/templates/home/functions/code_tools/shell.py": "writes coder config; should move to editor/document.py",
+    "modulus/templates/home/functions/code_tools/permissions.py": "writes coder config; should move to editor/document.py",
 }
 
 # Reviewed print/logging/warn calls whose argument names contain a sensitive substring

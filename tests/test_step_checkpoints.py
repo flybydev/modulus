@@ -9,8 +9,9 @@ import threading
 import pytest
 
 from modulus.core.models.flow import FlowConfig, StepConfig
-from modulus.core.resources.agent import Agent, loop
+from modulus.core.resources.agent import Agent, current_request, loop
 from modulus.core.resources.flow import Flow
+from modulus.core.resources.human import steering
 from modulus.core.resources.llm.messages import (
     Image,
     Message,
@@ -80,6 +81,37 @@ def test_a_crashed_request_resumes_at_its_turn_and_is_not_charged_twice():
     assert second.last_cost == pytest.approx(1.55 * 3)
     assert len(second.last_tool_calls) == 2
     assert checkpoint.load() == {"done": True}
+
+
+def _looks(llm, seen):
+    def look() -> str:
+        """Look"""
+        seen.append(current_request())
+        return "seen"
+    return Agent("a", llm, tools={"look": Function("look", look)}, max_iter=10)
+
+
+def test_what_the_person_added_is_still_their_latest_request_after_a_resume():
+    record, seen = Record(), []
+    queue = [["don't push"]]
+    with steering(lambda: queue.pop(0) if queue else []), pytest.raises(Crash):
+        _looks(CrashingLLM(call(), call(), "never", crash_after=2), seen).message(
+            "fix and push", checkpoint=Checkpoint(record, "flow/a"))
+    record.data = json.loads(json.dumps(record.data))    # as it is on disk
+    seen.clear()
+    _looks(PricedLLM(call(), "done"), seen).message("fix and push", checkpoint=Checkpoint(record, "flow/a"))
+    assert [r.text for r in seen] == ["don't push"] and ("user", "fix and push") in seen[0].earlier
+
+
+def test_what_the_person_added_is_still_their_latest_request_when_work_is_sent_back():
+    seen = []
+    agent = _looks(PricedLLM(call(), "one", call(), "two"), seen)
+    queue = [["don't push"]]
+    with steering(lambda: queue.pop(0) if queue else []):
+        agent.message("fix and push")
+    seen.clear()
+    agent.message("The tests failed: fix them", query="fix and push", resume=agent.last_conversation)
+    assert [r.text for r in seen] == ["don't push"] and ("user", "fix and push") in seen[0].earlier
 
 
 def test_a_finished_request_runs_again_from_scratch():

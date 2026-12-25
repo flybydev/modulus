@@ -31,8 +31,8 @@
 │                                                                                                                      │
 │ Needs your approval: python3                                                                                         │
 │   1. yes                                                                                                             │
-│   2. yes, and don't ask again for python3                                                                            │
-│   3. yes, and always allow python3 in this workspace                                                                 │
+│   2. yes, for this session                                                                                           │
+│   3. yes, always                                                                                                     │
 │   4. no                                                                                                              │
 │                                                                                                                      │
 │ > █                                                                                                                  │

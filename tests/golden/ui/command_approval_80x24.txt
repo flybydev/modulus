@@ -15,8 +15,8 @@
 │                                                                              │
 │ Needs your approval: git push                                                │
 │   1. yes                                                                     │
-│   2. yes, and don't ask again for git push                                   │
-│   3. yes, and always allow git push in this workspace                        │
+│   2. yes, for this session                                                   │
+│   3. yes, always                                                             │
 │   4. no                                                                      │
 │                                                                              │
 │ > █                                                                          │

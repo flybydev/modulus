@@ -56,7 +56,7 @@ In the chat:
 
 To follow or drive a running chat from a second terminal on the same machine, run `modulus attach` (pick a session, or pass its id or prefix). You can send requests and answer questions and approvals; ctrl+c detaches and the session keeps going. `modulus attach --read-only` only watches. A program can do the same without a terminal: `modulus events` prints the session's events as JSON lines, and `modulus answer <session> <question id> <answer>` answers a question by its id. For coding agents, `modulus guide` prints how to use all of this, and `modulus guide --install-claude` installs a Claude Code skill that reads it.
 
-The conversation, its tasks, and pending watchers or timers are kept on disk for a week, so `--continue` and `--resume` bring them back, even after a restart. With `-p`, nobody is there to approve commands, so commands that would ask aren't run, and a `@plan` request answers with its plan.
+The conversation, its tasks, and pending watchers or timers are kept on disk for a week, so `--continue` and `--resume` bring them back, even after a restart. With `-p`, nobody is there to approve commands, so commands that would ask you aren't run (the agent is told why, and what would allow them), and a `@plan` request answers with its plan.
 
 ## First run
 
@@ -120,7 +120,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `list_sessions`, `send_to_session` | Lists live local Modulus sessions and sends a message to another session over a local Unix socket (asking approval the first time per target session). |
 | `list_claude_sessions`, `send_to_claude`, `listen_for_claude`, `stop_listening_for_claude` | Experimental: lists live Claude Code sessions on this machine, sends one a message (asking approval the first time per session), and listens for their messages, which wake the task marked as coming from a Claude session. Uses Claude Code's undocumented local protocol; see [Running: messaging Claude Code sessions](running.md#messaging-claude-code-sessions-experimental). |
 | `helper_result`, `message_helper`, `stop_helper` | Collects the result of, steers, or stops a background `explore`, `delegate`, or `review` helper started with `background=true`. |
-| `list_terminals`, `open_terminal`, `send_terminal`, `wait_terminal`, `watch_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, lists panes in the session (no approval needed), opens a visible pane beside the session (asking permission first) to run a command, sends text or keys to it, waits for it to finish, watches until its screen matches a regex or goes idle, reads its screen, and closes it. |
+| `list_terminals`, `open_terminal`, `send_terminal`, `wait_terminal`, `watch_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, lists panes in the session (no approval needed), opens a visible pane beside the session (which needs approval, like a command) to run a command, sends text or keys to it, waits for it to finish, watches until its screen matches a regex or goes idle, reads its screen, and closes it. |
 | `run_tests` | The repository's tests, compared with before the change: all of them, or some by `paths`, `keyword` or `changed`. With `before_change`, the test files in `paths` run as they are now on the code as it was when the request started (in a temporary git worktree, so the workspace isn't touched), to show that a new test fails without the change. That needs pytest and a git repository. |
 | `read_crash_log` | Lists and reads crash logs saved by previous Modulus runs. |
 | `todo_write` | The task's todo list, shown with each request. |
@@ -140,22 +140,33 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 The coder can read anything in the workspace and change files freely when the workspace is a git repository, because git is the undo (outside one, it asks before the first change). Beyond that:
 
 - **Secrets stay put.** Files that hold secrets (keys, `.env` files, SSH and cloud credentials) would be sent to the model's provider if read, so reading one asks you first, whether by `read_file` or a command.
-- **Commands ask.** Reading, searching, read-only git, tests, linters and type checkers run straight away. Anything else asks you, and so does anything with a redirect outside the workspace, or a setting in front of the program that could change what it runs (`GIT_EXTERNAL_DIFF=...`; harmless ones like `PYTHONPATH` are fine). Every part of a chain (`&&`, `||`, `;`, `|`, a line break) is checked, and the question names each part that needs approval. A command substitution (`$(...)` or backticks) is judged by the commands inside it, so `F=$(git diff --name-only | grep py); ruff check $F` runs straight away and `echo $(curl ...)` asks. It still asks when the substitution's output would be the program to run, or an argument to `find`, `sed`, `ps`, `ssh` or a command you allowed yourself, since that output could be an option that changes what the command does. You can stop being asked for the parts a question names, for the session or always in this workspace; that covers the program and its subcommand, so approving `npm install` doesn't approve `npm publish`.
+- **Who decides.** An action that needs approval (a command, a terminal pane, a website) goes through these steps, and the first that settles it wins:
+
+  1. A deny rule you saved refuses it.
+  2. Secrets and dangerous commands ask you, every time, with only `yes` and `no`.
+  3. What you allowed goes ahead: for this session, in `permissions.toml`, or with `CODE_APPROVALS = "allow"` (ordinary actions in the workspace; destructive ones still ask).
+  4. A command the sandbox contains goes ahead.
+  5. With `CODE_APPROVALS = "auto"`, the default, a cheap-tier model sees the action, your latest request and the last few messages. It lets through what you asked for and ordinary development work, and passes on what it isn't sure of. It can't refuse: with no answer, or no model, you're asked.
+  6. You're asked: `yes` (this once), `yes, for this session`, `yes, always` (saved for you, in every project) or `no`. The question names what the longer answers cover. You can also type what to do instead.
+  7. With no one to ask (`-p`, an automatic turn), it's declined, and the agent is told why and what would allow it. Automatic turns follow `UNATTENDED_APPROVAL_POLICY` instead of step 5.
+
+  `/approvals ask`, `auto` or `allow` changes the mode for a chat. Every decision the model or you had a part in is added to `~/.modulus/.modulus/approvals.jsonl`, one JSON object per line, with passwords and keys it recognizes taken out.
+- **Commands that need approval.** Reading, searching, read-only git, tests, linters and type checkers run straight away. Anything else needs approval, and so does anything with a redirect outside the workspace, or a setting in front of the program that could change what it runs (`GIT_EXTERNAL_DIFF=...`; harmless ones like `PYTHONPATH` are fine). Every part of a chain (`&&`, `||`, `;`, `|`, a line break) is checked, and the question names each part that needs approval. A command substitution (`$(...)` or backticks) is judged by the commands inside it, so `F=$(git diff --name-only | grep py); ruff check $F` runs straight away and `echo $(curl ...)` asks. It still asks when the substitution's output would be the program to run, or an argument to `find`, `sed`, `ps`, `ssh` or a command you allowed yourself, since that output could be an option that changes what the command does. You can stop being asked for the parts a question names, for the session or always; that covers the program and its subcommand, so approving `npm install` doesn't approve `npm publish`.
 - **Other machines.** A command run with `ssh host '...'` is checked like one here. The first read-only one (`ls`, `tail`, `ps`) on a host asks, and you can allow all read-only commands on that host at once; anything else there asks by program and host.
 - **Destructive commands stand out.** Commands that delete, kill or overwrite (`rm -rf`, `pkill`, `git restore`) are labelled as such in the question, with the reason, and so are known traps, such as `ssh host 'pkill -f "name"'`, which also kills the remote shell running it.
 - **Rules that last.** `permissions.toml` in the home project, or `.modulus/permissions.toml` in a repository for a team to share:
 
   ```toml
-  allow = ["npm install", "make *"]         # run without asking
+  allow = ["npm install", "make *"]         # run without asking ("yes, always" adds rules here)
   deny = ["git push --force*", "rm -rf *"]  # never run, even when asked
 
-  [workspace."/Users/me/code/app"]          # only in this repository ("always allow" adds rules here)
+  [workspace."/Users/me/code/app"]          # only in this repository
   allow = ["docker compose up"]
   ```
 
-  A pattern without `*` covers the command and the command with more arguments. A deny rule wins over everything, including the commands that would run without asking.
+  A pattern without `*` covers the command and the command with more arguments. `web: example.com` is a site, and `rex:open` opening Rex panes; those, and folders outside the workspace, are only allowed by the home project's file, never by one that came with a repository. A deny rule wins over everything, including the commands that would run without asking.
 - **Dangerous commands always ask.** Built-in checks catch destructive commands (`rm -rf /`, deleting `.git` or the workspace, `git push --force`, `git reset --hard`, `git clean -f`, `git checkout .`, `find . -delete`, `dd` to `/dev/`, `mkfs`, `curl ... | sh`, fork bombs, and similar). These always force a one-time `yes`/`no` confirmation with a warning, even when the command is allowed in `permissions.toml` or for the session.
-- **The web, carefully.** `web_search` and `web_fetch` ask before reaching out (`web_fetch` once per site), and `web_fetch` never reads addresses on your machine or private network, even through a redirect. `WEB_FETCH = "allow"` stops asking, `"off"` turns it off.
+- **The web, carefully.** `web_search` and `web_fetch` need approval for each site they reach, in the steps above (a `yes` covers the site for the session), and `web_fetch` never reads addresses on your machine or private network, even through a redirect. `WEB_FETCH = "allow"` stops asking, `"off"` turns it off.
 - **A sandbox, if you want one.** With `SANDBOX = "on"`, commands run inside the operating system's sandbox (`sandbox-exec` on macOS, `bwrap` on Linux), able to write only in the workspace and temporary folders, and they run without asking: the sandbox contains them. Commands it can't contain still ask: dangerous or destructive ones, and ones that act on another machine (`ssh`, `scp`, `rsync`, `git push`, `docker`, `gh`, cloud CLIs, and network tools like `curl`). `SANDBOX_NETWORK = "off"` also cuts sandboxed commands off from other machines (localhost still works), and then network tools run without asking too.
 - **Review, undo and rewind.** `/diff` shows what the last request changed, file by file, whether it was merged or not; `/review` goes through it hunk by hunk and takes back the hunks you choose, leaving the rest; `/undo` puts it all back; `/rewind` goes several requests back (the last 50 are kept) and asks before overwriting a file you changed yourself since.
 
@@ -200,9 +211,9 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 | `TEST_PARALLEL` | `auto` (default): when the check runs a Python repository's whole suite with the detected pytest command and the project has pytest-xdist, it runs on every core (`-n auto`); runs of a few related test files stay serial. `off` to run it serially. |
 | `CHECK_COMMANDS` | Static-check commands run before tests on changed files (empty: detected from project configs such as `ruff`, `pyright`, `mypy`, `tsc`, `eslint`; `CODE_CHECK_COMMANDS` overrides it). |
 | `REVIEW_LINES`, `REVIEW_ROUNDS` | When the reviewer reads a change (60 lines, tests and docs not counted; `0` never), and how many times per request (1). |
-| `CODE_APPROVALS` | How `run_command` gets approval: `ask` (default) asks you; `classifier` has a cheap-tier model judge each command; `allow` runs ordinary commands without asking. Dangerous and destructive commands, and secret files, still ask in every mode. |
+| `CODE_APPROVALS` | How actions get approval: `auto` (default) has a cheap-tier model let through what you asked for and ordinary work, and asks you about the rest; `ask` asks you about each; `allow` runs ordinary actions in the workspace without asking (destructive ones still ask). Dangerous commands and secret files ask in every mode. `classifier` is the old name of `auto`. See [Safety and permissions](#safety-and-permissions). |
 | `UNATTENDED_APPROVAL_POLICY` | What happens to a command needing approval when no one is watching: `deny` (default) or `classifier`. See [Running](running.md). |
-| `WEB_FETCH` | `ask` (once per site), `allow` or `off`. |
+| `WEB_FETCH` | `ask` (each site needs approval, as `CODE_APPROVALS` says), `allow` or `off`. |
 | `SANDBOX` | `on` to run commands in the operating system's sandbox, without asking about the ones it contains. |
 | `SANDBOX_NETWORK` | `off` to keep sandboxed commands from reaching other machines (default `on`). |
 | `CLAUDE_LISTEN` | `off` to stop chats listening for messages from Claude Code sessions on this machine (default `on`; experimental). |

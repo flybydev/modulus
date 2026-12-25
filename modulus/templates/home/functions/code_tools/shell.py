@@ -3,7 +3,6 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import itertools
-import json
 import os
 import re
 import shlex
@@ -13,9 +12,10 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import Annotated, Any
 
 from code_tools import rewind
+from code_tools.permissions import Action, _matches, _permission_workspace, _rules, permit, secrets_action
 from code_tools.state import (
     COMMAND_TIMEOUT,
     GIT_READ,
@@ -29,9 +29,7 @@ from code_tools.state import (
     _processes,
     _read,
     _resolve,
-    _secrets_allowed,
     _stop_flag,
-    _var,
     output_file,
     project_env,
     run_process,
@@ -41,13 +39,8 @@ from code_tools.state import (
     with_coauthor,
     workspace,
 )
-from modulus.core.resources.human import NoOneToAsk
-from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.tool import function
 from modulus.core.worktree import in_read_only_checkout
-
-if TYPE_CHECKING:
-    from modulus.core.resources.llm.llm import LLM
 
 
 def _git_safe(args: list[str]) -> bool:
@@ -264,87 +257,6 @@ def _ssh_keys(args: list[str], allow: list[str]) -> list[str] | None:
             keys.append(key)
     trusted = approved(prefix + READ_ONLY) or any(k.startswith(prefix) for k in (*_approved, *allow))
     return keys if keys or trusted else [prefix + READ_ONLY]
-
-
-# ---------------------------------------------------------------------------
-# Permission rules that last: permissions.toml
-# ---------------------------------------------------------------------------
-
-# Rules for every workspace and per workspace in the home project, and the workspace's own (which a
-# team can keep in the repository):
-#   allow = ["npm install", "make *"]          deny = ["git push --force*"]
-#   [workspace."/path/to/repo"]  allow = [...]
-# "ssh HOST: read-only commands" lets commands that only read (REMOTE_READS) run on HOST, and
-# "ssh HOST: make install" a program there; "ssh HOST" is every command on it.
-# A pattern without * matches the command and the command followed by more arguments ("npm install"
-# covers "npm install left-pad"); * matches anything. A program is matched by its last path part, so
-# "check.sh" covers "scripts/check.sh --fast" too; write a path in the pattern to match only that path.
-# Deny wins over allow and over SAFE_COMMANDS.
-PERMISSIONS = "permissions.toml"
-
-
-def _permission_workspace() -> Path:
-    """The workspace that owns persistent permission rules (the origin repo when running in a worktree)."""
-    from modulus.core.resources.agent import ORIGIN_WORKSPACE
-    orig = ORIGIN_WORKSPACE.get()
-    if orig:
-        return Path(orig).resolve()
-    return workspace()
-
-
-def _rules() -> tuple[list[str], list[str]]:
-    """The allow and deny patterns that apply to this workspace."""
-    import tomlkit
-    allow: list[str] = []
-    deny: list[str] = []
-    perm_root = _permission_workspace()
-    root = str(perm_root)
-    files = [(Path.cwd() / PERMISSIONS, True), (perm_root / ".modulus" / PERMISSIONS, False)]
-    if workspace() != perm_root:
-        files.append((workspace() / ".modulus" / PERMISSIONS, False))
-    for file, scoped in files:
-        try:
-            data = tomlkit.parse(file.read_text(encoding="utf-8")).unwrap() if file.is_file() else {}
-        except Exception as e:
-            print(f"[modulus] warning: {file} can't be read, so its rules don't apply: {e}", file=sys.stderr)
-            continue
-        tables = [data] + ([data.get("workspace", {}).get(root, {})] if scoped else [])
-        for table in tables:
-            allow += [str(p) for p in table.get("allow", []) or []]
-            deny += [str(p) for p in table.get("deny", []) or []]
-    return allow, deny
-
-
-def _matches(command: str, pattern: str) -> bool:
-    import fnmatch
-    command, pattern = " ".join(command.split()), " ".join(pattern.split())
-    # A saved rule names the program by its last path part (`check.sh`), so it also covers the program
-    # as invoked (`scripts/check.sh`, `./check.sh`), as _approval_key and _program do. A pattern that
-    # itself names a path matches as written.
-    head, _, rest = command.partition(" ")
-    if "/" in head and "/" not in pattern.split(" ")[0]:
-        command = os.path.basename(head) + (" " + rest if rest else "")
-    if "*" in pattern or "?" in pattern:
-        return fnmatch.fnmatchcase(command, pattern)
-    return command == pattern or command.startswith(pattern + " ")
-
-
-def save_rule(pattern: str) -> Path:
-    """Always allow `pattern` in this workspace: added to the home project's permissions.toml."""
-    import tomlkit
-    file = Path.cwd() / PERMISSIONS
-    doc = tomlkit.parse(file.read_text(encoding="utf-8")) if file.is_file() else tomlkit.document()
-    if not file.is_file():
-        doc.add(tomlkit.comment("Commands the code agent may run without asking, and ones it may never run (see README)"))
-    workspaces = doc.setdefault("workspace", tomlkit.table(is_super_table=True))
-    root = str(_permission_workspace())
-    if root not in workspaces:
-        workspaces[root] = tomlkit.table()
-    rules = workspaces[root].setdefault("allow", tomlkit.array())
-    if pattern not in rules:
-        rules.append(pattern)
-    file.write_text(tomlkit.dumps(doc), encoding="utf-8")
-    return file
 
 
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)(\w+))")
@@ -615,7 +527,8 @@ def denied_by(command: str) -> str | None:
     return next((rule for rule in deny for part in parts if _matches(part, rule)), None)
 
 
-def _segment_safe(tokens: list[str], allow: list[str] | None = None) -> bool:
+def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool = True) -> bool:
+    """Whether a part of a command runs without asking. Without `saved`, only what does by itself counts."""
     program, args = _program(tokens)
     if program is None:
         return False
@@ -625,12 +538,12 @@ def _segment_safe(tokens: list[str], allow: list[str] | None = None) -> bool:
             return False
         rule = SAFE_COMMANDS.get(program, False)
         return rule is None or (rule is not False and bool(rule(args)))
-    if _approval_key(program, args) in _approved:
+    if saved and _approval_key(program, args) in _approved:
         return True
     if allow and any(_matches(" ".join(tokens), rule) for rule in allow):
         return True
     if program == "ssh":
-        return _ssh_keys(args, allow or []) == []
+        return saved and _ssh_keys(args, allow or []) == []
     rule = SAFE_COMMANDS.get(program, False)
     if rule is False:
         return False
@@ -1108,11 +1021,11 @@ def workaround_reason(command: str, background: bool = False) -> str | None:
     return None
 
 
-def command_is_safe(command: str, _assigned: frozenset[str] = frozenset()) -> bool:
+def command_is_safe(command: str, _assigned: frozenset[str] = frozenset(), saved: bool = True) -> bool:
     """
     True when every program in the command, and in its substitutions ($(...) and backticks), is one that runs
     without asking, with no redirects outside the workspace. `_assigned` is for the commands in a substitution:
-    the variables the command around them sets.
+    the variables the command around them sets. Without `saved`, what the person allowed doesn't count.
     """
     if dangerous_reason(command):
         return False
@@ -1126,9 +1039,9 @@ def command_is_safe(command: str, _assigned: frozenset[str] = frozenset()) -> bo
         # A variable may hold a substitution's output, so using it counts as one
         segments = [[token + SUBSTITUTED if _assigned & set(re.findall(r"\$\{?(\w+)", token)) else token
                      for token in segment] for segment in segments]
-    allow = _rules()[0]
-    return (all(_segment_safe(segment, allow) for segment in segments)
-            and all(command_is_safe(part, _assigned) for part in inner))
+    allow = _rules()[0] if saved else []
+    return (all(_segment_safe(segment, allow, saved) for segment in segments)
+            and all(command_is_safe(part, _assigned, saved) for part in inner))
 
 
 def _unapproved_keys(command: str) -> list[str] | None:
@@ -1156,92 +1069,6 @@ def _unapproved_keys(command: str) -> list[str] | None:
             return None
         keys += [key for key in found if key not in keys]
     return keys
-
-
-def _unattended_approval_policy() -> str:
-    """Return the unattended approval policy: 'deny' (default) or 'classifier'."""
-    raw = (os.environ.get("UNATTENDED_APPROVAL_POLICY") or _var("UNATTENDED_APPROVAL_POLICY") or "").strip().lower()
-    if raw in ("deny", "classifier"):
-        return raw
-    return "deny"
-
-
-def _code_approvals() -> str:
-    """Return the command approval mode: 'ask' (default), 'classifier', or 'allow'."""
-    raw = (os.environ.get("CODE_APPROVALS") or _var("CODE_APPROVALS") or "").strip().lower()
-    if raw in ("ask", "classifier", "allow"):
-        return raw
-    return "ask"
-
-
-_CLASSIFIER_CACHE: tuple[Path, "LLM"] | None = None
-_CLASSIFIER_CACHE_LOCK = threading.Lock()
-_CLASSIFIER_TIMEOUT = 30.0
-
-
-def _load_classifier_prompt() -> str:
-    prompt_path = Path(__file__).resolve().parent.parent.parent / "prompts" / "unattended_classifier.prompt"
-    if prompt_path.exists():
-        return prompt_path.read_text(encoding="utf-8").strip()
-    return (
-        "Judge whether a shell command is safe for an unattended automatic turn. "
-        'Reply with JSON: {"decision": "approve"|"refuse", "reason": "<one-line reason>"}.'
-    )
-
-
-def _get_classifier_llm():
-    global _CLASSIFIER_CACHE
-    from modulus.core.build import build_llms, build_providers
-    from modulus.core.project import find_root, load_project
-
-    root = find_root()
-    with _CLASSIFIER_CACHE_LOCK:
-        if _CLASSIFIER_CACHE is not None and _CLASSIFIER_CACHE[0] == root:
-            return _CLASSIFIER_CACHE[1]
-    project = load_project(root)
-    agent_name = (
-        "code_triage" if "code_triage" in project.agents
-        else "code.code_triage" if "code.code_triage" in project.agents
-        else next(iter(project.agents), None)
-    )
-    if agent_name is None:
-        return None
-    agent_cfg = project.agent_resources(agent_name)
-    providers = build_providers(agent_cfg)
-    llms = build_llms(agent_cfg, providers)
-    agent_model = agent_cfg.get("agent")
-    llm = llms[agent_model.llm] if (agent_model is not None and agent_model.llm in llms) else next(iter(llms.values()), None)
-    if llm is not None:
-        with _CLASSIFIER_CACHE_LOCK:
-            _CLASSIFIER_CACHE = (root, llm)
-    return llm
-
-
-def _classify_unattended_command(command: str) -> tuple[bool, str]:
-    """Ask the cheap-tier classifier model whether an unattended run_command should be approved."""
-    from modulus.core.resources.llm.messages import Message
-
-    prompt = _load_classifier_prompt()
-    messages = [Message(role="user", content=f"Workspace: {workspace()}\nCommand: {command}")]
-    try:
-        llm = _get_classifier_llm()
-        if llm is None:
-            return False, "classifier model unavailable"
-        resp = llm.chat(messages, system=prompt, timeout=_CLASSIFIER_TIMEOUT)
-        text = (getattr(resp, "text", None) or "").strip()
-        # Strip optional markdown code fences
-        if text.startswith("```"):
-            text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
-        data = json.loads(text)
-        if not isinstance(data, dict):
-            return False, "invalid classifier response"
-        decision = str(data.get("decision") or "").strip().lower()
-        reason = " ".join(str(data.get("reason") or "").splitlines()).strip() or "no reason given"
-        if len(reason) > 120:
-            reason = reason[:117] + "..."
-        return (decision == "approve"), reason
-    except Exception as exc:
-        return False, f"classifier error: {exc}"
 
 
 def _where_shown() -> str:
@@ -1292,65 +1119,47 @@ def _sandbox_contains(command: str) -> bool:
     return True
 
 
+def _secrets_in(text: str, between: str = r"[\s=()`<]+") -> str:
+    """The files a command names that may hold secrets (the first three), or "". `between` separates its words."""
+    return ", ".join([t for t in re.split(between, text) if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))][:3])
+
+
+def _secrets_allowed(what: str) -> None:
+    """Ask before something that would read secrets; raise when the person says no or no one can answer."""
+    refused = permit(secrets_action(what))
+    if refused:
+        raise ValueError(refused)
+
+
+def _refuse_denied(command: str) -> None:
+    """Raise when a deny rule forbids a command. permit() checks too; this is for commands that run without it."""
+    rule = denied_by(command)
+    if rule:
+        raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
+                         f"do without it, or ask the person")
+
+
 def _sandbox_or_approve(command: str) -> str | None:
-    """None when a command may run: the sandbox contains it, or CODE_APPROVALS allows it, or the person (or the
-    classifier) approved it; else why not."""
+    """None when a command that runs in the sandbox, if that's on, may run; else why not."""
     if sandbox_on() and _sandbox_contains(command):
-        return None
-    policy = _code_approvals()
-    # "allow" stops the asking for ordinary commands; dangerous and destructive ones still ask, as they do when
-    # allowed in permissions.toml
-    if policy == "allow" and not (dangerous_reason(command) or destructive_reason(command)):
-        return None
-    return _approve(command, force_classifier=(policy == "classifier"))
+        return permit(command_action(command, contained=True))
+    return _approve(command)
 
 
-def _approve(command: str, force_classifier: bool = False) -> str | None:
+def _approve(command: str) -> str | None:
+    """None when a command may run, whatever the sandbox would do about it; else what to tell the agent."""
+    return permit(command_action(command))
+
+
+def command_action(command: str, contained: bool = False) -> Action:
     """
-    Ask the person to approve a command. Returns None when approved, else what to tell the agent. The options
-    to stop asking name every part of the command that needs approval (in `git add x && git commit`, after
-    `git add` was allowed, that's `git commit`), so what's saved is what was asked about. Dangerous commands
-    always require one-time approval and never offer "don't ask again" or "always allow".
+    Running a command, for `permit`. The keys to stop asking about name every part of it that needs approval (in
+    `git add x && git commit`, after `git add` was allowed, that's `git commit`), so what's saved is what was
+    asked about. Dangerous commands have none: they always need approval, each time.
     """
-    from modulus.core.resources.human import is_unattended, report_unattended
-
     danger = dangerous_reason(command)
-    if force_classifier:
-        if danger:
-            return (
-                f"this command was refused because it is dangerous ({danger}). "
-                "Report this to the person and do not try to work around it."
-            )
-        approved, reason = _classify_unattended_command(command)
-        if approved:
-            return None
-        return (
-            f"the classifier refused this command ({reason}). "
-            "Report this to the person and do not try to work around it."
-        )
-    if is_unattended():
-        short_cmd = command if len(command) <= 80 else command[:77] + "..."
-        if danger:
-            report_unattended(f"automatic turn refused: run `{short_cmd}` (dangerous: {danger})")
-            return (
-                f"this command was refused in an unattended automatic turn because it is dangerous ({danger}). "
-                "Report this to the person and do not try to work around it."
-            )
-        if _unattended_approval_policy() == "classifier":
-            approved, reason = _classify_unattended_command(command)
-            if approved:
-                report_unattended(f"automatic turn classifier approved: run `{short_cmd}` ({reason})")
-                return None
-            report_unattended(f"automatic turn classifier refused: run `{short_cmd}` ({reason})")
-            return (
-                f"the unattended classifier refused this command ({reason}). "
-                "Report this to the person and do not try to work around it."
-            )
-
     keys = [] if danger else (_unapproved_keys(command) or [])
     named = ", ".join(f"`{k}`" for k in keys)
-    choices = (["yes", f"yes, and don't ask again for {named}", f"yes, and always allow {named} in this workspace", "no"]
-               if keys else ["yes", "no"])
     destroys = destructive_reason(command)
     if danger:
         needs = f"\n\nWarning: {danger}. This command always requires one-time approval."
@@ -1364,25 +1173,15 @@ def _approve(command: str, force_classifier: bool = False) -> str | None:
     details = {"command": command, "where": where, "needs": keys}
     if danger or destroys:
         details["danger"] = danger or destroys
-    try:
-        answer = ask_person(f"Run this command in {where}?\n\n  $ {command}{needs}", choices, danger=destroys,
-                            details=details)
-    except NoOneToAsk:
-        return ("this command needs a person's approval, and no one can approve it here. Allowed without "
-                "asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)")
-    if answer == "yes":
-        return None
-    if answer.startswith("yes, and always"):
-        for key in keys:
-            _approved.add(key)
-            save_rule(key)
-        return None
-    if answer.startswith("yes, and"):
-        _approved.update(keys)
-        return None
-    if answer == "no":
-        return "the person declined to run this command. Ask them what to do instead, or do without it"
-    return f"the person didn't run it, and said: {answer}"
+    return Action(
+        "command", f"Run this command in {where}?\n\n  $ {command}{needs}", command=command, keys=tuple(keys),
+        danger=danger, destructive=destroys, denied=denied_by(command),
+        # Split at quotes and commas too, as a Python snippet names files
+        secrets=_secrets_in(command) or _secrets_in(command, r"[\s'\"(),=]+"),
+        # What runs without asking by itself isn't something the person allowed: its tool lets it through before this
+        allowed=command_is_safe(command) and not command_is_safe(command, saved=False), contained=contained,
+        otherwise=("Allowed without asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)"),
+        details=details)
 
 
 @function("Run a shell command in the workspace (bash), e.g. `git diff`, `python -m pytest tests/test_x.py -q`. "
@@ -1416,14 +1215,11 @@ def run_command(command: Annotated[str, "The command line"],
     cooldown = float(notify_cooldown)
     if cooldown < 0:
         raise ValueError("notify_cooldown must be >= 0")
-    rule = denied_by(command)
-    if rule:
-        raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
-                         f"do without it, or ask the person")
-    touched = [t for t in re.split(r"[\s=()`<]+", command) if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))]
-    if touched:
+    _refuse_denied(command)
+    secrets = _secrets_in(command)
+    if secrets:
         # Even an otherwise safe command (cat) would send a secret file to the model's provider
-        _secrets_allowed(", ".join(touched[:3]))
+        _secrets_allowed(secrets)
     trap = trap_reason(command)
     if trap:
         raise ValueError(f"not run: {trap}")
@@ -1513,10 +1309,7 @@ def run_python(
     folder = workspace()
     python_bin = _project_python(folder)
     cmd = f"{shlex.quote(python_bin)} -c {shlex.quote(code)}"
-    rule = denied_by(cmd)
-    if rule:
-        raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
-                         f"do without it, or ask the person")
+    _refuse_denied(cmd)
     touched = [t for t in re.split(r"[\s'\"(),=]+", code) if t and SENSITIVE.search(os.path.expanduser(t))]
     if touched:
         _secrets_allowed(", ".join(touched[:3]))

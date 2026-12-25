@@ -11,27 +11,27 @@ import time
 from collections.abc import Callable
 from typing import Annotated
 
+from code_tools.permissions import Action, permit
 from code_tools.shell import (
     _approve,
+    _refuse_denied,
+    _secrets_allowed,
+    _secrets_in,
     _unapproved_keys,
     command_is_safe,
     dangerous_reason,
     denied_by,
-    save_rule,
+    destructive_reason,
 )
 from code_tools.state import (
-    SENSITIVE,
     _approved,
     _clip_middle,
     _rex_panes,
     _run,
-    _secrets_allowed,
     _stop_flag,
     with_coauthor,
     workspace,
 )
-from modulus.core.resources.human import NoOneToAsk
-from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.tool import function
 
 REX_DIRECTIONS = ("right", "left", "above", "below")
@@ -110,57 +110,54 @@ def _rex_available() -> str | None:
     return shutil.which("rex")
 
 
-def _approve_rex_open(command: str, direction: str) -> str | None:
-    """Ask the person to approve opening a Rex terminal pane (and running `command` in it, if given)."""
+def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, command: str = "",
+                 summary: str = "", other: bool = False) -> Action:
+    """
+    Doing something with a pane, for `permit`, and running `command` in it. Not asking again covers `key` (what
+    `covers` says) and each part of the command that needs approval. `other`: a pane the agent didn't open.
+    """
     danger = dangerous_reason(command) if command else None
+    destroys = destructive_reason(command) if command else None
     safe = not command or command_is_safe(command)
-    if "rex:open" in _approved:
-        return None if safe else _approve(command)
-    keys = [] if (safe or danger) else _unapproved_keys(command)
+    parts = [] if safe or danger else (_unapproved_keys(command) or [])
+    # A dangerous command, or one that can't be split into parts, is only ever approved this once
+    once = not safe and not parts
+    if danger:
+        question += f"\n\nWarning: {danger}. This command always requires one-time approval."
+    elif destroys:
+        question += f"\n\nDestructive: {destroys}."
+    if not once:
+        named = [f"`{part}`" for part in parts]
+        question += "\n\nNeeds your approval: " + ", ".join(named if key in _approved else [covers, *named])
+    return Action(
+        "terminal", question, summary=summary, command=command, keys=() if once else (key, *parts), danger=danger,
+        destructive=destroys, secrets=_secrets_in(command), denied=denied_by(command) if command else None,
+        in_workspace=not other, lasting=not other, doing=doing,
+        needs=f"{needs} needs a person's approval, and no one can approve it here")
+
+
+def _other_pane(verb: str, doing: str, needs: str, target: str, question: str, command: str = "") -> None:
+    """Raise unless the agent may do something with a pane it didn't open."""
+    summary = f"{doing}: {target}" + (f", with the text: {command}" if command else "")
+    refused = permit(_pane_action(question, f"rex:{verb} {target}", f"{needs} `{target}`", doing, needs,
+                                  command=command, summary=summary, other=True))
+    if refused:
+        raise ValueError(refused)
+
+
+def _approve_rex_open(command: str, direction: str) -> str | None:
+    """None when a Rex terminal pane may be opened (and run `command`, if given), else why not."""
     if command:
         body = f"Open a new Rex terminal pane ({direction}) in {workspace()} and run:\n\n  $ {command}"
     else:
         body = f"Open a new Rex terminal pane ({direction}) in {workspace()}?"
-    if danger:
-        body += f"\n\nWarning: {danger}. This command always requires one-time approval."
-        choices = ["yes", "no"]
-    elif safe:
-        choices = ["yes", "yes, and don't ask again for opening Rex panes", "no"]
-    elif keys:
-        named = ", ".join(f"`{k}`" for k in keys)
-        body += f"\n\nNeeds your approval: {named}"
-        choices = [
-            "yes",
-            f"yes, and don't ask again for opening Rex panes with {named}",
-            f"yes, and always allow {named} in this workspace",
-            "no",
-        ]
-    else:
-        choices = ["yes", "no"]
-    try:
-        answer = ask_person(body, choices)
-    except NoOneToAsk:
-        return "opening a Rex terminal pane needs a person's approval, and no one can approve it here"
-    if answer == "yes":
-        return None
-    if answer.startswith("yes, and always"):
-        _approved.add("rex:open")
-        for key in (keys or []):
-            _approved.add(key)
-            save_rule(key)
-        return None
-    if answer.startswith("yes, and"):
-        _approved.add("rex:open")
-        if keys:
-            _approved.update(keys)
-        return None
-    if answer == "no":
-        return "the person declined to open a Rex terminal pane. Ask them what to do instead, or do without it"
-    return f"the person didn't open the pane, and said: {answer}"
+    return permit(_pane_action(body, "rex:open", "opening Rex panes", "open a Rex terminal pane",
+                               "opening a Rex terminal pane", command=command,
+                               summary="open a terminal pane" + (f" and run: {command}" if command else "")))
 
 
 @function("Open a new Rex terminal pane beside the current session and optionally run a shell command in it. "
-          "Always asks the person for permission first. Returns the new pane's block ID, which you can pass "
+          "Needs the person's permission, like a command. Returns the new pane's block ID, which you can pass "
           "to send_terminal, wait_terminal, read_terminal, and close_terminal. Only works when running inside Rex terminal.")
 def open_terminal(command: Annotated[str, "Shell command to run in the new pane (empty for an interactive shell)"] = "",
                   direction: Annotated[str, "Where to place the pane: right, left, above, or below"] = "right",
@@ -174,13 +171,10 @@ def open_terminal(command: Annotated[str, "Shell command to run in the new pane 
         raise ValueError(f"direction must be one of {', '.join(REX_DIRECTIONS)}")
     command = command.strip()
     if command:
-        rule = denied_by(command)
-        if rule:
-            raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
-                             f"do without it, or ask the person")
-        touched = [t for t in command.replace("=", " ").split() if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))]
-        if touched:
-            _secrets_allowed(", ".join(touched[:3]))
+        _refuse_denied(command)
+        secrets = _secrets_in(command)
+        if secrets:
+            _secrets_allowed(secrets)
     refused = _approve_rex_open(command, direction)
     if refused:
         raise ValueError(refused)
@@ -232,12 +226,8 @@ def read_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     if not target:
         raise ValueError("block is required")
     if target not in _rex_panes:
-        try:
-            answer = ask_person(f"Read Rex terminal pane `{target}`?", ["yes", "no"])
-        except NoOneToAsk:
-            raise ValueError("reading another Rex terminal pane needs a person's approval")
-        if answer != "yes":
-            raise ValueError("the person declined to read this Rex terminal pane")
+        _other_pane("read", "read this Rex terminal pane", "reading another Rex terminal pane", target,
+                    f"Read Rex terminal pane `{target}`?")
     code, output = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
     if code != 0:
         raise ValueError(f"rex capture failed (exit {code}): {output.strip() or 'no output'}")
@@ -254,12 +244,8 @@ def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane 
     if not target:
         raise ValueError("block is required")
     if target not in _rex_panes:
-        try:
-            answer = ask_person(f"Close Rex terminal pane `{target}`?", ["yes", "no"])
-        except NoOneToAsk:
-            raise ValueError("closing another Rex terminal pane needs a person's approval")
-        if answer != "yes":
-            raise ValueError("the person declined to close this Rex terminal pane")
+        _other_pane("close", "close this Rex terminal pane", "closing another Rex terminal pane", target,
+                    f"Close Rex terminal pane `{target}`?")
     code, output = _run([rex, "block", "close", target], timeout=15)
     if code != 0:
         raise ValueError(f"rex block close failed (exit {code}): {output.strip() or 'no output'}")
@@ -336,20 +322,13 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
     if text:
         stripped = text.strip()
         if stripped:
-            rule = denied_by(stripped)
-            if rule:
-                raise ValueError(f"the permission rule deny = {rule!r} forbids this command. Don't try to get around it: "
-                                 f"do without it, or ask the person")
-            touched = [t for t in stripped.replace("=", " ").split() if SENSITIVE.search(os.path.expanduser(t.strip("'\"")))]
-            if touched:
-                _secrets_allowed(", ".join(touched[:3]))
+            _refuse_denied(stripped)
+            secrets = _secrets_in(stripped)
+            if secrets:
+                _secrets_allowed(secrets)
         if target not in _rex_panes:
-            try:
-                answer = ask_person(f"Send text to Rex terminal pane `{target}`?\n\n  {stripped or text}", ["yes", "no"])
-            except NoOneToAsk:
-                raise ValueError("sending to another Rex terminal pane needs a person's approval")
-            if answer != "yes":
-                raise ValueError("the person declined to send text to this Rex terminal pane")
+            _other_pane("send", "send text to this Rex terminal pane", "sending to another Rex terminal pane", target,
+                        f"Send text to Rex terminal pane `{target}`?\n\n  {stripped or text}", command=stripped)
         elif stripped and not command_is_safe(stripped):
             refused = _approve(stripped)
             if refused:
@@ -364,12 +343,9 @@ def send_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
         return f"sent text to Rex pane {target}"
 
     if target not in _rex_panes:
-        try:
-            answer = ask_person(f"Send key `{key}` to Rex terminal pane `{target}`?", ["yes", "no"])
-        except NoOneToAsk:
-            raise ValueError("sending keys to another Rex terminal pane needs a person's approval")
-        if answer != "yes":
-            raise ValueError("the person declined to send a key to this Rex terminal pane")
+        _other_pane(f"key {key}", f"send the key {key} to this Rex terminal pane",
+                    f"sending `{key}` to another Rex terminal pane", target,
+                    f"Send key `{key}` to Rex terminal pane `{target}`?")
     code, output = _run([rex, "send-key", "-b", target, key], timeout=15)
     if code != 0:
         raise ValueError(f"rex send-key failed (exit {code}): {output.strip() or 'no output'}")
@@ -389,12 +365,8 @@ def wait_terminal(block: Annotated[str, "The block ID or label of the Rex pane"]
         raise ValueError("block is required")
     timeout = max(1, min(int(timeout), 600))
     if target not in _rex_panes:
-        try:
-            answer = ask_person(f"Wait for Rex terminal pane `{target}`?", ["yes", "no"])
-        except NoOneToAsk:
-            raise ValueError("waiting on another Rex terminal pane needs a person's approval")
-        if answer != "yes":
-            raise ValueError("the person declined to wait on this Rex terminal pane")
+        _other_pane("wait", "wait on this Rex terminal pane", "waiting on another Rex terminal pane", target,
+                    f"Wait for Rex terminal pane `{target}`?")
     code, output, timed_out = _run_cancellable([rex, "wait", "-b", target, "--for", f"{timeout + 5}s"],
                                                timeout=timeout)
     cap_code, cap_out = _run([rex, "capture", "-b", target, "--trim"], timeout=15)
@@ -431,12 +403,8 @@ def watch_terminal(block: Annotated[str, "The block ID or label of the Rex pane"
             raise ValueError(f"invalid regex {until_pattern!r}: {e}") from None
     timeout = max(1, min(int(timeout), 600))
     if target not in _rex_panes:
-        try:
-            answer = ask_person(f"Watch Rex terminal pane `{target}`?", ["yes", "no"])
-        except NoOneToAsk:
-            raise ValueError("watching another Rex terminal pane needs a person's approval")
-        if answer != "yes":
-            raise ValueError("the person declined to watch this Rex terminal pane")
+        _other_pane("watch", "watch this Rex terminal pane", "watching another Rex terminal pane", target,
+                    f"Watch Rex terminal pane `{target}`?")
 
     stopped = _stop_flag()
     deadline = time.monotonic() + timeout

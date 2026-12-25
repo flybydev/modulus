@@ -5,9 +5,8 @@
 import re
 from typing import Annotated
 
+from code_tools.permissions import Action, permit
 from code_tools.state import _sites, _var
-from modulus.core.resources.human import NoOneToAsk
-from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.tool import function
 
 WEB_CHARS = 20000
@@ -28,6 +27,17 @@ def _public_host(host: str) -> None:
         if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast:
             raise ValueError(f"{host} is on this machine or a private network ({ip}); web_fetch only reads the "
                              f"public web. Use run_command with curl for local servers")
+
+
+def _site_allowed(host: str, question: str, summary: str, doing: str, setting: str, allowed: bool = False) -> None:
+    """Raise unless the person (or what they saved, or the classifier) lets the agent reach a site.
+    `allowed`: the setting allows every site, but a deny rule still counts."""
+    refused = permit(Action(
+        "network", question, summary=summary, keys=(f"web: {host}",), in_workspace=False, yes_lasts=True, allowed=allowed,
+        remembered=_sites, doing=f"allow {doing}", needs=f"{doing} needs a person's OK, and no one can give it here",
+        otherwise=f"{setting} = \"allow\" in [vars] stops the asking"))
+    if refused:
+        raise ValueError(refused)
 
 
 def page_text(html: str) -> str:
@@ -110,16 +120,8 @@ def web_fetch(url: Annotated[str, "The address, starting with https:// or http:/
         raise ValueError("give a full http:// or https:// address")
     host = parsed.hostname.lower()
     _public_host(host)
-    if setting != "allow" and host not in _sites:
-        try:
-            answer = ask_person(f"The code agent wants to read {url}. Allow pages from {host} for this session?",
-                                ["yes", "no"])
-        except NoOneToAsk:
-            raise ValueError(f"reading {host} needs a person's OK, and no one can give it here "
-                             f"(WEB_FETCH = \"allow\" in [vars] allows every site)")
-        if answer != "yes":
-            raise ValueError(f"the person didn't allow reading {host}" + ("" if answer == "no" else f": {answer}"))
-        _sites.add(host)
+    _site_allowed(host, f"The code agent wants to read {url}. Allow pages from {host} for this session?",
+                  f"read {url}", f"reading {host}", "WEB_FETCH", allowed=setting == "allow")
 
     class Redirects(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -230,16 +232,10 @@ def web_search(query: Annotated[str, "What to search for"],
         raise ValueError("WEB_SEARCH_URL must be an http:// or https:// address")
     host = parsed.hostname.lower()
     _public_host(host)
-    if setting != "allow" and host not in _sites:
-        try:
-            answer = ask_person(f"The code agent wants to search the web for {q!r} via {host}. "
-                                f"Allow searches via {host} for this session?", ["yes", "no"])
-        except NoOneToAsk:
-            raise ValueError(f"searching via {host} needs a person's OK, and no one can give it here "
-                             f"(WEB_SEARCH = \"allow\" in [vars] allows searches)")
-        if answer != "yes":
-            raise ValueError(f"the person didn't allow searching via {host}" + ("" if answer == "no" else f": {answer}"))
-        _sites.add(host)
+    _site_allowed(host, f"The code agent wants to search the web for {q!r} via {host}. "
+                        f"Allow searches via {host} for this session?",
+                  f"search the web for {q!r} via {host}", f"searching via {host}", "WEB_SEARCH",
+                  allowed=setting == "allow")
 
     max_results = max(1, min(10, int(limit or 5)))
     sep = "&" if parsed.query else "?"

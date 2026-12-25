@@ -217,6 +217,29 @@ def running_agent() -> Optional["Agent"]:
     return _running.get()
 
 
+@dataclass(frozen=True)
+class Request:
+    """
+    What the person asked, for a tool that judges an action by it (a permission check): their latest message, and
+    the (role, text) messages before it. In a sub-agent it's still the person's request, not the task an agent
+    wrote for it, so a model can't grant itself permission by how it words a task.
+    """
+    text: str
+    earlier: tuple[tuple[str, str], ...] = ()
+
+
+_request: "contextvars.ContextVar[Request | None]" = contextvars.ContextVar("modulus_request", default=None)
+
+
+def current_request() -> Request | None:
+    """The person's request that the running tool call works on, if an agent is running."""
+    return _request.get()
+
+
+def _said(messages: list[Message]) -> tuple[tuple[str, str], ...]:
+    return tuple((m.role, m.content) for m in messages if m.role in ("user", "assistant") and m.content)
+
+
 def report_progress(text: str = "", *, agent: Optional["Agent"] = None) -> None:
     """Record forward progress from a running tool: touches the agent's watchdog and emits a log event."""
     target = agent if agent is not None else _running.get()
@@ -242,6 +265,7 @@ class Conversation:
     messages: list[Message]
     start: int
     system: str | None
+    request: Request | None = None    # with what the person added while it worked
 
 
 class Stopped(Exception):
@@ -759,12 +783,14 @@ class Agent:
         self.busy = True
         self._background_helpers: list[Any] = []
         self._checkpoint = checkpoint
+        asked = _request.set(_request.get())    # _message sets it; put back when this request is done
         try:
             reply = self._message(input_text, injected_prompt, session_id, query, save, timeout, resume)
             if checkpoint is not None:
                 checkpoint.save({"done": True})
             return reply
         finally:
+            _request.reset(asked)
             self._checkpoint = None
             from modulus.core.resources.agent.helpers import on_caller_done
             on_caller_done(self._background_helpers, emit=self.on_event, cancel=self.cancel)
@@ -788,6 +814,13 @@ class Agent:
         self.last_warnings = []
         self._deadline = time.monotonic() + timeout if timeout else None
         self._timeout = timeout
+        if self.depth == 0:
+            before = (saved["messages"][:saved["start"]] if saved is not None else [])
+            earlier = resume.messages[:resume.start] if resume is not None else [message_from_dict(m) for m in before]
+            asked = resume.request if resume is not None else None
+            if saved is not None and saved.get("request"):
+                asked = Request(saved["request"]["text"], tuple((r, t) for r, t in saved["request"]["earlier"]))
+            _request.set(asked or Request(query, _said(earlier)))
         if saved is not None:
             return self._continue(saved)
         # Memory searches and saves the request as asked (`query`), without the context added to it
@@ -808,6 +841,8 @@ class Agent:
             return reply
 
         notes, history = self._recall(query, session_id)
+        if self.depth == 0:
+            _request.set(Request(query, _said(history)))
         # From the first request of a conversation, not only once there's history: the system prompt then
         # stays the same from one request to the next, and the provider's prompt cache keeps working
         keeps_conversation = session_id and any(isinstance(m, ConversationMemory) for m in self.memories)
@@ -832,6 +867,9 @@ class Agent:
             "last_turns": self.last_turns, "tool_calls": [vars(c) for c in self.last_tool_calls],
             "thinking": self.last_thinking,
         }
+        request = _request.get()
+        if self.depth == 0 and request is not None:
+            state["request"] = {"text": request.text, "earlier": request.earlier}
         if pending_wait is not None:
             state["pending_wait"] = pending_wait
         self._checkpoint.save(state)
@@ -1106,7 +1144,7 @@ class Agent:
         try:
             return self._loop(messages, system, start)
         finally:
-            self.last_conversation = Conversation(messages, start, system)
+            self.last_conversation = Conversation(messages, start, system, _request.get())
 
     def _loop(self, messages: list[Message], system: str | None, start: int) -> tuple[str, bool]:
         tool_specs = [tool.spec() for name, tool in self.tools.items() if name not in self.deferred]
@@ -1245,6 +1283,10 @@ class Agent:
                 return False
             text = "\n\n".join(queued)
             messages.append(Message(role="user", content=text))
+            # What the person adds while it works counts as their latest message (a helper's come from its caller)
+            for said in queued if self.depth == 0 else []:
+                before = _request.get()
+                _request.set(Request(said, (*before.earlier, ("user", before.text)) if before is not None else ()))
             emit({"event": "interject", "text": text})
             return True
 

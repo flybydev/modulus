@@ -21,6 +21,7 @@ _FUNCS_DIR = str(Path(__file__).resolve().parent.parent / "modulus" / "templates
 if _FUNCS_DIR not in sys.path:
     sys.path.insert(0, _FUNCS_DIR)
 
+from code_tools import permissions  # noqa: E402
 from code_tools import shell as code_shell  # noqa: E402
 
 
@@ -130,7 +131,7 @@ def test_classifier_policy_approves_pytest_and_refuses_push_and_dangerous(tmp_pa
                 return LLMResponse(text=json.dumps({"decision": "approve", "reason": "local test run"}))
             return LLMResponse(text=json.dumps({"decision": "refuse", "reason": "pushes to remote"}))
 
-    monkeypatch.setattr(code_shell, "_get_classifier_llm", lambda: FakeClassifierLLM())
+    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: FakeClassifierLLM())
 
     reported: list[str] = []
     with unattended(reported.append):
@@ -214,19 +215,19 @@ def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path,
     )
     monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
     monkeypatch.chdir(home)
-    monkeypatch.setattr(code_shell, "_CLASSIFIER_CACHE", None)
+    monkeypatch.setattr(permissions, "_CLASSIFIER_CACHE", None)
 
-    assert code_shell._unattended_approval_policy() == "classifier"
-    llm = code_shell._get_classifier_llm()
+    assert permissions._unattended_approval_policy() == "classifier"
+    llm = permissions._get_classifier_llm()
     assert isinstance(llm, LLM)
     # Second call returns the cached instance without re-loading the project
-    assert code_shell._get_classifier_llm() is llm
+    assert permissions._get_classifier_llm() is llm
 
-    # Builder errors fail closed inside _classify_unattended_command
-    monkeypatch.setattr(code_shell, "_get_classifier_llm", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
-    ok, reason = code_shell._classify_unattended_command("pytest -q")
-    assert ok is False
-    assert "boom" in reason
+    # Builder errors are never an allow
+    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    verdict = permissions.classify(code_shell.command_action("pytest -q"))
+    assert verdict.answer == "none"
+    assert "boom" in verdict.reason
 
 
 def test_background_helper_from_person_turn_reports_refusals(tmp_path, monkeypatch):
