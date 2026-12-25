@@ -125,6 +125,136 @@ def test_textual_btw_wheel_routing():
     _run_with_timeout(_run)
 
 
+def _approvals_chat() -> TerminalChat:
+    """A chat with the code agent's own chat node, whose approvals setting is the chat's mode."""
+    import tomllib
+
+    from modulus.cli.commands.init import HOME_TEMPLATE
+
+    chat = _make_demo_chat(100, 30)
+    with open(f"{HOME_TEMPLATE}/flows/code.toml", "rb") as f:
+        chat.deployment.config.nodes["chat"].params = tomllib.load(f)["node"]["chat"]
+    return chat
+
+
+def _transcript(app) -> str:
+    return "\n".join(line.text for line in app.query_one("#transcript").lines)
+
+
+def test_shift_tab_cycles_the_approval_mode_idle_and_leaves_the_draft():
+    from modulus.core import settings
+
+    async def _run():
+        chat = _approvals_chat()
+        rebuilt = threading.Semaphore(0)
+        chat.source.apply_settings = lambda: rebuilt.release() or {"ok": True}
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.05)
+            assert "auto mode · enter sends" in _export_screen_text(app)
+            await pilot.press("h", "e", "y", "left")
+            for value in ("allow", "ask", "auto", "allow"):
+                await pilot.press("shift+tab")
+                await pilot.pause(0.05)
+                assert settings.var("CODE_APPROVALS") == value
+                assert f"{value} mode · enter sends" in _export_screen_text(app)
+                assert f"{value} mode for this chat, now" in _transcript(app)
+                assert (chat._draft, chat._cursor) == ("hey", 2)
+                assert rebuilt.acquire(timeout=5)
+            chat.handle("/permissions mode ask")
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+            assert "ask mode · enter sends" in _export_screen_text(app)
+
+    _run_with_timeout(_run)
+
+
+def test_shift_tab_reaches_the_request_that_is_running():
+    from modulus.cli.commands.init import HOME_TEMPLATE
+    from modulus.core.build import load_function
+
+    load_function(f"{HOME_TEMPLATE}/functions/code.permit")    # puts code_tools on sys.path
+    from code_tools import permissions
+
+    async def _run():
+        chat = _approvals_chat()
+        seen: list[str] = []
+        started, go_on, done = threading.Event(), threading.Event(), threading.Event()
+
+        def request(task, _text):
+            task.activity = Activity(chat.console)
+            seen.append(permissions.approval_mode())
+            started.set()
+            go_on.wait(10)
+            seen.append(permissions.approval_mode())
+            task.activity = None
+            done.set()
+
+        chat.run_request = request  # type: ignore[method-assign]
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            try:
+                await pilot.pause(0.05)
+                await pilot.press("g", "o", "enter")
+                assert await asyncio.to_thread(started.wait, 5)
+                await pilot.press("n", "e", "x", "t")
+                app._refresh_bottom()
+                await pilot.pause(0.05)
+                assert "auto mode · enter queues message" in _export_screen_text(app)
+                await pilot.press("shift+tab")
+                await pilot.pause(0.05)
+                assert "allow mode · enter queues message" in _export_screen_text(app)
+                assert chat._draft == "next" and not chat._queued
+            finally:
+                go_on.set()
+            assert await asyncio.to_thread(done.wait, 5)
+            assert seen == ["auto", "allow"]
+
+    _run_with_timeout(_run)
+
+
+def test_shift_tab_works_while_an_approval_waits_and_doesnt_answer_it():
+    from modulus.core import settings
+
+    async def _run():
+        chat = _approvals_chat()
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.05)
+            asked = {"question": "Run it?", "choices": ["yes", "no"], "answer": None, "done": threading.Event()}
+            chat.tasks.current.questions.append(asked)
+            await pilot.press("shift+tab")
+            await pilot.pause(0.05)
+            assert settings.var("CODE_APPROVALS") == "allow"
+            assert list(chat.tasks.current.questions) == [asked] and not asked["done"].is_set()
+            chat.tasks.current.questions.clear()
+
+    _run_with_timeout(_run)
+
+
+def test_a_flow_without_a_mode_shows_none_and_shift_tab_does_nothing():
+    from modulus.core import settings
+
+    async def _run():
+        chat = _make_demo_chat(100, 30)
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.05)
+            before = _transcript(app)
+            await pilot.press("shift+tab")
+            await pilot.pause(0.05)
+            assert " mode ·" not in _export_screen_text(app)
+            assert settings.all_vars() == {} and _transcript(app) == before
+            chat.tasks.current.activity = Activity(chat.console)
+            app._refresh_bottom()
+            await pilot.pause(0.05)
+            busy = _export_screen_text(app)
+            assert "enter queues message" in busy and " mode ·" not in busy
+            chat.tasks.current.activity = None
+
+    _run_with_timeout(_run)
+
+
 def test_textual_btw_and_parallel_views():
     async def _run():
         chat = _make_demo_chat(120, 36)

@@ -1,5 +1,3 @@
-  /task      switch to a task (/task <n>) or create a new idle task (/task new [title]); Alt+Left/Right or Down+Enter
-also switch
   /parallel  list all tasks (/parallel), start a new task (/parallel <prompt>), focus one (/parallel #id), /parallel
 stop #id, /parallel clear
   /watchers  list notify watchers, scheduled wake-ups, and agent-started tasks (/watchers stop <id|all>)
@@ -24,17 +22,19 @@ deployment can)
   /update    update Modulus and start this chat again on the new version, keeping the conversation
   /restart   start this chat again on the installed Modulus, keeping the conversation
   /quit      leave (or Ctrl+D)
+  /permissions mode ask | auto | allow: the same as /approvals
   /review    on its own: go through the last change hunk by hunk; with a number: lines of change from which the
 reviewer reads it (off: never) (REVIEW_LINES: a number; this chat)
   /tests     which tests a change runs (TEST_SCOPE: auto | related | full; this chat)
   /sandbox   run commands in the system's sandbox (SANDBOX: on | off; this chat)
-  /approvals how commands are approved (CODE_APPROVALS: ask | auto | allow; this chat)
   /merge     approve each change before it merges into your branch (MERGE_APPROVAL: ask | off; this chat)
   /web       reading web pages (WEB_FETCH: ask | allow | off; this chat)
   /add-dir   read and change files in a folder outside the workspace without asking (CODE_ADDED_DIRS: a folder to add;
 this chat)
+  /approvals how commands are approved (CODE_APPROVALS: ask | auto | allow; this chat)
+  shift+tab  the next of ask, auto, allow: how commands are approved
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 > █
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-enter sends · shift+enter newline · /help commands · ctrl+d quits
+auto mode · enter sends · shift+enter newline · /help commands · ctrl+d quits

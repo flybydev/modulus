@@ -38,7 +38,8 @@ from textual.widgets import RichLog, Static
 from modulus.core.resources.human import question_kind, question_summary
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
 from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
-from modulus.core.resources.runtime.terminal.activity import Activity
+from modulus.core.resources.runtime.terminal import settings_commands
+from modulus.core.resources.runtime.terminal.activity import Activity, hint_line
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
     CODE_STYLE,
@@ -944,6 +945,7 @@ class ModulusTerminalApp(App[bool]):
                     "tasks": tasks_snap,
                     "selected_task": chat._selected_task,
                     "focused_task": chat.tasks.focused,
+                    "mode": settings_commands.mode_text(chat),
                 },
             )
 
@@ -1059,7 +1061,7 @@ class ModulusTerminalApp(App[bool]):
         )
         for i, part in enumerate(chrome):
             if isinstance(part, Text) and "queues message" in part.plain:
-                chrome[i] = Text(idle_hint, style="dim")
+                chrome[i] = hint_line(idle_hint, meta.get("mode"))
                 notice = getattr(self, "_update_notice", None)
                 if notice:
                     chrome.insert(i, Text(notice, style="yellow"))
@@ -1121,9 +1123,10 @@ class ModulusTerminalApp(App[bool]):
             self._btw_layout = self._idle_activity.btw_layout
 
     def _input_changed_since_select(self) -> bool:
-        """Whether the draft changed since a selection in the input area began (then the selection goes)."""
+        """Whether the draft or the mode changed since a selection in the input area began (then the selection goes)."""
         with self.chat._input_lock:
-            now = (self.chat._draft, self.chat._cursor, len(self.chat._queued), self.chat.tasks.focused)
+            now = (self.chat._draft, self.chat._cursor, len(self.chat._queued), self.chat.tasks.focused,
+                   settings_commands.mode_text(self.chat))
         held = getattr(self, "_held_input", None)
         if held is None:
             self._held_input = now
@@ -1210,6 +1213,13 @@ class ModulusTerminalApp(App[bool]):
         if event.key == "pagedown":
             event.stop()
             self.query_one("#transcript", RichLog).scroll_page_down()
+            return
+
+        # The chat's next mode (the code agent's: how actions are approved), also while a reply runs or a question waits
+        if event.key == "shift+tab" and not isinstance(self.screen, DashboardScreen) \
+                and settings_commands.cycle_mode(self.chat):
+            event.stop()
+            self._refresh_bottom()
             return
 
         # Word moves (Ctrl+arrows; Option+arrows switch tasks), Shift selection and readline's kill keys in the draft

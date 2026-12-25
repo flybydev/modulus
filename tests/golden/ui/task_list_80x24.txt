@@ -15,8 +15,8 @@
 ────────────────────────────────────────────────────────────────────────────────
 > █
 ────────────────────────────────────────────────────────────────────────────────
-enter sends · shift+enter newline · alt+←/→ switch task · ↓ tasks · /help
-commands · ctrl+d quits
+auto mode · enter sends · shift+enter newline · alt+←/→ switch task · ↓ tasks ·
+/help commands · ctrl+d quits
   tasks:
     ● #1 [running 42s · Running pytest] implement parser [focused]
     ✓ #2 [done 18s] fix lint

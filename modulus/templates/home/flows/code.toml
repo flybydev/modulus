@@ -21,10 +21,25 @@ next = ["coding"]
 review = { var = "REVIEW_LINES", number = true, off = "0", help = "on its own: go through the last change hunk by hunk; with a number: lines of change from which the reviewer reads it (off: never)" }
 tests = { var = "TEST_SCOPE", values = ["auto", "related", "full"], help = "which tests a change runs" }
 sandbox = { var = "SANDBOX", values = ["on", "off"], help = "run commands in the system's sandbox" }
-approvals = { var = "CODE_APPROVALS", values = ["ask", "auto", "allow"], help = "how commands are approved" }
 merge = { var = "MERGE_APPROVAL", values = ["ask", "off"], help = "approve each change before it merges into your branch" }
 web = { var = "WEB_FETCH", values = ["ask", "allow", "off"], help = "reading web pages" }
 add-dir = { var = "CODE_ADDED_DIRS", folders = true, help = "read and change files in a folder outside the workspace without asking" }
+
+# The approval mode: /permissions mode as well as /approvals, shown in the status line, and cycled with shift+tab.
+# `env` and `reads_as` say how approval_mode (functions/code_tools/permissions.py) reads it
+[node.chat.settings.approvals]
+var = "CODE_APPROVALS"
+values = ["ask", "auto", "allow"]
+help = "how commands are approved"
+command = "permissions mode"
+status = "{value} mode"
+env = true
+reads_as = { "" = "auto", classifier = "auto", "*" = "ask" }
+
+[node.chat.settings.approvals.describe]
+ask = "you're asked about each action that needs approval"
+auto = "a cheap model lets through what you asked for and ordinary work; you're asked about the rest"
+allow = "ordinary actions in the workspace run without asking; destructive ones still ask"
 
 # What /effort low and /effort high set besides the models' effort and compact_at
 [node.chat.effort]

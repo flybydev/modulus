@@ -34,4 +34,6 @@ Set `CODE_APPROVALS` in your project's `[vars]` (or environment) to control how 
 - `"ask"`: ask the person running the session about each (or decline when no one can answer).
 - `"allow"`: run ordinary commands without asking. `SANDBOX` still applies when set, and secret files, dangerous commands and destructive ones still ask.
 
+In a terminal chat with the code agent's own flow, `/permissions mode ask`, `auto` or `allow` changes it for the chat, Shift+Tab goes to the next mode, and the line under the prompt shows the current one.
+
 Applications whose end users can answer questions should set `"allow"`, so ordinary commands don't turn into questions for them.

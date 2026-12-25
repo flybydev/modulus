@@ -17,8 +17,8 @@
 ────────────────────────────────────────────────────────────────────────────────
 > █
 ────────────────────────────────────────────────────────────────────────────────
-enter sends · shift+enter newline · alt+←/→ switch task · ↓ tasks · /help
-commands · ctrl+d quits
+auto mode · enter sends · shift+enter newline · alt+←/→ switch task · ↓ tasks ·
+/help commands · ctrl+d quits
   tasks:
     ○ #1 [idle] implement feature [focused]
     ○ #2 [idle] review diff

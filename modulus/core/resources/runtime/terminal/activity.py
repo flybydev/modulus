@@ -60,6 +60,11 @@ class StatusReports(Protocol):
 InputBox = Callable[[], "tuple[str, list[str], *tuple[Any, ...]]"]
 
 
+def hint_line(hint: str, mode: str | None) -> Text:
+    """The line under the input box: the chat's mode, when its flow declares one, then the keys that apply."""
+    return Text.assemble((mode, "bold"), (f" · {hint.strip()}", "dim")) if mode else Text(hint, style="dim")
+
+
 class Activity:
     """
     Prints a request's progress events (see Flow.run) as they arrive, and renders the status line
@@ -607,7 +612,9 @@ class Activity:
             hint = "  enter queues message · alt+←/→ switch task · ↓ tasks · ctrl+o sends now · ctrl+c stops"
         else:
             hint = "  enter queues message · ctrl+o sends now · ctrl+c stops reply"
-        parts.append(Text(clip(hint, max(self.console.width, 10)), style="dim"))
+        mode = meta.get("mode")
+        room = max(self.console.width - (len(mode) + 3 if mode else 0), 10)
+        parts.append(hint_line(clip(hint, room), mode))
         if tasks:
             parts.append(Text("  tasks:", style="dim"))
             sel_pos = next((i for i, t in enumerate(tasks) if t.get("id") == selected_task), None)

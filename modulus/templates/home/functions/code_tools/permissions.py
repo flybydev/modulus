@@ -110,7 +110,9 @@ class Verdict:
 # ---------------------------------------------------------------------------
 
 def _setting(name: str) -> str:
-    return (os.environ.get(name) or state._var(name) or "").strip().lower()
+    from modulus.core import settings
+    # What the person changed in the chat wins over the environment it was started with
+    return (settings.var(name) or os.environ.get(name) or state._var(name) or "").strip().lower()
 
 
 def approval_mode() -> Literal["ask", "auto", "allow"]:

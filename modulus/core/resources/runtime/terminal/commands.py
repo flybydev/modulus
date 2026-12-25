@@ -78,7 +78,7 @@ class CommandsMixin(ChatHost):
                 return False
             if command == "/help":
                 for name, what in [*HELP, *settings_commands.help_rows(self)]:
-                    self.console.print(Text.assemble(("  " + name.ljust(11), "bold"), (what, "dim")))
+                    self.console.print(Text.assemble((f"  {name:<10} ", "bold"), (what, "dim")))
             elif command == "/new":
                 from modulus.core.sessions import record_session
                 new_sid = secrets.token_hex(6)

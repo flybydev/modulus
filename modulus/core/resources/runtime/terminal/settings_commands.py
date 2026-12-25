@@ -10,8 +10,12 @@ node: the code agent's /review, /tests, /sandbox ...). /settings lists them.
 Each one without a value shows the current one; `default` puts the file's value back. Changes go to
 modulus.core.settings, and the flow is rebuilt at once so the next request uses them; [vars] that tools read as
 they run (the code agent's) apply mid-request too.
+
+One setting can be the chat's mode (`status`, see flow_commands): the status line shows it and shift+tab cycles it.
 """
 
+import os
+import threading
 from typing import Any
 
 from rich.text import Text
@@ -42,13 +46,22 @@ def flow_commands(chat: Any) -> dict[str, dict[str, Any]]:
     """
     The setting commands the flow declares on its chat node, by command: `settings = {review = {var =
     "REVIEW_LINES", number = true, off = "0", help = "..."}, tests = {var = "TEST_SCOPE", values = [...]}}`.
+
+    A setting with `values` can also have `describe` (a line on each value), `command = "permissions mode"` (a command
+    and subcommand it answers to as well), `status = "{value} mode"` (it's the chat's mode: how the status line shows
+    it), `env = true` (its tools read the environment before the file), and `reads_as` (what its tools take other
+    values for: "" when unset, "*" for any other).
     """
     declared = _chat_node(chat).get("settings")
     commands: dict[str, dict[str, Any]] = {}
+    longer: dict[str, dict[str, Any]] = {}
     for name, spec in (declared.items() if isinstance(declared, dict) else []):
         if isinstance(spec, dict) and isinstance(spec.get("var"), str) and f"/{name}" not in COMMANDS:
             commands[f"/{name}"] = spec
-    return commands
+            words = str(spec.get("command") or "").lower().split()
+            if len(words) == 2 and f"/{words[0]}" not in COMMANDS:
+                longer[f"/{words[0]}"] = {**spec, "subcommand": words[1], "short": f"/{name}"}
+    return {**longer, **commands}
 
 
 def help_rows(chat: Any) -> list[tuple[str, str]]:
@@ -57,7 +70,13 @@ def help_rows(chat: Any) -> list[tuple[str, str]]:
     for command, spec in flow_commands(chat).items():
         allowed = " | ".join(spec.get("values") or []) or (
             "a number" if spec.get("number") else "a folder to add" if spec.get("folders") else "a value")
+        if spec.get("subcommand"):
+            rows.append((command, f"{spec['subcommand']} {allowed}: the same as {spec['short']}"))
+            continue
         rows.append((command, f"{spec.get('help') or spec['var']} ({spec['var']}: {allowed}; this chat)"))
+    mode = _mode_setting(chat)
+    if mode is not None:
+        rows.append(("shift+tab", f"the next of {', '.join(mode['values'])}: {mode.get('help') or mode['var']}"))
     return rows
 
 
@@ -145,15 +164,81 @@ def _effort(chat: Any, args: list[str]) -> None:
             chat.console.print(Text(f"  {', '.join(parts)}", style="dim"))
 
 
+def _value(chat: Any, spec: dict[str, Any]) -> str | None:
+    """What a flow's setting is now, as the tools that read it take it (its `env` and `reads_as`)."""
+    name = spec["var"]
+    value = settings.var(name) or (os.environ.get(name) if spec.get("env") else None) or _var_value(chat, name)
+    reads_as = spec.get("reads_as")
+    if not isinstance(reads_as, dict):
+        return value
+    value = (value or "").strip().lower()
+    return value if value in spec.get("values", []) else reads_as.get(value, reads_as.get("*", value))
+
+
+def _mode_setting(chat: Any) -> dict[str, Any] | None:
+    """The setting the flow declares as the chat's mode (`status`), or None."""
+    return next((spec for spec in flow_commands(chat).values()
+                 if isinstance(spec.get("status"), str) and spec.get("values")), None)
+
+
+def _mode_text(chat: Any, spec: dict[str, Any]) -> str:
+    return spec["status"].replace("{value}", _value(chat, spec) or "(not set)")
+
+
+def mode_text(chat: Any) -> str | None:
+    """The chat's mode for the status line (`auto mode`), or None for a flow that doesn't declare one."""
+    spec = _mode_setting(chat)
+    return None if spec is None else _mode_text(chat, spec)
+
+
+def cycle_mode(chat: Any) -> bool:
+    """Go to the chat's next mode. False for a flow that doesn't declare one."""
+    spec = _mode_setting(chat)
+    if spec is None:
+        return False
+    values = [str(v) for v in spec["values"]]
+    now = _value(chat, spec)
+    settings.set_var(spec["var"], values[(values.index(now) + 1) % len(values)] if now in values else values[0])
+    _done(chat, _mode_text(chat, spec), live=True)
+    # Tools read the new value from here on; the rebuild, for what's built from it, mustn't hold up the keyboard
+    threading.Thread(target=_rebuild, args=(chat,), name="modulus-apply-mode", daemon=True).start()
+    return True
+
+
+def _show_values(chat: Any, command: str, spec: dict[str, Any]) -> None:
+    """A setting's value now, and a line on each value it takes."""
+    from rich.padding import Padding
+    from rich.table import Table
+
+    now = _value(chat, spec)
+    keys = "; shift+tab cycles them" if spec.get("status") else ""
+    chat.console.print(Text.assemble((f"  {spec.get('help') or spec['var']}: ", "dim"), (now or "(not set)", "bold"),
+                                     (f"  ({spec['var']}; {command} <value> or default{keys})", "dim")))
+    grid = Table.grid(padding=(0, 2))
+    grid.add_column(no_wrap=True)
+    grid.add_column(style="dim")
+    for value in map(str, spec["values"]):
+        grid.add_row(Text(value, style="bold" if value == now else ""), str(spec["describe"].get(value, "")))
+    chat.console.print(Padding(grid, (0, 0, 0, 4)))
+
+
 def _var_command(chat: Any, command: str, args: list[str]) -> None:
     spec = flow_commands(chat)[command]
     name, allowed = spec["var"], [str(v) for v in spec.get("values") or []]
     what = spec.get("help") or name
+    subcommand = spec.get("subcommand")
+    if subcommand:
+        if args and args[0].lower() != subcommand:
+            raise ValueError(f"{command} takes {subcommand}: {command} {subcommand} {' | '.join(allowed)}")
+        command, args = f"{command} {subcommand}", args[1:]
     if spec.get("folders"):
         _folders_command(chat, command, name, " ".join(args).strip("'\""))
         return
+    if not args and allowed and isinstance(spec.get("describe"), dict):
+        _show_values(chat, command, spec)
+        return
     if not args:
-        chat.console.print(Text.assemble((f"  {what}: ", "dim"), (_var_value(chat, name) or "(not set)", "bold"),
+        chat.console.print(Text.assemble((f"  {what}: ", "dim"), (_value(chat, spec) or "(not set)", "bold"),
                                          (f"  ({name}; " + (" | ".join(allowed) if allowed else "a number")
                                           + " | default)", "dim")))
         return
@@ -170,12 +255,11 @@ def _var_command(chat: Any, command: str, args: list[str]) -> None:
             raise ValueError(f"{command} takes {', '.join(allowed)} or default")
         settings.set_var(name, word)
     if _rebuild(chat):
-        _done(chat, f"{name} = {_var_value(chat, name) or '(not set)'}", live=True)
+        _done(chat, f"{name} = {_value(chat, spec) or '(not set)'}", live=True)
 
 
 def _folders_command(chat: Any, command: str, name: str, given: str) -> None:
     """A setting that lists folders (`folders = true`): each use adds one, and without one it lists them."""
-    import os
     from pathlib import Path
 
     listed = [f for f in (settings.var(name) or "").split(os.pathsep) if f]
@@ -308,7 +392,9 @@ def show(chat: Any) -> None:
     for command, (param, what) in AGENT_COMMANDS.items():
         grid.add_row(command, _agent_values(chat, param), what)
     for command, spec in flow_commands(chat).items():
-        grid.add_row(command, _var_value(chat, spec["var"]) or "(not set)",
+        if spec.get("subcommand"):
+            continue     # the same setting as its short command
+        grid.add_row(command, _value(chat, spec) or "(not set)",
                      f"{spec.get('help') or spec['var']} ({spec['var']})")
     out = chat.console
     out.print(Padding(grid, (0, 0, 0, 2)))

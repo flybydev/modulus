@@ -664,6 +664,11 @@ _KEY_BINDING_CONTRACTS: list[dict[str, str]] = [
         "test": "tests/test_ui_contract.py::test_ui_contract_btw_panel_long",
     },
     {
+        "binding": "shift+tab (the next mode, in a flow that declares one)",
+        "handler": "ModulusTerminalApp.on_key",
+        "test": "tests/test_textual_ui.py::test_shift_tab_cycles_the_approval_mode_idle_and_leaves_the_draft",
+    },
+    {
         "binding": "mouse_scroll",
         "handler": "ModulusTerminalApp.on_mouse_scroll_up / on_mouse_scroll_down",
         "test": "tests/test_ui_contract.py::test_key_binding_behaviors",

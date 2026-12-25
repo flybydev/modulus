@@ -5,7 +5,7 @@
 ────────────────────────────────────────────────────────────────────────────────
 > █
 ────────────────────────────────────────────────────────────────────────────────
-enter sends · shift+enter newline · /help commands · ctrl+d quits
+auto mode · enter sends · shift+enter newline · /help commands · ctrl+d quits
 ╭───────────────────────────  list the numbers (0s) ───────────────────────────╮
 │ line 6                                                                       │
 │ line 7                                                                       │

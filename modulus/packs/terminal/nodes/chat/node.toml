@@ -36,7 +36,7 @@ hint = "A function /review calls with a unified diff of hunks (from /diff) to ta
 [[field]]
 key = "settings"
 kind = "dict"
-hint = "Setting commands for the chat: {review = {var = \"REVIEW_LINES\", number = true, help = \"...\"}} adds /review"
+hint = "Setting commands for the chat: {review = {var = \"REVIEW_LINES\", number = true, help = \"...\"}} adds /review. One with values and status = \"{value} mode\" shows in the status line, and shift+tab cycles it"
 
 [[field]]
 key = "effort"

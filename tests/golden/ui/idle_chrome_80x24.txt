@@ -21,4 +21,4 @@
 ────────────────────────────────────────────────────────────────────────────────
 > █
 ────────────────────────────────────────────────────────────────────────────────
-enter sends · shift+enter newline · /help commands · ctrl+d quits
+auto mode · enter sends · shift+enter newline · /help commands · ctrl+d quits
