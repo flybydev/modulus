@@ -448,6 +448,28 @@ RISKY = {"pkg/more.py": "def g():\n    return 2\n",
          "pkg/__pycache__/more.cpython-312.pyc": b"\x00\x01"}
 
 
+def test_work_a_stopped_run_committed_as_leftovers_is_merged_with_the_commit_steps_message(gated, repo):
+    from modulus.core.worktree import LEFTOVER_MESSAGE
+
+    def stopped_then_resumed():
+        # The run stopped after its change, and its worktree committed the leftover work as it closed
+        _write_in_worktree({"pkg/more.py": "def g():\n    return 2\n"})
+        root = Path(WORKSPACE_OVERRIDE.get() or "")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", f"{LEFTOVER_MESSAGE} abc123")
+        return "Added g"
+
+    script, agents = gated
+    result = script(code=[stopped_then_resumed],
+                    code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
+                    code_commit=["Add g, which returns 2"]).run("@task add g", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 2\n", result.output
+    log = _git(repo, "log", "--format=%s", "-3")
+    assert "Add g, which returns 2" in log and LEFTOVER_MESSAGE not in log, log
+    # Checked and committed once: putting the work back in the working tree didn't send it round again
+    assert len(agents["code_commit"].llm.messages) == 1
+
+
 def test_risky_new_files_are_left_out_of_the_commit_but_not_lost(gated, repo):
     script, _ = gated
     result = script(code=[lambda: _write_in_worktree(RISKY)],

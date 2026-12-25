@@ -20,6 +20,9 @@ from pathlib import Path
 
 # The message of the commit that carries the person's uncommitted files into a flow's worktree
 SNAPSHOT_MESSAGE = "modulus worktree snapshot"
+# The subject of the commit a stopped or failed run's leftover work gets when its worktree closes; the merge step
+# folds these back into its own commit, with the real message, when the run is resumed
+LEFTOVER_MESSAGE = "modulus: uncommitted work from run"
 
 # A flow worktree nothing has touched for this long, with nothing uncommitted, is removed when the next flow starts:
 # a paused or failed run keeps its branch and record, and a resume makes the worktree again from the branch (seconds)
@@ -655,7 +658,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         )
         if status.returncode == 0 and status.stdout.strip():
             run_id = checkpoint.record.id if checkpoint is not None else "unknown"
-            if _commit_leftovers(wt_dir, branch, f"modulus: uncommitted work from run {run_id}") is None:
+            if _commit_leftovers(wt_dir, branch, f"{LEFTOVER_MESSAGE} {run_id}") is None:
                 preserved = True
                 print(
                     f"[modulus] warning: preserved uncommitted work on branch {branch}",

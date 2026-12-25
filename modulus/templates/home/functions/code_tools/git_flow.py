@@ -1264,6 +1264,11 @@ def _check(text: str, ctx) -> str:
         _step_stopped.pop("now", None)
     if ctx is not None and hasattr(ctx, "log"):
         _step_log["now"] = ctx.log
+    # A resumed run's leftover work, committed when its worktree closed, is part of the change: back in the working
+    # tree it is checked as changed (a clean tree would look like nothing changed) and committed with a real message
+    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH
+    if ORIGIN_BRANCH.get():
+        _unfold_leftovers(ORIGIN_BASE.get() or ORIGIN_BRANCH.get())
     before = _baseline.get(root, {})
     state = _tree_state()
     changed = _run(["git", "status", "--porcelain"], 30)[1].splitlines() if state else []
@@ -1543,13 +1548,15 @@ def prepare_commit(text: str, ctx) -> str:
     Flow step: gather context for `code_commit` when there is uncommitted work to commit before merge.
     Returns JSON with `needed: false` when there is nothing uncommitted, so the flow skips the agent.
     """
-    from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE
+    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
     orig_ws = ORIGIN_WORKSPACE.get()
     orig_br = ORIGIN_BRANCH.get()
     if not orig_ws or not orig_br or not _is_git():
         return json.dumps({"needed": False})
 
+    # Work a stopped run's worktree committed as leftovers is this change's too: it gets a real message
+    _unfold_leftovers(ORIGIN_BASE.get() or orig_br)
     status = _run(["git", "status", "--porcelain"], 30)[1].strip()
     if not status:
         return json.dumps({"needed": False})
@@ -1593,6 +1600,25 @@ def prepare_commit(text: str, ctx) -> str:
     return json.dumps(payload)
 
 
+def _unfold_leftovers(base: str) -> int:
+    """
+    Undo the commits a stopped run's worktree made of its leftover work (LEFTOVER_MESSAGE) at the branch's tip,
+    keeping their changes, so this merge commits them with the commit step's message: a run stopped during its
+    merge and resumed would otherwise merge them as "modulus: uncommitted work from run ...". Returns how many.
+    """
+    from modulus.core.worktree import LEFTOVER_MESSAGE
+
+    undone = 0
+    while True:
+        ahead = _run(["git", "rev-list", "--count", f"{base}..HEAD"], 10)[1].strip()
+        subject = _run(["git", "log", "-1", "--format=%s"], 10)[1].strip()
+        if not (ahead.isdigit() and int(ahead) > 0 and subject.startswith(LEFTOVER_MESSAGE)):
+            return undone
+        if _run(["git", "reset", "-q", "--soft", "HEAD~1"], 30)[0] != 0:
+            return undone
+        undone += 1
+
+
 def merge(text: str, ctx) -> str:
     """
     Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
@@ -1619,9 +1645,10 @@ def merge(text: str, ctx) -> str:
         return json.dumps({"verdict": "nothing", "answer": answer})
 
     root = workspace()
-    status = _run(["git", "status", "--porcelain"], 30)[1].strip()
     # Started from a snapshot of the person's uncommitted files: the snapshot isn't the change
     base = ORIGIN_BASE.get()
+    _unfold_leftovers(base or orig_br)
+    status = _run(["git", "status", "--porcelain"], 30)[1].strip()
     ahead_out = _run(["git", "rev-list", "--count", f"{base or orig_br}..HEAD"], 10)[1].strip()
     has_commits = ahead_out.isdigit() and int(ahead_out) > 0
     if not status and not has_commits:
