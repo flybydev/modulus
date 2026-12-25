@@ -1128,6 +1128,12 @@ class Agent:
                 self.last_warnings.append(text)
                 emit({"event": "warning", "text": text})
 
+        # Images the person attached that this model can't take are left out of what it's sent (see
+        # LLM.without_unsupported_images): say so where the person sees it, instead of only on stderr
+        if self.last_images and not self.llm.accepts_images():
+            warn(f"{self.llm.get_model()} can't take images, so the {len(self.last_images)} attached image(s) were "
+                 "left out: use a profile whose model reads images")
+
         stall_cancel = threading.Event()
         effective_cancel = (
             _CombinedEvent(self.cancel, stall_cancel)

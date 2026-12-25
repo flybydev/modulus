@@ -34,7 +34,12 @@ if args == ["auth", "status"]:
 log = os.environ["FAKE_CLAUDE_LOG"]
 runs = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
 steps = json.load(open(os.environ["FAKE_CLAUDE_STEPS"]))[len(runs)]
-entry = {"args": args, "prompt": sys.stdin.read(), "results": []}
+raw = sys.stdin.read()
+entry = {"args": args, "prompt": raw, "results": [], "images": 0}
+if "--input-format" in args:
+    content = json.loads(raw.splitlines()[0])["message"]["content"]
+    entry["images"] = sum(1 for b in content if b["type"] == "image")
+    entry["prompt"] = "".join(b.get("text", "") for b in content if b["type"] == "text")
 # Sessions are kept by the folder they ran in, as Claude Code does; a resumed one goes on under a new id when forked
 known = open("sessions").read().split() if os.path.exists("sessions") else []
 if "--resume" in args:
@@ -86,6 +91,7 @@ for n, step in enumerate(steps):
         [t.start() for t in threads]
         [t.join() for t in threads]
         entry["results"].append([r["content"][0]["text"] for r in results])
+        entry.setdefault("result_images", []).append(sum(1 for r in results for c in r["content"] if c["type"] == "image"))
     else:
         emit({"type": "assistant", "message": {"id": f"m{n}", "model": model,
                                                "content": [{"type": "text", "text": step["answer"]}], "usage": usage}})
@@ -423,3 +429,43 @@ def test_only_the_part_of_the_system_prompt_that_stays_the_same_is_claude_codes_
     # What changes goes with the request, before it
     assert one["prompt"].startswith("Branch: a, 1 file changed") and one["prompt"].endswith("first")
     assert two["prompt"].startswith("Branch: a, 2 files changed") and two["prompt"].endswith("second")
+
+
+def test_an_image_the_person_attaches_reaches_claude_code_with_the_message(fake_claude):
+    from modulus.core.resources.llm.messages import Image
+
+    llm, runs = fake_claude([{"answer": "a red square"}])
+    picture = Image("image/png", b"\x89PNG fake", "shot.png")
+    assert llm.accepts_images()
+    llm.chat([Message(role="user", content="what do you see", images=[picture])])
+    [run] = runs()
+    assert run["images"] == 1 and run["prompt"].endswith("what do you see")
+    assert run["args"][run["args"].index("--input-format") + 1] == "stream-json"
+
+
+def test_a_tools_images_go_back_to_claude_code_as_mcp_image_content(fake_claude):
+    from modulus.core.resources.llm.messages import Image, ToolOutput
+
+    llm, runs = fake_claude([{"call": [{"name": "shot", "arguments": {}}]}, {"answer": "seen"}])
+
+    def shot() -> str:
+        """Take a screenshot."""
+        return ToolOutput("the page", images=[Image("image/png", b"\x89PNG fake")])
+    assert Agent("a", llm, tools={"shot": Function("shot", shot)}).message("look") == "seen"
+    assert runs()[0]["result_images"] == [1]
+
+
+def test_images_a_model_cant_take_are_said_to_be_left_out_in_the_chat():
+    from modulus.core.resources.attachments import with_images
+    from modulus.core.resources.llm.messages import Image
+    from tests.fakes import ScriptedLLM
+
+    class TextOnly(ScriptedLLM):
+        def accepts_images(self):
+            return False
+    events = []
+    agent = Agent("a", TextOnly("ok"))
+    agent.on_event = events.append
+    with with_images([Image("image/png", b"\x89PNG fake")]):
+        agent.message("what is this")
+    assert any(e.get("event") == "warning" and "can't take images" in e.get("text", "") for e in events)

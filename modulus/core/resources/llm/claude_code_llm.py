@@ -42,7 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from modulus.core.resources.llm.llm import LLM, ToolSpec
-from modulus.core.resources.llm.messages import LLMResponse, Message, ToolCall, split_system
+from modulus.core.resources.llm.messages import Image, LLMResponse, Message, ToolCall, split_system
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 
 MCP_NAME = "modulus"
@@ -110,11 +110,11 @@ class _Request:
             self.waiting[call_id] = (threading.Event(), [])
             return self.waiting[call_id]
 
-    def answer(self, call_id: str, text: str, is_error: bool) -> None:
+    def answer(self, call_id: str, text: str, is_error: bool, images: list[Image] | None = None) -> None:
         with self.lock:
             held = self.waiting.get(call_id)
         if held is not None:
-            held[1][:] = [text, is_error]
+            held[1][:] = [text, is_error, list(images or [])]
             held[0].set()
 
     def holds(self, call_ids: list[str]) -> bool:
@@ -240,8 +240,11 @@ class _Server:
             answered.wait()
             with request.lock:
                 request.waiting.pop(call_id, None)
-            text, is_error = (box + ["", False])[:2] if box else ("", False)
-            return {"result": {"content": [{"type": "text", "text": _fit(str(text))}], "isError": bool(is_error)}}
+            text, is_error, images = (box + ["", False, []])[:3] if box else ("", False, [])
+            # A tool's images (read_file of a screenshot) go to the model with its text, as MCP image content
+            content = [{"type": "text", "text": _fit(str(text))}] + [
+                {"type": "image", "data": i.base64(), "mimeType": i.media_type} for i in images]
+            return {"result": {"content": content, "isError": bool(is_error)}}
         if method == "ping":
             return {"result": {}}
         return {"error": {"code": -32601, "message": f"unknown method {method}"}}
@@ -291,7 +294,7 @@ class ClaudeCodeLLM(LLM):
         return self.model
 
     def accepts_images(self) -> bool:
-        return False
+        return True
 
     def chat(self, messages: list[Message], system: str | None = None, tools: list[ToolSpec] | None = None,
              on_delta: Callable[[str, str], None] | None = None, timeout: float | None = None,
@@ -304,20 +307,21 @@ class ClaudeCodeLLM(LLM):
             request.touched = time.monotonic()
             request.owner = threading.current_thread()
             for result in last.tool_results or []:
-                request.answer(result.tool_call_id, result.content, result.is_error)
+                request.answer(result.tool_call_id, result.content, result.is_error, result.images)
         else:
             session, since = _resumable(messages, self.model)
             # The person's message came in with the tool results: the request that waits for them is replaced
             replaced = server.holding([r.tool_call_id for m in since for r in m.tool_results or []])
             if replaced is not None:
                 server.finish(replaced)
-            request = self._start(server, _since(since) if session else _prompt(messages), system, tools or [], session)
+            request = self._start(server, _since(since) if session else _prompt(messages), system, tools or [], session,
+                                  _new_images(since, every=True) if session else _new_images(messages))
         try:
             try:
                 return self._next(server, request, on_delta, timeout, cancel)
             except _ResumeFailed:
                 server.finish(request)
-                request = self._start(server, _prompt(messages), system, tools or [])
+                request = self._start(server, _prompt(messages), system, tools or [], images=_new_images(messages))
                 return self._next(server, request, on_delta, timeout, cancel)
         except BaseException:
             # Failed, stopped or timed out: nothing will call back for this request
@@ -325,19 +329,19 @@ class ClaudeCodeLLM(LLM):
             raise
 
     def _start(self, server: _Server, prompt: str, system: str | None, tools: list[ToolSpec],
-               session: str | None = None) -> _Request:
-        """Run Claude Code on `prompt`, carrying on from `session` when there is one."""
+               session: str | None = None, images: list[Image] | None = None) -> _Request:
+        """Run Claude Code on `prompt` and the person's `images`, carrying on from `session` when there is one."""
         request = _Request(secrets.token_hex(12), tools)
         server.add(request)
         try:
-            self._launch(server, request, prompt, system, session)
+            self._launch(server, request, prompt, system, session, images or [])
         except BaseException:
             server.finish(request)
             raise
         return request
 
     def _launch(self, server: _Server, request: _Request, prompt: str, system: str | None,
-                session: str | None) -> None:
+                session: str | None, images: list[Image]) -> None:
         config = {"mcpServers": {MCP_NAME: {"type": "http", "url": server.url(request.token)}}}
         config_path = os.path.join(request.workdir, "mcp.json")
         with open(config_path, "w", encoding="utf-8") as f:
@@ -364,6 +368,12 @@ class ClaudeCodeLLM(LLM):
             prompt = f"{dynamic.strip()}\n\n{prompt}"
         if self.params.get("effort"):
             args += ["--effort", str(self.params["effort"])]
+        if images:
+            # Images go as content blocks of a message in Claude Code's stream-json input: plain text can't carry them
+            args += ["--input-format", "stream-json"]
+            content = [{"type": "image", "source": {"type": "base64", "media_type": i.media_type, "data": i.base64()}}
+                       for i in images] + [{"type": "text", "text": prompt}]
+            prompt = json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
         env = {**os.environ, "MCP_TOOL_TIMEOUT": str(TOOL_TIMEOUT_MS)}
         request.process = subprocess.Popen(args, cwd=_session_folder(self.model), env=env, stdin=subprocess.PIPE,
                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -507,6 +517,15 @@ def _session_folder(model: str) -> str:
     os.makedirs(os.path.dirname(folder), mode=0o700, exist_ok=True)
     os.makedirs(folder, mode=0o700, exist_ok=True)
     return folder
+
+
+def _new_images(messages: list[Message], every: bool = False) -> list[Image]:
+    """
+    The images the person attached that go with this request: those of the newest message, or with `every`, of each
+    message given (what a resumed session hasn't seen). Earlier ones in a transcript are left out.
+    """
+    users = [m for m in messages if m.role == "user"]
+    return [i for m in (users if every else users[-1:]) for i in (m.images or [])]
 
 
 def _resumable(messages: list[Message], model: str) -> tuple[str | None, list[Message]]:
