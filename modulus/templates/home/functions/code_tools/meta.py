@@ -37,6 +37,8 @@ TODO_LINE = re.compile(r"^\s*\[( |>|x|X)\]\s*(.+)$")
           "\"[>] \" in progress (one at a time), or \"[x] \" done. Use it for work with 3 or more steps, and "
           "keep it current as you go.")
 def todo_write(items: Annotated[list[str], "Every item, like \"[x] Read the parser\", \"[>] Add the check\", \"[ ] Run the tests\""]) -> str:
+    from modulus.core.resources.agent import report_current_step
+
     parsed = []
     for item in items:
         match = TODO_LINE.match(item)
@@ -48,6 +50,7 @@ def todo_write(items: Annotated[list[str], "Every item, like \"[x] Read the pars
     save_todos(workspace(), [f"[{mark}] {text}" for mark, text in parsed])
     done = sum(1 for mark, _ in parsed if mark == "x")
     now = next((text for mark, text in parsed if mark == ">"), None)
+    report_current_step(now)
     head = f"{done}/{len(parsed)} done" + (f" · now: {now}" if now else "")
     return head + "\n" + "\n".join(_todos[workspace()])
 

@@ -112,6 +112,13 @@ def clip(text: str, width: int) -> str:
     return clean if len(clean) <= width else clean[: width - 1] + "…"
 
 
+def clip_cells(text: str, width: int) -> str:
+    """Like clip, by the columns the text takes on screen (Chinese or Japanese characters take two)."""
+    line = Text(" ".join(text.split()))
+    line.truncate(max(width, 0), overflow="ellipsis")
+    return line.plain
+
+
 _LIVE_INLINE_RE = re.compile(r"\*\*([^\n*]+?)\*\*|`([^\n`]+?)`")
 
 

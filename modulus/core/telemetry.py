@@ -165,6 +165,7 @@ class RunTrace:
         elif kind == "tool":
             span = self._span(f"execute_tool {event.get('name')}", self._node(event), INTERNAL, {
                 "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": event.get("name") or "",
+                **self._content("modulus.tool.purpose", event.get("purpose")),
                 **self._content("modulus.tool.arguments", json.dumps(event.get("arguments"), default=str))})
             self.tools.setdefault(key + (event.get("name"),), []).append(span)
         elif kind == "tool_done":

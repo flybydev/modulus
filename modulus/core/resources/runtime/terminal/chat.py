@@ -965,7 +965,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             kind = ev.get("event")
             if kind == "tool":
                 name = ev.get("name") or ev.get("tool") or "tool"
-                task.doing = f"running {name}"
+                task.doing = ev.get("purpose") or f"running {name}"
             elif kind == "delta" and ev.get("kind") == "thinking":
                 task.doing = "thinking"
             elif kind == "step":

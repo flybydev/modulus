@@ -1045,7 +1045,8 @@ class CommandsMixin(ChatHost):
             out.print(pad(Text("✻ " + clip(st["thinking"], 300), style="dim italic"), 2))
         for call in st.get("tool_calls") or []:
             out.print(pad(Text.assemble(("⏺ ", "red" if call.get("is_error") else "green"), (call["name"], "bold"),
-                                        f"({short_args(call.get('arguments'))})"), 2))
+                                        f"({short_args(call.get('arguments'))})",
+                                        (f"  {call['purpose']}" if call.get("purpose") else "", "dim")), 2))
             result = str(call.get("result") or "").strip().splitlines()
             shown = "\n".join(result[:6]) + (f"\n… +{len(result) - 6} lines" if len(result) > 6 else "")
             out.print(pad(Text("⎿  " + (shown or "(nothing)"), style="dim"), 4))

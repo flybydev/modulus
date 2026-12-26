@@ -43,6 +43,10 @@
           "properties": {
             "path": {
               "type": "string"
+            },
+            "purpose": {
+              "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+              "type": "string"
             }
           },
           "required": [
@@ -60,6 +64,10 @@
         "parameters": {
           "properties": {
             "pattern": {
+              "type": "string"
+            },
+            "purpose": {
+              "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
               "type": "string"
             }
           },

@@ -43,6 +43,7 @@ from modulus.core.resources.runtime.terminal.textual_app import (
     ModulusTerminalApp,
     _SelectableRichLog,
 )
+from modulus.core.resources.tool import with_purpose
 
 pytestmark = pytest.mark.slow
 
@@ -613,7 +614,8 @@ def _build_code_agent_tools(tmp_path: pathlib.Path, monkeypatch) -> list[dict[st
     code_agent = agents["code"]
     tools = []
     for tool in sorted(code_agent.tools.values(), key=lambda t: t.name):
-        spec = tool.spec()
+        # As the agent offers it to its model: with the purpose argument
+        spec = with_purpose(tool.spec())
         tools.append({
             "name": spec.name,
             "description": spec.description,

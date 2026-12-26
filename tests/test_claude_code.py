@@ -71,7 +71,9 @@ def emit(event):
 emit({"type": "system", "subtype": "init", "model": model, "session_id": session,
       "apiKeySource": os.environ["FAKE_CLAUDE_KEY_SOURCE"]})
 rpc("initialize", {"protocolVersion": "2025-06-18"})
-entry["tools"] = [t["name"] for t in rpc("tools/list", {})["result"]["tools"]]
+listed = rpc("tools/list", {})["result"]["tools"]
+entry["tools"] = [t["name"] for t in listed]
+entry["schemas"] = {t["name"]: t["inputSchema"] for t in listed}
 for n, step in enumerate(steps):
     usage = {"input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100, "output_tokens": 20}
     if "signin" in step:
@@ -154,6 +156,22 @@ def test_claude_code_runs_the_model_and_modulus_runs_the_tools(fake_claude):
     first, second = agent.last_turns
     assert first["input_tokens"] == 1110 and first["output_tokens"] == 20 and first["cached_input_tokens"] == 1000
     assert second["input_tokens"] == 1110
+
+
+def test_a_calls_purpose_is_offered_shown_and_kept_from_the_tool(fake_claude):
+    llm, runs = fake_claude([{"call": [{"name": "add", "arguments": {"a": 2, "b": 3, "purpose": "Add up the bill"}}]},
+                             {"call": [{"name": "add", "arguments": {"a": 5, "b": 1}}]}, {"answer": "6"}])
+    tool, ran = adder()
+    agent = Agent("a", llm, tools={"add": tool})
+    events = []
+    agent.on_event = events.append
+    assert agent.message("what is 2 + 3 + 1?") == "6"
+    assert ran == [(2, 3), (5, 1)] and runs()[0]["results"] == [["5"], ["6"]]
+    schema = runs()[0]["schemas"]["add"]
+    assert schema["properties"]["purpose"]["type"] == "string" and schema["required"] == ["a", "b"]
+    calls = [e for e in events if e["event"] == "tool"]
+    assert [c.get("purpose") for c in calls] == ["Add up the bill", None]
+    assert json.loads(calls[0]["arguments"]) == {"a": 2, "b": 3}
 
 
 def test_tool_calls_made_together_come_back_together(fake_claude):

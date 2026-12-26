@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
+from rich.cells import cell_len
 from rich.console import Console, Group
 from rich.markdown import Markdown
 from rich.padding import Padding
@@ -31,6 +32,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     _segments_to_text,
     append_log,
     clip,
+    clip_cells,
     diff_lines,
     duration,
     inline_markdown,
@@ -85,6 +87,8 @@ class Activity:
         # Not on screen (a log file): each step gets the time it started, to follow a long run
         self.timestamps = not console.is_terminal
         self.running: list[Running] = []
+        # The step of its plan each flow step's agent last reported, for when the flow comes back to it
+        self._current_steps: dict[tuple[Any, Any], str] = {}
         # The request's top-level steps so far, for the line of steps above the status: [name, "running" |
         # "done" | "error"]
         self.trail: list[list[str]] = []
@@ -182,7 +186,9 @@ class Activity:
                 if self.reports is not None and e.get("event") in ("step", "tool", "tool_done", "step_done"):
                     state = self.running[-1] if self.running else None
                     if state is not None:
-                        status_doing = f"{state.name} is calling {state.tool}" if state.tool else f"{state.name} is working"
+                        status_doing = (f"{state.name}: {state.purpose}" if state.tool and state.purpose else
+                                        f"{state.name} is calling {state.tool}" if state.tool else
+                                        f"{state.name} is working")
             finally:
                 self._pending_emits = prev_pending
         if pending:
@@ -201,7 +207,10 @@ class Activity:
         is_agent = bool(e.get("agent"))
         name = e.get("agent") or e.get("step")
         hidden = not is_agent and not e.get("subflow") and not self.show_steps
-        state = Running(e.get("flow"), e.get("step"), name, is_agent, depth, time.monotonic(), hidden=hidden)
+        state = Running(e.get("flow"), e.get("step"), name, is_agent, depth, time.monotonic(), hidden=hidden,
+                        # Only for a later round: another helper of the same tool starts on a task of its own
+                        current_step=self._current_steps.get((e.get("flow"), e.get("step")), "")
+                        if (e.get("round") or 1) > 1 else "")
         self.running.append(state)
         self.steps += 1
         if hidden:
@@ -253,6 +262,12 @@ class Activity:
         state = self._find(e)
         if state is not None:
             state.turn, state.max_turns, state.text = e.get("turn", 0), e.get("max", 0), ""
+            state.model_started = time.monotonic()
+
+    def _on_current_step(self, e):
+        state = self._find(e)
+        if state is not None:
+            state.current_step = self._current_steps[(state.flow, state.step)] = str(e.get("text") or "")
 
     def _on_usage_carried(self, e):
         # A resumed run's totals from before, shown on the line so it says what the whole run has cost; kept apart
@@ -289,17 +304,29 @@ class Activity:
     def _on_tool(self, e):
         state = self._find(e)
         depth = state.depth if state else e.get("depth", 0)
-        args = short_args(e.get("arguments", ""), max(20, self.console.width - (depth + 1) * 2 - len(str(e.get("name"))) - 6))
+        # Waiting for a background helper comes as a tool and a summary of its own (agent/helpers.py)
+        name = str(e.get("name") or e.get("tool"))
+        purpose = str(e.get("purpose") or e.get("summary") or "")
+        room = self.console.width - (depth + 1) * 2 - len(name)
+        args = short_args(e.get("arguments", ""), max(20, room - 6))
         if state is not None:
             self._thoughts(state)
-            state.tool, state.tool_args, state.tool_started, state.log = e.get("name"), args, time.monotonic(), None
-        self._print(depth + 1, ("⏺ ", TOOL), (str(e.get("name")), "bold"), ("(", "dim"), (args, ""), (")", "dim"))
+            state.tool, state.tool_args, state.tool_started, state.log = name, args, time.monotonic(), None
+            state.purpose = purpose
+        if not purpose:
+            self._print(depth + 1, ("⏺ ", TOOL), (name, "bold"), ("(", "dim"), (args, ""), (")", "dim"))
+            return
+        # The call itself after it, dim: its arguments only in what's left of the line
+        room -= cell_len(purpose) + 9
+        args = short_args(e.get("arguments", ""), room) if room >= 12 else ""
+        self._print(depth + 1, ("⏺ ", TOOL), (purpose, ""), (f"  {name}" + (f"({args})" if args else ""), "dim"))
 
     def _on_tool_done(self, e):
         state = self._find(e)
         depth = state.depth if state else e.get("depth", 0)
         if state is not None:
             state.tool, state.tool_args, state.tool_started, state.log = None, "", None, None
+            state.model_started = time.monotonic()
         result = str(e.get("result") or "").strip()
         lines = result.splitlines()
         if e.get("diff") and not e.get("is_error"):
@@ -430,7 +457,10 @@ class Activity:
         return line
 
     def _doing(self, state: Running | None) -> Text:
-        """What's happening now, in words, with how long it's been going on."""
+        """
+        What's happening now, in words, with how long it's been going on: `code is thinking  12s`, or with what it's
+        about when the agent said so, `code · Check the merge result · waiting for its model  14s`.
+        """
         now = time.monotonic()
         if self.stopping:
             return Text("Stopping", style=f"bold {ACCENT}")
@@ -438,24 +468,53 @@ class Activity:
             return Text("Working", style=f"bold {ACCENT}")
         # Each part with its own style: a Text made with a style passes it on to everything added after
         line = Text()
-        line.append(state.name, style=f"bold {ACCENT if state.is_agent else NODE}")
+        name = clip_cells(state.name, max(self.console.width // 3 - 3, 4))
+        line.append(name, style=f"bold {ACCENT if state.is_agent else NODE}")
+        about = [state.current_step or state.purpose]
+        doing, since = "", None
         if state.tool:
-            line.append(" is running ", style=ACCENT)
-            line.append(state.tool, style=f"bold {TOOL}")
-            if state.tool_args:
-                line.append(f" {clip(state.tool_args, 40)}")
-            line.append(f"  {duration(now - (state.tool_started or now))}", style="dim")
+            since = state.tool_started or now
+            about = [state.current_step, state.purpose]
+            doing = "" if state.purpose else "running"
         elif not state.is_agent:
-            line.append(" is running", style=ACCENT)
-            line.append(f"  {duration(now - state.started)}", style="dim")
+            doing, since = "running", state.started
         elif state.text and not state.thinking[-1:]:
-            line.append(" is writing its answer", style=ACCENT)
+            doing = "writing its answer"
         elif state.think_started is not None:
-            line.append(" is thinking", style=ACCENT)
-            line.append(f"  {duration(now - state.think_started)}", style="dim")
+            doing, since = "thinking", state.model_started or state.think_started
         else:
-            line.append(" is waiting for its model", style=ACCENT)
-            line.append(f"  {duration(now - state.started)}", style="dim")
+            doing, since = "waiting for its model", state.model_started or state.started
+        timer = "" if since is None else f"  {duration(now - since)}"
+        # One line of the screen, after the spinner: what it's about gives way before what it's doing and the time
+        room = self.console.width - 2 - cell_len(name) - len(timer) - (len(doing) + 4 if doing else 0)
+        if " " in doing and room < (15 if any(about) else 0):
+            # "waiting", "writing": little room, and what it's about says more than the rest of the words
+            short = doing.split()[0]
+            room += len(doing) - len(short)
+            doing = short
+        call = args = ""
+        if state.tool and doing:
+            call = f" {clip_cells(state.tool, max(room - 1, 1))}"
+            room -= cell_len(call)
+            args = clip_cells(state.tool_args, min(40, room - 1)) if room > 4 else ""
+            room -= cell_len(args) + 1 if args else 0
+        shown: list[str] = []
+        # The purpose (last) says most about right now, so it gets the room first
+        for text in reversed([a for a in about if a]):
+            if room - 3 < 4:
+                break
+            shown.insert(0, clip_cells(text, room - 3))
+            room -= cell_len(shown[0]) + 3
+        for text in shown:
+            line.append(" · ", style="dim")
+            line.append(text)
+        if doing or not shown:
+            line.append(" · " if shown else " is ", style="dim" if shown else ACCENT)
+            line.append(doing or "working", style=ACCENT)
+        line.append(call, style=f"bold {TOOL}")
+        if args:
+            line.append(f" {args}")
+        line.append(timer, style="dim")
         if state.log:
             # The latest output of a long command or test run, so it's clear it's getting somewhere
             append_log(line, state.log, max(self.console.width - 6, 10))

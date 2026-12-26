@@ -310,7 +310,8 @@ def show_run(deployment: str, record: RunRecord, output_format: str = "text") ->
         for call in step.get("tool_calls") or []:
             arguments = json.dumps(call.get("arguments"), ensure_ascii=False)
             mark = f"{Fore.RED}x{Style.RESET_ALL}" if call.get("is_error") else "-"
-            print(f"{indent}  {mark} {call['name']}({arguments[:100]}{'...' if len(arguments) > 100 else ''})")
+            print(f"{indent}  {mark} {call['name']}({arguments[:100]}{'...' if len(arguments) > 100 else ''})"
+                  + (f"  {Style.DIM}{call['purpose']}{Style.RESET_ALL}" if call.get("purpose") else ""))
         if step.get("route"):
             print(f"{indent}  route: {step['route'].get('label')} -> {step['route'].get('to')}")
         for warning in step.get("warnings") or []:

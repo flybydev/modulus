@@ -246,7 +246,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round
 }
 .tool-call::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-top: 5px; }
 .tool-call.error::before { background: var(--danger); }
-.tool-call .sig { color: var(--text); word-break: break-all; }
+.tool-call .purpose { color: var(--text); font-family: var(--sans, sans-serif); }
+.tool-call .sig { grid-column: 2; color: var(--text); word-break: break-all; }
+.tool-call .purpose + .sig { color: var(--text-3); }
 .tool-call .sig b { font-weight: 600; color: var(--c-tool); }
 .tool-call .res { grid-column: 2; color: var(--text-3); word-break: break-word; white-space: pre-wrap; max-height: 72px; overflow: hidden; cursor: pointer; }
 .tool-call .res.open { max-height: none; }
@@ -503,6 +505,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round
 .tl-tool b { color: var(--c-tool, #c4612a); font-weight: 600; flex: none; }
 .tl-args, .tl-result { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-args { color: var(--text-3); max-width: 45%; }
+.tl-purpose { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tl-result { color: var(--text-2); flex: 1; }
 .tl-result.running { color: var(--text-3); font-style: italic; }
 .tl-tool.error .tl-result { color: var(--danger, #c4453f); }

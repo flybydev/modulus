@@ -11,6 +11,10 @@
             "description": "Install into this workspace's .modulus/skills/ instead of ~/.modulus/skills/ (default false)",
             "type": "boolean"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "skill": {
             "default": "",
             "description": "Skill name to install when the source contains several skills (optional)",
@@ -41,6 +45,10 @@
             },
             "type": "array"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "question": {
             "description": "The question, with the context needed to answer it",
             "type": "string"
@@ -61,6 +69,10 @@
           "name": {
             "description": "A short name for this point, like \"before-refactor\"",
             "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [
@@ -77,6 +89,10 @@
         "properties": {
           "block": {
             "description": "The block ID or label of the Rex pane to close",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           }
         },
@@ -102,6 +118,10 @@
             "description": "Optional file or folder prefix to narrow the lookup",
             "type": "string"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "symbol": {
             "description": "Symbol name, e.g. MyClass, my_func, or MyClass.my_method",
             "type": "string"
@@ -124,6 +144,10 @@
             "description": "Run in the background and return a helper ID at once (e.g. h1); collect with helper_result, steer with message_helper, or cancel with stop_helper",
             "type": "boolean"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "task": {
             "description": "The complete task: what to do, the context it needs (files, names, decisions made), and what its answer should contain",
             "type": "string"
@@ -143,6 +167,10 @@
         "properties": {
           "name": {
             "description": "Name of the note to delete",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           }
         },
@@ -170,6 +198,10 @@
             "description": "File, relative to the workspace, or an absolute path outside it (the person may be asked)",
             "type": "string"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "replace_all": {
             "default": false,
             "description": "Replace every occurrence instead of exactly one",
@@ -195,6 +227,10 @@
             "description": "Run in the background and return a helper ID at once (e.g. h1); collect with helper_result, steer with message_helper, or cancel with stop_helper",
             "type": "boolean"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "task": {
             "description": "The complete task: what to do, the context it needs (files, names, decisions made), and what its answer should contain",
             "type": "string"
@@ -216,6 +252,10 @@
             "description": "The helper ID returned when starting a background helper, like h1",
             "type": "string"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "wait": {
             "default": 0,
             "description": "Seconds to wait for the helper to finish (0 to check immediately, at most 300)",
@@ -233,7 +273,12 @@
       "name": "list_claude_sessions",
       "parameters": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          }
+        },
         "required": [],
         "type": "object"
       }
@@ -253,6 +298,10 @@
             "default": "**/*",
             "description": "Glob pattern; ** matches any folders",
             "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [],
@@ -264,7 +313,12 @@
       "name": "list_processes",
       "parameters": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          }
+        },
         "required": [],
         "type": "object"
       }
@@ -274,7 +328,12 @@
       "name": "list_sessions",
       "parameters": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          }
+        },
         "required": [],
         "type": "object"
       }
@@ -284,7 +343,12 @@
       "name": "list_terminals",
       "parameters": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          }
+        },
         "required": [],
         "type": "object"
       }
@@ -298,6 +362,10 @@
           "name": {
             "default": "",
             "description": "Name Claude sessions see for this session (default: Modulus, the folder and session id)",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           }
         },
@@ -313,6 +381,10 @@
         "properties": {
           "name": {
             "description": "The skill's name",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           }
         },
@@ -334,6 +406,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [
@@ -350,6 +426,10 @@
         "properties": {
           "id": {
             "description": "The helper ID to message, like h1",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           },
           "text": {
@@ -383,6 +463,10 @@
           "path": {
             "description": "File, relative to the workspace, or an absolute path outside it (the person may be asked)",
             "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [
@@ -398,6 +482,10 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "text": {
             "description": "Short message explaining what finished or what needs attention",
             "type": "string"
@@ -444,6 +532,10 @@
             "default": "",
             "description": "Optional short label for the new pane",
             "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [],
@@ -458,6 +550,10 @@
         "properties": {
           "path": {
             "description": "File, relative to the workspace, or an absolute path outside it (the person may be asked)",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           }
         },
@@ -480,6 +576,10 @@
           "list_recent": {
             "default": false,
             "type": "boolean"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [],
@@ -505,6 +605,10 @@
           "path": {
             "description": "File, relative to the workspace, or an absolute path outside it (the person may be asked)",
             "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [
@@ -522,6 +626,10 @@
           "name": {
             "description": "Name of the note to read",
             "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [
@@ -538,6 +646,10 @@
         "properties": {
           "id": {
             "description": "The id run_command gave, like p1",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           },
           "wait": {
@@ -561,6 +673,10 @@
           "block": {
             "description": "The block ID or label of the Rex pane",
             "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [
@@ -578,6 +694,10 @@
           "path": {
             "default": "",
             "description": "Optional file or folder of the definition, when several symbols have this name",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           },
           "symbol": {
@@ -609,6 +729,10 @@
             "default": 2000,
             "description": "Roughly how many tokens the map may take",
             "type": "integer"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [],
@@ -625,6 +749,10 @@
             "default": false,
             "description": "Run in the background and return a helper ID at once (e.g. h1); collect with helper_result, steer with message_helper, or cancel with stop_helper",
             "type": "boolean"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           },
           "task": {
             "description": "The complete task: what to do, the context it needs (files, names, decisions made), and what its answer should contain",
@@ -667,6 +795,10 @@
             "description": "When background=true, regex pattern: each matching new output line triggers an automatic wake-up while the process keeps running (interactive terminal only)",
             "type": "string"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "timeout": {
             "default": 120,
             "description": "Seconds before it's stopped (default 120, at most 900)",
@@ -687,6 +819,10 @@
         "properties": {
           "code": {
             "description": "Python source code to execute",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           },
           "timeout": {
@@ -732,6 +868,10 @@
               "array",
               "null"
             ]
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [],
@@ -754,6 +894,10 @@
           },
           "name": {
             "description": "Short unique identifier for the note",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           },
           "type": {
@@ -789,6 +933,10 @@
           },
           "note": {
             "description": "Short note reminding yourself what to check or do when woken up",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           },
           "seconds": {
@@ -842,6 +990,10 @@
           "pattern": {
             "description": "Regular expression, e.g. def build_agent|class Agent",
             "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [
@@ -870,6 +1022,10 @@
             "description": "Special key to send via `rex send-key`, e.g. ctrl-c, enter, esc, tab",
             "type": "string"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "text": {
             "default": "",
             "description": "Text or command to type into the pane (leave empty when using `key`)",
@@ -888,6 +1044,10 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "session": {
             "description": "The Claude session: its uds: address or pid from list_claude_sessions, or a unique name",
             "type": "string"
@@ -914,6 +1074,10 @@
             "default": false,
             "description": "For a session you started: begin a new conversation first (/new), so a new task doesn't carry the last one's history",
             "type": "boolean"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           },
           "session": {
             "description": "Target session ID or unique short ID prefix from list_sessions",
@@ -949,6 +1113,10 @@
             "description": "The prompt for the new background task to run",
             "type": "string"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "title": {
             "default": "",
             "description": "Optional short title for the task list",
@@ -970,6 +1138,10 @@
           "id": {
             "description": "The helper ID to stop, like h1",
             "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [
@@ -983,7 +1155,12 @@
       "name": "stop_listening_for_claude",
       "parameters": {
         "additionalProperties": false,
-        "properties": {},
+        "properties": {
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          }
+        },
         "required": [],
         "type": "object"
       }
@@ -996,6 +1173,10 @@
         "properties": {
           "id": {
             "description": "The id run_command gave, like p1",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           }
         },
@@ -1017,6 +1198,10 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [
@@ -1035,6 +1220,10 @@
             "default": "",
             "description": "The checkpoint's name; empty for the start of this request",
             "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
           }
         },
         "required": [],
@@ -1049,6 +1238,10 @@
         "properties": {
           "block": {
             "description": "The block ID or label of the Rex pane",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           },
           "timeout": {
@@ -1069,6 +1262,10 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "session": {
             "description": "Session ID or unique short ID prefix from list_sessions",
             "type": "string"
@@ -1088,6 +1285,10 @@
         "properties": {
           "block": {
             "description": "The block ID or label of the Rex pane",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           },
           "timeout": {
@@ -1118,6 +1319,10 @@
       "parameters": {
         "additionalProperties": false,
         "properties": {
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "start": {
             "default": 0,
             "description": "Character to start from, for reading further into a long page",
@@ -1145,6 +1350,10 @@
             "description": "Maximum number of results to return (default 5, at most 10)",
             "type": "integer"
           },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
+            "type": "string"
+          },
           "query": {
             "description": "What to search for",
             "type": "string"
@@ -1168,6 +1377,10 @@
           },
           "path": {
             "description": "File, relative to the workspace, or an absolute path outside it (the person may be asked)",
+            "type": "string"
+          },
+          "purpose": {
+            "description": "Always include it: why you make this call, in a few plain words for the person watching, in their language. What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 characters, no period at the end",
             "type": "string"
           }
         },

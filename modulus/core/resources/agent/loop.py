@@ -4,6 +4,7 @@
 
 import contextvars
 import copy
+import dataclasses
 import datetime
 import hashlib
 import inspect
@@ -50,7 +51,7 @@ from modulus.core.resources.llm.messages import (
 )
 from modulus.core.resources.llm.prices import cost, money, warn_unpriced
 from modulus.core.resources.memory import ConversationMemory, Memory, NotesMemory, Turn, VectorMemory
-from modulus.core.resources.tool import Tool, ToolArgumentError, ToolSpec
+from modulus.core.resources.tool import PURPOSE, Tool, ToolArgumentError, ToolSpec, split_purpose, with_purpose
 
 # Per-call workspace override (used by AgentTool/Flow isolation = "worktree") so concurrent workers don't share os.environ
 WORKSPACE_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_workspace", default=None)
@@ -270,6 +271,16 @@ def report_progress(text: str = "", *, agent: Optional["Agent"] = None) -> None:
         target.on_event({"event": "log", "text": text})
 
 
+def report_current_step(text: str | None) -> None:
+    """
+    Say which step of its own plan the agent is on, from a running tool that keeps one (a todo list): the status
+    line shows it until the next report. None or empty: no step is in progress.
+    """
+    agent = _running.get()
+    if agent is not None and agent.on_event is not None:
+        agent.on_event({"event": "current_step", "text": " ".join((text or "").split())})
+
+
 @dataclass
 class Conversation:
     """
@@ -300,6 +311,8 @@ class ToolCallRecord:
     # Seconds it took, and the part of them it waited for the person's answer (an approval), for modulus insights
     elapsed: float | None = None
     waited: float | None = None
+    # Why the model made the call, in its words, for the person (taken out of the arguments: see with_purpose)
+    purpose: str | None = None
 
     def summary(self) -> str:
         args = json.dumps(self.arguments) if self.arguments is not None else "?"
@@ -308,7 +321,12 @@ class ToolCallRecord:
     def to_dict(self, result_chars: int = TOOL_RESULT_CHARS) -> dict[str, Any]:
         """For conversation memory: enough to replay the call later, with the result shortened."""
         return {"name": self.name, "arguments": self.arguments or {},
-                "result": _clip(self.result, result_chars), "is_error": self.is_error}
+                "result": _clip(self.result, result_chars), "is_error": self.is_error,
+                **({"purpose": self.purpose} if self.purpose else {})}
+
+    def to_trace(self) -> dict[str, Any]:
+        """For a run's trace: the call and its whole result."""
+        return self.to_dict(len(self.result)) | {"arguments": self.arguments}
 
 
 @dataclass
@@ -562,7 +580,7 @@ class Agent:
         except Exception:
             system = self.prompt or ""
         sent = [t for name, t in self.tools.items() if name not in self.deferred]
-        tool_chars = sum(len(_json.dumps(t.spec().__dict__, default=str)) for t in sent)
+        tool_chars = sum(len(_json.dumps(with_purpose(t.spec()).__dict__, default=str)) for t in sent)
         history = 0
         if session_id:
             for memory in self.memories:
@@ -725,7 +743,16 @@ class Agent:
         finally:
             self._timings[call.id] = (round(clock.elapsed() + clock.waited, 3), round(clock.waited, 3))
 
+    def _split_purpose(self, name: str, arguments: dict[str, Any] | None) -> tuple[dict[str, Any] | None, str | None]:
+        """A call's arguments as its tool takes them, and the purpose the model gave for the call."""
+        if not isinstance(arguments, dict) or PURPOSE not in arguments:
+            return arguments, None
+        tool = self.tools.get(name)
+        return split_purpose(arguments, tool.spec() if tool is not None else None)
+
     def _run_tool_now(self, call: ToolCall) -> ToolResult:
+        # The conversation keeps the call as the model wrote it; the tool and the hooks never see its purpose
+        call = dataclasses.replace(call, arguments=self._split_purpose(call.name, call.arguments)[0])
         if self.hooks is None or call.name not in self.tools or call.arguments is None:
             return self._call_tool(call)
         payload = {"arguments": call.arguments}
@@ -746,7 +773,7 @@ class Agent:
         for name in names:
             if name in self.deferred and name not in self._loaded:
                 self._loaded.append(name)
-                self._tool_specs.append(self.tools[name].spec())
+                self._tool_specs.append(with_purpose(self.tools[name].spec()))
 
     def _call_tool(self, call: ToolCall) -> ToolResult:
         tool = self.tools.get(call.name)
@@ -959,8 +986,10 @@ class Agent:
             for r in results:
                 if self.last_turns:
                     self.last_turns[-1].setdefault("calls", []).append(len(self.last_tool_calls))
-                self.last_tool_calls.append(ToolCallRecord(r.name, args_by_id.get(r.tool_call_id, {}), r.content, r.is_error,
-                                                           *self._timings.pop(r.tool_call_id, (None, None))))
+                own, purpose = self._split_purpose(r.name, args_by_id.get(r.tool_call_id, {}))
+                self.last_tool_calls.append(ToolCallRecord(r.name, own, r.content, r.is_error,
+                                                           *self._timings.pop(r.tool_call_id, (None, None)),
+                                                           purpose=purpose))
             messages.append(Message(
                 role="tool",
                 content="\n".join(r.content for r in results),
@@ -1162,7 +1191,7 @@ class Agent:
             self.last_conversation = Conversation(messages, start, system, _request.get())
 
     def _loop(self, messages: list[Message], system: str | None, start: int) -> tuple[str, bool]:
-        tool_specs = [tool.spec() for name, tool in self.tools.items() if name not in self.deferred]
+        tool_specs = [with_purpose(tool.spec()) for name, tool in self.tools.items() if name not in self.deferred]
         self._loaded, self._tool_specs = [], tool_specs
         if getattr(self.llm, "tools_fixed_per_request", False):
             # Loaded later, a tool would be named but not callable: send them all now (the provider caches them)
@@ -1546,6 +1575,8 @@ class Agent:
                 return response.text, bool(response.text)
 
             results = []
+            # Each call's arguments as its tool takes them, and its purpose
+            given = [self._split_purpose(c.name, c.arguments) for c in response.tool_calls]
             # Several calls that only look (reading files, searching) or run in isolated worktrees run at the same time
             together = len(response.tool_calls) > 1 and all(
                 getattr(self.tools.get(c.name), "read_only", False)
@@ -1554,8 +1585,8 @@ class Agent:
             if together:
                 check()
                 touch(f"tools:{','.join(c.name for c in response.tool_calls)}")
-                for call in response.tool_calls:
-                    emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, json.dumps(call.arguments))})
+                for call, (own, purpose) in zip(response.tool_calls, given):
+                    emit(_tool_event(call.name, own, json.dumps(own), purpose))
                 started = time.monotonic()
                 # Run parallel tool calls on daemon threads (bounded by a semaphore) rather than
                 # ThreadPoolExecutor, because concurrent.futures._python_exit joins all pool worker
@@ -1641,7 +1672,8 @@ class Agent:
                 touch("processing")
             for i, call in enumerate(response.tool_calls):
                 check()
-                arguments = json.dumps(call.arguments, ensure_ascii=False) if call.arguments is not None else call.raw_arguments
+                own, purpose = given[i]
+                arguments = json.dumps(own, ensure_ascii=False) if own is not None else call.raw_arguments
                 if together:
                     result = ran[i]
                 elif steer_requested():
@@ -1649,7 +1681,7 @@ class Agent:
                                         content="Skipped: user interjected with a new message.", is_error=True)
                 else:
                     touch(f"tool:{call.name}")
-                    emit({"event": "tool", "name": call.name, "arguments": _event_arguments(call.arguments, arguments)})
+                    emit(_tool_event(call.name, own, arguments, purpose))
                     started = time.monotonic()
                     try:
                         result = run_guarded(self._run_tool, call, timeout_limit=tool_timeout, tool_call=call)
@@ -1696,10 +1728,11 @@ class Agent:
                 if repeats[_STREAK] == FAILURE_STREAK:
                     warn(f"{FAILURE_STREAK} tool calls failed in a row: it may be stuck")
                     result.content += FAILURE_NOTE.format(n=FAILURE_STREAK)
-            for call, result in zip(response.tool_calls, results):
+            for call, (own, purpose), result in zip(response.tool_calls, given, results):
                 self.last_turns[-1]["calls"].append(len(self.last_tool_calls))
-                self.last_tool_calls.append(ToolCallRecord(call.name, call.arguments, result.content, result.is_error,
-                                                           *self._timings.pop(call.id, (None, None))))
+                self.last_tool_calls.append(ToolCallRecord(call.name, own, result.content, result.is_error,
+                                                           *self._timings.pop(call.id, (None, None)),
+                                                           purpose=purpose))
             messages.append(Message(role="tool", tool_results=results))
             interject()
             if stuck:
@@ -1783,7 +1816,10 @@ def _replay(turns: list[Turn]) -> list[Message]:
     for i, turn in enumerate(turns):
         messages.append(Message(role="user", content=turn.user, images=list(turn.images)))
         if turn.tools:
-            calls = [ToolCall(f"history_{i}_{j}", t["name"], t["arguments"]) for j, t in enumerate(turn.tools)]
+            # With their purposes, as the model wrote them: it goes on giving one when its earlier calls have one
+            calls = [ToolCall(f"history_{i}_{j}", t["name"],
+                              {**t["arguments"], PURPOSE: t["purpose"]} if t.get("purpose") else t["arguments"])
+                     for j, t in enumerate(turn.tools)]
             messages.append(Message(role="assistant", tool_calls=calls))
             messages.append(Message(role="tool", tool_results=[
                 ToolResult(call.id, call.name, t["result"], t["is_error"]) for call, t in zip(calls, turn.tools)]))
@@ -1800,6 +1836,11 @@ def _accepts(fn, name: str) -> bool:
 
 def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def _tool_event(name: str, arguments: dict[str, Any] | None, text: str | None, purpose: str | None) -> dict[str, Any]:
+    return {"event": "tool", "name": name, "arguments": _event_arguments(arguments, text),
+            **({"purpose": purpose} if purpose else {})}
 
 
 def _event_arguments(parsed, text: str | None) -> str:

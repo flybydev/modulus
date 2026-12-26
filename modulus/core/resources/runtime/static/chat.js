@@ -381,6 +381,7 @@ function stepCard(st) {
   const toolCall = t => {
     const res = h("span", { class: "res", title: "Click to expand", onclick: () => res.classList.toggle("open") }, String(t.result ?? ""));
     return h("div", { class: "tool-call" + (t.is_error ? " error" : "") },
+      t.purpose ? h("div", { class: "purpose" }, t.purpose) : null,
       h("span", { class: "sig" }, h("b", {}, t.name), `(${t.arguments == null ? "?" : JSON.stringify(t.arguments)})`),
       res);
   };
@@ -642,7 +643,9 @@ function timelineItem(item) {
   if (item.kind === "warning") return h("div", { class: "tl-warning" }, "⚠ ", item.text);
   const result = String(item.result ?? "").split("\n").find(l => l.trim()) || "";
   return h("div", { class: "tl-tool" + (item.is_error ? " error" : ""), title: `${item.name}(${item.arguments || ""})\n\n${item.result ?? "…"}` },
-    h("b", {}, item.name), h("span", { class: "tl-args" }, item.arguments || ""),
+    // Why the call was made, when the model said so, with the call itself dim after it
+    item.purpose ? h("span", { class: "tl-purpose" }, item.purpose) : h("b", {}, item.name),
+    h("span", { class: "tl-args" }, (item.purpose ? `${item.name} ` : "") + (item.arguments || "")),
     item.done ? h("span", { class: "tl-result" }, (item.is_error ? "✕ " : "→ ") + result) : h("span", { class: "tl-result running" }, "running…"));
 }
 
@@ -721,8 +724,10 @@ function trackProgress(progress, e) {
   } else if (e.event === "tool") {
     const step = progress.current;
     if (step) {
-      step.tools.push(e.name); step.tool = e.name;
-      (step.timeline ||= []).push({ kind: "tool", name: e.name, arguments: e.arguments });
+      // Waiting for a background helper comes as a tool and a summary of its own
+      const name = e.name || e.tool, purpose = e.purpose || e.summary;
+      step.tools.push(name); step.tool = name; step.purpose = purpose;
+      (step.timeline ||= []).push({ kind: "tool", name, arguments: e.arguments, purpose });
     }
   } else if (e.event === "tool_done") {
     const step = progress.current;
@@ -844,7 +849,7 @@ function morph(current, next) {
 function doing(s) {
   if (s.retry) return `failed, trying again (attempt ${s.retry.attempt})…`;
   if (s.subflow) return `is running flow ${s.subflow}…`;
-  if (s.tool) return `is calling ${s.tool}…`;
+  if (s.tool) return s.purpose ? `${s.purpose}…` : `is calling ${s.tool}…`;
   if (!s.agent) return s.log ? `${s.log}…` : `is running (${s.type})…`;
   return s.text ? "is writing…" : "is thinking…";
 }

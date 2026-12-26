@@ -63,6 +63,51 @@ class ToolSpec:
 
 
 # ---------------------------------------------------------------------------
+# The purpose of a call, for the person watching
+# ---------------------------------------------------------------------------
+
+PURPOSE = "purpose"
+# Longer ones are cut: it's one line on a screen
+PURPOSE_CHARS = 120
+PURPOSE_DESCRIPTION = (
+    "Always include it: why you make this call, in a few plain words for the person watching, in their language. "
+    "What it's for, not which tool (\"See what the last commit changed\", not \"Run git show\"), under 60 "
+    "characters, no period at the end")
+
+
+def _own_purpose(spec: ToolSpec) -> bool:
+    """Whether the tool has a parameter of its own called `purpose`, which is then left to it."""
+    return PURPOSE in (spec.parameters.get("properties") or {}) or PURPOSE in (spec.parameters.get("required") or [])
+
+
+def with_purpose(spec: ToolSpec) -> ToolSpec:
+    """
+    A tool as a model sees it: with an optional `purpose` argument, which the agent shows to the person and
+    takes out before the tool runs (see split_purpose). The tool's own spec stays as it is.
+    """
+    if _own_purpose(spec):
+        return spec
+    properties = {**(spec.parameters.get("properties") or {}),
+                  PURPOSE: {"type": "string", "description": PURPOSE_DESCRIPTION}}
+    return ToolSpec(spec.name, spec.description, {**spec.parameters, "properties": properties})
+
+
+def split_purpose(arguments: dict[str, Any] | None, spec: ToolSpec | None) -> tuple[dict[str, Any] | None, str | None]:
+    """
+    A call's arguments without the purpose with_purpose added, and that purpose as one line of printable text (None
+    when the model gave none, or something other than text). `spec` is the tool's own, None for an unknown tool.
+    """
+    if not isinstance(arguments, dict) or PURPOSE not in arguments or (spec is not None and _own_purpose(spec)):
+        return arguments, None
+    given = arguments[PURPOSE]
+    text = given if isinstance(given, str) else ""
+    text = " ".join("".join(c for c in text if c.isprintable() or c.isspace()).split())
+    if len(text) > PURPOSE_CHARS:
+        text = text[:PURPOSE_CHARS - 1].rstrip() + "…"
+    return {k: v for k, v in arguments.items() if k != PURPOSE}, text or None
+
+
+# ---------------------------------------------------------------------------
 # @function decorator
 # ---------------------------------------------------------------------------
 

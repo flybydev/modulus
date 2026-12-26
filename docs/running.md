@@ -30,12 +30,12 @@ With `-p`, only the answer goes to stdout (progress goes to stderr), and the exi
 
 ## Chatting in the terminal
 
-A flow with a `terminal.chat` trigger chats in the terminal, in the style of Claude Code. Type a message at the `>` prompt. As the flows work you see each step (`⏺ planner`; agents in orange, steps without a model in blue), each tool its agent calls and the start of what came back (`⏺ read_file(textstats.py)`, `⎿ ...`), how long it thought (`✻ Thought for 4s`), and where its answer went (`⎿ approved → done`). Steps of an inner flow are indented under it, and the request's steps are spaced apart. A change a tool made (the coder's edits) shows as a diff: line numbers, added lines on green and removed lines on red, with a count of each.
+A flow with a `terminal.chat` trigger chats in the terminal, in the style of Claude Code. Type a message at the `>` prompt. As the flows work you see each step (`⏺ planner`; agents in orange, steps without a model in blue), each tool call and the start of what came back (`⏺ Find where words are counted  read_file(textstats.py)`, `⎿ ...`: why the agent made the call, in its own words, then the call itself, dim; only the call when the model gave no reason), how long it thought (`✻ Thought for 4s`), and where its answer went (`⎿ approved → done`). Steps of an inner flow are indented under it, and the request's steps are spaced apart. A change a tool made (the coder's edits) shows as a diff: line numbers, added lines on green and removed lines on red, with a count of each.
 
 While it works, the status line at the bottom shows:
 
 - the steps so far, done and running (`rules ✓ › triage ✓ › lead ●`);
-- what's happening, in words, with how long it's been going on: `coder is running run_tests  42s`, `coder is thinking  12s`, `coder is waiting for its model`;
+- what's happening, in words, with how long it's been going on: `coder · Check the fix  42s` while a tool runs (`coder is running run_tests  42s` when the model didn't say why), `coder is thinking  12s`, `coder is waiting for its model  14s`. Thinking and waiting count from the start of this model call, not of the request. Once the agent has said what it's about, that stays on the line: the item of its todo list in progress, or else its last call's purpose (`coder · Check the merge result · waiting for its model  14s`). A narrow screen cuts these short, never the time;
 - the latest line of a long command's or test run's output (`........ [ 61%]`), so a slow step visibly gets somewhere;
 - the time so far, the running agent's turn and context, the tokens sent (`↑`) and written (`↓`), and the cost. Tokens and cost always show, zero included; after `/resume` they count the whole run, including what it spent before it stopped (saved while it runs). When a reply ends, a line under it gives how long it took, its steps, tokens and cost, and the time it finished (`done at 14:32`); `/trace` shows every step.
 
@@ -95,7 +95,7 @@ A terminal chat can hold several tasks at once. Every task is identical: each ha
 
 ### What the chat shows
 
-The chat follows the agents: each one's steps, tool calls (with the first and last line of what they returned, where test runners and builds put their verdict), changes as diffs, and its notes between calls, drawn as Markdown. A flow's plumbing (function, template and reply steps) is left out unless a step fails or reports checks, which show as one line (`✓ checks: 2 passed`). `/trace` shows every step of the last reply; set `MODULUS_SHOW_STEPS=1` to print them all as they run. An approval shows where the command runs (the repository's name), the command as highlighted shell code, and what needs approving. The chat redraws on every resize, down to a phone's width, where the status line shortens its token counts (`↑1148.3k ↓32.9k`) and drops the context size.
+The chat follows the agents: each one's steps, tool calls (with the first and last line of what they returned, where test runners and builds put their verdict), changes as diffs, and its notes between calls, drawn as Markdown. A flow's plumbing (function, template and reply steps) is left out unless a step fails or reports checks, which show as one line (`✓ checks: 2 passed`). `/trace` shows every step of the last reply, with each tool call as it was made and its purpose after it; set `MODULUS_SHOW_STEPS=1` to print them all as they run. An approval shows where the command runs (the repository's name), the command as highlighted shell code, and what needs approving. The chat redraws on every resize, down to a phone's width, where the status line shortens its token counts (`↑1148.3k ↓32.9k`) and drops the context size.
 
 ### Background watching and automatic wake-ups
 
@@ -170,7 +170,7 @@ When a tool asks a question, the status line pauses and the question is shown wi
 | `type` | When | Fields |
 | --- | --- | --- |
 | `snapshot` | First line | `session_id`, `deployment` (the flow), `folder`, `tasks`, `focused`, `questions` (the pending ones) |
-| `event` | Progress from the task's agents and flow | `task`, `event`: the same events the chat shows, such as `turn`, `tool` (with `name` and `arguments`; `tool` and `tool_done` lines also say who: `task_title`, `agent`, `role`, `helper_task`, `caller`), `turn_done` (tokens, `context`, `cost`), `step`, `warning` and `error` |
+| `event` | Progress from the task's agents and flow | `task`, `event`: the same events the chat shows, such as `turn`, `tool` (with `name`, `arguments`, and `purpose`, why the model made the call, when it said so; `tool` and `tool_done` lines also say who: `task_title`, `agent`, `role`, `helper_task`, `caller`), `turn_done` (tokens, `context`, `cost`), `current_step` (`text`: the item of the agent's todo list in progress, empty when there is none), `step`, `warning` and `error` |
 | `line` | Something printed in a task's transcript | `task`, `text` (ANSI) |
 | `question` | A tool asks the person | `id`, `task_id`, `task_title`, `question` (in full), `summary` (one line, for listing), `choices`, `kind` (`approval` for yes or no permission questions, else `question`), who asks (`agent`, `role`: the flow step or the tool it was called by, and for a helper `helper_task` and `caller`), and for a command that deletes, kills or overwrites something `destructive` (true) with `danger` (why) |
 | `question_answered` | The question was answered or withdrawn | `id` |

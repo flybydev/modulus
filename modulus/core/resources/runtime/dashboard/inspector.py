@@ -223,7 +223,7 @@ def collect_dashboard_items(chat: DashboardChatProtocol | Any) -> list[dict[str,
         depth = int(getattr(state, "depth", 0) or 0)
         name = getattr(state, "name", None) or getattr(state, "step", "agent")
         tool = getattr(state, "tool", None)
-        doing = f"running {tool}" if tool else (f"turn {state.turn}" if getattr(state, "turn", 0) else "working")
+        doing = (getattr(state, "purpose", "") or f"running {tool}") if tool else (f"turn {state.turn}" if getattr(state, "turn", 0) else "working")
         snippet = getattr(state, "text", "") or getattr(state, "thinking", "") or doing
         items.append({
             "kind": "agent",

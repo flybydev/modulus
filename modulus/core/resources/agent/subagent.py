@@ -211,10 +211,7 @@ class AgentTool(Tool):
             "task": scrub_secrets(task),
             "output": scrub_secrets(reply) if reply is not None else "",
             "turns": scrub_value([dict(t) for t in agent.last_turns]),
-            "tool_calls": scrub_value([
-                {"name": r.name, "arguments": r.arguments, "result": r.result, "is_error": r.is_error}
-                for r in agent.last_tool_calls
-            ]),
+            "tool_calls": scrub_value([r.to_trace() for r in agent.last_tool_calls]),
             "cost": round(agent.last_cost, 6) if agent.last_cost else 0.0,
             "elapsed": elapsed,
         }

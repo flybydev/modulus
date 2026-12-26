@@ -109,7 +109,8 @@ Fields:
 
 As the trigger, it holds the conversation with whoever started a run, in the run's thread:
 - `progress`: with `progress = "milestones"`, posts a short line when each top-level flow step
-  starts; `"none"` turns it off; `"all"` also posts tool calls.
+  starts; `"none"` turns it off; `"all"` also posts each tool call: why the
+  model made it, when it said so, and the tool's name.
 - `ask`: posts the question, mentioning the user, with one button per choice plus "Answer", which
   opens a form for a written answer. The wait key and choice index go in the buttons' `custom_id`s
   (at most 100 characters).

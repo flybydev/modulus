@@ -20,12 +20,13 @@ from modulus.core.resources.llm.gemini_llm import GeminiLLM
 from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.llm.ollama_llm import OllamaLLM
 from modulus.core.resources.llm.openai_llm import OpenAILLM
-from modulus.core.resources.tool import ToolSpec
+from modulus.core.resources.tool import ToolSpec, with_purpose
 
 GOLDEN_DIR = Path(__file__).parent / "golden" / "llm"
 UPDATE_GOLDEN = os.environ.get("UPDATE_GOLDEN") == "1"
 
-TOOLS = [
+# As an agent offers them to its model: with the purpose argument
+TOOLS = [with_purpose(spec) for spec in (
     ToolSpec(
         name="read_file",
         description="Read a file from the workspace.",
@@ -44,7 +45,7 @@ TOOLS = [
             "required": ["pattern"],
         },
     ),
-]
+)]
 
 
 def _cases() -> dict[str, tuple[str, list[Message], list[ToolSpec] | None]]:

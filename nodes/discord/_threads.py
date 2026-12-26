@@ -93,10 +93,11 @@ def progress(reply_to: Any, event: dict[str, Any], config: dict[str, Any], ctx: 
         step = event.get("step")
         if step:
             _api.post_message(thread_id, f"Step: {step}", timeout=5.0)
-    elif mode == "all" and kind == "tool_call":
+    elif mode == "all" and kind == "tool":
         tool = event.get("tool") or event.get("name")
+        purpose = event.get("purpose") or event.get("summary")
         if tool:
-            _api.post_message(thread_id, f"Tool: {tool}", timeout=5.0)
+            _api.post_message(thread_id, f"{purpose} ({tool})" if purpose else f"Tool: {tool}", timeout=5.0)
 
 
 def ask(

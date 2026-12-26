@@ -111,6 +111,16 @@ def test_content_is_sent_when_asked_and_a_failed_run_is_an_error(collector):
         "modulus.tool.arguments"]
 
 
+def test_a_tool_calls_purpose_is_content(collector):
+    for content in (False, True):
+        config = telemetry.settings({"endpoint": collector.endpoint, "content": content})
+        trace = telemetry.RunTrace(config, "f", "run", "hello", None)
+        trace.on_event({"event": "tool", "step": "ask", "agent": "helper", "name": "read", "arguments": "{}",
+                        "purpose": "Read the letter"})
+        attributes = trace.spans[-1]["attributes"]
+        assert attributes.get("modulus.tool.purpose") == ("Read the letter" if content else None)
+
+
 def test_settings_and_checks(monkeypatch):
     assert telemetry.settings({}) is None and telemetry.settings({"enabled": False, "endpoint": "http://x"}) is None
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://collector:4318/")

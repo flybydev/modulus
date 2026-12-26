@@ -288,6 +288,20 @@ def test_progress_milestones_are_posted_in_the_thread(project, discord):
     assert "helper" in _thread_text(discord, thread)
 
 
+def test_all_progress_also_posts_why_each_tool_was_called(project, discord):
+    flow = project / "flows" / "main.toml"
+    flow.write_text(flow.read_text().replace('progress = "milestones"', 'progress = "all"'))
+    tools = project / "functions" / "tools.py"
+    tools.write_text(tools.read_text().replace('return ask_user(question, ["Yes", "No"])', "return question"))
+    _, _, client = _serve(project, tool_call("ask", question="a", purpose="Check the page's address"),
+                          tool_call("ask", question="b"), "Done")
+    _signed(client, discord, _command("bug", "the page is blank"))
+    thread = _request_message(discord)["id"]
+    _wait_for(lambda: "Done" in _thread_text(discord, thread))
+    lines = _thread_text(discord, thread).splitlines()
+    assert "Check the page's address (ask)" in lines and "Tool: ask" in lines
+
+
 def test_a_command_is_answered_before_a_slow_discord_replies(project, discord):
     # Discord gives an interaction 3 seconds; posting the request may take longer than that
     discord.post_delay = 2.5

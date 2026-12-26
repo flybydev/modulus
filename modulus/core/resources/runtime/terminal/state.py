@@ -19,6 +19,12 @@ class Running:
     tool: str | None = None
     tool_args: str = ""
     tool_started: float | None = None
+    # Why it made its latest tool call, in the model's words (kept while the model works out what's next)
+    purpose: str = ""
+    # The step of its own plan it's on, when a tool reports one (report_current_step)
+    current_step: str = ""
+    # When the model call under way began, or the last tool call ended
+    model_started: float | None = None
     log: str | None = None
     thinking: str = ""
     think_started: float | None = None

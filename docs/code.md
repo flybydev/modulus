@@ -19,7 +19,7 @@ modulus -p "..." --output-format json --max-cost 1              # the answer wit
 modulus --setup                       # ask the setup questions again
 ```
 
-Type a request at the `>` prompt. As it works you see each step, each tool call with the start of what came back, and every edit as a diff with line numbers (added lines on green, removed on red). The status line shows the steps so far (`rules ✓ › triage ✓ › lead ●`), what's happening in words (`code is running run_tests  42s`, `code is thinking  12s`) with the latest line of a long command's output, and the time, tokens and cost so far. Ctrl+C stops it at once, including any command it's running and everything that command started.
+Type a request at the `>` prompt. As it works you see each step, each tool call (why it's made, in plain words, then the call itself, dim) with the start of what came back, and every edit as a diff with line numbers (added lines on green, removed on red). The status line shows the steps so far (`rules ✓ › triage ✓ › lead ●`), what's happening in words (`code · Check the fix  42s`, `code · Check the merge result · waiting for its model  14s`: the todo item in progress or the last call's purpose, and how long this tool or model call has taken) with the latest line of a long command's output, and the time, tokens and cost so far. Ctrl+C stops it at once, including any command it's running and everything that command started.
 
 A request can start with a word that decides who handles it:
 
@@ -124,7 +124,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `list_terminals`, `open_terminal`, `send_terminal`, `wait_terminal`, `watch_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, lists panes in the session (no approval needed), opens a visible pane beside the session (which needs approval, like a command) to run a command, sends text or keys to it, waits for it to finish, watches until its screen matches a regex or goes idle, reads its screen, and closes it. |
 | `run_tests` | The repository's tests, compared with before the change: all of them, or some by `paths`, `keyword` or `changed`. With `before_change`, the test files in `paths` run as they are now on the code as it was when the request started (in a temporary git worktree, so the workspace isn't touched), to show that a new test fails without the change. That needs pytest and a git repository. |
 | `read_crash_log` | Lists and reads crash logs saved by previous Modulus runs. |
-| `todo_write` | The task's todo list, shown with each request. |
+| `todo_write` | The task's todo list, shown with each request. The status line shows the item in progress. |
 | `ask_user` | A question for you, with choices when there are clear options. |
 | `web_search` | Search the public web (documentation, error messages, changelogs) and return titles, URLs and snippets. |
 | `web_fetch` | A page on the public web (documentation, a changelog, an issue) as text, under its title. |
