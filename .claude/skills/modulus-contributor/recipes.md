@@ -25,7 +25,7 @@ Step-by-step recipes for the common kinds of change. AGENTS.md keeps a one-line 
 ## Change the code agent or Flow
 
 The code agent and Flow are applications built with Modulus, not part of it: nothing outside
-`modulus/templates/` knows about them except `modulus`, a short alias for `modulus run code` in
+`modulus/templates/` knows about them except `modulus`, a short alias for `modulus run modulus` in
 the home project (`tests/test_home.py` checks this). When the code agent needs something Modulus can't do,
 add a general feature any project can use (an agent setting, a node hook, a `modulus run` option),
 then use it from the template.
@@ -46,7 +46,7 @@ Things the code agent relies on, so keep them working: tools from one file share
 `_approved`, `_baseline`); `run_process` runs commands in their own process group and polls the
 request's stop flag; the lead's flow step has `keep_context = true`, so a round after a failed check
 continues its conversation; `modulus` (`cli/commands/code.py`) creates or updates the home
-project and hands over to `modulus run code`, which runs the setup (`cli/setup.py`, driven by `[setup]` in
+project and hands over to `modulus run modulus`, which runs the setup (`cli/setup.py`, driven by `[setup]` in
 the template's modulus.toml) and keeps the last session per folder for `--continue`.
 Flows also support `isolation = "worktree"` (`core/models/flow.py`, `core/resources/flow/engine.py`),
 running top-level flows in a temporary git worktree/branch and setting `WORKSPACE_OVERRIDE`,

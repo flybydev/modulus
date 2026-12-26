@@ -1,0 +1,48 @@
+[flow]
+description = "Answer or do a small thing at once in your checkout, and escalate larger work to the coder or a coordinator"
+start = "start"
+# The most one request may cost, in dollars, across every agent in it (the coder has its own limit too)
+max_cost = 10.0
+
+# A new request: /undo puts back what it changes. What the person writes goes to the first agent. A message nobody
+# wrote (a wake-up, a worker's report) goes to whoever is waiting for it: waiting_for in
+# functions/code_tools/escalate.py decides
+[node.start]
+type = "function"
+function = "functions/code.start_request"
+next = [
+    { to = "coder", if = { json = "to", value = "coder" } },
+    { to = "job", if = { json = "to", value = "coordinator" } },
+    { to = "modulus", else = true },
+]
+
+# The first agent, on the quick tier, in your checkout: no branch, no worktree. The flow goes on to an escalation
+# only when its call to that tool succeeded, never because of what it wrote
+[node.modulus]
+agent = "modulus"
+next = [{ to = "hand_off", if = { tool = "escalate" } }]
+
+# Announces the escalation in one line, and writes the task for whoever takes over. A request goes to one of
+# them only: where the last escalation that succeeded said
+[node.hand_off]
+type = "function"
+function = "functions/code.hand_off"
+next = [
+    { to = "coder", if = { json = "to", value = "coder" } },
+    { to = "job", else = true },
+]
+
+# The coding flow (flows/coding.toml), with its worktree, checks, review and merge. The status line shows this
+# node's name while it runs
+[node.coder]
+flow = "coding"
+input = "{input.task}"
+
+# A big job: the coordinator, on the strong tier with the session tools
+[node.job]
+type = "template"
+template = "{input.task}"
+next = ["coordinator"]
+
+[node.coordinator]
+agent = "coordinator"

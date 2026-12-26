@@ -22,6 +22,15 @@ from code_tools.claude import (
 from code_tools.claude import (
     stop_listening_for_claude as stop_listening_for_claude,
 )
+from code_tools.escalate import (
+    escalate as escalate,
+)
+from code_tools.escalate import (
+    hand_off as hand_off,
+)
+from code_tools.escalate import (
+    start_request as start_request,
+)
 from code_tools.files import (
     IMAGE_TYPES as IMAGE_TYPES,
 )

@@ -1,0 +1,60 @@
+[flow]
+description = "Modulus in the terminal: answers and does small things at once, and escalates larger work to the coder or a coordinator: `modulus`"
+
+# Chat with it in the terminal. It works on the folder `modulus` was started in (or CODE_WORKSPACE). Its settings are
+# the coding chat's (flows/code.toml): keep the two the same
+[node.chat]
+type = "terminal.chat"
+title = "Modulus"
+# /undo puts back the files the last request changed, whoever changed them
+undo = "functions/code.undo"
+# /diff shows what the last request changed
+diff = "functions/code.changes"
+# /review goes through it hunk by hunk, and takes back the ones you choose
+revert = "functions/code.revert"
+resume_command = "modulus --resume {session}"
+next = ["working"]
+
+# Settings the chat can change for itself, each with its own command (/review 100, /tests related, /sandbox on):
+# /settings lists them, and /set changes any other
+[node.chat.settings]
+review = { var = "REVIEW_LINES", number = true, off = "0", help = "on its own: go through the last change hunk by hunk; with a number: lines of change from which the reviewer reads it (off: never)" }
+tests = { var = "TEST_SCOPE", values = ["auto", "related", "full"], help = "which tests a change runs" }
+sandbox = { var = "SANDBOX", values = ["on", "off"], help = "run commands in the system's sandbox" }
+merge = { var = "MERGE_APPROVAL", values = ["ask", "off"], help = "approve each change before it merges into your branch" }
+web = { var = "WEB_FETCH", values = ["ask", "allow", "off"], help = "reading web pages" }
+add-dir = { var = "CODE_ADDED_DIRS", folders = true, help = "read and change files in a folder outside the workspace without asking" }
+
+# The approval mode: /permissions mode as well as /approvals, shown in the status line, and cycled with shift+tab.
+# `env` and `reads_as` say how approval_mode (functions/code_tools/permissions.py) reads it
+[node.chat.settings.approvals]
+var = "CODE_APPROVALS"
+values = ["ask", "auto", "allow"]
+help = "how commands are approved"
+command = "permissions mode"
+status = "{value} mode"
+env = true
+reads_as = { "" = "auto", classifier = "auto", "*" = "ask" }
+
+[node.chat.settings.approvals.describe]
+ask = "you're asked about each action that needs approval"
+auto = "a cheap model lets through what you asked for and ordinary work; you're asked about the rest"
+allow = "ordinary actions in the workspace run without asking; destructive ones still ask"
+
+# Rules for what you always allow, from the log of your answers (/permissions suggest). Only /permissions allow saves one
+[node.chat.settings.approvals.subcommands]
+suggest = { function = "functions/code.suggested_rules", help = "rules for what you've always said yes to" }
+allow = { function = "functions/code.allow_suggested", args = "<n>", help = "save the suggested rule with that number" }
+
+# What /effort low and /effort high set besides the models' effort and compact_at
+[node.chat.effort]
+low = { REVIEW_LINES = "200", TEST_SCOPE = "related" }
+high = { REVIEW_LINES = "30", TEST_SCOPE = "full" }
+
+# The work itself (flows/working.toml): who answers, and when it's escalated
+[node.working]
+flow = "working"
+next = ["answer"]
+
+[node.answer]
+type = "terminal.reply"

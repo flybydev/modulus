@@ -1,0 +1,135 @@
+# The first agent every message in the `modulus` chat reaches. See prompts/modulus.prompt for how it works, and
+# flows/working.toml for the flow around it.
+[agent]
+description = "Answers questions and does small things itself on the quick model, and escalates larger work to the coder or a coordinator"
+prompt = "@file:prompts/modulus.prompt"
+llm = "quick"
+# Brief workspace context: reads AGENTS.md only when a change needs it
+context = "functions/code.environment_brief"
+turn_context = "functions/code.now"
+tools = ["read_file", "outline", "definition", "references", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "ask_user", "escalate", "web_search", "web_fetch", "notes", "read_process", "stop_process", "list_processes", "checkpoint", "undo_to_checkpoint"]
+skills = "all"
+skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
+memory = ["session", "notes"]
+max_tool_iterations = 30
+compact_at = 60000
+stall_timeout = 180
+hooks = true
+
+# The quick tier (PROVIDER_QUICK, MODEL_QUICK in modulus.toml's [vars])
+[provider.main]
+type = "@var:PROVIDER_QUICK"
+project = "@var:GCP_PROJECT"
+location = "@var:GCP_LOCATION"
+base_url = "@var:PROVIDER_BASE_URL_QUICK"
+
+[llm.quick]
+provider = "main"
+model = "@var:MODEL_QUICK"
+effort = "@var:EFFORT_QUICK"
+max_tokens = 16384
+
+# The conversation the coding agents share (agents/code.toml), so whoever an escalation goes to has what was
+# said so far, and a follow-up makes sense whoever answered before
+[memory.session]
+type = "conversation"
+shared = "code"
+max_turns = 30
+persist = true
+ttl_minutes = 10080
+tool_result_chars = 2000
+max_history_chars = 24000
+
+[memory.notes]
+type = "notes"
+shared = "code"
+scope = "repo"
+
+[tool.notes]
+type = "notes"
+memory = "notes"
+
+# The flow goes on to the coder, or to the coordinator, when a call to it succeeds (flows/working.toml)
+[tool.escalate]
+type = "function"
+function = "functions/code.escalate"
+
+[tool.read_file]
+type = "function"
+function = "functions/code.read_file"
+
+[tool.outline]
+type = "function"
+function = "functions/code.outline"
+
+[tool.definition]
+type = "function"
+function = "functions/code.definition"
+
+[tool.references]
+type = "function"
+function = "functions/code.references"
+
+[tool.list_files]
+type = "function"
+function = "functions/code.list_files"
+
+[tool.search]
+type = "function"
+function = "functions/code.search"
+
+[tool.edit_file]
+type = "function"
+function = "functions/code.edit_file"
+
+[tool.multi_edit]
+type = "function"
+function = "functions/code.multi_edit"
+
+[tool.write_file]
+type = "function"
+function = "functions/code.write_file"
+
+[tool.run_command]
+type = "function"
+function = "functions/code.run_command"
+
+[tool.run_python]
+type = "function"
+function = "functions/code.run_python"
+
+[tool.run_tests]
+type = "function"
+function = "functions/code.run_tests"
+
+[tool.ask_user]
+type = "function"
+function = "functions/code.ask_user"
+
+[tool.web_search]
+type = "function"
+function = "functions/code.web_search"
+
+[tool.web_fetch]
+type = "function"
+function = "functions/code.web_fetch"
+
+[tool.checkpoint]
+type = "function"
+function = "functions/code.checkpoint"
+
+[tool.undo_to_checkpoint]
+type = "function"
+function = "functions/code.undo_to_checkpoint"
+
+[tool.read_process]
+type = "function"
+function = "functions/code.read_process"
+
+[tool.stop_process]
+type = "function"
+function = "functions/code.stop_process"
+
+[tool.list_processes]
+type = "function"
+function = "functions/code.list_processes"

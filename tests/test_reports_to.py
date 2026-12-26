@@ -199,6 +199,8 @@ LINK = f"--reports-to {BOSS}"
 @pytest.mark.parametrize("command, runs", [
     ("modulus", f"modulus {LINK}"),
     ("modulus run code", f"modulus run {LINK} code"),
+    ("modulus --project ~/.modulus run code", f"modulus --project ~/.modulus run {LINK} code"),
+    ("modulus run modulus", f"modulus run {LINK} modulus"),
     ("cd ../other && modulus -m 'run the tests; then stop'",
      f"cd ../other && modulus {LINK} -m 'run the tests; then stop'"),
     ("cd a && FOO=1 exec /opt/bin/modulus --profile cheap run code --resume x 2>&1",

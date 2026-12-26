@@ -3,7 +3,8 @@
 # ============================
 # Every agent and flow lives here, so any application can use any of them.
 #
-#   modulus run code      a coding agent for the repository you start it in
+#   modulus               chat about the repository you start it in: flows/modulus.toml
+#   modulus run code      its coding agent alone
 #   modulus flow          describe an application and Modulus Flow writes it here
 #   modulus run           pick a flow to run
 #   modulus config        pick a flow to edit as node graphs

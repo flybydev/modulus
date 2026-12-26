@@ -1,23 +1,25 @@
-# Modulus code
+# The coding agent
 
-`modulus` is a coding agent for the repository you start it in. It reads and searches the code, plans, edits files, runs commands and tests, checks its own work, and reports what it did, in a terminal chat with a live view of every step. It's built to be fast and cheap without cutting corners: several agents share the work, each on the cheapest model that does its part well, and the test suite, not the model's opinion, decides when a change is done.
+`modulus run code` is a coding agent for the repository you start it in, and the coder that the default chat, [`modulus`](modulus.md), escalates larger changes to. It reads and searches the code, plans, edits files, runs commands and tests, checks its own work, and reports what it did, in a terminal chat with a live view of every step. It's built to be fast and cheap without cutting corners: several agents share the work, each on the cheapest model that does its part well, and the test suite, not the model's opinion, decides when a change is done.
 
-It's also an ordinary Modulus application. `modulus` is `modulus run code` in your home project; its agents, flow, prompts and tools are files in `~/.modulus` you can read and change; and a test in this repository checks that nothing outside the home template knows it exists. Everything below is built from the features described in the other guides, so a coding agent of your own, or a very different agent, can be built the same way.
+It's also an ordinary Modulus application. It's the `code` flow in your home project; its agents, flow, prompts and tools are files in `~/.modulus` you can read and change; and a test in this repository checks that nothing outside the home template knows it exists. Everything below is built from the features described in the other guides, so a coding agent of your own, or a very different agent, can be built the same way.
 
 ## Using it
 
 ```bash
 cd ~/code/my-project
-modulus                               # chat with the code agent about this repository
-modulus -m "fix the flaky auth test"  # open the chat and start it with this message (--message)
-modulus start "fix the flaky auth test"  # the same chat in the background, without a terminal (modulus stop ends it)
-modulus --continue                    # carry on the last conversation in this folder (-c)
-modulus --resume <session_id>         # resume a specific conversation by ID (-r)
-modulus -p "fix the flaky auth test"                            # one request, then print the answer and exit
-git diff | modulus -p "review this change"                      # text piped in is added to the request
-modulus -p "..." --output-format json --max-cost 1              # the answer with its cost, run id and trace
-modulus --setup                       # ask the setup questions again
+modulus run code                               # chat with the coding agent about this repository
+modulus run code -m "fix the flaky auth test"  # open the chat and start it with this message (--message)
+modulus start "fix the flaky auth test"        # the same chat in the background, without a terminal (modulus stop ends it)
+modulus run code --continue                    # carry on the last conversation in this folder (-c)
+modulus run code --resume <session_id>         # resume a specific conversation by ID (-r)
+modulus run code -p "fix the flaky auth test"           # one request, then print the answer and exit
+git diff | modulus run code -p "review this change"     # text piped in is added to the request
+modulus run code -p "..." --output-format json --max-cost 1    # the answer with its cost, run id and trace
+modulus --setup                                # ask the setup questions again
 ```
+
+Plain `modulus` takes the same options and opens [its own chat](modulus.md), which has the commands and settings below too. In a folder with a `modulus.toml` of its own, `modulus run code` looks for the flow there: use `modulus --project ~/.modulus run code`.
 
 Type a request at the `>` prompt. As it works you see each step, each tool call (why it's made, in plain words, then the call itself, dim) with the start of what came back, and every edit as a diff with line numbers (added lines on green, removed on red). The status line shows the steps so far (`rules ✓ › triage ✓ › lead ●`), what's happening in words (`code · Check the fix  42s`, `code · Check the merge result · waiting for its model  14s`: the todo item in progress or the last call's purpose, and how long this tool or model call has taken) with the latest line of a long command's output, and the time, tokens and cost so far. Ctrl+C stops it at once, including any command it's running and everything that command started.
 
@@ -192,9 +194,9 @@ These are guardrails against mistakes, not a security boundary: tests run whatev
 
 ## Coordinating workers
 
-One chat can hand work to others: a coordinator starts workers, gives them tasks, answers their questions and hears how each request ended. Workers report by themselves, so the coordinator ends its reply and is woken when there's something to do. It doesn't poll or read event streams.
+One chat can hand work to others: a coordinator (the one [`modulus`](modulus.md) escalates a big job to, or this agent when you ask it to) starts workers, gives them tasks, answers their questions and hears how each request ended. Workers report by themselves, so the coordinator ends its reply and is woken when there's something to do. It doesn't poll or read event streams.
 
-1. **Start a worker.** Ask the agent to open one in a Rex pane. When its `open_terminal` command starts the code agent's chat, it adds `--reports-to <its own session>`. You can do the same in any terminal, with an id or a unique prefix from `modulus events --list`: `modulus --reports-to 3f2a`. The coordinator has to be live at that moment.
+1. **Start a worker.** Ask the agent to open one in a Rex pane. When its `open_terminal` command starts the code agent's chat, `modulus run code`, it adds `--reports-to <its own session>`. You can do the same in any terminal, with an id or a unique prefix from `modulus events --list`: `modulus run code --reports-to 3f2a`. The coordinator has to be live at that moment.
 2. **Give it work.** `send_to_session` puts a request in the worker as if you typed it there. It waits its turn when the worker is busy, and `fresh=true` starts a new conversation first, for a new task.
 3. **Answer its questions.** Each approval or question wakes the coordinator with all of its text: the full command, where it runs, what's destructive about it, and the choices. The agent answers with `answer_session`, and the answer counts as yours. What is yours to decide it passes up (`pass_up=true`): you're notified, and the question stays open in the worker's pane. You can always answer there yourself; the first answer wins.
 4. **Hear how it ended.** One automatic message comes when a worker's request finishes (with the result, and whether the work was merged: the commit, or why not and where the work is), fails or is stopped. The same message says what follows: the worker is idle (with nothing queued, or with monitors, helpers or other tasks that still run), the next queued message starts, or the queue waits for an answer. The coordinator is also told about a message it sent that was queued and never ran, and about work left when the worker's chat closes. These reports are kept on disk like questions, until a turn of the coordinator that was given them has ended.
@@ -224,7 +226,7 @@ Measured on this repository in December 2026 (Gemini 4 on Vertex AI, the default
 
 | | Passed | Time | Cost |
 | --- | --- | --- | --- |
-| `modulus` | 4/4 | 3m 27s | $0.19 |
+| `modulus run code` | 4/4 | 3m 27s | $0.19 |
 | Claude Code | 4/4 | 4m 15s | $1.37 |
 
 The tasks are the first four cases in [`evals/code.toml`](../evals/code.toml) (`bug_duration`, `verify_quiet`, `money_negative`, `question_safe`); the file has grown more since. Measure it yourself, on your models, after any change: `modulus eval evals/code.toml`.

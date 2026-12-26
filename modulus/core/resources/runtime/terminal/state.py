@@ -53,6 +53,18 @@ class Running:
     ended: float | None = None
 
     @property
+    def shown_name(self) -> str:
+        """
+        Its name after the flow steps it runs in, `coder › code`, so it's clear which part of a flow is at work. The
+        chat's own step (depth 0) is left out: it's the same for every request.
+        """
+        names, step = [self.name], self.parent
+        while step is not None and not step.is_agent and step.depth > 0:
+            names.insert(0, step.name)
+            step = step.parent
+        return " › ".join(names)
+
+    @property
     def path(self) -> tuple[int, ...]:
         """The ids of the steps it runs under, outermost first, and its own."""
         return (*(self.parent.path if self.parent is not None else ()), self.id)

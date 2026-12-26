@@ -105,10 +105,41 @@ def test_modulus_code_sets_up_the_home_project_and_runs_the_code(tmp_path, monke
     monkeypatch.setattr(code_module, "run", lambda name, **kw: started.append((name, os.getcwd(), kw)) or True)
     result = CliRunner().invoke(app, ["-c"])
     assert result.exit_code == 0, result.output
-    # It's `modulus run code` in the home project, with the same options
-    assert started[0][:2] == ("code", str(home)) and os.environ["MODULUS_CWD"] == str(repo)
+    # It's `modulus run modulus` in the home project, with the same options
+    assert started[0][:2] == ("modulus", str(home)) and os.environ["MODULUS_CWD"] == str(repo)
     assert started[0][2]["carry_on"] and not started[0][2]["setup"]
     assert (home / "flows/code.toml").is_file()
+
+    # A conversation started in the coding chat, such as one from before `modulus` had its own, is carried on there
+    from modulus.core.sessions import record_session
+    monkeypatch.chdir(home)
+    record_session("code", str(repo), "c0de12345678")
+
+    def flow_for(*args):
+        monkeypatch.chdir(repo)
+        result = CliRunner().invoke(app, list(args))
+        assert result.exit_code == 0, result.output
+        return started[-1][0]
+    assert flow_for("-c") == "code" and flow_for("--resume", "c0de") == "code"
+    assert flow_for() == "modulus" and flow_for("--resume", "0ther") == "modulus"
+    # Once the `modulus` chat has a conversation here, --continue means that one: the coding chat's may be a worker's
+    monkeypatch.chdir(home)
+    record_session("modulus", str(repo), "abcd12345678")
+    assert flow_for("-c") == "modulus" and flow_for("--resume", "abcd") == "modulus"
+    assert flow_for("--resume", "c0de") == "code"
+    # What `modulus start` runs is a worker's chat
+    assert flow_for("--headless") == "code"
+    # A home that couldn't be updated yet still starts: the person's own functions/code.py was kept ...
+    monkeypatch.setattr(importlib.import_module("modulus.cli.commands.init"), "_live_sessions_on", lambda root: 1)
+    functions = home / "functions/code.py"
+    shipped = functions.read_text()
+    functions.write_text("# mine\n")
+    assert flow_for() == "code"
+    functions.write_text(shipped)
+    assert flow_for() == "modulus"
+    # ... or another session uses it, so the new files aren't there
+    (home / "flows/modulus.toml").unlink()
+    assert flow_for() == "code"
 
 
 def test_a_project_with_setup_questions_asks_them_when_it_first_runs(tmp_path, monkeypatch, capsys):

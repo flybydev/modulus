@@ -191,7 +191,7 @@ _NO_LINK = {"--print", "--help", "--version", "-V", "--all", "--reports-to"}
 
 def _link_goes(words: list[tuple[str, int]]) -> int | None:
     """Where --reports-to goes in a command (its words, each with where it ends), or None when it starts no chat of
-    the code agent (`modulus`, `modulus run code`) or already says who it reports to."""
+    the code agent (`modulus run code`, `modulus`) or already says who it reports to."""
     rest = iter(words)
     for word, end in rest:
         if word not in _BEFORE_PROGRAM and not re.match(r"[A-Za-z_]\w*=", word):
@@ -212,7 +212,7 @@ def _link_goes(words: list[tuple[str, int]]) -> int | None:
             named.append(word)
             if named == ["run"]:
                 at = end
-    return at if named in ([], ["run", "code"]) else None
+    return at if named in ([], ["run", "code"], ["run", "modulus"]) else None
 
 
 def _reporting_to(command: str, session_id: str) -> str:
@@ -263,8 +263,8 @@ def _remember_pane(block_id: str) -> None:
 
 
 @function("Open a new Rex terminal pane beside the current session and optionally run a shell command in it. "
-          "Needs the person's permission, like a command. A Modulus chat it starts (`modulus`) is your worker: it "
-          "reports to this session by itself. Returns the new pane's block ID, which you can pass "
+          "Needs the person's permission, like a command. A coding chat it starts (`modulus run code`) is your "
+          "worker: it reports to this session by itself. Returns the new pane's block ID, which you can pass "
           "to send_terminal, wait_terminal, read_terminal, and close_terminal. Only works when running inside Rex terminal.")
 def open_terminal(command: Annotated[str, "Shell command to run in the new pane (empty for an interactive shell)"] = "",
                   direction: Annotated[str, "Where to place the pane: right, left, above, or below"] = "right",

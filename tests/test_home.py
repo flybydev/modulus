@@ -6,6 +6,7 @@
 The home project (~/.modulus), choosing a deployment, terminal nodes and the terminal chat, and
 Modulus Flow that the first run installs.
 """
+import importlib
 import io
 import json
 import shutil
@@ -58,12 +59,12 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
 
     result = runner.invoke(app, ["update", "--home-only", "--ollama", "http://10.0.0.5:11434"])
     assert result.exit_code == 0, result.output
-    codes = ["code", "code_ask", "code_commit", "code_explore", "code_quick", "code_review", "code_triage", "code_worker"]
-    code_tools = ["__init__.py", "state.py", "files.py", "permissions.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "claude.py", "repomap.py", "rewind.py", "diagnostics.py", "impact.py", "language_server.py", "approval_eval.py"]
+    codes = ["code", "code_ask", "code_commit", "code_explore", "code_quick", "code_review", "code_triage", "code_worker", "coordinator", "modulus"]
+    code_tools = ["__init__.py", "escalate.py", "state.py", "files.py", "permissions.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "claude.py", "repomap.py", "rewind.py", "diagnostics.py", "impact.py", "language_server.py", "approval_eval.py"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file() and ".modulus" not in p.parts} == {
         "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/building.toml", "flows/flow.toml",
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
-        "functions/code.py", "flows/code.toml", "flows/coding.toml",
+        "functions/code.py", "flows/code.toml", "flows/coding.toml", "flows/modulus.toml", "flows/working.toml",
         *(f"functions/code_tools/{n}" for n in code_tools),
         "agents/flow_review.toml", "prompts/flow_review.prompt", "prompts/unattended_classifier.prompt",
         "skills/new-skill/SKILL.md", "skills/commit/SKILL.md",
@@ -72,7 +73,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
 
     # From anywhere, verify checks the home project
     result = runner.invoke(app, ["verify"])
-    assert result.exit_code == 0 and "10 agents, 4 flows" in result.output
+    assert result.exit_code == 0 and "12 agents, 6 flows" in result.output
 
     # update keeps edits and adds what's missing; --reset-home replaces the files, and keeps modulus.toml
     (home / "prompts/flow.prompt").write_text("old")
@@ -287,7 +288,7 @@ def test_flow_writes_files_and_hears_whats_wrong(flow_home):
     assert verdict["ok"] is False and verdict["problems"] == [
         "flows/quiz.toml: Node 'a' uses agent 'quizzer', which doesn't exist yet (agents/quizzer.toml): "
         "create it, or use one of: code, code_ask, code_commit, code_explore, code_quick, code_review, "
-        "code_triage, code_worker (and 2 more)"]
+        "code_triage, code_worker (and 4 more)"]
     assert t["write_file"]("agents/quizzer.toml", AGENT) == "Created agents/quizzer.toml."
     assert json.loads(t["check"]("", Ctx())) == {"ok": True}
     assert "quizzer" in t["list_project"]() and t["read_file"]("agents/quizzer.toml").startswith("\n[agent]")
@@ -965,6 +966,38 @@ def test_a_new_version_reaches_the_home_project_and_keeps_the_persons_edits(tmp_
     assert (home / (flow + ".new")).read_text().endswith("A new review rule.\n")
     assert any(flow in n for n in notes)
     assert init.refresh_home(home) == []          # settled: nothing more to say on the next start
+
+
+@pytest.mark.parametrize("command", ["start", "update"])
+def test_a_home_from_before_the_modulus_chat_gets_it_and_keeps_everything_else(tmp_path, monkeypatch, command):
+    """Starting `modulus` and `modulus update` both add the new flows, agents, prompts and tool to an existing home."""
+    init = importlib.import_module("modulus.cli.commands.init")
+    code_module = importlib.import_module("modulus.cli.commands.code")
+    home = tmp_path / "home"
+    init.init_home(home, quiet=True)
+    new = ["flows/modulus.toml", "flows/working.toml", "agents/modulus.toml", "agents/coordinator.toml",
+           "prompts/modulus.prompt", "prompts/coordinator.prompt", "functions/code_tools/escalate.py"]
+    for rel in new:
+        (home / rel).unlink()
+        (home / init.TEMPLATE_BASE / rel).unlink()
+    (home / init.TEMPLATE_VERSION).write_text("0.55.0\n")
+    # The person's: an edited prompt, a setting, and a flow of their own
+    (home / "prompts/code.prompt").write_text("My own prompt.\n")
+    (home / "modulus.toml").write_text((home / "modulus.toml").read_text().replace('APP_MODEL = "', 'APP_MODEL = "mine-', 1))
+    (home / "flows/mine.toml").write_text("# mine\n")
+    before = {p.relative_to(home) for p in home.rglob("*") if p.is_file()}
+    monkeypatch.setattr(init, "_live_sessions_on", lambda root: 0)
+
+    if command == "start":
+        code_module.ensure_code(home)
+    else:
+        monkeypatch.setenv(HOME_ENV, str(home))
+        assert CliRunner().invoke(app, ["update", "--home-only"]).exit_code == 0
+    for rel in new:
+        assert (home / rel).read_bytes() == (init.HOME_TEMPLATE / rel).read_bytes()
+    assert (home / "prompts/code.prompt").read_text() == "My own prompt.\n"
+    assert 'APP_MODEL = "mine-' in (home / "modulus.toml").read_text()
+    assert before <= {p.relative_to(home) for p in home.rglob("*") if p.is_file()}
 
 
 def test_the_home_project_is_left_alone_while_another_session_uses_it(tmp_path, monkeypatch):

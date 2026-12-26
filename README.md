@@ -4,7 +4,7 @@ Modulus is a declarative framework for building applications out of AI agents. Y
 
 It comes with two applications built entirely from those files:
 
-- **`modulus`**, a coding agent for your repositories, in the terminal.
+- **`modulus`**, a chat about your repository in the terminal: it answers and does small things at once, and escalates larger work to a coding agent or a coordinator.
 - **`modulus flow`**, a chat that builds Modulus applications from a description.
 
 ## Quickstart
@@ -83,9 +83,9 @@ Every application also gets:
 
 Providers: Anthropic (directly or on Vertex AI), OpenAI, Google Gemini (with an API key or on Vertex AI), Ollama and vLLM.
 
-## Modulus code
+## The modulus chat
 
-`modulus` reads and searches the code, edits files, runs commands and tests, and reports what it did. A cheap agent routes each request, so questions and small changes don't pay for a strong model. Changes are made on their own git branch and merged only once the repository's tests show no new failures, with a review for larger ones. Commands that could do harm ask first, and `/undo` takes back the last request.
+`modulus` reads and searches the code, edits files, runs commands and tests, and reports what it did. A quick agent takes each message first, so questions and small changes are done at once and don't pay for a strong model. It escalates a larger change to the coder, which works on its own git branch and merges only once the repository's tests show no new failures, with a review for larger ones; and a big job to a coordinator, which splits it over several sessions. The chat says where each request goes. Commands that could do harm ask first, and `/undo` takes back the last request.
 
 ```bash
 modulus                                  # chat about this repository
@@ -93,13 +93,14 @@ modulus --continue                       # carry on the last conversation here
 modulus -p "fix the flaky auth test"     # one request, then exit
 ```
 
-On four small tasks in this repository in December 2026, it passed all four for $0.19; Claude Code passed all four for $1.37. [The guide](docs/code.md#speed-and-cost) has the setup, and you can measure it on your own models with `modulus eval evals/code.toml`.
+On four small tasks in this repository in December 2026, the coding agent (`modulus run code`) passed all four for $0.19; Claude Code passed all four for $1.37. [The guide](docs/code.md#speed-and-cost) has the setup, and you can measure it on your own models with `modulus eval evals/code.toml`.
 
 ## Documentation
 
 | Guide | |
 | --- | --- |
-| [Modulus code](docs/code.md) | The coding agent: commands, how a request is handled, its tools, permissions, cost and settings. |
+| [The modulus chat](docs/modulus.md) | What `modulus` opens: who takes a request, escalation, and keeping one where it is. |
+| [The coding agent](docs/code.md) | `modulus run code`: commands, how a request is handled, its tools, permissions, cost and settings. |
 | [Modulus Flow](docs/modulus-flow.md) | The application that builds applications. |
 | [Agent orchestration](docs/orchestration.md) | The patterns, each with a complete example: pipelines, fan-out and join, critic loops, routers, leads and helpers, checks without a model, people in the loop, and how to choose. |
 | [Projects](docs/projects.md) | Project layout, the home project, `[vars]` and where values come from, keys and secrets, model tiers, first-run setup questions. |

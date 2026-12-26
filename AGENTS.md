@@ -26,9 +26,10 @@ File names are the names things are referred to by. Paths inside the files are r
 project folder, and the CLI changes into that folder before doing anything (`modulus/cli/main.py`),
 after saving the folder it started in as `MODULUS_CWD`. Without a `modulus.toml` in the current
 folder, commands use the home project, `~/.modulus` (or `$MODULUS_HOME`), which the first command that needs it
-creates from `modulus/templates/home/`: the code agent (`modulus run code`, a coding agent for the
-repository it's started in) and Modulus Flow (`modulus run flow`): terminal-chat flows (`flows/code.toml`, `flows/flow.toml`)
-around the reusable work (`flows/coding.toml`, `flows/building.toml`). Both are ordinary Modulus
+creates from `modulus/templates/home/`: the default chat (`modulus`, see [`docs/modulus.md`](docs/modulus.md)), the
+code agent it escalates changes to (`modulus run code`, a coding agent for the repository it's started in) and Modulus
+Flow (`modulus run flow`): terminal-chat flows (`flows/modulus.toml`, `flows/code.toml`, `flows/flow.toml`) around the
+reusable work (`flows/working.toml`, `flows/coding.toml`, `flows/building.toml`). They are ordinary Modulus
 applications built from the features below, and the best worked example of them.
 
 ## How a request runs
@@ -73,7 +74,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Area | Files |
 | --- | --- |
 | CLI entry and commands | `modulus/cli/main.py`, `modulus/cli/commands/*.py`, `modulus/cli/pick.py` |
-| `modulus run` for one request (`-p`), `--continue`, `--resume`, a project's first-run setup (`[setup]`: providers, keys, models); `modulus` (default alias for `modulus run code`) | `modulus/cli/commands/run.py`, `modulus/core/sessions.py`, `modulus/cli/setup.py`, `modulus/core/setup_detect.py`, `modulus/cli/commands/code.py` |
+| `modulus run` for one request (`-p`), `--continue`, `--resume`, a project's first-run setup (`[setup]`: providers, keys, models); `modulus` (default alias for `modulus run modulus`) | `modulus/cli/commands/run.py`, `modulus/core/sessions.py`, `modulus/cli/setup.py`, `modulus/core/setup_detect.py`, `modulus/cli/commands/code.py` |
 | Config dataclasses and parsing | `modulus/core/models/`, `modulus/core/parser.py`, `modulus/core/project.py` |
 | Config checks | `modulus/core/verify/` (`resources.py`, `agents.py`, `flows.py`), thin CLI wrapper `modulus/cli/commands/verify.py` |
 | Building runtime objects | `modulus/core/build.py`, `modulus/core/resources/registry.py` |
@@ -118,6 +119,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Node editor server (file API, comment-preserving TOML patching, Test pane proxy) | `modulus/editor/server.py`, `modulus/editor/document.py`, `modulus/core/testing.py` |
 | Node editor UI | `modulus/editor/static/kinds.js` (field schemas per block), `state.js` (state, `h()` helper, schema helpers), `graph.js` (graph model, history, copy and paste), `api.js` (load and save), `canvas.js` (layout, viewport, rendering), `inspector.js` (inspector, prompt and file editors), `interaction.js` (menus, pointer, keyboard, boot), `library.js` (sidebar, file cache, wiring of buttons) |
 | Home project template: the code agent and Modulus Flow | `modulus/templates/home/` (`functions/code.py`, `functions/code_tools/` (`repomap.py`: the `repo_map`, `definition` and `references` tools and the prompt's map; `language_server.py`: the language server client behind `references`; `rewind.py`: `/undo` and `/rewind`; `git_flow.py`: flow branches and `merge_to_origin`), `functions/flow.py`, `agents/code*.toml`, `agents/flow*.toml`, `flows/code.toml`, `flows/coding.toml`, `flows/flow.toml`, `flows/building.toml`, `prompts/`) |
+| The default chat (`modulus`): a first agent that answers and does small things in the checkout, escalates (its `escalate` tool) to the coder (the coding flow) or a coordinator, and who gets what wakes the chat (`waiting_for`) | `modulus/templates/home/` (`flows/modulus.toml`, `flows/working.toml`, `agents/modulus.toml`, `agents/coordinator.toml`, their prompts, `functions/code_tools/escalate.py`), `tests/test_escalation.py` |
 | Evals (`modulus eval`) and the code agent's benchmark tasks | `modulus/core/evals.py`, `modulus/core/eval_drafts.py`, `modulus/cli/commands/eval.py`, `evals/code.toml` |
 | The approvals eval (`modulus eval approvals`): labelled actions scored against the permission ladder's hard limits and classifier | `evals/approvals.toml`, `modulus/templates/home/functions/code_tools/approval_eval.py`, `function_runner` and `approval_bar` in `modulus/core/evals.py` |
 | GitHub PR loop (`modulus pr`: inspect failing checks/logs, fix locally, confirmed push only, never merge; `/pr` in the chat: push the work's branch and open or update its PR) | `modulus/core/github_pr.py`, `modulus/cli/commands/pr.py`, `open_pr` in `modulus/core/resources/runtime/terminal/commands.py` |

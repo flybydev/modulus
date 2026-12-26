@@ -47,11 +47,11 @@ def main(ctx: typer.Context,
                                        "driven over the session bus (what `modulus start` runs)"),
          version: bool = typer.Option(False, "--version", "-V", callback=_print_version, is_eager=True,
                                       help="Print the installed version and exit")) -> None:
-    """Agents and flows, defined in TOML files. Run `modulus` with no command to open Modulus code."""
+    """Agents and flows, defined in TOML files. Run `modulus` with no command to chat about the repository you're in."""
     if ctx.invoked_subcommand in ("init", "example"):
         return
     # The folder the command was started in, before moving to the project: tools like code's
-    # work on it ("the repository you ran `modulus run code` in")
+    # work on it ("the repository you ran `modulus` in")
     os.environ["MODULUS_CWD"] = os.getcwd()
     if ctx.invoked_subcommand in ("skill", "update", "pr"):
         ctx.obj = project
@@ -59,7 +59,7 @@ def main(ctx: typer.Context,
     if ctx.invoked_subcommand in ("code", "attach", "events", "answer", "send", "guide", "start", "stop", "mcp"):
         return
     if ctx.invoked_subcommand is None:
-        # `modulus` with no subcommand is an alias for `modulus run code` in the home project
+        # `modulus` with no subcommand is an alias for `modulus run modulus` in the home project
         root = Path(project).resolve() if project else home()
         root.mkdir(parents=True, exist_ok=True)
         os.chdir(root)

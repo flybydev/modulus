@@ -327,9 +327,10 @@ class Activity:
                         and e.get("event") in ("step", "tool", "tool_done", "step_done"):
                     state = next((s for s in reversed(self.running) if not s.background), None)
                     if state is not None:
-                        status_doing = (f"{state.name}: {state.purpose}" if state.tool and state.purpose else
-                                        f"{state.name} is calling {state.tool}" if state.tool else
-                                        f"{state.name} is working")
+                        who = state.shown_name
+                        status_doing = (f"{who}: {state.purpose}" if state.tool and state.purpose else
+                                        f"{who} is calling {state.tool}" if state.tool else
+                                        f"{who} is working")
             finally:
                 self._pending_emits = prev_pending
                 self._printing, self._quiet = None, False
@@ -525,6 +526,9 @@ class Activity:
     def _on_warning(self, e):
         self._print(e.get("depth", 0) + 1, ("⚠ " + str(e.get("text")), "yellow"))
 
+    def _on_notice(self, e):
+        self._print(e.get("depth", 0), ("→ ", ACCENT), (str(e.get("text")), ""))
+
     def _on_hook(self, e):
         line = f"hook {e.get('hook')}: {clip(str(e.get('command', '')), 60)} ({e.get('text')})"
         self._print(e.get("depth", 0) + 1, line, style="yellow" if e.get("warning") else "dim")
@@ -639,7 +643,7 @@ class Activity:
             return Text("Working", style=f"bold {ACCENT}")
         # Each part with its own style: a Text made with a style passes it on to everything added after
         line = Text()
-        name = clip_cells(state.name, max(self.console.width // 3 - 3, 4))
+        name = clip_cells(state.shown_name, max(self.console.width // 3 - 3, 4))
         line.append(name, style=f"bold {ACCENT if state.is_agent else NODE}")
         if state.ended is not None:
             line.append(" finished", style=ACCENT)

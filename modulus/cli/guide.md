@@ -20,8 +20,9 @@ prompts/ functions/ nodes/ packs/   prompt files, Python tools, node types, inst
 ```
 
 Without a `modulus.toml` in the current folder, commands use the home project (`~/.modulus`, or
-`$MODULUS_HOME`). It holds Modulus code, a coding agent (`modulus` with no command is
-`modulus run code`), and Modulus Flow (`modulus flow`), which builds Modulus applications.
+`$MODULUS_HOME`). It holds the chat that `modulus` with no command opens (its first agent does small
+things in the checkout, and escalates larger work to the coder or a coordinator), the coding agent alone
+(`modulus run code`), and Modulus Flow (`modulus flow`), which builds Modulus applications.
 
 Since 0.23 there are no deployments: a flow holds its triggers and replies. A project made for 0.22
 or earlier fails to load with an error saying so. Modulus 0.32 converts it (`modulus migrate`, in
@@ -32,7 +33,8 @@ or earlier fails to load with an error saying so. Modulus 0.32 converts it (`mod
 Prefer one-shot runs when you only need an answer:
 
 ```bash
-modulus -p "review the diff on this branch" --output-format json --max-cost 2   # the code agent, in the current repo
+modulus -p "review the diff on this branch" --output-format json --max-cost 2   # the default chat's agents, in the current repo
+modulus run code -p "fix the flaky test" --output-format json --max-cost 2      # the coding agent: worktree, tests, review, merge
 modulus run <flow> -p "..." --output-format json --max-cost 1                   # a flow in the project
 echo "context" | modulus run <flow> -p "summarize"                              # piped text is added
 ```
@@ -53,9 +55,9 @@ Never screen-scrape its terminal or type into it. If you are a Modulus chat your
 events. Otherwise use these (same machine only):
 
 ```bash
-modulus start "the task" --profile <name>   # start a chat with no terminal: prints its session_id as JSON
-modulus -m "the task" --profile <name>      # or start one in a terminal pane you can see, with its first message
-modulus --reports-to <session>              # start one as a worker of a live Modulus session (kept through /new and --resume; `reports_to` in events --list)
+modulus start "the task" --profile <name>   # start the coding chat with no terminal: prints its session_id as JSON
+modulus run code -m "the task" --profile <name>   # or start it in a terminal pane you can see, with its first message
+modulus run code --reports-to <session>     # start it as a worker of a live Modulus session (kept through /new and --resume; `reports_to` in events --list)
 modulus stop <session>                      # end it (running requests are paused; --resume carries them on)
 modulus mcp                                 # the same as MCP tools over stdio (claude mcp add modulus -- modulus mcp)
 modulus events --list                       # live sessions as JSON lines: session_id, deployment (flow), folder, pid, tasks (each with its claude_address)
@@ -80,7 +82,8 @@ have a `type`:
   a request that ended before you attached.
 - `event`: `task` and `event`, the progress the chat shows: `turn`, `tool` (`name`, `arguments`, and
   `purpose`: why the call was made, when the model said so), `turn_done` (tokens, `context`, `cost`),
-  `current_step` (`text`: the agent's todo item in progress), `step`, `warning`, `error`.
+  `current_step` (`text`: the agent's todo item in progress), `step`, `warning`, `notice` (`text`: a line for the
+  person, such as "Escalating to the coder: ..."), `error`.
 - `question`: `id`, `task_id`, `question` (in full), `summary` (one line, for listing; read the full question before approving), `choices`, `kind` (`approval` for yes/no permission
   questions such as running a command, else `question`). A model call that failed is also asked as a
   question. `task_title`, `agent`, `role` (and `helper_task`, `caller` for a helper) say who asks. A command
@@ -101,11 +104,13 @@ for a worker also `scripts`: the text of scripts the command runs from outside i
 
 ### Workers that report to a Modulus session
 
-`modulus --reports-to <session>` starts a chat as a worker of a live Modulus session, its coordinator, which is woken
+`modulus run code --reports-to <session>` starts the coding chat as a worker of a live Modulus session, its coordinator, which is woken
 when the worker needs it: no event stream to read, no polling. It takes a session's id or prefix, so it's for a
 coordinator that is a Modulus chat; from any other program, use the commands above.
 
-- The code agent's `open_terminal` adds `--reports-to` by itself. The link stays through the worker's `/new` and
+- Start workers with `modulus run code`, not plain `modulus`, whose first agent edits the checkout directly. Where the
+  folder has a `modulus.toml` of its own, it's `modulus --project ~/.modulus run code`.
+- The agents' `open_terminal` adds `--reports-to` by itself. The link stays through the worker's `/new` and
   `--resume`, and holds for a coordinator that is resumed with the same id, but not after the coordinator's own `/new`.
 - Give it work with `send_to_session` (`fresh=true` for a new task).
 - Each question arrives whole. Read all of it, then answer with `answer_session`, or pass it up to the person
@@ -120,7 +125,7 @@ coordinator that is a Modulus chat; from any other program, use the commands abo
 
 ### Things that surprise supervisors
 
-- The coding flow (`modulus`, `modulus run code`) works in a temporary git worktree on its own branch
+- The coding flow (`modulus run code`, and the coder that `modulus` escalates to) works in a temporary git worktree on its own branch
   (`modulus/coding-<id>`), not in the folder it was started in; the agent merges the branch back when
   it's done. A file it writes mid-task is in the worktree, not the repository's folder, until then.
   Questions (`@ask`) are answered in the folder itself, read-only.

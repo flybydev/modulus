@@ -336,7 +336,7 @@ Every run is also kept with its full trace (`modulus runs`), and `modulus replay
 
 ## A worked example: the code agent
 
-`modulus` (running the `code` flow) combines most of these patterns, and its files are in your home project to read. `flows/code.toml` is only a terminal chat, the `coding` flow and a reply; the patterns are in `flows/coding.toml`, the work itself:
+`modulus run code` combines most of these patterns, and its files are in your home project to read. `flows/code.toml` is only a terminal chat, the `coding` flow and a reply; the patterns are in `flows/coding.toml`, the work itself:
 
 | Pattern | In the code agent |
 | --- | --- |

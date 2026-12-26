@@ -31,7 +31,7 @@ A rule in `permissions.toml` names a program by its last path part, so `check.sh
 
 Commands work on the project in the current folder when it has a `modulus.toml`, and otherwise on your home project: `~/.modulus`, or the folder `$MODULUS_HOME` names. `--project <folder>` picks one explicitly.
 
-The home project holds the applications that come with Modulus (Modulus code and Modulus Flow) and whatever Flow makes for you. Keeping everything there means any application can use any agent or flow, wherever you run `modulus` from. Any command that needs it creates it the first time it runs, and `modulus update` brings their files up to date with a newer Modulus, keeping your `modulus.toml` and adding only settings it doesn't have yet.
+The home project holds the applications that come with Modulus ([the modulus chat](modulus.md), [the coding agent](code.md) and [Modulus Flow](modulus-flow.md)) and whatever Flow makes for you. Keeping everything there means any application can use any agent or flow, wherever you run `modulus` from. Any command that needs it creates it the first time it runs, and `modulus update` brings their files up to date with a newer Modulus, keeping your `modulus.toml` and adding only settings it doesn't have yet.
 
 A project usually holds several applications, each a flow with [triggers](triggers.md), so `modulus run` and `modulus config` work on one at a time: name it (`modulus run <flow>`), or choose from the list they show. `--all` runs every flow that has triggers, or shows every file in the editor.
 

@@ -517,6 +517,7 @@ function showTestEvent(e) {
   else if (e.event === "tool") testLine("t-tool", `${depth}${e.name}(${e.arguments || ""})`);
   else if (e.event === "tool_done" && e.is_error) testLine("t-warn", `${depth}${e.name} failed: ${e.result}`);
   else if (e.event === "warning") testLine("t-warn", `${depth}${e.text}`);
+  else if (e.event === "notice") testLine("t-step", `${depth}${e.text}`);
   else if (e.event === "step_done" && e.error) testLine("t-error", `${depth}${e.step} failed: ${e.error}`);
   else if (e.event === "step_done" && e.route) testLine("t-tool", `${depth}route: ${e.route.label} -> ${e.route.to}`);
   else if (e.event === "done") {

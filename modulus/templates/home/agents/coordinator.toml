@@ -1,0 +1,164 @@
+# The coordinator a big job is escalated to (flows/working.toml). See prompts/coordinator.prompt for how it works.
+[agent]
+description = "Coordinates a big job on the strong model: plans it, opens other sessions for the parts, follows them and reports"
+prompt = "@file:prompts/coordinator.prompt"
+llm = "strong"
+context = "functions/code.environment"
+turn_context = "functions/code.now"
+tools = ["read_file", "outline", "definition", "references", "repo_map", "list_files", "search", "edit_file", "write_file", "run_command", "run_tests", "todo_write", "ask_user", "notify_person", "schedule_wakeup", "list_sessions", "send_to_session", "answer_session", "watch_session", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "watch_terminal", "close_terminal", "notes", "read_process", "stop_process", "list_processes"]
+skills = "all"
+skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
+memory = ["session", "notes"]
+max_tool_iterations = 80
+compact_at = 60000
+stall_timeout = 180
+hooks = true
+
+# The strong tier (PROVIDER_STRONG, MODEL_STRONG in modulus.toml's [vars])
+[provider.main]
+type = "@var:PROVIDER_STRONG"
+project = "@var:GCP_PROJECT"
+location = "@var:GCP_LOCATION"
+base_url = "@var:PROVIDER_BASE_URL_STRONG"
+
+[llm.strong]
+provider = "main"
+model = "@var:MODEL_STRONG"
+effort = "@var:EFFORT_STRONG"
+max_tokens = 32768
+
+# The conversation the coding agents share (agents/code.toml)
+[memory.session]
+type = "conversation"
+shared = "code"
+max_turns = 30
+persist = true
+ttl_minutes = 10080
+tool_result_chars = 2000
+max_history_chars = 24000
+
+[memory.notes]
+type = "notes"
+shared = "code"
+scope = "repo"
+
+[tool.notes]
+type = "notes"
+memory = "notes"
+
+[tool.read_file]
+type = "function"
+function = "functions/code.read_file"
+
+[tool.outline]
+type = "function"
+function = "functions/code.outline"
+
+[tool.definition]
+type = "function"
+function = "functions/code.definition"
+
+[tool.references]
+type = "function"
+function = "functions/code.references"
+
+[tool.repo_map]
+type = "function"
+function = "functions/code.repo_map"
+
+[tool.list_files]
+type = "function"
+function = "functions/code.list_files"
+
+[tool.search]
+type = "function"
+function = "functions/code.search"
+
+[tool.edit_file]
+type = "function"
+function = "functions/code.edit_file"
+
+[tool.write_file]
+type = "function"
+function = "functions/code.write_file"
+
+[tool.run_command]
+type = "function"
+function = "functions/code.run_command"
+
+[tool.run_tests]
+type = "function"
+function = "functions/code.run_tests"
+
+[tool.todo_write]
+type = "function"
+function = "functions/code.todo_write"
+
+[tool.ask_user]
+type = "function"
+function = "functions/code.ask_user"
+
+[tool.notify_person]
+type = "function"
+function = "functions/code.notify_person"
+
+[tool.schedule_wakeup]
+type = "function"
+function = "functions/code.schedule_wakeup"
+
+# The session tools: other Modulus sessions as workers, and the panes they run in
+[tool.list_sessions]
+type = "function"
+function = "functions/code.list_sessions"
+
+[tool.send_to_session]
+type = "function"
+function = "functions/code.send_to_session"
+
+[tool.answer_session]
+type = "function"
+function = "functions/code.answer_session"
+
+[tool.watch_session]
+type = "function"
+function = "functions/code.watch_session"
+
+[tool.list_terminals]
+type = "function"
+function = "functions/code.list_terminals"
+
+[tool.open_terminal]
+type = "function"
+function = "functions/code.open_terminal"
+
+[tool.read_terminal]
+type = "function"
+function = "functions/code.read_terminal"
+
+[tool.send_terminal]
+type = "function"
+function = "functions/code.send_terminal"
+
+[tool.wait_terminal]
+type = "function"
+function = "functions/code.wait_terminal"
+
+[tool.watch_terminal]
+type = "function"
+function = "functions/code.watch_terminal"
+
+[tool.close_terminal]
+type = "function"
+function = "functions/code.close_terminal"
+
+[tool.read_process]
+type = "function"
+function = "functions/code.read_process"
+
+[tool.stop_process]
+type = "function"
+function = "functions/code.stop_process"
+
+[tool.list_processes]
+type = "function"
+function = "functions/code.list_processes"

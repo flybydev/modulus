@@ -743,6 +743,9 @@ function trackProgress(progress, e) {
       (step.timeline ||= []).push({ kind: "warning", text: e.text });
       (step.warnings ||= []).push(e.text);
     }
+  } else if (e.event === "notice") {
+    const step = [...progress.steps].reverse().find(s => s.step === e.step) || progress.current;
+    if (step) (step.notices ||= []).push(e.text);
   } else if (e.event === "hook") {
     const step = [...progress.steps].reverse().find(s => s.step === e.step) || progress.current;
     if (step && e.warning) {
@@ -788,6 +791,7 @@ function activityList(progress) {
       if (steps) out.append(steps);
       const live = liveStep(s);
       if (live) out.append(live);
+      for (const n of s.notices || []) out.append(h("div", { class: "tl-note act-indent" }, "→ ", n));
       continue;
     }
     const where = s.error && s.exit ? h("span", { class: "act-end" }, "ended with the error")
@@ -807,6 +811,8 @@ function activityList(progress) {
       s.warnings?.length ? h("span", { class: "act-warning", title: s.warnings.join("\n") }, `⚠ ${s.warnings.length}`) : null,
       h("span", { class: "secs" }, `${s.elapsed.toFixed(1)}s`)));
     for (const w of s.warnings || []) out.append(h("div", { class: "tl-warning act-indent" }, "⚠ ", w));
+    // Kept once the step is done, unlike its timeline
+    for (const n of s.notices || []) out.append(h("div", { class: "tl-note act-indent" }, "→ ", n));
     if (s.thinking) out.append(thoughts(s.thinking, s.thoughtSecs, s));
   }
   return list;

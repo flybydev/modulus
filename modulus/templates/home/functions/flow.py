@@ -25,10 +25,11 @@ WRITABLE = ("agents", "flows", "prompts", "functions")
 TOML_KINDS = {"agents": "agent", "flows": "flow"}
 # Changing these while Flow runs would change it under its own feet; the code agent's are protected so
 # a new coding agent is built beside it (code2), and the one that works stays as it is
-_CODE_AGENTS = ("code", "code_ask", "code_explore", "code_quick", "code_review", "code_triage", "code_worker")
+_CODE_AGENTS = ("code", "code_ask", "code_explore", "code_quick", "code_review", "code_triage", "code_worker",
+                "modulus", "coordinator")
 PROTECTED = {"agents/flow.toml", "agents/flow_review.toml", "flows/building.toml", "flows/flow.toml",
              "prompts/flow.prompt", "prompts/flow_review.prompt", "functions/flow.py", "functions/code.py",
-             "flows/code.toml", "flows/coding.toml",
+             "flows/code.toml", "flows/coding.toml", "flows/modulus.toml", "flows/working.toml",
              *(f"agents/{n}.toml" for n in _CODE_AGENTS), *(f"prompts/{n}.prompt" for n in _CODE_AGENTS)}
 # Model tiers agents can use, from modulus.toml's [vars]
 TIERS = {"cheap": "MODEL_CHEAP", "mid": "MODEL_MID", "strong": "MODEL_STRONG"}

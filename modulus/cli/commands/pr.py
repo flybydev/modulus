@@ -101,7 +101,7 @@ def pr_command(
         )
         return False
 
-    from modulus.cli.commands.code import code
+    from modulus.cli.commands.code import CODING_CHAT, code
 
     prompt = build_fix_prompt(info)
     target_project = Path(project).resolve() if project else home()
@@ -109,7 +109,7 @@ def pr_command(
     prev_cwd = Path.cwd()
     os.chdir(target_project)
     try:
-        ok = code(prompt=prompt, output_format=output_format, max_cost=max_cost, profile=profile)
+        ok = code(prompt=prompt, output_format=output_format, max_cost=max_cost, profile=profile, flow=CODING_CHAT)
     finally:
         os.chdir(prev_cwd)
     if not ok:

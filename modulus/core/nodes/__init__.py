@@ -128,6 +128,10 @@ class NodeContext:
         """A line for the chat's activity view."""
         self.emit({"event": "log", "text": text})
 
+    def notice(self, text: str) -> None:
+        """A line that stays in the chat's transcript: what the person should know, such as where their request went."""
+        self.emit({"event": "notice", "text": text})
+
 
 @dataclass
 class HttpResponse:

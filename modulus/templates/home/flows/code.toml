@@ -12,7 +12,7 @@ undo = "functions/code.undo"
 diff = "functions/code.changes"
 # /review goes through it hunk by hunk, and takes back the ones you choose
 revert = "functions/code.revert"
-resume_command = "modulus --resume {session}"
+resume_command = "modulus run code --resume {session}"
 next = ["coding"]
 
 # Settings the chat can change for itself, each with its own command (/review 100, /tests related, /sandbox on):

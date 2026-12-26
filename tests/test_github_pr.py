@@ -174,6 +174,8 @@ def test_pr_command_push_guards_dirty_tree_and_zero_commits_ahead(tmp_path, monk
     assert pr_command("12", fix=True, push=True, confirm_fn=lambda _q: True) is False
     assert "uncommitted changes" in capsys.readouterr().out
     assert push_calls == []
+    # The coding flow makes the fix: worktree, tests and review
+    assert code_calls[0]["flow"] == "code"
 
     # Clean tree but 0 commits ahead must refuse push before confirmation
     monkeypatch.setattr("modulus.cli.commands.pr.git_status_porcelain", lambda cwd: "")
