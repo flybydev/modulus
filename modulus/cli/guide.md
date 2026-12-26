@@ -53,6 +53,7 @@ Never screen-scrape its terminal or type into it; use these instead (same machin
 ```bash
 modulus start "the task" --profile <name>   # start a chat with no terminal: prints its session_id as JSON
 modulus -m "the task" --profile <name>      # or start one in a terminal pane you can see, with its first message
+modulus --reports-to <session>              # start one as a worker of a live Modulus session (kept through /new and --resume; `reports_to` in events --list)
 modulus stop <session>                      # end it (running requests are paused; --resume carries them on)
 modulus mcp                                 # the same as MCP tools over stdio (claude mcp add modulus -- modulus mcp)
 modulus events --list                       # live sessions as JSON lines: session_id, deployment (flow), folder, pid, tasks (each with its claude_address)

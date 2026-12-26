@@ -503,11 +503,16 @@ class TaskRunnerMixin(ChatHost):
 
     def _restore_tasks(self) -> None:
         """Restore all tasks for this session, rebuild transcripts, and resume unfinished runs."""
-        from modulus.core.sessions import session_tasks
+        from modulus.core.sessions import record_session, session_reports_to, session_tasks
 
         deployment = self.deployment
         dep_name = getattr(deployment, "name", "")
         ws = os.environ.get("MODULUS_CWD") or os.getcwd()
+        if dep_name and self.reports_to:
+            record_session(dep_name, ws, self.session_id, reports_to=self.reports_to)
+        elif dep_name:
+            self.reports_to = session_reports_to(dep_name, ws, self.session_id)
+        self._announce_restart(again=True)
         legacy = getattr(self, "_in_legacy_loop", False) or os.environ.get("MODULUS_TUI_LEGACY") == "1"
 
         # 1. Restore saved tasks from the session entry (empty for older entries without a task list).

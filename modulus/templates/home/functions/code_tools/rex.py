@@ -5,6 +5,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -175,6 +176,79 @@ def _approve_rex_open(command: str, direction: str) -> str | None:
     return permit(open_action(command, direction))
 
 
+_SHELL_WORD = r"""(?:[^\s\\'"`;&|()<>]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+"""
+# One part of a command line: what no command is named by, a word (quotes and all), or what ends a command
+_SHELL_PART = re.compile(rf"(?P<skip>(?:[ \t]|\\\n)+|\#[^\n]*|(?:\d+|&)?(?:>>?|<)[&|]?[ \t]*{_SHELL_WORD})"
+                         rf"|(?P<word>{_SHELL_WORD})|(?P<end>[;&|()\n]+)", re.DOTALL)
+# What can come before the program in a command, besides NAME=value
+_BEFORE_PROGRAM = {"exec", "env", "command", "time", "nohup", "{", "then", "else", "do"}
+# `modulus` options with a value of their own, which isn't a subcommand
+_MODULUS_VALUES = {"--project", "--resume", "-r", "--output-format", "--max-cost", "--profile", "--image",
+                   "--message", "-m"}
+# The ones that start no chat, and the link the caller wrote itself
+_NO_LINK = {"--print", "--help", "--version", "-V", "--all", "--reports-to"}
+
+
+def _link_goes(words: list[tuple[str, int]]) -> int | None:
+    """Where --reports-to goes in a command (its words, each with where it ends), or None when it starts no chat of
+    the code agent (`modulus`, `modulus run code`) or already says who it reports to."""
+    rest = iter(words)
+    for word, end in rest:
+        if word not in _BEFORE_PROGRAM and not re.match(r"[A-Za-z_]\w*=", word):
+            break
+    else:
+        return None
+    if os.path.basename(word) != "modulus":
+        return None
+    at, named = end, []
+    for word, end in rest:
+        flag, value, _ = word.partition("=")
+        if flag in _NO_LINK or flag.startswith("-p"):
+            return None
+        if flag in _MODULUS_VALUES:
+            if not value:
+                next(rest, None)
+        elif not word.startswith("-"):
+            named.append(word)
+            if named == ["run"]:
+                at = end
+    return at if named in ([], ["run", "code"]) else None
+
+
+def _reporting_to(command: str, session_id: str) -> str:
+    """`command` with --reports-to this session in each Modulus chat it starts; as it is when it starts none, or has
+    shell syntax this doesn't read (a here-document, backquotes)."""
+    places: list[int | None] = []
+    words: list[tuple[str, int]] = []
+    at = 0
+    while at < len(command):
+        part = _SHELL_PART.match(command, at)
+        if part is None:
+            return command
+        at = part.end()
+        if part.lastgroup == "word":
+            words.append(("".join(shlex.split(part.group())), at))
+        elif part.lastgroup == "end":
+            places.append(_link_goes(words))
+            words = []
+    places.append(_link_goes(words))
+    for place in reversed([p for p in places if p is not None]):
+        command = f"{command[:place]} --reports-to {session_id}{command[place:]}"
+    return command
+
+
+def _as_worker(command: str) -> str:
+    """`command`, with the Modulus chats it starts reporting to this session, when others can reach this one."""
+    from modulus.core.session_bus import current_session_context, list_live_sessions
+
+    mine = str((current_session_context() or {}).get("session_id") or "")
+    linked = _reporting_to(command, mine) if mine else command
+    # A chat refuses to start with a coordinator that isn't live, as this one isn't with its session bus off
+    if linked == command or not any(e.get("session_id") == mine for e in list_live_sessions()):
+        return command
+    return linked
+
+
 @function("Open a new Rex terminal pane beside the current session and optionally run a shell command in it. "
           "Needs the person's permission, like a command. Returns the new pane's block ID, which you can pass "
           "to send_terminal, wait_terminal, read_terminal, and close_terminal. Only works when running inside Rex terminal.")
@@ -198,7 +272,7 @@ def open_terminal(command: Annotated[str, "Shell command to run in the new pane 
     if refused:
         raise ValueError(refused)
     if command:
-        command = with_coauthor(command)
+        command = _as_worker(with_coauthor(command))
 
     args = [rex, "split", f"--split={direction}", "--cwd", str(workspace()), "--json"]
     anchor = os.environ.get("REX_BLOCK")

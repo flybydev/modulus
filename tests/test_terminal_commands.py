@@ -452,7 +452,7 @@ def test_new_command_is_per_task_and_only_task_1_records_session(tmp_path, monke
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     recorded: list[tuple[str, str, str]] = []
     import modulus.core.sessions as sessions_mod
-    monkeypatch.setattr(sessions_mod, "record_session", lambda dep, ws, sid: recorded.append((dep, ws, sid)))
+    monkeypatch.setattr(sessions_mod, "record_session", lambda dep, ws, sid, **kw: recorded.append((dep, ws, sid)))
 
     chat, _ = _chat()
     t1 = chat.tasks.tasks[1]

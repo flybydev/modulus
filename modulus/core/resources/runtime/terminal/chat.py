@@ -85,10 +85,16 @@ def run_headless(app) -> object:
             signal.signal(sig, handler)
 
 class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixin):
+    # The session that started this one as its worker (`--reports-to`); None: the one saved with this session, if any
+    reports_to: str | None = None
+    # The command the terminal was last told to start this chat again with
+    _announced_restart: list[str] | None = None
+
     def __init__(self, source, node: str, console: Console | None = None,
                  read: Callable[[], str | None] | None = None, session_id: str | None = None,
-                 first_message: str | None = None, headless: bool = False):
+                 first_message: str | None = None, headless: bool = False, reports_to: str | None = None):
         self.source = source
+        self.reports_to = reports_to
         # No terminal (`modulus start`): the full chat runs, driven only over the session bus
         self.headless = headless
         # Sent as if typed, once the chat is up (`modulus --message`): a session started from a script or another
@@ -245,8 +251,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         deployment = self.deployment
         node = deployment.config.nodes.get(self.node)
         self.reports.title = str(node.params.get("title") or self.node) if node else self.node
-        # So a terminal that restarts can open this chat again, in the folder it was started in
-        self.reports.resume(restart_command(str(deployment.root), deployment.name), os.environ.get("MODULUS_CWD"))
+        self._announce_restart()
         self.reports.status("idle")
         use_textual = (
             self.interactive
@@ -283,6 +288,21 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 self.console.print(hint_tpl.format(session=self.session_id))
         finally:
             self.reports.clear_status()
+
+    def _announce_restart(self, again: bool = False) -> None:
+        """
+        Tell a terminal that restarts how to open this chat again, in the folder it was started in. A worker comes
+        back as the session it is now, because the session it reports to is saved with that. `again`: the session
+        changed, so tell a terminal that was told before.
+        """
+        if (again and self._announced_restart is None) or not self.reports.can_resume:
+            return
+        argv = restart_command(str(self.deployment.root), self.deployment.name)
+        if self.reports_to:
+            argv += ["--resume", self.session_id]
+        if argv != self._announced_restart:
+            self._announced_restart = argv
+            self.reports.resume(argv, os.environ.get("MODULUS_CWD"))
 
     def _loop(self) -> bool:
         """Read and handle messages until the user leaves. True when they chose to."""
@@ -1031,7 +1051,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             if t.requests:
                 entry["requests"] = t.requests[-50:]
             task_list.append(entry)
-        record_session(dep_name, ws, self.session_id, snippet=snippet, tasks=task_list)
+        record_session(dep_name, ws, self.session_id, snippet=snippet, tasks=task_list, reports_to=self.reports_to)
         self._notify_session_bus_tasks()
 
     def run_request(self, task: Task, text: str):

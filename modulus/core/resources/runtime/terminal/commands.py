@@ -100,7 +100,9 @@ class CommandsMixin(ChatHost):
                 if target is None or target.id == 1:
                     self.session_id = new_sid
                     ws = os.environ.get("MODULUS_CWD") or os.getcwd()
-                    record_session(self.deployment.name, ws, self.session_id)
+                    # A worker's new conversation still reports to the session that started it
+                    record_session(self.deployment.name, ws, self.session_id, reports_to=self.reports_to)
+                    self._announce_restart(again=True)
                     app = getattr(self, "_textual_app", None)
                     if app is not None and hasattr(app, "_restart_session_bus"):
                         app._restart_session_bus()
@@ -720,6 +722,8 @@ class CommandsMixin(ChatHost):
                 return
             from modulus.core.sessions import record_session
             self.session_id = chosen
+            # Each session has its own link: _restore_tasks reads the chosen one's
+            self.reports_to = None
             self._restore_tasks()
             record_session(self.deployment.name, ws, chosen)
             app = getattr(self, "_textual_app", None)
@@ -769,7 +773,8 @@ class CommandsMixin(ChatHost):
         if any(e["id"] == self.session_id for e in doomed):
             from modulus.core.sessions import record_session
             self.session_id = secrets.token_hex(6)
-            record_session(name, ws, self.session_id)
+            record_session(name, ws, self.session_id, reports_to=self.reports_to)
+            self._announce_restart(again=True)
             app = getattr(self, "_textual_app", None)
             if app is not None and hasattr(app, "_restart_session_bus"):
                 app._restart_session_bus()
@@ -1077,15 +1082,16 @@ KEEP: Any = object()
 def restart_argv(session_id: str | None, argv: list[str] | None = None, profile: str | None = KEEP) -> list[str]:
     """
     The command line that starts this chat again with its conversation: the same command, without what only made
-    sense once (-c, --resume, -m and their values), and with --resume of this session. `profile` replaces its
-    --profile (None: the default, without one).
+    sense once (-c, --resume, -m and their values), and with --resume of this session. --reports-to goes too: the
+    link is saved with the session, and the option is refused while the coordinator is closed. `profile` replaces
+    its --profile (None: the default, without one).
     """
     import sys
     argv = list(sys.argv if argv is None else argv)
     program = argv[0] if argv else ""
     start = [os.path.abspath(program)] if os.path.basename(program) == "modulus" and os.path.isfile(program) else \
         [sys.executable, "-m", "modulus.main"]
-    dropped = ["--resume", "-r", "--message", "-m"] + (["--profile"] if profile is not KEEP else [])
+    dropped = ["--resume", "-r", "--message", "-m", "--reports-to"] + (["--profile"] if profile is not KEEP else [])
     rest, skip = [], False
     for arg in argv[1:]:
         if skip:

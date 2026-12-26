@@ -41,6 +41,8 @@ def main(ctx: typer.Context,
                                                 "(repeatable)"),
          message: str | None = typer.Option(None, "--message", "-m", help="Start the chat with this message, as if "
                                             "typed"),
+         reports_to: str | None = typer.Option(None, "--reports-to", help="The live session (id or prefix) this chat "
+                                               "is a worker of"),
          headless: bool = typer.Option(False, "--headless", hidden=True, help="Run the chat without a terminal, "
                                        "driven over the session bus (what `modulus start` runs)"),
          version: bool = typer.Option(False, "--version", "-V", callback=_print_version, is_eager=True,
@@ -62,7 +64,7 @@ def main(ctx: typer.Context,
         root.mkdir(parents=True, exist_ok=True)
         os.chdir(root)
         if not commands.code(setup, open_browser, carry_on, prompt, output_format, max_cost, resume, profile=profile,
-                         images=image or [], message=message, headless=headless):
+                         images=image or [], message=message, headless=headless, reports_to=reports_to):
             raise typer.Exit(1)
         return
     if ctx.invoked_subcommand == "flow":
@@ -338,12 +340,14 @@ def run(
     image: list[str] | None = typer.Option(None, "--image", help="With -p: attach an image file (repeatable)"),
     message: str | None = typer.Option(None, "--message", "-m", help="Start the terminal chat with this message, "
                                        "as if typed"),
+    reports_to: str | None = typer.Option(None, "--reports-to", help="The live session (id or prefix) the terminal "
+                                          "chat is a worker of"),
 ) -> None:
     """Run a flow: serve its triggers (API endpoints, chat pages, Discord, ...) and chat in the terminal.
     With -p, send it one request and print the answer."""
     if not commands.run(deployment, open_browser, pull, all_, prompt=prompt, output_format=output_format,
                         max_cost=max_cost, carry_on=carry_on, setup=setup, resume_session=resume, profile=profile, images=image or [],
-                        message=message):
+                        message=message, reports_to=reports_to):
         raise typer.Exit(1)
 
 

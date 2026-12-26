@@ -52,8 +52,10 @@ def record_session(
     session_id: str,
     snippet: str | None = None,
     tasks: list[dict] | None = None,
+    reports_to: str | None = None,
 ) -> None:
-    """Remember `session_id` as the most recent session for `deployment` in `workspace`."""
+    """Remember `session_id` as the most recent session for `deployment` in `workspace`. What isn't given (the name,
+    the tasks, the session it reports to) stays as it was saved."""
     from datetime import datetime
     path = _sessions_dir() / f"{deployment}.json"
     sessions = _load_sessions(deployment)
@@ -69,6 +71,9 @@ def record_session(
     saved_tasks = tasks if tasks is not None else (existing.get("tasks") if existing else None)
     if saved_tasks:
         entry["tasks"] = saved_tasks
+    link = reports_to or (existing.get("reports_to") if existing else None)
+    if link:
+        entry["reports_to"] = link
     entries = [entry] + [e for e in entries if e.get("id") != session_id]
     sessions[workspace] = entries[:20]
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -85,6 +90,12 @@ def session_tasks(deployment: str, workspace: str, session_id: str) -> list[dict
     if not isinstance(raw, list):
         return []
     return [t for t in raw if isinstance(t, dict) and "id" in t]
+
+
+def session_reports_to(deployment: str, workspace: str, session_id: str) -> str | None:
+    """The id of the session `session_id` was saved as reporting to (its coordinator), or None."""
+    entry = next((e for e in list_sessions(deployment, workspace) if e.get("id") == session_id), None)
+    return str(entry.get("reports_to") or "") or None if entry else None
 
 
 def session_label(entry: dict) -> str:

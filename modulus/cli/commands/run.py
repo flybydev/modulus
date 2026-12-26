@@ -428,7 +428,8 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         everything: bool = False, session_id: str | None = None, prompt: str | None = None,
         output_format: str = "text", max_cost: float | None = None, carry_on: bool = False,
         setup: bool = False, resume_session: bool | str | None = False, profile: str | None = None,
-        images: list[str] | None = None, message: str | None = None, headless: bool = False) -> bool:
+        images: list[str] | None = None, message: str | None = None, headless: bool = False,
+        reports_to: str | None = None) -> bool:
     """
     Serve a flow's triggers (the named flow, or one the user picks from those with triggers; with
     `everything`, all of them): pull the Ollama models its agents need, serve its HTTP triggers on
@@ -444,8 +445,19 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     it. `carry_on` (--continue) carries on the last conversation with this flow in the folder the
     command was started in. A project with a [setup] table asks its questions the first time (or with
     `setup`).
+
+    `reports_to` (--reports-to) is the id, or a unique prefix, of the live session the terminal chat reports to.
     """
     kept = take_restart_settings()
+    if reports_to is not None:
+        from modulus.core.session_bus import find_live_session
+        coordinator, problem = (find_live_session(reports_to) if reports_to.strip()
+                                else (None, "Give the session's id."))
+        if coordinator is None:
+            print(f"{Fore.RED}--reports-to: {problem}{Style.RESET_ALL}",
+                  file=sys.stderr if prompt is not None else sys.stdout)
+            return False
+        reports_to = str(coordinator["session_id"])
     if not Path(PROJECT_FILE).is_file():
         print(f"No {PROJECT_FILE} in this directory. Run `modulus example <folder>` to create a project.")
         return False
@@ -497,6 +509,10 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
                 session_id = pick_session(chosen, ws)
         # Remembered as this folder's last conversation, for --continue
         session_id = session_id or session_for(chosen, ws, carry_on)
+        if reports_to == session_id:
+            print(f"{Fore.RED}--reports-to: session {session_id} can't report to itself (it's the conversation "
+                  f"being carried on){Style.RESET_ALL}")
+            return False
     else:
         names = runnable_flows(project)
         for path, error in project.errors.items():
@@ -549,7 +565,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             if len(terminals) > 1:
                 print(f"{Fore.YELLOW}Several flows have a terminal chat; chatting with {name}.{Style.RESET_ALL}")
             chat = TerminalChat(runner.lives[name], node, session_id=session_id, first_message=message,
-                                headless=headless)
+                                headless=headless, reports_to=reports_to)
             if kept:
                 chat.restore_session_settings(kept)
             chat.run()

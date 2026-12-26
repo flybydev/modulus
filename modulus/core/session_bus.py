@@ -35,7 +35,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 MAX_MESSAGE_BYTES = 32 * 1024
 _MAX_UNIX_PATH_BYTES = 100  # macOS sun_path limit is 104 bytes including NUL
@@ -214,7 +214,9 @@ class SessionBusServer:
         on_answer: Callable[[str, str], bool] | None = None,
         on_stop: Callable[[int, str, str], str] | None = None,
         on_output: Callable[[int, str, int], str] | None = None,
+        reports_to: str | None = None,
     ) -> None:
+        self.reports_to = reports_to
         self._on_input = on_input
         self._on_answer = on_answer
         self._on_stop = on_stop
@@ -253,6 +255,8 @@ class SessionBusServer:
         rex_block = os.environ.get("REX_BLOCK")
         if rex_block:
             entry["rex_block"] = rex_block
+        if self.reports_to:
+            entry["reports_to"] = self.reports_to
         return entry
 
     def _write_registry(self) -> None:
@@ -433,7 +437,8 @@ class SessionBusServer:
                     _send_json_line(conn, {"ok": False, "error": f"snapshot failed: {exc}"})
                     return
             snap = {"ok": True, "type": "snapshot", "session_id": self.session_id, "folder": self.folder,
-                    "deployment": self.deployment, **snap}
+                    "deployment": self.deployment, **({"reports_to": self.reports_to} if self.reports_to else {}),
+                    **snap}
             if not self._send(conn, (json.dumps(snap, default=str) + "\n").encode("utf-8")):
                 return
             conn.settimeout(_CLIENT_TIMEOUT_SECONDS)
@@ -611,6 +616,49 @@ def list_live_sessions(home: Path | None = None) -> list[dict[str, Any]]:
             _unlink_quiet(sock_path)
     live.sort(key=lambda e: float(e.get("started_at") or 0.0))
     return live
+
+
+class Coordinator(NamedTuple):
+    """The session another one reports to, and whether it's running now."""
+
+    session_id: str
+    live: bool
+
+
+def _registry_entry(session_id: str, home: Path | None = None) -> dict[str, Any]:
+    """A session's registry entry as it was last written, or {} without one."""
+    try:
+        entry = json.loads((live_dir(home) / f"{session_id}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return entry if isinstance(entry, dict) else {}
+
+
+def coordinator_of(session_id: str | None = None, home: Path | None = None) -> Coordinator | None:
+    """
+    The session that `session_id` reports to (`modulus --reports-to`), or None when it reports to none.
+
+    Without `session_id`, the one whose request is running here (current_session_context); a thread of its own has no
+    such context, so it passes the id. The asking session must be live, since the link is read from its registry
+    entry. `live` is whether the coordinator answers on its socket now: one that was closed can come back with the
+    same id (`--resume`), so False means "not now", and the link stays.
+    """
+    session_id = session_id or str((current_session_context() or {}).get("session_id") or "")
+    link = str(_registry_entry(session_id, home).get("reports_to") or "") if session_id else ""
+    if not link:
+        return None
+    entry = _registry_entry(link, home)
+    live = _pid_alive(entry.get("pid") or 0) and _socket_alive(Path(str(entry.get("socket") or "")))
+    return Coordinator(link, live)
+
+
+def workers_of(session_id: str | None = None, home: Path | None = None) -> list[dict[str, Any]]:
+    """
+    The registry entries of the live sessions that report to `session_id` (without it, the session whose request is
+    running here), oldest first. Read from the workers' own entries, so it holds after the coordinator restarts.
+    """
+    session_id = session_id or str((current_session_context() or {}).get("session_id") or "")
+    return [e for e in list_live_sessions(home) if session_id and e.get("reports_to") == session_id]
 
 
 def _resolve_socket_path(session_id: str, home: Path | None = None) -> Path:

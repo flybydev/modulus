@@ -561,6 +561,7 @@ class ModulusTerminalApp(App[bool]):
             on_answer=self.answer_question,
             on_stop=self.chat.stop_background,
             on_output=self.chat.shell_output,
+            reports_to=self.chat.reports_to,
         )
         try:
             server.start()

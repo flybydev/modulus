@@ -50,6 +50,8 @@ def list_sessions() -> str:
         age = _format_age(entry.get("started_at"))
         rex = entry.get("rex_block")
         rex_part = f" · rex:{rex}" if rex else ""
+        link = str(entry.get("reports_to") or "")
+        link_part = f" · reports to {link[:8]}" if link else ""
         tasks = entry.get("tasks") or []
         task_parts = []
         for t in tasks:
@@ -58,32 +60,40 @@ def list_sessions() -> str:
             behind = background_text(t.get("shell_count"), t.get("monitor_count"))
             task_parts.append(" ".join(part for part in (f"#{tid}", title, behind) if part))
         tasks_str = ", ".join(task_parts) if task_parts else "#1"
-        lines.append(f"- {short_id}{mark} [{dep}] {folder}{rex_part} · age {age} · tasks: {tasks_str}")
+        lines.append(f"- {short_id}{mark} [{dep}] {folder}{rex_part}{link_part} · age {age} · tasks: {tasks_str}")
     return "\n".join(lines)
 
 
 def _opened_here(entry: dict) -> bool:
-    """Whether a live session runs in a Rex pane this session opened (open_terminal): one it started, as a worker."""
+    """Whether a live session is this one's worker: it reports to this session (which holds after this one restarts),
+    or runs in a Rex pane this session opened (open_terminal)."""
+    from modulus.core.session_bus import current_session_context
+
     from .rex import _rex_panes
 
+    mine = str((current_session_context() or {}).get("session_id") or "")
+    if mine and entry.get("reports_to") == mine:
+        return True
     block = str(entry.get("rex_block") or "")
     tail = block.rsplit(":", 1)[-1]
     return bool(tail) and any(str(p).rsplit(":", 1)[-1] == tail for p in _rex_panes)
 
 
-def _in_pane(block: str, other_than: str, wait: float = 5.0, mine: str | None = None) -> dict | None:
-    """The live session now running in Rex pane `block`, other than session `other_than`: /new starts a new session
-    (and ID) in the same pane, so a worker is followed by its pane. Waits up to `wait` seconds for it to appear."""
+def _in_pane(worker: dict, other_than: str, wait: float = 5.0, mine: str | None = None) -> dict | None:
+    """The live session now running where `worker` (its registry entry) ran, other than session `other_than`: /new
+    starts a new session (and ID) in the same pane, so a worker is followed by its Rex pane, or by its process when
+    it has none. Waits up to `wait` seconds for it to appear."""
     from modulus.core.session_bus import current_session_context, list_live_sessions
 
-    tail = block.rsplit(":", 1)[-1]
+    def where(entry: dict) -> tuple[str, object]:
+        tail = str(entry.get("rex_block") or "").rsplit(":", 1)[-1]
+        return ("pane", tail) if tail else ("process", entry.get("pid"))
     # A watcher's thread has no session context: it passes the session it belongs to
     mine = mine if mine is not None else str((current_session_context() or {}).get("session_id") or "")
     deadline = time.monotonic() + wait
     while True:
         for entry in list_live_sessions():
-            if (str(entry.get("rex_block") or "").rsplit(":", 1)[-1] == tail
-                    and str(entry.get("session_id") or "") not in (other_than, mine)):
+            if where(entry) == where(worker) and str(entry.get("session_id") or "") not in (other_than, mine):
                 return entry
         if time.monotonic() >= deadline:
             return None
@@ -167,7 +177,7 @@ def send_to_session(
                     # whether it took is seen next, by the new session appearing in the pane
                     pass
                 # /new starts a new session in the same pane: send the task there
-                after = _in_pane(str(target.get("rex_block") or ""), other_than=target_sid)
+                after = _in_pane(target, other_than=target_sid)
                 if after is None:
                     return (f"Error: session {short_target} started a new conversation, but its new session didn't "
                             "appear; list_sessions shows it")
@@ -233,7 +243,7 @@ def watch_session(
         return f"Error: couldn't reach session {short}: {exc}"
     stopped = threading.Event()
     current = {"connection": connection}
-    pane = str(target.get("rex_block") or "")
+    followed = bool(target.get("rex_block")) or _opened_here(target)
 
     def cancel() -> None:
         stopped.set()
@@ -267,10 +277,10 @@ def watch_session(
         try:
             while not stopped.is_set():
                 ended = _follow(current["connection"])
-                if "session ended" not in ended or not pane:
+                if "session ended" not in ended or not followed:
                     break
                 # /new started a new session in the same pane: keep following the worker there
-                after = _in_pane(pane, other_than=target_sid, mine=me)
+                after = _in_pane(target, other_than=target_sid, mine=me)
                 if after is None:
                     break
                 target_sid = meta["session"] = str(after.get("session_id") or "")
