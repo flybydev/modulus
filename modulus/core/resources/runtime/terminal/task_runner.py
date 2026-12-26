@@ -83,8 +83,20 @@ class TaskRunnerMixin(ChatHost):
             self.tasks.dismiss(tid)
             ids = sorted(self.tasks.tasks)
             self._selected_task = ids[min(idx, len(ids) - 1)] if ids else None
+        self._tell_dismissed(task)
         self._save_session_tasks()
         return True
+
+    def _next_queued(self, task: Task) -> str | None:
+        """The next message for a background task's thread, or None when it's over: then the coordinator is told."""
+        with self._input_lock:
+            text = next_queued(self, task) if task.status != "stopped" else None
+            if text is not None:
+                return text
+            notice = self._idle_notice(task)
+        if notice is not None:
+            self._push(task, notice)
+        return None
 
     def parallel_command(self, raw_arg: str) -> None:
         """/parallel <prompt>: run an independent task in the background (full-screen chat)."""
@@ -155,9 +167,12 @@ class TaskRunnerMixin(ChatHost):
                     tid for tid, t in self.tasks.tasks.items()
                     if t.status not in ("running", "waiting") and tid != 1
                 ]
+                gone = [self.tasks.tasks[tid] for tid in doomed]
                 for tid in doomed:
                     self.tasks.dismiss(tid)
                 removed = len(doomed)
+            for t in gone:
+                self._tell_dismissed(t)
             self._save_session_tasks()
             self.console.print(
                 Text(f"  Cleared {removed} finished task{'s' if removed != 1 else ''}", style="dim")
@@ -193,10 +208,7 @@ class TaskRunnerMixin(ChatHost):
             try:
                 ctx.run(self.run_request, task, prompt)
                 while True:
-                    with self._input_lock:
-                        if task.status == "stopped":
-                            break
-                        next_text = next_queued(self, task)
+                    next_text = self._next_queued(task)
                     if next_text is None:
                         break
                     if next_text.strip():
@@ -275,10 +287,7 @@ class TaskRunnerMixin(ChatHost):
             try:
                 ctx.run(self.run_request, task, marked_prompt)
                 while True:
-                    with self._input_lock:
-                        if task.status == "stopped":
-                            break
-                        next_text = next_queued(self, task)
+                    next_text = self._next_queued(task)
                     if next_text is None:
                         break
                     if next_text.strip():
@@ -368,6 +377,9 @@ class TaskRunnerMixin(ChatHost):
                     all_tasks = list(self.tasks.tasks.values())
                 for t in all_tasks:
                     if t.inbox is not None:
+                        # One at a time: the task is told that a watch on a session is over
+                        cancelled_watchers += sum(t.inbox.cancel(m.id) for m in t.inbox.monitors()
+                                                  if m.live and m.kind == "session")
                         cancelled_watchers += t.inbox.cancel_all()
                     if t.started_by_task is not None and t.status in ("running", "waiting"):
                         if self.tasks.stop(t.id):
@@ -661,6 +673,7 @@ class TaskRunnerMixin(ChatHost):
                 task.started = time.monotonic()
                 task.doing = "resuming"
                 task.activity = p_activity
+                self._request_began(task, prompt_text)
                 task.spent["cost"] = max(float(task.spent.get("cost") or 0.0), float(record.data.get("cost") or 0.0))
 
             ask = self._make_task_asker(task)
@@ -687,31 +700,19 @@ class TaskRunnerMixin(ChatHost):
                     def _invoke() -> None:
                         with (asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox),
                               with_spawner(p_spawner), with_session_context(self.session_id, p_task.id, ws)):
-                            deployment.resume(rec_id, p_act.on_event, p_event)
+                            deployment.resume(rec_id, self._noting_merge(p_task, p_act.on_event), p_event)
 
                     try:
                         p_ctx.run(_invoke)
                     except Exception as e:
-                        elapsed = time.monotonic() - p_task.started
-                        with self._input_lock:
-                            p_task.activity = None
-                            p_task.event = None
-                            if p_task.status in ("running", "waiting"):
-                                p_task.status = "stopped" if p_event.cancel.is_set() else "error"
-                                p_task.elapsed = elapsed
-                                p_task.error = "stopped" if p_event.cancel.is_set() else str(e)
-                                p_task.doing = p_task.status
-                        return
-                    elapsed = time.monotonic() - p_task.started
+                        p_event.error = {"message": str(e)}
                     with self._input_lock:
                         p_task.activity = None
                         p_task.event = None
-                        if p_task.status in ("running", "waiting"):
-                            p_task.status = "stopped" if p_event.cancel.is_set() else "done"
-                            p_task.elapsed = elapsed
-                            p_task.result = str(p_event.response or "")
-                            p_task.doing = p_task.status
+                    self._settle(p_task, p_event)
                     self._count(p_act, task=p_task)
+                    self._push_done(p_task, self._publish_task_done(p_task, cost=p_act.cost, by_agent=p_act.cost_by_agent,
+                                                                    questions=p_act.questions))
                 return _run
 
             t = threading.Thread(
@@ -776,6 +777,9 @@ class TaskRunnerMixin(ChatHost):
                             )
                             if every > 0:
                                 inbox.schedule_wakeup(every, note, every=every, restored=True)
+                    elif kind == "session":
+                        inbox.deliver(f"[automatic] your watch on session {str(w.get('session') or '')[:8]} ended when "
+                                      "modulus restarted: it no longer wakes you, so start it again if you still need it")
                     elif kind in ("notify", "notify_on"):
                         pid = str(w.get("pid") or "").strip()
                         command = str(w.get("command") or "").strip()

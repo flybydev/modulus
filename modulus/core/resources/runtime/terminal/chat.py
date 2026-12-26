@@ -49,6 +49,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     tokens,
 )
 from modulus.core.resources.runtime.terminal.input import InputMixin
+from modulus.core.resources.runtime.terminal.outcomes import OutcomesMixin, quoted
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
 from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice
 from modulus.core.resources.runtime.terminal.task import Task, TaskManager, _clip_title, _TaskConsole
@@ -85,7 +86,7 @@ def run_headless(app) -> object:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
 
-class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixin):
+class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, CommandsMixin, AskMixin):
     # The session that started this one as its worker (`--reports-to`); None: the one saved with this session, if any
     reports_to: str | None = None
     # What goes between this session and its coordinator or workers, while others can reach it
@@ -490,6 +491,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 on_change=self._background_changed,
                 on_question=lambda kept, t=task: self._question_kept(t, kept),
                 on_end=lambda monitor, t=task: self._monitor_ended(t, monitor),
+                withdraw_fn=lambda msg, t=task: self._withdraw_automatic(t, msg),
             )
             task.pane = BackgroundPane(lambda: self.background(task).data(),
                                        lambda shell, lines: _last_lines(self.background(task), shell, lines) or "",
@@ -573,6 +575,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                     self._get_notifier().notify_auto(
                         task.id, f"automatic wake-ups paused: {reason}", urgency="high"
                     )
+                    self._push(task, f"Its automatic wake-ups are paused ({reason}): its monitors no longer wake it.")
                 return
         hook = None
         with self._input_lock:
@@ -582,6 +585,14 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             hook = self._on_inbox_deliver
         if hook is not None:
             hook(task)
+
+    def _withdraw_automatic(self, task: Task, text: str) -> bool:
+        """Take an automatic message back out of the queue. False when it's no longer there: the task has it."""
+        with self._input_lock:
+            if text not in task.queued:
+                return False
+            task.queued.remove(text)
+            return True
 
     def deliver_session_message(
         self,
@@ -658,7 +669,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 raise ValueError(f"unknown task #{task_id}")
             busy = task.id in app._busy_tasks or task.status in ("running", "waiting")
             if busy:
-                task.queued.append(AttachedText(text))
+                waits = AttachedText(text)
+                task.queued.append(waits)
+                if self.reports_to:
+                    task.sent.append(waits)
             else:
                 # Claim the task in the same block that saw it idle, so a second dispatch can't slip in.
                 app._busy_tasks.add(task.id)
@@ -786,9 +800,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             # Another thread may have sent a newer list before this one: look again, so the last one sent is current
 
     def _publish_task_done(self, task: Task, cost: float | None = None,
-                           by_agent: dict[str, float] | None = None, questions: int | None = None) -> None:
-        """Tell attached programs a request ended (done, error or stopped), with its answer or error, what it cost
-        (by agent, so a supervisor sees which one spent the money) and how long it took."""
+                           by_agent: dict[str, float] | None = None, questions: int | None = None) -> dict[str, Any]:
+        """Tell attached programs a request ended (done, error or stopped), with its answer or error, whether its work
+        was merged, what it cost (by agent, so a supervisor sees which one spent the money) and how long it took.
+        Returns the message."""
         # What it left going tells a supervisor whether the task wakes itself again
         message: dict[str, Any] = {"type": "task_done", "task": task.id, "status": task.status, "at": time.time(),
                                    **self.background(task).counts()}
@@ -796,6 +811,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             message["result"] = task.result
         elif task.status == "error":
             message["error"] = task.error
+        message.update(task.merge)
         if cost is not None:
             message["cost"] = cost
         if by_agent:
@@ -810,6 +826,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         # The snapshot is one line with a size limit, so a long answer is cut there
         task.last_done = {**message, **({"result": str(message["result"] or "")[:2000]} if "result" in message else {})}
         self.publish_attach(message)
+        return message
 
     def _notify_session_bus_tasks(self) -> None:
         app = getattr(self, "_textual_app", None)
@@ -1097,9 +1114,12 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             event = Event(origin=self.node, cancel=threading.Event())
         if not self._limit(event, console=task_console):
             with self._input_lock:
+                self._request_began(task, text)
                 task.status = "error"
                 task.error = "session budget exhausted"
                 task.doing = "error"
+                task.elapsed = None
+            self._push_done(task, self._publish_task_done(task))
             return event
 
         with self._input_lock:
@@ -1114,6 +1134,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             task.doing = "starting"
             task.result = None
             task.error = None
+            self._request_began(task, text)
         # Saved now, not only at a clean exit: a terminal that closes or a crash keeps this request for
         # --continue, /undo and /diff
         self._save_session_tasks()
@@ -1143,6 +1164,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 with self._input_lock:
                     task.status = "idle"
                     task.doing = ""
+                    skipped, task.untold = task.untold, None
+                self._push(task, f"An automatic message didn't run: its automatic turns are paused ({reason}): "
+                                 f"{quoted(skipped or '')}")
                 return event
             rem = auto_inbox.remaining_auto_cost()
             if rem is not None:
@@ -1161,7 +1185,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         ):
             def _legacy_work(activity):
                 with with_notifier(self._get_notifier()), unattended_reporter(reporter), auto_ctx, with_images(images):
-                    return deployment.push(self.node, text, task.session_id, activity.on_event, event)
+                    return deployment.push(self.node, text, task.session_id,
+                                           self._noting_merge(task, activity.on_event), event)
 
             res = self._watch(
                 event,
@@ -1169,21 +1194,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 task=task,
                 task_console=task_console,
             )
-            with self._input_lock:
-                task.event = None
-                task.elapsed = time.monotonic() - task.started
-                if event.cancel.is_set() or (event.error and event.error.get("stopped")):
-                    task.status = "stopped"
-                    task.doing = "stopped"
-                elif event.error:
-                    task.status = "error"
-                    task.error = str(event.error.get("message") or event.error)
-                    task.doing = "error"
-                else:
-                    task.status = "done"
-                    task.result = (event.response or "").strip()
-                    task.doing = "done"
-            self._publish_task_done(task)
+            task.event = None
+            self._settle(task, event)
+            self._push_done(task, self._publish_task_done(task))
             return res
 
         # Unified threaded / Textual path (used by focused Textual requests and all /parallel tasks)
@@ -1233,7 +1246,13 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 auto_ctx,
                 with_images(images),
             ):
-                deployment.push(self.node, text, task.session_id, on_event, event)
+                deployment.push(self.node, text, task.session_id, self._noting_merge(task, on_event), event)
+        except Exception as exc:
+            # The runtime ends a failed request itself; this is the runtime failing
+            event.error = {"message": f"{type(exc).__name__}: {exc}"}
+            self._settle(task, event)
+            self._push_done(task, self._publish_task_done(task))
+            raise
         finally:
             task.activity = None
             task.event = None
@@ -1247,25 +1266,14 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                         self._cursor = len(self._draft)
                 else:
                     task.selected_queued = None
-        with self._input_lock:
-            task.last = event
-            task.elapsed = time.monotonic() - task.started
-            if event.cancel.is_set() or (event.error and event.error.get("stopped")):
-                task.status = "stopped"
-                task.doing = "stopped"
-            elif event.error:
-                task.status = "error"
-                task.error = str(event.error.get("message") or event.error)
-                task.doing = "error"
-            else:
-                task.status = "done"
-                task.result = (event.response or "").strip()
-                task.doing = "done"
+        task.last = event
+        self._settle(task, event)
         self._count(activity, task=task)
-        self._publish_task_done(task, cost=activity.cost, by_agent=activity.cost_by_agent,
-                                questions=getattr(activity, "questions", 0))
+        done = self._publish_task_done(task, cost=activity.cost, by_agent=activity.cost_by_agent,
+                                       questions=getattr(activity, "questions", 0))
         if is_auto_turn and task.inbox is not None:
             task.inbox.record_auto_turn(cost=activity.cost)
+        self._push_done(task, done)
         waiting = self._any_task_waiting()
         with self._input_lock:
             others_running = any(t.status == "running" for t in self.tasks.tasks.values())

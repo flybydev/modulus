@@ -1293,7 +1293,7 @@
       }
     },
     {
-      "description": "Wake this task when another live session finishes a request, asks a question, or closes.\n\nUse it instead of timers to follow a worker: call it, then end your reply. It keeps watching until the session\ncloses, following the worker's pane through /new; /watchers lists it and can cancel it.",
+      "description": "Wake this task when another live session finishes a request, asks a question, or closes.\n\nThe fallback for a session that doesn't report to this one (list_sessions shows which do): the questions of a\nsession that reports here, and how its requests end, arrive by themselves, and watching it only adds its closing.\nUse it instead of timers: call it once per session, then end your reply. It keeps watching until the session\ncloses, following its pane through /new, and tells you when it ends; /watchers lists it and can cancel it.",
       "name": "watch_session",
       "parameters": {
         "additionalProperties": false,

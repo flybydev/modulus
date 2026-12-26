@@ -381,6 +381,7 @@ def merge_flow_branch(
     verify: Callable[[str, list[str]], str | None] | None = None,
     base: str | None = None,
     stopped: Callable[[], bool] | None = None,
+    on_landed: Callable[[str], None] | None = None,
 ) -> tuple[bool, str]:
     """
     Safely merge an isolated flow branch back into `origin_branch` in `origin_workspace`.
@@ -405,6 +406,9 @@ def merge_flow_branch(
     it raises Stopped with nothing merged: `branch` is kept, and the checkout is put back as it was, even when the
     merge had begun there. The exception's message then says what couldn't be put back, if anything. A `verify` that
     raises Stopped ends it the same way.
+
+    `on_landed` is given the commit at the origin branch's tip once the change is merged there; it isn't called for a
+    change applied to the working tree uncommitted.
     """
     from modulus.core.resources.agent import Stopped
     from modulus.core.resources.human import clocks_paused
@@ -579,6 +583,8 @@ def merge_flow_branch(
         if run is not None and landed.returncode == 0:
             # What the run's check was about: /pr shows it only for a branch that has this commit
             run.set(merged_commit=landed.stdout.strip())
+        if on_landed is not None and landed.returncode == 0:
+            on_landed(landed.stdout.strip())
 
         if delete_branch:
             if worktree:

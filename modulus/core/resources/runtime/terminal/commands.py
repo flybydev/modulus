@@ -55,6 +55,8 @@ class CommandsMixin(ChatHost):
         if not text:
             return True
         target = self._active_task(task)
+        if target is not None:
+            self._message_started(target, text)
         if text.startswith("!"):
             self.run_shell(text[1:].strip(), task=target)
             self._task_console(target).print()
@@ -1014,7 +1016,16 @@ class CommandsMixin(ChatHost):
         event = deployment.new_event(record.data["node"])
         if not self._limit(event):
             return None
-        return self._watch(event, lambda activity: deployment.resume(record.id, activity.on_event, event))
+        if target is None:
+            return self._watch(event, lambda activity: deployment.resume(record.id, activity.on_event, event))
+        with self._input_lock:
+            target.started = time.monotonic()
+            self._request_began(target, info["text"])
+        ended = self._watch(event, lambda activity: deployment.resume(
+            record.id, self._noting_merge(target, activity.on_event), event))
+        self._settle(target, event)
+        self._push_done(target, self._publish_task_done(target, cost=event.cost))
+        return ended
 
     def print_trace(self, task: Any = None) -> None:
         target = self._active_task(task)

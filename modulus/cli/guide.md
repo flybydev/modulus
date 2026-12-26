@@ -86,7 +86,7 @@ have a `type`:
   question. `task_title`, `agent`, `role` (and `helper_task`, `caller` for a helper) say who asks. A command
   that deletes, kills or overwrites something has `destructive` (true) and `danger` (why): read those twice.
 - `question_answered`: `id`; the question was answered (by anyone) or withdrawn.
-- `task_done`: `task`, `status` (`done`, `error`, `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds), `questions` (how many questions and approvals it put to the person), `shell_count` and `monitor_count` (what it left going: a task with monitors wakes itself again), `at` (when, in seconds since 1970; the same in the snapshot's `finished`, so use it to skip one you already handled).
+- `task_done`: `task`, `status` (`done`, `error`, `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds), `questions` (how many questions and approvals it put to the person), `shell_count` and `monitor_count` (what it left going: a task with monitors wakes itself again), for a coding request `merged` (true or false) with `commit`, `branch` and `worktree` (where the work is) and `why_not_merged` (each only when there is one: read these rather than the answer's words), `at` (when, in seconds since 1970; the same in the snapshot's `finished`, so use it to skip one you already handled).
 - `notification`: `text`, `urgency` (`normal` or `high`): what the agent told the person with `notify_person` (a result they wait on, or something that needs them).
 - `tasks`, `line` (ANSI transcript text), and `closed` at the end.
 
@@ -114,7 +114,8 @@ coordinator that is a Modulus chat; from any other program, use the commands abo
 - `answer_session` refuses a yes to a `person_only` question, and so does `modulus answer` when the coordinator's agent
   runs it.
 - One message says how each request ended: the result, and whether the work was merged (the commit, or why not and
-  where the work is), or that it failed or was stopped.
+  where the work is), or that it failed or was stopped; and whether the worker is idle now or has queued messages left.
+  It's kept on disk too, until a turn of the coordinator that was given it has ended.
 - `watch_session` is only for sessions that don't report to yours.
 
 ### Things that surprise supervisors

@@ -20,7 +20,7 @@ import pytest
 from modulus.core import reports
 from modulus.core.reports import Report
 from modulus.core.resources.human import BatchItem, NoOneToAsk, ask_user, asking_as, is_unattended
-from modulus.core.resources.runtime.terminal import reporting
+from modulus.core.resources.runtime.terminal import outcomes, reporting
 from modulus.core.session_bus import with_session_context
 from tests.test_reports_to import BOSS, WORKER, chat_as, running
 from tests.test_reports_to import live as live
@@ -35,6 +35,8 @@ REPOSITORY = Path(__file__).resolve().parent.parent
 def quick(live, monkeypatch):
     monkeypatch.setattr(reporting, "POLL_SECONDS", 0.05)
     monkeypatch.setattr(reporting, "SETTLE_SECONDS", 0.3)
+    # Only questions are counted here: how a request ended is a report too (tests/test_outcomes.py, also with questions)
+    monkeypatch.setattr(outcomes, "push_outcome", lambda *args, **kwargs: None)
     # Approvals are asked, whatever the machine's own settings say
     monkeypatch.setenv("CODE_APPROVALS", "ask")
 

@@ -172,8 +172,10 @@ class TaskInbox:
         on_change: Callable[[], None] | None = None,
         on_question: Callable[[KeptQuestion], None] | None = None,
         on_end: Callable[[Monitor], None] | None = None,
+        withdraw_fn: Callable[[str], bool] | None = None,
     ) -> None:
         self._deliver = deliver_fn
+        self._withdraw = withdraw_fn
         self._max_pending = max_pending
         self.max_turns_per_hour = max_turns_per_hour
         self.max_auto_cost = max_auto_cost
@@ -567,6 +569,8 @@ class TaskInbox:
                     if e.every > 0:
                         item["every"] = float(e.every)
                     watchers.append(item)
+            elif e.kind == "session":
+                watchers.append({"kind": "session", "session": str(e.meta.get("session") or "")})
             elif e.kind == "notify":
                 watchers.append({
                     "kind": "notify",
@@ -650,6 +654,13 @@ class TaskInbox:
             deliver_fn = self._deliver
         deliver_fn(text)
         return True
+
+    def withdraw(self, text: str) -> bool:
+        """
+        Take back a delivered message that no longer matters (a question that was answered). False when the task has
+        already started on it, or its owner can't take messages back.
+        """
+        return self._withdraw is not None and self._withdraw(text)
 
     def cancel_all(self, *, close: bool = False) -> int:
         """

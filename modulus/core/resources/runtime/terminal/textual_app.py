@@ -537,6 +537,7 @@ class ModulusTerminalApp(App[bool]):
         self._dispatch_text(text, task=self.chat.tasks.current)
 
     def on_unmount(self) -> None:
+        self.chat._tell_closing()
         self._stop_session_bus()
         self._cancel_all_inboxes()
         self.chat._on_inbox_deliver = None
@@ -1690,16 +1691,21 @@ class ModulusTerminalApp(App[bool]):
                         return
             finally:
                 following: str | None = None
+                notice: str | None = None
                 with self.chat._input_lock:
                     self._busy_tasks.discard(target.id)
                     if target.status == "running":
                         target.status = "idle"
                     if not self._user_quit and target.status != "stopped" and not target.held_by_question():
                         following = next_queued(self.chat, target)
+                    if following is None:
+                        notice = self.chat._idle_notice(target)
                 try:
                     self.post_message(self._RefreshBottom())
                 except Exception:
                     pass
+                if notice is not None:
+                    self.chat._push(target, notice)
                 if following is not None:
                     if following.strip():
                         _TaskConsole(self.chat, target).print(self._format_queued_transcript(following))

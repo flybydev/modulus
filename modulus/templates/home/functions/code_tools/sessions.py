@@ -6,11 +6,17 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import Annotated
 
 from . import state
 from .state import NoOneToAsk, ask_person
+
+# Held while a watch is looked up and added, so two calls at once don't both add one
+_adding_watch = threading.Lock()
+# How long to wait before each try to reach a watched session again, in seconds
+REATTACH_AFTER = (0.2, 1.0, 3.0)
 
 
 def _format_age(started_at: float | int | None) -> str:
@@ -196,7 +202,9 @@ def send_to_session(
         how = "queued: it starts when the current request ends" if outcome.get("queued") else "started"
         return (f"Sent to session {target_sid[:8]} task #{to_task} as a request ({how})"
                 + (", in a new conversation" if fresh else "") + renamed
-                + ". watch_session wakes you when it finishes or asks; it follows the pane through /new.")
+                + (". It reports to this session: how the request ends arrives here by itself."
+                   if my_sid and target.get("reports_to") == my_sid else
+                   ". watch_session wakes you when it finishes or asks; it follows the pane through /new."))
     if fresh:
         return "Error: fresh=true is only for a session you started (in a pane you opened with open_terminal)."
 
@@ -287,13 +295,14 @@ def watch_session(
 ) -> str:
     """Wake this task when another live session finishes a request, asks a question, or closes.
 
-    Use it instead of timers to follow a worker: call it, then end your reply. It keeps watching until the session
-    closes, following the worker's pane through /new; /watchers lists it and can cancel it.
+    The fallback for a session that doesn't report to this one (list_sessions shows which do): the questions of a
+    session that reports here, and how its requests end, arrive by themselves, and watching it only adds its closing.
+    Use it instead of timers: call it once per session, then end your reply. It keeps watching until the session
+    closes, following its pane through /new, and tells you when it ends; /watchers lists it and can cancel it.
     """
-    import threading
-
     from modulus.core.resources.inbox import require_inbox
     from modulus.core.resources.runtime.terminal.activity import background_text
+    from modulus.core.resources.runtime.terminal.outcomes import merge_line
     from modulus.core.session_bus import AttachConnection, current_session_context
 
     target, problem = _find_session((session or "").strip())
@@ -313,13 +322,34 @@ def watch_session(
     current = {"connection": connection}
     followed = bool(target.get("rex_block")) or _opened_here(target)
 
+    meta = {"session": target_sid}
+
     def cancel() -> None:
         stopped.set()
         current["connection"].close()
-    meta = {"session": target_sid}
-    watch, generation = inbox.register(cancel, kind="session", meta=meta,
-                                       label=lambda: f"session {meta['session'][:8]}: finishes, asks or closes")
-    asked = {str(q.get("id")) for q in connection.snapshot.get("questions") or [] if isinstance(q, dict)}
+        # Refused after /new and when the chat closes: the conversation that relied on the watch is over
+        inbox.deliver(f"[automatic] your watch on session {meta['session'][:8]} was stopped: it no longer wakes you",
+                      generation)
+    with _adding_watch:
+        same = next((m for m in inbox.monitors()
+                     if m.live and m.kind == "session" and m.watches.get("session") == target_sid), None)
+        if same is not None:
+            connection.close()
+            return (f"Already watching session {short} ({same.id}): that watch goes on, and no second one was added. "
+                    "End your reply now.")
+        try:
+            watch, generation = inbox.register(cancel, kind="session", meta=meta,
+                                               label=lambda: f"session {meta['session'][:8]}: finishes, asks or closes")
+        except ValueError:
+            connection.close()
+            raise
+    # A worker's own chat gives this session its questions and how its requests end (modulus/core/reports.py): neither
+    # is told a second time from here
+    reports = {"here": bool(me) and connection.snapshot.get("reports_to") == me}
+    open_now = _listed(connection.snapshot)
+    asked = {str(q.get("id")) for q in open_now}
+    # The wake-ups for questions, by the question's id: one that's answered before the task got to it is taken back
+    told_of: dict[str, str] = {}
     # Requests that ended, by task and time: the snapshot and the stream can both hold one that ends while attaching
     told = {(d.get("task"), d.get("at")) for d in connection.snapshot.get("finished") or []}
 
@@ -336,8 +366,56 @@ def watch_session(
         told.add(ended)
         said = str(message.get("result") or message.get("error") or "").strip()
         left = background_text(message.get("shell_count"), message.get("monitor_count"))
-        wake(f"task #{message.get('task')} finished ({message.get('status')}{f' {left}' if left else ''})"
-             + (f": {said[:600]}" if said else ""))
+        head = f"task #{message.get('task')} finished ({message.get('status')}{f' {left}' if left else ''})"
+        if reports["here"]:
+            watch.event(head)
+            return
+        merged = merge_line(message)
+        wake(head + (f": {said[:600]}" if said else "") + (f"\n{merged}" if merged else ""))
+
+    def asks(question: dict) -> None:
+        qid = str(question.get("id") or "")
+        if not qid or qid in asked or stopped.is_set():
+            return
+        asked.add(qid)
+        watch.event(f"asks ({question.get('kind') or 'question'} {qid}): "
+                    f"{question.get('summary') or question.get('question') or ''}")
+        if reports["here"]:
+            return
+        text = f"[automatic] session {target_sid[:8]} {_question_text(target_sid, question)}"
+        told_of[qid] = text
+        inbox.deliver(text, generation)
+
+    def settled(qid: str) -> None:
+        text = told_of.pop(qid, None)
+        if text is not None:
+            inbox.withdraw(text)
+
+    def catch_up(snapshot: dict) -> None:
+        """What happened while the watch wasn't attached: a short request can end in that time, and a question start."""
+        reports["here"] = bool(me) and snapshot.get("reports_to") == me
+        pending = _listed(snapshot)
+        for qid in set(told_of) - {str(q.get("id")) for q in pending}:
+            settled(qid)
+        for done in snapshot.get("finished") or []:
+            finished(done)
+        for question in pending:
+            asks(question)
+
+    def reattach(sid: str) -> bool:
+        for wait in REATTACH_AFTER:
+            try:
+                current["connection"] = AttachConnection(sid, interactive=False)
+            except OSError:
+                if stopped.wait(wait):
+                    return False
+                continue
+            if stopped.is_set():
+                # Cancelled meanwhile, which closed the connection before this one
+                current["connection"].close()
+                return False
+            return True
+        return False
 
     def follow() -> None:
         nonlocal target_sid
@@ -345,25 +423,27 @@ def watch_session(
         try:
             while not stopped.is_set():
                 ended = _follow(current["connection"])
-                if "session ended" not in ended or not followed:
+                current["connection"].close()
+                if "session ended" in ended:
+                    # /new started a new session in the same pane: keep following the worker there
+                    after = _in_pane(target, other_than=target_sid, mine=me) if followed else None
+                    if after is None:
+                        break
+                    target_sid = meta["session"] = str(after.get("session_id") or "")
+                    ended = "its new conversation couldn't be reached"
+                elif stopped.wait(REATTACH_AFTER[0]):
                     break
-                # /new started a new session in the same pane: keep following the worker there
-                after = _in_pane(target, other_than=target_sid, mine=me)
-                if after is None:
+                if not reattach(target_sid):
                     break
-                target_sid = meta["session"] = str(after.get("session_id") or "")
-                try:
-                    current["connection"] = AttachConnection(target_sid, interactive=False)
-                except OSError:
-                    break
-                asked.update(str(q.get("id")) for q in current["connection"].snapshot.get("questions") or []
-                             if isinstance(q, dict))
-                # A short request can end before this attached to the new session
-                for done in current["connection"].snapshot.get("finished") or []:
-                    finished(done)
+                catch_up(current["connection"].snapshot)
             if not stopped.is_set():
-                wake("closed, or stopped sending events")
-                watch.end("its session closed" if "session ended" in ended else f"it lost the session ({ended})")
+                if "session ended" in ended:
+                    wake("closed, so your watch on it has ended")
+                    watch.end("its session closed")
+                else:
+                    wake(f"can't be reached any more ({ended}), so your watch on it has ended: watch it again if you "
+                         "still need to, once list_sessions shows it")
+                    watch.end(f"it lost the session ({ended})")
         except Exception as exc:
             watch.fail(exc)
         finally:
@@ -379,16 +459,35 @@ def watch_session(
                 finished(message)
             elif kind == "closed":
                 return str(message.get("message") or "closed")
-            # A finished request's event counts its questions (a number): only a snapshot lists them
-            listed = message.get("questions")
-            for question in ([message] if kind == "question" else listed if isinstance(listed, list) else []):
-                qid = str(question.get("id")) if isinstance(question, dict) else ""
-                if qid and qid not in asked:
-                    asked.add(qid)
-                    what = question.get("summary") or question.get("question") or ""
-                    wake(f"asks ({question.get('kind') or 'question'} {qid}): {str(what)[:600]} "
-                         f"(answer with `modulus answer {target_sid[:8]} {qid} \"...\"`)")
+            elif kind == "question":
+                asks(message)
+            elif kind == "question_answered":
+                settled(str(message.get("id") or ""))
         return "the connection was lost"
     threading.Thread(target=follow, name=f"watch-session-{short}", daemon=True).start()
-    return (f"Watching session {short}: you'll be woken when it finishes a request, asks something, or closes. "
-            "End your reply now.")
+    if reports["here"]:
+        said = (f"Watching session {short}, which reports to this one: its questions and how its requests end arrive by "
+                "themselves, once, with or without this watch, which only tells you when it closes.")
+        open_now = []
+    else:
+        said = f"Watching session {short}: you'll be woken when it finishes a request, asks something, or closes."
+    waiting = "".join(f"\n\nAlready waiting for an answer: it {_question_text(target_sid, q)}" for q in open_now)
+    return f"{said}{waiting}\n\nEnd your reply now." if waiting else f"{said} End your reply now."
+
+
+def _listed(snapshot: dict) -> list[dict]:
+    """The questions a session's snapshot lists as waiting for an answer."""
+    return [q for q in snapshot.get("questions") or [] if isinstance(q, dict) and q.get("id")]
+
+
+def _question_text(session_id: str, question: dict) -> str:
+    """A session's question in full, with what it takes to answer it: whoever approves has to see all of it."""
+    qid = question.get("id")
+    parts = [str(question.get("question") or question.get("summary") or ""),
+             *(str(one) for one in question.get("batch") or [])]
+    if question.get("destructive"):
+        parts.append(f"Careful: {question.get('danger') or 'it deletes, kills or overwrites something'}")
+    if question.get("choices"):
+        parts.append("Choices: " + " | ".join(str(choice) for choice in question["choices"]))
+    parts.append(f"(answer with `modulus answer {session_id[:8]} {qid} \"...\"`)")
+    return f"asks ({question.get('kind') or 'question'} {qid}): " + "\n\n".join(part for part in parts if part)

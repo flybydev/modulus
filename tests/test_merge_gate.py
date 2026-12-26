@@ -1301,6 +1301,53 @@ def test_a_change_the_person_keeps_on_its_branch_is_not_merged(gated, repo, monk
     assert len(kept) == 1 and kept[0] in result.output and "git merge" in result.output
 
 
+def _merge_facts(flow, request="@task add more"):
+    """What a request's run says became of its work, in the events the chat reads (never in the answer's words)."""
+    events = []
+    flow.run(request, session_id="s", on_event=events.append)
+    facts = [{k: v for k, v in e.items() if k in ("merged", "commit", "branch", "worktree", "why_not_merged")}
+             for e in events if e["event"] == "merge"]
+    assert len(facts) == 1, facts
+    return facts[0]
+
+
+def test_a_merged_change_says_its_commit_on_the_origin_branch(gated, repo):
+    script, _ = gated
+    facts = _merge_facts(script(
+        code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 2\n"), "Added g"],
+        code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
+        code_commit=["Add g"]))
+    assert facts["merged"] is True and "why_not_merged" not in facts
+    assert facts["commit"] == _git(repo, "rev-parse", "HEAD")
+    assert facts["branch"] == _git(repo, "branch", "--show-current")
+
+
+def test_a_request_that_changed_nothing_says_so(gated, repo):
+    script, _ = gated
+    facts = _merge_facts(script(code=[tool_call("read_file", path="pkg/__init__.py"), "It's fine"]), "@task look")
+    assert facts == {"merged": False, "why_not_merged": "nothing changed"}
+
+
+def test_a_change_kept_on_its_branch_says_why_and_which(gated, repo, monkeypatch):
+    _merge_approval(monkeypatch, "ask")
+    script, _ = gated
+    facts = _merge_facts(script(
+        code=[tool_call("write_file", path="pkg/more.py", content="x = 1\n"), "Added it"],
+        code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
+        code_commit=["Add more"]))
+    assert facts["merged"] is False and "for the person to merge" in facts["why_not_merged"]
+    assert [facts["branch"]] == _flow_branches(repo)
+
+
+def test_a_change_applied_uncommitted_is_not_called_merged(gated, repo):
+    script, _ = gated
+    (repo / "pkg" / "helper.py").write_text("def five():\n    return 5\n")
+    test = "from pkg.helper import five\n\n\ndef test_five():\n    assert five() == 5\n"
+    facts = _merge_facts(script(
+        code=[tool_call("write_file", path="tests/test_five.py", content=test), "Added a test"]), "@task test five()")
+    assert facts["merged"] is False and "applied uncommitted" in facts["why_not_merged"], facts
+
+
 def test_with_no_one_to_approve_a_change_stays_on_its_branch(gated, repo, monkeypatch):
     _merge_approval(monkeypatch, "ask")
     script, _ = gated

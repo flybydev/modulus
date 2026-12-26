@@ -2048,6 +2048,22 @@ def _unfold_leftovers(base: str) -> int:
         undone += 1
 
 
+NOTHING_CHANGED = "nothing changed"
+
+
+def _not_merged(why: str, branch: str | None = None, worktree: str | None = None) -> dict:
+    """What the `merge` event says of work that didn't land on the origin branch: why, and where it is."""
+    return {"merged": False, "why_not_merged": why, **({"branch": branch} if branch else {}),
+            **({"worktree": worktree} if worktree else {})}
+
+
+def _tell_merge(ctx, facts: dict | None) -> None:
+    """Tell whoever follows the request what became of its work, as data (the chat puts it in `task_done`)."""
+    emit = getattr(ctx, "emit", None)
+    if facts and emit is not None:
+        emit({"event": "merge", **facts})
+
+
 def merge(text: str, ctx) -> str:
     """
     Flow step: merge the request's change (see _merge), and name in the answer the files it changed outside the
@@ -2055,6 +2071,7 @@ def merge(text: str, ctx) -> str:
     """
     with _merge_in_time(ctx):
         result = _merge(text, ctx)
+    _tell_merge(ctx, json.loads(result).get("merge"))
     note = rewind.outside_note()
     if not note:
         return result
@@ -2069,6 +2086,8 @@ def _merge(text: str, ctx) -> str:
     Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
     origin branch. Returns JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer".
     A merge that runs out of time (see _merge_in_time) is "nothing", with where the work is in the answer.
+    When the request ends here, "merge" holds what became of its work: `merged`, and the `commit` and `branch` it's on,
+    or `why_not_merged` and the `branch` or folder (`worktree`) that has it, if any.
     """
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, Stopped
     from modulus.core.resources.flow import merge_flow_branch
@@ -2089,7 +2108,8 @@ def _merge(text: str, ctx) -> str:
     orig_ws = ORIGIN_WORKSPACE.get()
     orig_br = ORIGIN_BRANCH.get()
     if not orig_ws or not orig_br or not _is_git():
-        return json.dumps({"verdict": "nothing", "answer": answer})
+        return json.dumps({"verdict": "nothing", "answer": answer, "merge": _not_merged(
+            "it worked in the folder itself, with no branch to merge", worktree=str(workspace()))})
 
     root = workspace()
     # Started from a snapshot of the person's uncommitted files: the snapshot isn't the change
@@ -2099,7 +2119,7 @@ def _merge(text: str, ctx) -> str:
     ahead_out = _run(["git", "rev-list", "--count", f"{base or orig_br}..HEAD"], 10)[1].strip()
     has_commits = ahead_out.isdigit() and int(ahead_out) > 0
     if not status and not has_commits:
-        return json.dumps({"verdict": "nothing", "answer": answer})
+        return json.dumps({"verdict": "nothing", "answer": answer, "merge": _not_merged(NOTHING_CHANGED)})
     request = str(getattr(ctx, "request", "") or "") if ctx is not None else ""
     start = _baseline.get(root, {}).get("start")
     if has_commits and not status and start and _tree_state() == start and not ASKS_TO_MERGE.search(request):
@@ -2108,7 +2128,9 @@ def _merge(text: str, ctx) -> str:
         branch_now = _run(["git", "branch", "--show-current"], 10)[1].strip()
         note = (f"Earlier unmerged work is still on {branch_now} (`git diff {orig_br}...{branch_now}` shows it): "
                 f"say \"merge it\" to merge it into {orig_br}.")
-        return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{note}" if answer else note})
+        return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{note}" if answer else note,
+                           "merge": _not_merged(f"{NOTHING_CHANGED}, and an earlier request's work still isn't merged",
+                                                branch_now)})
 
     state = _tree_state()
     checked_state = _baseline.get(root, {}).get("checked_state")
@@ -2142,7 +2164,9 @@ def _merge(text: str, ctx) -> str:
         answer += left_out
     if status and not staged and not has_commits:
         _hand_over(held, caches, orig_ws)
-        return json.dumps({"verdict": "nothing", "answer": answer})
+        return json.dumps({"verdict": "nothing", "answer": answer, "merge": _not_merged(
+            "it only made new files that were left out of the commit, uncommitted in the checkout",
+            worktree=orig_ws) if held else _not_merged(NOTHING_CHANGED)})
     if status and staged:
         identity: list[str] = []
         if _run(["git", "config", "user.name"], 10)[0] != 0:
@@ -2187,11 +2211,13 @@ def _merge(text: str, ctx) -> str:
                 "reason": out.strip(),
             })
     if branch == orig_br:
-        return json.dumps({"verdict": "nothing", "answer": answer})
+        tip = _run(["git", "rev-parse", "HEAD"], 10)[1].strip()
+        return json.dumps({"verdict": "nothing", "answer": answer,
+                           "merge": {"merged": True, "commit": tip, "branch": branch}})
 
     if ASKS_NOT_TO_COMMIT.search(request):
-        return json.dumps({"verdict": "nothing", "answer": _leave_uncommitted(answer, branch, orig_ws, orig_br,
-                                                                               base, root, held, caches)})
+        said, facts = _leave_uncommitted(answer, branch, orig_ws, orig_br, base, root, held, caches)
+        return json.dumps({"verdict": "nothing", "answer": said, "merge": facts})
     decided = _merge_decision(branch, orig_br, base or orig_br)
     if decided is not None:
         verdict, said = decided
@@ -2200,11 +2226,14 @@ def _merge(text: str, ctx) -> str:
                                "summary": f"The person didn't merge it yet, and said: {said}", "new_failures": [],
                                "branch": branch, "reason": said})
         _hand_over(held, caches, orig_ws)
-        return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{said}" if answer else said})
+        return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{said}" if answer else said,
+                           "merge": _not_merged('left on its branch for the person to merge (MERGE_APPROVAL = "ask")',
+                                                branch)})
     evidence = _evidence(base or orig_br)
+    landed: list[str] = []
     try:
         ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged, base=base,
-                                    stopped=_stopping())
+                                    stopped=_stopping(), on_landed=landed.append)
     except Stopped as exc:
         if ctx is None or not getattr(ctx, "timeout", None) or ctx.stopped():
             raise       # the person stopped the request
@@ -2217,7 +2246,8 @@ def _merge(text: str, ctx) -> str:
         notes = [answer, f"not merged: the check timed out; the work is on branch {branch}"]
         if str(exc) != str(Stopped()):
             notes.append(str(exc))
-        return json.dumps({"verdict": "nothing", "answer": "\n\n".join(note for note in notes if note)})
+        return json.dumps({"verdict": "nothing", "answer": "\n\n".join(note for note in notes if note),
+                           "merge": _not_merged("the check timed out", branch)})
     flaky = _flaky_note()
     if flaky:
         answer = f"{answer}\n\n{flaky}" if answer else flaky
@@ -2225,7 +2255,8 @@ def _merge(text: str, ctx) -> str:
         # Refused by the state of the person's checkout (another branch, their own uncommitted files in the way):
         # nothing the lead can change fixes that, so the answer goes out now and says where the work is
         note = f"Not merged yet: {msg}"
-        return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{note}" if answer else note})
+        return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{note}" if answer else note,
+                           "merge": _not_merged(msg, branch)})
     if not ok:
         return json.dumps({
             "verdict": "fix",
@@ -2242,7 +2273,12 @@ def _merge(text: str, ctx) -> str:
         # Paragraphs of their own: the answer is shown as Markdown, which would run single lines together
         merged_line += "\n\n" + evidence.replace("\n", "\n\n")
     merged_answer = f"{answer}\n\n{merged_line}" if answer else merged_line
-    return json.dumps({"verdict": "merged", "answer": merged_answer})
+    if msg.startswith("Applied"):
+        facts = _not_merged("applied uncommitted to the checkout, because it needs the uncommitted files there",
+                            worktree=orig_ws)
+    else:
+        facts = {"merged": True, "branch": orig_br, **({"commit": landed[0]} if landed else {})}
+    return json.dumps({"verdict": "merged", "answer": merged_answer, "merge": facts})
 
 
 # A request that says not to commit: its change is left in the person's working tree, uncommitted
@@ -2254,8 +2290,11 @@ ASKS_TO_MERGE = re.compile(r"\bmerge\b", re.IGNORECASE)
 
 
 def _leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base: str | None, root: Path,
-                       held: dict[str, str], caches: list[str]) -> str:
-    """Apply the branch's change to the person's working tree, uncommitted, as the request asked; the answer."""
+                       held: dict[str, str], caches: list[str]) -> tuple[str, dict]:
+    """
+    Apply the branch's change to the person's working tree, uncommitted, as the request asked: the answer, and what
+    became of the work (see _not_merged).
+    """
     from modulus.core.worktree import _apply_to_working_tree
 
     start = base or _run(["git", "merge-base", orig_br, "HEAD"], 10)[1].strip() or orig_br
@@ -2263,13 +2302,15 @@ def _leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, bas
     error = _apply_to_working_tree(orig_ws, branch, start)
     if error:
         return (f"{answer}\n\nYou asked not to commit, and putting the change in your working tree failed: {error}. "
-                f"It's kept on branch {branch}.")
+                f"It's kept on branch {branch}."), _not_merged(
+                    f"the request said not to commit, and applying it to the checkout failed: {error}", branch)
     _hand_over(held, caches, orig_ws)
     _run(["git", "checkout", "-q", "--detach"], 30)
     _run(["git", "-C", orig_ws, "branch", "-D", branch], 30)
     names = ", ".join(files[:8]) + (f" and {len(files) - 8} more" if len(files) > 8 else "")
     note = f"Left in your working tree, uncommitted, as you asked: {names or 'no files'}."
-    return f"{answer}\n\n{note}" if answer else note
+    return (f"{answer}\n\n{note}" if answer else note,
+            _not_merged("applied uncommitted to the checkout, as the request asked", worktree=orig_ws))
 
 
 # How merge_flow_branch starts a refusal that comes from the person's checkout rather than from the change
@@ -2443,6 +2484,9 @@ def give_up(text: str, ctx) -> str:
             if said != more:
                 note = f"The person was asked how to go on, and said: {said}"
             return json.dumps({**data, "verdict": "continue", "note": note})
+    failing = " ".join(str(data.get("summary") or "").split())[:500]
+    _tell_merge(ctx, _not_merged(("the checks still fail" + (f": {failing}" if failing else "")) if data else
+                                 "the rounds of fixing ran out before it could be checked and merged", branch))
     where = f"on branch `{branch}`" if branch else "in the workspace"
     parts = [lead, "---", details, f"The changes were kept {where} (`git diff` shows them), and your next message "
                                    f"here carries on from them. Tell me how to proceed.",
