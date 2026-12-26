@@ -15,6 +15,7 @@ from hypothesis import settings
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
+from tests.suite_lock import pytest_sessionfinish, pytest_sessionstart  # noqa: F401  (hooks)
 from tests.time_limit import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401  (hooks)
 
 settings.register_profile("dev", max_examples=200, deadline=None)

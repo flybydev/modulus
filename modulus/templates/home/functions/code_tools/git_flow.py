@@ -450,7 +450,7 @@ def _full_suite() -> machine_lock.MachineLock:
                 raise ValueError(f"a full test run is already going in the background as {pid}: read_process(\"{pid}\", "
                                  f"wait=60) follows it, stop_process(\"{pid}\") stops it")
     report = _progress()
-    return machine_lock.hold("full-test-run", stopped=_stopping(),
+    return machine_lock.hold(machine_lock.FULL_TEST_RUN, stopped=_stopping(),
                              on_wait=lambda: report(WAITING_FOR_SUITE) if report is not None else None)
 
 

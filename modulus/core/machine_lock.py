@@ -23,9 +23,12 @@ import uuid
 from collections.abc import Callable
 
 from modulus.core import leases
-from modulus.core.process import is_pid_alive
+from modulus.core.process import ancestors, is_pid_alive
 from modulus.core.resources.human import clocks_paused
 from modulus.core.state import LocalStateStore, StateStore
+
+# The lock of a whole test suite's run
+FULL_TEST_RUN = "full-test-run"
 
 # Seconds a holder may go without renewing before another session takes over, and between a waiter's tries
 TTL = 60.0
@@ -46,6 +49,17 @@ def _new_owner() -> str:
 def _process_gone(owner: str) -> bool:
     host, _, pid = owner.rpartition(":")[0].rpartition(":")
     return host == socket.gethostname() and pid.isdigit() and not is_pid_alive(int(pid))
+
+
+def held_above(name: str) -> bool:
+    """
+    Whether a process this one runs under holds the lock `name`: the code agent takes it and then starts pytest, which
+    would wait for ever for its own caller. Asked of the process tree, not an environment variable, so it's also right
+    under a caller that says nothing about the lock it took.
+    """
+    owner = leases.holder(machine_store(), name, now=lambda: 0.0) or ""     # its expiry says nothing, see _Stale
+    pid = owner.rpartition(":")[0].rpartition(":")[2]
+    return pid.isdigit() and int(pid) in ancestors()
 
 
 class _Stale:
