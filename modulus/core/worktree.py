@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -120,6 +121,8 @@ def _check_merged_result(origin_workspace: str, head: str, branch: str, verify) 
     `branch` forked, in a throwaway worktree so the user's checkout is never touched while it runs.
     A merge that conflicts is left to the real merge to report.
     """
+    from modulus.core.resources.agent import Stopped
+
     def git(*args, cwd=origin_workspace):
         return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
 
@@ -137,6 +140,8 @@ def _check_merged_result(origin_workspace: str, head: str, branch: str, verify) 
         changed = git("diff", "--name-only", head, "HEAD", cwd=path).stdout.split("\n")
         try:
             return verify(path, [c for c in changed if c])
+        except Stopped:
+            raise
         except Exception as exc:
             return f"the check of the merged result couldn't run: {exc}"
     finally:
@@ -151,6 +156,8 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
     without the snapshot, in a throwaway worktree: (the new tip, None) when they apply there and `verify` finds
     nothing wrong, else (None, why). Nothing the person has is touched.
     """
+    from modulus.core.resources.agent import Stopped
+
     def git(*args, cwd=origin_workspace):
         return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
 
@@ -172,6 +179,8 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
             changed = [c for c in git("diff", "--name-only", head, tip, cwd=path).stdout.split("\n") if c]
             try:
                 problem = verify(path, changed)
+            except Stopped:
+                raise       # a check that didn't finish says nothing about whether the change needs those files
             except Exception as exc:
                 problem = f"the check couldn't run: {exc}"
             if problem:
@@ -298,6 +307,71 @@ def _snapshot_on(origin_workspace: str, origin_head: str, branch: str) -> str | 
     return None
 
 
+def _git_until_stopped(folder: str, *args: str, stopped: Callable[[], bool] | None) -> subprocess.CompletedProcess[str]:
+    """Run git in `folder`; when `stopped()` turns true, end it and what it started (a hook), and raise Stopped."""
+    from modulus.core.resources.agent import Stopped
+
+    command = ["git", "-C", folder, *args]
+    if stopped is None:
+        return subprocess.run(command, capture_output=True, text=True)
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+    while True:
+        try:
+            out, err = process.communicate(timeout=0.1)
+            return subprocess.CompletedProcess(command, process.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            if stopped():
+                break
+    # Asked to end first: git then removes its lock files, which a kill would leave in the person's repository
+    for how in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(process.pid, how)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            process.communicate(timeout=5)
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    raise Stopped()
+
+
+def _new_files(origin_workspace: str, head: str, target: str) -> list[Path]:
+    """The files merging `target` onto `head` creates in the checkout (not ones already there, which git ignores)."""
+    added = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", "--no-renames", "--diff-filter=A",
+                            "-z", f"{head}...{target}"], capture_output=True)
+    paths = [Path(origin_workspace) / os.fsdecode(name) for name in added.stdout.split(b"\0") if name]
+    return [path for path in paths if not os.path.lexists(path)]
+
+
+def _put_back(origin_workspace: str, head: str, new_files: list[Path], stashed: bool) -> str | None:
+    """
+    Undo a merge stopped partway: the checkout's branch and files as they were at `head`, without the files the
+    merge had written (`new_files`), and the person's uncommitted work back out of the stash, staged files staged.
+    Returns what the person has to know when that work couldn't be put back, or None.
+    """
+    def git(*args):
+        return subprocess.run(["git", "-C", origin_workspace, *args], capture_output=True, text=True)
+
+    reset = git("reset", "-q", "--hard", head)
+    root = Path(origin_workspace)
+    for path in new_files:
+        # A merge ended before it wrote the index leaves its new files behind as untracked ones
+        if path.is_symlink() or path.is_file():
+            path.unlink(missing_ok=True)
+        for folder in path.parents:
+            if folder == root or not folder.is_dir() or any(folder.iterdir()):
+                break
+            folder.rmdir()
+    if stashed and git("stash", "pop", "--index").returncode != 0 and git("stash", "pop").returncode != 0:
+        return (f"Your uncommitted edits in {origin_workspace} couldn't be put back: they're in `git stash list`, as "
+                f"stash@{{0}}.")
+    if reset.returncode != 0:
+        return f"Putting {origin_workspace} back to {head[:10]} failed: {reset.stderr.strip()}"
+    return None
+
+
 def merge_flow_branch(
     origin_workspace: str,
     origin_branch: str,
@@ -306,6 +380,7 @@ def merge_flow_branch(
     delete_branch: bool = True,
     verify: Callable[[str, list[str]], str | None] | None = None,
     base: str | None = None,
+    stopped: Callable[[], bool] | None = None,
 ) -> tuple[bool, str]:
     """
     Safely merge an isolated flow branch back into `origin_branch` in `origin_workspace`.
@@ -325,8 +400,21 @@ def merge_flow_branch(
 
     A branch the origin branch was merged into lands as one commit holding its net change, see _flatten_merges; any
     other keeps its own commits.
+
+    When `stopped()` turns true (the request was stopped, or the merge ran out of time) before the change has landed,
+    it raises Stopped with nothing merged: `branch` is kept, and the checkout is put back as it was, even when the
+    merge had begun there. The exception's message then says what couldn't be put back, if anything. A `verify` that
+    raises Stopped ends it the same way.
     """
+    from modulus.core.resources.agent import Stopped
+    from modulus.core.resources.human import clocks_paused
+
+    def end_if_stopped() -> None:
+        if stopped is not None and stopped():
+            raise Stopped()
+
     with _git_merge_lock(origin_workspace):
+        end_if_stopped()
         cur = subprocess.run(
             ["git", "-C", origin_workspace, "rev-parse", "--abbrev-ref", "HEAD"],
             capture_output=True, text=True,
@@ -360,7 +448,10 @@ def merge_flow_branch(
             if tip is None:
                 files = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", base, target],
                                        capture_output=True, text=True).stdout.split()
-                error = _apply_to_working_tree(origin_workspace, target, base)
+                end_if_stopped()
+                # Git applies all of it or nothing: past this point it lands, whatever the time
+                with clocks_paused():
+                    error = _apply_to_working_tree(origin_workspace, target, base)
                 if error:
                     return (False, f"The change needs your uncommitted files ({why}), and applying it to your "
                                    f"working tree failed: {error}. Kept branch {branch}.")
@@ -382,6 +473,8 @@ def merge_flow_branch(
                     f"{origin_branch} into it, fix the problem, and report again.",
                 )
 
+        end_if_stopped()
+        new_files = _new_files(origin_workspace, pre_merge_head, target) if stopped is not None else []
         status = subprocess.run(
             ["git", "-C", origin_workspace, "status", "--porcelain"],
             capture_output=True, text=True,
@@ -392,11 +485,12 @@ def merge_flow_branch(
                 ["git", "-C", origin_workspace, "rev-parse", "--verify", "-q", "refs/stash"],
                 capture_output=True, text=True,
             ).stdout.strip()
-            stash = subprocess.run(
-                ["git", "-C", origin_workspace, "stash", "push", "--include-untracked",
-                 "-m", f"modulus-auto-stash-{branch}"],
-                capture_output=True, text=True,
-            )
+            with clocks_paused():
+                stash = subprocess.run(
+                    ["git", "-C", origin_workspace, "stash", "push", "--include-untracked",
+                     "-m", f"modulus-auto-stash-{branch}"],
+                    capture_output=True, text=True,
+                )
             if stash.returncode != 0:
                 err = (stash.stderr or stash.stdout).strip()
                 return (
@@ -409,10 +503,15 @@ def merge_flow_branch(
             ).stdout.strip()
             stashed = bool(after_stash and after_stash != before_stash)
 
-        merge = subprocess.run(
-            ["git", "-C", origin_workspace, "merge", "--no-edit", target],
-            capture_output=True, text=True,
-        )
+        try:
+            end_if_stopped()
+            merge = _git_until_stopped(origin_workspace, "merge", "--no-edit", target, stopped=stopped)
+            if merge.returncode == 0:
+                end_if_stopped()
+        except Stopped:
+            with clocks_paused():
+                lost = _put_back(origin_workspace, pre_merge_head, new_files, stashed)
+            raise (Stopped(lost) if lost else Stopped()) from None
         if merge.returncode != 0:
             err = (merge.stderr or merge.stdout).strip()
             subprocess.run(["git", "-C", origin_workspace, "merge", "--abort"], capture_output=True)
@@ -425,10 +524,12 @@ def merge_flow_branch(
             )
 
         if stashed:
-            pop = subprocess.run(
-                ["git", "-C", origin_workspace, "stash", "pop"],
-                capture_output=True, text=True,
-            )
+            # The change has landed: a time limit can't end it here, with the person's own work still in the stash
+            with clocks_paused():
+                pop = subprocess.run(
+                    ["git", "-C", origin_workspace, "stash", "pop"],
+                    capture_output=True, text=True,
+                )
             if pop.returncode != 0:
                 if pre_merge_head:
                     subprocess.run(

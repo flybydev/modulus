@@ -111,6 +111,33 @@ def test_fast_forward_skips_the_check(repo, tmp_path):
     assert (repo / "b.txt").exists()
 
 
+def test_a_merge_stopped_while_git_writes_the_files_leaves_none_of_them(repo, tmp_path):
+    from modulus.core.resources.agent import Stopped
+    from modulus.core.worktree import merge_flow_branch
+
+    (repo / ".gitattributes").write_text("*.slow filter=slow\n")
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-qm", "attributes")
+    wt = _worktree(repo, tmp_path)
+    (wt / "new").mkdir()
+    (wt / "new" / "a.txt").write_text("a\n")
+    (wt / "new" / "z.slow").write_text("z\n")
+    _git(wt, "add", "-A")
+    _git(wt, "commit", "-qm", "the work")
+    # Git writes new/a.txt, then waits on the filter for new/z.slow, before it writes its index or moves the branch
+    _git(repo, "config", "filter.slow.smudge", "sleep 30; cat")
+    (repo / "staged.txt").write_text("the person's\n")
+    _git(repo, "add", "staged.txt")
+    head, status = _git(repo, "rev-parse", "HEAD"), _git(repo, "status", "--porcelain")
+    with pytest.raises(Stopped):
+        merge_flow_branch(str(repo), _git(repo, "branch", "--show-current"), "flow", worktree=str(wt),
+                          stopped=lambda: (repo / "new" / "a.txt").exists())
+    assert _git(repo, "rev-parse", "HEAD") == head and _git(repo, "status", "--porcelain") == status == "A  staged.txt"
+    assert not (repo / "new").exists() and not _git(repo, "stash", "list")
+    assert not (repo / ".git" / "index.lock").exists()
+    assert _git(repo, "show", "flow:new/a.txt") == "a"
+
+
 def _commit(cwd, message, **files):
     """Write `files` (stem=text, as stem.txt) and commit only them."""
     for stem, text in files.items():

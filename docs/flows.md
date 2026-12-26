@@ -116,6 +116,8 @@ next = ["analyst"]
 
 Without `on_error`, a failed node fails the request: an `api.request` trigger responds with HTTP 500 and `{"error", "flow", "step"}`, and the chat page shows the error with the trace. With `on_error`, the node it names gets `Step 'fetch' failed: ...` (an agent sees it under `## Error from fetch`) and the flow carries on. Errors that retrying can't fix, like an HTTP 404 or a missing file, aren't retried. A failed run can be resumed from the failed node once the cause is fixed (see [Running](running.md#pausing-and-resuming)).
 
+Python code can't be ended from outside, so a function or node type that runs past its `timeout` fails the node but goes on running until it returns, with whatever it started. One that must clean up or answer for itself keeps its own, slightly shorter limit from `ctx.timeout`, as the code agent's merge does (see [the merge](code.md)).
+
 For model failures inside an agent node, a [fallback LLM](agents.md#fallbacks) is usually better than node retries: it retries the one model call, not the whole node and its tool calls.
 
 ## Locked nodes

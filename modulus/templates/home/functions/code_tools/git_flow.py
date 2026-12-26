@@ -11,8 +11,9 @@ import shlex
 import shutil
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Annotated
 
@@ -43,7 +44,7 @@ from code_tools.state import (
     workspace,
 )
 from modulus.core import machine_lock
-from modulus.core.resources.human import ask_user
+from modulus.core.resources.human import PausableClock, ask_user, clocks_paused, pause_on_ask
 from modulus.core.resources.tool import function
 
 
@@ -362,7 +363,7 @@ def _run_static_checks(changed_files: list[str] | None = None) -> dict:
         if cmd is not None:
             jobs.append((base_cmd, cmd))
     report = _progress()
-    stop = _stop_flag() or _step_stopped.get("now")
+    stop = _stopping()
     if len(jobs) > 1 and not any(_static_check_mutates(cmd) for _, cmd in jobs):
         with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
             futures = [
@@ -449,7 +450,7 @@ def _full_suite() -> machine_lock.MachineLock:
                 raise ValueError(f"a full test run is already going in the background as {pid}: read_process(\"{pid}\", "
                                  f"wait=60) follows it, stop_process(\"{pid}\") stops it")
     report = _progress()
-    return machine_lock.hold("full-test-run", stopped=_stop_flag() or _step_stopped.get("now"),
+    return machine_lock.hold("full-test-run", stopped=_stopping(),
                              on_wait=lambda: report(WAITING_FOR_SUITE) if report is not None else None)
 
 
@@ -501,6 +502,52 @@ def _watch_step(ctx) -> None:
         _step_stopped.pop("now", None)
     if ctx is not None and hasattr(ctx, "log"):
         _step_log["now"] = ctx.log
+
+
+# The merge step's own stop flag (see _merge_in_time), for this merge only: _step_stopped is shared by every task of
+# the chat, and one task's merge running out of time must not stop another's check
+_merge_stopped: contextvars.ContextVar[Callable[[], bool] | None] = contextvars.ContextVar(
+    "modulus_merge_stopped", default=None)
+
+
+def _stopping() -> Callable[[], bool] | None:
+    """What tells a command run now to stop: the merge's request or limit, the running agent's request, or the step's."""
+    return _merge_stopped.get() or _stop_flag() or _step_stopped.get("now")
+
+
+# How long before the merge step's time limit the merge stops itself, at most (seconds): a stop is seen between git
+# commands, and each takes a moment. Cleaning up isn't in it, since the clock stands still for that
+MERGE_STOPS_EARLY = 30
+
+
+@contextmanager
+def _merge_in_time(ctx) -> Iterator[None]:
+    """
+    Stop what the merge runs a little before the step's time limit. The flow engine can only walk away from a step
+    that runs out of time, leaving it to go on unseen: its tests running, its worktrees there, and the change still
+    to be applied. Stopping itself, the merge cleans up and says where the work is, however long that takes: the
+    step's clock stands still from then on.
+    """
+    limit = getattr(ctx, "timeout", None)
+    if not limit:
+        yield
+        return
+    clock, late = PausableClock(), False
+    request_stopped = getattr(ctx, "stopped", lambda: False)
+    with ExitStack() as cleaning_up:
+        def stopped() -> bool:
+            nonlocal late
+            if not late and clock.elapsed() >= limit - min(MERGE_STOPS_EARLY, limit / 4):
+                late = True
+                cleaning_up.enter_context(clocks_paused())
+            return late or request_stopped()
+
+        token = _merge_stopped.set(stopped)
+        try:
+            with pause_on_ask(clock):
+                yield
+        finally:
+            _merge_stopped.reset(token)
 
 
 def failures(output: str) -> list[str]:
@@ -590,7 +637,7 @@ def _run_tests_in(folder: Path, command: str, label: str | None = None) -> dict:
     test_env = {"PYTHONPATH": os.pathsep.join(py_paths)}
     try:
         code, output = run_process(
-            command, folder, TEST_TIMEOUT, _stop_flag() or _step_stopped.get("now"), env=test_env,
+            command, folder, TEST_TIMEOUT, _stopping(), env=test_env,
         )
         output = output.rstrip()
     except TimeoutError:
@@ -1656,7 +1703,7 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
         commands, _ = check_commands()
         for command in commands:
             try:
-                code, out = run_process(command, root, 120, None)
+                code, out = run_process(command, root, 120, _stopping())
             except TimeoutError:
                 return f"{command} didn't finish in 120s on the merged tree"
             if code != 0:
@@ -1667,7 +1714,7 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
                     origin_dir = _origin_tree()
                     if origin_dir is not None:
                         try:
-                            _, orig_out = run_process(command, origin_dir, 120, None)
+                            _, orig_out = run_process(command, origin_dir, 120, _stopping())
                         except TimeoutError:
                             orig_out = ""
                         new_findings = sorted(set(findings) - set(_parse_check_findings(orig_out)) - _known())
@@ -1984,7 +2031,9 @@ def _unfold_leftovers(base: str) -> int:
     """
     Undo the commits a stopped run's worktree made of its leftover work (LEFTOVER_MESSAGE) at the branch's tip,
     keeping their changes, so this merge commits them with the commit step's message: a run stopped during its
-    merge and resumed would otherwise merge them as "modulus: uncommitted work from run ...". Returns how many.
+    merge and resumed would otherwise merge them as "modulus: uncommitted work from run ...". Their new files are
+    untracked again, not staged: some were left out of the commit on purpose, and _gate_new_files only looks at
+    untracked ones. Returns how many.
     """
     from modulus.core.worktree import LEFTOVER_MESSAGE
 
@@ -1994,7 +2043,7 @@ def _unfold_leftovers(base: str) -> int:
         subject = _run(["git", "log", "-1", "--format=%s"], 10)[1].strip()
         if not (ahead.isdigit() and int(ahead) > 0 and subject.startswith(LEFTOVER_MESSAGE)):
             return undone
-        if _run(["git", "reset", "-q", "--soft", "HEAD~1"], 30)[0] != 0:
+        if _run(["git", "reset", "-q", "--mixed", "HEAD~1"], 30)[0] != 0:
             return undone
         undone += 1
 
@@ -2004,7 +2053,8 @@ def merge(text: str, ctx) -> str:
     Flow step: merge the request's change (see _merge), and name in the answer the files it changed outside the
     workspace, with their backups: no branch, diff or merge has those.
     """
-    result = _merge(text, ctx)
+    with _merge_in_time(ctx):
+        result = _merge(text, ctx)
     note = rewind.outside_note()
     if not note:
         return result
@@ -2018,8 +2068,9 @@ def _merge(text: str, ctx) -> str:
     """
     Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
     origin branch. Returns JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer".
+    A merge that runs out of time (see _merge_in_time) is "nothing", with where the work is in the answer.
     """
-    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
+    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, Stopped
     from modulus.core.resources.flow import merge_flow_branch
 
     _watch_step(ctx)
@@ -2083,10 +2134,12 @@ def _merge(text: str, ctx) -> str:
         if caches or held:
             _run(["git", "reset", "-q", "--", *caches, *held], 60)
         staged = _run(["git", "diff", "--cached", "--quiet"], 30)[0] != 0
+    left_out = ""
     if held:
         note = ", ".join(f"{f} ({why})" for f, why in held.items())
-        answer += (f"\n\nNew files left out of the commit, copied to your working tree uncommitted for you to "
-                   f"decide: {note}")
+        left_out = (f"\n\nNew files left out of the commit, copied to your working tree uncommitted for you to "
+                    f"decide: {note}")
+        answer += left_out
     if status and not staged and not has_commits:
         _hand_over(held, caches, orig_ws)
         return json.dumps({"verdict": "nothing", "answer": answer})
@@ -2149,7 +2202,22 @@ def _merge(text: str, ctx) -> str:
         _hand_over(held, caches, orig_ws)
         return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{said}" if answer else said})
     evidence = _evidence(base or orig_br)
-    ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged, base=base)
+    try:
+        ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged, base=base,
+                                    stopped=_stopping())
+    except Stopped as exc:
+        if ctx is None or not getattr(ctx, "timeout", None) or ctx.stopped():
+            raise       # the person stopped the request
+        # Nothing is handed over to the person's checkout: what was left out of the commit stays with the work (the
+        # worktree commits it to the branch when it closes), except the caches
+        _hand_over({}, caches, orig_ws)
+        if left_out:
+            answer = answer.replace(left_out, left_out.replace("copied to your working tree uncommitted",
+                                                               "kept on the branch in a commit of their own"))
+        notes = [answer, f"not merged: the check timed out; the work is on branch {branch}"]
+        if str(exc) != str(Stopped()):
+            notes.append(str(exc))
+        return json.dumps({"verdict": "nothing", "answer": "\n\n".join(note for note in notes if note)})
     flaky = _flaky_note()
     if flaky:
         answer = f"{answer}\n\n{flaky}" if answer else flaky
