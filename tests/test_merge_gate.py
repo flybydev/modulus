@@ -658,6 +658,63 @@ def test_failures_the_origin_branch_already_had_dont_block_a_merge(gated, repo):
     assert _on_origin(repo, "NOTES.md") == "notes\n"
 
 
+def _test_runs(monkeypatch) -> list[tuple[str, str]]:
+    """The label and command of each test run from here on, as they're run."""
+    from code_tools import git_flow
+    runs: list[tuple[str, str]] = []
+    real = git_flow._run_tests_in
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None:
+                        runs.append((label or "", command)) or real(folder, command, label))
+    return runs
+
+
+def _add_g_while_origin_gets(script, repo, path, content):
+    def finish_while_origin_moves():
+        _commit_on_origin(repo, path, content, "Move the origin branch")
+        return "Added pkg/more.py"
+    return script(code=[tool_call("write_file", path="pkg/more.py", content="def g():\n    return 1\n"),
+                        finish_while_origin_moves, "I can't fix that", "I can't fix that", "I can't fix that"])
+
+
+def test_only_the_failing_tests_run_again_on_the_origin_branch(gated, repo, monkeypatch):
+    # tests/test_calc.py fails on both sides; tests/test_fine.py passes, and has no reason to run there
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    flow = _add_g_while_origin_gets(script, repo, "tests/test_fine.py", "def test_fine():\n    assert True\n")
+    flow.run("@task add g", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n"
+    on_origin = [command for label, command in runs if "on the origin branch" in label]
+    assert len(on_origin) == 1 and on_origin[0].endswith(" tests/test_calc.py::test_add"), runs
+
+
+def test_a_test_that_passes_when_run_again_on_the_merged_result_is_named_as_flaky(gated, repo, tmp_path, monkeypatch):
+    script, _ = gated
+    runs = _test_runs(monkeypatch)
+    ran = tmp_path / "ran-once"
+    flaky = ("from pathlib import Path\n\n\ndef test_sometimes():\n"
+             f"    ran = Path({str(ran)!r})\n    again = ran.exists()\n    ran.touch()\n    assert again\n")
+    flow = _add_g_while_origin_gets(script, repo, "tests/test_flaky.py", flaky)
+    result = flow.run("@task add g", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") == "def g():\n    return 1\n", result.output
+    [line] = [line for line in result.output.splitlines() if "tests/test_flaky.py::test_sometimes" in line]
+    assert "flaky" in line.lower() and "test_calc" not in line
+    # The failure the origin branch has too isn't run a third time
+    [again] = [command for label, command in runs if "once more on the merged result" in label]
+    assert again.endswith(" tests/test_flaky.py::test_sometimes")
+
+
+def test_only_the_tests_the_merge_breaks_are_named_when_it_is_refused(gated, repo):
+    # test_calc fails on the origin branch as well: it must not be blamed on the merge
+    script, agents = gated
+    guard = ("from pathlib import Path\n\n\ndef test_no_more_module():\n"
+             "    assert not (Path(__file__).parent.parent / 'pkg' / 'more.py').exists()\n")
+    _add_g_while_origin_gets(script, repo, "tests/test_guard.py", guard).run("@task add g", session_id="s")
+    assert _on_origin(repo, "pkg/more.py") is None
+    told = "\n".join(str(m[-1].content) for m in agents["code"].llm.messages[2:])
+    assert "on the merged tree and not on the origin branch: tests/test_guard.py::test_no_more_module\\n" in told   # JSON
+    assert "test_calc" not in told
+
+
 # ----------------------------
 # When the rounds of fixing run out
 # ----------------------------

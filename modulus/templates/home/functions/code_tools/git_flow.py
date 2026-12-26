@@ -393,6 +393,9 @@ OTHER_FAILED = [
     re.compile(r"^\s*●\s+(.+?)\s*$", re.MULTILINE),                         # jest: ● Parser › handles empty input
     re.compile(r"^\s*(?:FAIL|×|✗)\s+(\S+\.(?:test|spec)\.[jt]sx?\b.*?)\s*$", re.MULTILINE),   # vitest, jest files
 ]
+# pytest's -x and --maxfail: the run ended before every test ran, though it exits 1 as a whole one does
+PYTEST_STOPPED_EARLY = re.compile(r"^!+ .*stopping after \d+ failures", re.MULTILINE)
+PYTEST_NOT_FOUND = re.compile(r"^ERROR: not found: (.+?)\s*$", re.MULTILINE)
 PYTEST_SUMMARY = re.compile(r"^=*\s*(.*\d+ (?:passed|failed|error|errors|skipped|deselected).*?)\s*=*$", re.MULTILINE)
 
 
@@ -596,7 +599,8 @@ def _run_tests_in(folder: Path, command: str, label: str | None = None) -> dict:
     summaries = PYTEST_SUMMARY.findall(output)
     summary = summaries[-1] if summaries else ("passed" if code == 0 else f"failed (exit code {code})")
     return {"command": command, "ok": code == 0, "code": code, "failing": failing, "summary": summary,
-            "test_count": _pytest_test_count(summary), "output": _clip_middle(output, 6000)}
+            "test_count": _pytest_test_count(summary), "output": _clip_middle(output, 6000),
+            "stopped_early": bool(PYTEST_STOPPED_EARLY.search(output)), "not_found": PYTEST_NOT_FOUND.findall(output)}
 
 
 # Tests that fail are run once more by name, when there are at most this many: one that passes then failed by
@@ -1558,11 +1562,56 @@ def _check(text: str, ctx) -> str:
                           + (ctx.outputs.get("quick") or "")[:1500])
     return json.dumps(report)
 
+
+# How many times _failing_again starts pytest before it gives up on the tests that are left
+RERUN_RUNS = 12
+
+
+def _failing_again(folder: Path, tests: str, names: list[str], label: str) -> tuple[set[str], set[str], str]:
+    """
+    Run only these pytest tests in `folder`: those that fail, those it can't tell about (they don't exist there, or
+    they couldn't run), and the output. A run of a few tests, so it doesn't wait for the full suite's turn.
+    """
+    # A parameter with a space in it is cut off in pytest's summary: run the test with all its parameters instead
+    picked = {n: n if "[" not in n or n.endswith("]") else n.split("[")[0] for n in names}
+    failing: set[str] = set()
+    unknown: set[str] = set()
+    outputs: list[str] = []
+    waiting = [names]
+    while waiting:
+        some = waiting.pop(0)
+        if len(outputs) == RERUN_RUNS:
+            unknown.update(some)
+            continue
+        chosen = " ".join(shlex.quote(n) for n in dict.fromkeys(picked[n] for n in some))
+        result = _run_tests_in(folder, f"{tests}{_parallel(tests)} {chosen}", label)
+        outputs.append(result["output"])
+        failed = [n for n in some if n in result["failing"]]
+        if result["ok"] or (result["code"] == 1 and result["failing"] and not result.get("stopped_early")):
+            failing.update(failed)
+            continue
+        # pytest runs nothing when one name doesn't exist: set those it names aside, and run the rest
+        missing = [n for n in some if any(path.endswith(f"/{picked[n]}") for path in result.get("not_found") or [])]
+        rest = [n for n in some if n not in missing]
+        if missing:
+            unknown.update(missing)
+            if rest:
+                waiting.insert(0, rest)
+        elif len(some) == 1 or result["code"] == 124:
+            failing.update(failed)
+            unknown.update(n for n in some if n not in failed)
+        else:
+            # Something else stopped it, such as a file that doesn't import: halve them to find which
+            waiting += [some[:len(some) // 2], some[len(some) // 2:]]
+    return failing, unknown, "\n".join(outputs)
+
+
 def _verify_merged(folder: str, changed: list[str]) -> str | None:
     """
     Why the merged tree in `folder` is broken, or None. Parses the changed TOML and JSON files first (a
     duplicate key is a parse error), then runs the static checks and the tests, counting only failures
-    that the origin branch's tip (HEAD^1 in `folder`) doesn't already have.
+    that the origin branch's tip (HEAD^1 in `folder`) doesn't already have. Tests that fail run again by name, there
+    and on the merged tree: one that passes the second time is flaky, and is kept for the answer (see _flaky_note).
     """
     import subprocess
     import tempfile
@@ -1627,17 +1676,39 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
                 return f"{command} fails on the merged tree:\n{_clip_middle(out.strip(), 3000)}"
         tests = test_command()
         if tests:
+            whole = tests + _parallel(tests)
             with _full_suite():
-                result = _run_tests_in(root, tests, " (on the merged result)")
+                result = _run_tests_in(root, whole, " (on the merged result)")
             if not result["ok"]:
                 new_failing = sorted(set(result["failing"]) - _known())
                 if result["failing"] and not new_failing:
                     return None
                 if result["failing"]:
                     origin_dir = _origin_tree()
+                    # Only when every test ran, and these failed: after a run that ended early (-x, a file that
+                    # doesn't import), a rerun that passes says nothing about the tests that never ran
+                    if "pytest" in tests and result["code"] == 1 and not result.get("stopped_early") and all(
+                            (root / name.split("::")[0]).is_file() for name in new_failing):
+                        there = [name for name in new_failing
+                                 if origin_dir is not None and (origin_dir / name.split("::")[0]).is_file()]
+                        old = _failing_again(origin_dir, tests, there, " (the failing tests, on the origin branch)"
+                                             )[0] if origin_dir is not None and there else set()
+                        left = [name for name in new_failing if name not in old]
+                        if not left:
+                            return None
+                        again, unknown, output = _failing_again(root, tests, left, " (once more on the merged result)")
+                        broken = [name for name in left if name in again | unknown]
+                        flaky = [name for name in left if name not in broken]
+                        if flaky:
+                            _baseline.setdefault(workspace(), {})["merge_flaky"] = flaky
+                        if not broken:
+                            return None
+                        more = f" and {len(broken) - 20} more" if len(broken) > 20 else ""
+                        return (f"these tests fail on the merged tree and not on the origin branch: "
+                                f"{', '.join(broken[:20])}{more}\n{output[-2000:]}")
                     if origin_dir is not None:
                         with _full_suite():
-                            origin_result = _run_tests_in(origin_dir, tests, " (on the origin branch)")
+                            origin_result = _run_tests_in(origin_dir, whole, " (on the origin branch)")
                         new_failing = sorted(set(result["failing"]) - set(origin_result["failing"]) - _known())
                         if not new_failing:
                             return None
@@ -1649,6 +1720,16 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
             subprocess.run(["git", "-C", str(root), "worktree", "remove", "--force", str(tmp)],
                            capture_output=True, text=True)
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _flaky_note() -> str:
+    """The tests the merge's re-check found flaky, said once for the answer ("" when there are none)."""
+    flaky = _baseline.get(workspace(), {}).pop("merge_flaky", [])
+    if not flaky:
+        return ""
+    more = f" and {len(flaky) - 20} more" if len(flaky) > 20 else ""
+    return (f"Flaky tests, which failed in the full run on the merged result and passed when run again: "
+            f"{', '.join(flaky[:20])}{more}")
 
 
 COMMIT_DIFF_CHARS = 6000
@@ -2069,6 +2150,9 @@ def _merge(text: str, ctx) -> str:
         return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{said}" if answer else said})
     evidence = _evidence(base or orig_br)
     ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged, base=base)
+    flaky = _flaky_note()
+    if flaky:
+        answer = f"{answer}\n\n{flaky}" if answer else flaky
     if not ok and msg.startswith(PERSON_SIDE):
         # Refused by the state of the person's checkout (another branch, their own uncommitted files in the way):
         # nothing the lead can change fixes that, so the answer goes out now and says where the work is
@@ -2329,4 +2413,5 @@ def merge_to_origin() -> str:
             return f"Could not put the detached HEAD on a branch: {out.strip()}"
     ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(workspace()), verify=_verify_merged,
                                 base=ORIGIN_BASE.get())
-    return msg if ok else f"Merge failed: {msg}"
+    flaky = _flaky_note()
+    return (msg if ok else f"Merge failed: {msg}") + (f"\n\n{flaky}" if flaky else "")

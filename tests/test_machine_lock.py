@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -160,6 +161,120 @@ def test_runs_of_some_tests_do_not_wait(repo, said):
             assert not thread.is_alive(), "it waited for the full run"
             assert "1 passed" in str(result[0]), result
         assert WAITING not in said
+
+
+def _merge_commit(repo):
+    """The repository's tip has a parent, as the merged tree the re-check looks at does."""
+    (repo / "NOTES.md").write_text("notes\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "notes"], cwd=repo, check=True)
+
+
+def test_the_merges_reruns_of_failing_tests_do_not_wait(repo, said, monkeypatch):
+    from code_tools import git_flow
+
+    _merge_commit(repo)
+    name, runs, others = "tests/test_calc.py::test_add", [], []
+
+    def run(folder, command, label=None):
+        runs.append((folder == repo, name in command))
+        if len(runs) == 2:      # passes on the origin branch, fails on the merged tree
+            return {"command": command, **PASSED}
+        return {"command": command, "ok": False, "code": 1, "failing": [name], "summary": "1 failed", "output": ""}
+    monkeypatch.setattr(git_flow, "_run_tests_in", run)
+    real = git_flow._full_suite
+
+    @contextmanager
+    def then_another_session_takes_it():
+        with real():
+            yield
+        others.append(machine_lock.hold(NAME))
+    monkeypatch.setattr(git_flow, "_full_suite", lambda: real() if others else then_another_session_takes_it())
+    thread, result = in_thread(lambda: _verify_merged(repo, said))
+    thread.join(30)
+    waited = thread.is_alive()
+    for other in others:
+        other.release()
+    assert others and not waited and WAITING not in said, "a rerun of one test waited for the full run"
+    assert runs == [(True, False), (False, True), (True, True)] and name in result[0]
+
+
+def test_a_failing_test_the_origin_branch_does_not_have_does_not_hide_its_old_failures(repo, said):
+    # pytest runs nothing when one of the names it's given doesn't exist
+    from code_tools import git_flow
+
+    (repo / "tests/test_calc.py").write_text(
+        (repo / "tests/test_calc.py").read_text() + "\n\ndef test_new():\n    assert False\n")
+    _merge_commit(repo)
+    problem = git_flow._verify_merged(str(repo), [])
+    assert problem and "origin branch: tests/test_calc.py::test_new\n" in problem
+
+
+def test_a_run_that_stopped_at_its_first_failure_does_not_pass_the_merge_when_that_one_was_flaky(repo, said, tmp_path,
+                                                                                               monkeypatch):
+    # With -x pytest exits 1 as well, with the test the merge breaks never run
+    from code_tools import git_flow
+
+    settings.set_var("TEST_PARALLEL", "off")
+    monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider -x")
+    (repo / "tests/test_a_flaky.py").write_text(
+        f"from pathlib import Path\n\n\ndef test_sometimes():\n    ran = Path({str(tmp_path / 'ran-once')!r})\n"
+        "    again = ran.exists()\n    ran.touch()\n    assert again\n")
+    (repo / "tests/test_b_guard.py").write_text(
+        "from pathlib import Path\n\n\ndef test_no_notes():\n"
+        "    assert not (Path(__file__).parent.parent / 'NOTES.md').exists()\n")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-qm", "tests"], cwd=repo, check=True)
+    _merge_commit(repo)
+    assert git_flow._verify_merged(str(repo), []) is not None
+
+
+def test_tests_the_origin_branch_does_not_have_are_set_aside_in_one_go(repo, said, monkeypatch):
+    from code_tools import git_flow
+
+    path = repo / "tests/test_calc.py"
+    path.write_text(path.read_text() + "".join(f"\n\ndef test_new_{n}():\n    assert False\n" for n in range(9)))
+    _merge_commit(repo)
+    runs, real = [], git_flow._run_tests_in
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None:
+                        runs.append(folder == repo) or real(folder, command, label))
+    problem = git_flow._verify_merged(str(repo), [])
+    assert problem and all(f"test_new_{n}" in problem for n in range(9))
+    assert "test_add" not in problem.splitlines()[0]
+    assert runs == [True, False, False, True]
+
+
+def test_reruns_that_cannot_run_are_given_up_on(repo, said, monkeypatch):
+    from code_tools import git_flow
+
+    runs, names = [], [f"tests/test_calc.py::test_{n}" for n in range(60)]
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None: runs.append(command) or {
+        "command": command, "ok": False, "code": 3, "failing": [], "summary": "failed", "output": "broken"})
+    failing, unknown, _ = git_flow._failing_again(repo, "pytest", names, "")
+    assert (failing, unknown) == (set(), set(names)) and len(runs) == git_flow.RERUN_RUNS
+
+
+def test_without_test_names_to_run_again_the_whole_suite_is_compared(repo, said, monkeypatch):
+    from code_tools import git_flow
+
+    _merge_commit(repo)
+    monkeypatch.setenv("CODE_TEST_COMMAND", "go test ./...")
+    runs = []
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None: runs.append(command) or {
+        "command": command, "ok": False, "code": 1, "failing": ["TestOld"], "summary": "failed", "output": ""})
+    assert git_flow._verify_merged(str(repo), []) is None
+    assert runs == ["go test ./..."] * 2
+
+
+def test_the_full_run_on_the_merged_result_uses_every_core(repo, said, monkeypatch):
+    from code_tools import git_flow
+
+    runs = []
+    monkeypatch.setattr(git_flow, "_parallel", lambda command: " -n auto")
+    monkeypatch.setattr(git_flow, "_run_tests_in",
+                        lambda folder, command, label=None: runs.append(command) or {"command": command, **PASSED})
+    assert git_flow._verify_merged(str(repo), []) is None
+    assert len(runs) == 1 and runs[0].endswith(" -n auto")
 
 
 def test_a_stopped_request_stops_waiting_and_runs_nothing(repo, said, monkeypatch):
