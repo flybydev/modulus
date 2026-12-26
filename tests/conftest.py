@@ -2,19 +2,20 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-import faulthandler
 import ipaddress
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import threading
 
 import pytest
 from hypothesis import settings
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
+from tests.time_limit import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401  (hooks)
 
 settings.register_profile("dev", max_examples=200, deadline=None)
 settings.register_profile("ci", derandomize=True, deadline=None)
@@ -156,13 +157,14 @@ def no_os_notifications(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def dump_tracebacks_on_hang():
-    """Backstop for any test that hangs: dump all thread stacks after 120s."""
-    faulthandler.dump_traceback_later(120)
-    try:
-        yield
-    finally:
-        faulthandler.cancel_dump_traceback_later()
+def no_sweeper_left_running():
+    """A test stops the sweepers it starts: one left behind fires its schedules for as long as the worker lives."""
+    before = set(threading.enumerate())
+    yield
+    left = [t for t in threading.enumerate() if t.name.startswith("modulus-sweep-") and t not in before]
+    for thread in left:
+        thread.join(timeout=5)   # one that was told to stop may still be finishing
+    assert not [t.name for t in left if t.is_alive()], "the test left a deployment's sweeper running"
 
 
 def _code(name):

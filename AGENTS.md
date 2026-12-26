@@ -141,6 +141,8 @@ rm -rf "$ci_home"
 - Tests run in parallel (`check.sh` uses pytest-xdist's `-n auto`), so each test keeps to its own temporary
   folders and environment, takes a free port rather than a fixed one, and waits for background work with a
   deadline rather than assuming it has finished: a busy machine makes a race show up.
+- A test still running after 300 seconds is ended as hung, with its name and every thread's stack in the output
+  (`tests/time_limit.py`). Give one test another limit with `@pytest.mark.time_limit(600)`.
 - Tests never call a real model or network service (enforced by `tests/conftest.py::no_network`). They use fakes: a scripted LLM and a
   bag-of-words embedder in `tests/fakes.py`, fault-injecting fakes and bounded-execution helpers in
   `tests/faults.py`, fake Gemini and Anthropic clients (and a local

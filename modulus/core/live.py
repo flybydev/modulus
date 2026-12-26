@@ -196,6 +196,13 @@ class LiveDeployment:
         self.version, self.updated = 1, time.time()
         return self.deployment
 
+    def _swap_in(self, new: Deployment) -> None:
+        """Serve `new` from now on, moving the sweeper to it: it resumes queued runs and fires schedules as `new` says."""
+        old, self.deployment = self.deployment, new
+        if old is not None and old.sweeping:
+            old.stop_sweeper()
+            new.start_sweeper()
+
     def reload(self) -> dict[str, Any]:
         """Rebuild from the files on disk and swap the new version in."""
         with self.reload_lock:
@@ -229,11 +236,7 @@ class LiveDeployment:
             had_server = self.deployment.serves_http
             if not had_server and new.serves_http:
                 notes.append("New api, web, or source nodes need a restart: this modulus run isn't serving HTTP")
-            old_version, self.deployment = self.deployment, new
-            if old_version.sweeping:
-                # The sweeper resumes queued runs and fires schedules as the new version says
-                old_version.stop_sweeper()
-                new.start_sweeper()
+            self._swap_in(new)
             self.fingerprints = self._next_fingerprints
             self.version += 1
             self.updated = time.time()
@@ -271,7 +274,7 @@ class LiveDeployment:
             old = self.deployment.config
             if (new.config.port, new.config.host) != (old.port, old.host):
                 new.config.port, new.config.host = old.port, old.host
-            self.deployment = new
+            self._swap_in(new)
             self.fingerprints = self._next_fingerprints
             self.version += 1
             self.updated = time.time()
@@ -293,7 +296,7 @@ class LiveDeployment:
             old = self.deployment.config
             if (new.config.port, new.config.host) != (old.port, old.host):
                 new.config.port, new.config.host = old.port, old.host
-            self.deployment = new
+            self._swap_in(new)
             self.fingerprints = self._next_fingerprints
             self.version += 1
             self.updated = time.time()

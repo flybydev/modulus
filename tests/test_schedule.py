@@ -144,6 +144,22 @@ def test_a_reload_moves_the_sweeper_to_the_new_version(tmp_path):
         live.deployment.stop_sweeper()
 
 
+@pytest.mark.parametrize("change", ["apply_settings", "set_profile"])
+def test_changing_settings_moves_the_sweeper_to_the_new_version(tmp_path, change):
+    root = project(tmp_path, 'every = "1h"\nmessage = "Go"')
+    (root / "modulus.toml").write_text('[profile.other]\nX = "1"\n')
+    live = LiveDeployment("nightly", root)
+    old = live.start()
+    old.start_sweeper()
+    try:
+        assert (live.apply_settings() if change == "apply_settings" else live.set_profile("other"))["ok"]
+        assert live.deployment is not old
+        assert not old.sweeping and live.deployment.sweeping
+    finally:
+        old.stop_sweeper()
+        live.deployment.stop_sweeper()
+
+
 def test_modulus_run_stays_up_for_a_schedule_and_picks_up_edits(tmp_path, monkeypatch):
     import importlib
 
@@ -154,20 +170,22 @@ def test_modulus_run_stays_up_for_a_schedule_and_picks_up_edits(tmp_path, monkey
     monkeypatch.chdir(root)
     runner = run_command.Runner(pull=False)
     assert runner.start("nightly")["ok"]
-    assert runner.scheduled() == ["nightly"]
+    live = runner.lives["nightly"]
     try:
+        assert runner.scheduled() == ["nightly"]
         (root / "flows/nightly.toml").write_text((root / "flows/nightly.toml").read_text().replace("1h", "2h"))
         # wait() returns once there's nothing left to wait for: drop the schedule after one reload
         reloads = []
-        real = runner.lives["nightly"].reload
+        real = live.reload
 
         def reload():
             reloads.append(real())
             runner.lives.clear()
             return reloads[-1]
 
-        monkeypatch.setattr(runner.lives["nightly"], "reload", reload)
+        monkeypatch.setattr(live, "reload", reload)
         runner.wait(reload_every=0)
         assert reloads and reloads[0]["changed"] == ["flows/nightly.toml"]
     finally:
+        runner.lives["nightly"] = live   # dropped above, and stop() stops only the sweepers of flows it still has
         runner.stop()

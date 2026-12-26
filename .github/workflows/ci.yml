@@ -9,6 +9,8 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # A run takes about 8 minutes: room for a slow runner, and for a hung test's own limit and its rerun
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
