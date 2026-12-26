@@ -753,12 +753,25 @@ def _uncommitted_work(repo: Path) -> None:
     (repo / "notes.txt").write_text("my own notes\n")
 
 
-def _merge_with_a_slow_check(gated, repo, tmp_path, limit=10, also=None):
-    """The flow, for a change whose check on the moved origin branch outlasts the merge step's `limit` (seconds);
-    the file its test process and that one's child write their pids to; and the checkout as it was before the merge.
-    `also` are more files the change makes."""
+def _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, limit=None, also=None):
+    """The flow, for a change whose check on the moved origin branch outlasts the merge step's time limit; the file its
+    test process and that one's child write their pids to; and the checkout as it was before the merge. The limit runs
+    out once that test is running, however long a busy machine takes to get there, or after `limit` seconds when it's
+    given. `also` are more files the change makes."""
+    from code_tools import git_flow
+
     script, _ = gated
     started, before = tmp_path / "started", {}
+
+    class RunsOutDuringTheCheck(git_flow.PausableClock):
+        def elapsed(self):
+            pids = started.read_text().split() if started.exists() else []
+            return float("inf") if len(pids) == 2 and is_pid_alive(int(pids[0])) else super().elapsed()
+
+    if limit is None:
+        # The step's own limit stays out of the way: longer than a test may take
+        limit = 600
+        monkeypatch.setattr(git_flow, "PausableClock", RunsOutDuringTheCheck)
 
     def finish_while_origin_moves():
         _write_in_worktree(also or {})
@@ -778,8 +791,8 @@ def _not_merged(branch: str) -> str:
     return f"not merged: the check timed out; the work is on branch {branch}"
 
 
-def test_a_merge_that_runs_out_of_time_answers_with_the_branch_that_has_the_work(gated, repo, tmp_path):
-    flow, started, _ = _merge_with_a_slow_check(gated, repo, tmp_path)
+def test_a_merge_that_runs_out_of_time_answers_with_the_branch_that_has_the_work(gated, repo, tmp_path, monkeypatch):
+    flow, started, _ = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch)
     result = flow.run("@task add g", session_id="s")
     assert started.exists(), "the check of the merged result never began"
     [branch] = _flow_branches(repo)
@@ -788,10 +801,11 @@ def test_a_merge_that_runs_out_of_time_answers_with_the_branch_that_has_the_work
     assert _on_origin(repo, "pkg/more.py") is None
 
 
-def test_the_task_done_event_says_a_merge_ran_out_of_time(gated, repo, tmp_path):
+def test_the_task_done_event_says_a_merge_ran_out_of_time(gated, repo, tmp_path, monkeypatch):
     from .test_session_bus import make_chat
 
-    flow, _, _ = _merge_with_a_slow_check(gated, repo, tmp_path)
+    # In real seconds: it says the same wherever the limit falls
+    flow, _, _ = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, limit=10)
     chat, published = make_chat(), []
     chat.publish_attach = published.append
 
@@ -813,12 +827,12 @@ def test_the_task_done_event_says_a_merge_ran_out_of_time(gated, repo, tmp_path)
 
 
 @pytest.mark.parametrize("dirty", [False, True])
-def test_a_merge_whose_check_runs_out_of_time_leaves_the_checkout_as_it_was(gated, repo, tmp_path, dirty):
+def test_a_merge_whose_check_runs_out_of_time_leaves_the_checkout_as_it_was(gated, repo, tmp_path, monkeypatch, dirty):
     if dirty:
         # A change whose check fails without the person's uncommitted files is applied to their working tree; one
         # whose check didn't finish must not be
         _uncommitted_work(repo)
-    flow, started, before = _merge_with_a_slow_check(gated, repo, tmp_path)
+    flow, started, before = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch)
     result = flow.run("@task add g", session_id="s")
     assert started.exists() and "not merged: the check timed out" in result.output
     assert _checkout(repo) == before
@@ -850,8 +864,8 @@ def test_a_merge_that_runs_out_of_time_while_it_is_applied_puts_the_checkout_bac
     assert _git(repo, "show", f"{branch}:new/more.py") == G.strip()
 
 
-def test_a_merge_that_runs_out_of_time_stops_its_tests_and_removes_its_worktrees(gated, repo, tmp_path):
-    flow, started, _ = _merge_with_a_slow_check(gated, repo, tmp_path)
+def test_a_merge_that_runs_out_of_time_stops_its_tests_and_removes_its_worktrees(gated, repo, tmp_path, monkeypatch):
+    flow, started, _ = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch)
     try:
         flow.run("@task add g", session_id="s")
     except FlowError:
@@ -866,8 +880,8 @@ def test_a_merge_that_runs_out_of_time_stops_its_tests_and_removes_its_worktrees
     assert len(worktrees) == 1, worktrees
 
 
-def test_files_left_out_of_a_commit_that_is_not_merged_in_time_are_named_and_kept(gated, repo, tmp_path):
-    flow, _, before = _merge_with_a_slow_check(gated, repo, tmp_path, also={"chart.png": RISKY["chart.png"]})
+def test_files_left_out_of_a_commit_that_is_not_merged_in_time_are_named_and_kept(gated, repo, tmp_path, monkeypatch):
+    flow, _, before = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, also={"chart.png": RISKY["chart.png"]})
     result = flow.run("@task add g", session_id="s")
     [branch] = _flow_branches(repo)
     assert _not_merged(branch) in result.output
@@ -877,10 +891,11 @@ def test_files_left_out_of_a_commit_that_is_not_merged_in_time_are_named_and_kep
     assert _checkout(repo) == before
 
 
-def test_files_left_out_of_a_commit_stay_out_when_a_merge_that_ran_out_of_time_is_tried_again(gated, repo, tmp_path):
+def test_files_left_out_of_a_commit_stay_out_when_a_merge_that_ran_out_of_time_is_tried_again(gated, repo, tmp_path,
+                                                                                              monkeypatch):
     script, _ = gated
     store = RunStore(tmp_path, "code")
-    flow, _, _ = _merge_with_a_slow_check(gated, repo, tmp_path, also={".env": RISKY[".env"]})
+    flow, _, _ = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, also={".env": RISKY[".env"]})
     first = _request(flow, store, "r1", "@task add g")
     [branch] = _flow_branches(repo)
     assert _not_merged(branch) in first.output and ".env (" in first.output
