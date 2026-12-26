@@ -391,12 +391,13 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
     import threading
 
     from modulus.core.resources.agent import Stopped, report_progress, running_agent
+    from modulus.core.session_bus import session_env
 
     agent = running_agent()
     process = subprocess.Popen(sandboxed(command, folder, sandbox=sandbox), cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
                                env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
-                                    **project_env(folder), **(env or {})})
+                                    **session_env(), **project_env(folder), **(env or {})})
     output: list[str] = []
     progress = progress if progress is not None else _progress()
 

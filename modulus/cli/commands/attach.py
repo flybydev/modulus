@@ -13,7 +13,13 @@ from typing import TextIO
 import typer
 
 from modulus.core.resources.human import pick
-from modulus.core.session_bus import TRANSCRIPT_KEYS, AttachConnection, find_live_session, list_live_sessions
+from modulus.core.session_bus import (
+    SESSION_ENV,
+    TRANSCRIPT_KEYS,
+    AttachConnection,
+    find_live_session,
+    list_live_sessions,
+)
 
 
 def _describe(entry: dict) -> str:
@@ -166,6 +172,13 @@ def answer_question(session: str | None, question_id: str | None = None, text: s
             _print_json({"id": question_id, "accepted": False, "error": "give the answer after the question id"})
             return 2
         picked = pick(text, asked.get("choices"))
+        # Run by the agent of the session it reports to, this is that agent's answer, with answer_session's limit
+        if (asked.get("person_only") and picked.lower().startswith("yes")
+                and entry.get("reports_to") and entry["reports_to"] == os.environ.get(SESSION_ENV)):
+            _print_json({"id": question_id, "accepted": False,
+                         "error": "only the person can say yes to this one (a dangerous command, or what may hold "
+                                  "secrets): answer no, or leave it to them (answer_session with pass_up=true)"})
+            return 1
         try:
             accepted = conn.answer_and_wait(question_id, picked)
         except OSError as exc:

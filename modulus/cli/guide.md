@@ -48,7 +48,9 @@ sentence naming the file, block and fix.
 ## Supervising a live chat session
 
 An interactive chat (`modulus`, `modulus run <flow>` with a terminal chat) listens on a local socket.
-Never screen-scrape its terminal or type into it; use these instead (same machine only):
+Never screen-scrape its terminal or type into it. If you are a Modulus chat yourself, start your workers with
+`--reports-to` and let them report (see "Workers that report to a Modulus session" below) instead of following their
+events. Otherwise use these (same machine only):
 
 ```bash
 modulus start "the task" --profile <name>   # start a chat with no terminal: prints its session_id as JSON
@@ -93,16 +95,29 @@ pending, so you never answer a different question by mistake. An answer counts a
 approve only what the person you work for would approve. Reading `question` before answering is the
 whole point; don't approve blindly.
 
-A worker (`--reports-to`) also sends each question, whole, to the Modulus session it reports to, which is woken by
-it and answers with its `answer_session` tool. The question stays open in the worker too: the first
-answer wins, and one that was answered is never delivered again. It's kept on disk, so a coordinator that was closed
-gets it when it's resumed. A question with `person_only` (a dangerous command, or reading what may hold secrets) is for
-the person to approve: `answer_session` refuses a yes, so decline it or pass it up. `modulus answer` doesn't check
-this, so don't say yes with it to such a question unless the person told you to. An approval's fields are in
-`approval` (`command`, `where`, `needs`), and for a worker also `scripts`: the text of scripts the command runs from
-outside its workspace.
+A question with `person_only` (a dangerous command, or reading what may hold secrets) is for the person to approve:
+don't say yes to it unless they told you to. An approval's fields are in `approval` (`command`, `where`, `needs`), and
+for a worker also `scripts`: the text of scripts the command runs from outside its workspace.
 
-Things that surprise supervisors:
+### Workers that report to a Modulus session
+
+`modulus --reports-to <session>` starts a chat as a worker of a live Modulus session, its coordinator, which is woken
+when the worker needs it: no event stream to read, no polling. It takes a session's id or prefix, so it's for a
+coordinator that is a Modulus chat; from any other program, use the commands above.
+
+- The code agent's `open_terminal` adds `--reports-to` by itself. The link stays through the worker's `/new` and
+  `--resume`, and holds for a coordinator that is resumed with the same id, but not after the coordinator's own `/new`.
+- Give it work with `send_to_session` (`fresh=true` for a new task).
+- Each question arrives whole. Read all of it, then answer with `answer_session`, or pass it up to the person
+  (`pass_up=true`). It stays open in the worker too, and the first answer wins. Until it's answered or withdrawn it's
+  kept on disk, so a coordinator that was closed gets it when it's resumed.
+- `answer_session` refuses a yes to a `person_only` question, and so does `modulus answer` when the coordinator's agent
+  runs it.
+- One message says how each request ended: the result, and whether the work was merged (the commit, or why not and
+  where the work is), or that it failed or was stopped.
+- `watch_session` is only for sessions that don't report to yours.
+
+### Things that surprise supervisors
 
 - The coding flow (`modulus`, `modulus run code`) works in a temporary git worktree on its own branch
   (`modulus/coding-<id>`), not in the folder it was started in; the agent merges the branch back when

@@ -263,7 +263,8 @@ def _remember_pane(block_id: str) -> None:
 
 
 @function("Open a new Rex terminal pane beside the current session and optionally run a shell command in it. "
-          "Needs the person's permission, like a command. Returns the new pane's block ID, which you can pass "
+          "Needs the person's permission, like a command. A Modulus chat it starts (`modulus`) is your worker: it "
+          "reports to this session by itself. Returns the new pane's block ID, which you can pass "
           "to send_terminal, wait_terminal, read_terminal, and close_terminal. Only works when running inside Rex terminal.")
 def open_terminal(command: Annotated[str, "Shell command to run in the new pane (empty for an interactive shell)"] = "",
                   direction: Annotated[str, "Where to place the pane: right, left, above, or below"] = "right",

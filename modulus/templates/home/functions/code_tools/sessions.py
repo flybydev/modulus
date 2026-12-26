@@ -131,7 +131,7 @@ def send_to_session(
 ) -> str:
     """Send a message to another live local Modulus session over its Unix socket.
 
-    To a session running in a Rex pane this session opened (a worker it started), the message is a request of its
+    To a worker (a session that reports to this one, or runs in a Rex pane it opened), the message is a request of its
     own, as if typed there: it waits its turn when the worker is busy, and is never lost in a running request. To any
     other session it is data marked as from this session, and the first message to it asks the person.
     Refuses to message the current session.

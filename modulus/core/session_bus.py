@@ -72,6 +72,16 @@ def with_session_context(session_id: str, task_id: int, folder: str) -> Iterator
         _session_context.reset(token)
 
 
+# In the environment of the commands a session's agents run: the id of that session
+SESSION_ENV = "MODULUS_SESSION"
+
+
+def session_env() -> dict[str, str]:
+    """What tells a command which session's agent runs it (SESSION_ENV), or {} outside a session."""
+    session_id = str((current_session_context() or {}).get("session_id") or "")
+    return {SESSION_ENV: session_id} if session_id else {}
+
+
 def _short_socket_dir() -> Path:
     """Return a short per-user directory for AF_UNIX sockets when live_dir() is too long."""
     uid = os.getuid() if hasattr(os, "getuid") else 0

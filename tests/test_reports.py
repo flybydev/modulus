@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shlex
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -26,6 +28,7 @@ from tests.test_reports_to import short_home as short_home
 from tests.test_session_bus import _wait_for
 
 OTHER = "oooo55556666"
+REPOSITORY = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(autouse=True)
@@ -310,8 +313,55 @@ def test_only_the_person_says_yes_to_a_hard_limit(live, monkeypatch):
     asyncio.run(_run())
 
 
+def test_modulus_answer_from_the_coordinators_commands_cant_say_yes_to_a_hard_limit(live, monkeypatch):
+    """What answer_session refuses isn't open to the agent through its shell: run for real, as run_command runs it."""
+    from code_tools.shell import _approve
+    from code_tools.state import run_process
+
+    monkeypatch.setenv("MODULUS_CWD", str(live))
+    got = []
+    worker = chat_as(WORKER, BOSS, lambda text: got.append(_approve("sudo rm -rf /")) or "done")
+
+    def answer(text):
+        command = shlex.join([sys.executable, "-c", "from modulus.cli.main import app; app()",
+                              "answer", "wwww", ids()[0], text])
+        with with_session_context(BOSS, 1, str(live)):
+            code, output = run_process(command, live, 60, sandbox=False, env={"PYTHONPATH": str(REPOSITORY)})
+        return code, json.loads(output.strip().splitlines()[-1])
+
+    async def _run():
+        async with running(chat_as(BOSS)), running(worker):
+            ask(worker)
+            assert await _wait_for(ids)
+            for yes in ("yes", "1", "y"):
+                code, said = await asyncio.to_thread(answer, yes)
+                assert code == 1 and said["accepted"] is False and "only the person can say yes" in said["error"]
+            assert worker.tasks.current.questions and got == []
+            code, said = await asyncio.to_thread(answer, "no")
+            assert code == 0 and said["accepted"] is True
+            assert await _wait_for(lambda: got)
+        assert got[0] is not None
+
+    asyncio.run(_run())
+
+
+def test_a_background_command_knows_the_session_that_runs_it(live, monkeypatch):
+    from code_tools import shell
+
+    monkeypatch.setenv("MODULUS_CWD", str(live))
+    monkeypatch.setattr(shell, "_approve", lambda command: None)
+    with with_session_context(BOSS, 1, str(live)):
+        started = shell.run_command("echo session=$MODULUS_SESSION", background=True)
+    try:
+        entry = shell._processes[started.split()[1]]
+        entry["reader"].join(timeout=30)
+        assert entry["output"] == [f"session={BOSS}\n"]
+    finally:
+        shell.stop_all()
+
+
 def test_modulus_answer_answers_a_hard_limit_as_the_person(live, monkeypatch, capsys):
-    """It's the person's own command, like `modulus attach`: the limit on an agent's answers is answer_session's."""
+    """Outside the coordinator's own commands it's the person's command, like `modulus attach`."""
     from code_tools.shell import _approve
 
     from modulus.cli.commands.attach import answer_question

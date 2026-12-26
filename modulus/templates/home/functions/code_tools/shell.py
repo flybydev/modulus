@@ -1996,12 +1996,14 @@ def _start_background(
                 exit_watch()
             raise
 
+    from modulus.core.session_bus import session_env
+
     try:
         process = subprocess.Popen(sandboxed(command, workspace()), cwd=workspace(), stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, errors="replace",
                                    start_new_session=True,
                                    env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
-                                        **project_env(workspace())})
+                                        **session_env(), **project_env(workspace())})
     except Exception:
         if exit_watch is not None:
             exit_watch()
@@ -2158,7 +2160,8 @@ def _machine_note() -> str:
 
 
 @function("Schedule an automatic wake-up for this task after a delay, so you can end your reply now and be woken "
-          "later to check on something (a build, a session, a server). Set `every` (> 0) to repeat on an interval "
+          "later to check on something that can't wake you itself (a build on another machine, a server; not a "
+          "session that reports to this one, which wakes you). Set `every` (> 0) to repeat on an interval "
           "until stopped with /watchers stop <id> or /new. Only available in an interactive terminal session; "
           "persists across --continue/--resume.")
 def schedule_wakeup(
