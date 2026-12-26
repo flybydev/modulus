@@ -45,6 +45,8 @@ _MAYBE_SENT = "the message may have been delivered, so check `modulus events` be
 # What the attach stream sends: a line above this is skipped, and a client reads up to it
 MAX_STREAM_BYTES = 1024 * 1024
 ATTACH_QUEUE_SIZE = 512
+# The most lines of a background shell's output one request gives
+MAX_OUTPUT_LINES = 200
 # The parts of the snapshot that are the transcripts, drawn for people: a program reads the events instead
 TRANSCRIPT_KEYS = frozenset({"transcript", "transcripts", "line_agents", "agent_lines", "cut"})
 _CLOSE = object()
@@ -210,9 +212,13 @@ class SessionBusServer:
         attach_queue_size: int = ATTACH_QUEUE_SIZE,
         on_input: Callable[[int, str], dict[str, Any] | None] | None = None,
         on_answer: Callable[[str, str], bool] | None = None,
+        on_stop: Callable[[int, str, str], str] | None = None,
+        on_output: Callable[[int, str, int], str] | None = None,
     ) -> None:
         self._on_input = on_input
         self._on_answer = on_answer
+        self._on_stop = on_stop
+        self._on_output = on_output
         self._snapshot = snapshot
         self._attach_queue_size = attach_queue_size
         self._clients: list[_AttachClient] = []
@@ -327,7 +333,11 @@ class SessionBusServer:
             return len(self._clients)
 
     def _read_client(self, conn: socket.socket, client: _AttachClient) -> None:
-        """Interactive attach: handle `input` and `answer` lines from the viewer until it leaves."""
+        """Interactive attach: handle `input`, `answer` and `stop` lines from the viewer until it leaves."""
+        def send(reply: dict[str, Any]) -> None:
+            with contextlib.suppress(queue.Full):
+                client.queue.put_nowait((json.dumps(reply) + "\n").encode("utf-8"))
+
         buf = b""
         while not self._stop.is_set() and not client.done.is_set():
             try:
@@ -344,13 +354,13 @@ class SessionBusServer:
                 break
             while b"\n" in buf:
                 line, _, buf = buf.partition(b"\n")
-                reply = self._handle_attach_request(line)
+                reply = self._handle_attach_request(line, send)
                 if reply is not None:
-                    with contextlib.suppress(queue.Full):
-                        client.queue.put_nowait((json.dumps(reply) + "\n").encode("utf-8"))
+                    send(reply)
         client.gone.set()
 
-    def _handle_attach_request(self, line: bytes) -> dict[str, Any] | None:
+    def _handle_attach_request(self, line: bytes, later: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
+        """The reply, or None without one; one that takes a while goes to `later`."""
         try:
             req = json.loads(line.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
@@ -358,6 +368,8 @@ class SessionBusServer:
         if not isinstance(req, dict):
             return {"type": "error", "error": "request must be a JSON object"}
         kind = req.get("type")
+        if kind == "stop":
+            return self._handle_stop(req, later)
         text = req.get("text")
         if not isinstance(text, str):
             return {"type": "error", "error": "text must be a string"}
@@ -378,6 +390,34 @@ class SessionBusServer:
         except Exception as exc:
             return {"type": "error", "error": str(exc), **({"ack": req["ack"]} if req.get("ack") else {})}
         return {"type": "error", "error": f"unknown request type: {kind!r}"}
+
+    def _handle_stop(self, req: dict[str, Any], later: Callable[[dict[str, Any]], None]) -> dict[str, Any] | None:
+        task, what, id = req.get("task"), req.get("kind"), req.get("id")
+        if (not isinstance(task, int) or isinstance(task, bool) or what not in ("shell", "monitor")
+                or not isinstance(id, str) or self._on_stop is None):
+            return {"type": "error", "error": "invalid stop request"}
+        on_stop = self._on_stop
+
+        def run() -> None:
+            try:
+                result = on_stop(task, what, id)
+            except Exception as exc:
+                result = f"could not stop {id}: {exc}"
+            later({"type": "stop_result", "task": task, "kind": what, "id": id, "result": result})
+
+        # A command that ignores the first signal takes seconds, and the client's messages and answers must not wait
+        threading.Thread(target=run, name=f"attach-stop-{id}", daemon=True).start()
+        return None
+
+    def _handle_output(self, asked: Any) -> dict[str, Any]:
+        task, shell, lines = (asked.get(k) for k in ("task", "shell", "lines")) if isinstance(asked, dict) else (None,) * 3
+        if (type(task) is not int or not isinstance(shell, str) or type(lines) is not int     # a bool is an int too
+                or self._on_output is None):
+            return {"ok": False, "error": "invalid output request"}
+        try:
+            return {"ok": True, "output": self._on_output(task, shell, min(max(lines, 1), MAX_OUTPUT_LINES))}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
 
     def _serve_attach(self, conn: socket.socket, interactive: bool = False) -> None:
         client = _AttachClient(self._attach_queue_size)
@@ -511,6 +551,9 @@ class SessionBusServer:
             if req.get("attach") is True:
                 self._serve_attach(conn, interactive=req.get("interactive") is True)
                 return
+            if "output" in req:
+                _send_json_line(conn, self._handle_output(req["output"]))
+                return
             to_task = req.get("to_task")
             if to_task is not None and (not isinstance(to_task, int) or isinstance(to_task, bool) or to_task < 1):
                 _send_json_line(conn, {"ok": False, "error": f"invalid to_task: {to_task!r}"})
@@ -642,6 +685,24 @@ def send_session_message(
             pass
 
 
+def shell_output(session_id: str, task: int, shell: str, lines: int, home: Path | None = None) -> str:
+    """
+    The last lines a background shell of a live session printed. A request of its own rather than part of an attach,
+    whose read-only clients send nothing. OSError when the session doesn't give it.
+    """
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(_CLIENT_TIMEOUT_SECONDS)
+        s.connect(str(_resolve_socket_path(session_id, home=home)))
+        _send_json_line(s, {"output": {"task": task, "shell": shell, "lines": lines}})
+        raw, err = _read_json_line(s, max_bytes=MAX_STREAM_BYTES)
+    if err is not None or raw is None:
+        raise OSError(err or "the session closed the connection")
+    reply = json.loads(raw.decode("utf-8"))
+    if not reply.get("ok"):
+        raise OSError(str(reply.get("error") or "the session refused"))
+    return str(reply.get("output") or "")
+
+
 def find_live_session(prefix: str, home: Path | None = None) -> tuple[dict[str, Any] | None, str]:
     """Resolve a session id or unique prefix to a live registry entry, or explain why not."""
     matches = [e for e in list_live_sessions(home) if str(e.get("session_id", "")).startswith(prefix)]
@@ -661,6 +722,7 @@ class AttachConnection:
     def __init__(self, session_id: str, home: Path | None = None, timeout: float = _CLIENT_TIMEOUT_SECONDS,
                  interactive: bool = True) -> None:
         sock_path = _resolve_socket_path(session_id, home=home)
+        self._session_id, self._home = session_id, home
         self._send_lock = threading.Lock()
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.settimeout(timeout)
@@ -742,6 +804,14 @@ class AttachConnection:
         finally:
             self._sock.settimeout(None)
         raise OSError(f"the session closed the connection; {_MAYBE_SENT}")
+
+    def shell_output(self, task_id: int, shell: str, lines: int) -> str:
+        """The last lines a task's shell printed, also for a read-only client (see shell_output)."""
+        return shell_output(self._session_id, task_id, shell, lines, home=self._home)
+
+    def stop_background(self, task_id: int, kind: str, id: str) -> None:
+        """Stop a task's "shell" or "monitor"; a `stop_result` message says how it went."""
+        self._send({"type": "stop", "task": task_id, "kind": kind, "id": id})
 
     def answer(self, question_id: str, text: str) -> None:
         """Answer a pending question; an `answer_result` message says whether this answer won."""

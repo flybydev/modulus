@@ -32,6 +32,7 @@ def list_sessions() -> str:
     Shows each session's short ID, deployment, folder, Rex pane (if any), tasks,
     and age, marking the current session. No approval is needed.
     """
+    from modulus.core.resources.runtime.terminal.activity import background_text
     from modulus.core.session_bus import current_session_context, list_live_sessions
 
     sessions = list_live_sessions()
@@ -54,7 +55,8 @@ def list_sessions() -> str:
         for t in tasks:
             tid = t.get("id")
             title = (t.get("title") or "").strip()
-            task_parts.append(f"#{tid} {title}".strip() if title else f"#{tid}")
+            behind = background_text(t.get("shell_count"), t.get("monitor_count"))
+            task_parts.append(" ".join(part for part in (f"#{tid}", title, behind) if part))
         tasks_str = ", ".join(task_parts) if task_parts else "#1"
         lines.append(f"- {short_id}{mark} [{dep}] {folder}{rex_part} · age {age} · tasks: {tasks_str}")
     return "\n".join(lines)
@@ -213,6 +215,7 @@ def watch_session(
     import threading
 
     from modulus.core.resources.inbox import require_inbox
+    from modulus.core.resources.runtime.terminal.activity import background_text
     from modulus.core.session_bus import AttachConnection, current_session_context
 
     target, problem = _find_session((session or "").strip())
@@ -235,16 +238,32 @@ def watch_session(
     def cancel() -> None:
         stopped.set()
         current["connection"].close()
-    unregister, generation = inbox.register(cancel, kind="session", label=f"session {short}: finishes, asks or closes",
-                                            meta={"session": target_sid})
+    meta = {"session": target_sid}
+    watch, generation = inbox.register(cancel, kind="session", meta=meta,
+                                       label=lambda: f"session {meta['session'][:8]}: finishes, asks or closes")
     asked = {str(q.get("id")) for q in connection.snapshot.get("questions") or [] if isinstance(q, dict)}
+    # Requests that ended, by task and time: the snapshot and the stream can both hold one that ends while attaching
+    told = {(d.get("task"), d.get("at")) for d in connection.snapshot.get("finished") or []}
 
     def wake(text: str) -> None:
         if not stopped.is_set():
+            watch.event(text)
             inbox.deliver(f"[automatic] session {target_sid[:8]} {text}", generation)
+
+    def finished(message: dict) -> None:
+        ended = (message.get("task"), message.get("at"))
+        # A session on an older version gives no time: its requests are only in the stream, once
+        if ended[1] is not None and ended in told:
+            return
+        told.add(ended)
+        said = str(message.get("result") or message.get("error") or "").strip()
+        left = background_text(message.get("shell_count"), message.get("monitor_count"))
+        wake(f"task #{message.get('task')} finished ({message.get('status')}{f' {left}' if left else ''})"
+             + (f": {said[:600]}" if said else ""))
 
     def follow() -> None:
         nonlocal target_sid
+        ended = ""
         try:
             while not stopped.is_set():
                 ended = _follow(current["connection"])
@@ -254,17 +273,22 @@ def watch_session(
                 after = _in_pane(pane, other_than=target_sid, mine=me)
                 if after is None:
                     break
-                target_sid = str(after.get("session_id") or "")
+                target_sid = meta["session"] = str(after.get("session_id") or "")
                 try:
                     current["connection"] = AttachConnection(target_sid, interactive=False)
                 except OSError:
                     break
                 asked.update(str(q.get("id")) for q in current["connection"].snapshot.get("questions") or []
                              if isinstance(q, dict))
+                # A short request can end before this attached to the new session
+                for done in current["connection"].snapshot.get("finished") or []:
+                    finished(done)
             if not stopped.is_set():
                 wake("closed, or stopped sending events")
+                watch.end("its session closed" if "session ended" in ended else f"it lost the session ({ended})")
+        except Exception as exc:
+            watch.fail(exc)
         finally:
-            unregister()
             current["connection"].close()
 
     def _follow(conn) -> str:
@@ -274,9 +298,7 @@ def watch_session(
                 return "stopped"
             kind = message.get("type")
             if kind == "task_done":
-                said = str(message.get("result") or message.get("error") or "").strip()
-                wake(f"task #{message.get('task')} finished ({message.get('status')})"
-                     + (f": {said[:600]}" if said else ""))
+                finished(message)
             elif kind == "closed":
                 return str(message.get("message") or "closed")
             # A finished request's event counts its questions (a number): only a snapshot lists them
@@ -288,7 +310,7 @@ def watch_session(
                     what = question.get("summary") or question.get("question") or ""
                     wake(f"asks ({question.get('kind') or 'question'} {qid}): {str(what)[:600]} "
                          f"(answer with `modulus answer {target_sid[:8]} {qid} \"...\"`)")
-        return "dropped"
+        return "the connection was lost"
     threading.Thread(target=follow, name=f"watch-session-{short}", daemon=True).start()
     return (f"Watching session {short}: you'll be woken when it finishes a request, asks something, or closes. "
             "End your reply now.")

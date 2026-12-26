@@ -90,6 +90,7 @@ class CommandsMixin(ChatHost):
                 else:
                     tasks_to_clear = [target]
                 for t in tasks_to_clear:
+                    t.last_done = None
                     if t.inbox is not None:
                         t.inbox.cancel_all()
                         t.inbox.reset_auto_limits()

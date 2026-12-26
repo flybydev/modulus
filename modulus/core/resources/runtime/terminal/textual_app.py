@@ -39,7 +39,8 @@ from modulus.core.resources.human import question_kind, question_summary
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
 from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
 from modulus.core.resources.runtime.terminal import settings_commands
-from modulus.core.resources.runtime.terminal.activity import Activity, hint_line
+from modulus.core.resources.runtime.terminal.activity import Activity, background_bar, hint_line
+from modulus.core.resources.runtime.terminal.background_pane import BackgroundView
 from modulus.core.resources.runtime.terminal.formatting import (
     ACCENT,
     CODE_STYLE,
@@ -72,6 +73,7 @@ _KEY_TO_SEQ: dict[str, str] = {
     "ctrl+e": "\x05",
     "ctrl+k": "\x0b",
     "ctrl+w": "\x17",
+    "ctrl+x": "\x18",
     "ctrl+c": "\x03",
     "ctrl+d": "\x04",
 }
@@ -552,6 +554,8 @@ class ModulusTerminalApp(App[bool]):
             snapshot=self.chat.attach_snapshot,
             on_input=self.chat.deliver_attached_input,
             on_answer=self.answer_question,
+            on_stop=self.chat.stop_background,
+            on_output=self.chat.shell_output,
         )
         try:
             server.start()
@@ -959,9 +963,10 @@ class ModulusTerminalApp(App[bool]):
         """Show what's chosen in the agents bar: the whole request, or one entry's own transcript with whose it is."""
         task = self.chat.tasks.current
         act = task.activity
-        if isinstance(act, Activity):
+        if isinstance(act, Activity) and task.picked is None:
             task.view = act.view()
-        items = None
+        task.refresh_view()
+        items, follow = None, True
         with self.chat._input_lock:
             view, shown = task.view, self._shown_view
             self._shown_view = view
@@ -969,24 +974,35 @@ class ModulusTerminalApp(App[bool]):
                 # As for a switch to another task: lines on their way to the screen are in the store already
                 self._transcript_gen += 1
                 items = self._shown_items(task.transcript)
+                # More output of the shell that's shown: someone who scrolled back in it stays there
+                follow = not (isinstance(view, BackgroundView) and isinstance(shown, BackgroundView)
+                              and view.entry == shown.entry)
             heading = view.heading(task.cut) if view is not None else None
         if items is not None:
-            self._repaint_transcript(items)
-        line = self.query_one("#view-line", Static)
+            self._repaint_transcript(items, follow)
+        try:
+            line = self.query_one("#view-line", Static)
+        except Exception:
+            return      # the chat is closing: its widgets go one by one
         if heading is not None:
             line.update(heading)
         line.display = heading is not None
 
-    def _repaint_transcript(self, items: list[Any]) -> None:
+    def _repaint_transcript(self, items: list[Any], follow: bool = True) -> None:
+        """Draw these lines, and go to the last one; without `follow` only when it was on screen before."""
         try:
             log = self.query_one("#transcript", RichLog)
         except Exception:
             return
         w = self._transcript_width()
+        at = None if follow or log.is_vertical_scroll_end else log.scroll_y
         log.clear()
         for item in items:
             log.write(item, width=w, shrink=True, scroll_end=False)
-        log.scroll_end(animate=False)
+        if at is None:
+            log.scroll_end(animate=False)
+        else:
+            log.scroll_to(y=at, animate=False)
 
     def _snapshot_input(self) -> tuple[str, list[str], int | None, dict[str, Any]]:
         chat = self.chat
@@ -1135,7 +1151,20 @@ class ModulusTerminalApp(App[bool]):
                 if notice:
                     chrome.insert(i, Text(notice, style="yellow"))
                 break
+        behind = background_bar(self._background_counts(), self._background_chosen())
+        # An open /btw box is sized to fill the dock, and a line more would cut off its bottom
+        if behind is not None and not meta.get("btw"):
+            chrome.insert(0, behind)
         return Group(*chrome)
+
+    def _background_counts(self) -> dict[str, int]:
+        """The focused task's live shells and monitors, for the bar."""
+        return self.chat.background(self.chat.tasks.current).counts()
+
+    def _background_chosen(self) -> str:
+        """The shell or monitor that's shown, for the bar."""
+        picked = self.chat.tasks.current.picked
+        return picked.label if picked is not None else ""
 
     def _tick(self) -> None:
         chat = self.chat
@@ -1187,6 +1216,8 @@ class ModulusTerminalApp(App[bool]):
         self._held_input = None
         if act is not None:
             act.input_box = self._snapshot_input
+            act.background_counts = self._background_counts
+            act.background_chosen = self._background_chosen()
             live_area.update(act._render())
             self._btw_layout = act.btw_layout
         else:

@@ -673,6 +673,75 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
     asyncio.run(_run())
 
 
+def test_a_watch_that_reattaches_late_still_wakes_once_for_what_finished_meanwhile(short_home, monkeypatch):
+    """After /new, a short request can finish before the watch is attached to the new session: the coordinator is
+    woken for it all the same, once, and not again for what the worker finished before /new."""
+    import sys
+
+    from modulus.core.resources.inbox import TaskInbox, with_inbox
+    from modulus.core.session_bus import with_session_context
+
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    monkeypatch.setenv("MODULUS_CWD", str(short_home))
+    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
+    monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
+    funcs_dir = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
+    if funcs_dir not in sys.path:
+        sys.path.insert(0, funcs_dir)
+    from code_tools import rex as code_rex
+    from code_tools import sessions as code_sessions
+    monkeypatch.setattr(code_rex, "_rex_panes", {"block:0000-worker-pane"})
+
+    reattach = threading.Event()
+    find = code_sessions._in_pane
+
+    def late_for_the_watch(block, other_than, wait=5.0, mine=None):
+        found = find(block, other_than, wait, mine)
+        if mine is not None:
+            # Only the watch passes `mine`; the sender goes ahead
+            reattach.wait(10)
+        return found
+    monkeypatch.setattr(code_sessions, "_in_pane", late_for_the_watch)
+
+    chat_c = make_chat(lambda text, *a, **kw: "ok")
+    chat_c.session_id = "cccc12123434"
+    chat_w = make_chat()
+    chat_w.session_id = "wwww12123434"
+
+    def push(_node, text, _session_id=None, _on_event=None, event=None):
+        event.response = f"answer to {text}"
+    chat_w.deployment.push = push
+    woken: list[str] = []
+    inbox = TaskInbox(woken.append)
+
+    async def _run():
+        app_c = ModulusTerminalApp(chat_c)
+        app_w = ModulusTerminalApp(chat_w)
+        async with app_c.run_test(size=(100, 30)):
+            async with app_w.run_test(size=(100, 30)):
+                task = chat_w.tasks.current
+                with with_session_context(chat_c.session_id, 1, str(short_home)), with_inbox(inbox):
+                    code_sessions.watch_session("wwww")
+                    code_sessions.send_to_session("wwww", "first")
+                    assert await _wait_for(lambda: len(woken) == 1, tries=200), woken
+                    code_sessions.send_to_session("wwww", "second", fresh=True)
+                    assert await _wait_for(lambda: task.result == "answer to second", tries=200)
+                    reattach.set()
+                    assert await _wait_for(lambda: len(woken) == 2, tries=200), woken
+                    # Nothing is finished in a new conversation, so reattaching to it wakes no one
+                    before = chat_w.session_id
+                    app_w._dispatch_text("/new")
+                    assert await _wait_for(lambda: chat_w.session_id != before and chat_w._attach_bus()
+                                           and chat_w._attach_bus().session_id == chat_w.session_id
+                                           and chat_w._attach_bus().attached, tries=200)
+                    code_sessions.send_to_session(chat_w.session_id, "third")
+                    assert await _wait_for(lambda: len(woken) >= 3, tries=200), woken
+        inbox.cancel_all(close=True)
+
+    asyncio.run(_run())
+    assert [w.rsplit("answer to ", 1)[-1] for w in woken] == ["first", "second", "third"], woken
+
+
 def test_a_fresh_request_is_sent_when_new_closes_the_connection_before_confirming(short_home, monkeypatch):
     """/new ends the session it is sent to, so its confirmation can be lost with the connection: the request still
     goes to the new session in the pane."""

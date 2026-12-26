@@ -71,7 +71,10 @@ cross-session messaging, and the task wakes and can reply to you the same way (e
 The session can be an id prefix, or left out of `modulus events` when only one is live or only one was started in this folder. Event lines
 have a `type`:
 
-- `snapshot` (first line): `session_id`, `folder`, `tasks`, `focused`, `questions` (pending ones).
+- `snapshot` (first line): `session_id`, `folder`, `tasks`, `focused`, `questions` (pending ones), and what runs in
+  the background: `shell_count`, `monitor_count` (live ones, numbers) and `shells`, `monitors` (lists, also per task).
+  `finished` holds each task's last `task_done` in this conversation (its `result` cut at 2000 characters): read it for
+  a request that ended before you attached.
 - `event`: `task` and `event`, the progress the chat shows: `turn`, `tool` (`name`, `arguments`, and
   `purpose`: why the call was made, when the model said so), `turn_done` (tokens, `context`, `cost`),
   `current_step` (`text`: the agent's todo item in progress), `step`, `warning`, `error`.
@@ -80,7 +83,7 @@ have a `type`:
   question. `task_title`, `agent`, `role` (and `helper_task`, `caller` for a helper) say who asks. A command
   that deletes, kills or overwrites something has `destructive` (true) and `danger` (why): read those twice.
 - `question_answered`: `id`; the question was answered (by anyone) or withdrawn.
-- `task_done`: `task`, `status` (`done`, `error`, `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds), `questions` (how many questions and approvals it put to the person).
+- `task_done`: `task`, `status` (`done`, `error`, `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds), `questions` (how many questions and approvals it put to the person), `shell_count` and `monitor_count` (what it left going: a task with monitors wakes itself again), `at` (when, in seconds since 1970; the same in the snapshot's `finished`, so use it to skip one you already handled).
 - `notification`: `text`, `urgency` (`normal` or `high`): what the agent told the person with `notify_person` (a result they wait on, or something that needs them).
 - `tasks`, `line` (ANSI transcript text), and `closed` at the end.
 

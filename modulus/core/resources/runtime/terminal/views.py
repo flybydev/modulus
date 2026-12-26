@@ -101,6 +101,8 @@ class AgentView:
     finished: bool = False
     # Whether ↓ goes back to the whole request, rather than on to another agent
     last: bool = True
+    # Whether shells or monitors come after the last agent
+    background: bool = False
 
     @property
     def key(self) -> Hashable:
@@ -117,7 +119,9 @@ class AgentView:
         line.append(f" ({self.helper})" if self.helper else "", style="dim")
         if self.finished:
             line.append(" · finished")
-        back = "↓ back to the whole request" if self.last else "↓ next agent, then the whole request"
+        back = "↓ next agent, then the whole request" if not self.last else \
+            "↓ shells and monitors, then the whole request" if self.background and not self.finished else \
+            "↓ back to the whole request"
         line.append(f" · {back}", style="dim")
         if self.id in cut:
             line.append(" · earlier lines are missing", style="yellow")

@@ -15,12 +15,13 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from rich.text import Text
 
-from modulus.core.resources.runtime.terminal.views import AgentLine, View, is_quiet, trim, unwrap, whole
+from modulus.core.resources.runtime.terminal.background_pane import BackgroundPane, Entry
+from modulus.core.resources.runtime.terminal.views import AgentLine, AgentView, View, is_quiet, trim, unwrap, whole
 
 TRANSCRIPT_MAX_ITEMS = 2000
 TITLE_MAX_LEN = 60
@@ -51,6 +52,9 @@ class Task:
     # agents whose earliest lines are no longer in the transcript
     view: View | None = None
     cut: set[int] = field(default_factory=set)
+    # Its shells and monitors, which come after the agents, and the one that's shown
+    pane: BackgroundPane | None = None
+    picked: Entry | None = None
     queued: deque[str] = field(default_factory=deque)
     steer_now: threading.Event = field(default_factory=threading.Event)
     selected_queued: int | None = None
@@ -65,6 +69,8 @@ class Task:
     doing: str = ""
     result: str | None = None
     error: str | None = None
+    # The task_done message of this conversation's last request, for a client that attaches after it was sent
+    last_done: dict[str, Any] | None = None
     inbox: Any = None
     started_by_task: int | None = None
     started_prompt: str = ""
@@ -74,15 +80,50 @@ class Task:
     history_restored: bool = False
     auto_refusals: deque[str] = field(default_factory=lambda: deque(maxlen=20))
 
-    def next_view(self) -> bool:
-        """Show the next entry of the agents bar; after the request, that's the whole of it again."""
+    def next_view(self, background: bool = True) -> bool:
+        """
+        Show the next entry of the agents bar: the agents, then (with `background`) the shells and the monitors, then
+        the whole request again. False when there's nothing to switch to.
+        """
         activity = self.activity        # the request's thread clears it when it ends
-        if activity is not None:
+        if self.picked is not None:
+            self._pick(self.pane.after(self.picked) if self.pane is not None else None)
+            return True
+        if activity is None and self.view is not None:
+            # An agent that's still shown after the request
+            self.view = None
+            return True
+        if activity is not None and not activity.on_last_agent():
             return activity.cycle_agent(1)
-        shown, self.view = self.view, None
-        return shown is not None
+        first = self.pane.after(None) if background and self.pane is not None else None
+        if first is None:
+            return activity is not None and activity.cycle_agent(1)
+        if activity is not None:
+            activity.select(None)
+        self._pick(first)
+        return True
+
+    def _pick(self, entry: Entry | None) -> None:
+        self.picked = entry
+        self.view = self.pane.view(entry) if entry is not None and self.pane is not None else None
+
+    def refresh_view(self) -> None:
+        """Bring the view up to date with the shells and monitors: back to the whole request when it's cleared."""
+        picked = self.picked
+        if picked is not None:
+            view = self.pane.view(picked) if self.pane is not None else None
+            if self.picked == picked:       # not left meanwhile, by a message sent from another thread
+                self.view, self.picked = view, picked if view is not None else None
+        elif isinstance(self.view, AgentView) and self.pane is not None:
+            self.view = replace(self.view, background=bool(self.pane.entries()))
+
+    def stop_picked(self) -> None:
+        """Stop the shell or monitor that's shown; nothing when none is."""
+        if self.picked is not None and self.pane is not None:
+            self.pane.stop(self.picked)
 
     def show_whole(self) -> None:
+        self.picked = None
         self.view, activity = None, self.activity
         if activity is not None:
             activity.select(None)
@@ -90,7 +131,7 @@ class Task:
     def forget_transcript(self) -> None:
         self.transcript.clear()
         self.cut.clear()
-        self.view = None
+        self.view = self.picked = None
 
     def held_by_question(self) -> bool:
         """Whether a request waits for an answer. A question kept from an automatic turn ("kept") holds up nothing."""

@@ -10,7 +10,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Annotated, Any, NamedTuple
 
@@ -1614,7 +1614,7 @@ class _PatternWatcher:
         cooldown: float,
         inbox: Any,
         generation: int,
-        unregister: Callable[[], None],
+        watch: Any,
     ) -> None:
         self._pid = pid
         self._command = command
@@ -1622,7 +1622,7 @@ class _PatternWatcher:
         self._cooldown = cooldown
         self._inbox = inbox
         self._generation = generation
-        self._unregister = unregister
+        self._watch = watch
         self._lock = threading.Lock()
         self._pending: list[dict[str, Any]] = []
         self._last_delivered: float | None = None
@@ -1644,7 +1644,12 @@ class _PatternWatcher:
             self._timer = None
         if timer is not None:
             timer.cancel()
-        self._unregister()
+        self._watch.end("its command was stopped")
+
+    def fail(self, error: Exception) -> None:
+        with self._lock:
+            self._cancelled = True
+        self._watch.fail(error)
 
     def on_line(self, line: str, output: list[str]) -> None:
         text = line.rstrip("\r\n")
@@ -1680,6 +1685,12 @@ class _PatternWatcher:
             self._deliver(to_deliver)
 
     def _flush_timer(self) -> None:
+        try:
+            self._flush()
+        except Exception as exc:
+            self.fail(exc)
+
+    def _flush(self) -> None:
         to_deliver: list[dict[str, Any]] | None = None
         with self._lock:
             self._timer = None
@@ -1691,7 +1702,7 @@ class _PatternWatcher:
         if to_deliver is not None:
             self._deliver(to_deliver)
 
-    def on_eof(self) -> None:
+    def on_eof(self, reason: str) -> None:
         to_deliver: list[dict[str, Any]] | None = None
         with self._lock:
             timer = self._timer
@@ -1702,9 +1713,9 @@ class _PatternWatcher:
             self._cancelled = True
         if timer is not None:
             timer.cancel()
-        self._unregister()
         if to_deliver is not None:
             self._deliver(to_deliver)
+        self._watch.end(reason)
 
     def _deliver(self, batch: list[dict[str, Any]]) -> None:
         blocks: list[str] = []
@@ -1722,6 +1733,7 @@ class _PatternWatcher:
             f"[automatic] background {self._pid} ({self._command}) matched "
             f"/{self._pattern.pattern}/ ({len(batch)} {noun}):\n{body}"
         )
+        self._watch.event(f"matched: {batch[-1]['line']}")
         self._inbox.deliver(msg, generation=self._generation)
 
 
@@ -1748,6 +1760,25 @@ def _quiet_limit() -> float | None:
     return agent.stall_timeout or None
 
 
+def _show_shell(pid: str, entry: dict) -> None:
+    """Tell the task the command runs for (its inbox, when it has one), so the chat counts and lists it."""
+    from modulus.core.resources.background import Shell
+    from modulus.core.resources.inbox import current_inbox
+
+    inbox = current_inbox()
+    if inbox is None:
+        return
+
+    def stop() -> None:
+        # One that survived stays listed, for another try and for stop_all
+        if _stop(entry) is not None:
+            _processes.pop(pid, None)
+
+    inbox.add_shell(Shell(id=pid, command=entry["command"], since=entry["started"], poll=entry["process"].poll,
+                          tail=lambda lines: "".join(entry["output"][-lines:]) if lines > 0 else "", stop=stop,
+                          log=entry.get("log")))
+
+
 def _keep_in_background(command: str, running: StillRunning) -> str:
     """Carry on with a command run_process handed over, as one started in the background."""
     import atexit
@@ -1757,6 +1788,7 @@ def _keep_in_background(command: str, running: StillRunning) -> str:
     _processes[pid] = {"process": running.process, "output": running.output, "read": len(running.output),
                        "size": 0, "dropped": 0, "command": command, "started": time.time() - running.elapsed,
                        "stop_watchers": None, "reader": running.reader}
+    _show_shell(pid, _processes[pid])
     return pid
 
 
@@ -1769,10 +1801,10 @@ def _start_background(
     import atexit
 
     inbox = None
-    unregister = None
+    exit_watch = None
     gen = None
     cancel_notify = threading.Event()
-    unregister_pattern = None
+    pattern_watch = None
     pattern_gen = None
     pattern_watcher_ref: list[_PatternWatcher | None] = [None]
 
@@ -1787,7 +1819,7 @@ def _start_background(
     if notify:
         assert inbox is not None
         notify_meta = {"pid": "", "command": command}
-        unregister, gen = inbox.register(cancel_notify.set, kind="notify", label=command, meta=notify_meta)
+        exit_watch, gen = inbox.register(cancel_notify.set, kind="notify", label=command, meta=notify_meta)
 
     if notify_on is not None:
         assert inbox is not None
@@ -1810,15 +1842,15 @@ def _start_background(
             "cooldown": float(notify_cooldown),
         }
         try:
-            unregister_pattern, pattern_gen = inbox.register(
+            pattern_watch, pattern_gen = inbox.register(
                 _cancel_pattern,
                 kind="notify_on",
                 label=_pattern_label,
                 meta=pattern_meta,
             )
         except Exception:
-            if unregister is not None:
-                unregister()
+            if exit_watch is not None:
+                exit_watch()
             raise
 
     try:
@@ -1828,10 +1860,10 @@ def _start_background(
                                    env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "CI": "1",
                                         **project_env(workspace())})
     except Exception:
-        if unregister is not None:
-            unregister()
-        if unregister_pattern is not None:
-            unregister_pattern()
+        if exit_watch is not None:
+            exit_watch()
+        if pattern_watch is not None:
+            pattern_watch()
         raise
     if not _processes:
         atexit.register(stop_all)
@@ -1845,7 +1877,7 @@ def _start_background(
 
     pattern_watcher: _PatternWatcher | None = None
     if notify_on is not None:
-        assert inbox is not None and unregister_pattern is not None and pattern_gen is not None
+        assert inbox is not None and pattern_watch is not None and pattern_gen is not None
         pattern_watcher = _PatternWatcher(
             pid=pid,
             command=command,
@@ -1853,14 +1885,14 @@ def _start_background(
             cooldown=notify_cooldown,
             inbox=inbox,
             generation=pattern_gen,
-            unregister=unregister_pattern,
+            watch=pattern_watch,
         )
         pattern_watcher_ref[0] = pattern_watcher
 
     def _stop_watchers() -> None:
         cancel_notify.set()
-        if unregister is not None:
-            unregister()
+        if exit_watch is not None:
+            exit_watch.end("its command was stopped")
         if pattern_watcher is not None:
             pattern_watcher.cancel()
 
@@ -1872,6 +1904,13 @@ def _start_background(
             meta["log"] = log_path.as_posix()
     entry = {"process": process, "output": [], "size": 0, "read": 0, "dropped": 0, "command": command,
              "started": time.time(), "stop_watchers": _stop_watchers, "log": log_path.as_posix()}
+
+    def ended() -> str:
+        """Why the output ended: the command exited, or it closed its output and goes on."""
+        try:
+            return f"its command exited with code {process.wait(1)}"
+        except subprocess.TimeoutExpired:
+            return "its command closed its output"
 
     def read() -> None:
         try:
@@ -1887,17 +1926,25 @@ def _start_background(
                     entry["dropped"] += 1
                     entry["read"] = max(0, entry["read"] - 1)
                 if pattern_watcher is not None:
-                    pattern_watcher.on_line(line, entry["output"])
+                    try:
+                        pattern_watcher.on_line(line, entry["output"])
+                    except Exception as exc:
+                        # The watch is over, but the command's output is still read and logged
+                        pattern_watcher.fail(exc)
         finally:
             log.close()
             if pattern_watcher is not None:
-                pattern_watcher.on_eof()
+                try:
+                    pattern_watcher.on_eof(ended())
+                except Exception as exc:
+                    pattern_watcher.fail(exc)
 
     entry["reader"] = threading.Thread(target=read, daemon=True)
     entry["reader"].start()
     _processes[pid] = entry
+    _show_shell(pid, entry)
 
-    if notify and inbox is not None and unregister is not None:
+    if notify and inbox is not None and exit_watch is not None:
         def _watch_exit() -> None:
             try:
                 while process.poll() is None:
@@ -1911,9 +1958,11 @@ def _start_background(
                 tail_text = _clip_middle(tail, 4000) if tail else "(no output)"
                 msg = (f"[automatic] background {pid} ({command}) exited {code}; last 30 lines:\n{tail_text}\n"
                        f"[its whole output is in {entry['log']}]")
+                exit_watch.event(f"exited with code {code}")
                 inbox.deliver(msg, generation=gen)
-            finally:
-                unregister()
+                exit_watch.end(f"its command exited with code {code}")
+            except Exception as exc:
+                exit_watch.fail(exc)
 
         threading.Thread(target=_watch_exit, daemon=True).start()
 

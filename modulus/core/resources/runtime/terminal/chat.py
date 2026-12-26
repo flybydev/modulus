@@ -25,6 +25,7 @@ from rich.text import Text
 
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.attachments import ImageStore, with_images
+from modulus.core.resources.background import Background, Monitor, background_of, stop_one, together
 from modulus.core.resources.human import (
     asking,
     batch_answers,
@@ -37,6 +38,7 @@ from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal import settings_commands
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.ask import AskMixin
+from modulus.core.resources.runtime.terminal.background_pane import BackgroundPane
 from modulus.core.resources.runtime.terminal.btw import BtwMixin
 from modulus.core.resources.runtime.terminal.commands import CommandsMixin
 from modulus.core.resources.runtime.terminal.formatting import (
@@ -56,6 +58,14 @@ from modulus.core.resources.runtime.terminal_protocols import TerminalReports, r
 
 # How long the first of several tools run side by side waits for the others' approvals, in seconds: too short to feel
 GATHER_SECONDS = 0.25
+# The most of a background shell's output its view is given: a line can be megabytes
+MAX_OUTPUT_CHARS = 20_000
+
+
+def _last_lines(background: Background, shell_id: str, lines: int) -> str | None:
+    """The last lines a shell printed; None when it isn't listed (any more)."""
+    shell = next((s for s in background.shells if s.id == shell_id), None)
+    return shell.tail(lines)[-MAX_OUTPUT_CHARS:] if shell is not None else None
 
 
 def run_headless(app) -> object:
@@ -126,6 +136,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         self._textual_app: Any = None
         self._on_inbox_deliver: Any = None
         self._notifier: Any = None
+        # The task list as last sent to attached clients, and the lock that keeps the two the same
+        self._last_attach_tasks: list[dict[str, Any]] | None = None
+        self._attach_tasks_lock = threading.Lock()
 
     @property
     def _in_watch(self) -> bool:
@@ -451,11 +464,50 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 lambda msg, t=task: self._deliver_automatic(t, msg),
                 max_turns_per_hour=max_turns,
                 max_auto_cost=max_cost,
-                on_change=self._save_session_tasks,
+                on_change=self._background_changed,
                 on_question=lambda kept, t=task: self._question_kept(t, kept),
+                on_end=lambda monitor, t=task: self._monitor_ended(t, monitor),
             )
+            task.pane = BackgroundPane(lambda: self.background(task).data(),
+                                       lambda shell, lines: _last_lines(self.background(task), shell, lines) or "",
+                                       lambda entry: stop_one(self.background(task), *entry))
             self._listen_for_claude(task)
         return task.inbox
+
+    def background(self, task: Task | None = None) -> Background:
+        """The shells and monitors of a task, or of the whole session."""
+        if task is not None:
+            return background_of(task.inbox)
+        with self._input_lock:
+            inboxes = [t.inbox for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)]
+        return together(background_of(inbox) for inbox in inboxes)
+
+    def _task_background(self, task_id: int) -> Background:
+        with self._input_lock:
+            task = self.tasks.tasks.get(task_id)
+        if task is None:
+            raise ValueError(f"no task #{task_id}")
+        return self.background(task)
+
+    def stop_background(self, task_id: int, kind: str, id: str) -> str:
+        """Stop a task's shell or monitor for the person, and say how it went (blocks until it's over)."""
+        return stop_one(self._task_background(task_id), kind, id)
+
+    def shell_output(self, task_id: int, shell_id: str, lines: int) -> str:
+        """The last lines a task's shell printed."""
+        output = _last_lines(self._task_background(task_id), shell_id, lines)
+        if output is None:
+            raise ValueError(f"no shell {shell_id} in task #{task_id}")
+        return output
+
+    def _background_changed(self) -> None:
+        """A task's shells, monitors or kept questions changed: tell attached clients, and save it."""
+        self._publish_tasks()
+        self._save_session_tasks()
+
+    def _monitor_ended(self, task: Task, monitor: Monitor) -> None:
+        reason = monitor.ended["reason"] if monitor.ended else ""
+        _TaskConsole(self, task).print(Text(f"  {monitor.name} ended: {reason}", style="dim"))
 
     def _listen_for_claude(self, task: Task) -> None:
         """
@@ -601,7 +653,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             tasks = sorted(self.tasks.tasks.values(), key=lambda t: t.id)
         out = []
         for t in tasks:
-            entry: dict[str, Any] = {"id": t.id, "title": t.title}
+            entry: dict[str, Any] = {"id": t.id, "title": t.title, **self.background(t).counts()}
             address = self.claude_address(t)
             if address:
                 entry["claude_address"] = address
@@ -614,7 +666,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
     def _attach_tasks(self) -> list[dict[str, Any]]:
         with self._input_lock:
-            return [{"id": t.id, "title": t.title, "status": t.status, "doing": t.doing}
+            return [{"id": t.id, "title": t.title, "status": t.status, "doing": t.doing, **self.background(t).data()}
                     for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)]
 
     @staticmethod
@@ -630,9 +682,13 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
     def attach_snapshot(self) -> dict[str, Any]:
         """What an attaching client starts from: the task list and the focused task's recent transcript."""
         width = self.console.width
+        # The new client starts from the list as it is now, which may be one sent before it came: send the next anyway
+        with self._attach_tasks_lock:
+            self._last_attach_tasks = None
         with self._input_lock:
             focused = self.tasks.focused
             tasks = list(self.tasks.tasks.values())
+            done = [t.last_done for t in tasks if t.last_done is not None]
             items = {t.id: list(t.transcript) for t in tasks}
             cut = {t.id: set(t.cut) for t in tasks}
         transcripts: dict[str, list[str]] = {}
@@ -655,7 +711,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                     of.append(agents)
         app = self._textual_app
         questions = app.pending_question_infos() if app is not None else []
-        return {"tasks": self._attach_tasks(), "focused": focused, "questions": questions,
+        return {"tasks": self._attach_tasks(), **self.background().data(), "focused": focused, "questions": questions,
+                "finished": done,
                 "transcript": transcripts.get(str(focused), []), "transcripts": transcripts,
                 "line_agents": owners, "agent_lines": quiet, "cut": {str(k): sorted(v) for k, v in cut.items()},
                 "agents": {str(k): v for k, v in self._attach_agents().items()}}
@@ -685,16 +742,31 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         bus = self._attach_bus()
         if bus is not None and bus.attached:
             bus.publish(message)
+            self._publish_tasks()
+
+    def _publish_tasks(self) -> None:
+        """Send attached clients the task list, with the counts of shells and monitors, when it changed."""
+        bus = self._attach_bus()
+        if bus is None or not bus.attached:
+            return
+        while True:
             tasks = self._attach_tasks()
-            if tasks != getattr(self, "_last_attach_tasks", None):
+            with self._attach_tasks_lock:
+                if tasks == self._last_attach_tasks:
+                    return
                 self._last_attach_tasks = tasks
-                bus.publish({"type": "tasks", "tasks": tasks})
+                bus.publish({"type": "tasks", "tasks": tasks,
+                             "shell_count": sum(t["shell_count"] for t in tasks),
+                             "monitor_count": sum(t["monitor_count"] for t in tasks)})
+            # Another thread may have sent a newer list before this one: look again, so the last one sent is current
 
     def _publish_task_done(self, task: Task, cost: float | None = None,
                            by_agent: dict[str, float] | None = None, questions: int | None = None) -> None:
         """Tell attached programs a request ended (done, error or stopped), with its answer or error, what it cost
         (by agent, so a supervisor sees which one spent the money) and how long it took."""
-        message: dict[str, Any] = {"type": "task_done", "task": task.id, "status": task.status}
+        # What it left going tells a supervisor whether the task wakes itself again
+        message: dict[str, Any] = {"type": "task_done", "task": task.id, "status": task.status, "at": time.time(),
+                                   **self.background(task).counts()}
         if task.status == "done":
             message["result"] = task.result
         elif task.status == "error":
@@ -709,6 +781,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         if questions is not None:
             # How often it interrupted the person (questions and approvals): the attention it cost, to drive down
             message["questions"] = questions
+        # Kept before it's sent: a client attaching now gets it in its snapshot, in the stream, or in both (same `at`).
+        # The snapshot is one line with a size limit, so a long answer is cut there
+        task.last_done = {**message, **({"result": str(message["result"] or "")[:2000]} if "result" in message else {})}
         self.publish_attach(message)
 
     def _notify_session_bus_tasks(self) -> None:

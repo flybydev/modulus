@@ -86,6 +86,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Messaging Claude Code sessions over their undocumented local peer sockets (experimental; `list_claude_sessions`, `send_to_claude`, `listen_for_claude`) | `modulus/core/claude_peer.py`, `modulus/templates/home/functions/code_tools/claude.py` |
 | The guide for agents that use Modulus (`modulus guide`, and the Claude Code skill `--install-claude` writes) | `modulus/cli/guide.md`, `modulus/cli/commands/guide.py` |
 | Automatic wake-ups, agent-started tasks, and questions kept for the person | `modulus/core/resources/inbox.py` (`TaskInbox`, `KeptQuestion`, `with_inbox`, `with_spawner`; interactive terminal chat) |
+| What a task has in the background: shells and monitors, described once for the bar, `/watchers`, the attached viewer and the session snapshot (tools report to the task's inbox) | `modulus/core/resources/background.py` (`background_of`), `Watch` in `modulus/core/resources/inbox.py`; what a selected one shows, and stopping it: `modulus/core/resources/runtime/terminal/background_pane.py` |
 | Tools from Python functions (JSON Schema from type hints) | `modulus/core/resources/tool.py` |
 | Tools from MCP servers (a small JSON-RPC client, stdio and streamable HTTP) | `modulus/core/resources/mcp.py` |
 | Skills (SKILL.md folders, auditing, registry, `load_skill` tool) | `modulus/core/skills/` (`loader.py`, `audit.py`, `registry.py`) |

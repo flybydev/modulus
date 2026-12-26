@@ -720,6 +720,10 @@ class InputMixin(ChatHost):
                     if any(not m.startswith(("/", "!")) for m in self._queued):
                         self._steer_now.set()
                     i += 1
+                elif ch == "\x18":
+                    # Ctrl-X: stop the shell or monitor that's shown, and nothing when none is
+                    self.tasks.current.stop_picked()
+                    i += 1
                 elif ch == "\x15":
                     self._draft = ""
                     self._cursor = 0
@@ -793,6 +797,8 @@ class InputMixin(ChatHost):
                             else:
                                 self._browse_history(-1)
                         elif seq in ("\x1b[B", "\x1bOB"):
+                            # The plain terminal loop can't show a shell or monitor
+                            to_background = self._textual_app is not None
                             if (
                                 self._history_idx is None
                                 and self._selected_queued is None
@@ -807,11 +813,11 @@ class InputMixin(ChatHost):
                                 self._browse_history(1)
                             elif self._selected_task is not None:
                                 self._select_task(1)
-                            elif self.tasks.current.view is not None and self.tasks.current.next_view():
+                            elif self.tasks.current.view is not None and self.tasks.current.next_view(to_background):
                                 pass        # with several tasks too, or there'd be no way back
                             elif len(self._task_ids()) > 1:
                                 self._select_task(1)
-                            elif self._active_activity is not None and self._active_activity.cycle_agent(1):
+                            elif self.tasks.current.next_view(to_background):
                                 pass
                             else:
                                 self._select_queued(1)

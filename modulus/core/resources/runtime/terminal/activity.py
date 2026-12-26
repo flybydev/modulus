@@ -68,6 +68,24 @@ def hint_line(hint: str, mode: str | None) -> Text:
     return Text.assemble((mode, "bold"), (f" · {hint.strip()}", "dim")) if mode else Text(hint, style="dim")
 
 
+def background_text(shells: int | None, monitors: int | None) -> str:
+    """What runs in the background, for the bar: `· 1 shell · 2 monitors`, and nothing when nothing does."""
+    counted = ((shells or 0, "shell"), (monitors or 0, "monitor"))
+    return " ".join(f"· {n} {noun}{'' if n == 1 else 's'}" for n, noun in counted if n)
+
+
+def background_bar(counts: dict[str, int], chosen: str = "") -> Text | None:
+    """The counts, then the shell or monitor that's shown: `· 1 shell · 2 monitors  [shell p1]`. None without either."""
+    text = background_text(counts.get("shell_count"), counts.get("monitor_count"))
+    if not text and not chosen:
+        return None
+    bar = Text.assemble((f"  {text}" if text else "", "dim"))
+    if chosen:
+        bar.append("  ")
+        bar.append(f"[{chosen}]", style=f"bold {ACCENT}")
+    return bar
+
+
 def agents_bar(labels: list[str], shown: int | None, finished: str = "") -> Text:
     """
     The entries as `[coding › code]  2: explore`, the one that's `shown` in brackets; `finished` is the agent that
@@ -101,6 +119,10 @@ class Activity:
         # Optional (draft, queued) supplier so the input box stays visible while a reply is running
         self.input_box = input_box
         self.btw_layout: dict[str, int] | None = None
+        # The task's live shells and monitors (Background.counts), for the bar
+        self.background_counts: Callable[[], dict[str, int]] | None = None
+        # The one of them that's shown in place of the transcript (Entry.label), if one is
+        self.background_chosen = ""
         # Not on screen (a log file): each step gets the time it started, to follow a long run
         self.timestamps = not console.is_terminal
         self.running: list[Running] = []
@@ -205,6 +227,13 @@ class Activity:
                 return False
             self.select(entries[(shown + delta) % len(entries)][0])
             return True
+
+    def on_last_agent(self) -> bool:
+        """Whether ↓ has been through every agent at work: what comes after them is next."""
+        with self.lock:
+            shown = self.view_index
+            # After a chosen agent that has finished comes the whole request
+            return shown >= len(self.entries()) - 1 and (shown > 0 or self._selected is None)
 
     def view(self) -> AgentView | None:
         """The chosen agent's own transcript; None for the whole request."""
@@ -682,11 +711,21 @@ class Activity:
         if len(entries) < 2 and finished is None:
             return None
         return agents_bar([" › ".join(s.name for s in chain) for chain in entries],
-                          self.view_index if finished is None else None, finished.name if finished else "")
+                          self.view_index if finished is None and not self.background_chosen else None,
+                          finished.name if finished else "")
 
     def _finished(self) -> Running | None:
         """The agent that's shown, when it has finished."""
         return self._selected if self._selected is not None and self._selected.ended is not None else None
+
+    def _add_background(self, parts: list[Any]) -> None:
+        """Put the shells and monitors at the end of the agents bar, or on a line of their own without one."""
+        bar = background_bar(self.background_counts() if self.background_counts is not None else {},
+                             self.background_chosen)
+        if bar is not None and parts:
+            parts[-1].append_text(bar)
+        elif bar is not None:
+            parts.append(bar)
 
     def _render_main_content(self) -> list[Any]:
         """Render the main agent (or selected subagent) content pane."""
@@ -696,6 +735,7 @@ class Activity:
         bar = self._agents_bar()
         if bar is not None:
             parts.append(bar)
+        self._add_background(parts)
         if state is not None and state.ended is None:
             live_text = without_route(state.text) or (state.thinking if self.show_thinking or not state.text else "")
             tail = [line for line in live_text.strip().splitlines() if line.strip()][-LIVE_LINES:]

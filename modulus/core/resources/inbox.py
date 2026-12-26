@@ -27,10 +27,14 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from modulus.core.resources.background import MONITOR_KINDS, Monitor, Shell, clip_command, wait_for_exit
+
 AUTOMATIC_PREFIX = "[automatic]"
 SESSION_MESSAGE_PREFIX = "[from session "
 MAX_PENDING_WAKEUPS = 20
 MAX_KEPT_QUESTIONS = 20
+# Monitors that ended and shells that exited, kept to be listed; the oldest go first
+MAX_ENDED = 20
 DEFAULT_MAX_AUTO_TURNS_PER_HOUR = 30
 DEFAULT_MAX_AUTO_COST_USD = 2.0
 DEFAULT_MAX_AGENT_TASKS = 4
@@ -82,6 +86,51 @@ class _WatcherEntry:
     every: float = 0.0
     restored: bool = False
     meta: dict[str, Any] = field(default_factory=dict)
+    since: float = 0.0
+    last_event: dict[str, Any] | None = None
+    ended: dict[str, Any] | None = None
+
+
+class Watch:
+    """
+    A registered watcher's handle, for the code that does the watching. Calling it takes the watcher off the list
+    without a word (it never started, or isn't a monitor); a monitor that's over says why with `end` or `fail`.
+    """
+
+    def __init__(self, inbox: TaskInbox, entry: _WatcherEntry, generation: int) -> None:
+        self._inbox = inbox
+        self._entry = entry
+        self._generation = generation
+
+    def __call__(self) -> None:
+        self._inbox._forget(self._entry)
+
+    def event(self, what: str) -> None:
+        """It fired: `what` is its last event from now on."""
+        self._entry.last_event = {"what": " ".join(what.split())[:200], "at": time.time()}
+        self._inbox._notify_change()
+
+    def end(self, reason: str) -> None:
+        """It's over: kept as ended with the reason, which the chat prints. Nothing when it was cancelled before."""
+        self._inbox._end(self._entry, reason)
+
+    def fail(self, error: BaseException) -> None:
+        """
+        Its thread died of `error`. Ends it, records the crash, and wakes the task, whose agent may be relying on it.
+        """
+        from modulus.core.crash import record_crash, scrub_secrets
+
+        reason = scrub_secrets(f"{type(error).__name__}: {error}")
+        if not self._inbox._end(self._entry, reason):
+            return
+        record_crash(type(error), error, error.__traceback__)
+        name = self._inbox._monitor(self._entry).name
+        try:
+            self._inbox.deliver(f"{AUTOMATIC_PREFIX} {name} ended: {reason}\nIt no longer wakes you: start it again if "
+                                "you still need it.", generation=self._generation)
+        except Exception:
+            # Waking the task may be what failed: the chat's line and the list still say the monitor ended
+            pass
 
 
 @dataclass
@@ -122,6 +171,7 @@ class TaskInbox:
         max_auto_cost: float = DEFAULT_MAX_AUTO_COST_USD,
         on_change: Callable[[], None] | None = None,
         on_question: Callable[[KeptQuestion], None] | None = None,
+        on_end: Callable[[Monitor], None] | None = None,
     ) -> None:
         self._deliver = deliver_fn
         self._max_pending = max_pending
@@ -129,10 +179,13 @@ class TaskInbox:
         self.max_auto_cost = max_auto_cost
         self._on_change = on_change
         self._on_question = on_question
+        self._on_end = on_end
         self._questions: dict[str, KeptQuestion] = {}
         self._allowed_once: set[str] = set()
         self._lock = threading.Lock()
         self._pending: dict[str, _WatcherEntry] = {}
+        self._ended: list[_WatcherEntry] = []
+        self._shells: list[Shell] = []
         self._closed = False
         self._closed_snapshot: dict[str, Any] | None = None
         self._generation = 0
@@ -283,8 +336,8 @@ class TaskInbox:
         every: float = 0.0,
         restored: bool = False,
         meta: dict[str, Any] | None = None,
-    ) -> tuple[Callable[[], None], int]:
-        """Register a pending wake-up or watcher. Returns ``(unregister, generation)``.
+    ) -> tuple[Watch, int]:
+        """Register a pending wake-up or watcher. Returns ``(unregister, generation)``; see ``Watch``.
 
         Raises ``ValueError`` when the inbox is closed or the per-task cap is reached.
         """
@@ -295,7 +348,7 @@ class TaskInbox:
                 raise ValueError(f"too many pending wake-ups for this task (limit {self._max_pending})")
             wid = _next_watcher_id()
             gen = self._generation
-            self._pending[wid] = _WatcherEntry(
+            entry = self._pending[wid] = _WatcherEntry(
                 id=wid,
                 kind=kind,
                 label=label,
@@ -305,16 +358,78 @@ class TaskInbox:
                 every=every,
                 restored=restored,
                 meta=meta if meta is not None else {},
+                since=time.time(),
             )
         self._notify_change()
+        return Watch(self, entry, gen), gen
 
-        def unregister() -> None:
-            with self._lock:
-                removed = self._pending.pop(wid, None) is not None
-            if removed:
-                self._notify_change()
+    def _forget(self, entry: _WatcherEntry) -> None:
+        with self._lock:
+            removed = self._pending.pop(entry.id, None) is not None
+        if removed:
+            self._notify_change()
 
-        return unregister, gen
+    def _end(self, entry: _WatcherEntry, reason: str) -> bool:
+        """Move a live monitor to the ended ones, and have the chat say so. False when it wasn't live any more."""
+        with self._lock:
+            if self._pending.pop(entry.id, None) is None:
+                return False
+            self._keep_ended_locked(entry, reason)
+        if self._on_end is not None:
+            try:
+                self._on_end(self._monitor(entry))
+            except Exception:
+                # The line couldn't be printed: it's still listed as ended, and a failure still wakes the task
+                pass
+        self._notify_change()
+        return True
+
+    def _keep_ended_locked(self, entry: _WatcherEntry, reason: str) -> None:
+        entry.ended = {"reason": reason, "at": time.time()}
+        if entry.kind in MONITOR_KINDS:
+            self._ended.append(entry)
+            del self._ended[:-MAX_ENDED]
+
+    def _monitor(self, entry: _WatcherEntry) -> Monitor:
+        meta = entry.meta
+        if entry.kind == "wakeup":
+            label = entry.label() if callable(entry.label) else entry.label
+            watches = {"note": meta.get("note") or label, "every": entry.every, "due_at": meta.get("due_at")}
+        elif entry.kind == "session":
+            watches = {"session": meta.get("session")}
+        else:
+            watches = {"process": meta.get("pid"), "command": clip_command(str(meta.get("command") or ""))}
+            if entry.kind == "notify_on":
+                watches["pattern"] = meta.get("pattern")
+        return Monitor(entry.id, MONITOR_KINDS[entry.kind], watches, entry.since,
+                       stop=lambda: self.cancel(entry.id), last_event=entry.last_event, ended=entry.ended)
+
+    def monitors(self) -> list[Monitor]:
+        """The task's monitors in the order they started: the live ones, and those that ended in this conversation."""
+        with self._lock:
+            entries = [*self._ended, *(e for e in self._pending.values() if e.kind in MONITOR_KINDS)]
+        return [self._monitor(e) for e in sorted(entries, key=lambda e: e.created_at)]
+
+    def add_shell(self, shell: Shell) -> None:
+        """Keep a command that runs in the background, and tell the task's owner when it exits."""
+        with self._lock:
+            exited = [s for s in self._shells if not s.live]
+            dropped = exited[: max(0, len(exited) - MAX_ENDED + 1)]
+            self._shells = [s for s in self._shells if s not in dropped] + [shell]
+        self._notify_change()
+        threading.Thread(target=wait_for_exit, args=(shell, self._shell_exited), name=f"shell-{shell.id}",
+                         daemon=True).start()
+
+    def _shell_exited(self) -> None:
+        with self._lock:
+            closed = self._closed
+        if not closed:
+            self._notify_change()
+
+    def shells(self) -> list[Shell]:
+        """The task's background commands: the running ones, and those that exited in this conversation."""
+        with self._lock:
+            return list(self._shells)
 
     def schedule_wakeup(
         self,
@@ -338,27 +453,35 @@ class TaskInbox:
 
         cancelled = threading.Event()
         timer_ref: list[threading.Timer | None] = [None]
-        wid_ref: list[str] = []
-        unregister_ref: list[Callable[[], None]] = []
+        watch_ref: list[Watch] = []
         gen_ref: list[int] = []
         wall_due = float(due_at) if due_at is not None else (time.time() + delay)
         meta: dict[str, Any] = {"note": cleaned, "due_at": wall_due, "every": interval}
 
         def _fire() -> None:
+            try:
+                _wake()
+            except Exception as exc:
+                watch_ref[0].fail(exc)
+
+        def _wake() -> None:
             if cancelled.is_set():
                 return
+            watch = watch_ref[0]
             delivered = self.deliver(f"[automatic] wake-up: {cleaned}", generation=gen_ref[0])
-            if not delivered or interval <= 0 or cancelled.is_set():
-                if unregister_ref:
-                    unregister_ref[0]()
+            if not delivered or cancelled.is_set():
+                watch()
+                return
+            watch.event("woke the task")
+            if interval <= 0:
+                watch.end("it fired")
                 return
             next_mono = time.monotonic() + interval
             next_wall = time.time() + interval
             with self._lock:
                 if self._closed or gen_ref[0] != self._generation or cancelled.is_set():
                     return
-                entry = self._pending.get(wid_ref[0])
-                if entry is None:
+                if self._pending.get(entry.id) is None:
                     return
                 entry.fire_at = next_mono
                 entry.meta["due_at"] = next_wall
@@ -385,7 +508,7 @@ class TaskInbox:
                 raise ValueError(f"too many pending wake-ups for this task (limit {self._max_pending})")
             wid = _next_watcher_id()
             gen = self._generation
-            self._pending[wid] = _WatcherEntry(
+            entry = self._pending[wid] = _WatcherEntry(
                 id=wid,
                 kind="wakeup",
                 label=cleaned,
@@ -395,16 +518,10 @@ class TaskInbox:
                 every=interval,
                 restored=restored,
                 meta=meta,
+                since=time.time(),
             )
 
-        def unregister() -> None:
-            with self._lock:
-                removed = self._pending.pop(wid, None) is not None
-            if removed:
-                self._notify_change()
-
-        wid_ref.append(wid)
-        unregister_ref.append(unregister)
+        watch_ref.append(Watch(self, entry, gen))
         gen_ref.append(gen)
         self._notify_change()
         timer.start()
@@ -510,11 +627,12 @@ class TaskInbox:
             self._auto_cost = restored_cost
 
     def cancel(self, watcher_id: str) -> bool:
-        """Cancel one pending watcher or wake-up by its ID (e.g. ``w1``)."""
+        """Cancel one pending watcher or wake-up by its ID (e.g. ``w1``). A monitor stays listed as stopped."""
         with self._lock:
             entry = self._pending.pop(watcher_id, None)
-        if entry is None:
-            return False
+            if entry is None:
+                return False
+            self._keep_ended_locked(entry, "stopped")
         try:
             entry.cancel()
         except Exception:
@@ -534,7 +652,10 @@ class TaskInbox:
         return True
 
     def cancel_all(self, *, close: bool = False) -> int:
-        """Cancel all pending wake-ups/watchers. With ``close=True``, also reject future deliveries."""
+        """
+        Cancel all pending wake-ups/watchers, and clear what ended before them (monitors, and shells that exited).
+        With ``close=True``, also reject future deliveries.
+        """
         with self._lock:
             self._generation += 1
             if close:
@@ -543,12 +664,16 @@ class TaskInbox:
                 self._closed = True
             entries = list(self._pending.values())
             self._pending.clear()
+            shells = [s for s in self._shells if s.live]
+            cleared = bool(self._ended) or len(shells) < len(self._shells)
+            self._ended.clear()
+            self._shells = shells
         for e in entries:
             try:
                 e.cancel()
             except Exception:
                 pass
-        if not close and entries:
+        if not close and (entries or cleared):
             self._notify_change()
         return len(entries)
 

@@ -129,6 +129,23 @@ The code agent's `run_command` steers long work here. It refuses to run `nohup`,
   - `NOTIFY_PERSON_MAX_PER_HOUR = "10"` (default `10`): maximum `notify_person` tool calls per hour per chat; calls over the cap are refused clearly.
   - The chat itself also sends a notification (at most once per task every 10 minutes) when an automatic turn leaves a question for you, hits an unattended refusal or reaches an automatic cap.
 
+### Shells and monitors
+
+The chat counts what the focused task has going in the background, above the prompt and, while a reply runs, in the bar above the status line: `· 1 shell · 2 monitors`. Nothing shows when there is nothing. `modulus attach` shows the same counts for the task it's on.
+
+- **Shells** are commands started with `run_command(background=true)`, or moved to the background when they went quiet. One counts until it exits or is stopped; `/new` leaves running ones going.
+- **Monitors** are what wakes the task: `schedule_wakeup` timers, `watch_session`, and the `notify` and `notify_on` watches of a background command. Background helper agents and the listener for Claude sessions aren't counted, though `/watchers` lists them.
+
+A monitor that ends says so in the task, with the reason: `watch on 04fb6fc5 ended: its session closed`, `watch on p3 ended: its command exited with code 0`, `wake-up "check the build" ended: it fired`. One that fails says the error, saves a crash log and wakes the task, so an agent relying on it knows it stopped. Ended monitors no longer count, but `/watchers` lists the last 20 of each task until `/new` or `/watchers stop all`.
+
+`↓` goes on from the last agent to the shells, then the monitors, and then back to the whole request; with nobody beside the lead it goes to the first shell or monitor straight away. The live ones of each come before those that ended, and the bar names the one that's shown: `· 1 shell · 2 monitors  [shell p1]`. It takes the transcript's place, as an agent's does:
+
+- **A shell** shows its command and the last 200 lines it printed, and new output as it comes. If you've scrolled back, you stay where you are. The line at the top says whether it's running or its exit code, and since when.
+- **A monitor** shows what it watches, its last event, and when and why it ended. The line at the top says since when it watches.
+- **Stopping:** `ctrl+x` stops the shell or monitor that's shown, and only while one is; the line at the top says how it went. Stopping a shell also ends the monitors that watch it.
+
+What arrives in the request meanwhile is there when you go back to it, and sending a message or a command goes back too. `modulus attach` has the same views and `ctrl+x`; with `--read-only` you can look but not stop. The plain terminal loop (`MODULUS_TUI_LEGACY=1`) has no such views; `/watchers` lists and stops the monitors there.
+
 ### Questions that wait for you
 
 When an automatic turn needs your approval, or the code agent asks you something with `ask_user`, nothing stops: the action isn't done, the agent goes on with what doesn't depend on it, and the question is kept in the task. The task says so in a line (`waiting for your answer: ...`), and you get a notification.
@@ -175,7 +192,7 @@ When a tool asks a question, the status line pauses and the question is shown wi
 
 | `type` | When | Fields |
 | --- | --- | --- |
-| `snapshot` | First line | `session_id`, `deployment` (the flow), `folder`, `tasks`, `focused`, `questions` (the pending ones) |
+| `snapshot` | First line | `session_id`, `deployment` (the flow), `folder`, `tasks`, `focused`, `questions` (the pending ones), and the session's `shell_count`, `monitor_count`, `shells` and `monitors` (see below), `finished` (each task's last `task_done` line in this conversation, its `result` cut at 2000 characters, for requests that ended before you attached) |
 | `event` | Progress from the task's agents and flow | `task`, `event`: the same events the chat shows, such as `turn`, `tool` (with `name`, `arguments`, and `purpose`, why the model made the call, when it said so; `tool` and `tool_done` lines also say who: `task_title`, `agent`, `role`, `helper_task`, `caller`), `turn_done` (tokens, `context`, `cost`), `current_step` (`text`: the item of the agent's todo list in progress, empty when there is none), `step`, `step_done`, `warning` and `error`. Every event of an agent that another agent handed a task to has `helper`, a string that's the same on all of that call's events and different for each call; other events don't have it. The events of a helper's own helper also have `within`, the ids of the helpers it runs in, outermost first. A helper's `step_done` has its `answer` (the first 20,000 characters). A helper started in the background has `background` true on its `step` and `step_done`, and `in_background` true on everything in between, which is not what the agent that started it is doing; its `step_done` has `still_running` true when the agent that started it finished first |
 | `line` | Something printed in a task's transcript | `task`, `ansi` (the text, with its colors), `agents` (whose line it is: the ids of the agent and of those it works for, as in `agents` lines; absent when it's nobody's) |
 | `agent_line` | Something only an agent's own transcript shows: what a background helper does, a helper's full answer | as `line` |
@@ -183,9 +200,16 @@ When a tool asks a question, the status line pauses and the question is shown wi
 | `question` | A tool asks the person | `id`, `task_id`, `task_title`, `question` (in full), `summary` (one line, for listing), `choices`, `kind` (`approval` for yes or no permission questions, else `question`), who asks (`agent`, `role`: the flow step or the tool it was called by, and for a helper `helper_task` and `caller`), and for a command that deletes, kills or overwrites something `destructive` (true) with `danger` (why) |
 | `question_answered` | The question was answered or withdrawn | `id` |
 | `notification` | The agent called `notify_person` | `text`, `urgency` (`normal` or `high`) |
-| `task_done` | A request ended | `task`, `status` (`done`, `error` or `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds), `questions` (questions and approvals put to the person) |
-| `tasks` | The task list changed | `tasks` (`id`, `title`, `status`, `doing`) |
+| `task_done` | A request ended | `task`, `status` (`done`, `error` or `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds), `questions` (questions and approvals put to the person), `shell_count` and `monitor_count` (what the task still has going), `at` (when, in seconds since 1970: a request that ends as you attach can be both here and in the snapshot's `finished`, with the same `at`) |
+| `tasks` | The task list, or a task's shells or monitors, changed | `tasks` (`id`, `title`, `status`, `doing`, `shell_count`, `monitor_count`, `shells`, `monitors`), and the session's `shell_count` and `monitor_count` |
 | `closed` | The stream ends | `message` |
+
+`shell_count` and `monitor_count` are always numbers, and count the live ones. `shells` and `monitors` are always lists, and also hold those that ended (see [Shells and monitors](#shells-and-monitors)). Times are seconds since 1970:
+
+- A shell has `id`, `command` (the start of a long one), `status` (`running` or `exited`), `code` (its exit code), `since`, `ended_at` and `log` (the file with its output, or null).
+- A monitor has `id`, `kind`, `watches`, `status` (`live` or `ended`), `since`, `last_event` (`what` and `at`, or null) and `ended` (`reason` and `at`, or null). `watches` depends on the `kind`: `note`, `every` and `due_at` for `wakeup`, `session` for `session`, `process` and `command` for `process_exit`, and those and `pattern` for `process_output`.
+
+`modulus events --list` gives the two counts for each task, and so does the agent's `list_sessions`.
 
 `modulus answer <session> <question id> <answer>` answers one question by its id, so a supervisor answers exactly the question it read even if another has appeared since. The answer can be a choice's number, a choice, the start of one, or your own words. It prints `{"id", "answer", "accepted"}` and exits with 0 when the answer was taken, or 1 when the question is no longer pending (answered by someone else, or never asked), with an `error` field. `modulus answer <session>` without an id prints the pending questions as JSON lines. Several approvals that wait together are one question, with each one's own text in `batch`; answer it like any other (`"yes to all"`, or `"choose one by one"` for a question each). An answer counts as the person's own, exactly as in `modulus attach`, so approving a command from a program approves it.
 

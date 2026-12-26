@@ -13,6 +13,7 @@ only holds the draft; Enter sends it to the session. Detaching only closes this 
 """
 from __future__ import annotations
 
+import contextlib
 import io
 import threading
 from collections import deque
@@ -25,16 +26,24 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.css.query import NoMatches
 from textual.widgets import Static
 
-from modulus.core.resources.runtime.terminal.activity import Activity, agents_bar
+from modulus.core.resources.runtime.terminal.activity import Activity, agents_bar, background_bar
+from modulus.core.resources.runtime.terminal.background_pane import (
+    STOP_KEY,
+    BackgroundPane,
+    BackgroundView,
+    Entry,
+    PolledOutput,
+)
 from modulus.core.resources.runtime.terminal.chat import TerminalChat
 from modulus.core.resources.runtime.terminal.textual_app import (
     _KEY_TO_SEQ,
     ModulusTerminalApp,
     _SelectableRichLog,
 )
-from modulus.core.resources.runtime.terminal.views import AgentLine, AgentView, trim, whole
+from modulus.core.resources.runtime.terminal.views import AgentLine, AgentView, View, trim, whole
 from modulus.core.session_bus import AttachConnection
 
 MAX_LINES = 2000
@@ -97,6 +106,10 @@ class AttachApp(App[None]):
         self.agents: dict[int, list[dict[str, Any]]] = {int(k): v for k, v in (snap.get("agents") or {}).items()}
         self.cut: dict[int, set[int]] = {int(k): set(v) for k, v in (snap.get("cut") or {}).items()}
         self.views: dict[int, AgentView] = {}
+        # Each task's shells and monitors, the one this viewer looks at instead, and that one as last drawn
+        self.panes: dict[int, BackgroundPane] = {}
+        self.picked: dict[int, Entry] = {}
+        self._drawn: BackgroundView | None = None
         self.closed_message = ""
         self._detached = False
 
@@ -128,6 +141,7 @@ class AttachApp(App[None]):
         self._redraw()
         self._refresh_agents()
         self._refresh_bottom()
+        self.set_interval(0.25, self._refresh_picked)
         threading.Thread(target=self._reader, name="attach-reader", daemon=True).start()
 
     def _reader(self) -> None:
@@ -142,13 +156,19 @@ class AttachApp(App[None]):
         if kind == "tasks":
             self.tasks = list(msg.get("tasks") or [])
             self._refresh_tasks()
+            self._refresh_picked()
+            self._refresh_bottom()
+        elif kind == "stop_result":
+            entry = Entry(str(msg.get("kind")), str(msg.get("id")))
+            self._pane(int(msg.get("task") or 0)).stopped(entry, str(msg.get("result") or ""))
+            self._refresh_picked()
         elif kind in ("line", "agent_line"):
             task = int(msg.get("task") or 0)
             store = self.lines.setdefault(task, [])
             line = AgentLine(str(msg.get("ansi", "")), tuple(msg.get("agents") or ()), quiet=kind == "agent_line")
             store.append(line)
             self.cut.setdefault(task, set()).update(trim(store, MAX_LINES))
-            view = self.views.get(task)
+            view = self._view(task)
             if task == self.focus_task and (view.shows(line) if view is not None else not line.quiet):
                 self._write(line.renderable)
         elif kind == "agents":
@@ -163,8 +183,11 @@ class AttachApp(App[None]):
             self.questions.pop(str(msg.get("id")), None)
             self._question_buf = ""
             self._refresh_bottom()
+        elif kind == "error":
+            self._give_up_stopping(str(msg.get("error") or "the session refused"))
         elif kind == "closed":
             self.closed_message = str(msg.get("message", "closed"))
+            self._give_up_stopping(self.closed_message)
             self.query_one("#status", Static).update(Text(f"Detached: {self.closed_message}. Press ctrl+c to exit."))
 
     def _write(self, ansi: str) -> None:
@@ -172,34 +195,86 @@ class AttachApp(App[None]):
 
     def _redraw(self) -> None:
         log = self.query_one("#transcript", _SelectableRichLog)
+        lines, view = self.lines.get(self.focus_task, []), self._view(self.focus_task)
+        before, self._drawn = self._drawn, view if isinstance(view, BackgroundView) else None
+        # More output of the shell that's shown: someone who scrolled back in it stays there
+        same = before is not None and self._drawn is not None and before.entry == self._drawn.entry
+        at = log.scroll_y if same and not log.is_vertical_scroll_end else None
         log.clear()
-        lines, view = self.lines.get(self.focus_task, []), self.views.get(self.focus_task)
-        for ansi in view.lines(lines) if view is not None else whole(lines):
-            log.write(Text.from_ansi(ansi))
+        for line in view.lines(lines) if view is not None else whole(lines):
+            log.write(line if isinstance(line, Text) else Text.from_ansi(line))
+        if at is not None:
+            log.scroll_to(y=at, animate=False)
+
+    def _view(self, task: int) -> View | None:
+        """What this viewer looks at in a task; None for the whole request."""
+        picked = self.picked.get(task)
+        return self._pane(task).view(picked) if picked is not None else self.views.get(task)
+
+    def _pane(self, task: int) -> BackgroundPane:
+        if task not in self.panes:
+            def stop(entry: Entry) -> None:
+                self.conn.stop_background(task, *entry)     # how it went comes as a stop_result
+
+            self.panes[task] = BackgroundPane(
+                lambda: next((t for t in self.tasks if t.get("id") == task), {}),
+                PolledOutput(lambda shell, lines: self.conn.shell_output(task, shell, lines)),
+                None if self.read_only else stop)
+        return self.panes[task]
+
+    def _give_up_stopping(self, reason: str) -> None:
+        for pane in self.panes.values():
+            pane.give_up(reason)
+        self._refresh_picked()
+
+    def _refresh_picked(self) -> None:
+        """Keep the shell or monitor that's shown up to date; back to the whole request once it's cleared."""
+        picked = self.picked.get(self.focus_task)
+        if picked is None:
+            return
+        view = self._pane(self.focus_task).view(picked)
+        if view is None:
+            del self.picked[self.focus_task]
+            self._refresh_bottom()
+        with contextlib.suppress(NoMatches):        # the viewer is closing: its widgets go one by one
+            if view is None or self._drawn is None or view.key != self._drawn.key:
+                self._redraw()
+            self._refresh_agents()
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         if action != "next_agent":
             return super().check_action(action, parameters)
         if not self.read_only and (self._pending_question is not None or self.chat._draft):
             return False
-        return self.focus_task in self.views or len(self.agents.get(self.focus_task, [])) > 1
+        return (self.focus_task in self.views or self.focus_task in self.picked
+                or len(self.agents.get(self.focus_task, [])) > 1 or bool(self._pane(self.focus_task).entries()))
 
     def action_next_agent(self) -> None:
-        """↓, as in the chat (Activity.cycle_agent)."""
+        """↓, as in the chat (Task.next_view)."""
         entries, shown = self.agents.get(self.focus_task, []), self.views.get(self.focus_task)
         ids = [e["id"] for e in entries]
-        chosen = 1
+        chosen = 1 if len(ids) > 1 else 0
         if shown is not None:
             # After one that has finished, or that is the lead by now, comes the whole request
             at = ids.index(shown.id) if shown.id in ids else 0
             chosen = (at + 1) % len(ids) if at else 0
-        if chosen:
+            on_last = at > 0 and not chosen
+        else:
+            on_last = not chosen
+        picked, pane = self.picked.pop(self.focus_task, None), self._pane(self.focus_task)
+        following = pane.after(picked) if picked is not None or on_last else None
+        if following is not None:
+            self.picked[self.focus_task] = following
+        if following is not None or picked is not None:
+            self.views.pop(self.focus_task, None)
+        elif chosen:
             entry = entries[chosen]
             self.views[self.focus_task] = AgentView(entry["id"], entry["name"], entry.get("helper"))
         else:
             self.views.pop(self.focus_task, None)
         self._redraw()
         self._refresh_agents()
+        self._refresh_bottom()
 
     def _refresh_agents(self) -> None:
         """The focused task's agents bar, and whose transcript is on screen."""
@@ -207,14 +282,18 @@ class AttachApp(App[None]):
         ids = [e["id"] for e in entries]
         shown = 0 if view is None else ids.index(view.id) if view.id in ids else None
         if view is not None:
-            view = replace(view, finished=shown is None, last=not shown or shown == len(ids) - 1)
+            view = replace(view, finished=shown is None, last=not shown or shown == len(ids) - 1,
+                           background=bool(self._pane(self.focus_task).entries()))
+        picked = self.picked.get(self.focus_task)
+        on_screen = view if picked is None else self._pane(self.focus_task).view(picked)
         heading, bar = self.query_one("#view-line", Static), self.query_one("#agents", Static)
-        heading.display = view is not None
+        heading.display = on_screen is not None
         bar.display = len(entries) > 1 or view is not None
-        if view is not None:
-            heading.update(view.heading(self.cut.get(self.focus_task, set())))
+        if on_screen is not None:
+            heading.update(on_screen.heading(self.cut.get(self.focus_task, set())))
         if bar.display:
-            text = agents_bar([e["name"] for e in entries], shown, view.name if view is not None and shown is None else "")
+            text = agents_bar([e["name"] for e in entries], shown if picked is None else None,
+                              view.name if view is not None and shown is None else "")
             if shown:
                 text.append(f"\n  {entries[shown]['name']}: {entries[shown].get('status', '')}", style="dim")
             bar.update(text)
@@ -241,6 +320,15 @@ class AttachApp(App[None]):
     def _question_queue(self) -> deque[dict[str, Any]]:
         return deque(self._focused_questions()[1:])
 
+    def _background_counts(self) -> dict[str, int]:
+        """The shown task's live shells and monitors, as the session last said (in the chat: its own)."""
+        shown = next((t for t in self.tasks if t.get("id") == self.focus_task), {})
+        return {name: int(shown.get(name) or 0) for name in ("shell_count", "monitor_count")}
+
+    def _background_chosen(self) -> str:
+        picked = self.picked.get(self.focus_task)
+        return picked.label if picked is not None else ""
+
     def _refresh_bottom(self) -> None:
         try:
             live = self.query_one("#live-area", Static)
@@ -249,7 +337,7 @@ class AttachApp(App[None]):
         asked = self._pending_question
         if self.read_only:
             if asked is None:
-                live.update("")
+                live.update(background_bar(self._background_counts(), self._background_chosen()) or "")
             else:
                 lines = [Text(str(asked.get("question", "")))]
                 lines += [Text(f"  {i}. {ch}") for i, ch in enumerate(asked.get("choices") or [], 1)]
@@ -296,6 +384,12 @@ class AttachApp(App[None]):
             return
         if event.key in ("left", "right") and not self.chat._draft:
             return
+        if event.key == STOP_KEY:
+            event.stop()
+            if self.focus_task in self.picked:
+                self._pane(self.focus_task).stop(self.picked[self.focus_task])
+                self._refresh_picked()
+            return
         seq = _KEY_TO_SEQ.get(event.key)
         if seq is None and event.character and event.is_printable:
             seq = event.character
@@ -308,7 +402,8 @@ class AttachApp(App[None]):
                 self.chat._draft = ""
                 self.chat._cursor = 0
             if text:
-                if self.views.pop(self.focus_task, None) is not None:       # the answer goes to the whole request
+                # The answer goes to the whole request
+                if (self.views.pop(self.focus_task, None), self.picked.pop(self.focus_task, None)) != (None, None):
                     self._redraw()
                     self._refresh_agents()
                 self.conn.send_input(self.focus_task, text)

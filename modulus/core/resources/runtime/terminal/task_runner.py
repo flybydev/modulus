@@ -406,11 +406,12 @@ class TaskRunnerMixin(ChatHost):
         any_found = False
         for t in all_tasks:
             watchers = t.inbox.list_watchers() if t.inbox is not None else []
+            ended = [m for m in t.inbox.monitors() if not m.live] if t.inbox is not None else []
             paused = t.inbox.check_auto_limit() if t.inbox is not None else None
             is_agent = t.started_by_task is not None
             refusals = list(t.auto_refusals)
             questions = t.inbox.kept_questions() if t.inbox is not None else []
-            if not watchers and not paused and not is_agent and not refusals and not questions:
+            if not watchers and not ended and not paused and not is_agent and not refusals and not questions:
                 continue
             any_found = True
             header = Text.assemble((f"  Task #{t.id}", "bold " + ACCENT), (f"  {t.title}", "dim"))
@@ -436,6 +437,9 @@ class TaskRunnerMixin(ChatHost):
                         (w["label"] or "(no label)", ""),
                     )
                 )
+            for m in ended:
+                ago = duration(max(0.0, time.time() - m.ended["at"]))
+                self.console.print(Text(f"    {m.id}  {m.name} ended {ago} ago: {m.ended['reason']}", style="dim"))
             for r in refusals[-5:]:
                 self.console.print(Text(f"    {r}", style="yellow"))
             for q in questions:
