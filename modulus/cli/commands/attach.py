@@ -13,7 +13,7 @@ from typing import TextIO
 import typer
 
 from modulus.core.resources.human import pick
-from modulus.core.session_bus import AttachConnection, find_live_session, list_live_sessions
+from modulus.core.session_bus import TRANSCRIPT_KEYS, AttachConnection, find_live_session, list_live_sessions
 
 
 def _describe(entry: dict) -> str:
@@ -126,9 +126,7 @@ def events(session: str | None = None, output: str | None = None, transcripts: b
     try:
         snapshot = dict(conn.snapshot)
         if not transcripts:
-            # The transcript is ANSI text drawn for people; a program reads the events
-            snapshot.pop("transcript", None)
-            snapshot.pop("transcripts", None)
+            snapshot = {k: v for k, v in snapshot.items() if k not in TRANSCRIPT_KEYS}
         _print_json(snapshot, out)
         for msg in conn.messages():
             _print_json(msg, out)

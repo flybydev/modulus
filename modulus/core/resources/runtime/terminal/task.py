@@ -20,6 +20,8 @@ from typing import Any
 
 from rich.text import Text
 
+from modulus.core.resources.runtime.terminal.views import AgentLine, View, is_quiet, trim, unwrap, whole
+
 TRANSCRIPT_MAX_ITEMS = 2000
 TITLE_MAX_LEN = 60
 
@@ -43,7 +45,12 @@ class Task:
     last: Any = None
     thread: threading.Thread | None = None
     activity: Any = None
+    # What was printed, for every view of it: read it with views.whole() or a View's lines()
     transcript: list[Any] = field(default_factory=list)
+    # The entry of the agents bar that's shown (None: the whole request), also once the request is over, and the
+    # agents whose earliest lines are no longer in the transcript
+    view: View | None = None
+    cut: set[int] = field(default_factory=set)
     queued: deque[str] = field(default_factory=deque)
     steer_now: threading.Event = field(default_factory=threading.Event)
     selected_queued: int | None = None
@@ -66,6 +73,24 @@ class Task:
     # Whether restoring the session has drawn this task's earlier requests and answers
     history_restored: bool = False
     auto_refusals: deque[str] = field(default_factory=lambda: deque(maxlen=20))
+
+    def next_view(self) -> bool:
+        """Show the next entry of the agents bar; after the request, that's the whole of it again."""
+        activity = self.activity        # the request's thread clears it when it ends
+        if activity is not None:
+            return activity.cycle_agent(1)
+        shown, self.view = self.view, None
+        return shown is not None
+
+    def show_whole(self) -> None:
+        self.view, activity = None, self.activity
+        if activity is not None:
+            activity.select(None)
+
+    def forget_transcript(self) -> None:
+        self.transcript.clear()
+        self.cut.clear()
+        self.view = None
 
     def held_by_question(self) -> bool:
         """Whether a request waits for an answer. A question kept from an automatic turn ("kept") holds up nothing."""
@@ -223,7 +248,7 @@ class TaskManager:
                     "doing": task.doing,
                     "live_text": "",
                     "events": [],
-                    "history": list(task.transcript),
+                    "history": whole(task.transcript),
                     "result": task.result,
                     "error": task.error,
                     "input_tokens": int(task.spent.get("input", 0)),
@@ -281,28 +306,41 @@ class _TaskConsole:
         return self._chat.console.file
 
     def print(self, *objects: Any, sep: str = " ", end: str = "\n", style: str | None = None, **kwargs: Any) -> None:
-        renderable = _to_renderable(objects, sep=sep, style=style)
+        if self._add(_to_renderable(objects, sep=sep, style=style)):
+            self._chat.console.print(*objects, sep=sep, end=end, style=style, **kwargs)
+
+    def print_from(self, agents: tuple[int, ...], *objects: Any, quiet: bool = False) -> None:
+        """Print a line that belongs to `agents`; a `quiet` one is only for their own views."""
+        if self._add(AgentLine(_to_renderable(objects), agents, quiet)) and not quiet:
+            self._chat.console.print(*objects)
+
+    def _add(self, item: Any) -> bool:
+        """Keep a line, and show it where it belongs. True when that's left to a plain console (no Textual app)."""
+        renderable, quiet = unwrap(item), is_quiet(item)
         app = getattr(self._chat, "_textual_app", None)
         with self._chat._input_lock:
             transcript = self._task.transcript
-            transcript.append(renderable)
-            if len(transcript) > TRANSCRIPT_MAX_ITEMS:
-                del transcript[:-TRANSCRIPT_MAX_ITEMS]
+            transcript.append(item)
+            self._task.cut |= trim(transcript, TRANSCRIPT_MAX_ITEMS)
             is_focused = self._task.id == self._chat.tasks.focused
             gen = app._transcript_gen if (is_focused and app is not None) else None
+            view = getattr(app, "_shown_view", None)
         bus = self._chat._attach_bus() if hasattr(self._chat, "_attach_bus") else None
         if bus is not None and bus.attached:
-            self._chat.publish_attach({"type": "line", "task": self._task.id,
-                                       "ansi": self._chat.render_ansi(renderable, self._chat.console.width)})
+            # A type of its own for the quiet ones: a program that follows the transcript doesn't take them for it
+            self._chat.publish_attach({"type": "agent_line" if quiet else "line", "task": self._task.id,
+                                       "ansi": self._chat.render_ansi(renderable, self._chat.console.width),
+                                       **({"agents": list(item.agents)} if isinstance(item, AgentLine) else {})})
         if not is_focused:
-            return
-        if app is not None:
+            return False
+        if app is None:
+            return True
+        if view.shows(item) if view is not None else not quiet:
             app.write_transcript_only(renderable, gen=gen)
-        else:
-            self._chat.console.print(*objects, sep=sep, end=end, style=style, **kwargs)
+        return False
 
     def clear(self) -> None:
-        self._task.transcript.clear()
+        self._task.forget_transcript()
         if self._task.id == self._chat.tasks.focused:
             app = getattr(self._chat, "_textual_app", None)
             if app is not None:

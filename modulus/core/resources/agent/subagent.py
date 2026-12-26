@@ -74,6 +74,25 @@ def _with_result(reply: str | None, result: dict[str, Any]) -> str:
     return f"{reply or ''}\n\n{RESULT_TAG} {json.dumps(result)}"
 
 
+# How much of a helper's answer its step_done carries, for whoever shows that helper's own transcript (characters)
+MAX_ANSWER = 20_000
+
+
+def _nested(where: dict[str, Any], event: dict[str, Any]) -> dict[str, Any]:
+    """
+    A helper's event as its caller passes it on. One from an agent the helper itself handed work to keeps that
+    agent's name and id, and says in `within` which helpers it runs in, outermost first.
+    """
+    nested = {**where, **event, "depth": event.get("depth", 0) + 1}
+    if event.get("helper"):
+        nested["within"] = [where["helper"], *event.get("within", [])]
+    return nested
+
+
+def _answer(reply: str | None) -> dict[str, Any]:
+    return {"answer": reply[:MAX_ANSWER]} if reply else {}
+
+
 class AgentTool(Tool):
     """
     Another agent as a tool (`[tool.x] type = "agent"`): the calling agent hands it a task, it works
@@ -159,7 +178,7 @@ class AgentTool(Tool):
                 if caller_watchdog is not None:
                     caller_watchdog.touch()
                 if emit:
-                    emit({**where, **event, "depth": event.get("depth", 0) + 1})
+                    emit(_nested(where, event))
             agent.on_event = _on_subagent_event
         else:
             agent.on_event = None
@@ -190,7 +209,8 @@ class AgentTool(Tool):
                 self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
             if emit:
                 emit({"event": "step_done", **where, "depth": 1, "elapsed": elapsed,
-                      "route": None, "next": [], "cost": agent.last_cost or None, **({"error": error} if error else {})})
+                      "route": None, "next": [], "cost": agent.last_cost or None, **_answer(reply),
+                      **({"error": error} if error else {})})
 
     def _working_as(self, agent: Agent, task: str, caller: Agent | None):
         first = next((line.strip() for line in task.splitlines() if line.strip()), "")
@@ -329,14 +349,16 @@ class AgentTool(Tool):
 
         emit = caller.on_event if caller is not None else None
         if emit is not None and caller is not None:
-            # Only its start and its end: what it does in between isn't part of the caller's activity
-            where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1, "helper": hid,
-                     "depth": 1, "background": True}
+            where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1, "helper": hid}
             began = time.monotonic()
+            handle.emit = emit
             handle.emit_done = lambda how: emit({
-                "event": "step_done", **where, "elapsed": round(time.monotonic() - began, 3),
-                "route": None, "next": [], **how})
-            emit({"event": "step", **where, "from": [caller.name]})
+                "event": "step_done", **where, "depth": 1, "background": True,
+                "elapsed": round(time.monotonic() - began, 3), "route": None, "next": [], **how})
+            emit({"event": "step", **where, "depth": 1, "background": True, "from": [caller.name]})
+            # What it does in between isn't part of the caller's activity, so it's marked: only a view of this
+            # helper itself shows it
+            agent.on_event = lambda event: handle.report({**_nested(where, event), "in_background": True})
 
         def _run_bg() -> None:
             started = time.monotonic()
@@ -359,7 +381,7 @@ class AgentTool(Tool):
                 elapsed = round(time.monotonic() - started, 3)
                 if caller is not None:
                     self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
-                handle.report_done(**({"error": error} if error else {}))
+                handle.report_done(**_answer(reply), **({"error": error} if error else {}))
                 handle.done.set()
                 handle.deliver_if_needed()
 

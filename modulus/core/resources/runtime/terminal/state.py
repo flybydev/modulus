@@ -2,7 +2,10 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
-from dataclasses import dataclass
+import itertools
+from dataclasses import dataclass, field
+
+_ids = itertools.count(1)
 
 
 @dataclass
@@ -42,3 +45,14 @@ class Running:
     output_tokens: int = 0
     # Dollars its own model calls cost (agents it hands tasks to count under their own steps)
     cost: float = 0.0
+    # Its number, which no other step of this process has, and the step it runs under (a helper's caller, the flow
+    # step that runs its flow)
+    id: int = field(default_factory=lambda: next(_ids))
+    parent: "Running | None" = None
+    # When it finished, for one that's still looked at
+    ended: float | None = None
+
+    @property
+    def path(self) -> tuple[int, ...]:
+        """The ids of the steps it runs under, outermost first, and its own."""
+        return (*(self.parent.path if self.parent is not None else ()), self.id)

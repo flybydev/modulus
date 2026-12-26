@@ -121,7 +121,8 @@ class Watcher:
     def add(self, msg: dict) -> None:
         if msg.get("type") == "event" and (msg.get("event") or {}).get("event") == "delta":
             return
-        msg = {k: v for k, v in msg.items() if k not in ("transcript", "transcripts")}
+        from modulus.core.session_bus import TRANSCRIPT_KEYS
+        msg = {k: v for k, v in msg.items() if k not in TRANSCRIPT_KEYS}
         with self.arrived:
             self.events.append(msg)
             self.arrived.notify_all()

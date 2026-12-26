@@ -47,7 +47,8 @@ from modulus.core.resources.runtime.terminal.formatting import (
     chat_theme,
     inline_markdown,
 )
-from modulus.core.resources.runtime.terminal.task import cancel_asked
+from modulus.core.resources.runtime.terminal.task import TRANSCRIPT_MAX_ITEMS, cancel_asked
+from modulus.core.resources.runtime.terminal.views import View, trim, whole
 
 _KEY_TO_SEQ: dict[str, str] = {
     "escape": "\x1b",
@@ -347,6 +348,11 @@ class ModulusTerminalApp(App[bool]):
         overflow-x: hidden;
         scrollbar-size: 0 0;
     }
+    #view-line {
+        display: none;
+        height: auto;
+        background: transparent;
+    }
     #bottom-dock {
         width: 1fr;
         height: auto;
@@ -378,6 +384,8 @@ class ModulusTerminalApp(App[bool]):
         self._idle_activity = Activity(self._proxy_console, chat.show_thinking, chat.reports)
         self._last_reflow_width: int = 0
         self._transcript_gen: int = 0
+        # What #transcript shows: an entry of the agents bar, or None for the whole request (see _sync_view)
+        self._shown_view: View | None = None
         self._btw_layout: dict[str, int] | None = None
         chat._on_inbox_deliver = self._on_inbox_deliver
 
@@ -478,6 +486,7 @@ class ModulusTerminalApp(App[bool]):
         # Keep keyboard focus off RichLog so ScrollView's up/down bindings never
         # hijack input history or cursor movement when the user clicks the pane.
         log.can_focus = False
+        yield Static("", id="view-line")
         yield log
         with Vertical(id="bottom-dock"):
             yield _SelectableStatic("", id="live-area")
@@ -583,7 +592,7 @@ class ModulusTerminalApp(App[bool]):
         at_bottom = log.is_vertical_scroll_end
         target_w = self._transcript_width(width)
         log.clear()
-        for item in self._transcript_items:
+        for item in self._shown_items(self._transcript_items):
             log.write(item, width=target_w, shrink=True, scroll_end=False)
         if at_bottom:
             log.scroll_end(animate=False)
@@ -636,8 +645,7 @@ class ModulusTerminalApp(App[bool]):
     def _write_transcript_now(self, renderable: Any, append: bool = True) -> None:
         if append:
             self._transcript_items.append(renderable)
-            if len(self._transcript_items) > 2000:
-                self._transcript_items = self._transcript_items[-2000:]
+            trim(self._transcript_items, TRANSCRIPT_MAX_ITEMS)
         try:
             log = self.query_one("#transcript", RichLog)
             at_bottom = log.is_vertical_scroll_end or getattr(log, "follow_tail", False)
@@ -655,7 +663,11 @@ class ModulusTerminalApp(App[bool]):
                 pass
 
     def _clear_transcript_now(self) -> None:
-        self._transcript_items.clear()
+        chat = getattr(self, "chat", None)
+        if chat is not None and hasattr(chat, "tasks"):
+            chat.tasks.current.forget_transcript()
+        else:
+            self._transcript_items.clear()
         try:
             log = self.query_one("#transcript", RichLog)
             log.clear()
@@ -906,7 +918,8 @@ class ModulusTerminalApp(App[bool]):
                 return False
             self.chat._selected_task = None
             self._transcript_gen += 1
-            items = list(task.transcript)
+            self._shown_view = task.view
+            items = self._shown_items(task.transcript)
         with self._question_lock:
             self._question_buf = ""
         self._repaint_transcript(items)
@@ -937,6 +950,32 @@ class ModulusTerminalApp(App[bool]):
             return bool(self.call_from_thread(self._focus_task_on_main, task_id))
         except Exception:
             return False
+
+    def _shown_items(self, transcript: list[Any]) -> list[Any]:
+        view = self._shown_view
+        return whole(transcript) if view is None else view.lines(transcript)
+
+    def _sync_view(self) -> None:
+        """Show what's chosen in the agents bar: the whole request, or one entry's own transcript with whose it is."""
+        task = self.chat.tasks.current
+        act = task.activity
+        if isinstance(act, Activity):
+            task.view = act.view()
+        items = None
+        with self.chat._input_lock:
+            view, shown = task.view, self._shown_view
+            self._shown_view = view
+            if (view and view.key) != (shown and shown.key):
+                # As for a switch to another task: lines on their way to the screen are in the store already
+                self._transcript_gen += 1
+                items = self._shown_items(task.transcript)
+            heading = view.heading(task.cut) if view is not None else None
+        if items is not None:
+            self._repaint_transcript(items)
+        line = self.query_one("#view-line", Static)
+        if heading is not None:
+            line.update(heading)
+        line.display = heading is not None
 
     def _repaint_transcript(self, items: list[Any]) -> None:
         try:
@@ -1116,6 +1155,7 @@ class ModulusTerminalApp(App[bool]):
                 self._dispatch_text(chat._pastes.expand(imm).strip())
         self._start_queued()
         self._refresh_bottom()
+        chat.publish_agents()
 
     def _start_queued(self) -> None:
         """
@@ -1134,6 +1174,7 @@ class ModulusTerminalApp(App[bool]):
             live_area = self.query_one("#live-area", Static)
         except Exception:
             return
+        self._sync_view()
         if self._pending_question is not None:
             self._btw_layout = None
             live_area.update(self._render_question_panel(self._pending_question))
@@ -1529,6 +1570,7 @@ class ModulusTerminalApp(App[bool]):
             self._refresh_bottom()
             return
 
+        chat.tasks.current.show_whole()     # where the answer goes
         text = raw.strip()
         if not text:
             queued_text: str | None = None

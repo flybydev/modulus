@@ -12,8 +12,10 @@ into a terminal pane.
 A client can also attach (``{"attach": true}``): it gets one snapshot line (session id, folder, tasks,
 the focused task's recent transcript as ANSI text), then a live stream of JSON lines: ``event``
 messages carry the same progress events the terminal chat, chat page and traces use, ``tasks``
-messages the task list. Each client has a bounded queue, so one that can't keep up is dropped
-instead of slowing the session. Attaching is read-only and detaching never affects the session.
+messages the task list, ``line`` messages what a task prints (``agent_line`` what only one agent's
+own view shows), and ``agents`` messages the entries of a task's agents bar. Each client has a bounded
+queue, so one that can't keep up is dropped instead of slowing the session. Attaching is read-only and
+detaching never affects the session.
 """
 
 from __future__ import annotations
@@ -43,6 +45,8 @@ _MAYBE_SENT = "the message may have been delivered, so check `modulus events` be
 # What the attach stream sends: a line above this is skipped, and a client reads up to it
 MAX_STREAM_BYTES = 1024 * 1024
 ATTACH_QUEUE_SIZE = 512
+# The parts of the snapshot that are the transcripts, drawn for people: a program reads the events instead
+TRANSCRIPT_KEYS = frozenset({"transcript", "transcripts", "line_agents", "agent_lines", "cut"})
 _CLOSE = object()
 
 _session_context: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(

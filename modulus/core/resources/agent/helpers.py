@@ -43,7 +43,18 @@ class HelperHandle:
     thread: threading.Thread | None = None
     # Tells whoever follows the caller's request that this helper ended (set while that request can still hear it)
     emit_done: Callable[[dict[str, Any]], None] | None = None
+    # Passes on what it does until then
+    emit: Callable[[dict[str, Any]], None] | None = None
     emit_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def report(self, event: dict[str, Any]) -> None:
+        """Pass on one of this helper's own events, until its `step_done` is out."""
+        with self.emit_lock:
+            if self.emit is not None and self.emit_done is not None:
+                try:
+                    self.emit(event)
+                except Exception:
+                    pass        # as in report_done
 
     def report_done(self, **how: Any) -> None:
         """Emit this helper's `step_done`, once: when it ends, or when its caller finishes before it."""

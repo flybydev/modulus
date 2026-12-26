@@ -511,6 +511,7 @@ const seconds = s => s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}m ${Ma
 
 // One progress event of the run (see Flow.run): steps, tool calls, warnings, then the answer
 function showTestEvent(e) {
+  if (e.in_background) return;      // a background helper's own work: its start is enough here
   const depth = e.depth ? "  ".repeat(e.depth) : "";
   if (e.event === "step") testLine("t-step", `${depth}${e.step}${e.agent && e.agent !== e.step ? ` (${e.agent})` : ""}${e.round > 1 ? `, round ${e.round}` : ""}`);
   else if (e.event === "tool") testLine("t-tool", `${depth}${e.name}(${e.arguments || ""})`);

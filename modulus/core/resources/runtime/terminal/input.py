@@ -507,6 +507,7 @@ class InputMixin(ChatHost):
                 return
             pending = list(self._immediate_commands)
             self._immediate_commands.clear()
+        self.tasks.current.show_whole()     # where their output goes
         for cmd in pending:
             if cmd.startswith("!"):
                 shell_cmd = cmd[1:].strip()
@@ -806,6 +807,8 @@ class InputMixin(ChatHost):
                                 self._browse_history(1)
                             elif self._selected_task is not None:
                                 self._select_task(1)
+                            elif self.tasks.current.view is not None and self.tasks.current.next_view():
+                                pass        # with several tasks too, or there'd be no way back
                             elif len(self._task_ids()) > 1:
                                 self._select_task(1)
                             elif self._active_activity is not None and self._active_activity.cycle_agent(1):

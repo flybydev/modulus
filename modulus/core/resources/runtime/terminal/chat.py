@@ -51,6 +51,7 @@ from modulus.core.resources.runtime.terminal.paste import _PasteStore
 from modulus.core.resources.runtime.terminal.task import Task, TaskManager, _clip_title, _TaskConsole
 from modulus.core.resources.runtime.terminal.task_runner import TaskRunnerMixin
 from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
+from modulus.core.resources.runtime.terminal.views import AgentLine, is_quiet, trim, unwrap
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
 
 # How long the first of several tools run side by side waits for the others' approvals, in seconds: too short to feel
@@ -623,17 +624,62 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         Console(file=buf, force_terminal=True, color_system="truecolor", width=max(width, 20)).print(renderable)
         return buf.getvalue().rstrip("\n")
 
+    # How many viewers were attached, and the agents bars they were sent (publish_agents)
+    _sent_agents: tuple[int, dict[int, list[dict[str, Any]]]] = (0, {})
+
     def attach_snapshot(self) -> dict[str, Any]:
         """What an attaching client starts from: the task list and the focused task's recent transcript."""
         width = self.console.width
         with self._input_lock:
             focused = self.tasks.focused
-            items = {t.id: list(t.transcript[-200:]) for t in self.tasks.tasks.values()}
-        transcripts = {str(k): [self.render_ansi(i, width) for i in v] for k, v in items.items()}
+            tasks = list(self.tasks.tasks.values())
+            items = {t.id: list(t.transcript) for t in tasks}
+            cut = {t.id: set(t.cut) for t in tasks}
+        transcripts: dict[str, list[str]] = {}
+        # Whose each of those lines is, and the lines only an agent's own view shows, each with how many of the
+        # transcript's come before it
+        owners: dict[str, list[list[int]]] = {}
+        quiet: dict[str, list[dict[str, Any]]] = {}
+        for tid, kept in items.items():
+            cut[tid] |= trim(kept, 200)
+            lines = transcripts[str(tid)] = []
+            of = owners[str(tid)] = []
+            own = quiet[str(tid)] = []
+            for item in kept:
+                ansi = self.render_ansi(unwrap(item), width)
+                agents = list(item.agents) if isinstance(item, AgentLine) else []
+                if is_quiet(item):
+                    own.append({"after": len(lines), "ansi": ansi, "agents": agents})
+                else:
+                    lines.append(ansi)
+                    of.append(agents)
         app = self._textual_app
         questions = app.pending_question_infos() if app is not None else []
         return {"tasks": self._attach_tasks(), "focused": focused, "questions": questions,
-                "transcript": transcripts.get(str(focused), []), "transcripts": transcripts}
+                "transcript": transcripts.get(str(focused), []), "transcripts": transcripts,
+                "line_agents": owners, "agent_lines": quiet, "cut": {str(k): sorted(v) for k, v in cut.items()},
+                "agents": {str(k): v for k, v in self._attach_agents().items()}}
+
+    def _attach_agents(self) -> dict[int, list[dict[str, Any]]]:
+        """Each task's agents bar, for viewers."""
+        with self._input_lock:
+            running = {t.id: t.activity for t in self.tasks.tasks.values()}
+        return {tid: act.agents() if isinstance(act, Activity) else [] for tid, act in running.items()}
+
+    def publish_agents(self) -> None:
+        """Tell viewers how each task's agents bar changed since the last time (the app calls this as it redraws)."""
+        bus = self._attach_bus()
+        attached = bus.attached if bus is not None else 0
+        if bus is None or not attached:
+            self._sent_agents = (0, {})
+            return
+        now = self._attach_agents()
+        before, sent = self._sent_agents
+        self._sent_agents = (attached, now)
+        for tid, entries in now.items():
+            # A viewer that just came may have a bar from in between two of these
+            if entries != sent.get(tid, []) or attached != before:
+                bus.publish({"type": "agents", "task": tid, "agents": entries})
 
     def publish_attach(self, message: dict[str, Any]) -> None:
         bus = self._attach_bus()
@@ -1045,7 +1091,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             activity.on_event(ev)
             who = {"task_title": task.title, **worker_info()} if ev.get("event") in ("tool", "tool_done") else {}
             self.publish_attach({"type": "event", "task": task.id, **who, "event": ev})
-            kind = ev.get("event")
+            kind = ev.get("event") if not ev.get("in_background") else None
             if kind == "tool":
                 name = ev.get("name") or ev.get("tool") or "tool"
                 task.doing = ev.get("purpose") or f"running {name}"
@@ -1166,10 +1212,11 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
     def _watch_textual(self, event, start):
         """Run start(activity) while hosted inside ModulusTerminalApp."""
         app = self._textual_app
-        activity = Activity(self.console, self.show_thinking, self.reports, input_box=app._snapshot_input)
         # The task this request runs in, held on to: the person can focus another task while it runs, and clearing
         # whichever task is focused at the end would wipe that one's status line and leave this one's behind
         owner = self.tasks.current
+        console = _TaskConsole(self, owner)
+        activity = Activity(console, self.show_thinking, self.reports, input_box=app._snapshot_input)
         owner.activity = activity
         app._active_event = event
         with self._input_lock:
@@ -1202,7 +1249,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                     self._draft, self._saved_draft = self._saved_draft, ""
         self.last = event
         self._count(activity)
-        self.print_reply(event, activity)
+        self.print_reply(event, activity, console=console)
         return event
 
     def _watch(self, event, start, task: Task | None = None, task_console=None):

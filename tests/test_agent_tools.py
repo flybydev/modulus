@@ -59,6 +59,9 @@ def test_every_event_of_a_helper_carries_its_own_id():
     assert ids[None] == {None}          # the lead's own events have none
     assert len(ids["explore"]) == len(ids["search"]) == 1 and ids["explore"] != ids["search"]
     assert all(isinstance(e["helper"], str) for e in events if e.get("depth"))
+    # A helper's own helper says whose it is
+    assert all(e.get("within") == (list(ids["explore"]) if e["step"] == "search" else None)
+               for e in events if e.get("depth"))
 
 
 def test_helpers_running_at_the_same_time_have_different_ids():
@@ -405,7 +408,7 @@ def _lead_with_background_helper(worker_llm, *lead_replies, tools=None):
     return lead, events
 
 
-def test_a_background_helper_reports_its_start_and_its_end_and_nothing_in_between():
+def test_a_background_helper_reports_its_start_and_its_end_and_marks_everything_in_between():
     from modulus.core.resources.agent.helpers import get_helper
     from modulus.core.resources.tool import Function
 
@@ -419,9 +422,12 @@ def test_a_background_helper_reports_its_start_and_its_end_and_nothing_in_betwee
     lead.message("go")
     hid = lead.last_tool_calls[0].result.split()[2]
     mine = [e for e in events if e.get("depth")]
-    assert [e["event"] for e in mine] == ["step", "step_done"]
-    assert all(e["helper"] == hid and e["background"] is True and e["agent"] == "explorer" for e in mine)
-    assert "still_running" not in mine[1] and "error" not in mine[1] and "cost" not in mine[1]
+    assert [e["event"] for e in mine if not e.get("in_background")] == ["step", "step_done"]
+    assert all(e["helper"] == hid and e["agent"] == "explorer" for e in mine)
+    start, *between, end = mine
+    assert start["background"] is True and end["background"] is True and end["answer"] == "found 42"
+    assert "still_running" not in end and "error" not in end and "cost" not in end
+    assert between and all(e["in_background"] is True and "background" not in e for e in between)
 
 
 def test_a_background_helper_that_outlives_its_caller_is_closed_before_the_reply_and_says_nothing_after():

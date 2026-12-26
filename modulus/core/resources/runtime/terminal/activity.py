@@ -41,6 +41,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     without_route,
 )
 from modulus.core.resources.runtime.terminal.state import Running
+from modulus.core.resources.runtime.terminal.views import AgentView
 
 if TYPE_CHECKING:
     from modulus.core.resources.runtime.terminal.task import _TaskConsole
@@ -65,6 +66,22 @@ InputBox = Callable[[], "tuple[str, list[str], *tuple[Any, ...]]"]
 def hint_line(hint: str, mode: str | None) -> Text:
     """The line under the input box: the chat's mode, when its flow declares one, then the keys that apply."""
     return Text.assemble((mode, "bold"), (f" · {hint.strip()}", "dim")) if mode else Text(hint, style="dim")
+
+
+def agents_bar(labels: list[str], shown: int | None, finished: str = "") -> Text:
+    """
+    The entries as `[coding › code]  2: explore`, the one that's `shown` in brackets; `finished` is the agent that
+    is shown but has ended, so isn't an entry any more.
+    """
+    # The text's own style would apply to every part added after it
+    bar = Text.assemble(("  agents (↓ switch): ", "dim"))
+    parts = [(f"{idx + 1}: {label}" if idx else label, idx == shown) for idx, label in enumerate(labels)]
+    if finished:
+        parts.append((f"{finished} · finished", True))
+    for idx, (label, chosen) in enumerate(parts):
+        bar.append("  " if idx else "")
+        bar.append(f"[{label}]" if chosen else label, style=f"bold {ACCENT}" if chosen else "dim")
+    return bar
 
 
 class Activity:
@@ -112,7 +129,8 @@ class Activity:
         # (sent, written, dollars) a resumed run had spent before this request (usage_carried)
         self.carried: tuple[int, int, float] = (0, 0, 0.0)
         self.stopping = False
-        # The agent beside the lead that's shown, chosen with ↓ or in the dashboard; None for the lead's chain
+        # The agent beside the lead that's shown, chosen with ↓ or in the dashboard; None for the lead's chain. It
+        # stays shown once it has finished, until the person moves
         self._selected: Running | None = None
         self.lock = threading.RLock()
         # One spinner for the whole request: it animates by how long ago it was first drawn
@@ -120,13 +138,25 @@ class Activity:
         # The status as last drawn, shown when it can't be drawn afresh (see __rich__)
         self._frame = Text("")
         # Prints collected during on_event while holding self.lock, flushed after releasing it
-        self._pending_emits: list[tuple[Any, ...]] | None = None
+        self._pending_emits: list[tuple[tuple[int, ...], bool, tuple[Any, ...]]] | None = None
+        # Whose event is being handled, and whether only that agent's own view shows what it prints
+        self._printing: Running | None = None
+        self._quiet = False
 
     def _emit(self, *args) -> None:
+        line = (self._printing.path if self._printing is not None else (), self._quiet, args)
         if self._pending_emits is not None:
-            self._pending_emits.append(args)
+            self._pending_emits.append(line)
             return
-        self.console.print(*args)
+        self._put(*line)
+
+    def _put(self, agents: tuple[int, ...], quiet: bool, args: tuple[Any, ...]) -> None:
+        # Only a task's console keeps whose line it is; anywhere else there's just the whole request
+        print_from = getattr(type(self.console), "print_from", None)
+        if print_from is not None:
+            print_from(self.console, agents, *args, quiet=quiet)
+        elif not quiet:
+            self.console.print(*args)
 
     # ---------- what's running, and which of it is shown ----------
 
@@ -160,14 +190,48 @@ class Activity:
             self._selected = chain[0] if chain else None
 
     def cycle_agent(self, delta: int = 1) -> bool:
-        """Show the next of entries(). False when nothing runs beside the lead, so there's nothing to switch to."""
+        """
+        Show the next of entries(), or the whole request again after an agent that has finished. False when nothing
+        runs beside the lead, so there's nothing to switch to.
+        """
         with self.lock:
             entries = self.entries()
-            if len(entries) < 2:
+            shown = self.view_index
+            if self._selected is not None and shown == 0:
+                # It finished, or the lead did and it's the first entry now
                 self._selected = None
+                return True
+            if len(entries) < 2:
                 return False
-            self.select(entries[(self.view_index + delta) % len(entries)][0])
+            self.select(entries[(shown + delta) % len(entries)][0])
             return True
+
+    def view(self) -> AgentView | None:
+        """The chosen agent's own transcript; None for the whole request."""
+        with self.lock:
+            head = self._selected
+            if head is None:
+                return None
+            shown = self.view_index
+            return AgentView(head.id, head.name, head.helper, finished=head.ended is not None,
+                             last=shown == 0 or shown == len(self.entries()) - 1)
+
+    def agents(self) -> list[dict[str, Any]]:
+        """The entries, the lead's chain first, for an attached viewer, which draws its own bar."""
+        with self.lock:
+            entries = self.entries()
+            # With only the lead there's no bar, so what it's doing would be sent for nothing
+            return [{"id": chain[0].id, "name": " › ".join(s.name for s in chain), "helper": chain[0].helper,
+                     "status": self._status(chain[-1]) if len(entries) > 1 else ""} for chain in entries]
+
+    @staticmethod
+    def _status(state: Running) -> str:
+        """What an agent is doing, without the times, so it changes only when that does."""
+        doing = state.tool or ("writing" if state.text else "thinking" if state.think_started is not None else "waiting")
+        return " · ".join(part for part in (
+            state.current_step or state.purpose, doing,
+            f"turn {state.turn}/{state.max_turns}" if state.turn > 1 else "",
+            f"context {tokens(state.context_used)}" if state.context_used else "") if part)
 
     # ---------- printing ----------
 
@@ -205,17 +269,33 @@ class Activity:
             self._print(state.depth + 1, (label, "dim italic"), (" (/thinking to see it)", "dim"))
         state.thinking, state.think_started, state.think_secs = "", None, None
 
+    def _parent(self, e: dict[str, Any]) -> Running | None:
+        """The running step that the one starting with `e` works for: a helper's caller, or the flow step around it."""
+        helper, within = e.get("helper"), e.get("within") or []
+        above = [s for s in reversed(self.running) if s.depth == e.get("depth", 0) - 1]
+        if helper is None:
+            return next((s for s in above if s.helper is None and not s.is_agent
+                         and s.subflow in (None, e.get("flow"))), None)
+        # A step of a flow that a helper runs has that helper's id
+        inside = next((s for s in above if s.helper == helper), None)
+        if inside is not None or within:
+            return inside or next((s for s in above if s.helper == within[-1]), None)
+        return next((s for s in above if s.helper is None and s.is_agent and s.flow == e.get("flow")
+                     and s.name in (e.get("from") or [])), None)
+
     def on_event(self, e: dict[str, Any]) -> None:
-        pending: list[tuple[Any, ...]] = []
+        pending: list[tuple[tuple[int, ...], bool, tuple[Any, ...]]] = []
         status_doing: str | None = None
         with self.lock:
             prev_pending = self._pending_emits
             self._pending_emits = pending
+            self._printing, self._quiet = self._find(e), bool(e.get("in_background"))
             try:
                 handler = getattr(self, "_on_" + str(e.get("event")), None)
                 if handler is not None:
                     handler(e)
-                if self.reports is not None and e.get("event") in ("step", "tool", "tool_done", "step_done"):
+                if self.reports is not None and not self._quiet \
+                        and e.get("event") in ("step", "tool", "tool_done", "step_done"):
                     state = next((s for s in reversed(self.running) if not s.background), None)
                     if state is not None:
                         status_doing = (f"{state.name}: {state.purpose}" if state.tool and state.purpose else
@@ -223,9 +303,9 @@ class Activity:
                                         f"{state.name} is working")
             finally:
                 self._pending_emits = prev_pending
-        if pending:
-            for args in pending:
-                self.console.print(*args)
+                self._printing, self._quiet = None, False
+        for line in pending:
+            self._put(*line)
         if status_doing is not None and self.reports is not None:
             self.reports.status("working", status_doing)
 
@@ -240,20 +320,23 @@ class Activity:
         name = e.get("agent") or e.get("step")
         hidden = not is_agent and not e.get("subflow") and not self.show_steps
         state = Running(e.get("flow"), e.get("step"), name, is_agent, depth, time.monotonic(), hidden=hidden,
-                        subflow=e.get("subflow"), helper=e.get("helper"), background=bool(e.get("background")),
+                        subflow=e.get("subflow"), helper=e.get("helper"),
+                        background=bool(e.get("background") or e.get("in_background")), parent=self._parent(e),
                         # Only for a later round: another helper of the same tool starts on a task of its own
                         current_step=self._current_steps.get((e.get("flow"), e.get("step")), "")
                         if (e.get("round") or 1) > 1 else "")
         self.running.append(state)
+        self._printing = state
         self.steps += 1
         if hidden:
             if depth == 0:
                 self.trail.append([e.get("step") or name, "running"])
             return
-        if self._held_preview is not None and is_agent:
-            held_depth, held = self._held_preview
-            self._print(held_depth, (clip(held, 110), "dim italic"))
-        self._held_preview = None
+        if not self._quiet:
+            if self._held_preview is not None and is_agent:
+                held_depth, held = self._held_preview
+                self._print(held_depth, (clip(held, 110), "dim italic"))
+            self._held_preview = None
         details = []
         if is_agent and e.get("step") != e.get("agent"):
             details.append(f"as {e['step']}")
@@ -309,6 +392,24 @@ class Activity:
         # from this request's own, which are what the chat adds to the session's spending (counted already)
         self.carried = (int(e.get("input_tokens") or 0), int(e.get("output_tokens") or 0), float(e.get("cost") or 0))
 
+    def _reply(self, depth: int, text: str) -> None:
+        self._emit()
+        grid = Table.grid(padding=0)
+        grid.add_column(no_wrap=True)
+        grid.add_column()
+        grid.add_row(Text("• ", style="dim"), Markdown(text, code_theme="ansi_dark"))
+        self._emit(Padding(grid, (0, 0, 0, (depth + 1) * 2)))
+        self._emit()
+
+    def _own_answer(self, state: Running, e: dict[str, Any]) -> None:
+        """The answer an agent beside the lead ended with, for its own view: the whole request says only that it did."""
+        text = str(e.get("answer") or without_route(state.text)).strip()
+        if not text or not state.is_agent or any(state is s for s in self.entries()[0]):
+            return
+        quiet, self._quiet = self._quiet, True
+        self._reply(state.depth, text)
+        self._quiet = quiet
+
     def _on_turn_done(self, e):
         # Every call counts toward the totals, also one whose step isn't on screen
         self.output_tokens += e.get("output_tokens") or 0
@@ -327,13 +428,7 @@ class Activity:
         text = str(e.get("text") or "").strip()
         if text:
             # What the model wrote next to its tool calls: its reasoning, for models that don't think out loud
-            self._emit()
-            grid = Table.grid(padding=0)
-            grid.add_column(no_wrap=True)
-            grid.add_column()
-            grid.add_row(Text("• ", style="dim"), Markdown(text, code_theme="ansi_dark"))
-            self._emit(Padding(grid, (0, 0, 0, (state.depth + 1) * 2)))
-            self._emit()
+            self._reply(state.depth, text)
             state.text = ""
 
     def _on_tool(self, e):
@@ -434,7 +529,9 @@ class Activity:
         depth = state.depth if state else e.get("depth", 0)
         if state is not None:
             self._thoughts(state)
+            self._own_answer(state, e)
             self.running.remove(state)
+            state.ended = time.monotonic()
         if depth == 0:
             for item in reversed(self.trail):
                 if item[0] == e.get("step") and item[1] == "running":
@@ -512,6 +609,10 @@ class Activity:
         line = Text()
         name = clip_cells(state.name, max(self.console.width // 3 - 3, 4))
         line.append(name, style=f"bold {ACCENT if state.is_agent else NODE}")
+        if state.ended is not None:
+            line.append(" finished", style=ACCENT)
+            line.append(f"  {duration(state.ended - state.started)}", style="dim")
+            return line
         about = [state.current_step or state.purpose]
         doing, since = "", None
         if state.tool:
@@ -577,30 +678,25 @@ class Activity:
     def _agents_bar(self) -> Text | None:
         """The lead's chain and the agents beside it: `[coding › code]  2: explore`. None with only the lead."""
         entries = self.entries()
-        if len(entries) < 2:
+        finished = self._finished()
+        if len(entries) < 2 and finished is None:
             return None
-        # The text's own style would apply to every part added after it
-        bar = Text.assemble(("  agents (↓ switch): ", "dim"))
-        shown = self.view_index
-        for idx, chain in enumerate(entries):
-            if idx > 0:
-                bar.append("  ")
-            label = (f"{idx + 1}: " if idx else "") + " › ".join(s.name for s in chain)
-            if idx == shown:
-                bar.append(f"[{label}]", style=f"bold {ACCENT}")
-            else:
-                bar.append(label, style="dim")
-        return bar
+        return agents_bar([" › ".join(s.name for s in chain) for chain in entries],
+                          self.view_index if finished is None else None, finished.name if finished else "")
+
+    def _finished(self) -> Running | None:
+        """The agent that's shown, when it has finished."""
+        return self._selected if self._selected is not None and self._selected.ended is not None else None
 
     def _render_main_content(self) -> list[Any]:
         """Render the main agent (or selected subagent) content pane."""
         entries = self.entries()
-        state = entries[self.view_index][-1] if entries else None
+        state = self._finished() or (entries[self.view_index][-1] if entries else None)
         parts: list[Any] = []
         bar = self._agents_bar()
         if bar is not None:
             parts.append(bar)
-        if state is not None:
+        if state is not None and state.ended is None:
             live_text = without_route(state.text) or (state.thinking if self.show_thinking or not state.text else "")
             tail = [line for line in live_text.strip().splitlines() if line.strip()][-LIVE_LINES:]
             if tail:

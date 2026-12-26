@@ -52,18 +52,21 @@ def test_the_page_keeps_following_the_lead_while_a_background_helper_runs():
     lead = {"flow": "f", "step": "lead"}
     behind = {"flow": "f", "step": "explore", "agent": "explorer", "depth": 1, "helper": "h1", "background": True}
     ahead = {"flow": "f", "step": "explore", "agent": "explorer", "depth": 1, "helper": "h2"}
+    inner = {**behind, "in_background": True}
     events = [{"event": "step", "agent": "code", **lead}, {"event": "step", **behind},
-              {"event": "turn", "turn": 2, "max": 9, **lead}, {"event": "step", **ahead},
+              {"event": "turn", "turn": 2, "max": 9, **lead},
+              {"event": "tool", "name": "look", "arguments": "{}", **inner}, {"event": "step", **ahead},
               {"event": "step_done", **behind}, {"event": "step_done", **ahead}]
-    followed, done = page(f"""
+    followed, done, tools = page(f"""
         const progress = {{ steps: [], current: null }}, followed = [];
         for (const e of {json.dumps(events)}) {{
           trackProgress(progress, e);
           followed.push([progress.current?.step, progress.current?.helper || "", progress.current?.turn || 0]);
         }}
-        return [followed, progress.steps.map(s => !!s.done)];""")
-    assert followed == [["lead", "", 0], ["lead", "", 0], ["lead", "", 2], ["explore", "h2", 0], ["explore", "h2", 0],
-                        ["lead", "", 2]]
+        return [followed, progress.steps.map(s => !!s.done), progress.steps.flatMap(s => s.tools)];""")
+    assert followed == [["lead", "", 0], ["lead", "", 0], ["lead", "", 2], ["lead", "", 2], ["explore", "h2", 0],
+                        ["explore", "h2", 0], ["lead", "", 2]]
+    assert tools == []      # the lead didn't make the background helper's calls
     assert done == [False, True, True]
 
 

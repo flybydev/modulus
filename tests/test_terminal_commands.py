@@ -361,7 +361,7 @@ def test_down_goes_round_the_chain_and_the_agents_beside_it():
                     "[coding › code]  2: explore  3: worker"]
 
 
-def test_the_selection_stays_on_its_agent_until_it_ends_then_goes_back_to_the_chain():
+def test_the_selection_stays_on_its_agent_also_once_it_has_ended_until_down_goes_back_to_the_chain():
     chat, activity = _lead_running()
     explore, worker = _helper("explore", "h1"), _helper("worker", "h2")
     activity.on_event({"event": "step", **explore})
@@ -372,6 +372,9 @@ def test_the_selection_stays_on_its_agent_until_it_ends_then_goes_back_to_the_ch
     activity.on_event({"event": "step_done", **explore})
     assert _bar(activity) == "agents (↓ switch): coding › code  [2: worker]"
     activity.on_event({"event": "step_done", **worker})
+    assert _bar(activity) == "agents (↓ switch): coding › code  [worker · finished]"
+    assert "worker finished" in _render_activity_to_text(activity)
+    chat._feed_key("\x1b[B")
     assert _bar(activity) is None and activity.view_index == 0
     # The next agent beside the lead isn't selected by itself
     activity.on_event({"event": "step", **_helper("review", "h3")})

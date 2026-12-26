@@ -692,6 +692,8 @@ async function streamReply(body, onEvent, signal) {
 
 // Fold progress events into the list the pending message shows
 function trackProgress(progress, e) {
+  // What a background helper does between its start and its end: the page follows the step that started it
+  if (e.in_background) return;
   if (progress.current && e.step === progress.current.step) progress.current.lastAt = Date.now();
   if (e.event === "flow") {
     progress.steps.push({ flowStart: true, flow: e.flow });

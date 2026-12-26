@@ -280,6 +280,23 @@ def test_progress_goes_to_the_trigger_not_the_replies(served, project):
     assert all(e["reply_to"] == {"chat": "c1"} for e in progress)
 
 
+def test_what_a_background_helper_does_isnt_progress_for_the_trigger(served, project, monkeypatch):
+    from modulus.core.resources.flow import Flow
+
+    run = Flow.run
+
+    def with_a_helper(self, *args, on_event=None, **kwargs):
+        on_event({"event": "step", "step": "inner", "helper": "h1", "in_background": True})
+        return run(self, *args, on_event=on_event, **kwargs)
+
+    monkeypatch.setattr(Flow, "run", with_a_helper)
+    _, client = served
+    _post(client, "hi!")
+    _wait_for(lambda: _of(project, "send"))
+    steps = [e["step"] for e in _of(project, "progress")]
+    assert "shout" in steps and "inner" not in steps
+
+
 def test_a_failed_run_is_told_to_the_trigger_and_nothing_is_sent(served, project):
     _, client = served
     _post(client, "boom")

@@ -433,7 +433,8 @@ class Deployment:
                     event.record.data["step"] = event.step
             if watcher:
                 watcher(progress)
-            for sink in sinks:
+            # What a background helper does in between its start and end isn't the conversation's progress
+            for sink in sinks if not progress.get("in_background") else ():
                 self._call_sink(sink, "progress", event.reply_to, progress)
         event.on_event = track
 
