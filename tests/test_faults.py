@@ -21,6 +21,7 @@ from tests.faults import (
     FaultyLLM,
     FaultyNode,
     FaultyTool,
+    assert_quits_within,
     assert_returns_within,
     cancel_after,
 )
@@ -46,6 +47,16 @@ def test_assert_returns_within_reports_thread_stacks_on_hang():
         assert "release.wait" in msg or "wait" in msg
     finally:
         release.set()
+
+
+def test_assert_quits_within_fails_on_a_hang_and_on_an_error():
+    hang = "import threading\nprint('quitting', flush=True)\nthreading.Event().wait()"
+    with pytest.raises(AssertionError, match="Still running"):
+        assert_quits_within(hang, 0.2)
+    with pytest.raises(AssertionError, match="went wrong"):
+        assert_quits_within("print('quitting', flush=True)\nraise SystemExit('went wrong')", 30)
+    with pytest.raises(AssertionError, match="without beginning to quit"):
+        assert_quits_within("pass", 30)
 
 
 def test_cancel_after_sets_event():
@@ -261,9 +272,6 @@ def test_parallel_approval_questions_are_queued_not_lost():
 
 def test_quit_does_not_hang_on_stuck_parallel_tool_thread():
     """Parallel read_only tools run on daemon threads, so cancelling/quitting never hangs exit."""
-    import subprocess
-    import sys
-
     script = """
 import threading
 from modulus.core.resources.agent import Agent, Stopped
@@ -286,8 +294,9 @@ agent = Agent("a", llm, tools={"hang_forever": t_hang, "quick": t_fast})
 agent.cancel = cancel
 
 def trigger_cancel():
-    assert hang_tool.started.wait(timeout=2.0), "hang_forever never started"
-    assert fast_tool.started.wait(timeout=2.0), "quick never started concurrently"
+    assert hang_tool.started.wait(timeout=30.0), "hang_forever never started"
+    assert fast_tool.started.wait(timeout=30.0), "quick never started concurrently"
+    print("quitting", flush=True)
     cancel.set()
 
 threading.Thread(target=trigger_cancel, daemon=True).start()
@@ -298,16 +307,12 @@ except Stopped:
 else:
     raise AssertionError("Expected Stopped when cancel is set")
 """
-    proc = subprocess.run([sys.executable, "-c", script], timeout=5, capture_output=True, text=True)
-    assert proc.returncode == 0, proc.stderr
+    assert_quits_within(script, 5)
 
 
 @pytest.mark.slow
 def test_quit_does_not_hang_on_stuck_parallel_flow_step():
     """Parallel flow steps run on daemon threads, so cancelling/quitting never hangs exit."""
-    import subprocess
-    import sys
-
     script = """
 import threading
 from modulus.core.parser import TomlParser
@@ -333,8 +338,9 @@ flow = Flow(TomlParser().parse_flow_text("par", toml), agents)
 cancel = threading.Event()
 
 def trigger_cancel():
-    assert hang_llm.started.wait(timeout=2.0), "step a never started"
-    assert fast_llm.started.wait(timeout=2.0), "step b never started concurrently"
+    assert hang_llm.started.wait(timeout=30.0), "step a never started"
+    assert fast_llm.started.wait(timeout=30.0), "step b never started concurrently"
+    print("quitting", flush=True)
     cancel.set()
 
 threading.Thread(target=trigger_cancel, daemon=True).start()
@@ -345,8 +351,7 @@ except FlowError as exc:
 else:
     raise AssertionError("Expected FlowError when cancel is set")
 """
-    proc = subprocess.run([sys.executable, "-c", script], timeout=5, capture_output=True, text=True)
-    assert proc.returncode == 0, proc.stderr
+    assert_quits_within(script, 5)
 
 
 def test_condition_function_cache_thread_safe_and_bounded(tmp_path):

@@ -4,6 +4,7 @@
 
 """Fault-injection and bounded-execution helpers for concurrency and property tests."""
 
+import subprocess
 import sys
 import threading
 import time
@@ -185,3 +186,30 @@ def assert_returns_within(fn: Callable[[], T], seconds: float) -> T:
     if "error" in box:
         raise box["error"]
     return box["value"]
+
+
+def assert_quits_within(script: str, seconds: float, setup: float = 120.0) -> None:
+    """
+    Run `script` in its own Python and fail unless it exits cleanly within `seconds` of printing "quitting".
+
+    The script prints that line (flushed) just before it starts to quit. Starting Python and importing Modulus takes
+    many seconds on a busy machine, so what comes before the line has its own, generous limit: `setup`.
+    """
+    with subprocess.Popen(
+        [sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    ) as proc:
+        assert proc.stdout is not None and proc.stderr is not None
+        try:
+            try:
+                line = assert_returns_within(proc.stdout.readline, setup)
+            except AssertionError:
+                proc.kill()
+                raise AssertionError(f"Not ready to quit within {setup:.3f}s: {proc.stderr.read()}") from None
+            try:
+                _, stderr = proc.communicate(timeout=seconds)
+            except subprocess.TimeoutExpired:
+                raise AssertionError(f"Still running {seconds:.3f}s after it began to quit") from None
+            assert proc.returncode == 0, stderr
+            assert line == "quitting\n", f"Exited without beginning to quit: {line!r} {stderr}"
+        finally:
+            proc.kill()

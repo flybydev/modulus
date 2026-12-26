@@ -67,6 +67,9 @@ def rpc(method, params, id=1):
     return json.load(urllib.request.urlopen(request, timeout=60))
 
 def emit(event):
+    # The adapter kills this process once it reads a result, so the run is logged before that
+    if event["type"] == "result":
+        open(log, "a").write(json.dumps(entry) + "\n")
     print(json.dumps(event), flush=True)
 
 emit({"type": "system", "subtype": "init", "model": model, "session_id": session,
@@ -79,7 +82,6 @@ for n, step in enumerate(steps):
     usage = {"input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 100, "output_tokens": 20}
     if "signin" in step:
         emit({"type": "result", "subtype": "success", "is_error": True, "result": "Invalid API key · Please run /login"})
-        open(log, "a").write(json.dumps(entry) + "\n")
         sys.exit(1)
     if "call" in step:
         uses = [{"type": "tool_use", "id": f"u{n}{i}", "name": "mcp__modulus__" + c["name"], "input": c["arguments"]}
@@ -100,7 +102,6 @@ for n, step in enumerate(steps):
                                                "content": [{"type": "text", "text": step["answer"]}], "usage": usage}})
         emit({"type": "result", "subtype": "success", "is_error": False, "result": step["answer"], "total_cost_usd": 0.01,
               "session_id": session})
-open(log, "a").write(json.dumps(entry) + "\n")
 '''
 
 
