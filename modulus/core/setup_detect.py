@@ -6,6 +6,7 @@
 
 import os
 import stat
+import tomllib
 from collections.abc import Callable
 from pathlib import Path
 
@@ -127,7 +128,7 @@ def save_secret(root: Path, provider: str, key: str) -> Path:
 
 def _current_vars(path: Path) -> dict[str, str]:
     try:
-        return {k: str(v) for k, v in tomlkit.parse(path.read_text(encoding="utf-8")).get("vars", {}).items()}
+        return {k: str(v) for k, v in tomllib.loads(path.read_text(encoding="utf-8")).get("vars", {}).items()}
     except (OSError, ValueError):
         return {}
 
@@ -153,7 +154,7 @@ def setup_config(root: Path) -> dict | None:
     """The project's [setup] table (None without one), with its tiers as (name, word, job)."""
     path = root / "modulus.toml"
     try:
-        doc = tomlkit.parse(path.read_text(encoding="utf-8")).unwrap() if path.is_file() else {}
+        doc = tomllib.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
     except Exception:
         return None
     setup = doc.get("setup")

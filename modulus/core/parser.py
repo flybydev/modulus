@@ -4,10 +4,9 @@
 
 import difflib
 import re
+import tomllib
 from collections.abc import Callable
 from typing import Any, TypeVar, cast
-
-from tomlkit import parse
 
 from modulus.core.models import (
     AgentConfig,
@@ -353,7 +352,7 @@ class TomlParser:
         """
         Parse flows/<name>.toml: a [flow] table and [node.<name>] blocks.
         """
-        doc = parse(text).unwrap()
+        doc = tomllib.loads(text)
         settings = doc.get("flow", {})
         if not isinstance(settings, dict):
             raise ValueError(f"[flow] in {path} must be a table")
@@ -405,7 +404,7 @@ class TomlParser:
         """
         Parse deployments/<name>.toml: a [deployment] table and node blocks ([api.x], [flow.x], ...).
         """
-        doc = parse(text).unwrap()
+        doc = tomllib.loads(text)
         settings = doc.get("deployment", {})
         if not isinstance(settings, dict):
             raise ValueError(f"[deployment] in {path} must be a table")
@@ -437,7 +436,7 @@ class TomlParser:
         Parse agents/<name>.toml. Returns {"agent": AgentConfig, "provider": {...}, "llm": {...}, ...}
         (the same shape the build functions take, one dict of blocks per section).
         """
-        doc = parse(text).unwrap()
+        doc = tomllib.loads(text)
         if "agent" not in doc or not isinstance(doc["agent"], dict):
             raise ValueError(f"{path} has no [agent] table")
         results: dict[str, Any] = {"agent": self.parse_agent_block(name, doc["agent"])}
@@ -458,7 +457,7 @@ class TomlParser:
         """
         from modulus.core.resources.llm.prices import PRICE_KEYS
 
-        doc = parse(text).unwrap()
+        doc = tomllib.loads(text)
         known_sections = ("vars", "prices", "setup", "profile", "state", "budget", "packs", "pack_settings",
                           "telemetry")
         for section in doc:

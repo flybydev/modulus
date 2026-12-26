@@ -12,7 +12,7 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from colorama import Fore, Style
 from colorama import init as colorama_init
@@ -23,7 +23,6 @@ from modulus.core.live import LiveDeployment, ReloadError, remove_run_file, runn
 from modulus.core.project import CHAT_TRIGGERS, PROJECT_FILE, load_project, relative_path
 from modulus.core.resources.attachments import ImageError, load_image, with_images
 from modulus.core.resources.deployment import Deployment
-from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
 from modulus.core.sessions import (
     SESSIONS as SESSIONS,
 )
@@ -49,6 +48,9 @@ from modulus.core.sessions import (
 from modulus.core.sessions import (
     rename_session as rename_session,
 )
+
+if TYPE_CHECKING:
+    from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
 
 colorama_init()
 
@@ -150,6 +152,8 @@ class Runner:
             return result
 
         if wanted:
+            # Imported here: a terminal chat serves nothing over HTTP, and starts faster without the web stack
+            from modulus.core.resources.runtime.fastapi_runtime import FastAPIServer
             run_file = write_run_file(Path("."), name, wanted[0])
             for port in wanted:
                 # Every server shares the hub, so the chat page on any port reaches every deployment

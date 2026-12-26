@@ -146,7 +146,7 @@ def verify_llm(resources, config) -> Iterator[str]:
                    f"[provider.{resource.provider}] block{one_of(config.get('provider', {}))}")
             continue
         backend = BACKENDS.get(provider.type)
-        if backend is not None and backend.llm is None:
+        if backend is not None and backend.llm_name is None:
             yield (f"LLM '{resource_name}' uses provider '{resource.provider}', "
                    f"but type '{provider.type}' does not support llms")
 
@@ -161,7 +161,7 @@ def verify_embedding(resources, config) -> Iterator[str]:
                    f"[provider.{resource.provider}] block{one_of(config.get('provider', {}))}")
             continue
         backend = BACKENDS.get(provider.type)
-        if backend is not None and backend.embedding is None:
+        if backend is not None and backend.embedding_name is None:
             yield (f"Embedding '{resource_name}' uses provider '{resource.provider}', "
                    f"but type '{provider.type}' does not support embeddings")
 

@@ -30,6 +30,7 @@ from modulus.core.nodes import PROJECT_NODES_DIR
 from modulus.core.process import is_pid_alive as _alive
 from modulus.core.project import load_project, relative_path
 from modulus.core.resources.deployment import Deployment, SessionLocks
+from modulus.core.resources.registry import MissingSDK
 from modulus.core.state import open_state
 
 RUN_DIR = Path(".modulus") / "run"
@@ -182,7 +183,10 @@ class LiveDeployment:
         if pull and self.pull is not None and not self.pull(project, project.flow_agents(flow_names)):
             raise ReloadError(["Some Ollama models couldn't be pulled (see the modulus run output)"])
 
-        flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
+        try:
+            flows, _, memories = build_flows(project, flow_names, self.deployment.memories if self.deployment else None)
+        except MissingSDK as e:
+            raise ReloadError([str(e)]) from e
         self._next_fingerprints = _fingerprint(self.root, paths)
         settings.use_profile(self.profile)
         return Deployment(config, flows, memories, root=self.root, lock=self.lock, runs=self.runs,  # type: ignore[arg-type]  # SessionLocks

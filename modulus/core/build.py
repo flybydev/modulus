@@ -21,7 +21,7 @@ from modulus.core.resources.agent.structured import load_schema
 from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.llm import LLM
 from modulus.core.resources.llm.prices import price_for
-from modulus.core.resources.memory import LocalConversationMemory, LocalMemory, Memory, NotesMemory
+from modulus.core.resources.memory import LocalConversationMemory, Memory, NotesMemory
 from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool, notes_tools
 from modulus.core.resources.provider import Provider
 from modulus.core.resources.registry import get_backend
@@ -221,6 +221,8 @@ def build_memories(config_data: dict[str, Any], embeddings: dict[str, EmbeddingM
             embedder = embeddings.get(memory_config.embedding or "")
             if embedder is None:
                 raise ValueError(f"Memory '{name}' needs an `embedding` that names an [embedding.<name>] block")
+            # Imported here: it needs numpy, which most projects' agents don't
+            from modulus.core.resources.memory import LocalMemory
             memories[name] = LocalMemory(
                 name, embedder,
                 path=memory_path(memory_config, agent),
@@ -241,7 +243,10 @@ def sync_memory_sources(config_data: dict[str, Any], memories: dict[str, Memory]
     for name, memory_config in config_data.get("memory", {}).items():
         sources = memory_config.params.get("sources")
         memory = memories.get(name)
-        if not sources or not isinstance(memory, LocalMemory):
+        if not sources:
+            continue
+        from modulus.core.resources.memory import LocalMemory
+        if not isinstance(memory, LocalMemory):
             continue
         stats = memory.sync_sources([str(s) for s in sources])
         print(f"[modulus] memory {agent + '/' if agent else ''}{name}: {stats['files']} source file(s), {stats['updated']} indexed "

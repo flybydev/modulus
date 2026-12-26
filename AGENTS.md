@@ -41,7 +41,9 @@ applications built from the features below, and the best worked example of them.
    `cli/commands/verify.py`). `modulus verify`, `modulus run`, the editor's issues badge and Modulus
    Flow all use it.
 3. **Build.** `core/build.py` turns configs into runtime objects. `registry.py` maps a provider
-   `type` to its Provider, LLM and EmbeddingModel classes.
+   `type` to its Provider, LLM and EmbeddingModel classes, by name: importing them imports the
+   provider's SDK, so that waits until one is built (`core/lazy.py`; `tests/test_startup.py` checks
+   that starting Modulus loads no SDK, web stack or numpy).
 4. **Serve.** A flow with triggers is served: `Project.flow_service` (`core/project.py`) turns its
    triggers into an internal service config (one copy of the flow per trigger, without the
    triggers), `core/live.py` keeps it running and reloads it in place (`modulus apply`, the editor's

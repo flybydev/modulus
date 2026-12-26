@@ -20,8 +20,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tomlkit.exceptions import ParseError
-
 from modulus.core.models import DeploymentConfig, FlowConfig, VarsConfig
 from modulus.core.parser import NAME_PATTERN, TomlParser
 
@@ -221,7 +219,7 @@ def load_project(root: str | Path = ".", overrides: dict[tuple[str, str], str | 
         where = relative_path(kind, name)
         try:
             parse(text, where)
-        except (ValueError, ParseError) as e:
+        except ValueError as e:
             if strict:
                 raise ValueError(f"{where}: {e}") from e
             project.errors[where] = str(e)
@@ -406,7 +404,7 @@ def _load_packs(root: Path, project: Project, parser: TomlParser, strict: bool) 
             text = (pack_dir / KIND_DIRS["agent"] / f"{bare}.toml").read_text(encoding="utf-8")
             try:
                 blocks = parser.parse_agent_text(full_name, text, where)
-            except (ValueError, ParseError) as e:
+            except ValueError as e:
                 if strict:
                     raise ValueError(f"{where}: {e}") from e
                 project.errors[where] = str(e)
@@ -420,7 +418,7 @@ def _load_packs(root: Path, project: Project, parser: TomlParser, strict: bool) 
             text = (pack_dir / KIND_DIRS["flow"] / f"{bare}.toml").read_text(encoding="utf-8")
             try:
                 flow = parser.parse_flow_text(full_name, text, where)
-            except (ValueError, ParseError) as e:
+            except ValueError as e:
                 if strict:
                     raise ValueError(f"{where}: {e}") from e
                 project.errors[where] = str(e)

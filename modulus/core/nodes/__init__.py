@@ -48,13 +48,11 @@ import json
 import os
 import re
 import threading
+import tomllib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-
-from tomlkit import parse
-from tomlkit.exceptions import ParseError
 
 from modulus.core.nodes.text import TemplateError, check_template, lookup_in, render
 
@@ -381,8 +379,8 @@ def read_manifest(folder: Path, builtin: bool = False) -> NodeType:
     if not path.is_file():
         raise ValueError(f"no {MANIFEST}")
     try:
-        doc = parse(path.read_text(encoding="utf-8")).unwrap()
-    except ParseError as e:
+        doc = tomllib.loads(path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as e:
         raise ValueError(str(e)) from e
     node = doc.get("node")
     if not isinstance(node, dict):
