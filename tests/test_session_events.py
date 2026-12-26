@@ -102,6 +102,8 @@ def test_events_streams_json_lines_until_the_session_ends():
             _wait_attached(session.bus)
             session.bus.publish({"type": "event", "task": 1, "event": {"event": "tool", "name": "run_command"}})
             session.bus.publish({"type": "question", **APPROVAL})
+            session.bus.publish({"type": "event", "task": 1, "event": {
+                "event": "tool", "name": "run_command", "purpose": "Run the tests"}})
             session.bus.stop()
 
         threading.Thread(target=drive, daemon=True).start()
@@ -115,6 +117,7 @@ def test_events_streams_json_lines_until_the_session_ends():
     assert "transcript" not in first and "transcripts" not in first
     assert lines[1] == {"type": "event", "task": 1, "event": {"event": "tool", "name": "run_command"}}
     assert lines[2]["type"] == "question" and lines[2]["kind"] == "approval"
+    assert lines[3]["event"] == {"event": "tool", "name": "run_command", "purpose": "Run the tests"}
     assert lines[-1]["type"] == "closed"
 
 

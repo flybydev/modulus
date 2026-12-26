@@ -316,9 +316,14 @@ class Activity:
         if not purpose:
             self._print(depth + 1, ("⏺ ", TOOL), (name, "bold"), ("(", "dim"), (args, ""), (")", "dim"))
             return
-        # The call itself after it, dim: its arguments only in what's left of the line
-        room -= cell_len(purpose) + 9
-        args = short_args(e.get("arguments", ""), room) if room >= 12 else ""
+        # One line, with the call itself after the purpose, dim: a long purpose gives way to the tool's name, and the
+        # arguments get only what's left
+        line = self.console.width - (depth + 1) * 2 - 2
+        name = clip_cells(name, max(line // 2 - 2, 1))
+        purpose = clip_cells(purpose, max(line - cell_len(name) - 2, 1))
+        room = line - cell_len(purpose) - cell_len(name) - 4
+        # short_args may add ", …" to the width it's given
+        args = clip_cells(short_args(e.get("arguments", ""), room - 3), room) if room >= 15 else ""
         self._print(depth + 1, ("⏺ ", TOOL), (purpose, ""), (f"  {name}" + (f"({args})" if args else ""), "dim"))
 
     def _on_tool_done(self, e):

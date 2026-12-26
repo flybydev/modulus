@@ -705,6 +705,35 @@ def test_the_mode_commands_set_the_mode_the_ladder_reads(command, approvals_chat
     assert settings.var("CODE_APPROVALS") is None
 
 
+def test_a_mode_set_while_a_request_runs_decides_its_next_action(approvals_chat, repo, classifier):
+    import threading
+
+    model, person = classifier(says("allow")), Person("no")
+    approvals_chat.say("/permissions mode ask")
+
+    def act(n: int) -> str:
+        return shell._approve(f"touch {n}.txt") or "went ahead"    # through permit
+
+    def person_sets(value: str) -> str:
+        # From the chat's thread, as typing it there does
+        typed = threading.Thread(target=approvals_chat.say, args=(f"/permissions mode {value}",))
+        typed.start()
+        typed.join(10)
+        return "set"
+    agent = Agent("a", ScriptedLLM(
+        tool_call("act", n=1), tool_call("person_sets", value="allow"), tool_call("act", n=2),
+        tool_call("person_sets", value="auto"), tool_call("act", n=3),
+        tool_call("person_sets", value="ask"), tool_call("act", n=4), "done"),
+        tools={"act": Function("act", act), "person_sets": Function("person_sets", person_sets)}, max_iter=10)
+    with asking(person):
+        assert agent.message("touch some files") == "done"
+    results = [call.result for call in agent.last_tool_calls if call.name == "act"]
+    assert ["declined" in r for r in results] == [True, False, False, True]
+    # Asked in ask mode only, and the classifier in auto only
+    assert ["touch 1.txt" in person.asked[0][0], "touch 4.txt" in person.asked[1][0]] == [True, True]
+    assert len(person.asked) == 2 and len(model.asked) == 1
+
+
 @pytest.mark.parametrize("command", ["/permissions", "/permissions mode", "/approvals"])
 def test_a_mode_command_alone_shows_the_mode_and_what_each_does(command, approvals_chat):
     settings.set_var("CODE_APPROVALS", "allow")

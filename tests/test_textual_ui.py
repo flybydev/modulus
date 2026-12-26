@@ -232,6 +232,92 @@ def test_shift_tab_works_while_an_approval_waits_and_doesnt_answer_it():
     _run_with_timeout(_run)
 
 
+def test_shift_tab_in_a_question_keeps_the_answer_being_typed():
+    from modulus.core import settings
+
+    async def _run():
+        chat = _approvals_chat()
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.05)
+            answer: list[str] = []
+            asking = threading.Thread(target=lambda: answer.append(
+                chat._make_task_asker(chat.tasks.current)("Which one?", None)), daemon=True)
+            asking.start()
+            for _ in range(100):
+                if app._pending_question is not None:
+                    break
+                await pilot.pause(0.05)
+            await pilot.press("o", "n", "shift+tab", "e")
+            await pilot.pause(0.05)
+            assert settings.var("CODE_APPROVALS") == "allow" and answer == []
+            assert "Which one?" in _export_screen_text(app)
+            await pilot.press("enter")
+            await asyncio.to_thread(asking.join, 5)
+            assert answer == ["one"]
+
+    _run_with_timeout(_run)
+
+
+def test_shift_tab_in_the_dashboard_changes_nothing():
+    from modulus.core import settings
+
+    async def _run():
+        chat = _approvals_chat()
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause(0.05)
+            await pilot.press("h", "e", "y")
+            before = _transcript(app)
+            app.open_dashboard()
+            await pilot.pause(0.1)
+            assert isinstance(app.screen, DashboardScreen)
+            await pilot.press("shift+tab")
+            await pilot.pause(0.05)
+            assert isinstance(app.screen, DashboardScreen) and settings.all_vars() == {}
+            await pilot.press("escape")
+            await pilot.pause(0.1)
+            assert not isinstance(app.screen, DashboardScreen)
+            assert chat._draft == "hey" and _transcript(app) == before
+            # Back in the chat it cycles again
+            await pilot.press("shift+tab")
+            assert settings.var("CODE_APPROVALS") == "allow"
+
+    _run_with_timeout(_run)
+
+
+def test_the_mode_command_typed_while_a_request_runs_is_not_queued():
+    from modulus.core import settings
+
+    async def _run():
+        chat = _approvals_chat()
+        started, go_on, done = threading.Event(), threading.Event(), threading.Event()
+
+        def request(task, _text):
+            task.activity = Activity(chat.console)
+            started.set()
+            go_on.wait(10)
+            task.activity = None
+            done.set()
+
+        chat.run_request = request  # type: ignore[method-assign]
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            try:
+                await pilot.pause(0.05)
+                await pilot.press("g", "o", "enter")
+                assert await asyncio.to_thread(started.wait, 5)
+                await pilot.press(*"/permissions mode ask", "enter")
+                await pilot.pause(0.1)
+                assert settings.var("CODE_APPROVALS") == "ask" and not chat._queued and not done.is_set()
+                assert "ask mode · enter queues message" in _export_screen_text(app)
+            finally:
+                go_on.set()
+            assert await asyncio.to_thread(done.wait, 5)
+
+    _run_with_timeout(_run)
+
+
 def test_a_flow_without_a_mode_shows_none_and_shift_tab_does_nothing():
     from modulus.core import settings
 

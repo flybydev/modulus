@@ -89,7 +89,8 @@ def with_purpose(spec: ToolSpec) -> ToolSpec:
         return spec
     properties = {**(spec.parameters.get("properties") or {}),
                   PURPOSE: {"type": "string", "description": PURPOSE_DESCRIPTION}}
-    return ToolSpec(spec.name, spec.description, {**spec.parameters, "properties": properties})
+    # A tool that takes nothing may have no schema at all ({}), and providers refuse one that isn't an object's
+    return ToolSpec(spec.name, spec.description, {"type": "object", **spec.parameters, "properties": properties})
 
 
 def split_purpose(arguments: dict[str, Any] | None, spec: ToolSpec | None) -> tuple[dict[str, Any] | None, str | None]:

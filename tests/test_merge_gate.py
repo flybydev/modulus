@@ -503,6 +503,69 @@ def test_an_answer_that_only_claims_a_hand_over_hands_nothing_over(gated, repo, 
     assert agents["code_quick"].llm.messages == []
 
 
+@pytest.mark.parametrize("call", [
+    tool_call("hand_over", what=" . "), tool_call("hand_over", what="x" * 301), tool_call("hand_over"),
+    tool_call("hand_over", what="run the tests", then="commit")])
+def test_a_hand_over_that_fails_before_it_asks_hands_nothing_over(gated, repo, call):
+    script, agents = gated
+    flow = script(code_ask=[call, "From reading: it subtracts"], code_quick=["should not run"])
+    asked = []
+    with asking(lambda q, c: asked.append(q) or "yes"):
+        result = flow.run("@ask do the tests pass?", session_id="s")
+    assert asked == [] and _steps(result) == ["rules", "route", "ask"]
+    assert agents["code_ask"].llm.messages[1][-1].tool_results[0].is_error
+    assert agents["code_quick"].llm.messages == [] and _flow_branches(repo) == []
+
+
+def test_a_hand_over_whose_question_breaks_hands_nothing_over(gated, repo):
+    script, agents = gated
+
+    def broken(question, choices):
+        raise RuntimeError("the terminal went away")
+    flow = script(code_ask=[HAND_OVER, "From reading: it subtracts"], code_quick=["should not run"])
+    with asking(broken):
+        result = flow.run("@ask do the tests pass?", session_id="s")
+    assert result.output == "From reading: it subtracts" and _steps(result) == ["rules", "route", "ask"]
+    assert agents["code_quick"].llm.messages == [] and _flow_branches(repo) == []
+
+
+def test_after_a_refused_hand_over_a_question_still_changes_nothing(gated, repo, monkeypatch):
+    script, agents = gated
+    monkeypatch.setenv("CODE_APPROVALS", "allow")
+    flow = script(code_ask=[HAND_OVER, tool_call("run_command", command="touch made.txt"),
+                            tool_call("run_command", command="python -m pytest -q"),
+                            tool_call("write_file", path="made.txt", content="x"),
+                            tool_call("run_command", command="git log --oneline -1"), "Done"],
+                  code_quick=["should not run"])
+    asked = []
+    with asking(lambda q, c: asked.append(q) or "no"):
+        result = flow.run("@ask do the tests pass?", session_id="s")
+    calls = [c for step in result.trace for c in step.get("tool_calls") or []]
+    assert [c["is_error"] for c in calls] == [True, True, True, True, False] and len(asked) == 1
+    assert _git(repo, "status", "--porcelain") == "" and _steps(result) == ["rules", "route", "ask"]
+    assert agents["code_quick"].llm.messages == []
+
+
+def test_print_mode_declines_a_hand_over_and_names_quick(gated, repo, monkeypatch, capsys):
+    import importlib
+
+    from modulus.core.resources.llm.gemini_llm import GeminiLLM
+
+    calls = []
+
+    def chat(self, messages, *args, **kwargs):
+        calls.append(messages)
+        return HAND_OVER if len(calls) == 1 else LLMResponse(text=messages[-1].tool_results[0].content)
+    monkeypatch.setattr(GeminiLLM, "chat", chat)
+    before = _git(repo, "rev-parse", "HEAD")
+    headless_flow = importlib.import_module("modulus.cli.commands.run").headless_flow
+    capsys.readouterr()
+    assert headless_flow("code", "@ask do the tests pass?", "s1", "json", None)
+    result = json.loads(capsys.readouterr().out)
+    assert "not handed over: no one can say yes to it here" in result["response"] and "@quick" in result["response"]
+    assert len(calls) == 2 and _git(repo, "rev-parse", "HEAD") == before and _flow_branches(repo) == []
+
+
 def test_a_hand_over_survives_a_stop_before_quick_starts(gated, repo, tmp_path):
     script, agents = gated
     record = RunStore(tmp_path / "runs", "code").create("r1", "chat", "@ask do the tests pass?", "s")

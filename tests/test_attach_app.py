@@ -111,6 +111,43 @@ def test_question_on_another_task_shows_only_after_switching():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("read_only", [False, True])
+def test_shift_tab_only_switches_task(read_only: bool):
+    from modulus.core import settings
+
+    snap = _snap([{"id": "q1", "task_id": 1, "question": "Pick one", "choices": None}])
+    snap["tasks"].append({"id": 2, "status": "running", "title": "other"})
+    conn = FakeConn(snap)
+
+    async def run():
+        app = AttachApp(conn, read_only=read_only)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.press("shift+tab")
+            await _settle(pilot)
+            assert app.focus_task == 2 and "Pick one" not in _screen(app)
+            await pilot.press("shift+tab")
+            await _settle(pilot)
+            assert app.focus_task == 1 and "Pick one" in _screen(app)
+            assert conn.inputs == [] and conn.answers == [] and settings.all_vars() == {}
+
+    asyncio.run(run())
+
+
+def test_the_view_takes_tool_events_with_and_without_a_purpose():
+    conn = FakeConn(_snap())
+
+    async def run():
+        app = AttachApp(conn, read_only=False)
+        async with app.run_test(size=(100, 30)) as pilot:
+            for purpose in ({"purpose": "Find the parser"}, {}):
+                conn.inbox.put({"type": "event", "task": 1, "event": {"event": "tool", "name": "look", **purpose}})
+            conn.inbox.put({"type": "line", "task": 1, "ansi": "still here"})
+            await pilot.pause(0.4)
+            assert "still here" in _screen(app)
+
+    asyncio.run(run())
+
+
 def test_read_only_view_ignores_typing():
     conn = FakeConn(_snap([{"id": "q1", "task_id": 1, "question": "Pick one", "choices": ["a"]}]))
 

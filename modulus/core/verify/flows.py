@@ -20,7 +20,31 @@ from modulus.core.verify.agents import verify_agent_file, verify_agent_tools, ve
 from modulus.core.verify.resources import function_problem, one_of, positive_number, unresolved
 
 
-def verify_condition(condition, where: str, step) -> Iterator[str]:
+def _calls_tool(blocks, tool: str) -> tuple[bool, list[str]]:
+    """Whether an agent's model can call a tool by this name, and the names it's known to have (not an MCP server's)."""
+    from modulus.core.resources.mcp import tool_name
+
+    agent = blocks["agent"]
+    names, servers = [], []
+    for name in agent.tools:
+        block = blocks.get("tool", {}).get(name)
+        if block is None:
+            names.append(name)      # verify_agent says it's missing
+        elif block.type == "notes":
+            names += ["read_note", "save_note", "delete_note"]
+        elif block.type == "mcp" and isinstance(block.params.get("tools"), list):
+            names += [tool_name(name, str(t)) for t in block.params["tools"]]
+        elif block.type == "mcp":
+            # Which tools the server has is known only once it runs
+            servers.append(tool_name(name, ""))
+        else:
+            names.append(name)
+    names += ["load_tools"] if agent.params.get("deferred_tools") else []
+    names += ["load_skill"] if agent.params.get("skills") else []
+    return tool in names or any(tool.startswith(s) for s in servers), names
+
+
+def verify_condition(condition, where: str, step, project: Project) -> Iterator[str]:
     if condition.regex:
         try:
             re.compile(condition.regex)
@@ -38,6 +62,11 @@ def verify_condition(condition, where: str, step) -> Iterator[str]:
             yield f"{where}: 'function' {problem}"
     if condition.tool is not None and not step.is_agent:
         yield f"{where} tests for a call to tool '{condition.tool}', but only an agent node calls tools"
+    elif condition.tool is not None and "agent" in project.agents.get(step.agent, {}):
+        known, names = _calls_tool(project.agents[step.agent], condition.tool)
+        if not known:
+            yield (f"{where} tests for a call to tool '{condition.tool}', which agent '{step.agent}' doesn't have: "
+                   f"add it to the agent's tools{one_of(names)}")
 
 
 def flow_path(start: str, target: str, project: Project, seen=None) -> list[str]:
@@ -193,7 +222,7 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
                 yield f"{where} leads to '{edge.to}' twice; combine the conditions, or use one edge"
             targets.add(edge.to)
             if edge.condition is not None:
-                yield from verify_condition(edge.condition, f"{where} edge to '{edge.to}'", step)
+                yield from verify_condition(edge.condition, f"{where} edge to '{edge.to}'", step, project)
         if any(e.otherwise for e in step.next) and not any(e.conditional for e in step.next):
             yield f"{where} has an 'else' edge but no conditional ('if') edges for it to be the alternative to"
         labels = set()
@@ -207,7 +236,7 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
                 yield (f"{where} route '{route.label}' leads to node '{route.to}', which doesn't exist: add a "
                        f"[node.{route.to}] block, or lead to \"@exit\" to end the flow{one_of(flow.steps)}")
             if route.condition is not None:
-                yield from verify_condition(route.condition, f"{where} route '{route.label}'", step)
+                yield from verify_condition(route.condition, f"{where} route '{route.label}'", step, project)
             if not step.is_agent and route.when and route.condition is None:
                 yield (f"{where} route '{route.label}' is chosen by 'when', but a {step.type} node has no agent "
                        f"to choose: give it a condition (if, contains or regex)")

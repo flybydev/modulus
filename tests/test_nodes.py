@@ -183,6 +183,10 @@ def test_bad_edges_and_settings_are_parse_errors(text, message):
      "isn't a number"),
     ('[node.a]\ntype = "template"\ntemplate = "x"\nnext = [{ to = "b", if = { tool = "t" } }]\n[node.b]\nagent = "x"',
      "only an agent node calls tools"),
+    ('[node.a]\nagent = "x"\nnext = [{ to = "b", if = { tool = "hand_ovr" } }]\n[node.b]\nagent = "x"',
+     "Node 'a' edge to 'b' tests for a call to tool 'hand_ovr', which agent 'x' doesn't have"),
+    ('[node.a]\nagent = "x"\nroutes = [{ label = "l", to = "@exit", if = { tool = "t", not = true } }, '
+     '{ label = "m", to = "@exit" }]', "route 'l' tests for a call to tool 't', which agent 'x' doesn't have"),
     ('[node.a]\nagent = "x"\non_error = "nope"', "sends errors to node 'nope'"),
     ('[node.a]\ntype = "template"\nnext = ["b"]\n[node.b]\nagent = "x"', "needs 'template'"),
     ('[node.a]\ntype = "template"\ntemplate = "{nope}"', "unknown placeholder"),
@@ -195,6 +199,46 @@ def test_verify_new_flow_problems(tmp_path, monkeypatch, flow, message):
     monkeypatch.chdir(tmp_path)
     problems = project_problems(tmp_path, {"agents/x.toml": AGENT, "flows/f.toml": flow})
     assert any(message in p for p in problems), problems
+
+
+@pytest.mark.parametrize("tool, known", [
+    ("approve", True), ("unlisted", False), ("load_tools", True), ("load_skill", True),
+    # A notes or mcp block is a set of tools: its own name isn't one of them
+    ("read_note", True), ("save_note", True), ("delete_note", True), ("notes", False),
+    ("my-server_anything", True), ("my-server", False), ("docs_find", True), ("docs_delete", False),
+])
+def test_verify_knows_the_names_an_agents_tools_are_called_by(tmp_path, monkeypatch, tool, known):
+    monkeypatch.chdir(tmp_path)
+    agent = AGENT.replace('llm = "m"', '''llm = "m"
+tools = ["approve", "notes", "my-server", "docs"]
+deferred_tools = ["approve"]
+skills = "all"
+memory = ["notebook"]''') + '''
+[memory.notebook]
+type = "notes"
+[tool.approve]
+type = "function"
+function = "functions/f.approve"
+[tool.unlisted]
+type = "function"
+function = "functions/f.approve"
+[tool.notes]
+type = "notes"
+memory = "notebook"
+[tool.my-server]
+type = "mcp"
+command = "server"
+[tool.docs]
+type = "mcp"
+command = "server"
+tools = ["find"]
+'''
+    problems = project_problems(tmp_path, {
+        "agents/x.toml": agent, "functions/f.py": "def approve():\n    return 'ok'\n",
+        "flows/f.toml": f'[node.a]\nagent = "x"\nnext = [{{ to = "b", if = {{ tool = "{tool}" }} }}]\n'
+                        '[node.b]\nagent = "x"\n'})
+    assert [p for p in problems if "tests for a call" not in p] == []
+    assert (problems == []) is known, problems
 
 
 # ----------------------------

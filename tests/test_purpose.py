@@ -30,7 +30,15 @@ from modulus.core.resources.llm.vllm_llm import VLLMLLM
 from modulus.core.resources.mcp import MCPTool
 from modulus.core.resources.memory.conversation import LocalConversationMemory
 from modulus.core.resources.runtime.terminal import Activity, activity
-from modulus.core.resources.tool import PURPOSE_CHARS, Function, ToolSpec, split_purpose, with_purpose
+from modulus.core.resources.tool import (
+    PURPOSE_CHARS,
+    Function,
+    Tool,
+    ToolSpec,
+    split_purpose,
+    validate_arguments,
+    with_purpose,
+)
 from tests.fakes import ScriptedLLM, tool_call
 
 WHY = "See what the last commit changed"
@@ -324,6 +332,60 @@ def test_each_backend_offers_the_purpose_and_runs_the_tool_without_it(backend, p
     assert len(requests) == 2
 
 
+PATH = {"path": {"type": "string", "description": "The file"}}
+# A tool's own parameters, and the arguments of a call to it
+SCHEMAS = {
+    "normal": ({"type": "object", "properties": PATH, "required": ["path"]}, {"path": "a.py"}),
+    "closed": ({"type": "object", "properties": PATH, "required": ["path"], "additionalProperties": False},
+               {"path": "a.py"}),
+    "empty": ({}, {}),
+}
+
+
+class Raw(Tool):
+    """A tool with exactly the parameters it's given, which checks its arguments against them."""
+
+    def __init__(self, parameters):
+        super().__init__("look")
+        self.parameters = parameters
+        self.ran = []
+
+    def spec(self):
+        return ToolSpec(self.name, "Look", self.parameters)
+
+    def run(self, arguments):
+        self.ran.append(validate_arguments(arguments, self.parameters))
+        return "looked"
+
+
+def check_offered(sent, own):
+    """What a backend was sent for a tool: a valid object schema with the tool's own parameters and `purpose`."""
+    assert sent["type"] == "object"
+    assert set(sent["properties"]) == {*own.get("properties", {}), "purpose"}
+    assert sent["properties"]["purpose"]["type"] == "string"
+    assert sent.get("required", []) == own.get("required", [])
+    assert sent.get("additionalProperties") == own.get("additionalProperties")
+    # Nothing at the top that Gemini's subset of JSON Schema doesn't have
+    assert set(sent) <= {"type", "properties", "required", "additionalProperties"}
+
+
+@pytest.mark.parametrize("purpose", [WHY, None])
+@pytest.mark.parametrize("kind", SCHEMAS)
+@pytest.mark.parametrize("backend", [_openai, _anthropic, _gemini, _ollama, _vllm])
+def test_each_backend_gets_a_valid_schema_whatever_the_tools_own(backend, kind, purpose):
+    own, arguments = SCHEMAS[kind]
+    before = json.dumps(own)
+    requests, tool = [], Raw(own)
+    llm, schema = backend(requests, {**arguments, **({"purpose": purpose} if purpose else {})})
+    agent, events = run(Whole(llm), {"look": tool})
+    check_offered(schema(requests[0]), own)
+    if backend is _openai:
+        # Strict mode would need every property in `required`
+        assert requests[0]["tools"][0]["strict"] is False
+    assert tool.ran == [arguments] and agent.last_tool_calls[0].result == "looked"
+    assert tool_events(events)[0].get("purpose") == purpose and json.dumps(own) == before
+
+
 # ---------- the terminal chat ----------
 
 class Screen:
@@ -378,6 +440,32 @@ def test_a_narrow_screen_keeps_the_purpose_and_the_name_on_one_line(monkeypatch)
     assert screen.printed().rstrip() == f"  ⏺ {WHY}  run_command"
 
 
+@pytest.mark.parametrize("name", ["run_command", "server_" + "t" * 57])
+@pytest.mark.parametrize("why", ["Check that the merge " * 5 + "holds together", "マージの結果を確認" * 13])
+@pytest.mark.parametrize("depth", [0, 1, 3])
+@pytest.mark.parametrize("width", [20, 40, 80])
+def test_a_long_purpose_is_cut_to_one_line_at_every_depth(monkeypatch, width, depth, why, name):
+    screen = Screen(monkeypatch, width=width)
+    screen.event("step", step="nested", agent="helper", depth=depth)
+    screen.printed()
+    for arguments in (GIT_SHOW, '{"task": "' + "確認" * 40 + '", "n": 1}'):
+        screen.event("tool", step="nested", name=name, arguments=arguments, purpose=why)
+        [line] = screen.printed().splitlines()
+        line = line.rstrip()
+        indent = " " * ((depth + 1) * 2)
+        assert cell_len(line) <= width and line.startswith(f"{indent}⏺ {why[:2]}") and "…" in line
+        assert f"  {name[:3]}"[:4] in line[len(indent) + 2:]
+
+
+@pytest.mark.parametrize("width", [40, 80])
+def test_wide_arguments_after_a_purpose_stay_on_its_line(monkeypatch, width):
+    screen = Screen(monkeypatch, width=width)
+    screen.printed()
+    screen.event("tool", name="look", arguments='{"task": "' + "確認" * 40 + '", "n": 1}', purpose="Check it")
+    [line] = screen.printed().splitlines()
+    assert cell_len(line.rstrip()) <= width and line.startswith("  ⏺ Check it  look(") and line.rstrip().endswith(")")
+
+
 def test_the_name_after_the_purpose_is_dim(monkeypatch):
     screen = Screen(monkeypatch)
     out = io.StringIO()
@@ -429,6 +517,50 @@ def test_the_step_in_progress_shows_until_the_plan_moves_on(monkeypatch):
     assert screen.status()[0].startswith("code · Check the merge result")
     screen.event("current_step", text="")
     assert screen.status()[0] == "code is waiting for its model  0s"
+
+
+def test_a_request_shows_nothing_of_the_one_before_it():
+    import asyncio
+
+    from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+    from tests.test_session_bus import _wait_for, make_chat
+    from tests.tui_helpers import _render_activity_to_text
+
+    chat, shown, doing, published = make_chat(), [], [], []
+
+    def push(node, text, session_id=None, on_event=None, cancel=None):
+        where = {"flow": "code", "step": "lead", "depth": 0}
+        first = text == "first"
+        on_event({"event": "step", "agent": "code", "round": 1, **where})
+        on_event({"event": "turn", "turn": 1, "max": 9, **where})
+        if first:
+            on_event({"event": "current_step", "text": "Fix the parser", **where})
+        shown.append(_render_activity_to_text(chat.tasks.current.activity))
+        doing.append(chat.tasks.current.doing)
+        on_event({"event": "tool", "name": "look", "arguments": "{}", **({"purpose": WHY} if first else {}), **where})
+        shown.append(_render_activity_to_text(chat.tasks.current.activity))
+        doing.append(chat.tasks.current.doing)
+        # It ends in the middle, as a stopped or failed request does: no tool_done, no step_done
+        return "ok"
+    chat.deployment.push = push
+    chat.publish_attach = published.append  # type: ignore[method-assign]
+
+    async def talk():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            for n, text in enumerate(("first", "second"), 1):
+                app._dispatch_text(text)
+                assert await _wait_for(lambda n=n: len(shown) == 2 * n and chat.tasks.current.activity is None)
+    asyncio.run(talk())
+    assert "code · Fix the parser" in shown[0] and WHY in shown[1]
+    for text in shown[2:]:
+        assert "Fix the parser" not in text and WHY not in text
+    assert "code is waiting for its model" in shown[2] and "code is running look" in shown[3]
+    assert doing == ["thinking", WHY, "thinking", "running look"]
+    # What `modulus attach` and `modulus events` get: the purpose as a field of its own, when there is one
+    calls = [m["event"] for m in published if m.get("type") == "event" and m["event"]["event"] == "tool"]
+    assert [(c.get("purpose"), c["arguments"]) for c in calls] == [(WHY, "{}"), (None, "{}")]
+    assert "purpose" not in calls[1]
 
 
 def test_another_helper_of_the_same_tool_starts_without_the_last_ones_step(monkeypatch):

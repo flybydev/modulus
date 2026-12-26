@@ -21,6 +21,7 @@ from modulus.core.resources.llm.messages import Message, ToolCall, ToolResult
 from modulus.core.resources.memory.conversation import LocalConversationMemory
 from modulus.core.resources.provider.claude_code_provider import ClaudeCodeProvider
 from modulus.core.resources.tool import Function
+from tests.test_purpose import SCHEMAS, Raw, check_offered
 from tests.tui_helpers import _chat
 
 # The stand-in: follows the steps in $FAKE_CLAUDE_STEPS (one list per run, by run number), logs what it got
@@ -172,6 +173,21 @@ def test_a_calls_purpose_is_offered_shown_and_kept_from_the_tool(fake_claude):
     calls = [e for e in events if e["event"] == "tool"]
     assert [c.get("purpose") for c in calls] == ["Add up the bill", None]
     assert json.loads(calls[0]["arguments"]) == {"a": 2, "b": 3}
+
+
+@pytest.mark.parametrize("kind", SCHEMAS)
+def test_claude_code_gets_a_valid_schema_whatever_the_tools_own(fake_claude, kind):
+    own, arguments = SCHEMAS[kind]
+    llm, runs = fake_claude([{"call": [{"name": "look", "arguments": {**arguments, "purpose": "Find the parser"}}]},
+                             {"call": [{"name": "look", "arguments": arguments}]}, {"answer": "done"}])
+    tool = Raw(own)
+    agent = Agent("a", llm, tools={"look": tool})
+    events = []
+    agent.on_event = events.append
+    assert agent.message("look") == "done"
+    check_offered(runs()[0]["schemas"]["look"], own)
+    assert tool.ran == [arguments, arguments] and runs()[0]["results"] == [["looked"], ["looked"]]
+    assert [e.get("purpose") for e in events if e["event"] == "tool"] == ["Find the parser", None]
 
 
 def test_tool_calls_made_together_come_back_together(fake_claude):
