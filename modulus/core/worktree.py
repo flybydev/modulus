@@ -294,6 +294,27 @@ def _apply_to_working_tree(origin_workspace: str, branch: str, base: str) -> str
     return None if applied.returncode == 0 else (applied.stderr.decode(errors="replace").strip() or "git apply failed")
 
 
+def apply_flow_branch(origin_workspace: str, origin_branch: str, branch: str,
+                      base: str | None = None) -> tuple[list[str], str | None]:
+    """
+    Apply the work on `branch` to the person's working tree, uncommitted, for a request that says not to commit: (the
+    files it changes, None), or ([], why it couldn't) with nothing changed. Only the branch's own work: not the
+    snapshot it started from (`base`), and not what it merged from the origin branch, which the checkout already has.
+    """
+    def git(*args):
+        return subprocess.run(["git", "-C", origin_workspace, *args], capture_output=True, text=True)
+
+    with _git_merge_lock(origin_workspace):
+        head = git("rev-parse", "HEAD").stdout.strip()
+        start, target, problem = _flatten_merges(origin_workspace, origin_branch, head, branch, base)
+        if problem:
+            return [], problem.removesuffix(f". Kept branch {branch}.")
+        start = start or git("merge-base", head, target).stdout.strip() or head
+        files = git("diff", "--name-only", "-z", start, target).stdout.split("\0")
+        error = _apply_to_working_tree(origin_workspace, target, start)
+    return ([], error) if error else ([name for name in files if name], None)
+
+
 def _snapshot_on(origin_workspace: str, origin_head: str, branch: str) -> str | None:
     """The snapshot commit (see _snapshot_commit) among `branch`'s commits not on the origin, if there is one."""
     out = subprocess.run(["git", "-C", origin_workspace, "log", "--format=%H %s", f"{origin_head}..{branch}"],

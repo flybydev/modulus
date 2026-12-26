@@ -2034,18 +2034,37 @@ def _unfold_leftovers(base: str) -> int:
     merge and resumed would otherwise merge them as "modulus: uncommitted work from run ...". Their new files are
     untracked again, not staged: some were left out of the commit on purpose, and _gate_new_files only looks at
     untracked ones. Returns how many.
+
+    A run stopped before it committed a merge of the origin branch left a merge commit: undone, that merge is under way
+    again, so the next commit is a merge too. Without its second parent, the origin branch's own changes would pass
+    for this one's.
     """
     from modulus.core.worktree import LEFTOVER_MESSAGE
 
-    undone = 0
-    while True:
-        ahead = _run(["git", "rev-list", "--count", f"{base}..HEAD"], 10)[1].strip()
-        subject = _run(["git", "log", "-1", "--format=%s"], 10)[1].strip()
-        if not (ahead.isdigit() and int(ahead) > 0 and subject.startswith(LEFTOVER_MESSAGE)):
-            return undone
-        if _run(["git", "reset", "-q", "--mixed", "HEAD~1"], 30)[0] != 0:
-            return undone
-        undone += 1
+    code, log = _run(["git", "log", "--first-parent", "--format=%P%x1f%s", f"{base}..HEAD"], 10)
+    undone: list[list[str]] = []        # each commit's parents, the newest commit first
+    for line in log.splitlines() if code == 0 else []:
+        parents, _, subject = line.partition("\x1f")
+        if not subject.startswith(LEFTOVER_MESSAGE):
+            break
+        undone.append(parents.split())
+    if not undone:
+        return 0
+    before, merged = undone[-1][0], [parent for parents in undone for parent in parents[1:]]
+    if not merged:
+        return len(undone) if _run(["git", "reset", "-q", "--mixed", before], 30)[0] == 0 else 0
+    # Only the files neither side has are new: the ones the merge brought stay staged
+    added = [set(_run(["git", "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", side, "HEAD"], 30)[1]
+                 .split("\0")) for side in (before, *merged)]
+    new = sorted(set.intersection(*added) - {""})
+    if _run(["git", "reset", "-q", "--soft", before], 30)[0] != 0:
+        return 0
+    if new:
+        _run(["git", "--literal-pathspecs", "reset", "-q", "--", *new], 30)
+    # Written as a file: git update-ref refuses this one
+    path = _run(["git", "rev-parse", "--git-path", "MERGE_HEAD"], 10)[1].strip()
+    (workspace() / path).write_text(f"{merged[0]}\n")
+    return len(undone)
 
 
 NOTHING_CHANGED = "nothing changed"
@@ -2215,7 +2234,7 @@ def _merge(text: str, ctx) -> str:
         return json.dumps({"verdict": "nothing", "answer": answer,
                            "merge": {"merged": True, "commit": tip, "branch": branch}})
 
-    if ASKS_NOT_TO_COMMIT.search(request):
+    if ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, _own_files(orig_br, base)):
         said, facts = _leave_uncommitted(answer, branch, orig_ws, orig_br, base, root, held, caches)
         return json.dumps({"verdict": "nothing", "answer": said, "merge": facts})
     decided = _merge_decision(branch, orig_br, base or orig_br)
@@ -2285,8 +2304,36 @@ def _merge(text: str, ctx) -> str:
 ASKS_NOT_TO_COMMIT = re.compile(r"\b(do\s*n[o']?t|don't|dont|no\s+need\s+to|without)\s+(git\s+)?commit(ting)?\b|"
                                 r"\bleave\s+(it|them|this|that|the\s+changes?|everything)\s+uncommitted\b|"
                                 r"\bno\s+commits?\b", re.IGNORECASE)
+# The files such a request names right after it ("do not commit uv.lock or build/"): a name with an extension, or a folder
+_NAMED_FILE = r"[`\"']?(?!(?:e\.g|i\.e)\b)[\w@~./-]*(?:\.[a-z][a-z0-9_-]*|\w/)(?![\w/])[`\"']?"
+_NAMED_FILES = re.compile(rf"\s+(?:the\s+(?:file\s+)?)?({_NAMED_FILE}(?:(?:\s*,)?\s+(?:(?:and|or|nor)\s+)?{_NAMED_FILE})*)"
+                          r"(?!\s+(?:or|nor)\s+(?:this|that|it|them|any|the)\b)")
 # A request that asks for an earlier request's unmerged work to be merged
 ASKS_TO_MERGE = re.compile(r"\bmerge\b", re.IGNORECASE)
+
+
+def _own_files(orig_br: str, base: str | None) -> list[str]:
+    """The files the branch's own commits changed: neither the person's snapshot nor what it merged from the origin."""
+    def names(since: str) -> set[str]:
+        return set(_run(["git", "diff", "--name-only", "-z", "--no-renames", since], 30)[1].split("\0")) - {""}
+    changed = names(f"{orig_br}...HEAD")
+    return sorted(changed & names(f"{base}..HEAD") if base else changed)
+
+
+def _asks_not_to_commit(request: str, changed: list[str]) -> bool:
+    """
+    Whether `request` asks for its change to be left uncommitted. "Do not commit uv.lock" names what to keep out of
+    the commit, so it asks that only of a change with that file in it (`changed` is the change's files).
+    """
+    def touches(name: str) -> bool:
+        name = name.strip("`\"',").removeprefix("./")
+        return any(f"/{path}".endswith(f"/{name}") or name.endswith("/") and f"/{name}" in f"/{path}" for path in changed)
+
+    for asked in ASKS_NOT_TO_COMMIT.finditer(request):
+        named = _NAMED_FILES.match(request, asked.end())
+        if named is None or any(touches(name) for name in re.findall(_NAMED_FILE, named.group(1))):
+            return True
+    return False
 
 
 def _leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, base: str | None, root: Path,
@@ -2295,11 +2342,9 @@ def _leave_uncommitted(answer: str, branch: str, orig_ws: str, orig_br: str, bas
     Apply the branch's change to the person's working tree, uncommitted, as the request asked: the answer, and what
     became of the work (see _not_merged).
     """
-    from modulus.core.worktree import _apply_to_working_tree
+    from modulus.core.worktree import apply_flow_branch
 
-    start = base or _run(["git", "merge-base", orig_br, "HEAD"], 10)[1].strip() or orig_br
-    files = _run(["git", "diff", "--name-only", start, "HEAD"], 30)[1].split()
-    error = _apply_to_working_tree(orig_ws, branch, start)
+    files, error = apply_flow_branch(orig_ws, orig_br, branch, base)
     if error:
         return (f"{answer}\n\nYou asked not to commit, and putting the change in your working tree failed: {error}. "
                 f"It's kept on branch {branch}."), _not_merged(
