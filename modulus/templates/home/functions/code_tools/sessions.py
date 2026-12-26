@@ -272,7 +272,9 @@ def watch_session(
                      + (f": {said[:600]}" if said else ""))
             elif kind == "closed":
                 return str(message.get("message") or "closed")
-            for question in ([message] if kind == "question" else message.get("questions") or []):
+            # A finished request's event counts its questions (a number): only a snapshot lists them
+            listed = message.get("questions")
+            for question in ([message] if kind == "question" else listed if isinstance(listed, list) else []):
                 qid = str(question.get("id")) if isinstance(question, dict) else ""
                 if qid and qid not in asked:
                     asked.add(qid)

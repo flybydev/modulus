@@ -673,6 +673,56 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
     asyncio.run(_run())
 
 
+def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkeypatch):
+    """A finished request's event counts the questions it asked (a number, not a list): the watcher reads it
+    without failing, and still wakes the coordinator for the worker's next request."""
+    import sys
+
+    from modulus.core.resources.inbox import TaskInbox, with_inbox
+    from modulus.core.session_bus import with_session_context
+
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    monkeypatch.setenv("MODULUS_CWD", str(short_home))
+    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
+    monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
+    funcs_dir = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
+    if funcs_dir not in sys.path:
+        sys.path.insert(0, funcs_dir)
+    from code_tools import rex as code_rex
+    from code_tools.sessions import send_to_session, watch_session
+    monkeypatch.setattr(code_rex, "_rex_panes", {"block:0000-worker-pane"})
+
+    worker_got: list[str] = []
+    chat_c = make_chat(lambda text, *a, **kw: "ok")
+    chat_c.session_id = "cccc55556666"
+    chat_w = make_chat(lambda text, *a, **kw: (worker_got.append(text), "task done")[1])
+    chat_w.session_id = "wwww77778888"
+    publish = chat_w._publish_task_done
+    chat_w._publish_task_done = lambda task, **kw: publish(task, **{**kw, "questions": 2})
+    woken: list[str] = []
+    inbox = TaskInbox(woken.append)
+
+    def finished() -> int:
+        return sum("finished (done)" in w for w in woken)
+
+    async def _run():
+        app_c = ModulusTerminalApp(chat_c)
+        app_w = ModulusTerminalApp(chat_w)
+        async with app_c.run_test(size=(100, 30)):
+            async with app_w.run_test(size=(100, 30)):
+                with with_session_context(chat_c.session_id, 1, str(short_home)), with_inbox(inbox):
+                    watch_session("wwww")
+                    send_to_session("wwww", "first task")
+                    assert await _wait_for(lambda: finished() >= 1, tries=200), woken
+                    send_to_session("wwww", "second task")
+                    assert await _wait_for(lambda: finished() >= 2, tries=200), woken
+                assert worker_got == ["first task", "second task"]
+                assert not any("closed" in w for w in woken), woken
+        inbox.cancel_all(close=True)
+
+    asyncio.run(_run())
+
+
 def test_sessions_command_marks_live_sessions(short_home, monkeypatch):
     """/sessions marks currently running sessions with [live]."""
     from modulus.core.sessions import record_session
