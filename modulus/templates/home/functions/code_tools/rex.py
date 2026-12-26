@@ -249,6 +249,19 @@ def _as_worker(command: str) -> str:
     return linked
 
 
+def _remember_pane(block_id: str) -> None:
+    """Note that this task opened the pane, so the questions of a worker in it come here rather than to the first task.
+    Any pane: a worker can also be started by a script, or typed into the pane later."""
+    from modulus.core.reports import remember_pane
+    from modulus.core.session_bus import current_session_context
+
+    context = current_session_context() or {}
+    try:
+        remember_pane(str(context.get("session_id") or ""), block_id, int(context.get("task_id") or 1))
+    except (OSError, ValueError):
+        pass    # the first task gets them
+
+
 @function("Open a new Rex terminal pane beside the current session and optionally run a shell command in it. "
           "Needs the person's permission, like a command. Returns the new pane's block ID, which you can pass "
           "to send_terminal, wait_terminal, read_terminal, and close_terminal. Only works when running inside Rex terminal.")
@@ -305,6 +318,7 @@ def open_terminal(command: Annotated[str, "Shell command to run in the new pane 
         _rex_panes.add(block_id)
         if label:
             _rex_panes.add(label)
+        _remember_pane(block_id)
         return f"opened Rex pane {block_id} ({direction})" + (f" running: {command}" if command else "")
     return f"opened Rex pane ({direction}): {output.strip()}"
 

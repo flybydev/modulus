@@ -48,6 +48,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     chat_theme,
     inline_markdown,
 )
+from modulus.core.resources.runtime.terminal.reporting import Reporting, next_queued
 from modulus.core.resources.runtime.terminal.task import TRANSCRIPT_MAX_ITEMS, cancel_asked
 from modulus.core.resources.runtime.terminal.views import View, trim, whole
 
@@ -566,6 +567,8 @@ class ModulusTerminalApp(App[bool]):
         try:
             server.start()
             self._session_bus = server
+            self.chat.reporting = Reporting(self.chat, self)
+            self.chat.reporting.start()
         except OSError as exc:
             self._session_bus = None
             self.chat.console.print(
@@ -573,6 +576,9 @@ class ModulusTerminalApp(App[bool]):
             )
 
     def _stop_session_bus(self) -> None:
+        reporting, self.chat.reporting = self.chat.reporting, None
+        if reporting is not None:
+            reporting.stop()
         bus = getattr(self, "_session_bus", None)
         self._session_bus = None
         if bus is not None:
@@ -753,11 +759,15 @@ class ModulusTerminalApp(App[bool]):
                 # A question that puts several approvals: each one's own question, in full
                 **({"batch": [one["question"] for one in asked["batch"]]} if asked.get("batch") else {})}
 
-    def pending_question_infos(self) -> list[dict[str, Any]]:
-        """Unanswered questions of every task, for the attach snapshot."""
+    def open_questions(self) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+        """Unanswered questions of every task, each with what it's published as."""
         with self._question_lock:
             tasks = list(self.chat.tasks.tasks.values())
-            return [self._question_info(a, t.id) for t in tasks for a in t.questions if not a.get("answered")]
+            return [(a, self._question_info(a, t.id)) for t in tasks for a in t.questions if not a.get("answered")]
+
+    def pending_question_infos(self) -> list[dict[str, Any]]:
+        """Unanswered questions of every task, for the attach snapshot."""
+        return [info for _, info in self.open_questions()]
 
     def answer_question(self, question_id: str, text: str) -> bool:
         """Answer a specific question by id (from an attached viewer). False if it was already answered."""
@@ -1509,8 +1519,7 @@ class ModulusTerminalApp(App[bool]):
                 or task.held_by_question()
             ):
                 return
-            if task.queued:
-                next_text = task.queued.popleft()
+            next_text = next_queued(self.chat, task)
         self._refresh_bottom()
         if next_text is not None:
             if next_text.strip():
@@ -1613,8 +1622,8 @@ class ModulusTerminalApp(App[bool]):
             queued_text: str | None = None
             target = chat.tasks.current
             with chat._input_lock:
-                if target.status != "stopped" and target.queued:
-                    queued_text = target.queued.popleft()
+                if target.status != "stopped":
+                    queued_text = next_queued(chat, target)
             if queued_text is not None:
                 if queued_text.strip():
                     self.write_transcript(self._format_queued_transcript(queued_text))
@@ -1669,7 +1678,7 @@ class ModulusTerminalApp(App[bool]):
                     with self.chat._input_lock:
                         if target.status == "stopped" or target.held_by_question():
                             break
-                        next_text = target.queued.popleft() if target.queued else None
+                        next_text = next_queued(self.chat, target)
                     if next_text is None:
                         break
                     if next_text.strip():
@@ -1680,21 +1689,21 @@ class ModulusTerminalApp(App[bool]):
                         self.call_from_thread(self.exit, True)
                         return
             finally:
-                next_queued: str | None = None
+                following: str | None = None
                 with self.chat._input_lock:
                     self._busy_tasks.discard(target.id)
                     if target.status == "running":
                         target.status = "idle"
-                    if not self._user_quit and target.status != "stopped" and not target.held_by_question() and target.queued:
-                        next_queued = target.queued.popleft()
+                    if not self._user_quit and target.status != "stopped" and not target.held_by_question():
+                        following = next_queued(self.chat, target)
                 try:
                     self.post_message(self._RefreshBottom())
                 except Exception:
                     pass
-                if next_queued is not None:
-                    if next_queued.strip():
-                        _TaskConsole(self.chat, target).print(self._format_queued_transcript(next_queued))
-                    expanded = self.chat._pastes.expand(next_queued).strip()
+                if following is not None:
+                    if following.strip():
+                        _TaskConsole(self.chat, target).print(self._format_queued_transcript(following))
+                    expanded = self.chat._pastes.expand(following).strip()
                     self._dispatch_text(expanded, task=target)
 
         thread = threading.Thread(target=_run, daemon=True)

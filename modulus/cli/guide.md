@@ -93,6 +93,15 @@ pending, so you never answer a different question by mistake. An answer counts a
 approve only what the person you work for would approve. Reading `question` before answering is the
 whole point; don't approve blindly.
 
+A worker (`--reports-to`) also sends each question, whole, to the Modulus session it reports to, which is woken by
+it and answers with its `answer_session` tool. The question stays open in the worker too: the first
+answer wins, and one that was answered is never delivered again. It's kept on disk, so a coordinator that was closed
+gets it when it's resumed. A question with `person_only` (a dangerous command, or reading what may hold secrets) is for
+the person to approve: `answer_session` refuses a yes, so decline it or pass it up. `modulus answer` doesn't check
+this, so don't say yes with it to such a question unless the person told you to. An approval's fields are in
+`approval` (`command`, `where`, `needs`), and for a worker also `scripts`: the text of scripts the command runs from
+outside its workspace.
+
 Things that surprise supervisors:
 
 - The coding flow (`modulus`, `modulus run code`) works in a temporary git worktree on its own branch

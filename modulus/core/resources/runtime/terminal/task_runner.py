@@ -20,6 +20,7 @@ from modulus.core.resources.human import asking, question_summary, steering
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
+from modulus.core.resources.runtime.terminal.reporting import next_queued
 from modulus.core.resources.runtime.terminal.task import Task, _clip_title, _TaskConsole
 
 # Runs that restoring a session carries on
@@ -195,7 +196,7 @@ class TaskRunnerMixin(ChatHost):
                     with self._input_lock:
                         if task.status == "stopped":
                             break
-                        next_text = task.queued.popleft() if task.queued else None
+                        next_text = next_queued(self, task)
                     if next_text is None:
                         break
                     if next_text.strip():
@@ -277,7 +278,7 @@ class TaskRunnerMixin(ChatHost):
                     with self._input_lock:
                         if task.status == "stopped":
                             break
-                        next_text = task.queued.popleft() if task.queued else None
+                        next_text = next_queued(self, task)
                     if next_text is None:
                         break
                     if next_text.strip():
@@ -678,12 +679,14 @@ class TaskRunnerMixin(ChatHost):
             ):
                 def _run() -> None:
                     from modulus.core.resources.inbox import with_inbox, with_spawner
+                    from modulus.core.session_bus import with_session_context
 
                     p_inbox = self._ensure_task_inbox(p_task) if self._on_inbox_deliver is not None else None
                     p_spawner = self._make_task_spawner(p_task) if self._on_inbox_deliver is not None else None
 
                     def _invoke() -> None:
-                        with asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox), with_spawner(p_spawner):
+                        with (asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox),
+                              with_spawner(p_spawner), with_session_context(self.session_id, p_task.id, ws)):
                             deployment.resume(rec_id, p_act.on_event, p_event)
 
                     try:

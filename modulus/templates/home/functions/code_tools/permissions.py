@@ -15,6 +15,10 @@ Whatever the action (a command, a path, a terminal pane, the network), the first
 6. the person is asked, and can have the answer remembered for the session or for good;
 7. with the person away (an automatic turn of a chat), the question waits for them and the agent goes on with other
    work; with no one to ask at all, it's declined, with why and what would allow it (`_no_one_to_ask`).
+
+Where the person is asked (2 and 6), a session this one reports to can answer for them (`answer_session`), also in an
+automatic turn of its own: the action isn't its own, and this ladder has already decided that it's one to ask about. What
+step 1 refuses never becomes a question, and a hard limit (2) is marked so that answer_session refuses a yes to it.
 """
 
 import json
@@ -23,6 +27,7 @@ import re
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -47,6 +52,7 @@ from modulus.core.resources.human import (
     Waiting,
     ask_later,
     is_unattended,
+    only_the_person,
     report_unattended,
 )
 from modulus.core.resources.human import ask_user as ask_person
@@ -541,8 +547,9 @@ def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> 
         return _no_one_to_ask(action, verdict, hard)
     shown = action if hard else _with_hint(action)
     try:
-        answer = ask_person(shown.question, _choices(action, hard), danger=action.danger or action.destructive,
-                            details=shown.details, batch=None if hard else _batch_item(action))
+        with only_the_person() if hard else nullcontext():
+            answer = ask_person(shown.question, _choices(action, hard), danger=action.danger or action.destructive,
+                                details=shown.details, batch=None if hard else _batch_item(action))
     except NoOneToAsk:
         return _no_one_to_ask(action, verdict, hard)
     except Waiting:

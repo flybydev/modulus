@@ -1357,6 +1357,75 @@ def _approve(command: str) -> str | None:
     return permit(command_action(command))
 
 
+# Programs that run the file they're given
+_RUNS_FILES = re.compile(r"(ba|z|da|k|c|tc)?sh|source|\.|python[\d.]*|node|deno|bun|ruby|perl|php|lua|Rscript|osascript")
+# The most of a script's text an approval carries
+SCRIPT_CHARS = 20_000
+
+
+def _reports_to_another() -> bool:
+    """Whether a session that can't see this one's files may answer its approvals."""
+    from modulus.core.session_bus import coordinator_of
+    return coordinator_of() is not None
+
+
+def _scripts_outside(command: str) -> list[dict[str, Any]]:
+    """
+    The script files a command runs from outside the workspace (the session folder, /tmp), which no diff shows: `path`
+    and `text`, with how many characters are `cut` from its end, or a `note` on why the text isn't there.
+    """
+    root = workspace().resolve()
+    found: dict[Path, dict[str, Any]] = {}
+
+    def walk(text: str, folder: Path, depth: int) -> None:
+        for tokens in _split_for_danger(_strip_heredocs(text) or text):
+            tokens = _unwrapped(tokens)
+            if not tokens:
+                continue
+            program, args = tokens[0], tokens[1:]
+            name = os.path.basename(program)
+            if name == "cd":
+                folder = folder / os.path.expanduser(args[0]) if args else Path.home()
+                continue
+            inner = next((i for i, a in enumerate(args) if _has_short_flag(a, "c")), None) if name in SHELLS else None
+            if inner is not None:
+                if depth < 4:
+                    walk(" ".join(args[inner + 1:inner + 2]), folder, depth + 1)
+                continue
+            named = [program] if "/" in program else []
+            if _RUNS_FILES.fullmatch(name):
+                for arg in args:
+                    if arg in ("-c", "-m", "-e"):
+                        break
+                    if not arg.startswith("-") and (folder / os.path.expanduser(arg)).is_file():
+                        named.append(arg)
+                        break
+            for script in named:
+                path = (folder / os.path.expanduser(script)).resolve()
+                if path not in found and path.is_file() and root not in path.parents:
+                    if (shown := _script_text(path)) is not None:
+                        found[path] = {"path": str(path), **shown}
+
+    try:
+        walk(command, root, 0)
+    except (OSError, ValueError, RuntimeError):
+        pass    # a path that can't be looked at: the approval shows the command, as it always does
+    return list(found.values())
+
+
+def _script_text(path: Path) -> dict[str, Any] | None:
+    if SENSITIVE.search(path.as_posix()):
+        return {"note": "it may hold secrets, so its text isn't here"}
+    try:
+        with path.open("rb") as file:
+            if b"\0" in file.read(4096):
+                return None    # a program, not a script
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        return {"note": f"its text couldn't be read ({e.strerror or e})"}
+    return {"text": text[:SCRIPT_CHARS], "cut": max(0, len(text) - SCRIPT_CHARS)}
+
+
 def command_action(command: str, contained: bool = False) -> Action:
     """
     Running a command, for `permit`. The keys to stop asking about name every part of it that needs approval (in
@@ -1385,6 +1454,9 @@ def command_action(command: str, contained: bool = False) -> Action:
     details = {"command": command, "where": where, "needs": keys}
     if danger or destroys:
         details["danger"] = danger or destroys
+    scripts = _scripts_outside(command) if _reports_to_another() else []
+    if scripts:
+        details["scripts"] = scripts
     return Action(
         "command", f"Run this command in {where}?\n\n  $ {command}{needs}", command=command,
         keys=(ONLY_THIS + command,) if as_it_is else tuple(keys),

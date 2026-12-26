@@ -1,0 +1,144 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+What a worker session tells the session it reports to (`modulus --reports-to`), kept on disk until it's settled.
+
+Each coordinator has a mailbox: a folder of reports under ``<MODULUS_HOME>/.modulus/reports/<coordinator's session id>``,
+one file per report (owner-only). A worker puts reports there and takes them out; the coordinator's chat reads them and
+wakes its agent. Nothing depends on a connection, or on the coordinator running when the worker writes: a report stays
+until it's removed, so a coordinator that was closed or restarted finds it when it's back.
+
+    post(Report(id, kind, coordinator, worker, text))    # the worker's side; the same id again replaces the report
+    pending(coordinator)                                 # what isn't settled, oldest first
+    close(coordinator, id)                               # settled: answered, withdrawn, or read
+    leave(coordinator, id)                               # the coordinator leaves it to the person
+
+A report has one of two lives. A *standing* one (a question) waits for something: it's delivered again to a coordinator
+that restarts, until someone closes it, and it's over when the worker's process is. The others are news (a finished
+request): they outlive the worker, and are closed once a turn of the coordinator that has them has ended.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import time
+from dataclasses import asdict, dataclass, field, fields, replace
+from pathlib import Path
+from typing import Any
+
+from modulus.core.session_bus import _pid_alive, live_dir
+from modulus.core.state import Conflict, LocalStateStore
+
+
+@dataclass(frozen=True)
+class Report:
+    # Names it among the coordinator's reports (a question's own id)
+    id: str
+    # What it is: "question", or any other kind of news
+    kind: str
+    # The session ids it goes to and comes from
+    coordinator: str
+    worker: str
+    # What the coordinator's agent is told, whole
+    text: str
+    # The same in one line, for lists
+    summary: str = ""
+    # Waits until it's closed, rather than being over once it was read
+    standing: bool = False
+    # The coordinator left it to the person: still pending, but not delivered again
+    left: bool = False
+    # The worker's Rex pane, and the process that has to be there for a standing report to mean anything
+    pane: str = field(default_factory=lambda: os.environ.get("REX_BLOCK", ""))
+    pid: int = field(default_factory=os.getpid)
+    created: float = field(default_factory=time.time)
+    # Anything else a program may want, as JSON values
+    data: dict[str, Any] = field(default_factory=dict)
+
+
+def _store(home: Path | None = None) -> LocalStateStore:
+    root = live_dir(home).parent / "reports"
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return LocalStateStore(root)
+
+
+def _key(coordinator: str, *names: str) -> str:
+    parts = (coordinator, *names)
+    for part in parts:
+        if not re.fullmatch(r"[\w-][\w.-]*", part):
+            raise ValueError(f"{part!r} can't name a report or a session")
+    return "/".join(parts) + ".json"
+
+
+def _load(raw: bytes) -> Report | None:
+    known = {f.name for f in fields(Report)}
+    try:
+        # A newer version's extra fields are left out, and a file that isn't a report is skipped
+        return Report(**{k: v for k, v in json.loads(raw).items() if k in known})
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def post(report: Report, home: Path | None = None) -> None:
+    """Put a report in its coordinator's mailbox, whether that session is running or not."""
+    raw = json.dumps(asdict(report), default=str).encode("utf-8")
+    _store(home).put(_key(report.coordinator, report.id), raw)
+
+
+def pending(coordinator: str, home: Path | None = None) -> list[Report]:
+    """A session's reports that aren't settled, oldest first. Standing ones whose worker is gone are closed here."""
+    if not (live_dir(home).parent / "reports" / coordinator).is_dir():
+        return []
+    store = _store(home)
+    found = []
+    for key in store.list(f"{coordinator}/"):
+        entry = store.get(key) if key.count("/") == 1 else None
+        report = _load(entry.data) if entry is not None else None
+        if report is None:
+            continue
+        if report.standing and not _pid_alive(report.pid):
+            close(coordinator, report.id, home)
+            continue
+        found.append(report)
+    return sorted(found, key=lambda r: (r.created, r.id))
+
+
+def close(coordinator: str, report_id: str, home: Path | None = None) -> None:
+    """Take a report out of a mailbox, for good. Nothing when it isn't there (any more)."""
+    _store(home).delete(_key(coordinator, report_id))
+
+
+def leave(coordinator: str, report_id: str, home: Path | None = None) -> bool:
+    """Leave a report to the person. False when it isn't pending any more."""
+    store, key = _store(home), _key(coordinator, report_id)
+    entry = store.get(key)
+    report = _load(entry.data) if entry is not None else None
+    if entry is None or report is None:
+        return False
+    try:
+        store.put(key, json.dumps(asdict(replace(report, left=True))).encode("utf-8"), if_generation=entry.generation)
+    except Conflict:      # closed meanwhile: writing it would bring it back
+        return False
+    return True
+
+
+def _pane_key(coordinator: str, pane: str) -> str:
+    # `rex` prints a pane's id with and without its "block:" prefix
+    return _key(coordinator, "panes", pane.rsplit(":", 1)[-1])
+
+
+def remember_pane(coordinator: str, pane: str, task: int, home: Path | None = None) -> None:
+    """Note which task of a session opened a pane, so what the worker in it reports goes to that task."""
+    _store(home).put(_pane_key(coordinator, pane), json.dumps({"task": task}).encode("utf-8"))
+
+
+def opened_by(report: Report, home: Path | None = None) -> int | None:
+    """The task of the coordinator that opened the pane a report's worker runs in, or None when it isn't known."""
+    with contextlib.suppress(ValueError, TypeError, KeyError):
+        entry = _store(home).get(_pane_key(report.coordinator, report.pane)) if report.pane else None
+        return int(json.loads(entry.data)["task"]) if entry is not None else None
+    return None

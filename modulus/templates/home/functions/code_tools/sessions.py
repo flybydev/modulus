@@ -30,8 +30,10 @@ def list_sessions() -> str:
     """List live local Modulus terminal sessions that can receive messages.
 
     Shows each session's short ID, deployment, folder, Rex pane (if any), tasks,
-    and age, marking the current session. No approval is needed.
+    and age, marking the current session, then the questions of its workers that wait for an
+    answer. No approval is needed.
     """
+    from modulus.core import reports
     from modulus.core.resources.runtime.terminal.activity import background_text
     from modulus.core.session_bus import current_session_context, list_live_sessions
 
@@ -61,6 +63,11 @@ def list_sessions() -> str:
             task_parts.append(" ".join(part for part in (f"#{tid}", title, behind) if part))
         tasks_str = ", ".join(task_parts) if task_parts else "#1"
         lines.append(f"- {short_id}{mark} [{dep}] {folder}{rex_part}{link_part} · age {age} · tasks: {tasks_str}")
+    waiting = [r for r in reports.pending(my_sid) if r.standing] if my_sid else []
+    if waiting:
+        lines.append("Waiting for an answer (answer_session):")
+        lines += [f"- question {r.id} from {r.worker[:8]}, asked {_format_age(r.created)} ago: {r.summary}"
+                  + (" (left to the person)" if r.left else "") for r in waiting]
     return "\n".join(lines)
 
 
@@ -212,6 +219,67 @@ def send_to_session(
         return f"Error: {res.get('error', 'failed to deliver message')}"
     delivered_task = res.get("task", 1 if task is None else task)
     return f"Sent message to session {short_target} task #{delivered_task}."
+
+
+def answer_session(
+    session: Annotated[str, "The worker's session ID, or a unique prefix, as its question says"],
+    question_id: Annotated[str, "The question's ID"],
+    answer: Annotated[str, "One of its choices, a choice's number, or words of your own"] = "",
+    pass_up: Annotated[bool, "Leave the question to the person instead, and notify them"] = False,
+) -> str:
+    """Answer a question of a worker: a session that reports to this one, whose questions wake you.
+
+    The answer counts as the person's own, so read the whole question first and approve only what they would. It
+    needs no approval, also in an automatic turn. It answers that question only: one that was answered or withdrawn
+    meanwhile is refused. A dangerous command, or reading what may hold secrets, only the person can allow: decline it, or
+    pass it up. A question that's passed up stays open in the worker's own pane, and in list_sessions.
+    """
+    from modulus.core import reports
+    from modulus.core.resources.human import pick
+    from modulus.core.resources.notify import current_notifier
+    from modulus.core.session_bus import AttachConnection, current_session_context
+
+    me = str((current_session_context() or {}).get("session_id") or "")
+    wanted, asked_id = (session or "").strip(), (question_id or "").strip()
+    report = next((r for r in reports.pending(me) if r.standing and r.id == asked_id), None) if me else None
+    if report is None:
+        return (f"Error: no question {asked_id!r} waits for this session: it was answered or withdrawn, or its session "
+                "doesn't report to this one. Nothing was answered.")
+    if not wanted or not report.worker.startswith(wanted):
+        return f"Error: question {asked_id} is from session {report.worker}, not {wanted!r}. Nothing was answered."
+    short = report.worker[:8]
+    if pass_up:
+        if not reports.leave(me, asked_id):
+            return f"Question {asked_id} was answered or withdrawn meanwhile: there's nothing to pass up."
+        notifier = current_notifier()
+        told, how = notifier.notify_from_tool(f"Session {short} needs your answer: {report.summary}", "high") \
+            if notifier is not None else (False, "no notifications here")
+        where = f"Rex pane {report.pane}" if report.pane else f"`modulus attach {short}`"
+        return (f"Left question {asked_id} to the person, who can answer it in {where}. "
+                + ("They were notified." if told else f"They were NOT notified ({how}): say it in your reply."))
+    if not (answer or "").strip():
+        return "Error: give an answer, or pass_up=true to leave the question to the person."
+    try:
+        connection = AttachConnection(report.worker)
+    except OSError as exc:
+        return f"Error: couldn't reach session {short}: {exc}. The question wasn't answered."
+    try:
+        asked = next((q for q in connection.snapshot.get("questions") or [] if q.get("id") == asked_id), None)
+        accepted, picked = False, ""
+        if asked is not None:
+            picked = pick(answer, asked.get("choices"))
+            if asked.get("person_only") and picked.lower().startswith("yes"):
+                return (f"Error: only the person can say yes to question {asked_id} (a dangerous command, or what may "
+                        "hold secrets). It's still open: answer no, or use pass_up=true.")
+            accepted = connection.answer_and_wait(asked_id, picked)
+    except OSError as exc:
+        return f"Error: session {short} didn't confirm the answer: {exc}. list_sessions shows whether it's still open."
+    finally:
+        connection.close()
+    reports.close(me, asked_id)
+    if not accepted:
+        return f"Not accepted: question {asked_id} was answered by someone else first, or withdrawn."
+    return f"Answered question {asked_id} of session {short}: {picked}"
 
 
 def watch_session(

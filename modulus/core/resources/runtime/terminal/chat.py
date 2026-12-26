@@ -50,6 +50,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
 )
 from modulus.core.resources.runtime.terminal.input import InputMixin
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
+from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice
 from modulus.core.resources.runtime.terminal.task import Task, TaskManager, _clip_title, _TaskConsole
 from modulus.core.resources.runtime.terminal.task_runner import TaskRunnerMixin
 from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
@@ -87,6 +88,8 @@ def run_headless(app) -> object:
 class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixin):
     # The session that started this one as its worker (`--reports-to`); None: the one saved with this session, if any
     reports_to: str | None = None
+    # What goes between this session and its coordinator or workers, while others can reach it
+    reporting: Reporting | None = None
     # The command the terminal was last told to start this chat again with
     _announced_restart: list[str] | None = None
 
@@ -367,7 +370,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
         Pop the queued messages the person typed here (not commands) for the running request to take in. Input from
         `modulus send` or an attached viewer stays queued for a request of its own, as deliver_attached_input
         promises: taken in mid-request, it could land in an agent that can't act on it (the one writing the commit
-        message) and be gone with that request, as a coordinating session's task once was.
+        message) and be gone with that request, as a coordinating session's task once was. So do workers' reports.
         """
         from modulus.core.resources.runtime.terminal.textual_app import AttachedText
 
@@ -380,7 +383,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
             while task.queued:
                 item = task.queued.popleft()
                 expanded = self._pastes.expand(item).strip()
-                if not expanded or expanded.startswith(("/", "!")) or isinstance(item, AttachedText):
+                if not expanded or expanded.startswith(("/", "!")) or isinstance(item, (AttachedText, ReportNotice)):
                     keep.append(item)
                 else:
                     take.append(expanded)
@@ -759,6 +762,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 bus.publish({"type": "agents", "task": tid, "agents": entries})
 
     def publish_attach(self, message: dict[str, Any]) -> None:
+        if self.reporting is not None and message.get("type") in ("question", "question_answered"):
+            self.reporting.wake()
         bus = self._attach_bus()
         if bus is not None and bus.attached:
             bus.publish(message)
@@ -1056,6 +1061,17 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
     def run_request(self, task: Task, text: str):
         """Run one request for any task (focused or background) through the unified path."""
+        event = None
+        try:
+            event = self._run_request(task, text)
+            return event
+        finally:
+            if self.reporting is not None:
+                # "idle": refused by an automatic cap before it ran. "stopped": maybe before it read what it was given
+                self.reporting.turn_ended(task, ok=event is not None
+                                          and task.status not in ("error", "idle", "stopped"))
+
+    def _run_request(self, task: Task, text: str):
         task_console = _TaskConsole(self, task)
         with self._input_lock:
             if not task.title:

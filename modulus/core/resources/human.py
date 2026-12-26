@@ -74,6 +74,9 @@ _danger: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_da
 _details: contextvars.ContextVar[dict | None] = contextvars.ContextVar("modulus_question_details", default=None)
 
 
+# Whether a yes has to be the person's own (see only_the_person)
+_person_only: contextvars.ContextVar[bool] = contextvars.ContextVar("modulus_person_only", default=False)
+
 # How the question is put when several wait at once (see BatchItem), and whether others like it may come at the same time
 _batch: contextvars.ContextVar["BatchItem | None"] = contextvars.ContextVar("modulus_question_batch", default=None)
 _together: contextvars.ContextVar[bool] = contextvars.ContextVar("modulus_asking_together", default=False)
@@ -221,12 +224,25 @@ def worker_info() -> dict[str, Any]:
     return dict(_worker.get() or {})
 
 
+@contextmanager
+def only_the_person() -> Iterator[None]:
+    """A question asked inside is marked `person_only`: an agent that answers for the person may not say yes to it."""
+    token = _person_only.set(True)
+    try:
+        yield
+    finally:
+        _person_only.reset(token)
+
+
 def question_info() -> dict[str, Any]:
-    """For an asker: who asks (`worker_info`), and `destructive` with `danger` (why) for what can't be undone."""
+    """
+    For an asker: who asks (`worker_info`), `destructive` with `danger` (why) for what can't be undone, and
+    `person_only` (see only_the_person).
+    """
     danger = _danger.get()
     details = _details.get()
     return {**worker_info(), "destructive": danger is not None, **({"danger": danger} if danger else {}),
-            **({"approval": dict(details)} if details else {})}
+            **({"approval": dict(details)} if details else {}), **({"person_only": True} if _person_only.get() else {})}
 
 
 def ask_user(question: str, choices: list[str] | None = None, danger: str | None = None,
