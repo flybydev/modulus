@@ -6,6 +6,8 @@
 import json
 import subprocess
 
+import pytest
+
 from modulus.core.resources.agent import ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 from tests.test_code import code
 
@@ -107,6 +109,159 @@ def test_fast_forward_skips_the_check(repo, tmp_path):
                                 worktree=str(wt), verify=boom)
     assert ok, msg
     assert (repo / "b.txt").exists()
+
+
+def _commit(cwd, message, **files):
+    """Write `files` (stem=text, as stem.txt) and commit only them."""
+    for stem, text in files.items():
+        (cwd / f"{stem}.txt").write_text(text)
+        _git(cwd, "add", f"{stem}.txt")
+    _git(cwd, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message)
+
+
+def _merge_main_in(repo, wt):
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit",
+         _git(repo, "branch", "--show-current"))
+
+
+def _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot):
+    """
+    A flow branch with one commit of work and a merge of main, which had moved. With `snapshot`, the branch started
+    from the person's checkout with an untracked file in it, as _flow_worktree makes it.
+    """
+    from modulus.core.worktree import SNAPSHOT_MESSAGE
+
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
+    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
+    _commit(repo, "shared file", shared="one\ntwo\nthree\n")
+    wt = _worktree(repo, tmp_path)
+    if snapshot:
+        (repo / "ideas.txt").write_text("my notes\n")
+        _commit(wt, SNAPSHOT_MESSAGE, ideas="my notes\n")
+    _commit(wt, "Add the work\n\nWhy it was needed.", work="work\n", shared="one\ntwo\nthree by the branch\n")
+    _commit(repo, "main moved", main="main\n")
+    _merge_main_in(repo, wt)
+    return wt
+
+
+def _assert_landed_as_one_commit(repo, before, result):
+    assert "failed" not in result.lower() and "uncommitted" not in result, result
+    assert _git(repo, "rev-parse", "HEAD^@") == before          # one new commit, with main's old tip its only parent
+    assert _git(repo, "diff", "--name-only", before, "HEAD").split() == ["shared.txt", "work.txt"]
+    assert _git(repo, "show", "HEAD:shared.txt") == "one\ntwo\nthree by the branch"
+    assert _git(repo, "log", "-1", "--format=%B") == "Add the work\n\nWhy it was needed."
+    assert _git(repo, "log", "-1", "--format=%an <%ae>") == "t <t@t>"
+    assert not _git(repo, "branch", "--list", "flow")
+
+
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_a_branch_that_merged_main_lands_as_one_commit(repo, tmp_path, monkeypatch, snapshot):
+    wt = _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot)
+    before = _git(repo, "rev-parse", "HEAD")
+    merged_tree = _git(wt, "rev-parse", "HEAD^{tree}")
+    _assert_landed_as_one_commit(repo, before, _merge(repo, wt))
+    if snapshot:
+        assert _git(repo, "status", "--porcelain") == "?? ideas.txt"        # still the person's, uncommitted
+    else:
+        assert _git(repo, "rev-parse", "HEAD^{tree}") == merged_tree
+
+
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_a_branch_that_merged_main_lands_on_a_main_that_moved_again(repo, tmp_path, monkeypatch, snapshot):
+    wt = _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot)
+    _commit(repo, "main moved again", later="later\n", main="main, edited since\n")
+    before = _git(repo, "rev-parse", "HEAD")
+    _assert_landed_as_one_commit(repo, before, _merge(repo, wt))
+    assert (repo / "main.txt").read_text() == "main, edited since\n"
+
+
+@pytest.mark.parametrize("snapshot", [False, True])
+def test_a_branch_that_merged_main_and_conflicts_with_it_is_reported(repo, tmp_path, monkeypatch, snapshot):
+    """A conflict with main is the lead's to fix, not blamed on the person's uncommitted files."""
+    wt = _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot)
+    _commit(repo, "main edits the same line", shared="one\ntwo\nthree by main\n")
+    before, status = _git(repo, "rev-parse", "HEAD"), _git(repo, "status", "--porcelain")
+    result = _merge(repo, wt)
+    assert result.startswith("Merge failed: Merge conflict") and "shared.txt" in result, result
+    assert _git(repo, "rev-parse", "HEAD") == before
+    assert _git(repo, "status", "--porcelain") == status
+    assert (repo / "shared.txt").read_text() == "one\ntwo\nthree by main\n"
+    assert _git(repo, "branch", "--list", "flow")
+
+
+def test_files_the_person_committed_since_stay_when_a_branch_that_merged_main_lands(repo, tmp_path, monkeypatch):
+    """The snapshot's files are on main by now: leaving the snapshot out must not take them off it."""
+    wt = _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot=True)
+    _commit(repo, "my ideas", ideas="my notes\n")
+    before = _git(repo, "rev-parse", "HEAD")
+    _assert_landed_as_one_commit(repo, before, _merge(repo, wt))
+    assert (repo / "ideas.txt").read_text() == "my notes\n"
+
+
+def test_work_on_uncommitted_files_goes_to_the_checkout_when_the_branch_merged_main(repo, tmp_path, monkeypatch):
+    wt = _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot=True)
+    _commit(wt, "Extend the ideas", ideas="my notes\nand the agent's\n")
+    before = _git(repo, "rev-parse", "HEAD")
+    result = _merge(repo, wt)
+    assert result.startswith("Applied the change to your working tree, uncommitted"), result
+    assert "main.txt" not in result                             # main's own change isn't part of the branch's
+    assert _git(repo, "rev-parse", "HEAD") == before
+    assert (repo / "ideas.txt").read_text() == "my notes\nand the agent's\n"
+    assert (repo / "work.txt").read_text() == "work\n"
+
+
+def test_several_commits_around_merges_of_main_are_named_in_the_one_that_lands(repo, tmp_path, monkeypatch):
+    wt = _branch_that_merged_main(repo, tmp_path, monkeypatch, snapshot=False)
+    _commit(wt, "Extend the work\n\nCo-authored-by: A <a@a>", work="work\nmore\n")
+    _commit(repo, "main moved again", later="later\n")
+    _merge_main_in(repo, wt)
+    before = _git(repo, "rev-parse", "HEAD")
+    result = _merge(repo, wt)
+    assert "failed" not in result.lower(), result
+    assert _git(repo, "rev-parse", "HEAD^@") == before
+    assert _git(repo, "log", "-1", "--format=%B") == ("Add the work\n\nWhy it was needed.\n\nAlso:\n- Extend the work"
+                                                      "\n\nCo-authored-by: A <a@a>")
+
+
+@pytest.mark.parametrize("work_first", [False, True])
+def test_a_branch_that_merged_commits_main_does_not_have_keeps_their_history(repo, tmp_path, monkeypatch, work_first):
+    """origin/main ahead of the local main, or another feature branch: squashing would copy those commits."""
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
+    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
+    wt = _worktree(repo, tmp_path)
+    upstream = tmp_path / "upstream"
+    _git(repo, "worktree", "add", "-q", "-b", "upstream", str(upstream))
+    _commit(upstream, "someone else's work", theirs="theirs\n")
+    theirs = _git(upstream, "rev-parse", "HEAD")
+    if work_first:
+        _commit(wt, "the work", work="work\n")
+    _git(wt, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-edit", "upstream")
+    if not work_first:
+        _commit(wt, "the work", work="work\n")
+    tip = _git(wt, "rev-parse", "HEAD")
+    result = _merge(repo, wt)
+    assert "failed" not in result.lower(), result
+    assert _git(repo, "rev-parse", "HEAD") == tip
+    assert theirs in _git(repo, "rev-list", "HEAD").split()
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_branch_without_merge_commits_lands_with_its_own_commits(repo, tmp_path, monkeypatch, moved):
+    monkeypatch.setenv("CODE_CHECK_COMMANDS", "[]")
+    monkeypatch.setenv("CODE_TEST_COMMAND", "true")
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "config", "user.email", "t@t")
+    wt = _worktree(repo, tmp_path)
+    _commit(wt, "first", first="1\n")
+    _commit(wt, "second", second="2\n")
+    tip = _git(wt, "rev-parse", "HEAD")
+    if moved:
+        _commit(repo, "main moved", main="main\n")
+    before = _git(repo, "rev-parse", "HEAD")
+    result = _merge(repo, wt)
+    assert "failed" not in result.lower(), result
+    assert _git(repo, "log", "--no-merges", "--format=%s", f"{before}..HEAD").split() == ["second", "first"]
+    assert _git(repo, "rev-parse", "HEAD^@" if moved else "HEAD").split() == ([before, tip] if moved else [tip])
 
 
 def test_saved_program_name_matches_the_path_it_is_invoked_by():

@@ -183,6 +183,96 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+# The subject git gives a merge commit (or a person merging by hand): not a description of the branch's work
+_MERGE_SUBJECT = re.compile(r"Merge\b(.*\binto\b|( remote-tracking)? (branch|branches|commit|commits|tag|tags)\b)")
+_TRAILER = re.compile(r"(Co-authored|Signed-off)-by: .+", re.IGNORECASE)
+
+
+def _joined_message(messages: list[str]) -> str:
+    """One commit message for several commits: the first one's, the other subjects listed, and everyone's trailers."""
+    if len(messages) == 1:
+        return messages[0]
+    trailers = dict.fromkeys(line for message in messages for line in message.splitlines() if _TRAILER.fullmatch(line))
+    first = "\n".join(line for line in messages[0].splitlines() if line not in trailers).strip()
+    also = "Also:\n" + "\n".join(f"- {message.splitlines()[0]}" for message in messages[1:])
+    return "\n\n".join(part for part in (first, also, "\n".join(trailers)) if part)
+
+
+def _flatten_merges(origin_workspace: str, origin_branch: str, head: str, branch: str,
+                    base: str | None) -> tuple[str | None, str, str | None]:
+    """
+    `branch` as one commit on `head` when it has merge commits (the origin branch merged into it): (base, tip, None)
+    to land instead of the branch's own, or (base, branch, why) when it can't be. A branch without merge commits is
+    returned as it is, and so is one that merged commits `head` doesn't have (origin/main ahead of the local main,
+    another feature branch): as one commit it would copy them, and lose where they came from. Works in a throwaway
+    worktree: nothing the person has is touched.
+
+    With `base` (a snapshot of the person's uncommitted files) the snapshot is merged onto `head` too, and that is
+    the base returned. Between the old snapshot and the branch's tip are the origin's own commits as well as the
+    branch's work; between the two merged onto `head`, only the work.
+    """
+    def git(*args, cwd=origin_workspace, env=None):
+        return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, env=env)
+
+    new = [branch, f"^{head}", *([f"^{base}"] if base else [])]
+    merges = git("rev-list", "--merges", "--parents", *new).stdout.splitlines()
+    merged_in = {parent for line in merges for parent in line.split()[2:]}      # after the merge and its first parent
+    if not merged_in or any(git("merge-base", "--is-ancestor", parent, head).returncode != 0 for parent in merged_in):
+        return base, branch, None
+    log = git("log", "--reverse", "--topo-order",
+              "--format=%P%x1f%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%B%x1e", *new).stdout
+    commits = [entry.strip("\n").split("\x1f") for entry in log.split("\x1e") if entry.strip()]
+    # A merge commit with a message of its own holds work: the flow commits a merge left uncommitted that way
+    work = [c for c in commits if len(c[0].split()) < 2 or not _MERGE_SUBJECT.match(c[6])]
+    message = _joined_message([c[6].strip() or "(no message)" for c in work]) if work else f"Changes from {branch}"
+    _, author, author_email, date, committer, committer_email, _ = (work or commits)[0]
+
+    scratch = tempfile.mkdtemp(prefix="modulus-flatten-")
+    path = str(Path(scratch) / "tree")
+
+    def merged_tree(commit: str) -> tuple[str, str | None]:
+        """The tree of `commit` merged onto `head`, or git's error."""
+        git("reset", "-q", "--hard", head, cwd=path)
+        merged = git("-c", "user.name=modulus", "-c", "user.email=modulus@localhost",
+                     "merge", "--ff", "--squash", commit, cwd=path)
+        if merged.returncode != 0:
+            return "", (merged.stderr or merged.stdout).strip()
+        return git("write-tree", cwd=path).stdout.strip(), None
+
+    def commit_on(parent: str, tree: str, text: str) -> str:
+        """`tree` committed on `parent` as the author of the work, or `parent` when it changes nothing."""
+        if tree == git("rev-parse", f"{parent}^{{tree}}").stdout.strip():
+            return parent
+        env = {**os.environ, "GIT_AUTHOR_NAME": author, "GIT_AUTHOR_EMAIL": author_email, "GIT_AUTHOR_DATE": date,
+               "GIT_COMMITTER_NAME": committer, "GIT_COMMITTER_EMAIL": committer_email}
+        made = git("commit-tree", tree, "-p", parent, "-m", text, env=env)
+        if made.returncode != 0:
+            raise RuntimeError(made.stderr.strip() or "git commit-tree failed")
+        return made.stdout.strip()
+
+    try:
+        added = git("worktree", "add", "--detach", path, head)
+        if added.returncode != 0:
+            return base, branch, (f"Could not make a worktree to replay {branch} in: {added.stderr.strip()}. "
+                                  f"Kept branch {branch}.")
+        tree, error = merged_tree(branch)
+        if error:
+            return base, branch, f"Merge conflict merging {branch} into {origin_branch}: {error}. Kept branch {branch}."
+        start = head
+        if base:
+            snapshot_tree, error = merged_tree(base)
+            if error:
+                return base, branch, (f"The change needs your uncommitted files, and they conflict with commits made "
+                                      f"to {origin_branch} since: {error}. Kept branch {branch}.")
+            start = commit_on(head, snapshot_tree, SNAPSHOT_MESSAGE)
+        return (start if base else None), commit_on(start, tree, message), None
+    except RuntimeError as exc:
+        return base, branch, f"Could not replay {branch} as one commit: {exc}. Kept branch {branch}."
+    finally:
+        git("worktree", "remove", "--force", path)
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def _apply_to_working_tree(origin_workspace: str, branch: str, base: str) -> str | None:
     """Apply the change on `branch` after `base` to the person's working tree, uncommitted: git's error, or None."""
     diff = subprocess.run(["git", "-C", origin_workspace, "diff", "--binary", base, branch], capture_output=True)
@@ -232,6 +322,9 @@ def merge_flow_branch(
     the work after it lands. Replayed onto the origin branch without the snapshot, and passing `verify` there, it
     is merged like any change; when it needs those files, it's applied to the person's working tree, uncommitted,
     for them to commit with their own work.
+
+    A branch the origin branch was merged into lands as one commit holding its net change, see _flatten_merges; any
+    other keeps its own commits.
     """
     with _git_merge_lock(origin_workspace):
         cur = subprocess.run(
@@ -258,12 +351,16 @@ def merge_flow_branch(
             # branch, committing their uncommitted and untracked files: find it here instead
             base = _snapshot_on(origin_workspace, pre_merge_head, branch)
         target = branch
+        if pre_merge_head:
+            base, target, problem = _flatten_merges(origin_workspace, origin_branch, pre_merge_head, branch, base)
+            if problem:
+                return (False, problem)
         if base and pre_merge_head:
-            tip, why = _replay_after(origin_workspace, pre_merge_head, branch, base, verify)
+            tip, why = _replay_after(origin_workspace, pre_merge_head, target, base, verify)
             if tip is None:
-                files = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", base, branch],
+                files = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", base, target],
                                        capture_output=True, text=True).stdout.split()
-                error = _apply_to_working_tree(origin_workspace, branch, base)
+                error = _apply_to_working_tree(origin_workspace, target, base)
                 if error:
                     return (False, f"The change needs your uncommitted files ({why}), and applying it to your "
                                    f"working tree failed: {error}. Kept branch {branch}.")
