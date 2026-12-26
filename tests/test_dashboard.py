@@ -127,6 +127,28 @@ def test_dashboard_renders_machine_models_and_navigates_tasks():
     assert "Modulus Dashboard" in buf.getvalue()
 
 
+def test_opening_an_agent_in_the_dashboard_selects_its_entry_in_the_bar():
+    from modulus.core.resources.runtime.dashboard import DashboardState, apply_dashboard_action
+
+    chat, _ = _chat()
+    chat.deployment.flows = {}
+    act = chat._active_activity = Activity(chat.console)
+    act.on_event({"event": "step", "flow": "code", "step": "coding", "subflow": "coding", "depth": 0})
+    act.on_event({"event": "step", "flow": "coding", "step": "lead", "agent": "code", "depth": 1})
+    act.on_event({"event": "step", "flow": "coding", "step": "explore", "agent": "explorer", "depth": 2, "helper": "h1"})
+    agents = {item["title"].split()[-1]: item for item in DashboardState(chat).items if item["kind"] == "agent"}
+
+    def shown_after(item):
+        apply_dashboard_action(chat, {"action": "open", "item": item})
+        return [state.name for state in act.entries()[act.view_index]]
+
+    assert shown_after(agents["explorer"]) == ["explorer"]
+    # Either step of the lead's chain is the chain
+    assert shown_after(agents["code"]) == ["coding", "code"]
+    assert shown_after(agents["explorer"]) == ["explorer"]
+    assert shown_after({"kind": "main"}) == ["coding", "code"]
+
+
 def test_dashboard_subagents_subflows_read_key_and_idle_parallel_view(monkeypatch):
     import os
     import sys

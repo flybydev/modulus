@@ -16,6 +16,12 @@ class Running:
     started: float
     # A flow's plumbing (a function, template or reply node), left out of the chat unless it fails
     hidden: bool = False
+    # The flow this step runs, if it runs one
+    subflow: str | None = None
+    # An agent tool's call: its id, which tells it from another call of the same tool, and whether its caller
+    # carries on meanwhile
+    helper: str | None = None
+    background: bool = False
     tool: str | None = None
     tool_args: str = ""
     tool_started: float | None = None

@@ -42,6 +42,40 @@ def test_its_activity_shows_nested_under_the_caller():
     assert any(e["event"] == "turn" and e["step"] == "delegate" for e in nested)
 
 
+def test_every_event_of_a_helper_carries_its_own_id():
+    """Two calls of one tool at the same time are told apart by it, and a helper's own helper has another."""
+    searcher = Agent("searcher", ScriptedLLM("s1", "s2"))
+    search = AgentTool("search", "searcher", read_only=True)
+    search.agent = searcher
+    explorer = Agent("explorer", ScriptedLLM(tool_call("search", task="deeper"), "found a"), tools={"search": search})
+    explore = AgentTool("explore", "explorer", read_only=True)
+    explore.agent = explorer
+    lead = Agent("lead", ScriptedLLM(tool_call("explore", task="look"), "summary"), tools={"explore": explore})
+    events = []
+    lead.on_event = events.append
+    lead.message("survey")
+
+    ids = {step: {e.get("helper") for e in events if e.get("step") == step} for step in ("explore", "search", None)}
+    assert ids[None] == {None}          # the lead's own events have none
+    assert len(ids["explore"]) == len(ids["search"]) == 1 and ids["explore"] != ids["search"]
+    assert all(isinstance(e["helper"], str) for e in events if e.get("depth"))
+
+
+def test_helpers_running_at_the_same_time_have_different_ids():
+    explorer = Agent("explorer", ScriptedLLM("found a", "found b"))
+    tool = AgentTool("explore", "explorer", read_only=True)
+    tool.agent = explorer
+    two = LLMResponse(text="", tool_calls=[ToolCall(id=str(n), name="explore", arguments={"task": f"look {n}"})
+                                           for n in range(2)])
+    lead = Agent("lead", ScriptedLLM(two, "summary"), tools={"explore": tool})
+    events = []
+    lead.on_event = events.append
+    lead.message("survey")
+    started = [e["helper"] for e in events if e["event"] == "step"]
+    ended = [e["helper"] for e in events if e["event"] == "step_done"]
+    assert len(set(started)) == 2 and sorted(started) == sorted(ended)
+
+
 def test_a_failed_task_is_an_error_the_caller_can_read():
     class Broken(ScriptedLLM):
         def chat(self, *args, **kwargs):
@@ -359,6 +393,71 @@ def test_background_helper_returns_at_once_and_helper_result_collects():
     gate.set()
     collected = helper_result(hid, wait=5.0)
     assert "found 42" in collected
+
+
+def _lead_with_background_helper(worker_llm, *lead_replies, tools=None):
+    explore = AgentTool("explore", "explorer", read_only=True, background=True)
+    explore.agent = Agent("explorer", worker_llm)
+    lead = Agent("lead", ScriptedLLM(tool_call("explore", task="look", background=True), *lead_replies),
+                 tools={"explore": explore, **(tools or {})})
+    events = []
+    lead.on_event = events.append
+    return lead, events
+
+
+def test_a_background_helper_reports_its_start_and_its_end_and_nothing_in_between():
+    from modulus.core.resources.agent.helpers import get_helper
+    from modulus.core.resources.tool import Function
+
+    def wait_for_it() -> str:
+        helper = get_helper(next(e["helper"] for e in events if e.get("helper")))
+        assert helper is not None and helper.done.wait(timeout=5.0)
+        return "ended"
+
+    lead, events = _lead_with_background_helper(ScriptedLLM("found 42"), tool_call("wait_for_it"), "ok",
+                                                tools={"wait_for_it": Function("wait_for_it", wait_for_it)})
+    lead.message("go")
+    hid = lead.last_tool_calls[0].result.split()[2]
+    mine = [e for e in events if e.get("depth")]
+    assert [e["event"] for e in mine] == ["step", "step_done"]
+    assert all(e["helper"] == hid and e["background"] is True and e["agent"] == "explorer" for e in mine)
+    assert "still_running" not in mine[1] and "error" not in mine[1] and "cost" not in mine[1]
+
+
+def test_a_background_helper_that_outlives_its_caller_is_closed_before_the_reply_and_says_nothing_after():
+    from modulus.core.resources.agent.helpers import helper_result
+
+    gate = threading.Event()
+
+    class BlockingLLM(ScriptedLLM):
+        def chat(self, messages, *args, **kwargs):
+            gate.wait(timeout=5.0)
+            return super().chat(messages, *args, **kwargs)
+
+    lead, events = _lead_with_background_helper(BlockingLLM("late"), "replied early")
+    assert lead.message("go") == "replied early"
+    ended = [e for e in events if e["event"] == "step_done"]
+    assert len(ended) == 1 and ended[0]["still_running"] is True
+    before = len(events)
+    gate.set()
+    assert "late" in helper_result(ended[0]["helper"], wait=5.0)
+    assert len(events) == before
+
+
+def test_a_background_helper_finishes_even_when_its_watcher_fails():
+    from modulus.core.resources.agent.helpers import HelperHandle
+
+    handle = HelperHandle(id="h", tool_name="explore", agent_name="explorer", task="t")
+    said = []
+
+    def broken(how):
+        said.append(how)
+        raise OSError("the screen is gone")
+
+    handle.emit_done = broken
+    handle.report_done()
+    handle.report_done(still_running=True)
+    assert said == [{}]
 
 
 def test_background_helper_message_helper_reaches_running_helper():

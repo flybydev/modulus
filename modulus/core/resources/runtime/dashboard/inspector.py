@@ -307,7 +307,7 @@ def apply_dashboard_action(chat: DashboardChatProtocol | Any, action: dict[str, 
             with active.lock:
                 idx = item.get("id")
                 if isinstance(idx, int) and 0 <= idx < len(active.running):
-                    active.view_index = idx
+                    active.select(active.running[idx])
         return "agent"
     # Main session (task 1)
     app = getattr(chat, "_textual_app", None)
@@ -321,5 +321,5 @@ def apply_dashboard_action(chat: DashboardChatProtocol | Any, action: dict[str, 
     active = getattr(chat, "_active_activity", None)
     if active is not None:
         with active.lock:
-            active.view_index = None
+            active.select(None)
     return "main"

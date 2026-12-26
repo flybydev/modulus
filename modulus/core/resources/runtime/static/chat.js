@@ -697,9 +697,10 @@ function trackProgress(progress, e) {
     progress.steps.push({ flowStart: true, flow: e.flow });
   } else if (e.event === "step") {
     const step = { flow: e.flow, step: e.step, agent: e.agent, type: e.type, round: e.round, from: e.from, started: Date.now(), tools: [],
-                   subflow: e.subflow, depth: e.depth || 0 };
+                   subflow: e.subflow, depth: e.depth || 0, helper: e.helper };
     progress.steps.push(step);
-    progress.current = step;
+    // The step that started a background helper carries on, and is still the one to follow
+    if (!e.background) progress.current = step;
   } else if (e.event === "delta") {
     const step = progress.current;
     if (!step || step.step !== e.step) return;
@@ -754,12 +755,13 @@ function trackProgress(progress, e) {
     if (step && step.step === e.step) step.log = e.text;
   } else if (e.event === "step_done") {
     // Matched by flow too: a flow step and a step of the flow it runs can have the same name
-    const step = [...progress.steps].reverse().find(s => s.step === e.step && s.flow === e.flow && !s.done);
+    const step = [...progress.steps].reverse().find(s => s.step === e.step && s.flow === e.flow && s.helper === e.helper && !s.done);
     if (step) {
       Object.assign(step, { done: true, elapsed: e.elapsed, route: e.route, next: e.next, dropped: e.dropped, exit: e.exit, tool: null,
                             error: e.error, skipped: e.skipped });
       if (step.thinkStart && step.thoughtSecs == null) step.thoughtSecs = (Date.now() - step.thinkStart) / 1000;
     }
+    if (e.background) return;
     if (progress.current === step) progress.current = null;
     // Back in the flow step that ran this flow, which is still working
     if (e.depth) progress.current = [...progress.steps].reverse().find(s => !s.flowStart && !s.done && (s.depth || 0) < e.depth) || null;

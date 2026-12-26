@@ -14,7 +14,7 @@ from rich.console import Console
 
 from modulus.core.resources.memory.conversation import LocalConversationMemory
 from modulus.core.resources.runtime.terminal import DONE, Activity, TerminalChat, append_log
-from tests.tui_helpers import _chat
+from tests.tui_helpers import _chat, _render_activity_to_text
 
 run_cmd = importlib.import_module("modulus.cli.commands.run")
 
@@ -279,26 +279,142 @@ def test_drain_immediate_commands_runs_commands_and_syncs_thinking():
     assert "Thinking is summarised" in buf.getvalue()
 
 
-def test_subagent_view_switching_with_down_arrow():
-    from modulus.core.resources.runtime.terminal import Running
+FLOW_STEP = {"flow": "code", "step": "coding", "agent": None, "type": "flow", "depth": 0}
+LEAD = {"flow": "coding", "step": "lead", "agent": "code", "type": "agent", "depth": 1}
 
+
+def _helper(name, id):
+    return {"flow": "coding", "step": name, "agent": name, "type": "agent", "depth": 2, "helper": id}
+
+
+def _lead_running():
+    """A chat whose request runs the lead agent of a flow that a flow step runs."""
     chat, _ = _chat()
-    activity = Activity(chat.console)
-    activity.running = [
-        Running("1", "s1", "coder", True, 0, time.monotonic()),
-        Running("2", "s2", "explore", True, 1, time.monotonic()),
-    ]
+    activity = chat._active_activity = Activity(chat.console)
+    activity.on_event({"event": "step", **FLOW_STEP, "subflow": "coding"})
+    activity.on_event({"event": "step", **LEAD})
+    return chat, activity
 
-    render_buf = io.StringIO()
-    render_console = Console(file=render_buf, force_terminal=False, color_system=None, width=100)
-    render_console.print(activity._render())
-    assert "agents (↓ switch):" in render_buf.getvalue()
 
-    chat._active_activity = activity
+def _bar(activity):
+    lines = [line.strip() for line in _render_activity_to_text(activity).splitlines()]
+    return next((line for line in lines if line.startswith("agents (")), None)
+
+
+def test_the_lead_alone_shows_no_agents_bar_and_down_switches_nothing():
+    chat, activity = _lead_running()
+    shown = _render_activity_to_text(activity)
+    assert "switch" not in shown and "1:" not in shown and "2:" not in shown
+    assert "code is waiting for its model" in shown
+    assert activity.cycle_agent() is False
     chat._feed_key("\x1b[B")
     assert activity.view_index == 0
+
+
+def test_the_leads_chain_is_one_entry_and_the_agents_beside_it_are_numbered():
+    _, activity = _lead_running()
+    activity.on_event({"event": "step", **_helper("explore", "h1")})
+    activity.on_event({"event": "step", **_helper("worker", "h2")})
+    assert _bar(activity) == "agents (↓ switch): [coding › code]  2: explore  3: worker"
+    # The chain is the request: its lead is what the status line follows
+    assert "code is waiting for its model" in _render_activity_to_text(activity)
+
+
+def test_a_flow_in_a_flow_and_its_agent_are_one_breadcrumb():
+    _, activity = _lead_running()
+    activity.on_event({"event": "step_done", **LEAD})
+    activity.on_event({"event": "step", "flow": "coding", "step": "fixing", "subflow": "fix", "type": "flow", "depth": 1})
+    activity.on_event({"event": "step", "flow": "fix", "step": "lead", "agent": "fixer", "type": "agent", "depth": 2})
+    assert _bar(activity) is None
+    activity.on_event({"event": "step", "flow": "fix", "step": "explore", "agent": "explore", "depth": 3, "helper": "h1"})
+    assert _bar(activity) == "agents (↓ switch): [coding › fixing › fixer]  2: explore"
+
+
+def test_flows_running_side_by_side_keep_their_own_agents():
+    activity = Activity(_chat()[0].console)
+    for flow in ("left", "right"):
+        activity.on_event({"event": "step", "flow": "f", "step": flow, "subflow": flow, "type": "flow", "depth": 0})
+    # The second flow's agent starts first
+    for flow in ("right", "left"):
+        activity.on_event({"event": "step", "flow": flow, "step": "work", "agent": f"{flow}_agent", "depth": 1})
+    assert _bar(activity) == "agents (↓ switch): [left › left_agent]  2: right › right_agent"
+
+
+def test_a_function_running_beside_the_lead_is_not_an_agent_to_switch_to():
+    activity = Activity(_chat()[0].console)
+    activity.on_event({"event": "step", "flow": "f", "step": "lint", "type": "function", "depth": 0})
+    assert "lint is running" in _render_activity_to_text(activity)
+    activity.on_event({"event": "step", "flow": "f", "step": "lead", "agent": "code", "depth": 0})
+    assert _bar(activity) is None and activity.cycle_agent() is False
+    assert "code is waiting for its model" in _render_activity_to_text(activity)
+
+
+def test_down_goes_round_the_chain_and_the_agents_beside_it():
+    chat, activity = _lead_running()
+    activity.on_event({"event": "step", **_helper("explore", "h1")})
+    activity.on_event({"event": "step", **_helper("worker", "h2")})
+    seen = []
+    for _ in range(3):
+        chat._feed_key("\x1b[B")
+        seen.append(_bar(activity).removeprefix("agents (↓ switch): "))
+    assert seen == ["coding › code  [2: explore]  3: worker", "coding › code  2: explore  [3: worker]",
+                    "[coding › code]  2: explore  3: worker"]
+
+
+def test_the_selection_stays_on_its_agent_until_it_ends_then_goes_back_to_the_chain():
+    chat, activity = _lead_running()
+    explore, worker = _helper("explore", "h1"), _helper("worker", "h2")
+    activity.on_event({"event": "step", **explore})
+    activity.on_event({"event": "step", **worker})
     chat._feed_key("\x1b[B")
-    assert activity.view_index == 1
+    chat._feed_key("\x1b[B")
+    # Another agent ending doesn't move it
+    activity.on_event({"event": "step_done", **explore})
+    assert _bar(activity) == "agents (↓ switch): coding › code  [2: worker]"
+    activity.on_event({"event": "step_done", **worker})
+    assert _bar(activity) is None and activity.view_index == 0
+    # The next agent beside the lead isn't selected by itself
+    activity.on_event({"event": "step", **_helper("review", "h3")})
+    assert _bar(activity) == "agents (↓ switch): [coding › code]  2: review"
+
+
+def test_two_helpers_with_the_same_name_are_two_entries_with_their_own_text():
+    chat, activity = _lead_running()
+    first, second = _helper("explore", "h1"), _helper("explore", "h2")
+    activity.on_event({"event": "step", **first})
+    activity.on_event({"event": "step", **second})
+    activity.on_event({"event": "delta", **first, "kind": "text", "text": "looking in docs"})
+    activity.on_event({"event": "delta", **second, "kind": "text", "text": "looking in tests"})
+    chat._feed_key("\x1b[B")
+    chat._feed_key("\x1b[B")
+    assert _bar(activity) == "agents (↓ switch): coding › code  2: explore  [3: explore]"
+    assert "looking in tests" in _render_activity_to_text(activity)
+    # The one that ends is the one that goes
+    activity.on_event({"event": "step_done", **first})
+    assert _bar(activity) == "agents (↓ switch): coding › code  [2: explore]"
+    assert "looking in tests" in _render_activity_to_text(activity)
+
+
+def test_a_background_helper_is_in_the_bar_while_the_tab_status_follows_the_lead():
+    said = []
+    activity = Activity(_chat()[0].console, reports=SimpleNamespace(status=lambda state, msg="": said.append(msg)))
+    activity.on_event({"event": "step", **FLOW_STEP, "subflow": "coding"})
+    activity.on_event({"event": "step", **LEAD})
+    activity.on_event({"event": "step", **_helper("explore", "h1"), "background": True})
+    activity.on_event({"event": "tool", **LEAD, "name": "run_tests", "arguments": "{}"})
+    assert _bar(activity) == "agents (↓ switch): [coding › code]  2: explore"
+    assert said[-1] == "code is calling run_tests"
+
+
+def test_a_background_helper_left_running_is_not_said_to_have_answered():
+    chat, buf = _chat()
+    activity = Activity(chat.console)
+    explore = {**_helper("explore", "h1"), "background": True}
+    activity.on_event({"event": "step", **LEAD})
+    activity.on_event({"event": "step", **explore})
+    activity.on_event({"event": "step_done", **explore, "elapsed": 3, "still_running": True})
+    said = buf.getvalue()
+    assert "explore  in the background" in said and "left running" in said and "answered" not in said
 
 
 def test_activity_render_narrow_console_does_not_raise():

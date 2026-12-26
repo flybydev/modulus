@@ -111,6 +111,19 @@ def test_content_is_sent_when_asked_and_a_failed_run_is_an_error(collector):
         "modulus.tool.arguments"]
 
 
+def test_two_helpers_of_one_tool_have_a_span_each_with_their_own_calls(collector):
+    trace = telemetry.RunTrace(telemetry.settings({"endpoint": collector.endpoint}), "f", "run", "hello", None)
+    helpers = [{"step": "explore", "agent": "explorer", "round": 1, "depth": 1, "helper": h} for h in ("h1", "h2")]
+    for where in helpers:
+        trace.on_event({"event": "step", **where})
+    trace.on_event({"event": "tool", **helpers[0], "name": "search", "arguments": "{}"})
+    for where in helpers:
+        trace.on_event({"event": "step_done", **where})
+    first, second, search = trace.spans[1:]
+    assert search["parentSpanId"] == first["spanId"]
+    assert "endTimeUnixNano" in first and "endTimeUnixNano" in second
+
+
 def test_a_tool_calls_purpose_is_content(collector):
     for content in (False, True):
         config = telemetry.settings({"endpoint": collector.endpoint, "content": content})

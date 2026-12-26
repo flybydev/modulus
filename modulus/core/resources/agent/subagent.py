@@ -148,7 +148,8 @@ class AgentTool(Tool):
 
         emit = caller.on_event if caller is not None else None
         caller_watchdog = getattr(caller, "_watchdog", None) if caller is not None else None
-        where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1}
+        # `helper` tells this call's events from those of another call of the same tool running at the same time
+        where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1, "helper": next_helper_id()}
         if emit and caller is not None:
             emit({"event": "step", **where, "depth": 1, "from": [caller.name]})
         # Its events show nested under the caller; ones from agents it hands work to keep their own names.
@@ -326,6 +327,17 @@ class AgentTool(Tool):
                 raise TimeoutError(f"out of time before starting {self.name}")
             timeout = remaining
 
+        emit = caller.on_event if caller is not None else None
+        if emit is not None and caller is not None:
+            # Only its start and its end: what it does in between isn't part of the caller's activity
+            where = {"step": self.name, "agent": agent.name, "type": "agent", "round": 1, "helper": hid,
+                     "depth": 1, "background": True}
+            began = time.monotonic()
+            handle.emit_done = lambda how: emit({
+                "event": "step_done", **where, "elapsed": round(time.monotonic() - began, 3),
+                "route": None, "next": [], **how})
+            emit({"event": "step", **where, "from": [caller.name]})
+
         def _run_bg() -> None:
             started = time.monotonic()
             reply: str | None = None
@@ -347,6 +359,7 @@ class AgentTool(Tool):
                 elapsed = round(time.monotonic() - started, 3)
                 if caller is not None:
                     self._record_subagent_entry(caller, agent, task, reply, error, elapsed)
+                handle.report_done(**({"error": error} if error else {}))
                 handle.done.set()
                 handle.deliver_if_needed()
 

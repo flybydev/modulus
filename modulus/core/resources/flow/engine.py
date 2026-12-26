@@ -182,7 +182,8 @@ class Flow:
         Run the flow on `input_text`. `on_event` is called as it goes: {"event": "step"} when a
         step starts, "tool" when its agent calls a tool, "retry" when it failed and runs again,
         and "step_done" with where its answer (or error) went. Events from a flow that a flow step
-        runs come through too, with "depth" set to how deeply it's nested.
+        runs come through too, with "depth" set to how deeply it's nested, and so do those of an agent
+        that an agent handed a task to, with "helper" set to that call's id (a string).
 
         Raises FlowError when a step fails and has no `on_error`, or (with stopped=True) when
         `cancel` is set: the flow stops between steps, or inside an agent at its next token.

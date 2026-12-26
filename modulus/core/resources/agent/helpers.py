@@ -41,6 +41,20 @@ class HelperHandle:
     inbox_gen: int | None = None
     unregister_watcher: Callable[[], None] | None = None
     thread: threading.Thread | None = None
+    # Tells whoever follows the caller's request that this helper ended (set while that request can still hear it)
+    emit_done: Callable[[dict[str, Any]], None] | None = None
+    emit_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def report_done(self, **how: Any) -> None:
+        """Emit this helper's `step_done`, once: when it ends, or when its caller finishes before it."""
+        # Emitted under the lock, so a caller that finishes meanwhile doesn't end its request before the event is out
+        with self.emit_lock:
+            emit, self.emit_done = self.emit_done, None
+            if emit is not None:
+                try:
+                    emit(how)
+                except Exception:
+                    pass        # whoever is watching must not keep the helper from finishing
 
     def drain_interjections(self) -> list[str]:
         with self.lock:
@@ -178,6 +192,7 @@ def on_caller_done(
     Called when the agent that spawned background helpers finishes its turn:
     - Wait for outstanding worktree helpers so their edits are applied before the step ends.
     - Mark non-worktree helpers as having outlived the caller so their answer is delivered via inbox.
+    - Close the step of one that's still running: nothing follows the request once it's over.
     """
     if not handles:
         return
@@ -191,10 +206,12 @@ def on_caller_done(
                         h.cancel.set()
                         break
                 h.done.wait(timeout=5.0)
+            h.report_done(still_running=True)
             with h.lock:
                 h.collected = True
             h.unregister()
         else:
+            h.report_done(still_running=True)
             with h.lock:
                 h.caller_finished = True
             h.deliver_if_needed()

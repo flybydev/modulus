@@ -91,7 +91,7 @@ class RunTrace:
         self.root = self._span(f"run {flow}", None, INTERNAL, {"modulus.flow": flow, "modulus.run.id": run_id,
                                                                **({"modulus.session.id": session_id} if session_id else {}),
                                                                **self._content("modulus.input", text)})
-        # Open spans: nodes by (depth, step, agent, round), and model and tool calls by the node they belong to
+        # Open spans: nodes by (depth, step, agent, round, helper), and model and tool calls by the node they belong to
         self.steps: dict[tuple, dict[str, Any]] = {}
         self.turns: dict[tuple, dict[str, Any]] = {}
         self.tools: dict[tuple, list[dict[str, Any]]] = {}
@@ -117,7 +117,8 @@ class RunTrace:
 
     def _node(self, event: dict[str, Any]) -> dict[str, Any]:
         """The open node span an agent's event belongs to: its own step's, else the deepest one, else the run."""
-        mine = [s for key, s in self.steps.items() if key[1] == event.get("step") and key[2] == event.get("agent")]
+        mine = [s for key, s in self.steps.items() if key[1] == event.get("step") and key[2] == event.get("agent")
+                and key[4] == event.get("helper")]
         if mine:
             return mine[-1]
         return list(self.steps.values())[-1] if self.steps else self.root
@@ -132,7 +133,7 @@ class RunTrace:
     def _on_event(self, event: dict[str, Any]) -> None:
         kind = event.get("event")
         depth = int(event.get("depth") or 0)
-        key = (depth, event.get("step"), event.get("agent"), event.get("round"))
+        key = (depth, event.get("step"), event.get("agent"), event.get("round"), event.get("helper"))
         if kind == "step":
             parents = [s for k, s in self.steps.items() if k[0] == depth - 1]
             parent = parents[-1] if parents else self.root
