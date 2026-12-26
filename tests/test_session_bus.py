@@ -673,6 +673,53 @@ def test_a_coordinator_gives_its_worker_requests_and_is_woken_when_they_finish(s
     asyncio.run(_run())
 
 
+def test_a_fresh_request_is_sent_when_new_closes_the_connection_before_confirming(short_home, monkeypatch):
+    """/new ends the session it is sent to, so its confirmation can be lost with the connection: the request still
+    goes to the new session in the pane."""
+    import sys
+
+    from modulus.core.session_bus import AttachConnection, with_session_context
+
+    monkeypatch.setenv("MODULUS_HOME", str(short_home))
+    monkeypatch.setenv("MODULUS_CWD", str(short_home))
+    monkeypatch.delenv("MODULUS_DISABLE_SESSION_BUS", raising=False)
+    monkeypatch.setenv("REX_BLOCK", "block:0000-worker-pane")
+    funcs_dir = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
+    if funcs_dir not in sys.path:
+        sys.path.insert(0, funcs_dir)
+    from code_tools import rex as code_rex
+    from code_tools.sessions import send_to_session
+    monkeypatch.setattr(code_rex, "_rex_panes", {"block:0000-worker-pane"})
+
+    confirm = AttachConnection.send_and_wait
+
+    def lost_for_new(self, task, message, *args, **kwargs):
+        outcome = confirm(self, task, message, *args, **kwargs)
+        if message == "/new":
+            raise OSError("the session closed the connection; the message may have been delivered")
+        return outcome
+    monkeypatch.setattr(AttachConnection, "send_and_wait", lost_for_new)
+
+    worker_got: list[str] = []
+    chat_c = make_chat(lambda text, *a, **kw: "ok")
+    chat_c.session_id = "cccc99990000"
+    chat_w = make_chat(lambda text, *a, **kw: (worker_got.append(text), "task done")[1])
+    chat_w.session_id = "wwww99990000"
+
+    async def _run():
+        app_c = ModulusTerminalApp(chat_c)
+        app_w = ModulusTerminalApp(chat_w)
+        async with app_c.run_test(size=(100, 30)):
+            async with app_w.run_test(size=(100, 30)):
+                with with_session_context(chat_c.session_id, 1, str(short_home)):
+                    sent = send_to_session("wwww", "a fresh task", fresh=True)
+                    assert "as a request" in sent and "new conversation" in sent, sent
+                assert await _wait_for(lambda: worker_got, tries=200)
+                assert worker_got == ["a fresh task"]
+
+    asyncio.run(_run())
+
+
 def test_a_watch_goes_on_after_a_request_that_asked_questions(short_home, monkeypatch):
     """A finished request's event counts the questions it asked (a number, not a list): the watcher reads it
     without failing, and still wakes the coordinator for the worker's next request."""

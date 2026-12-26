@@ -156,7 +156,14 @@ def send_to_session(
         renamed = ""
         try:
             if fresh:
-                send(target_sid, "/new")
+                try:
+                    send(target_sid, "/new")
+                except TimeoutError:
+                    raise
+                except OSError:
+                    # /new ends the session it was sent to, which can close the connection before it confirms:
+                    # whether it took is seen next, by the new session appearing in the pane
+                    pass
                 # /new starts a new session in the same pane: send the task there
                 after = _in_pane(str(target.get("rex_block") or ""), other_than=target_sid)
                 if after is None:
