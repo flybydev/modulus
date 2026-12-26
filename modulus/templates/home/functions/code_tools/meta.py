@@ -25,7 +25,7 @@ from code_tools.state import (
     session_folder,
     workspace,
 )
-from modulus.core.resources.human import NoOneToAsk, ask_later
+from modulus.core.resources.human import NoOneToAsk, ask_later, can_ask_now
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion
 from modulus.core.resources.tool import function
@@ -99,6 +99,60 @@ def ask_user(question: Annotated[str, "The question, with the context needed to 
 
 def _answer_later(kept: KeptQuestion, answer: str) -> str:
     return f"The person answered a question you left for them.\n\nQuestion: {kept.question}\n\nAnswer: {answer}"
+
+
+# How much of what a hand-over would do fits in its question: the person has to see all of what they say yes to
+HAND_OVER_CHARS = 300
+
+
+@function("Hand this request over to the quick agent, which can change files and run any command in a worktree, when "
+          "it needs a command that does more than read (tests, a build, an install) or a change to files. It asks the "
+          "person first: only their yes hands it over, and then the quick agent answers the request instead of you.")
+def hand_over(what: Annotated[str, "What would be run or changed, in one line, like \"run the tests in "
+                                   "tests/test_api.py\""]) -> str:
+    # The flow goes on to the quick route when this call succeeds (`tool = "hand_over"` in flows/coding.toml), so
+    # everything but the person's yes has to raise
+    what = " ".join((what or "").split()).rstrip(".")
+    if not what:
+        raise ValueError("say what would be run or changed")
+    if len(what) > HAND_OVER_CHARS:
+        raise ValueError(f"say what would be run or changed in one line, at most {HAND_OVER_CHARS} characters")
+    question = f"This takes more than reading: {what}. Hand it over to the quick agent?"
+    choices = ["yes, run it in a worktree" if _is_git() else "yes, run it", "no, just answer from reading"]
+    from_reading = "answer as well as you can from reading, and say what you couldn't check"
+    if ask_later(question, choices, _hand_over_later(what, choices[0])):
+        raise ValueError("not handed over yet: the person is away, and the question is waiting for them. Don't ask it "
+                         f"again. Meanwhile, {from_reading} and that the question is waiting")
+    # Only someone who answers now: the answer to a question that waits in a stopped run becomes this call's result
+    # as it is, so a no would count as a success
+    if not can_ask_now():
+        raise ValueError(f"not handed over: no one can say yes to it here. Instead, {from_reading}, and that sending "
+                         "the request again with @quick at its start does it")
+    answer = ask_person(question, choices)
+    if not _said_yes(answer, choices[0]):
+        # In their own words it can be a yes to something a little different: that takes its own question
+        again = ("Don't ask again" if answer.strip().lower() in ("", "n", "no", choices[1]) else
+                 "If they want something else run or changed, call hand_over again with exactly that")
+        raise ValueError(f"not handed over: the person answered \"{answer}\". {again}. Otherwise, {from_reading}")
+    return f"ask hands over to quick: {what}"
+
+
+def _said_yes(answer: str, yes: str) -> bool:
+    # Anything else they typed ("yes, but only the unit tests") isn't a yes to what the question said
+    return answer.strip().lower() in APPROVALS | {yes}
+
+
+def _hand_over_later(what: str, yes: str):
+    from modulus.core.resources.agent import current_request
+
+    request = current_request()
+    asked = f"\n\nThe request it was for: {request.text}" if request is not None else ""
+
+    def answered(kept: KeptQuestion, answer: str) -> str:
+        if _said_yes(answer, yes):
+            return f"The person said yes to a hand-over you left for them. Do it now: {what}{asked}"
+        return f"The person answered a hand-over you left for them ({what}), and it wasn't a yes: {answer}{asked}"
+    return answered
 
 
 def environment() -> str:

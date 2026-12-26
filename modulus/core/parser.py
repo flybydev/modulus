@@ -34,7 +34,7 @@ NAME_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 
 # Comparisons a condition can make on a JSON field
 CONDITION_OPS = ("==", "!=", ">", ">=", "<", "<=", "contains", "in", "exists")
-CONDITION_KEYS = {"contains", "regex", "json", "op", "value", "function", "not"}
+CONDITION_KEYS = {"contains", "regex", "json", "op", "value", "function", "tool", "not"}
 # Settings every step has, whatever its type; the rest of a step's keys belong to its type
 STEP_SETTINGS = {"type", "agent", "flow", "next", "routes", "retries", "retry_delay", "timeout", "on_error", "lock", "lock_ttl",
                  "isolation"}
@@ -220,19 +220,20 @@ class TomlParser:
         if unknown:
             raise ValueError(f"{owner}: 'if' has unknown key(s) {', '.join(sorted(unknown))} "
                              f"(use {', '.join(sorted(CONDITION_KEYS))})")
-        if not any(k in block for k in ("contains", "regex", "json", "function")):
-            raise ValueError(f"{owner}: 'if' needs contains, regex, json or function")
+        if not any(k in block for k in ("contains", "regex", "json", "function", "tool")):
+            raise ValueError(f"{owner}: 'if' needs contains, regex, json, function or tool")
         op = block.get("op")
         if op is not None and op not in CONDITION_OPS:
             raise ValueError(f"{owner}: 'op' is '{op}'; use one of {' '.join(CONDITION_OPS)}")
         if op is not None and "json" not in block:
             raise ValueError(f"{owner}: 'op' compares a JSON field, so it needs 'json' (the field's path)")
-        for key in ("contains", "regex", "json", "function"):
+        for key in ("contains", "regex", "json", "function", "tool"):
             if key in block and not isinstance(block[key], str):
                 raise ValueError(f"{owner}: '{key}' in 'if' should be text")
         return ConditionConfig(
             contains=block.get("contains"), regex=block.get("regex"), json=block.get("json"),
-            op=op, value=block.get("value"), function=block.get("function"), negate=bool(block.get("not", False)),
+            op=op, value=block.get("value"), function=block.get("function"), tool=block.get("tool"),
+            negate=bool(block.get("not", False)),
         )
 
     def parse_edge(self, owner: str, edge: Any) -> EdgeConfig:

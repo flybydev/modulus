@@ -3,6 +3,7 @@
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 import re
+from collections.abc import Collection
 
 from modulus.core.models.flow import RouteConfig
 from modulus.core.resources.flow.graph import condition_holds
@@ -22,16 +23,16 @@ def route_prompt(routes: list[RouteConfig]) -> str | None:
             "exactly this form:\n\nROUTE: <label>\n\nwhere <label> is one of:\n" + lines)
 
 
-def pick_route(routes: list[RouteConfig], reply: str) -> tuple[RouteConfig, str, str]:
+def pick_route(routes: list[RouteConfig], reply: str, called: Collection[str] = ()) -> tuple[RouteConfig, str, str]:
     """
     Returns the route taken, the reply without its ROUTE line, and how the route was chosen
-    ("matched", "agent" or "fallback").
+    ("matched", "agent" or "fallback"). `called` is as for condition_holds.
     """
     chosen = [m.group(1) for m in ROUTE_LINE.finditer(reply)]
     output = ROUTE_LINE.sub("", reply).strip() if chosen else reply.strip()
 
     for route in routes:
-        if route.condition is not None and condition_holds(route.condition, output):
+        if route.condition is not None and condition_holds(route.condition, output, called):
             return route, output, "matched"
 
     if chosen:

@@ -507,13 +507,14 @@ function renderEdgeInspector(panel, e) {
       h("div", { class: "cond-grid" }, json, op, value),
       h("div", { class: "hint" }, "Reads the answer as JSON (also inside ```json fences): a dotted path like verdict or items.0.score")));
     sec.append(text("function", "functions/checks.urgent", "A Python function given the answer; taken when it returns something truthy"));
+    sec.append(text("tool", "hand_over", "The agent called this tool, and the call succeeded"));
 
     const negate = cond?.not === true;
     sec.append(h("div", { class: "field inline" },
       Object.assign(h("div", { class: "field-label" }, h("span", {}, "not")), { style: "flex:1" }),
       h("button", { class: "switch" + (negate ? " on" : ""), type: "button", role: "switch", "aria-checked": String(negate), "aria-label": "not",
                     onclick: () => { writeCond("not", negate ? undefined : true); renderInspector(); } })));
-    const empty = !cond || !["contains", "regex", "json", "function"].some(k => cond[k] !== undefined && cond[k] !== "");
+    const empty = !cond || !["contains", "regex", "json", "function", "tool"].some(k => cond[k] !== undefined && cond[k] !== "");
     if (empty) sec.append(h("div", { class: "hint bad" }, "Fill in at least one test."));
   }
   panel.append(remove);

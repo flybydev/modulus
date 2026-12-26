@@ -1385,7 +1385,8 @@ def run_command(command: Annotated[str, "The command line"],
         if not _only_reads(command):
             raise ValueError("not run: this request works in the person's own checkout, where only commands that read "
                              "run (ls, grep, git log, ...: no tests, scripts, substitutions or redirects). Answer "
-                             "from reading, or say that running it takes sending the request again with @quick")
+                             "from reading, or if the answer takes running it, call hand_over: it asks the person, "
+                             "and on their yes the quick agent runs it in a worktree")
     elif not command_is_safe(command):
         refused = _sandbox_or_approve(command)
         if refused:

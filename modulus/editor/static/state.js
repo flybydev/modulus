@@ -134,6 +134,7 @@ function conditionText(c) {
     parts.push(op === "exists" ? `${c.json} exists` : `${c.json} ${op} ${num(c.value)}`);
   }
   if (c.function != null) parts.push(`${String(c.function).split(".").pop()}()`);
+  if (c.tool != null) parts.push(`called ${c.tool}`);
   const text = parts.join(" & ") || "?";
   return c.not === true ? `not ${text}` : text;
 }

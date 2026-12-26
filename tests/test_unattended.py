@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from modulus.core.resources.agent import Agent
+from modulus.core.resources.agent.loop import Request, answering
 from modulus.core.resources.human import NoOneToAsk, Unattended, ask_user, asking, can_ask, is_unattended, unattended
 from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.resources.llm.messages import LLMResponse
@@ -614,6 +615,21 @@ def test_the_agents_own_question_waits_and_its_answer_names_it(inbox):
     _answer(inbox, "postgres")
     assert inbox.got == ["[automatic] The person answered a question you left for them.\n\n"
                          "Question: Which database?\n\nAnswer: postgres"]
+
+
+@pytest.mark.parametrize("answer, told", [
+    ("yes, run it in a worktree", "said yes to a hand-over you left for them. Do it now: run the tests"),
+    ("no, just answer from reading", "it wasn't a yes: no, just answer from reading")])
+def test_a_hand_over_waits_for_the_person_and_is_not_made_meanwhile(inbox, answer, told):
+    request = Request("do the tests pass?")
+    with unattended(), answering(request, Agent("code_ask", ScriptedLLM(), "p")):
+        for _ in range(2):
+            with pytest.raises(ValueError, match="not handed over yet.*waiting"):
+                code_meta.hand_over("run the tests")
+    assert len(inbox.box.kept_questions()) == 1
+    _answer(inbox, answer)
+    [message] = inbox.got
+    assert message.startswith("[automatic]") and told in message and "do the tests pass?" in message
 
 
 def test_insights_count_a_question_that_waited(inbox):

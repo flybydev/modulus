@@ -22,6 +22,8 @@ class ConditionConfig:
         regex = "^ok\\b"                        the output matches this (any case)
         json = "risk", op = ">", value = 0.8    a field of the output, read as JSON
         function = "functions/checks.urgent"    a Python function returns something truthy
+        tool = "hand_over"                      the step's agent called this tool, and the call succeeded: unlike the
+                                                answer's text, a model can't write that
         not = true                              flips the result
     """
     contains: str | None = None
@@ -30,6 +32,7 @@ class ConditionConfig:
     op: str | None = None
     value: Any = None
     function: str | None = None
+    tool: str | None = None
     negate: bool = False
 
     def describe(self) -> str:
@@ -43,6 +46,8 @@ class ConditionConfig:
             parts.append(f"{self.json} {op}" + (f" {self.value!r}" if op != "exists" else ""))
         if self.function is not None:
             parts.append(f"{self.function}()")
+        if self.tool is not None:
+            parts.append(f"called {self.tool}")
         text = " and ".join(parts) or "always"
         return f"not ({text})" if self.negate else text
 

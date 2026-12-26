@@ -20,7 +20,7 @@ from modulus.core.verify.agents import verify_agent_file, verify_agent_tools, ve
 from modulus.core.verify.resources import function_problem, one_of, positive_number, unresolved
 
 
-def verify_condition(condition, where: str) -> Iterator[str]:
+def verify_condition(condition, where: str, step) -> Iterator[str]:
     if condition.regex:
         try:
             re.compile(condition.regex)
@@ -36,6 +36,8 @@ def verify_condition(condition, where: str) -> Iterator[str]:
         problem = function_problem(condition.function)
         if problem:
             yield f"{where}: 'function' {problem}"
+    if condition.tool is not None and not step.is_agent:
+        yield f"{where} tests for a call to tool '{condition.tool}', but only an agent node calls tools"
 
 
 def flow_path(start: str, target: str, project: Project, seen=None) -> list[str]:
@@ -191,7 +193,7 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
                 yield f"{where} leads to '{edge.to}' twice; combine the conditions, or use one edge"
             targets.add(edge.to)
             if edge.condition is not None:
-                yield from verify_condition(edge.condition, f"{where} edge to '{edge.to}'")
+                yield from verify_condition(edge.condition, f"{where} edge to '{edge.to}'", step)
         if any(e.otherwise for e in step.next) and not any(e.conditional for e in step.next):
             yield f"{where} has an 'else' edge but no conditional ('if') edges for it to be the alternative to"
         labels = set()
@@ -205,7 +207,7 @@ def verify_flow(flow, project: Project, node_types=None) -> Iterator[str]:
                 yield (f"{where} route '{route.label}' leads to node '{route.to}', which doesn't exist: add a "
                        f"[node.{route.to}] block, or lead to \"@exit\" to end the flow{one_of(flow.steps)}")
             if route.condition is not None:
-                yield from verify_condition(route.condition, f"{where} route '{route.label}'")
+                yield from verify_condition(route.condition, f"{where} route '{route.label}'", step)
             if not step.is_agent and route.when and route.condition is None:
                 yield (f"{where} route '{route.label}' is chosen by 'when', but a {step.type} node has no agent "
                        f"to choose: give it a condition (if, contains or regex)")

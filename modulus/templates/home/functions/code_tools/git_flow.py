@@ -863,6 +863,16 @@ def _route_from(ctx) -> str:
     return picked if picked in ROUTES else "task"
 
 
+def _handed_over(ctx) -> dict[str, str] | None:
+    """What the person agreed the quick agent does for a question, and what the ask agent found before that."""
+    agreed = [call for call in ctx.tool_calls.get("ask", []) if call["name"] == "hand_over" and not call["is_error"]]
+    if not agreed:
+        return None
+    # From the call's result ("ask hands over to quick: <what>"), which has it as the person was shown it
+    return {"the_person_agreed_to": agreed[-1]["result"].partition(": ")[2],
+            "ask_found": (ctx.outputs.get("ask") or "")[:3000]}
+
+
 def _carried_base() -> str | None:
     """The commit this flow branch left the origin branch at, when it already has commits of an earlier request."""
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
@@ -908,9 +918,13 @@ def baseline(text: str, ctx) -> str:
     Before a change: note the state of the files (a git snapshot, made without touching anything), so
     only failures the change causes count. The tests aren't run now: after the change they run once, and
     only if something fails are they run on this snapshot too (see _before). Outside a git repository
-    there's no snapshot, so they run now. JSON with the route to take.
+    there's no snapshot, so they run now. JSON with the route to take, and for a question the ask agent handed
+    over (hand_over in meta.py), what the person said yes to and what ask found.
     """
     route = _route_from(ctx)
+    handed_over = _handed_over(ctx) if route == "ask" else None
+    if handed_over:
+        route = "quick"
     root = workspace()
     if ctx is not None and hasattr(ctx, "stopped"):
         _step_stopped["now"] = ctx.stopped
@@ -952,7 +966,9 @@ def baseline(text: str, ctx) -> str:
     tests = _baseline[root].get("summary") or "run after the change (and before it only if something fails)"
     if _baseline[root].get("failing"):
         tests += f"; failing already: {', '.join(_baseline[root]['failing'][:20])}"
-    report = {"route": route, "tests_before_the_change": tests}
+    report: dict[str, object] = {"route": route, "tests_before_the_change": tests}
+    if handed_over:
+        report["handed_over"] = handed_over
     if route == "plan":
         report["plan_first"] = ("The person asked for a plan first. Explore without changing anything, then write the "
                                 "plan (what changes where, and how you'll check it) and ask them to approve it with "

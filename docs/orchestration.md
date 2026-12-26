@@ -237,6 +237,7 @@ Conditions work on any edge, not only after function nodes:
 | `regex = "^yes\\b"` | the answer matches |
 | `json = "path", op = ">", value = 0.8` | a field of the answer, read as JSON, compares as asked |
 | `function = "functions/checks.urgent"` | a Python function returns something truthy |
+| `tool = "approve"` | the node's agent called this tool, and the call succeeded |
 | `not = true` | flips the result |
 
 ## People in the loop

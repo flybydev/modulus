@@ -377,7 +377,7 @@ class Flow:
                             else:
                                 with self._replaying(checkpoint, name, where["round"]):
                                     reply = self._run_node(step, input_text, inbox, last_output, session_id, emit_one,
-                                                           where, cancel, lambda: more_rounds(name))
+                                                           where, cancel, lambda: more_rounds(name), trace)
                             break
                         except Stopped:
                             failure = Stopped()
@@ -476,13 +476,14 @@ class Flow:
                     results.append((name, error))
                 return None
 
+            called = {call["name"] for call in entry["tool_calls"] if not call["is_error"]}
             if step.routes:
-                route, output, how = pick_route(step.routes, reply)
+                route, output, how = pick_route(step.routes, reply, called)
                 entry["route"] = {"label": route.label, "to": route.to, "how": how}
                 targets = [route.to]
             else:
                 output = reply.strip()
-                targets, entry["skipped"] = take_edges(step.next, output)
+                targets, entry["skipped"] = take_edges(step.next, output, called)
             if runs[name] > 1 and last_output.get(name) is not None and output.strip() == last_output[name].strip():
                 # Going round a loop without getting anywhere
                 warning = f"same answer as its round {runs[name] - 1}: the loop isn't making progress"
@@ -837,7 +838,7 @@ class Flow:
 
     def _run_node(self, step: StepConfig, input_text: str, inbox: list[Arrival], outputs: dict[str, str],
                   session_id: str | None, emit, where, cancel: threading.Event | None = None,
-                  more_rounds: Callable[[], None] = lambda: None) -> str:
+                  more_rounds: Callable[[], None] = lambda: None, trace: list[dict[str, Any]] | None = None) -> str:
         node_type = self.node_types.get(step.type)
         if node_type is None:
             raise NodeError(f"there's no node type '{step.type}'")
@@ -847,6 +848,7 @@ class Flow:
             root=self.root, vars=self.vars, timeout=step.timeout, emit=lambda event: emit({**event, **where}),
             input=self._node_input(inbox), cancel=cancel, reply_to=current_reply_to(),
             more_rounds=more_rounds,
+            tool_calls={e["step"]: e.get("tool_calls") or [] for e in trace or [] if e.get("step")},
         )
         if step.timeout is None:
             return node_type.run(ctx.input, step.params, ctx)

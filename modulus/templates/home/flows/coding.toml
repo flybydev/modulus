@@ -41,10 +41,12 @@ next = [
 ]
 
 # Questions: answered without changing anything. Its agent has no tools that edit, and run_command runs only what
-# reads while there's no worktree
+# reads while there's no worktree. When it takes more, its hand_over tool asks the person, and the call succeeds only
+# on their yes: then the request goes on like a quick one. Nothing the agent writes in its answer can do that
 [node.ask]
 agent = "code_ask"
 isolation = "none"
+next = [{ to = "baseline", if = { tool = "hand_over" } }]
 
 # Before a change: a snapshot of the files as they are, so only failures the change causes count
 [node.baseline]

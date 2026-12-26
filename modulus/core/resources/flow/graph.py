@@ -5,7 +5,7 @@
 import os
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 
 from modulus.core.models.flow import EXIT, ConditionConfig, EdgeConfig, FlowConfig, StepConfig
@@ -61,8 +61,11 @@ def _compare(actual: Any, op: str, expected: Any) -> bool:
     raise ValueError(f"unknown op '{op}'")
 
 
-def condition_holds(condition: ConditionConfig, output: str) -> bool:
-    """Whether a step's output passes a condition (every test in it must hold)."""
+def condition_holds(condition: ConditionConfig, output: str, called: Collection[str] = ()) -> bool:
+    """
+    Whether a step's output passes a condition (every test in it must hold). `called` names the tools its agent
+    called without an error.
+    """
     results = []
     if condition.contains is not None:
         results.append(condition.contains.lower() in output.lower())
@@ -77,6 +80,8 @@ def condition_holds(condition: ConditionConfig, output: str) -> bool:
             results.append(False)   # not JSON, or no such field
     if condition.function is not None:
         results.append(bool(_condition_function(condition.function)(output)))
+    if condition.tool is not None:
+        results.append(condition.tool in called)
     held = all(results)
     return not held if condition.negate else held
 
@@ -95,13 +100,13 @@ def edge_targets(step: StepConfig) -> list[str]:
     return [n for n in dict.fromkeys(names) if n != EXIT]
 
 
-def take_edges(edges: list[EdgeConfig], output: str) -> tuple[list[str], list[str]]:
-    """The steps `next` sends this output to, and the ones whose condition didn't hold."""
+def take_edges(edges: list[EdgeConfig], output: str, called: Collection[str] = ()) -> tuple[list[str], list[str]]:
+    """The steps `next` sends this output to, and the ones whose condition didn't hold (see condition_holds)."""
     taken, skipped = [], []
     matched = False
     for edge in edges:
         if edge.conditional and edge.condition is not None:
-            if condition_holds(edge.condition, output):
+            if condition_holds(edge.condition, output, called):
                 taken.append(edge.to)
                 matched = True
             else:

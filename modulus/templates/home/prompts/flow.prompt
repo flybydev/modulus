@@ -173,7 +173,7 @@ A node runs an agent (`agent = "..."`), or instead:
 - `type = "http"`, `url = "https://...?q={input|url}"`: calls a URL (`method`, `json_path` to pick a field).
 - `type = "read_file"` (`path`), `type = "write_file"` (`path`): files in the project.
 
-Every node can have `retries`, `timeout` (seconds) and `on_error`. A node that several nodes lead to waits for all of them. Conditions: `{ contains = "URGENT" }`, `{ regex = "^ok" }`, `{ json = "score", op = ">", value = 0.8 }`, `{ function = "functions/x.check" }`, and `else = true` for when none of the others held.
+Every node can have `retries`, `timeout` (seconds) and `on_error`. A node that several nodes lead to waits for all of them. Conditions: `{ contains = "URGENT" }`, `{ regex = "^ok" }`, `{ json = "score", op = ">", value = 0.8 }`, `{ function = "functions/x.check" }`, `{ tool = "approve" }` (the node's agent called that tool and it succeeded), and `else = true` for when none of the others held.
 
 ## Triggers and replies: how people reach a flow
 

@@ -105,6 +105,8 @@ class NodeContext:
     reply_to: Any = None
     # Lets the flow's loops go round max_rounds more times: for an on_max_rounds step that sends the work back
     more_rounds: Callable[[], None] = lambda: None
+    # The tools each agent step called in its latest round: [{name, arguments, result, is_error}, ...]
+    tool_calls: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     def stopped(self) -> bool:
         """Whether the request was stopped. A node that loops or waits should check it and return early."""

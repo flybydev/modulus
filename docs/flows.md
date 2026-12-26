@@ -93,6 +93,7 @@ Every edge whose condition holds is taken, so a condition can start several bran
 | `regex = "^yes\\b"` | the answer matches the regular expression (any case) |
 | `json = "path", op = "...", value = ...` | a field of the answer, read as JSON, compares as asked. The path is dotted (`items.0.score`). `op` is `==` (the default with a `value`), `!=`, `>`, `>=`, `<`, `<=`, `contains`, `in` or `exists` (the default without one). JSON inside a code block or surrounded by prose is found too. |
 | `function = "functions/checks.urgent"` | a Python function, given the answer, returns something truthy |
+| `tool = "hand_over"` | the node's agent called this tool, and the call succeeded. A model can write anything in its answer, but not this, so use it for a step that needs a tool's say, such as a person's yes. A tool that asks for one has to raise on a no, and ask only when `can_ask_now()` (`modulus.core.resources.human`): when a run stops to wait for an answer, that answer, a no included, becomes the call's result. |
 | `not = true` | flips the result |
 
 Routes take the same `if` table (`{ label = "approved", to = "@exit", if = { json = "verdict", value = "approved" } }`). In the editor, click a wire to set its condition; conditional wires are dotted and labeled with their test.
@@ -193,7 +194,8 @@ A function node's function gets the text that arrived, and optionally a context:
 import json
 
 def score(text, ctx):
-    """ctx: step, flow, request, inputs, outputs (each node's latest answer), session_id, vars, log(), stopped(), more_rounds()."""
+    """ctx: step, flow, request, inputs, outputs (each node's latest answer), session_id, vars, log(), stopped(), more_rounds(),
+    tool_calls (the calls of each agent node's latest round: name, arguments, result, is_error)."""
     ctx.log("scoring")                       # shown in the chat's activity view
     draft = ctx.outputs.get("writer", "")
     return json.dumps({"words": len(draft.split()), "ok": len(draft) < 2000})

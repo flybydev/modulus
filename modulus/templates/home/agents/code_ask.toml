@@ -5,7 +5,7 @@ llm = "cheap"
 # The workspace, and where its guide is: questions and searches read the guide only when they need it
 context = "functions/code.environment_brief"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "definition", "references", "list_files", "search", "run_command", "read_crash_log", "notes", "read_process", "stop_process", "list_processes"]
+tools = ["read_file", "outline", "definition", "references", "list_files", "search", "run_command", "hand_over", "read_crash_log", "notes", "read_process", "stop_process", "list_processes"]
 # Skills: the home project's skills/, account-wide (~/.agents/skills, ~/.claude/skills), and the repository's own (.modulus/skills, .claude/skills)
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
@@ -83,6 +83,11 @@ function = "functions/code.search"
 [tool.run_command]
 type = "function"
 function = "functions/code.run_command"
+
+# Asks the person whether the quick agent takes the request over (the flow's ask node goes on to it when they say yes)
+[tool.hand_over]
+type = "function"
+function = "functions/code.hand_over"
 
 [tool.read_process]
 type = "function"

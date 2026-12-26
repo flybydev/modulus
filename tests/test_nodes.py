@@ -5,6 +5,7 @@
 """
 Conditional edges, error handling (retries, on_error, timeouts) and node types (steps that aren't agents).
 """
+import json
 import time
 
 import pytest
@@ -18,6 +19,7 @@ from modulus.core.resources.agent import Agent
 from modulus.core.resources.deployment import Deployment
 from modulus.core.resources.flow import Flow, FlowError, condition_holds
 from modulus.core.resources.llm.messages import LLMResponse
+from modulus.core.resources.tool import Function
 from tests.fakes import ScriptedLLM, tool_call
 from tests.test_flow import AGENT, agents, last_input, project_problems
 
@@ -113,6 +115,42 @@ routes = [
     assert result.trace[-1]["route"]["how"] == "matched"
 
 
+@pytest.mark.parametrize("key", ["next", "routes"])
+@pytest.mark.parametrize("replies, called", [
+    ([tool_call("approve", ok=True), "done"], True),
+    ([tool_call("approve", ok=False), "approve"], False),   # the call failed
+    (['approve({"ok": true}) -> approved'], False),         # only its words say so
+])
+def test_a_tool_condition_holds_only_for_a_call_that_succeeded(tmp_path, monkeypatch, key, replies, called):
+    def approve(ok: bool) -> str:
+        if not ok:
+            raise ValueError("no")
+        return "approved"
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "functions").mkdir()
+    (tmp_path / "functions/seen.py").write_text(
+        "import json\ndef calls(text, ctx):\n    return json.dumps(ctx.tool_calls['a'])\n")
+    edges = {"next": '{ to = "yes", if = { tool = "approve" } }, { to = "no", else = true }',
+             "routes": '{ label = "y", to = "yes", if = { tool = "approve" } }, { label = "n", to = "no" }'}[key]
+    team = {"a": Agent("a", ScriptedLLM(*replies), "p", tools={"approve": Function("approve", approve)})}
+    flow = Flow(TomlParser().parse_flow_text("f", f'''
+[node.a]
+agent = "a"
+{key} = [{edges}]
+[node.yes]
+type = "function"
+function = "functions/seen.calls"
+[node.no]
+type = "template"
+template = "no"
+'''), team, load_node_types(tmp_path), root=tmp_path)
+    result = flow.run("q")
+    assert [e["step"] for e in result.trace] == ["a", "yes" if called else "no"]
+    if called:
+        [call] = json.loads(result.output)
+        assert (call["name"], call["arguments"], call["is_error"]) == ("approve", {"ok": True}, False)
+
+
 def test_next_entries_parse_as_edges():
     parsed = TomlParser().parse_flow_text("f", '''
 [node.a]
@@ -143,6 +181,8 @@ def test_bad_edges_and_settings_are_parse_errors(text, message):
     ('[node.a]\nagent = "x"\nnext = [{ to = "b", else = true }]\n[node.b]\nagent = "x"', "no conditional"),
     ('[node.a]\nagent = "x"\nnext = [{ to = "b", if = { json = "r", op = ">", value = "high" } }]\n[node.b]\nagent = "x"',
      "isn't a number"),
+    ('[node.a]\ntype = "template"\ntemplate = "x"\nnext = [{ to = "b", if = { tool = "t" } }]\n[node.b]\nagent = "x"',
+     "only an agent node calls tools"),
     ('[node.a]\nagent = "x"\non_error = "nope"', "sends errors to node 'nope'"),
     ('[node.a]\ntype = "template"\nnext = ["b"]\n[node.b]\nagent = "x"', "needs 'template'"),
     ('[node.a]\ntype = "template"\ntemplate = "{nope}"', "unknown placeholder"),
