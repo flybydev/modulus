@@ -25,8 +25,9 @@ from code_tools.state import (
     session_folder,
     workspace,
 )
-from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import NoOneToAsk, ask_later
 from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.inbox import KeptQuestion
 from modulus.core.resources.tool import function
 
 TODO_LINE = re.compile(r"^\s*\[( |>|x|X)\]\s*(.+)$")
@@ -76,6 +77,11 @@ def ask_user(question: Annotated[str, "The question, with the context needed to 
              choices: Annotated[list[str], "Answers to pick from, if it's a choice (they can still type something else)"]
              = None) -> str:  # type: ignore[assignment]
     root = workspace()
+    # A plan isn't left waiting: without the person it's the answer itself (below)
+    if _plans.get(root) != "pending" and ask_later(question, choices, _answer_later):
+        return ("The person is away. Your question is waiting for them, and their answer will reach you as an automatic "
+                "message. Don't ask it again. Go on with everything that doesn't depend on it, and say in your final "
+                "answer what is waiting for them")
     try:
         answer = ask_person(question, choices or None)
     except NoOneToAsk:
@@ -86,6 +92,11 @@ def ask_user(question: Annotated[str, "The question, with the context needed to 
         _plans[root] = "approved"
         return f"{answer} (the plan is approved: carry it out now)"
     return answer
+
+
+def _answer_later(kept: KeptQuestion, answer: str) -> str:
+    return f"The person answered a question you left for them.\n\nQuestion: {kept.question}\n\nAnswer: {answer}"
+
 
 def environment() -> str:
     """

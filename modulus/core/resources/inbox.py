@@ -11,6 +11,9 @@ The runtime that owns the task (the interactive terminal chat) binds a ``TaskInb
 on the calling thread with ``require_inbox()`` and ``require_spawner()``. Requests without an
 interactive terminal chat (``--print``, HTTP API, legacy loop) have neither, and calling them
 raises ``NoInbox`` or ``NoTaskSpawner``.
+
+The inbox also keeps the questions an unattended turn leaves for the person (``human.ask_later``): the
+chat puts them to the person once they're back, and the answer is delivered as an automatic message.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ from __future__ import annotations
 import contextvars
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -26,6 +30,7 @@ from typing import Any
 AUTOMATIC_PREFIX = "[automatic]"
 SESSION_MESSAGE_PREFIX = "[from session "
 MAX_PENDING_WAKEUPS = 20
+MAX_KEPT_QUESTIONS = 20
 DEFAULT_MAX_AUTO_TURNS_PER_HOUR = 30
 DEFAULT_MAX_AUTO_COST_USD = 2.0
 DEFAULT_MAX_AGENT_TASKS = 4
@@ -79,8 +84,33 @@ class _WatcherEntry:
     meta: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class KeptQuestion:
+    """A question an unattended turn left for the person, until they answer it."""
+
+    # What it's about: the same key again is the same question, not a second one
+    key: str
+    question: str
+    choices: list[str] | None
+    # Takes the question and the answer, and returns what to tell the task about it
+    on_answer: Callable[[KeptQuestion, str], str]
+    # Who asked and what an approval is for (see human.question_info)
+    info: dict[str, Any] = field(default_factory=dict)
+    # The request that asked it, in a few words
+    request: str = ""
+    id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
+    asked_at: float = field(default_factory=time.time)
+    # The person looked at it and left it for later: it isn't put to them again by itself
+    put_off: bool = False
+    # Where it was asked (the workspace, the session): the answer is handled there, whichever thread it comes on
+    context: contextvars.Context = field(default_factory=contextvars.copy_context, repr=False)
+
+
 class TaskInbox:
-    """Thread-safe delivery channel, watcher registry, and automatic-work limiter for one terminal task."""
+    """
+    Thread-safe delivery channel, watcher registry, automatic-work limiter, and the questions kept for the
+    person, for one terminal task.
+    """
 
     def __init__(
         self,
@@ -89,12 +119,16 @@ class TaskInbox:
         max_turns_per_hour: int = DEFAULT_MAX_AUTO_TURNS_PER_HOUR,
         max_auto_cost: float = DEFAULT_MAX_AUTO_COST_USD,
         on_change: Callable[[], None] | None = None,
+        on_question: Callable[[KeptQuestion], None] | None = None,
     ) -> None:
         self._deliver = deliver_fn
         self._max_pending = max_pending
         self.max_turns_per_hour = max_turns_per_hour
         self.max_auto_cost = max_auto_cost
         self._on_change = on_change
+        self._on_question = on_question
+        self._questions: dict[str, KeptQuestion] = {}
+        self._allowed_once: set[str] = set()
         self._lock = threading.Lock()
         self._pending: dict[str, _WatcherEntry] = {}
         self._closed = False
@@ -168,6 +202,74 @@ class TaskInbox:
             self._auto_cost = 0.0
             self._paused_notified = False
         self._notify_change()
+
+    def keep_question(self, question: KeptQuestion) -> KeptQuestion | None:
+        """
+        Keep a question for the person. Returns the one that's kept: an earlier one about the same thing, if there is
+        one. None when it can't be: the inbox is closed, or too many wait already.
+        """
+        with self._lock:
+            earlier = next((q for q in self._questions.values() if q.key == question.key), None)
+            if earlier is not None:
+                return earlier
+            if self._closed or len(self._questions) >= MAX_KEPT_QUESTIONS:
+                return None
+            self._questions[question.id] = question
+        if self._on_question is not None:
+            self._on_question(question)
+        self._notify_change()
+        return question
+
+    def kept_questions(self) -> list[KeptQuestion]:
+        """The questions waiting for the person, in the order they were asked."""
+        with self._lock:
+            return list(self._questions.values())
+
+    def has_question(self, key: str) -> bool:
+        return any(q.key == key for q in self.kept_questions())
+
+    def answer_question(self, question_id: str, answer: str) -> str | None:
+        """
+        The person's answer to a kept question: handled where it was asked, then delivered to the task. Returns
+        the message, or None when the question is no longer kept.
+        """
+        with self._lock:
+            question = self._questions.pop(question_id, None)
+        if question is None:
+            return None
+        message = f"{AUTOMATIC_PREFIX} {question.context.run(question.on_answer, question, answer)}"
+        self._notify_change()
+        self.deliver(message)
+        return message
+
+    def drop_question(self, key: str) -> None:
+        """Forget the question about `key`: it was settled another way."""
+        with self._lock:
+            dropped = [qid for qid, q in self._questions.items() if q.key == key]
+            for qid in dropped:
+                del self._questions[qid]
+        if dropped:
+            self._notify_change()
+
+    def drop_questions(self) -> None:
+        """Forget every kept question and one-time approval (e.g. on /new)."""
+        with self._lock:
+            self._questions.clear()
+            self._allowed_once.clear()
+        self._notify_change()
+
+    def allow_once(self, key: str) -> None:
+        """Remember that the person allowed what `key` names, for the next time it's tried."""
+        with self._lock:
+            self._allowed_once.add(key)
+
+    def use_allowed(self, key: str) -> bool:
+        """Whether the person allowed what `key` names; asking uses it up."""
+        with self._lock:
+            if key not in self._allowed_once:
+                return False
+            self._allowed_once.remove(key)
+            return True
 
     def register(
         self,
@@ -364,6 +466,7 @@ class TaskInbox:
             "watchers": watchers,
             "auto_turn_times": turn_times,
             "auto_cost": auto_cost,
+            "questions": [q.question for q in self._questions.values()],
         }
 
     def export_state(
@@ -372,7 +475,7 @@ class TaskInbox:
         now_wall: float | None = None,
         now_mono: float | None = None,
     ) -> dict[str, Any]:
-        """Serialize pending watchers and automatic-work counters for session persistence."""
+        """Serialize pending watchers, kept questions and automatic-work counters for session persistence."""
         wall = time.time() if now_wall is None else now_wall
         mono = time.monotonic() if now_mono is None else now_mono
         with self._lock:

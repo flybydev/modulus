@@ -106,9 +106,10 @@ Things that surprise supervisors:
   Files outside the workspace go through the same steps, except that `allow` doesn't cover them. A change
   there applies at once, outside the branch, and the answer names the file and its backup. `/add-dir <path>`
   allows a folder for a chat, and the environment variable `CODE_ADDED_DIRS` does for one run.
-  With `-p`, what would ask is declined;
-  automatic turns refuse anything that needs approval unless `UNATTENDED_APPROVAL_POLICY` says
-  otherwise (see docs/running.md).
+  With `-p`, what would ask is declined. In an automatic turn of a chat, the question waits for the
+  person and the agent goes on with other work (dangerous commands are refused); send `/watchers` to
+  list what waits, and `/watchers ask` to have it asked, so `modulus answer` can answer it
+  (see docs/running.md).
 
 `modulus attach [session]` is the same connection as a full-screen view, for people.
 

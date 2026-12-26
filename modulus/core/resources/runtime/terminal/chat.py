@@ -25,7 +25,7 @@ from rich.text import Text
 
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.attachments import ImageStore, with_images
-from modulus.core.resources.human import asking, steering, worker_info
+from modulus.core.resources.human import asking, question_summary, steering, worker_info
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal import settings_commands
 from modulus.core.resources.runtime.terminal.activity import Activity
@@ -441,6 +441,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 max_turns_per_hour=max_turns,
                 max_auto_cost=max_cost,
                 on_change=self._save_session_tasks,
+                on_question=lambda kept, t=task: self._question_kept(t, kept),
             )
             self._listen_for_claude(task)
         return task.inbox
@@ -698,6 +699,61 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
         return report
 
+    def _question_kept(self, task: Task, kept: Any) -> None:
+        """An automatic turn left a question for the person: say so, now and with a notification."""
+        with self._input_lock:
+            kept.request = task.requests[-1]["text"] if task.requests else ""
+        line = f"waiting for your answer: {question_summary(kept.question, 120)}"
+        _TaskConsole(self, task).print(Text(f"  {line} (press a key once the task is idle, or /watchers ask)",
+                                            style="yellow"))
+        self._get_notifier().notify_auto(task.id, line, urgency="high")
+
+    def put_kept_questions(self, task: Task, again: bool = False) -> int:
+        """
+        Put the questions automatic turns of a task left to the person, in the order they were asked; with `again`,
+        also those they put off. Returns how many were added.
+        """
+        app = self._textual_app
+        if app is None or task.inbox is None:
+            return 0
+        put = []
+        with self._input_lock:
+            shown = {asked.get("kept") for asked in task.questions}
+            for kept in task.inbox.kept_questions():
+                if kept.id not in shown and (again or not kept.put_off):
+                    kept.put_off = False
+                    put.append(kept)
+        for kept in put:
+            app.request_user_answer({
+                "question": kept.question, "choices": kept.choices, "answer": None, "done": threading.Event(),
+                "from": kept.info, "kept": kept.id, "put_at": time.monotonic(),
+                "then": lambda answer, k=kept: self._kept_answered(task, k, answer),
+            }, task_id=task.id)
+        return len(put)
+
+    def _kept_answered(self, task: Task, kept: Any, answer: str) -> None:
+        console = _TaskConsole(self, task)
+        if not answer.strip():
+            kept.put_off = True
+            console.print(Text("  Left waiting: /watchers ask shows it again", style="dim"))
+            return
+        paused = task.inbox.check_auto_limit()
+        message = task.inbox.answer_question(kept.id, answer)
+        if message and paused:
+            console.print(Text(f"  Your answer is saved, but automatic turns are paused ({paused}), so the agent hasn't "
+                               f"been told. Send it this yourself:\n  {message}", style="yellow"))
+
+    def drop_kept_questions(self, task: Task) -> None:
+        """Forget what automatic turns of a task asked, also what's on screen (/new)."""
+        if task.inbox is not None:
+            task.inbox.drop_questions()
+        with self._input_lock:
+            gone = [asked for asked in task.questions if "kept" in asked]
+            for asked in gone:
+                task.questions.remove(asked)
+        for asked in gone:
+            self.publish_attach({"type": "question_answered", "id": asked.get("id")})
+
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
         from modulus.core.resources.human import NoOneToAsk, question_info
@@ -730,7 +786,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                         task.questions.remove(asked)
                     except ValueError:
                         pass
-                    if task.status == "waiting" and not task.questions:
+                    if task.status == "waiting" and not task.held_by_question():
                         task.status = prev_status if prev_status == "running" else "running"
                         task.doing = "working"
                 self._update_task_reports()
@@ -761,6 +817,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 inbox_state = t.inbox.export_state()
                 if inbox_state.get("watchers"):
                     entry["watchers"] = inbox_state["watchers"]
+                if inbox_state.get("questions"):
+                    entry["questions"] = inbox_state["questions"]
                 if inbox_state.get("auto_turn_times") or inbox_state.get("auto_cost"):
                     entry["auto_limits"] = {
                         "turn_times": inbox_state.get("auto_turn_times", []),

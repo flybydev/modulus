@@ -15,6 +15,10 @@ status `"waiting"` without holding a thread. When an answer arrives later via
 `SourceContext.resume_waiting(wait_key, answer)`, the run resumes from that tool call. A request
 with neither a live asker nor an asking sink raises `NoOneToAsk`, which an agent sees as a tool error.
 
+An automatic turn of a terminal chat has a person who isn't there now but will be back. `ask_user(...)` raises
+`Unattended` in one; a tool that can go on without the answer calls `ask_later(...)` instead, which keeps the
+question in the task's inbox and hands the answer over when the person gives it.
+
     from modulus.core.resources.human import ask_user
 
     @function("Delete a branch")
@@ -32,6 +36,8 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any, Protocol
+
+from modulus.core.resources.inbox import KeptQuestion, current_inbox
 
 # (question, choices or None) -> the answer: one of the choices, or what the person typed instead
 Asker = Callable[[str, list[str] | None], str]
@@ -197,6 +203,27 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
             wait_key = waiter(question, norm_choices)
         raise Waiting(wait_key, question, norm_choices)
     raise NoOneToAsk()
+
+
+def ask_later(question: str, choices: list[str] | None, on_answer: Callable[[KeptQuestion, str], str], *,
+              key: str = "", danger: str | None = None, details: dict | None = None) -> KeptQuestion | None:
+    """
+    In an unattended turn of a chat, keep a question for when the person is back, without waiting for it. None when
+    there's no such chat, so no one to keep it for. Their answer goes to `on_answer`, which returns what to tell the
+    task: it arrives as an automatic message that starts a new turn. A question whose `key` (default: its text) is
+    already waiting isn't kept twice. `danger` and `details` are as for `ask_user`.
+    """
+    inbox = current_inbox()
+    if not _unattended.get() or inbox is None:
+        return None
+    danger_token, details_token = _danger.set(danger), _details.set(details)
+    try:
+        info = question_info()
+    finally:
+        _details.reset(details_token)
+        _danger.reset(danger_token)
+    return inbox.keep_question(KeptQuestion(key or question, question, list(choices) if choices else None, on_answer,
+                                            info))
 
 
 class PausableClock:

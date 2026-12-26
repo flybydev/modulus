@@ -11,22 +11,32 @@ import json
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
-from modulus.core.resources.human import NoOneToAsk, Unattended, ask_user, can_ask, is_unattended, unattended
+import pytest
+
+from modulus.core.resources.agent import Agent
+from modulus.core.resources.human import NoOneToAsk, Unattended, ask_user, asking, can_ask, is_unattended, unattended
+from modulus.core.resources.inbox import TaskInbox, with_inbox
 from modulus.core.resources.llm.messages import LLMResponse
+from modulus.core.resources.runtime.terminal import textual_app
 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
+from modulus.core.resources.tool import Function
+from tests.fakes import ScriptedLLM, tool_call
 from tests.test_session_bus import make_chat
 
 _FUNCS_DIR = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
 if _FUNCS_DIR not in sys.path:
     sys.path.insert(0, _FUNCS_DIR)
 
+from code_tools import files as code_files  # noqa: E402
+from code_tools import meta as code_meta  # noqa: E402
 from code_tools import permissions  # noqa: E402
 from code_tools import shell as code_shell  # noqa: E402
 
 
-def test_auto_turn_run_command_refused_without_blocking_and_reported(tmp_path, monkeypatch):
-    """An automatic turn's run_command approval is refused without blocking and reported in task + /watchers."""
+def test_auto_turn_run_command_waits_for_the_person_without_blocking(tmp_path, monkeypatch):
+    """An automatic turn's run_command approval is left for the person without blocking, and shown in /watchers."""
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
     monkeypatch.setenv("MODULUS_CWD", str(tmp_path))
     monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
@@ -53,19 +63,17 @@ def test_auto_turn_run_command_refused_without_blocking_and_reported(tmp_path, m
 
             assert done.is_set(), "automatic turn blocked instead of refusing"
             assert approval_results and approval_results[0] is not None
-            assert "needs a person's approval" in approval_results[0]
+            assert "not done" in approval_results[0] and "waiting" in approval_results[0]
+            assert not chat.tasks.current.auto_refusals
+            assert len(chat.tasks.current.inbox.kept_questions()) == 1
 
-            refusals = list(chat.tasks.current.auto_refusals)
-            assert any(
-                "automatic turn refused: run `git push origin main` (needs approval); "
-                "answer it yourself or allow it in permissions.toml" in line
-                for line in refusals
-            )
-
-            # /watchers lists the refusal
-            chat.handle("/watchers")
             transcript_text = "\n".join(str(x) for x in chat.tasks.current.transcript)
-            assert "git push origin main" in transcript_text
+            assert "waiting for your answer:" in transcript_text
+
+            # /watchers lists the question, with the request it came from
+            chat.handle("/watchers")
+            listed = "\n".join(str(x) for x in chat.tasks.current.transcript)[len(transcript_text):]
+            assert "git push origin main" in listed and "wake-up: check branch" in listed
 
     asyncio.run(_run())
 
@@ -230,8 +238,8 @@ def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path,
     assert "boom" in verdict.reason
 
 
-def test_background_helper_from_person_turn_reports_refusals(tmp_path, monkeypatch):
-    """A background helper spawned from a person-driven turn inherits the reporter and logs refusals."""
+def test_background_helper_from_person_turn_leaves_its_question(tmp_path, monkeypatch):
+    """A background helper spawned from a person-driven turn leaves its question in the task it works for."""
     import contextvars
 
     monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
@@ -260,8 +268,8 @@ def test_background_helper_from_person_turn_reports_refusals(tmp_path, monkeypat
         async with app.run_test(size=(100, 30)):
             chat.run_request(chat.tasks.current, "spawn a helper")
             assert helper_done.wait(timeout=5)
-            assert helper_result["denied"] is not None
-            assert any("git push origin main" in r for r in chat.tasks.current.auto_refusals)
+            assert "not done" in str(helper_result["denied"])
+            assert ["git push origin main" in q.question for q in chat.tasks.current.inbox.kept_questions()] == [True]
 
     asyncio.run(_run())
 
@@ -284,3 +292,318 @@ def test_legacy_non_textual_path_enforces_unattended(tmp_path, monkeypatch):
     assert observed["is_unattended"] is True
     assert observed["denied"] is not None
     assert any("git push origin main" in r for r in chat.tasks.current.auto_refusals)
+
+
+# --- Questions kept until the person is back ---
+
+def _classifier(monkeypatch, decision, reason="because"):
+    asked: list[str] = []
+
+    class Fake:
+        def chat(self, messages, system=None, tools=None, timeout=None):
+            asked.append(messages[-1].content)
+            return LLMResponse(text=json.dumps({"decision": decision, "reason": reason}))
+    monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: Fake())
+    return asked
+
+
+def _log() -> list[dict]:
+    file = permissions.decisions_file()
+    return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
+
+
+@pytest.fixture
+def inbox(repo, monkeypatch):
+    """An automatic turn's inbox, with what's delivered to the task in `got`."""
+    monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
+    got: list[str] = []
+    box = TaskInbox(got.append)
+    with with_inbox(box):
+        yield SimpleNamespace(box=box, got=got, repo=repo)
+
+
+def _answer(inbox, answer):
+    return inbox.box.answer_question(inbox.box.kept_questions()[0].id, answer)
+
+
+async def _until(condition):
+    for _ in range(200):
+        if condition():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("it didn't happen in time")
+
+
+@pytest.fixture
+def code_chat(repo, monkeypatch):
+    """A chat whose requests run an agent with the code agent's tools and a scripted model."""
+    monkeypatch.setenv("MODULUS_DISABLE_SESSION_BUS", "1")
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+    monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
+    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 0.0)
+
+    def make(*replies):
+        llm = ScriptedLLM(*replies)
+        tools = {name: Function(name, tool) for name, tool in {
+            "run_command": code_shell.run_command, "read_file": code_files.read_file,
+            "edit_file": code_files.edit_file, "ask_user": code_meta.ask_user}.items()}
+        agent = Agent("code", llm, "p", tools=tools)
+        answers: list[str] = []
+        requests: list[str] = []
+
+        def reply(text):
+            requests.append(text)
+            answers.append(agent.message(text))
+            return answers[-1]
+        return SimpleNamespace(chat=make_chat(reply), llm=llm, answers=answers, requests=requests)
+    return make
+
+
+def _tool_results(llm) -> list[str]:
+    return [r.content for m in llm.messages[-1] for r in (m.tool_results or [])]
+
+
+@pytest.mark.parametrize("key", ["1", "4"])
+def test_an_automatic_turn_leaves_its_question_does_other_work_and_hears_the_answer(repo, code_chat, key):
+    allowed = key == "1"
+    made = code_chat(tool_call("run_command", command="touch made.txt"),
+                     tool_call("run_command", command="touch made.txt"),
+                     tool_call("read_file", path="pkg/calc.py"),
+                     tool_call("edit_file", path="pkg/calc.py", old="a - b", new="a + b"),
+                     "Fixed add. Making made.txt waits for you.",
+                     *([tool_call("run_command", command="touch made.txt")] if allowed else []), "All done.")
+    chat = made.chat
+
+    async def run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            task = chat.tasks.current
+            task.inbox.deliver("[automatic] wake-up: go on")
+            await _until(lambda: made.answers and not app._focused_task_busy())
+            assert made.answers == ["Fixed add. Making made.txt waits for you."]
+            assert "a + b" in (repo / "pkg/calc.py").read_text() and not (repo / "made.txt").exists()
+            first, second = _tool_results(made.llm)[:2]
+            assert "not done" in first and "The question is waiting for them" in first and first == second
+            assert len(task.inbox.kept_questions()) == 1 and not task.questions
+
+            await pilot.press("x")
+            assert chat._draft == "" and [q["choices"] for q in task.questions] == [
+                ["yes", "yes, for this session", "yes, always", "no"]]
+            await pilot.press(key)
+            await _until(lambda: len(made.answers) == 2)
+            told = made.requests[1]
+            assert told.startswith("[automatic] The person answered") and "touch made.txt" in told
+            assert ("allowed this" in told) is allowed and ("declined" in told) is not allowed
+            assert (repo / "made.txt").exists() is allowed
+            assert not task.inbox.kept_questions() and not task.questions
+    asyncio.run(run())
+    assert [(e["person"], e["outcome"]) for e in _log()] == [
+        (None, "pending"), ("yes", "allowed") if allowed else ("no", "declined")]
+
+
+def test_questions_come_in_order_and_esc_leaves_one_for_later(repo, code_chat):
+    made = code_chat(tool_call("run_command", command="touch a.txt"), tool_call("run_command", command="mkdir b.d"),
+                     "Both wait.", "ok", "ok")
+    chat = made.chat
+
+    async def run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            task = chat.tasks.current
+            task.inbox.deliver("[automatic] wake-up: go on")
+            await _until(lambda: made.answers and not app._focused_task_busy())
+            await pilot.press("x")
+            shown = [q["question"] for q in task.questions]
+            assert len(shown) == 2 and "touch a.txt" in shown[0] and "mkdir b.d" in shown[1]
+            await pilot.press("escape")
+            await pilot.press("4")
+            await _until(lambda: len(made.answers) == 2 and not app._focused_task_busy())
+            assert "mkdir b.d" in made.requests[1]
+            # Put off: a key types again, and only the command brings it back
+            await pilot.press("x", "backspace")
+            assert not task.questions and len(task.inbox.kept_questions()) == 1
+            chat.handle("/watchers ask")
+            assert ["touch a.txt" in q["question"] for q in task.questions] == [True]
+    asyncio.run(run())
+
+
+def test_a_key_typed_right_after_the_question_appears_doesnt_answer_it(repo, code_chat, monkeypatch):
+    monkeypatch.setattr(textual_app, "KEPT_QUESTION_PAUSE", 3600.0)
+    made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
+
+    async def run():
+        app = ModulusTerminalApp(made.chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            made.chat.tasks.current.inbox.deliver("[automatic] wake-up: go on")
+            await _until(lambda: made.answers and not app._focused_task_busy())
+            await pilot.press("v", "1", "enter")
+            assert len(made.chat.tasks.current.questions) == 1
+    asyncio.run(run())
+    assert not (repo / "a.txt").exists() and len(_log()) == 1
+
+
+def test_a_shown_question_doesnt_hold_up_wake_ups_and_new_drops_it(repo, code_chat):
+    made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.", "Woken.")
+    chat = made.chat
+
+    async def run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            task = chat.tasks.current
+            task.inbox.deliver("[automatic] wake-up: go on")
+            await _until(lambda: made.answers and not app._focused_task_busy())
+            await pilot.press("x")
+            assert task.questions
+            task.inbox.deliver("[automatic] wake-up: again")
+            await _until(lambda: made.answers[1:] == ["Woken."])
+            assert task.questions
+            chat.handle("/new", task=task)
+            assert not task.questions and not task.inbox.kept_questions()
+    asyncio.run(run())
+
+
+def test_switching_to_a_task_shows_its_question_and_leaving_the_chat_answers_nothing(repo, code_chat):
+    made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
+    chat = made.chat
+
+    async def run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            other = chat.tasks.new("monitor")
+            chat._ensure_task_inbox(other).deliver("[automatic] wake-up: go on")
+            await _until(lambda: made.answers and other.id not in app._busy_tasks and other.inbox.kept_questions())
+            await pilot.press("x", "backspace")
+            assert not chat.tasks.tasks[1].questions and not other.questions     # it's the other task's
+            app.focus_task(other.id)
+            assert len(other.questions) == 1
+            app._cancel_all_questions()
+            assert len(other.inbox.kept_questions()) == 1
+    asyncio.run(run())
+    assert [e["outcome"] for e in _log()] == ["pending"] and not (repo / "a.txt").exists()
+
+
+def test_an_answer_past_the_automatic_cap_is_kept_and_shown(repo, code_chat):
+    made = code_chat(tool_call("run_command", command="touch a.txt"), "It waits.")
+    chat = made.chat
+
+    async def run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            task = chat.tasks.current
+            task.inbox.deliver("[automatic] wake-up: go on")
+            await _until(lambda: made.answers and not app._focused_task_busy())
+            task.inbox.max_turns_per_hour = 1
+            await pilot.press("x")
+            await pilot.press("1")
+            shown = "\n".join(str(item) for item in task.transcript)
+            assert "automatic turns are paused" in shown and "allowed this: touch a.txt" in shown
+            with with_inbox(task.inbox):
+                assert code_shell._approve("touch a.txt") is None
+    asyncio.run(run())
+
+
+def test_a_yes_holds_once_and_the_longer_ones_as_always(inbox):
+    with unattended():
+        for answer in ("yes", "yes, for this session"):
+            assert "not done" in (code_shell._approve("touch a.txt") or "")
+            assert "allowed this: touch a.txt" in _answer(inbox, answer)
+            assert code_shell._approve("touch a.txt") is None
+        assert code_shell._approve("touch b.txt") is None            # the session's answer covers `touch`
+        code_shell._approve("mkdir c.d")
+        _answer(inbox, "yes, always")
+        assert code_shell._approve("mkdir other.d") is None and "mkdir" in permissions._user_file().read_text()
+        # The yes was for one action, not for others like it
+        code_shell._approve("make a")
+        _answer(inbox, "yes")
+        assert "not done" in (code_shell._approve("make b") or "")
+
+
+def test_a_no_in_the_persons_words_reaches_the_agent(inbox):
+    with unattended():
+        code_shell._approve("touch a.txt")
+        _answer(inbox, "use the tmp folder")
+        assert inbox.got[0].startswith("[automatic] The person answered") and "use the tmp folder" in inbox.got[0]
+        assert "not done" in (code_shell._approve("touch a.txt") or "")     # nothing was allowed
+    assert _log()[1]["person"] == "other"
+
+
+def test_answering_the_same_question_live_settles_the_kept_one(inbox, monkeypatch):
+    monkeypatch.setenv("CODE_APPROVALS", "ask")
+    with unattended():
+        code_shell._approve("touch a.txt")
+    with asking(lambda question, choices: "yes"):
+        assert code_shell._approve("touch a.txt") is None
+    assert not inbox.box.kept_questions()
+
+
+@pytest.mark.parametrize("policy", ["deny", "classifier"])
+def test_hard_limits_are_never_left_waiting(inbox, monkeypatch, policy):
+    monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", policy)
+    asked = _classifier(monkeypatch, "allow")
+    with unattended():
+        assert "dangerous" in (code_shell._approve("git reset --hard") or "")
+        assert "wasn't allowed" in (permissions.permit(permissions.secrets_action(".env")) or "")
+    assert not inbox.box.kept_questions() and not asked
+    assert [e["outcome"] for e in _log()] == ["declined", "declined"]
+
+
+def test_the_classifier_policy_allows_or_leaves_the_question(inbox, monkeypatch):
+    monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", "classifier")
+    _classifier(monkeypatch, "allow")
+    with unattended():
+        assert code_shell._approve("touch a.txt") is None and not inbox.box.kept_questions()
+        asked = _classifier(monkeypatch, "ask", "it pushes")
+        assert "not done" in (code_shell._approve("git push") or "")
+        assert "not done" in (code_shell._approve("git push") or "")
+    assert len(inbox.box.kept_questions()) == 1 and len(asked) == 1
+    assert _log()[-1]["outcome"] == "pending" and _log()[-1]["classifier"]["answer"] == "ask"
+
+
+def test_with_no_chat_to_come_back_to_an_unattended_action_is_declined(repo, monkeypatch):
+    monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
+    with unattended():
+        refused = code_shell._approve("touch a.txt") or ""
+        with pytest.raises(ValueError, match="no one can answer"):
+            code_meta.ask_user("Which one?")
+    assert "no one can approve it here" in refused and "/permissions mode allow" in refused
+    assert _log()[-1]["outcome"] == "declined"
+
+
+def test_the_agents_own_question_waits_and_its_answer_names_it(inbox):
+    with unattended():
+        for _ in range(2):
+            assert "waiting for them" in code_meta.ask_user("Which database?", ["sqlite", "postgres"])
+    assert [q.choices for q in inbox.box.kept_questions()] == [["sqlite", "postgres"]]
+    _answer(inbox, "postgres")
+    assert inbox.got == ["[automatic] The person answered a question you left for them.\n\n"
+                         "Question: Which database?\n\nAnswer: postgres"]
+
+
+def test_insights_count_a_question_that_waited(inbox):
+    from modulus.core.insights import Report, load_decisions
+
+    with unattended():
+        for command, answer in (("touch a", "yes"), ("mkdir b", "no"), ("make c", None)):
+            code_shell._approve(command)
+            if answer:
+                _answer(inbox, answer)
+    report = Report()
+    report.add_decisions(load_decisions(permissions.decisions_file()))
+    counts = report._approvals()
+    assert (counts["decisions"], counts["asked_person"], counts["pending"], counts["pending_unanswered"]) == (2, 2, 3, 1)
+    assert "3 questions waited for the person to be back, 1 of them" in report.approvals_summary()
+
+
+def test_a_restarted_chat_lists_what_was_still_open(repo, monkeypatch):
+    from modulus.core.sessions import session_tasks
+
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+    monkeypatch.delenv("UNATTENDED_APPROVAL_POLICY", raising=False)
+    first = make_chat()
+    with with_inbox(first._ensure_task_inbox(first.tasks.current)), unattended():
+        code_shell._approve("touch a.txt")
+    assert "touch a.txt" in session_tasks("code", str(repo), "sess1")[0]["questions"][0]
+    second = make_chat()
+    second._restore_tasks()
+    shown = "\n".join(str(item) for item in second.tasks.current.transcript)
+    assert "not answered before modulus closed" in shown and "touch a.txt" in shown

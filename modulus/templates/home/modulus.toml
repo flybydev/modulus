@@ -91,7 +91,7 @@ WEB_FETCH = "ask"
 REVIEW_LINES = "60"
 # How many times one request's change may go to the reviewer; after that the tests decide
 REVIEW_ROUNDS = "1"
-# Approval policy for unattended automatic turns: "deny" (refuse without blocking) or "classifier" (the cheap-tier model judges run_command: what it doesn't allow is refused)
+# Approval policy for unattended automatic turns: "deny" (nothing that needs approval runs: the question waits in the chat until you're back) or "classifier" (the cheap-tier model judges run_command first, and what it doesn't allow waits for you)
 UNATTENDED_APPROVAL_POLICY = "deny"
 # How the code agent's actions (commands, terminal panes, web pages) get approved: "auto" (the cheap-tier model lets
 # through what you asked for and ordinary work, and you're asked about the rest), "ask" (you're asked about each), or

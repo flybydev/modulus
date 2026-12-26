@@ -77,6 +77,9 @@ _KEY_TO_SEQ: dict[str, str] = {
 
 # Selected text: reversed, so it stays readable whatever its colors (a theme's selection color can match the text's)
 SELECTED = Style(reverse=True)
+# Seconds a question left by an automatic turn takes no keys after a key press brought it up: someone who had
+# started typing doesn't approve something with the next digit
+KEPT_QUESTION_PAUSE = 0.6
 
 
 def _highlight(line: Strip, span: tuple[int, int] | None) -> Strip:
@@ -775,6 +778,8 @@ class ModulusTerminalApp(App[bool]):
         asked["done"].set()
         if getattr(self, "chat", None) is not None:
             self.chat.publish_attach({"type": "question_answered", "id": asked.get("id")})
+        if asked.get("then") is not None:
+            asked["then"](answer)
         if threading.get_ident() == self._main_thread_id:
             self._refresh_bottom()
         else:
@@ -901,9 +906,22 @@ class ModulusTerminalApp(App[bool]):
         with self._question_lock:
             self._question_buf = ""
         self._repaint_transcript(items)
+        self._put_kept_questions()
         self._refresh_bottom()
         self.chat._update_task_reports()
         return True
+
+    def _put_kept_questions(self) -> bool:
+        """
+        The person is here (a key, or a switch to this task): put what automatic turns asked to them, unless the
+        task is busy or they're writing something. True when there was something to put.
+        """
+        chat = self.chat
+        with chat._input_lock:
+            if self._pending_question is not None or chat._draft or self._focused_task_busy():
+                return False
+            task = chat.tasks.current
+        return chat.put_kept_questions(task) > 0
 
     def focus_task(self, task_id: int) -> bool:
         """Focus task_id, repaint #transcript from its transcript, and refresh the dock."""
@@ -1024,6 +1042,8 @@ class ModulusTerminalApp(App[bool]):
             hint = "type number or answer · enter submits"
         else:
             hint = "type answer · enter submits"
+        if "kept" in asked:
+            hint += " · esc leaves it for later"
         tail_lines.append(Text(""))
         tail_lines.append(Text.assemble(("> ", "bold"), self._question_buf, ("█", "dim")))
         tail_lines.append(Text(hint, style="dim"))
@@ -1244,6 +1264,12 @@ class ModulusTerminalApp(App[bool]):
         if event.key == "ctrl+q":
             return
 
+        # The first key after an automatic turn left questions brings them up, and does nothing else
+        if event.key not in ("ctrl+c", "ctrl+d") and not isinstance(self.screen, DashboardScreen) \
+                and self._put_kept_questions():
+            event.stop()
+            return
+
         # Handle pending ask_user question
         if self._pending_question is not None:
             event.stop()
@@ -1392,7 +1418,7 @@ class ModulusTerminalApp(App[bool]):
                 task.id in self._busy_tasks
                 or task.status in ("running", "waiting")
                 or (task.thread is not None and task.thread.is_alive())
-                or task.questions
+                or task.held_by_question()
             ):
                 return
             if task.queued:
@@ -1420,6 +1446,8 @@ class ModulusTerminalApp(App[bool]):
     def _handle_question_key(self, event: events.Key) -> None:
         asked = self._pending_question
         if asked is None:
+            return
+        if time.monotonic() - asked.get("put_at", 0.0) < KEPT_QUESTION_PAUSE:
             return
         choices = asked.get("choices") or []
         if (
@@ -1549,7 +1577,7 @@ class ModulusTerminalApp(App[bool]):
                 # Drain any messages queued on this task while its turn was running
                 while True:
                     with self.chat._input_lock:
-                        if target.status == "stopped" or target.questions:
+                        if target.status == "stopped" or target.held_by_question():
                             break
                         next_text = target.queued.popleft() if target.queued else None
                     if next_text is None:
@@ -1567,7 +1595,7 @@ class ModulusTerminalApp(App[bool]):
                     self._busy_tasks.discard(target.id)
                     if target.status == "running":
                         target.status = "idle"
-                    if not self._user_quit and target.status != "stopped" and not target.questions and target.queued:
+                    if not self._user_quit and target.status != "stopped" and not target.held_by_question() and target.queued:
                         next_queued = target.queued.popleft()
                 try:
                     self.post_message(self._RefreshBottom())

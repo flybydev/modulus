@@ -93,6 +93,7 @@ class CommandsMixin(ChatHost):
                     if t.inbox is not None:
                         t.inbox.cancel_all()
                         t.inbox.reset_auto_limits()
+                        self.drop_kept_questions(t)
                 if target is not None:
                     target.session_id = new_sid
                 if target is None or target.id == 1:

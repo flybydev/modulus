@@ -79,13 +79,13 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Providers, LLMs, embeddings | `modulus/core/resources/{provider,llm,embedding}/` |
 | Agent loop, agent tools, budgets, compaction | `modulus/core/resources/agent/` (`budget.py`, `loop.py`, `subagent.py`) |
 | Prices and cost | `modulus/core/resources/llm/prices.py` (built-in prices; `[prices]` in modulus.toml) |
-| Asking the person running a request | `modulus/core/resources/human.py` (`ask_user`; the terminal chat answers) |
+| Asking the person running a request | `modulus/core/resources/human.py` (`ask_user`; the terminal chat answers; `ask_later` keeps a question from an automatic turn until the person is back) |
 | Lifecycle hooks (`[[hook]]` shell commands around requests and tool calls, workspace approval) | `modulus/core/hooks.py` (`HookSet`), `Agent._run_hooks` in `modulus/core/resources/agent/loop.py` |
 | Images (`/image`, clipboard paste, attachments to a message) | `modulus/core/resources/attachments.py` |
 | Attaching to a running session (`modulus attach`, interactive or `--read-only`; `modulus events`, `modulus answer` and `modulus send` for programs) | `modulus/core/session_bus.py`, `modulus/core/resources/runtime/terminal/attach_app.py`, `modulus/cli/commands/attach.py` |
 | Messaging Claude Code sessions over their undocumented local peer sockets (experimental; `list_claude_sessions`, `send_to_claude`, `listen_for_claude`) | `modulus/core/claude_peer.py`, `modulus/templates/home/functions/code_tools/claude.py` |
 | The guide for agents that use Modulus (`modulus guide`, and the Claude Code skill `--install-claude` writes) | `modulus/cli/guide.md`, `modulus/cli/commands/guide.py` |
-| Automatic wake-ups and agent-started tasks | `modulus/core/resources/inbox.py` (`TaskInbox`, `with_inbox`, `with_spawner`; interactive terminal chat) |
+| Automatic wake-ups, agent-started tasks, and questions kept for the person | `modulus/core/resources/inbox.py` (`TaskInbox`, `KeptQuestion`, `with_inbox`, `with_spawner`; interactive terminal chat) |
 | Tools from Python functions (JSON Schema from type hints) | `modulus/core/resources/tool.py` |
 | Tools from MCP servers (a small JSON-RPC client, stdio and streamable HTTP) | `modulus/core/resources/mcp.py` |
 | Skills (SKILL.md folders, auditing, registry, `load_skill` tool) | `modulus/core/skills/` (`loader.py`, `audit.py`, `registry.py`) |

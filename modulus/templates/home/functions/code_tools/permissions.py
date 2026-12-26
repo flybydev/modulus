@@ -13,7 +13,8 @@ Whatever the action (a command, a path, a terminal pane, the network), the first
 4. the sandbox contains it;
 5. CODE_APPROVALS = "auto": a cheap model answers allow, or ask. It can't refuse;
 6. the person is asked, and can have the answer remembered for the session or for good;
-7. with no one to ask, it's declined, with why and what would allow it (`_no_one_to_ask`).
+7. with the person away (an automatic turn of a chat), the question waits for them and the agent goes on with other
+   work; with no one to ask at all, it's declined, with why and what would allow it (`_no_one_to_ask`).
 """
 
 import json
@@ -37,8 +38,9 @@ from code_tools.state import (
     session_folder,
     workspace,
 )
-from modulus.core.resources.human import NoOneToAsk, Waiting, is_unattended, report_unattended
+from modulus.core.resources.human import NoOneToAsk, Waiting, ask_later, is_unattended, report_unattended
 from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.inbox import KeptQuestion, current_inbox
 from modulus.core.worktree import in_read_only_checkout
 
 if TYPE_CHECKING:
@@ -423,6 +425,9 @@ def permit(action: Action) -> str | None:
         return _ask(action, hard=True)
     if _saved(action):
         return None
+    inbox = current_inbox()
+    if inbox is not None and inbox.use_allowed(_same_action(action)):
+        return None
     mode = approval_mode()
     near = action.in_workspace if action.path is None else _in_workspace(action.path)
     if mode == "allow" and near and not action.destructive:
@@ -444,23 +449,37 @@ def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> 
     """Ask the person, and remember what they say to. A hard limit is only ever approved this once."""
     if is_unattended():
         return _no_one_to_ask(action, verdict, hard)
-    keys = () if hard else action.keys
-    choices = [YES]
-    if keys and not action.yes_lasts:
-        choices.append(YES_SESSION)
-    if keys and action.lasting:
-        choices.append(YES_ALWAYS)
-    choices.append(NO)
     try:
-        answer = ask_person(action.question, choices, danger=action.danger or action.destructive,
+        answer = ask_person(action.question, _choices(action, hard), danger=action.danger or action.destructive,
                             details=action.details)
     except NoOneToAsk:
         return _no_one_to_ask(action, verdict, hard)
     except Waiting:
         _log(action, verdict, None, "waiting", hard)
         raise
+    inbox = current_inbox()
+    if inbox is not None:
+        # Asked while they were away too: this answer settles it
+        inbox.drop_question(_same_action(action))
+    return _answered(action, answer, verdict, hard)
+
+
+def _choices(action: Action, hard: bool = False) -> list[str]:
+    keys = () if hard else action.keys
+    choices = [YES]
+    if keys and not action.yes_lasts:
+        choices.append(YES_SESSION)
+    if keys and action.lasting:
+        choices.append(YES_ALWAYS)
+    return [*choices, NO]
+
+
+def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard: bool = False,
+              question: str = "") -> str | None:
+    """Log and remember the person's answer. None when it's a yes, else what to tell the agent."""
+    keys = () if hard else action.keys
     chosen = _choice(answer)
-    _log(action, verdict, chosen or "other", "declined" if chosen in (None, NO) else "allowed", hard)
+    _log(action, verdict, chosen or "other", "declined" if chosen in (None, NO) else "allowed", hard, question)
     if chosen is None or chosen == NO:
         return _declined(action, answer if chosen is None else "")
     if keys and (chosen != YES or action.yes_lasts):
@@ -488,6 +507,43 @@ def _choice(answer: str) -> str | None:
     return None
 
 
+def _same_action(action: Action) -> str:
+    """What makes a later try the same action: all of what the person was shown, not only its keys."""
+    what = [action.summary, action.command, str(action.path or ""), action.change]
+    return json.dumps([str(_permission_workspace()), action.kind, *(what if any(what) else [action.question])])
+
+
+def _ask_when_back(action: Action, verdict: Verdict | None) -> str | None:
+    """
+    Leave the question for when the person is back, and tell the agent to go on without the action. None when this
+    isn't a chat they can come back to. Never for a hard limit: its yes counts only while the person watches.
+    """
+    def on_answer(kept: KeptQuestion, answer: str) -> str:
+        refused = _answered(action, answer, verdict, question=kept.id)
+        what = action.command or action.brief + (f"\n\n{action.change}" if action.change else "")
+        if refused:
+            return f"The person answered a question you left for them, about: {what}\n\nIt's not allowed: {refused}"
+        inbox = current_inbox()
+        if inbox is not None and not (action.keys and (_choice(answer) != YES or action.yes_lasts)):
+            inbox.allow_once(_same_action(action))
+        return (f"The person answered a question you left for them, and allowed this: {what}\n\nIt hasn't been done "
+                f"yet. Do it now, exactly as it is here, if it's still needed")
+
+    kept = ask_later(action.question, _choices(action), on_answer, key=_same_action(action),
+                     danger=action.destructive, details=action.details)
+    if kept is None:
+        return None
+    _log(action, verdict, None, "pending", question=kept.id)
+    return _pending(action)
+
+
+def _pending(action: Action) -> str:
+    return (f"not done: you need the person's approval to {action.doing}, and they're away. The question is waiting "
+            f"for them, and their answer will reach you as an automatic message. Don't try this again before that, or "
+            f"work around it. Go on with everything you can do without it, and say in your final answer what is "
+            f"waiting for them")
+
+
 def _declined(action: Action, said: str) -> str:
     if action.secrets and action.kind == "read":
         return (f"{action.secrets} may hold secrets, and reading it wasn't allowed. Work without it; ask the "
@@ -499,8 +555,8 @@ def _declined(action: Action, said: str) -> str:
 
 def _no_one_to_ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> str | None:
     """
-    What happens to an action that needs the person when they can't answer: an unattended turn, or a request from
-    somewhere no one can (`-p`, an API). The one place that decides it.
+    What happens to an action that needs the person when they can't answer: an unattended turn (the question waits
+    for them), or a request from somewhere no one can (`-p`, an API). The one place that decides it.
     """
     if is_unattended():
         shown = action.command if len(action.command) <= 80 else action.command[:77] + "..."
@@ -509,16 +565,23 @@ def _no_one_to_ask(action: Action, verdict: Verdict | None = None, hard: bool = 
             _log(action, verdict, None, "declined", hard)
             return (f"this command was refused in an unattended automatic turn because it is dangerous "
                     f"({action.danger}). Report this to the person and do not try to work around it.")
+        inbox = current_inbox()
+        if not hard and inbox is not None and inbox.has_question(_same_action(action)):
+            return _pending(action)
         if (_unattended_approval_policy() == "classifier" and action.kind == "command"
                 and not hard and not action.secrets):
             verdict = classify(action)
             allowed = verdict.answer == "allow"
+            if not allowed and (pending := _ask_when_back(action, verdict)):
+                return pending
             report_unattended(f"automatic turn classifier {'approved' if allowed else 'refused'}: run `{shown}` "
                               f"({verdict.reason})")
             _log(action, verdict, None, "allowed" if allowed else "declined")
             return None if allowed else (
                 f"the unattended classifier refused this command ({verdict.reason}). "
                 "Report this to the person and do not try to work around it.")
+        if not hard and (pending := _ask_when_back(action, verdict)):
+            return pending
         report_unattended(action.question)
     _log(action, verdict, None, "declined", hard)
     if action.secrets and action.kind == "read":
@@ -541,10 +604,10 @@ def _what_would_allow(action: Action, hard: bool) -> str:
         if action.kind == "command" and not action.secrets and _unattended_approval_policy() == "deny":
             ways.append('UNATTENDED_APPROVAL_POLICY = "classifier"')
     elif mode == "ask" and not action.secrets:
-        ways.append('CODE_APPROVALS = "auto"')
+        ways.append('CODE_APPROVALS = "auto" (`/permissions mode auto` in a chat)')
     if mode != "allow" and not action.destructive and action.in_workspace and (
             action.path is None or _in_workspace(action.path)):
-        ways.append('CODE_APPROVALS = "allow"')
+        ways.append('CODE_APPROVALS = "allow" (`/permissions mode allow` in a chat)')
     if not ways:
         return "Only a person's yes allows it"
     return f"The person can allow it with {' or '.join(ways)}: that's for them to change, not you"
@@ -715,8 +778,12 @@ def _logged_key(key: str, action: str) -> str:
     return _scrubbed(key if all(word.strip(":") in action for word in rest) else first)
 
 
-def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: str, hard: bool = False) -> None:
-    """Add a decision the classifier or the person had a part in to the log. A log that can't be written is skipped."""
+def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: str, hard: bool = False,
+         question: str = "") -> None:
+    """
+    Add a decision the classifier or the person had a part in to the log. A log that can't be written is skipped.
+    A question that waits for the person is logged when it's asked ("pending") and when it's answered, with its id.
+    """
     from modulus.core.session_bus import current_session_context
 
     whole = _scrubbed(action.brief, limit=len(action.brief) + 1000)
@@ -734,6 +801,7 @@ def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: s
         "classifier": {"answer": verdict.answer, "reason": _scrubbed(verdict.reason)} if verdict is not None else None,
         "person": person,
         "outcome": outcome,
+        **({"question": question} if question else {}),
     }, ensure_ascii=False) + "\n"
     try:
         file = decisions_file()

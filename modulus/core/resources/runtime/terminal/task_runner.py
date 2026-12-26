@@ -16,7 +16,7 @@ from rich.markdown import Markdown
 from rich.table import Table
 from rich.text import Text
 
-from modulus.core.resources.human import asking, steering
+from modulus.core.resources.human import asking, question_summary, steering
 from modulus.core.resources.runtime.terminal.activity import Activity
 from modulus.core.resources.runtime.terminal.formatting import ACCENT, clip, duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
@@ -340,9 +340,20 @@ class TaskRunnerMixin(ChatHost):
             self.console.print(Text(f"  {problem}", style="yellow"))
 
     def watchers_command(self, raw_arg: str) -> None:
-        """Implement /watchers, /watchers stop <id>, and /watchers stop all."""
+        """Implement /watchers, /watchers ask, /watchers stop <id>, and /watchers stop all."""
         arg = raw_arg.strip()
         parts = arg.split()
+
+        if parts and parts[0].lower() == "ask":
+            with self._input_lock:
+                all_tasks = [self.tasks.tasks[k] for k in sorted(self.tasks.tasks)]
+            kept = [t.id for t in all_tasks if t.inbox is not None and t.inbox.kept_questions()]
+            for t in all_tasks:
+                self.put_kept_questions(t, again=True)
+            where = ", ".join(f"#{n}" for n in kept)
+            self.console.print(Text(f"  Questions are waiting in task {where}: answer them there." if kept
+                                    else "  No questions are waiting for you.", style="dim"))
+            return
 
         if parts and parts[0].lower() in ("stop", "cancel"):
             if len(parts) < 2:
@@ -398,7 +409,8 @@ class TaskRunnerMixin(ChatHost):
             paused = t.inbox.check_auto_limit() if t.inbox is not None else None
             is_agent = t.started_by_task is not None
             refusals = list(t.auto_refusals)
-            if not watchers and not paused and not is_agent and not refusals:
+            questions = t.inbox.kept_questions() if t.inbox is not None else []
+            if not watchers and not paused and not is_agent and not refusals and not questions:
                 continue
             any_found = True
             header = Text.assemble((f"  Task #{t.id}", "bold " + ACCENT), (f"  {t.title}", "dim"))
@@ -426,6 +438,11 @@ class TaskRunnerMixin(ChatHost):
                 )
             for r in refusals[-5:]:
                 self.console.print(Text(f"    {r}", style="yellow"))
+            for q in questions:
+                asked_for = f", for: {clip(q.request, 60)}" if q.request else ""
+                self.console.print(Text.assemble(
+                    ("    question  ", "yellow"), (question_summary(q.question), ""),
+                    (f"  (asked {duration(max(0.0, time.time() - q.asked_at))} ago{asked_for}; /watchers ask)", "dim")))
 
         if not any_found:
             self.console.print(Text("  No active watchers, scheduled wake-ups, or agent-started tasks.", style="dim"))
@@ -492,6 +509,7 @@ class TaskRunnerMixin(ChatHost):
         # 1. Restore saved tasks from the session entry (empty for older entries without a task list).
         saved_watchers: dict[int, list[dict[str, Any]]] = {}
         saved_auto_limits: dict[int, dict[str, Any]] = {}
+        saved_questions: dict[int, list[str]] = {}
         saved_ids: set[int] = set()
         if dep_name:
             for item in session_tasks(dep_name, ws, self.session_id):
@@ -514,6 +532,8 @@ class TaskRunnerMixin(ChatHost):
                 ]
                 if isinstance(item.get("watchers"), list) and item["watchers"]:
                     saved_watchers[tid] = item["watchers"]
+                if isinstance(item.get("questions"), list) and item["questions"]:
+                    saved_questions[tid] = [str(q) for q in item["questions"]]
                 if isinstance(item.get("auto_limits"), dict):
                     saved_auto_limits[tid] = item["auto_limits"]
                 with self._input_lock:
@@ -694,6 +714,13 @@ class TaskRunnerMixin(ChatHost):
             self.console.print(Text(f"  ⏺ [task #{task.id}] resumed: {clip(prompt_text, 100)}", style="cyan"))
         if resumed:
             self.console.print(Text("  Use /task to switch tasks, or keep chatting normally.", style="dim"))
+
+        # What automatic turns asked and the person never saw. Only its text is saved, not what a yes would allow
+        for task in all_tasks:
+            for question in saved_questions.get(task.id, []):
+                _TaskConsole(self, task).print(Text(
+                    f"  Asked while you were away, and not answered before modulus closed: {question_summary(question)}"
+                    "\n  Tell the agent if it should still go ahead: it asks again.", style="yellow"))
 
         # 4. Restore saved automatic-work limits and pending watchers for each task.
         if not legacy and (saved_watchers or saved_auto_limits):

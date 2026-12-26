@@ -65,6 +65,10 @@ class Task:
     history_restored: bool = False
     auto_refusals: deque[str] = field(default_factory=lambda: deque(maxlen=20))
 
+    def held_by_question(self) -> bool:
+        """Whether a request waits for an answer. A question kept from an automatic turn ("kept") holds up nothing."""
+        return any("kept" not in asked for asked in self.questions)
+
 
 class TaskManager:
     """Owns all tasks in a TerminalChat session, focus state, and snapshots."""

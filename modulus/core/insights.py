@@ -66,6 +66,7 @@ TOOL_KINDS = {
 # Why a tool call failed, from the start of its error: the first that matches names the cause
 ERROR_CAUSES: list[tuple[str, str]] = [
     ("needed approval, no one to give it", r"needs a person's approval, and no one can approve"),
+    ("left a question for the person, who was away", r"The question is waiting for them"),
     ("edit without reading the file first", r"with read_file before changing it"),
     ("file changed since it was read", r"changed since you read it"),
     ("edit text not found or not unique", r"didn't apply|isn't in |appears \d+ times|no match for old"),
@@ -165,8 +166,16 @@ class Report:
         Count the lines of the decisions log (see load_decisions). The classifier and the person agree when it said
         ask and they didn't say yes: a no, or an answer in their own words ("other", which declines the action too).
         Any yes is a disagreement. A classifier that gave no usable answer ("none") is counted apart, not in the rate.
+        A question left for a person who was away ("pending") is a decision once they answer it, in a line of its own
+        with the same question id.
         """
+        left = {str(line.get("question")) for line in decisions if line.get("outcome") == "pending"}
+        answered = {str(line.get("question")) for line in decisions if line.get("outcome") != "pending"}
+        self.approvals["pending"] += len(left)
+        self.approvals["pending_unanswered"] += len(left - answered)
         for line in decisions:
+            if line.get("outcome") == "pending":
+                continue
             if line.get("outcome") == "waiting":
                 # Asked somewhere an answer comes later: the decision is logged again, with the answer, when it does
                 self.approvals["waiting"] += 1
@@ -194,7 +203,7 @@ class Report:
 
     def _approvals(self) -> dict[str, Any]:
         names = ("decisions", "classifier_allowed", "classifier_no_answer", "asked_person", "hard_limits", "person_other",
-                 "both_answered", "agreed", "waiting")
+                 "both_answered", "agreed", "waiting", "pending", "pending_unanswered")
         both, sessions = self.approvals["both_answered"], len(self.asked_by_session)
         return {**{name: self.approvals[name] for name in names},
                 "agreement": round(self.approvals["agreed"] / both, 3) if both else None,
@@ -204,7 +213,7 @@ class Report:
     def approvals_summary(self) -> str:
         """The decisions as text, "" when there are none."""
         a = self._approvals()
-        if not a["decisions"] and not a["waiting"]:
+        if not a["decisions"] and not a["waiting"] and not a["pending"]:
             return ""
         lines = ["Approvals (every project's, from the home project's log):",
                  f"  {a['decisions']} decisions: the classifier allowed {a['classifier_allowed']} without asking, "
@@ -220,6 +229,9 @@ class Report:
                          "a decision")
         if a["waiting"]:
             lines.append(f"  {a['waiting']} questions were left waiting for an answer from elsewhere (not in the decisions)")
+        if a["pending"]:
+            lines.append(f"  {a['pending']} questions waited for the person to be back, {a['pending_unanswered']} of them "
+                         "without an answer so far (not in the decisions)")
         return "\n".join(lines)
 
     def add_tools(self, calls: list[dict[str, Any]]) -> None:
