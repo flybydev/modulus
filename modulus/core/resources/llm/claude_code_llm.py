@@ -343,7 +343,11 @@ class ClaudeCodeLLM(LLM):
 
     def _launch(self, server: _Server, request: _Request, prompt: str, system: str | None,
                 session: str | None, images: list[Image]) -> None:
-        config = {"mcpServers": {MCP_NAME: {"type": "http", "url": server.url(request.token)}}}
+        # Claude Code gives up on a call after 5 minutes without output, and one waiting for the person or for a lock
+        # another session holds can well take longer. Its error message says to set the server's own timeout for that
+        # (not confirmed against a real Claude Code yet)
+        config = {"mcpServers": {MCP_NAME: {"type": "http", "url": server.url(request.token),
+                                            "timeout": TOOL_TIMEOUT_MS}}}
         config_path = os.path.join(request.workdir, "mcp.json")
         with open(config_path, "w", encoding="utf-8") as f:
             json.dump(config, f)

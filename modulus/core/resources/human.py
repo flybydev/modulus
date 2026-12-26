@@ -247,20 +247,16 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
         raise Unattended(question)
     asker = _asker.get()
     if asker is not None:
-        hooks = _pause_hooks.get()
-        for hook in hooks:
-            hook.pause()
         token = _danger.set(danger)
         details_token = _details.set(details)
         batch_token = _batch.set(batch)
         try:
-            return asker(question, list(choices) if choices else None)
+            with clocks_paused():
+                return asker(question, list(choices) if choices else None)
         finally:
             _batch.reset(batch_token)
             _details.reset(details_token)
             _danger.reset(token)
-            for hook in reversed(hooks):
-                hook.resume()
     waiter = _waiter.get()
     if waiter is not None:
         norm_choices = list(choices) if choices else None
@@ -303,8 +299,9 @@ def ask_later(question: str, choices: list[str] | None, on_answer: Callable[[Kep
 
 class PausableClock:
     """
-    Seconds since it started, not counting the time `ask_user` spent waiting for the person: a step's
-    `timeout` limits the work, not how long someone takes to answer (register it with `pause_on_ask`).
+    Seconds since it started, not counting the time `ask_user` spent waiting for the person, or any other wait
+    inside `clocks_paused()`: a step's `timeout` limits the work, not how long someone takes to answer or a lock
+    another session holds takes to come free (register it with `pause_on_ask`).
     """
 
     def __init__(self):
@@ -329,7 +326,7 @@ class PausableClock:
 
     @property
     def waited(self) -> float:
-        """Seconds spent waiting for answers so far."""
+        """Seconds spent waiting (for answers, or in `clocks_paused()`) so far."""
         with self._lock:
             return self._waited + (time.monotonic() - self._since if self._count else 0.0)
 
@@ -339,7 +336,7 @@ class PausableClock:
 
 @contextmanager
 def pause_on_ask(hook: _PauseHook | None) -> Iterator[None]:
-    """Pause `hook` (via .pause()/.resume()) whenever `ask_user` waits for human input."""
+    """Pause `hook` (via .pause()/.resume()) whenever `ask_user` waits for human input, or in `clocks_paused()`."""
     if hook is None:
         yield
         return
@@ -348,6 +345,22 @@ def pause_on_ask(hook: _PauseHook | None) -> Iterator[None]:
         yield
     finally:
         _pause_hooks.reset(token)
+
+
+@contextmanager
+def clocks_paused() -> Iterator[None]:
+    """
+    Stop every time limit around the code running inside (the flow step's, the agent's, the tool call's, the stall
+    watchdog's), for a wait that isn't its own work: a person's answer, or a lock another session holds.
+    """
+    hooks = _pause_hooks.get()
+    for hook in hooks:
+        hook.pause()
+    try:
+        yield
+    finally:
+        for hook in reversed(hooks):
+            hook.resume()
 
 
 @contextmanager

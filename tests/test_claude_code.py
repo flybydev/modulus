@@ -58,7 +58,9 @@ else:
 entry["session"] = session
 if "--no-session-persistence" not in args:
     open("sessions", "a").write(session + "\n")
-url = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["modulus"]["url"]
+server = json.load(open(args[args.index("--mcp-config") + 1]))["mcpServers"]["modulus"]
+url = server["url"]
+entry["tool_limits"] = [os.environ.get("MCP_TOOL_TIMEOUT"), server.get("timeout")]
 model = args[args.index("--model") + 1]
 
 def rpc(method, params, id=1):
@@ -158,6 +160,15 @@ def test_claude_code_runs_the_model_and_modulus_runs_the_tools(fake_claude):
     first, second = agent.last_turns
     assert first["input_tokens"] == 1110 and first["output_tokens"] == 20 and first["cached_input_tokens"] == 1000
     assert second["input_tokens"] == 1110
+
+
+def test_claude_code_does_not_give_up_on_a_tool_that_waits_in_silence(fake_claude):
+    # Its own idle limit (5 minutes) would end a call waiting for the person, or for another session's test run
+    llm, runs = fake_claude([{"answer": "hi"}])
+    assert Agent("a", llm).message("hello") == "hi"
+    [run] = runs()
+    day = 24 * 3600 * 1000
+    assert run["tool_limits"] == [str(day), day]
 
 
 def test_a_calls_purpose_is_offered_shown_and_kept_from_the_tool(fake_claude):

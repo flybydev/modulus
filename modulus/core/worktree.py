@@ -89,7 +89,12 @@ def _git_merge_lock(repo_root: str):
     if not lock_dir.is_absolute():
         lock_dir = Path(repo_root) / lock_dir
     lock_path = lock_dir / "modulus-merge.lock"
-    with _MERGE_THREAD_LOCK:
+    from modulus.core.resources.human import clocks_paused
+
+    # Another merge can hold this for as long as it waits its turn to run the tests: that's not this one's time
+    with clocks_paused():
+        _MERGE_THREAD_LOCK.acquire()
+    try:
         try:
             import fcntl
         except ImportError:
@@ -99,11 +104,14 @@ def _git_merge_lock(repo_root: str):
             return
         lock_dir.mkdir(parents=True, exist_ok=True)
         with open(lock_path, "a+") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            with clocks_paused():
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
             try:
                 yield
             finally:
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    finally:
+        _MERGE_THREAD_LOCK.release()
 
 
 def _check_merged_result(origin_workspace: str, head: str, branch: str, verify) -> str | None:

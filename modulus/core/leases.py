@@ -65,13 +65,19 @@ def _payload(owner: str, expires: float) -> bytes:
     return json.dumps({"owner": owner, "expires": expires}).encode()
 
 
-def acquire(store: StateStore, name: str, owner: str, ttl: float,
-            now: Callable[[], float] = time.time) -> Lease | None:
-    """Take the lease if it's free or expired; None when someone else holds a live one."""
+def acquire(store: StateStore, name: str, owner: str, ttl: float, now: Callable[[], float] = time.time,
+            stale: Callable[[str, str], bool] | None = None) -> Lease | None:
+    """
+    Take the lease if it's free or expired; None when someone else holds a live one. With `stale`, a held lease is
+    taken over when `stale(owner, generation)` says so, whatever its expiry time (the generation changes each time
+    the holder renews).
+    """
     key = _key(name)
     data, generation = _read(store, key)
-    if data is not None and data.get("expires", 0) > now():
-        return None
+    if data is not None and generation is not None:
+        over = data.get("expires", 0) <= now() if stale is None else stale(str(data.get("owner") or ""), generation)
+        if not over:
+            return None
     expires = now() + ttl
     try:
         new = store.put(key, _payload(owner, expires), if_generation=generation)

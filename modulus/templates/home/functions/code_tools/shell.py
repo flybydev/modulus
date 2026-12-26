@@ -11,10 +11,12 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Annotated, Any, NamedTuple
 
 from code_tools import rewind
+from code_tools.git_flow import _full_suite, test_command
 from code_tools.permissions import (
     ONLY_THIS,
     Action,
@@ -48,6 +50,7 @@ from code_tools.state import (
     with_coauthor,
     workspace,
 )
+from modulus.core.machine_lock import MachineLock
 from modulus.core.resources.tool import function
 from modulus.core.worktree import in_read_only_checkout
 
@@ -1395,6 +1398,63 @@ def command_action(command: str, contained: bool = False) -> Action:
         details=details)
 
 
+# The script a repository runs all its checks with, the whole test suite included
+CHECK_SCRIPT = "check.sh"
+# pytest options that keep it from running the whole suite: they pick tests, or run none
+_PYTEST_PARTIAL = {"--lf", "--last-failed", "--sw", "--stepwise", "--co", "--collect-only", "--version", "-V", "--help",
+                   "-h", "--fixtures", "--markers"}
+# pytest options whose value can be a path that isn't a test to run
+_PYTEST_PATH_OPTIONS = {"--ignore", "--deselect", "--rootdir", "--confcutdir", "--junitxml", "--junit-xml", "-c",
+                        "--basetemp"}
+
+
+def _whole_pytest(args: list[str]) -> bool:
+    """Whether pytest with these arguments runs the whole suite, rather than the tests a path, -k or -m names."""
+    root = workspace().resolve()
+    whole = {root, root / "tests", root / "test"}
+    before = ""
+    for arg in args:
+        option, before = before, arg
+        if option in _PYTEST_PATH_OPTIONS:
+            continue
+        if option == "-m":
+            if not arg.startswith("not "):    # `-m "not slow"` is still most of it
+                return False
+        elif arg in _PYTEST_PARTIAL or arg.startswith("-k"):
+            return False
+        elif not arg.startswith("-"):
+            path = (root / arg).resolve()
+            if "::" in arg or arg.endswith(".py") or (path.exists() and path not in whole):
+                return False
+    return True
+
+
+def _runs_full_suite(command: str) -> bool:
+    """Whether a command runs a whole test suite on this machine: check.sh, pytest over everything, or the test command."""
+    suite = test_command() or ""
+    if command.strip() == suite:
+        return True
+    try:
+        suite_words = [word for word in shlex.split(suite) if not word.startswith("-")]
+    except ValueError:
+        suite_words = []
+    for (program, *args), host in _inner_commands(command):
+        if host is not None:
+            continue
+        script = next((a for a in args if not a.startswith("-")), "") if program in SHELLS else program
+        if os.path.basename(script) == CHECK_SCRIPT:
+            return True
+        at = 0 if program == "pytest" else next((i for i, a in enumerate(args, 1) if a == "pytest"), None)
+        if at is not None:
+            # `python -m pytest`, `uv run pytest`; not `grep pytest`
+            if (at == 0 or args[:1] == ["run"] or (program.startswith("python") and args[at - 2:at - 1] == ["-m"])) \
+                    and _whole_pytest(args[at:]):
+                return True
+        elif suite_words and [program, *(a for a in args if not a.startswith("-"))] == suite_words:
+            return True
+    return False
+
+
 @function("Run a shell command in the workspace (bash), e.g. `git diff`, `python -m pytest tests/test_x.py -q`. "
           "Reading, searching, read-only git, tests and linters run straight away; anything else asks the "
           "person first. Output is cut in the middle when it's long.")
@@ -1450,9 +1510,16 @@ def run_command(command: Annotated[str, "The command line"],
         if refused:
             raise ValueError(refused)
     command = with_coauthor(command)
-    if background:
-        return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown)
-    seconds = max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT))
+    # A whole test suite takes its turn on this machine first: the wait isn't part of the command's own time
+    with _full_suite() if not read_only and _runs_full_suite(command) else nullcontext() as suite:
+        if background:
+            return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown,
+                                     suite=suite)
+        return _run_to_the_end(command, max(1, min(int(timeout or COMMAND_TIMEOUT), TEST_TIMEOUT)), read_only, suite)
+
+
+def _run_to_the_end(command: str, seconds: int, read_only: bool, suite: MachineLock | None) -> str:
+    """Run a command and return its output, or leave it in the background when it goes quiet (with its `suite` turn)."""
     # Nothing it does needs undoing, and what the person saves meanwhile isn't this request's
     scanned = None if read_only else rewind.before_command()
     try:
@@ -1461,7 +1528,7 @@ def run_command(command: Annotated[str, "The command line"],
                                    quiet=_quiet_limit())
     except StillRunning as e:
         rewind.after_command(scanned)
-        pid = _keep_in_background(command, e)
+        pid = _keep_in_background(command, e, suite)
         so_far = "".join(e.output).rstrip()
         return (f"Still running after {e.elapsed:.0f}s, the last {e.quiet:.0f}s without output or using the CPU here, "
                 f"so it was moved to the background as {pid} (nothing was stopped).\n"
@@ -1779,15 +1846,18 @@ def _show_shell(pid: str, entry: dict) -> None:
                           log=entry.get("log")))
 
 
-def _keep_in_background(command: str, running: StillRunning) -> str:
+def _keep_in_background(command: str, running: StillRunning, suite: MachineLock | None = None) -> str:
     """Carry on with a command run_process handed over, as one started in the background."""
     import atexit
+    if suite is not None:
+        suite.keep_until_exit(running.process)
     if not _processes:
         atexit.register(stop_all)
     pid = _next_process_id()
     _processes[pid] = {"process": running.process, "output": running.output, "read": len(running.output),
                        "size": 0, "dropped": 0, "command": command, "started": time.time() - running.elapsed,
-                       "stop_watchers": None, "reader": running.reader}
+                       "stop_watchers": None, "reader": running.reader,
+                       "suite_in": workspace() if suite is not None else None}
     _show_shell(pid, _processes[pid])
     return pid
 
@@ -1797,6 +1867,7 @@ def _start_background(
     notify: bool = False,
     notify_on: re.Pattern[str] | None = None,
     notify_cooldown: float = 30.0,
+    suite: MachineLock | None = None,
 ) -> str:
     import atexit
 
@@ -1865,6 +1936,8 @@ def _start_background(
         if pattern_watch is not None:
             pattern_watch()
         raise
+    if suite is not None:
+        suite.keep_until_exit(process)
     if not _processes:
         atexit.register(stop_all)
     pid = _next_process_id()
@@ -1903,7 +1976,8 @@ def _start_background(
         if meta is not None:
             meta["log"] = log_path.as_posix()
     entry = {"process": process, "output": [], "size": 0, "read": 0, "dropped": 0, "command": command,
-             "started": time.time(), "stop_watchers": _stop_watchers, "log": log_path.as_posix()}
+             "started": time.time(), "stop_watchers": _stop_watchers, "log": log_path.as_posix(),
+             "suite_in": workspace() if suite is not None else None}
 
     def ended() -> str:
         """Why the output ended: the command exited, or it closed its output and goes on."""

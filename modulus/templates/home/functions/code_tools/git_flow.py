@@ -26,6 +26,7 @@ from code_tools.state import (
     _json,
     _passed_related,
     _plans,
+    _processes,
     _progress,
     _resolve,
     _results,
@@ -41,6 +42,7 @@ from code_tools.state import (
     save_todos,
     workspace,
 )
+from modulus.core import machine_lock
 from modulus.core.resources.human import ask_user
 from modulus.core.resources.tool import function
 
@@ -426,6 +428,28 @@ def _parallel(command: str) -> str:
     return " -n auto" if _xdist[command] else ""
 
 
+WAITING_FOR_SUITE = "waiting for another session's full test run"
+
+
+def _full_suite() -> machine_lock.MachineLock:
+    """
+    This machine's turn to run a whole test suite: one at a time across every Modulus session, since each takes
+    every core and two at once make both slow and their timing-dependent tests fail. Waits for it, outside every
+    time limit, saying so. Runs of a few tests don't take it.
+    """
+    from modulus.core.resources.agent import running_agent
+
+    if running_agent() is not None:
+        # Its own background run holds the turn, and it couldn't stop that one while it waits here
+        for pid, entry in list(_processes.items()):
+            if entry.get("suite_in") == workspace() and entry["process"].poll() is None:
+                raise ValueError(f"a full test run is already going in the background as {pid}: read_process(\"{pid}\", "
+                                 f"wait=60) follows it, stop_process(\"{pid}\") stops it")
+    report = _progress()
+    return machine_lock.hold("full-test-run", stopped=_stop_flag() or _step_stopped.get("now"),
+                             on_wait=lambda: report(WAITING_FOR_SUITE) if report is not None else None)
+
+
 def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = None) -> dict:
     """Run the tests on the files as they are now, or reuse the result for this exact state of the files."""
     command = test_command()
@@ -437,10 +461,15 @@ def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = N
     if state and key in _results:
         return _results[key]
     run_cmd = command + _parallel(command)
-    if skip_files and "pytest" in command:
-        ignores = " ".join(f"--ignore={shlex.quote(f)}" for f in skip_files)
-        run_cmd = f"{run_cmd} {ignores}"
-    result = _drop_flaky(_run_tests_in(workspace(), run_cmd))
+    with _full_suite():
+        now = _tree_state()
+        if now != state:
+            # The files changed while it waited: the result is for these, and what passed before says nothing about them
+            state, key, skip_files = now, (workspace(), now), None
+        if skip_files and "pytest" in command:
+            ignores = " ".join(f"--ignore={shlex.quote(f)}" for f in skip_files)
+            run_cmd = f"{run_cmd} {ignores}"
+        result = _drop_flaky(_run_tests_in(workspace(), run_cmd))
     if skip_files and "pytest" in command:
         if result["code"] == 5 and not result["failing"]:
             # All tests in the suite were already run and passed in skip_files
@@ -457,8 +486,18 @@ def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = N
     return result
 
 
-# What tells the tests a flow step's request was stopped (check and baseline set it from their ctx)
+# What tells the tests a flow step's request was stopped (check, baseline and merge set it from their ctx)
 _step_stopped: dict[str, Callable[[], bool]] = {}
+
+
+def _watch_step(ctx) -> None:
+    """Let what a flow step runs stop with its request, and show its progress in the step's log."""
+    if ctx is not None and hasattr(ctx, "stopped"):
+        _step_stopped["now"] = ctx.stopped
+    else:
+        _step_stopped.pop("now", None)
+    if ctx is not None and hasattr(ctx, "log"):
+        _step_log["now"] = ctx.log
 
 
 def failures(output: str) -> list[str]:
@@ -647,7 +686,8 @@ def _before(failing: list[str] | None = None) -> dict:
             if all(name in known for name in failing):
                 was = [name for name in failing if known[name]]
                 return {**before, "command": command, "failing": was, "ok": not was}
-        result = _on_snapshot(command)
+        with _full_suite():
+            result = _on_snapshot(command)
         if result is None:
             return before
     before.update(command=command, failing=result["failing"], ok=result["ok"], summary=result["summary"])
@@ -926,12 +966,7 @@ def baseline(text: str, ctx) -> str:
     if handed_over:
         route = "quick"
     root = workspace()
-    if ctx is not None and hasattr(ctx, "stopped"):
-        _step_stopped["now"] = ctx.stopped
-    else:
-        _step_stopped.pop("now", None)
-    if ctx is not None and hasattr(ctx, "log"):
-        _step_log["now"] = ctx.log
+    _watch_step(ctx)
     # A new task: the last one's todo list and plan don't apply to it
     save_todos(root, [])
     _plans.pop(root, None)
@@ -1391,12 +1426,7 @@ def _check(text: str, ctx) -> str:
     when nothing fails that didn't fail before (or nothing changed), and what failed otherwise.
     """
     root = workspace()
-    if ctx is not None and hasattr(ctx, "stopped"):
-        _step_stopped["now"] = ctx.stopped
-    else:
-        _step_stopped.pop("now", None)
-    if ctx is not None and hasattr(ctx, "log"):
-        _step_log["now"] = ctx.log
+    _watch_step(ctx)
     # A resumed run's leftover work, committed when its worktree closed, is part of the change: back in the working
     # tree it is checked as changed (a clean tree would look like nothing changed) and committed with a real message
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH
@@ -1597,7 +1627,8 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
                 return f"{command} fails on the merged tree:\n{_clip_middle(out.strip(), 3000)}"
         tests = test_command()
         if tests:
-            result = _run_tests_in(root, tests, " (on the merged result)")
+            with _full_suite():
+                result = _run_tests_in(root, tests, " (on the merged result)")
             if not result["ok"]:
                 new_failing = sorted(set(result["failing"]) - _known())
                 if result["failing"] and not new_failing:
@@ -1605,7 +1636,8 @@ def _verify_merged(folder: str, changed: list[str]) -> str | None:
                 if result["failing"]:
                     origin_dir = _origin_tree()
                     if origin_dir is not None:
-                        origin_result = _run_tests_in(origin_dir, tests, " (on the origin branch)")
+                        with _full_suite():
+                            origin_result = _run_tests_in(origin_dir, tests, " (on the origin branch)")
                         new_failing = sorted(set(result["failing"]) - set(origin_result["failing"]) - _known())
                         if not new_failing:
                             return None
@@ -1909,6 +1941,7 @@ def _merge(text: str, ctx) -> str:
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
     from modulus.core.resources.flow import merge_flow_branch
 
+    _watch_step(ctx)
     if ctx is not None and ctx.step == "merge_quick":
         answer = ctx.outputs.get("quick") or ""
         commit_step = "commit_quick"

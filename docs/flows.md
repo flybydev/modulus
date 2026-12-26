@@ -106,8 +106,8 @@ A node fails when its model or service can't be reached, its function raises, an
 [node.fetch]
 type = "http"
 url = "https://api.example.com/weather?city={input|url}"
-timeout = 10          # seconds the node may take, not counting time spent waiting for your answers
-                      # (default: no limit, 30s for an HTTP request)
+timeout = 10          # seconds the node may take, not counting time spent waiting for your answers or for a
+                      # lock another session holds (default: no limit, 30s for an HTTP request)
 retries = 2           # run it again up to twice...
 retry_delay = 1       # ...waiting 1s, then 2s (doubling each time)
 on_error = "apology"  # then send the error to this node, or "@exit" to answer with the error
@@ -245,7 +245,7 @@ def check(config):   # optional: extra checks for `modulus verify`
     return []
 ```
 
-The editor builds the node's form from the manifest, and `modulus verify` checks each node's settings against it. `run` returns text (anything else is sent on as JSON) and raises to fail the node: `NodeError` for errors that explain themselves (`retry=False` when trying again can't help); anything else is shown with its traceback. `ctx` has `step`, `flow`, `request`, `inputs` (`(node, text)` pairs), `outputs`, `session_id`, `vars`, `timeout`, `render(template)`, `path(relative)` (a path inside the project), `log(text)` and `stopped()`. The built-in types live in `modulus/core/nodes/builtin/` in the same format, so they double as examples. `modulus apply` picks up changes to a node's code without a restart. Node types with `kind = "trigger"` or `kind = "reply"` are written differently: see [Triggers and replies](triggers.md#writing-a-trigger-or-reply-node-type).
+The editor builds the node's form from the manifest, and `modulus verify` checks each node's settings against it. `run` returns text (anything else is sent on as JSON) and raises to fail the node: `NodeError` for errors that explain themselves (`retry=False` when trying again can't help); anything else is shown with its traceback. `ctx` has `step`, `flow`, `request`, `inputs` (`(node, text)` pairs), `outputs`, `session_id`, `vars`, `timeout`, `render(template)`, `path(relative)` (a path inside the project), `log(text)` and `stopped()`. A node that waits for something that isn't its own work can stop its `timeout` meanwhile, with `with clocks_paused():` from `modulus.core.resources.human` around the wait. The built-in types live in `modulus/core/nodes/builtin/` in the same format, so they double as examples. `modulus apply` picks up changes to a node's code without a restart. Node types with `kind = "trigger"` or `kind = "reply"` are written differently: see [Triggers and replies](triggers.md#writing-a-trigger-or-reply-node-type).
 
 ### Subflows from packs
 
