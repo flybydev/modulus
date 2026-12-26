@@ -390,7 +390,8 @@ def test_an_automatic_turn_leaves_its_question_does_other_work_and_hears_the_ans
             await pilot.press("x")
             assert chat._draft == "" and [q["choices"] for q in task.questions] == [
                 ["yes", "yes, for this session: `touch` with any arguments",
-                 "yes, always: `touch` with any arguments", "no"]]
+                 "yes, always in this workspace: `touch` with any arguments", "no",
+                 "yes, always in every project: `touch` with any arguments"]]
             await pilot.press(key)
             await _until(lambda: len(made.answers) == 2)
             told = made.requests[1]
@@ -548,7 +549,7 @@ def test_a_yes_holds_once_and_the_longer_ones_as_always(inbox):
             assert code_shell._approve("touch a.txt") is None
         assert code_shell._approve("touch b.txt") is None            # the session's answer covers `touch`
         code_shell._approve("mkdir c.d")
-        _answer(inbox, "yes, always")
+        _answer(inbox, "yes, always in every project")
         assert code_shell._approve("mkdir other.d") is None and "mkdir" in permissions._user_file().read_text()
         # The yes was for one action, not for others like it
         code_shell._approve("make a")

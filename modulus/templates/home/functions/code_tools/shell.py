@@ -109,6 +109,32 @@ SHELL_BEHAVIOR_VARS = {"IFS", "CDPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "PS
                        "GLOBIGNORE"}
 
 
+# Of SAFE_ENV, the ones that can still load other code. A test run may start with them, but they aren't left out of
+# what the person allows
+_LOADS_CODE = {"PYTHONPATH", "PYTEST_ADDOPTS", "GOFLAGS"}
+# Settings that change what runs whatever their value is
+_CHANGES_PROGRAMS = re.compile(r"(?:LD|DYLD|BASH|GIT|PYTHON|NODE|RUBY|PERL|NPM_CONFIG)\w*|PATH|SHELL", re.IGNORECASE)
+# A switch or a number names no program, file or option
+_SWITCH = re.compile(r"\d*|true|false|yes|no|on|off", re.IGNORECASE)
+
+
+def _changes_what_runs(setting: str) -> bool:
+    """
+    Whether `NAME=value` before a program can make it run something else, so an answer for the program alone doesn't
+    cover it. Any setting nobody listed counts (CC=..., MAKEFLAGS=...), unless its value is only a switch (CI=1).
+    """
+    name, _, value = setting.partition("=")
+    if name in SAFE_ENV:
+        return name in _LOADS_CODE
+    return bool(name in SHELL_BEHAVIOR_VARS or _CHANGES_PROGRAMS.fullmatch(name) or not _SWITCH.fullmatch(value))
+
+
+def _without_settings(tokens: list[str]) -> tuple[list[str], list[str]]:
+    """The settings before a program that can change what it runs, and the command without any settings."""
+    count = next((i for i, token in enumerate(tokens) if not ASSIGNMENT.match(token)), len(tokens))
+    return [s for s in tokens[:count] if _changes_what_runs(s)], tokens[count:]
+
+
 def _program(tokens: list[str]) -> tuple[str | None, list[str]]:
     """The program a command segment runs and its arguments, after any VAR=value settings (None: risky ones)."""
     while tokens and (assignment := ASSIGNMENT.match(tokens[0])):
@@ -194,30 +220,45 @@ def _fixed_setting(setting: str) -> bool:
             and _scrubbed(setting, len(setting) + 1000) == " ".join(setting.split()))
 
 
+# Shell words that set variables for the commands after them
+_EXPORTS = {"export", "declare", "typeset", "readonly", "local"}
+
+
+def _handed_settings(program: str, args: list[str]) -> list[str]:
+    """The settings after a program that can change what runs next: `export PATH=...`, `env -i LD_PRELOAD=... make`."""
+    before = args if program in _EXPORTS else []
+    if program in _WRAPPERS:
+        # Not the real command's own arguments (`timeout 60 make CC=gcc`)
+        before = args[:max(0, len(args) - len(_unwrapped([program, *args])))]
+    return [a for a in before if ASSIGNMENT.match(a) and _changes_what_runs(a)]
+
+
 def _grant(tokens: list[str]) -> Grant | None:
     """
     What "yes, for this session" covers for a part of a command: its program and subcommand or script, with any
-    arguments. Harmless settings (SAFE_ENV) before it don't matter; another (PATH=...) can make it run something else,
+    arguments. Harmless settings (CI=1) before it don't matter; another (PATH=...) can make it run something else,
     so it's part of the key, and never saved for good. A destructive form is covered only as it is, and not saved
     either: a rule also matches more arguments, and a * in it anything. None when what it runs isn't certain.
     """
-    settings = []
-    while tokens and (assignment := ASSIGNMENT.match(tokens[0])):
-        if assignment.group(1) not in SAFE_ENV:
-            settings.append(tokens[0])
-        tokens = tokens[1:]
+    risky = _program(tokens)[0] is None
+    settings, tokens = _without_settings(tokens)
     if not tokens:
         return None
     program, args = os.path.basename(tokens[0]), tokens[1:]
-    if settings and (program == "ssh" or not all(map(_fixed_setting, settings))):
+    if (risky and program == "ssh") or not all(map(_fixed_setting, settings)):
         return None
     whole = _joined([program, *args])
-    if program in _WRAPPERS and args:
+    handed = _handed_settings(program, args)
+    if not all(map(_fixed_setting, handed)):
+        return None
+    if handed and program in _EXPORTS:
+        grant = Grant(whole, exact=True, lasting=False)
+    elif program in _WRAPPERS and args:
         rest = args[1:] if program == "timeout" else args
         inner = _grant(rest) if rest and not args[0].startswith("-") else Grant(whole.partition(" ")[2], exact=True)
         if inner is None:
             return None
-        grant = inner._replace(key=f"{program} {inner.key}")
+        grant = inner._replace(key=f"{program} {inner.key}", lasting=inner.lasting and not handed)
     else:
         key = _approval_key(program, args)
         # Another argument would make another key: it covers only this
@@ -649,13 +690,28 @@ def denied_by(command: str) -> str | None:
     return next((rule for rule in deny for part in parts if _matches(part, rule)), None)
 
 
+def _saved_rule_covers(tokens: list[str], grant: Grant, allow: list[str]) -> bool:
+    """
+    Whether a saved rule covers a part of a command, with or without its harmless settings (FOO=1). Not with one that
+    changes what runs, unless the rule names it or has a *.
+    """
+    settings, plain = _without_settings(tokens)
+    handed = _handed_settings(os.path.basename(plain[0]), plain[1:]) if plain else []
+    if _program(tokens)[0] is None:
+        forms = [] if settings else [" ".join(plain)]    # no rule is about one of these settings
+    else:
+        forms = [" ".join(tokens), *([] if settings else [" ".join(plain)])]
+    return any(_rule_covers(form, rule, grant.destroys) and ("*" in rule or all(s in rule for s in handed))
+               for form in forms for rule in allow)
+
+
 def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool = True) -> bool:
     """Whether a part of a command runs without asking. Without `saved`, only what does by itself counts."""
     program, args = _program(tokens)
     if program is None:
         # What $(...) prints could be options no one approved
         grant = _grant(tokens) if saved and not any(SUBSTITUTED in token for token in tokens) else None
-        return grant is not None and grant.key in _approved
+        return grant is not None and (grant.key in _approved or _saved_rule_covers(tokens, grant, allow or []))
     if any(SUBSTITUTED in token for token in tokens[-len(args) - 1:]):
         # Its output could be the program, or options no one approved, so only SAFE_COMMANDS counts
         if SUBSTITUTED in tokens[-len(args) - 1] or program in _OPTIONS_MATTER:
@@ -665,7 +721,7 @@ def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool
     if saved and (_approved or allow) and (grant := _grant(tokens)):
         if grant.key in _approved or grant.key in (allow or []):
             return True
-        if any(_rule_covers(" ".join(tokens), rule, grant.destroys) for rule in allow or []):
+        if _saved_rule_covers(tokens, grant, allow or []):
             return True
     if program == "ssh":
         return saved and _ssh_grants(args, allow or []) == []
@@ -1302,8 +1358,9 @@ def command_action(command: str, contained: bool = False) -> Action:
     """
     Running a command, for `permit`. The keys to stop asking about name every part of it that needs approval (in
     `git add x && git commit`, after `git add` was allowed, that's `git commit`), so what's saved is what was
-    asked about. A command that can't be told apart into parts can be allowed for the session as it is. Dangerous
-    commands have none: they always need approval, each time.
+    asked about. One that can't be told apart into parts, destroys something or names files that may hold secrets can
+    be allowed for the session as it is, and no further. Dangerous commands have none: they always need approval,
+    each time.
     """
     danger = dangerous_reason(command)
     needed = [] if danger else _unapproved(command)
@@ -1318,19 +1375,20 @@ def command_action(command: str, contained: bool = False) -> Action:
         needs = f"\n\nNeeds your approval: {named}"
     else:
         needs = ""
+    # Split at quotes and commas too, as a Python snippet names files
+    secrets = _secrets_in(command) or _secrets_in(command, r"[\s'\"(),=]+")
+    as_it_is = not danger and (needed is None or bool(destroys or secrets))
     where = _where_shown()
     details = {"command": command, "where": where, "needs": keys}
     if danger or destroys:
         details["danger"] = danger or destroys
     return Action(
         "command", f"Run this command in {where}?\n\n  $ {command}{needs}", command=command,
-        keys=(ONLY_THIS + command,) if needed is None else tuple(keys),
-        covers="only this exact command" if needed is None else _covers_text(needed),
-        rule_covers=_covers_text(needed or [], saved=True),
-        lasting=needed is not None and all(grant.lasting for grant in needed),
-        danger=danger, destructive=destroys, denied=denied_by(command),
-        # Split at quotes and commas too, as a Python snippet names files
-        secrets=_secrets_in(command) or _secrets_in(command, r"[\s'\"(),=]+"),
+        keys=(ONLY_THIS + command,) if as_it_is else tuple(keys),
+        covers="only this exact command" if as_it_is else _covers_text(needed or []),
+        rule_covers="" if as_it_is else _covers_text(needed or [], saved=True),
+        lasting=not as_it_is and all(grant.lasting for grant in needed or []),
+        danger=danger, destructive=destroys, denied=denied_by(command), secrets=secrets,
         # What runs without asking by itself isn't something the person allowed: its tool lets it through before this
         allowed=command_is_safe(command) and not command_is_safe(command, saved=False), contained=contained,
         otherwise=("Allowed without asking: " + ", ".join(sorted(SAFE_COMMANDS)) + " (read-only git, tests and checks)"),

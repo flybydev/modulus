@@ -31,7 +31,7 @@ code("permit")    # puts the code agent's functions folder on sys.path
 from code_tools import permissions, rex, shell, state  # noqa: E402
 
 ORDINARY = "touch made.txt"
-SHORT = ["yes", "yes, for this session", "yes, always", "no"]
+SHORT = ["yes", "yes, for this session", "yes, always in this workspace", "no", "yes, always in every project"]
 
 
 class Classifier:
@@ -158,7 +158,9 @@ def test_yes_for_this_session_stops_the_next_ask_in_this_session_only(repo, monk
         code("run_command")("touch a.txt")
         code("run_command")("touch b.txt")
         assert len(person.asked) == 1 and person.asked[0][1] == [
-            "yes", "yes, for this session: `touch` with any arguments", "yes, always: `touch` with any arguments", "no"]
+            "yes", "yes, for this session: `touch` with any arguments",
+            "yes, always in this workspace: `touch` with any arguments", "no",
+            "yes, always in every project: `touch` with any arguments"]
         assert not permissions._user_file().exists()
         state._approved.clear()        # a new session
         code("run_command")("touch c.txt")
@@ -169,7 +171,7 @@ def test_yes_always_is_saved_for_the_person_and_a_fresh_session_in_another_proje
         repo, tmp_path, monkeypatch):
     mode(monkeypatch, "ask")
     rules('# mine\n[workspace."/somewhere"]\nallow = ["make"]\n')
-    with asking(Person("yes, always")):
+    with asking(Person("yes, always in every project")):
         code("run_command")("touch a.txt")
     saved = permissions._user_file().read_text()
     assert "# mine" in saved and '"make"' in saved
@@ -837,7 +839,8 @@ def test_a_site_is_asked_about_through_the_ladder(repo, classifier):
     with asking(person):
         web._site_allowed(*site)
         web._site_allowed(*site)
-        assert len(person.asked) == 1 and person.asked[0][1] == ["yes", "yes, always", "no"]
+        assert len(person.asked) == 1 and person.asked[0][1] == [
+            "yes", "yes, always in this workspace", "no", "yes, always in every project"]
         assert model.asked[0]["action"]["what"] == "read https://example.com/x"
         rules('deny = ["web: example.com"]\n')
         with pytest.raises(ValueError, match="forbids"):

@@ -7,7 +7,6 @@
 ╰─────────────────────────────────╯
   /help for commands · ctrl+c pauses a reply · ctrl+d quits
 
-
 ╭─────────────────────────────── Run a command ────────────────────────────────╮
 │ in /workspace                                                                │
 │                                                                              │
@@ -16,9 +15,10 @@
 │ Needs your approval: git push                                                │
 │   1. yes                                                                     │
 │   2. yes, for this session: git push with any arguments                      │
-│   3. yes, always: git push with any arguments                                │
+│   3. yes, always in this workspace: git push with any arguments              │
 │   4. no                                                                      │
+│   5. yes, always in every project: git push with any arguments               │
 │                                                                              │
 │ > █                                                                          │
-│ press 1-4 to choose, or type answer · enter submits                          │
+│ press 1-5 to choose, or type answer · enter submits                          │
 ╰──────────────────────────────────────────────────────────────────────────────╯

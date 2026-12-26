@@ -11,7 +11,7 @@ import time
 from collections.abc import Callable
 from typing import Annotated
 
-from code_tools.permissions import Action, permit
+from code_tools.permissions import ONLY_THIS, Action, permit
 from code_tools.shell import (
     _approve,
     _refuse_denied,
@@ -120,7 +120,9 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     destroys = destructive_reason(command) if command else None
     safe = not command or command_is_safe(command)
     needed = [] if safe or danger else (_unapproved(command) or [])
-    parts = [grant.key for grant in needed]
+    secrets = _secrets_in(command)
+    as_it_is = bool(needed and (destroys or secrets))
+    parts = [ONLY_THIS + command] if as_it_is else [grant.key for grant in needed]
     # A dangerous command, or one that can't be split into parts, is only ever approved this once
     once = not safe and not parts
     if danger:
@@ -128,12 +130,12 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     elif destroys:
         question += f"\n\nDestructive: {destroys}."
     if not once:
-        named = [f"`{part}`" for part in parts]
+        named = ["only this exact command"] if as_it_is else [f"`{part}`" for part in parts]
         question += "\n\nNeeds your approval: " + ", ".join(named if key in _approved else [covers, *named])
     return Action(
         "terminal", question, summary=summary, command=command, keys=() if once else (key, *parts), danger=danger,
-        destructive=destroys, secrets=_secrets_in(command), denied=denied_by(command) if command else None,
-        in_workspace=not other, lasting=not other and all(grant.lasting for grant in needed), doing=doing,
+        destructive=destroys, secrets=secrets, denied=denied_by(command) if command else None,
+        in_workspace=not other, lasting=not other and not as_it_is and all(grant.lasting for grant in needed), doing=doing,
         needs=f"{needs} needs a person's approval, and no one can approve it here")
 
 

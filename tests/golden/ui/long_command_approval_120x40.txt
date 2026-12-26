@@ -17,8 +17,7 @@
 │   line 07 of the generated script                                                                                    │
 │   line 08 of the generated script                                                                                    │
 │   line 09 of the generated script                                                                                    │
-│   # ... 42 more lines (ctrl+o to view all)                                                                           │
-│   line 52 of the generated script                                                                                    │
+│   # ... 43 more lines (ctrl+o to view all)                                                                           │
 │   line 53 of the generated script                                                                                    │
 │   line 54 of the generated script                                                                                    │
 │   line 55 of the generated script                                                                                    │
@@ -32,9 +31,10 @@
 │ Needs your approval: python3 -                                                                                       │
 │   1. yes                                                                                                             │
 │   2. yes, for this session: python3 - with any arguments                                                             │
-│   3. yes, always: python3 - with any arguments                                                                       │
+│   3. yes, always in this workspace: python3 - with any arguments                                                     │
 │   4. no                                                                                                              │
+│   5. yes, always in every project: python3 - with any arguments                                                      │
 │                                                                                                                      │
 │ > █                                                                                                                  │
-│ press 1-4 to choose, or type answer · enter submits                                                                  │
+│ press 1-5 to choose, or type answer · enter submits                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

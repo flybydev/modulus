@@ -47,10 +47,15 @@ class Suggestion:
     """A rule the person's answers suggest."""
     pattern: str
     count: int = 0
-    # The one workspace (by name) it was allowed in, or None when there were several: the rule is for everywhere
+    # The one workspace (its path) it was allowed in, or None when there were several: the rule is for everywhere
     workspace: str | None = None
     sessions: set[str] = field(default_factory=set)
     days: set[str] = field(default_factory=set)
+
+    @property
+    def where(self) -> str | None:
+        """The workspace as a person knows it: its folder's name."""
+        return Path(self.workspace).name if self.workspace else None
 
     @property
     def spread(self) -> str:
@@ -63,12 +68,22 @@ class Suggestion:
                 "workspace": self.workspace}
 
 
+def _day(at: Any) -> str | None:
+    """The day of a logged time, or None for one that isn't a time."""
+    try:
+        return time.strftime("%Y-%m-%d", time.localtime(float(at)))
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
 def suggestions(decisions: Iterable[dict[str, Any]],
                 covered: Callable[[str, str | None], bool] = lambda pattern, workspace: False) -> list[Suggestion]:
     """
     The rules a log of decisions suggests, the most used first: what the person allowed at least MIN_APPROVALS times,
     in MIN_SPREAD sessions or on as many days, and never declined. Yeses to hard limits and to destructive actions
     don't count, nor do those that can't be saved. `covered(pattern, workspace)` says a saved rule allows it already.
+    A workspace is its whole path. Logs from before 0.52 have only the folder's name, which several can share, so a yes
+    in them doesn't count (a no still does).
     """
     found: dict[str, Suggestion] = {}
     where: dict[str, set[str]] = {}
@@ -87,6 +102,9 @@ def suggestions(decisions: Iterable[dict[str, Any]],
         if (line.get("hard_limit") or line.get("destructive")
                 or not line.get("lasting", line.get("kind") != "terminal")):
             continue
+        workspace, day = str(line.get("workspace") or ""), _day(line.get("at"))
+        if not os.path.isabs(workspace) or day is None:
+            continue
         for key in keys:
             if _ANYTHING.fullmatch(key):
                 continue
@@ -94,13 +112,13 @@ def suggestions(decisions: Iterable[dict[str, Any]],
             item.count += 1
             if line.get("session"):
                 item.sessions.add(str(line["session"]))
-            item.days.add(time.strftime("%Y-%m-%d", time.localtime(float(line.get("at") or 0))))
-            where.setdefault(key, set()).add(str(line.get("workspace") or ""))
+            item.days.add(day)
+            where.setdefault(key, set()).add(workspace)
     result = []
     for key, item in found.items():
         if key in declined or item.count < MIN_APPROVALS or max(len(item.sessions), len(item.days)) < MIN_SPREAD:
             continue
-        item.workspace = next(iter(where[key])) or None if len(where[key]) == 1 else None
+        item.workspace = next(iter(where[key])) if len(where[key]) == 1 else None
         if not covered(key, item.workspace):
             result.append(item)
     return sorted(result, key=lambda s: (-s.count, s.pattern))
@@ -109,7 +127,7 @@ def suggestions(decisions: Iterable[dict[str, Any]],
 def covered_by(file: Path) -> Callable[[str, str | None], bool]:
     """
     Whether the rules in a permissions.toml cover a pattern, for `suggestions` where the workspace isn't open: its
-    [workspace."<root>"] rules count for a pattern from a workspace of that name.
+    [workspace."<root>"] rules count for a pattern from that workspace.
     """
     import tomlkit
     try:
@@ -120,7 +138,7 @@ def covered_by(file: Path) -> Callable[[str, str | None], bool]:
     scoped = scoped if isinstance(scoped, dict) else {}
 
     def covered(pattern: str, workspace: str | None) -> bool:
-        tables = [data, *(t for root, t in scoped.items() if workspace and Path(root).name == workspace)]
+        tables = [data, scoped.get(workspace) if workspace else None]
         return any(rule == pattern or matches(pattern, str(rule))
                    for table in tables if isinstance(table, dict) for rule in table.get("allow") or [])
     return covered

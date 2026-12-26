@@ -103,8 +103,9 @@ Things that surprise supervisors:
 - Commands the code agent may run without asking are listed in `~/.modulus/permissions.toml`. For the
   rest, `CODE_APPROVALS` decides: `auto` (the default) has a cheap model allow what was asked for and
   asks the person otherwise, `ask` always asks, `allow` runs ordinary commands. An approval's choices are
-  `yes`, `yes, for this session`, `yes, always` and `no` (only `yes` and `no` for a dangerous command); the
-  longer ones say what they cover, and their first words are enough as an answer. Approvals that wait
+  `yes`, `yes, for this session`, `yes, always in this workspace`, `no` and `yes, always in every project` (only
+  `yes` and `no` for a dangerous command, and no `always` for a destructive one); the longer ones say what they
+  cover, and those words are enough as an answer. Approvals that wait
   together are one question, with each one's text in `batch`: `yes to all`, `yes to all, for this session`,
   `choose one by one` or `no to all`.
   Files outside the workspace go through the same steps, except that `allow` doesn't cover them. A change

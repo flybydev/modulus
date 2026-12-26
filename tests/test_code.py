@@ -1321,7 +1321,8 @@ def test_a_chained_command_asks_about_each_part_that_needs_approval(repo):
         code("run_command")("git add pkg/calc.py && git commit -qm one --allow-empty")
     question, choices = asked[0]
     covers = "`git add`, `git commit` with any arguments"
-    assert choices == ["yes", f"yes, for this session: {covers}", f"yes, always: {covers}", "no"]
+    assert choices == ["yes", f"yes, for this session: {covers}", f"yes, always in this workspace: {covers}", "no",
+                       f"yes, always in every project: {covers}"]
     assert "Needs your approval: `git add`, `git commit`" in question
     # Both are allowed now: the same chain runs without asking
     with asking(lambda q, c: pytest.fail("asked again")):
@@ -1483,7 +1484,7 @@ def test_rex_terminal_panes_require_permission_and_run_rex_cli(repo, monkeypatch
     with asking(lambda q, c: asked.append((q, c)) or c[1]):
         code("open_terminal")("npm run dev")
     assert len(asked) == 1
-    assert "yes, always" in asked[0][1]
+    assert "yes, always in this workspace" in asked[0][1] and "yes, always in every project" in asked[0][1]
     assert "Needs your approval: opening Rex panes, `npm run`" in asked[0][0]
     # Second call with same unsafe command runs without asking again
     with asking(lambda q, c: (_ for _ in ()).throw(AssertionError("should not ask again"))):

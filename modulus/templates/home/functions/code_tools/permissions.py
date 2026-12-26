@@ -61,8 +61,12 @@ Kind = Literal["command", "write", "read", "terminal", "network"]
 YES = "yes"
 YES_SESSION = "yes, for this session"
 YES_ALWAYS = "yes, always"
+# The two ways "always" is offered. Typed on its own, it's the narrower one
+YES_WORKSPACE = f"{YES_ALWAYS} in this workspace"
+YES_EVERYWHERE = f"{YES_ALWAYS} in every project"
 NO = "no"
-# The key of a command that can't be split into parts: allowing it for the session covers it as it is
+# The key of a command that's only remembered as it is, for the session: one that can't be split into parts, destroys
+# something, or names files that may hold secrets
 ONLY_THIS = "only this command: "
 
 
@@ -215,10 +219,12 @@ def _rules(own: bool = False) -> tuple[list[str], list[str]]:
 def save_rule(pattern: str, everywhere: bool = False) -> Path:
     """
     Always allow `pattern`: in this workspace (in the permissions.toml of the project modulus runs in), or
-    `everywhere` this person works (in the home project's).
+    `everywhere` this person works (in the home project's). One about folders, sites or panes only counts in the home
+    project's file (see `_saved`), so it's saved there for this workspace too.
     """
     import tomlkit
-    file = _user_file() if everywhere else Path.cwd() / PERMISSIONS
+    own = everywhere or pattern.startswith(("read: ", "write: ", "web:", "rex:"))
+    file = _user_file() if own else Path.cwd() / PERMISSIONS
     with _saving:
         doc = tomlkit.parse(file.read_text(encoding="utf-8")) if file.is_file() else tomlkit.document()
         if not file.is_file():
@@ -242,31 +248,40 @@ def save_rule(pattern: str, everywhere: bool = False) -> Path:
 # Rules the log suggests
 # ---------------------------------------------------------------------------
 
-# What /permissions suggest listed last, so /permissions allow <n> saves the one the person saw
-_listed: list[Suggestion] = []
+# What /permissions suggest listed last, by session and workspace, so /permissions allow <n> saves the one the person saw
+_listed: dict[tuple[str, str], list[Suggestion]] = {}
+# How much of the log's end a question reads for its hint: a few thousand decisions, in some milliseconds
+_HINT_LOG_BYTES = 1_000_000
 
 
-def suggested() -> list[Suggestion]:
-    """The rules the person's own answers suggest for this workspace (see allow_rules.suggestions)."""
+def _list_key() -> tuple[str, str]:
+    from modulus.core.session_bus import current_session_context
+    return str((current_session_context() or {}).get("session_id") or ""), str(_permission_workspace())
+
+
+def suggested(tail: int | None = None) -> list[Suggestion]:
+    """
+    The rules the person's own answers suggest for this workspace (see allow_rules.suggestions), from all of the log
+    or its last `tail` bytes.
+    """
     from modulus.core.insights import load_decisions
 
     allow, deny = _rules()
 
     def settled(pattern: str, _workspace: str | None) -> bool:
         return any(rule == pattern or _matches(pattern, rule) for rule in (*allow, *deny))
-    here = _permission_workspace().name
-    return [s for s in suggestions(load_decisions(decisions_file()), settled) if s.workspace in (None, here)]
+    here = str(_permission_workspace())
+    return [s for s in suggestions(load_decisions(decisions_file(), tail=tail), settled) if s.workspace in (None, here)]
 
 
 def suggested_rules(_args: str = "") -> str:
     """/permissions suggest: what the person always allows, numbered for /permissions allow."""
-    global _listed
-    _listed = suggested()
-    if not _listed:
+    listed = _listed[_list_key()] = suggested()
+    if not listed:
         return ("No rules to suggest: one is when you've allowed the same thing 3 times or more, in 2 sessions or on 2 "
                 "days, and never declined it")
     rows = [f"  {i}. {s.pattern}   allowed {s.count} times, {s.spread}"
-            f" ({f'for {s.workspace}' if s.workspace else 'for every project'})" for i, s in enumerate(_listed, 1)]
+            f" ({f'for {s.where}' if s.where else 'for every project'})" for i, s in enumerate(listed, 1)]
     return "\n".join(["You always allow these. /permissions allow <n> saves a rule, and they aren't asked about again "
                       "(a command with any arguments):",
                       *rows])
@@ -274,14 +289,15 @@ def suggested_rules(_args: str = "") -> str:
 
 def allow_suggested(args: str) -> str:
     """/permissions allow <n>: save the rule /permissions suggest listed as n."""
-    global _listed
-    _listed = _listed or suggested()
-    if not args.strip().isdigit() or not 1 <= int(args) <= len(_listed):
-        raise ValueError(f"/permissions allow takes a number from 1 to {len(_listed)}: /permissions suggest lists them"
-                         if _listed else "there are no suggested rules (/permissions suggest)")
-    chosen = _listed[int(args) - 1]
+    listed = _listed.get(_list_key())
+    if listed is None:
+        raise ValueError("/permissions allow takes a number from the list /permissions suggest shows: run that first")
+    if not args.strip().isdigit() or not 1 <= int(args) <= len(listed):
+        raise ValueError(f"/permissions allow takes a number from 1 to {len(listed)}: /permissions suggest lists them"
+                         if listed else "there are no suggested rules (/permissions suggest)")
+    chosen = listed[int(args) - 1]
     file = save_rule(chosen.pattern, everywhere=chosen.workspace is None)
-    where = f"in {chosen.workspace}" if chosen.workspace else "in every project"
+    where = f"in {chosen.where}" if chosen.where else "in every project"
     return f"Saved: `{chosen.pattern}` runs without asking {where} ({file})"
 
 
@@ -289,7 +305,10 @@ def _hint(action: Action) -> str:
     """A line for a question about something the person always allows, or ""."""
     if not action.keys or not action.lasting or action.destructive:
         return ""
-    counts = {s.pattern: s.count for s in suggested()}
+    try:
+        counts = {s.pattern: s.count for s in suggested(tail=_HINT_LOG_BYTES)}
+    except Exception:
+        return ""    # the hint is an extra: whatever is wrong with the log, the question is asked
     if not all(key in counts for key in action.keys):
         return ""
     named = ", ".join(f"`{key}`" for key in action.keys)
@@ -536,15 +555,29 @@ def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> 
     return _answered(action, answer, verdict, hard)
 
 
+def _alone(action: Action) -> bool:
+    """Whether an answer to several actions at once is only ever a yes for now to this one."""
+    return bool(action.destructive or action.secrets)
+
+
+def _remembers(action: Action, answer: str) -> bool:
+    """Whether a yes covers more than this once."""
+    if isinstance(answer, BatchedAnswer) and _alone(action):
+        return False
+    return bool(action.keys) and (_choice(answer) != YES or action.yes_lasts)
+
+
 def _choices(action: Action, hard: bool = False) -> list[str]:
     keys = () if hard else action.keys
     covers = f": {action.covers}" if action.covers else ""
     choices = [YES]
     if keys and not action.yes_lasts:
         choices.append(YES_SESSION + covers)
-    if keys and action.lasting:
-        choices.append(f"{YES_ALWAYS}: {action.rule_covers}" if action.rule_covers else YES_ALWAYS + covers)
-    return [*choices, NO]
+    if not (keys and action.lasting):
+        return [*choices, NO]
+    covers = f": {action.rule_covers}" if action.rule_covers else covers
+    # The widest comes after "no": it was added later, and the key people press for "no" mustn't come to mean it
+    return [*choices, YES_WORKSPACE + covers, NO, YES_EVERYWHERE + covers]
 
 
 def _batch_item(action: Action) -> BatchItem:
@@ -557,6 +590,8 @@ def _batch_item(action: Action) -> BatchItem:
         text = f"$ {text}"
     if action.destructive:
         text += f"  Destructive: {action.destructive}"
+    if _alone(action):
+        return BatchItem(f"{text}  (only this once)", yes=YES, no=NO)
     if action.keys:
         text += f"  (for the session: {action.covers or ', '.join(f'`{key}`' for key in action.keys)})"
     return BatchItem(text, yes=YES, session=YES_SESSION if action.keys and not action.yes_lasts else None, no=NO)
@@ -565,19 +600,19 @@ def _batch_item(action: Action) -> BatchItem:
 def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard: bool = False,
               question: str = "") -> str | None:
     """Log and remember the person's answer. None when it's a yes, else what to tell the agent."""
-    keys = () if hard else action.keys
     chosen = _choice(answer)
     _log(action, verdict, chosen or "other", "declined" if chosen in (None, NO) else "allowed", hard, question,
          batched=isinstance(answer, BatchedAnswer))
     if chosen is None or chosen == NO:
         return _declined(action, answer if chosen is None else "")
-    if keys and (chosen != YES or action.yes_lasts):
-        action.remembered.update(keys)
-    if keys and action.lasting and chosen == YES_ALWAYS:
-        in_workspace = "in this workspace" in answer
-        for key in keys:
+    if hard or not _remembers(action, answer):
+        return None
+    action.remembered.update(action.keys)
+    if action.lasting and chosen == YES_ALWAYS:
+        everywhere = answer.strip().lower().startswith(YES_EVERYWHERE)
+        for key in action.keys:
             try:
-                save_rule(key, everywhere=not in_workspace)
+                save_rule(key, everywhere=everywhere)
             except Exception as e:
                 # They said yes: it goes ahead, and is remembered for this session at least
                 print(f"[modulus] warning: {key!r} couldn't be saved in {PERMISSIONS}: {e}", file=sys.stderr)
@@ -589,9 +624,9 @@ def _choice(answer: str) -> str | None:
     text = answer.strip().lower()
     if text in (YES, YES_SESSION, YES_ALWAYS, NO):
         return text
-    for choice in (YES_SESSION, YES_ALWAYS):
-        if text.startswith((f"{choice}: `", f"{choice}: only this exact command")):
-            return choice
+    for choice in (YES_SESSION, YES_ALWAYS, YES_WORKSPACE, YES_EVERYWHERE):
+        if text == choice or text.startswith((f"{choice}: `", f"{choice}: only this exact command")):
+            return YES_SESSION if choice == YES_SESSION else YES_ALWAYS
     if text.startswith("yes, and don't ask again"):
         return YES_SESSION
     if text.startswith("yes, and always allow"):
@@ -616,7 +651,7 @@ def _ask_when_back(action: Action, verdict: Verdict | None) -> str | None:
         if refused:
             return f"The person answered a question you left for them, about: {what}\n\nIt's not allowed: {refused}"
         inbox = current_inbox()
-        if inbox is not None and not (action.keys and (_choice(answer) != YES or action.yes_lasts)):
+        if inbox is not None and not _remembers(action, answer):
             inbox.allow_once(_same_action(action))
         return (f"The person answered a question you left for them, and allowed this: {what}\n\nIt hasn't been done "
                 f"yet. Do it now, exactly as it is here, if it's still needed")
@@ -883,7 +918,8 @@ def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: s
     line = json.dumps({
         "at": round(time.time(), 3),
         "session": (current_session_context() or {}).get("session_id"),
-        "workspace": _permission_workspace().name,
+        # The whole path: another repository's folder can have the same name
+        "workspace": str(_permission_workspace()),
         "kind": action.kind,
         "action": _one_line(whole, 300),
         "keys": [_logged_key(key, whole) for key in action.keys if not key.startswith(ONLY_THIS)],

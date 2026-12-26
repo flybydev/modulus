@@ -16,6 +16,7 @@ Report is used by `modulus eval` to score how a case was done, not only whether 
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from collections import Counter
@@ -240,7 +241,7 @@ class Report:
         if self.suggested_rules:
             lines.append("  Allowed each time, so an allow rule would save the questions:")
             lines += [f"    {rule.pattern}   {rule.count} times, {rule.spread}, "
-                      f"{f'all in {rule.workspace}' if rule.workspace else 'in several workspaces'}"
+                      f"{f'all in {rule.where}' if rule.where else 'in several workspaces'}"
                       for rule in self.suggested_rules]
         return "\n".join(lines)
 
@@ -542,22 +543,29 @@ def load_runs(project: Path, since_days: float | None = None) -> list[dict[str, 
     return found
 
 
-def load_decisions(file: Path, since_days: float | None = None, session: str | None = None) -> list[dict[str, Any]]:
+def load_decisions(file: Path, since_days: float | None = None, session: str | None = None,
+                   tail: int | None = None) -> list[dict[str, Any]]:
     """
-    The approval decisions logged in `file` (one JSON object per line), optionally only recent ones or one session's
-    (by prefix). A line that can't be read is skipped, and a missing file holds none.
+    The approval decisions logged in `file` (one JSON object per line), optionally only recent ones, one session's
+    (by prefix), or those in its last `tail` bytes. A line that can't be read is skipped, and a missing file holds none.
     """
     cutoff = time.time() - since_days * 86400 if since_days is not None else None
     try:
+        with file.open("rb") as log:
+            start = max(0, log.seek(0, os.SEEK_END) - tail) if tail is not None else 0
+            log.seek(start)
+            data = log.read() if tail is None else log.read(tail)
+        if start:
+            data = data.partition(b"\n")[2]    # the first line was cut
         # Not splitlines: an action's text may hold other line breaks (U+2028), which JSON leaves as they are
-        lines = file.read_text(encoding="utf-8", errors="replace").split("\n")
+        lines = data.decode("utf-8", errors="replace").split("\n")
     except OSError:
         return []
     found = []
     for line in lines:
         try:
             data = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if not isinstance(data, dict) or not isinstance(data.get("at"), (int, float)) or "outcome" not in data:
             continue

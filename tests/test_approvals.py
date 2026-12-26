@@ -39,7 +39,7 @@ SESSION = "yes, for this session"
 @pytest.fixture(autouse=True)
 def ask_mode(monkeypatch):
     monkeypatch.setenv("CODE_APPROVALS", "ask")
-    monkeypatch.setattr(permissions, "_listed", [])
+    monkeypatch.setattr(permissions, "_listed", {})
 
 
 def log():
@@ -179,7 +179,8 @@ def test_one_waiting_question_is_put_as_it_is(repo, session):
         [asked] = task.questions
         assert asked["question"] == f"Run this command in {repo.name}?\n\n  $ touch a.txt\n\nNeeds your approval: `touch`"
         assert asked["choices"] == ["yes", f"{SESSION}: `touch` with any arguments",
-                                    "yes, always: `touch` with any arguments", "no"]
+                                    "yes, always in this workspace: `touch` with any arguments", "no",
+                                    "yes, always in every project: `touch` with any arguments"]
         await pilot.press("1")
     session(drive, ["touch a.txt"])
     assert made(repo) == ["a.txt"] and "batched" not in log()[0]
@@ -253,7 +254,7 @@ def test_the_session_grant_covers_the_command_in_other_forms(repo):
     ("python tools/a.py", "python tools/b.py"), ("python tools/a.py", "python -c 'print(1)'"),
     ("bash tools/a.sh", "bash tools/b.sh"), ("timeout 60 make x", "timeout 60 npm publish"),
     ("python -W ignore a.py", "python -W ignore b.py"), ("python3 <<'E'\nprint(1)\nE", "python3 b.py"),
-    ("X=1 make x", "X=2 make x"), ("git -c a.b=c fetch", "git -c core.sshCommand=evil fetch"),
+    ("X=a make x", "X=b make x"), ("git -c a.b=c fetch", "git -c core.sshCommand=evil fetch"),
 ])
 def test_a_grant_doesnt_reach_further_than_it_says(repo, allowed, asks):
     yes, first = answers(SESSION)
@@ -335,7 +336,8 @@ def test_always_says_that_the_rule_covers_more_arguments(repo):
     person, asked = answers("no")
     with asking(person):
         shell._approve("make")
-    assert asked[0][1] == ["yes", f"{SESSION}: `make`", "yes, always: `make` with any arguments", "no"]
+    assert asked[0][1] == ["yes", f"{SESSION}: `make`", "yes, always in this workspace: `make` with any arguments",
+                           "no", "yes, always in every project: `make` with any arguments"]
 
 
 def test_a_setting_that_changes_what_runs_is_never_saved_for_good(repo):
@@ -350,7 +352,7 @@ def test_a_setting_that_changes_what_runs_is_never_saved_for_good(repo):
 # --- Rules the log suggests ---
 
 def decision(key="make x", session="s1", person="yes", **more):
-    return {"at": time.time(), "session": session, "workspace": "project", "kind": "command", "action": key,
+    return {"at": time.time(), "session": session, "workspace": "/srv/project", "kind": "command", "action": key,
             "keys": [key], "hard_limit": False, "destructive": False, "person": person,
             "outcome": "allowed" if person.startswith("yes") else "declined", **more}
 
@@ -363,11 +365,11 @@ THRICE = [decision(session="s1"), decision(session="s1"), decision(session="s2")
 
 
 def test_what_the_person_always_allows_is_suggested():
-    assert patterns(THRICE) == [("make x", 3, "project")]
-    assert patterns([*THRICE, decision(workspace="other")]) == [("make x", 4, None)]
+    assert patterns(THRICE) == [("make x", 3, "/srv/project")]
+    assert patterns([*THRICE, decision(workspace="/srv/other")]) == [("make x", 4, None)]
     # One session, on two days
     old = time.time() - 3 * 86400
-    assert patterns([decision(), decision(), decision(at=old)]) == [("make x", 3, "project")]
+    assert patterns([decision(), decision(), decision(at=old)]) == [("make x", 3, "/srv/project")]
 
 
 @pytest.mark.parametrize("lines", [
@@ -382,7 +384,7 @@ def test_what_isnt_suggested(lines):
 
 
 def test_what_a_rule_covers_isnt_suggested():
-    assert patterns(THRICE, covered=lambda pattern, workspace: pattern == "make x" and workspace == "project") == []
+    assert patterns(THRICE, covered=lambda pattern, workspace: pattern == "make x" and workspace == "/srv/project") == []
 
 
 def write_log(lines):
@@ -415,9 +417,9 @@ def chat(tmp_path, monkeypatch):
 
 
 def test_suggested_rules_are_listed_and_one_is_saved_only_when_chosen(repo, chat):
-    write_log([{**d, "workspace": repo.name} for d in THRICE]
-              + [{**decision("npm install", f"s{i}"), "workspace": f"w{i}"} for i in range(4)]
-              + [{**decision("cargo add", f"s{i}"), "workspace": "elsewhere"} for i in range(4)])
+    write_log([{**d, "workspace": str(repo.resolve())} for d in THRICE]
+              + [{**decision("npm install", f"s{i}"), "workspace": f"/srv/w{i}"} for i in range(4)]
+              + [{**decision("cargo add", f"s{i}"), "workspace": "/srv/elsewhere"} for i in range(4)])
     said = chat("/permissions suggest")
     assert "1. npm install allowed 4 times, in 4 sessions (for every project)" in said
     assert f"2. make x allowed 3 times, in 2 sessions (for {repo.name})" in said and "cargo" not in said
@@ -434,7 +436,7 @@ def test_suggested_rules_are_listed_and_one_is_saved_only_when_chosen(repo, chat
 
 
 def test_the_question_says_when_a_rule_would_save_it(repo):
-    write_log([{**d, "workspace": repo.name} for d in THRICE])
+    write_log([{**d, "workspace": str(repo.resolve())} for d in THRICE])
     details = []
 
     def person(question, choices):
@@ -460,4 +462,4 @@ def test_insights_lists_the_suggested_rules(tmp_path, monkeypatch):
     text = CliRunner().invoke(cli, ["insights"]).output
     assert "make x   3 times, in 2 sessions, all in project" in text and "npm install" not in text
     listed = json.loads(CliRunner().invoke(cli, ["insights", "--json"]).output)["approvals"]["suggested_rules"]
-    assert listed == [{"pattern": "make x", "count": 3, "sessions": 2, "days": 1, "workspace": "project"}]
+    assert listed == [{"pattern": "make x", "count": 3, "sessions": 2, "days": 1, "workspace": "/srv/project"}]
