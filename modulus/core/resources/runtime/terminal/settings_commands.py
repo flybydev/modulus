@@ -50,7 +50,9 @@ def flow_commands(chat: Any) -> dict[str, dict[str, Any]]:
     A setting with `values` can also have `describe` (a line on each value), `command = "permissions mode"` (a command
     and subcommand it answers to as well), `status = "{value} mode"` (it's the chat's mode: how the status line shows
     it), `env = true` (its tools read the environment before the file), and `reads_as` (what its tools take other
-    values for: "" when unset, "*" for any other).
+    values for: "" when unset, "*" for any other). One with `command` can have `subcommands`, functions of the flow's
+    beside the setting (`suggest = {function = "functions/x.suggest", help = "..."}`, and `args = "<n>"` for one that
+    takes something): each gets what was typed after it, and returns what to print.
     """
     declared = _chat_node(chat).get("settings")
     commands: dict[str, dict[str, Any]] = {}
@@ -72,12 +74,33 @@ def help_rows(chat: Any) -> list[tuple[str, str]]:
             "a number" if spec.get("number") else "a folder to add" if spec.get("folders") else "a value")
         if spec.get("subcommand"):
             rows.append((command, f"{spec['subcommand']} {allowed}: the same as {spec['short']}"))
+            for name, extra in _subcommands(spec).items():
+                takes = f" {extra['args']}" if extra.get("args") else ""
+                rows.append((f"{command} {name}", f"{takes.strip() + ': ' if takes else ''}{extra.get('help') or name}"))
             continue
         rows.append((command, f"{spec.get('help') or spec['var']} ({spec['var']}: {allowed}; this chat)"))
     mode = _mode_setting(chat)
     if mode is not None:
         rows.append(("shift+tab", f"the next of {', '.join(mode['values'])}: {mode.get('help') or mode['var']}"))
     return rows
+
+
+def _subcommands(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    declared = spec.get("subcommands")
+    return {str(name).lower(): extra for name, extra in (declared.items() if isinstance(declared, dict) else [])
+            if isinstance(extra, dict) and extra.get("function")}
+
+
+def _run_subcommand(chat: Any, command: str, spec: dict[str, Any], args: list[str]) -> None:
+    """Run a function the flow declares as a subcommand, and print what it returns."""
+    from modulus.core.build import load_function
+
+    extra = _subcommands(spec)[args[0].lower()]
+    if extra.get("args") and len(args) < 2:
+        raise ValueError(f"{command} {args[0]} takes {extra['args']}: {extra.get('help') or ''}. "
+                         f"For the setting: {command} {spec['subcommand']} {' | '.join(map(str, spec.get('values') or []))}")
+    said = load_function(str(extra["function"]))(" ".join(args[1:]))
+    chat.console.print(Text("\n".join(f"  {line}" for line in str(said).splitlines())))
 
 
 def handles(chat: Any, command: str) -> bool:
@@ -228,8 +251,12 @@ def _var_command(chat: Any, command: str, args: list[str]) -> None:
     what = spec.get("help") or name
     subcommand = spec.get("subcommand")
     if subcommand:
+        if args and args[0].lower() in _subcommands(spec):
+            _run_subcommand(chat, command, spec, args)
+            return
         if args and args[0].lower() != subcommand:
-            raise ValueError(f"{command} takes {subcommand}: {command} {subcommand} {' | '.join(allowed)}")
+            others = "".join(f", or {name}" for name in _subcommands(spec))
+            raise ValueError(f"{command} takes {subcommand}: {command} {subcommand} {' | '.join(allowed)}{others}")
         command, args = f"{command} {subcommand}", args[1:]
     if spec.get("folders"):
         _folders_command(chat, command, name, " ".join(args).strip("'\""))

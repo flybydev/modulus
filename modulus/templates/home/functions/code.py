@@ -260,6 +260,9 @@ from code_tools.permissions import (
     PERMISSIONS as PERMISSIONS,
 )
 from code_tools.permissions import (
+    allow_suggested as allow_suggested,
+)
+from code_tools.permissions import (
     approval_mode as approval_mode,
 )
 from code_tools.permissions import (
@@ -267,6 +270,9 @@ from code_tools.permissions import (
 )
 from code_tools.permissions import (
     save_rule as save_rule,
+)
+from code_tools.permissions import (
+    suggested_rules as suggested_rules,
 )
 from code_tools.repomap import (
     definition as definition,

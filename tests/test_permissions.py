@@ -157,7 +157,8 @@ def test_yes_for_this_session_stops_the_next_ask_in_this_session_only(repo, monk
     with asking(person):
         code("run_command")("touch a.txt")
         code("run_command")("touch b.txt")
-        assert len(person.asked) == 1 and person.asked[0][1] == SHORT
+        assert len(person.asked) == 1 and person.asked[0][1] == [
+            "yes", "yes, for this session: `touch` with any arguments", "yes, always: `touch` with any arguments", "no"]
         assert not permissions._user_file().exists()
         state._approved.clear()        # a new session
         code("run_command")("touch c.txt")

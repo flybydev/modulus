@@ -544,7 +544,7 @@ def test_notify_on_validation_errors(tmp_path, monkeypatch):
     from code_tools import shell as shell_mod
 
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell_mod, "_approved", {"python3"})
+    monkeypatch.setattr(shell_mod, "_approved", {"python3 -c"})
     delivered: list[str] = []
     inbox = TaskInbox(delivered.append)
 
@@ -568,7 +568,7 @@ def test_notify_on_wakes_while_running_ignores_non_matching_and_stop_ends_it(tmp
     from code_tools import shell as shell_mod
 
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell_mod, "_approved", {Path(sys.executable).name})
+    monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     woke = threading.Event()
 
@@ -619,7 +619,7 @@ def test_notify_on_cooldown_batches_matches_with_context(tmp_path, monkeypatch):
     from code_tools import shell as shell_mod
 
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell_mod, "_approved", {Path(sys.executable).name})
+    monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     second_delivery = threading.Event()
 
@@ -661,7 +661,7 @@ def test_notify_and_notify_on_both_work(tmp_path, monkeypatch):
     from code_tools import shell as shell_mod
 
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell_mod, "_approved", {Path(sys.executable).name})
+    monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     both_done = threading.Event()
 
@@ -692,7 +692,7 @@ def test_notify_on_cancelled_with_task_inbox(tmp_path, monkeypatch):
     from code_tools import shell as shell_mod
 
     monkeypatch.setenv("CODE_WORKSPACE", str(tmp_path))
-    monkeypatch.setattr(shell_mod, "_approved", {Path(sys.executable).name})
+    monkeypatch.setattr(shell_mod, "_approved", {f"{Path(sys.executable).name} -c"})
     delivered: list[str] = []
     inbox = TaskInbox(delivered.append)
     script = "import time; time.sleep(1.0); print('ALERT late', flush=True)"
@@ -715,7 +715,7 @@ def test_background_process_ids_are_monotonic(tmp_path, monkeypatch):
     from code_tools import shell as shell_mod
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(shell_mod, "_approved", {"python3"})
+    monkeypatch.setattr(shell_mod, "_approved", {"python3 -c"})
     monkeypatch.setattr(shell_mod, "_process_seq", 0)
     try:
         out1 = shell_mod.run_command("python3 -c 'import time; time.sleep(5)'", background=True)

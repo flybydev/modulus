@@ -388,7 +388,8 @@ def test_an_automatic_turn_leaves_its_question_does_other_work_and_hears_the_ans
 
             await pilot.press("x")
             assert chat._draft == "" and [q["choices"] for q in task.questions] == [
-                ["yes", "yes, for this session", "yes, always", "no"]]
+                ["yes", "yes, for this session: `touch` with any arguments",
+                 "yes, always: `touch` with any arguments", "no"]]
             await pilot.press(key)
             await _until(lambda: len(made.answers) == 2)
             told = made.requests[1]
@@ -413,6 +414,9 @@ def test_questions_come_in_order_and_esc_leaves_one_for_later(repo, code_chat):
             task.inbox.deliver("[automatic] wake-up: go on")
             await _until(lambda: made.answers and not app._focused_task_busy())
             await pilot.press("x")
+            [batch] = task.questions
+            assert "1. $ touch a.txt" in batch["question"] and "2. $ mkdir b.d" in batch["question"]
+            await pilot.press("3")       # choose one by one
             shown = [q["question"] for q in task.questions]
             assert len(shown) == 2 and "touch a.txt" in shown[0] and "mkdir b.d" in shown[1]
             await pilot.press("escape")
@@ -425,6 +429,39 @@ def test_questions_come_in_order_and_esc_leaves_one_for_later(repo, code_chat):
             chat.handle("/watchers ask")
             assert ["touch a.txt" in q["question"] for q in task.questions] == [True]
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("key, allowed", [("1", True), ("4", False)])
+def test_questions_left_by_an_automatic_turn_are_answered_at_once(repo, code_chat, key, allowed):
+    made = code_chat(tool_call("run_command", command="touch a.txt"), tool_call("run_command", command="mkdir b.d"),
+                     "Both wait.", "ok", "ok")
+    chat = made.chat
+
+    async def run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)) as pilot:
+            task = chat.tasks.current
+            task.inbox.deliver("[automatic] wake-up: go on")
+            await _until(lambda: made.answers and not app._focused_task_busy())
+            await pilot.press("x")
+            assert len(task.questions) == 1 and not task.held_by_question()
+            await pilot.press("escape")          # leaves both for later
+            assert not task.questions and len(task.inbox.kept_questions()) == 2
+            chat.handle("/watchers ask")
+            assert len(task.questions) == 1
+            await pilot.press(key)
+            await _until(lambda: len(made.answers) >= 2 and not app._focused_task_busy() and not task.queued)
+            assert not task.inbox.kept_questions() and not task.questions
+    asyncio.run(run())
+    # Each answer is a message of its own; the second may join the turn the first one started
+    told = [part for message in made.llm.messages[-1] if message.role == "user"
+            for part in str(message.content).split("[automatic] ") if part.startswith("The person answered")]
+    told = told if len(told) == 2 else [text.removeprefix("[automatic] ") for text in made.requests[1:]]
+    for message, command in zip(told, ("touch a.txt", "mkdir b.d"), strict=True):
+        assert message.startswith("The person answered") and command in message
+        assert ("allowed this" in message) is allowed
+    assert [(e["person"], e.get("batched", False)) for e in _log()] == [
+        (None, False)] * 2 + [("yes" if allowed else "no", True)] * 2
 
 
 def test_a_key_typed_right_after_the_question_appears_doesnt_answer_it(repo, code_chat, monkeypatch):

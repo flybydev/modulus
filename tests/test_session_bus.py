@@ -874,6 +874,45 @@ def _wait_for(pred, tries=100):
     return _w()
 
 
+@pytest.mark.parametrize("command", [
+    "PATH=/opt/tools:$PATH scripts/check.sh", 'touch "$(basename x.txt)"', "touch x.txt",
+])
+def test_an_answer_for_the_session_given_from_outside_is_remembered(repo, short_home, monkeypatch, command):
+    """`modulus answer <session> <id> "yes, for this session"`: the same command isn't asked about again."""
+    from modulus.cli.commands.attach import answer_question
+    from modulus.cli.commands.init import HOME_TEMPLATE
+    from modulus.core.build import load_function
+    approve = load_function(f"{HOME_TEMPLATE}/functions/code._approve")
+    monkeypatch.setenv("CODE_APPROVALS", "ask")
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+    got: list[str | None] = []
+
+    def responder(text: str) -> str:
+        got.append(approve(command))
+        return "ok"
+    chat = make_chat(responder)
+    _attach_live(chat, short_home, monkeypatch, "live-approve")
+
+    async def _run():
+        app = ModulusTerminalApp(chat)
+        async with app.run_test(size=(100, 30)):
+            task = chat.tasks.current
+            app._dispatch_text("go")
+            assert await _wait_for(lambda: task.questions)
+            code = await asyncio.to_thread(answer_question, "live-approve", task.questions[0]["id"],
+                                           "yes, for this session")
+            assert code == 0
+            assert await _wait_for(lambda: got and not app._focused_task_busy())
+            app._dispatch_text("again")
+            assert await _wait_for(lambda: len(got) == 2 or task.questions)
+            asked_again = bool(task.questions)
+            app._cancel_all_questions()
+            assert not asked_again, "asked about the same command again"
+
+    asyncio.run(_run())
+    assert got == [None, None]
+
+
 def test_attached_question_race_both_orders(short_home: Path, monkeypatch: pytest.MonkeyPatch):
     from modulus.core.resources.human import ask_user
 

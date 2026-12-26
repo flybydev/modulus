@@ -35,6 +35,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from typing import Any, Protocol
 
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
@@ -71,6 +72,76 @@ _worker: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
 _danger: contextvars.ContextVar[str | None] = contextvars.ContextVar("modulus_danger", default=None)
 # What an approval is for, as fields a chat can lay out (the command, where it runs): see ask_user's `details`
 _details: contextvars.ContextVar[dict | None] = contextvars.ContextVar("modulus_question_details", default=None)
+
+
+# How the question is put when several wait at once (see BatchItem), and whether others like it may come at the same time
+_batch: contextvars.ContextVar["BatchItem | None"] = contextvars.ContextVar("modulus_question_batch", default=None)
+_together: contextvars.ContextVar[bool] = contextvars.ContextVar("modulus_asking_together", default=False)
+
+ALL_YES = "yes to all"
+ALL_SESSION = "yes to all, for this session"
+ONE_BY_ONE = "choose one by one"
+ALL_NO = "no to all"
+
+
+@dataclass(frozen=True)
+class BatchItem:
+    """
+    An approval that may be put to the person in one question with others that wait at the same moment: what it is in
+    one line, and its own answers for yes, yes for the session (None: it has none, and gets `yes`) and no.
+    """
+    line: str
+    yes: str = "yes"
+    session: str | None = None
+    no: str = "no"
+
+
+class BatchedAnswer(str):
+    """An answer the person gave to several questions at once."""
+
+
+def batch_question(items: list[BatchItem]) -> tuple[str, list[str]]:
+    """The one question for several approvals, and its choices."""
+    lines = "\n".join(f"  {i}. {item.line}" for i, item in enumerate(items, 1))
+    lasts = any(item.session for item in items)
+    return (f"{len(items)} actions need your approval:\n\n{lines}",
+            [ALL_YES, *([ALL_SESSION] if lasts else []), ONE_BY_ONE, ALL_NO])
+
+
+def batch_answers(answer: str, items: list[BatchItem]) -> list[BatchedAnswer] | None:
+    """
+    Each question's own answer for the one the person gave to all of them. None when they want to choose one by one.
+    Anything they typed instead of choosing is the answer to each.
+    """
+    said = answer.strip().lower()
+    if said == ONE_BY_ONE:
+        return None
+    if said == ALL_YES:
+        return [BatchedAnswer(item.yes) for item in items]
+    if said == ALL_SESSION:
+        return [BatchedAnswer(item.session or item.yes) for item in items]
+    if said == ALL_NO:
+        return [BatchedAnswer(item.no) for item in items]
+    return [BatchedAnswer(answer) for _ in items]
+
+
+@contextmanager
+def asking_together() -> Iterator[None]:
+    """The code inside runs tools side by side, so a question from one may be followed by others within moments."""
+    token = _together.set(True)
+    try:
+        yield
+    finally:
+        _together.reset(token)
+
+
+def asks_together() -> bool:
+    return _together.get()
+
+
+def batch_item() -> BatchItem | None:
+    """For an asker: how the question being asked can be put with others, or None when it's always asked alone."""
+    return _batch.get()
 
 
 class NoOneToAsk(Exception):
@@ -159,7 +230,7 @@ def question_info() -> dict[str, Any]:
 
 
 def ask_user(question: str, choices: list[str] | None = None, danger: str | None = None,
-             details: dict | None = None) -> str:
+             details: dict | None = None, batch: BatchItem | None = None) -> str:
     """
     Ask the person running this request, and wait for the answer. With `choices`, the answer is
     one of them, unless they typed something else (an explanation, "no, do X instead"), which
@@ -168,7 +239,8 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
     stops until the answer arrives. Raises NoOneToAsk when no one is there (or Unattended in
     automatic turns). `danger` says why the action it approves is destructive, which marks the question.
     `details` describes what an approval is for (`command`, `where`, `needs`), for a chat to lay it out; the
-    question's text still says it all, for askers that only show text.
+    question's text still says it all, for askers that only show text. With `batch`, a chat may put it in one question
+    with others that wait at the same moment; the answer is then a BatchedAnswer.
     """
     if _unattended.get():
         report_unattended(question)
@@ -180,9 +252,11 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
             hook.pause()
         token = _danger.set(danger)
         details_token = _details.set(details)
+        batch_token = _batch.set(batch)
         try:
             return asker(question, list(choices) if choices else None)
         finally:
+            _batch.reset(batch_token)
             _details.reset(details_token)
             _danger.reset(token)
             for hook in reversed(hooks):
@@ -206,12 +280,13 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
 
 
 def ask_later(question: str, choices: list[str] | None, on_answer: Callable[[KeptQuestion, str], str], *,
-              key: str = "", danger: str | None = None, details: dict | None = None) -> KeptQuestion | None:
+              key: str = "", danger: str | None = None, details: dict | None = None,
+              batch: BatchItem | None = None) -> KeptQuestion | None:
     """
     In an unattended turn of a chat, keep a question for when the person is back, without waiting for it. None when
     there's no such chat, so no one to keep it for. Their answer goes to `on_answer`, which returns what to tell the
     task: it arrives as an automatic message that starts a new turn. A question whose `key` (default: its text) is
-    already waiting isn't kept twice. `danger` and `details` are as for `ask_user`.
+    already waiting isn't kept twice. `danger`, `details` and `batch` are as for `ask_user`.
     """
     inbox = current_inbox()
     if not _unattended.get() or inbox is None:
@@ -223,7 +298,7 @@ def ask_later(question: str, choices: list[str] | None, on_answer: Callable[[Kep
         _details.reset(details_token)
         _danger.reset(danger_token)
     return inbox.keep_question(KeptQuestion(key or question, question, list(choices) if choices else None, on_answer,
-                                            info))
+                                            info, batch=batch))
 
 
 class PausableClock:

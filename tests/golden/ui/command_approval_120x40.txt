@@ -31,8 +31,8 @@
 │                                                                                                                      │
 │ Needs your approval: git push                                                                                        │
 │   1. yes                                                                                                             │
-│   2. yes, for this session                                                                                           │
-│   3. yes, always                                                                                                     │
+│   2. yes, for this session: git push with any arguments                                                              │
+│   3. yes, always: git push with any arguments                                                                        │
 │   4. no                                                                                                              │
 │                                                                                                                      │
 │ > █                                                                                                                  │

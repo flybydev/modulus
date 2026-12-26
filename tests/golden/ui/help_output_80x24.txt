@@ -1,7 +1,7 @@
-  /restart   start this chat again on the installed Modulus, keeping the
-conversation
   /quit      leave (or Ctrl+D)
   /permissions mode ask | auto | allow: the same as /approvals
+  /permissions suggest rules for what you've always said yes to
+  /permissions allow <n>: save the suggested rule with that number
   /review    on its own: go through the last change hunk by hunk; with a
 number: lines of change from which the reviewer reads it (off: never)
 (REVIEW_LINES: a number; this chat)

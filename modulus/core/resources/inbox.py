@@ -96,6 +96,8 @@ class KeptQuestion:
     on_answer: Callable[[KeptQuestion, str], str]
     # Who asked and what an approval is for (see human.question_info)
     info: dict[str, Any] = field(default_factory=dict)
+    # How it's put in one question with others that wait too (human.BatchItem), or None: always alone
+    batch: Any = None
     # The request that asked it, in a few words
     request: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])

@@ -47,6 +47,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     chat_theme,
     inline_markdown,
 )
+from modulus.core.resources.runtime.terminal.task import cancel_asked
 
 _KEY_TO_SEQ: dict[str, str] = {
     "escape": "\x1b",
@@ -684,8 +685,11 @@ class ModulusTerminalApp(App[bool]):
             self._fallback_questions: deque[dict[str, Any]] = deque()
         return self._fallback_questions
 
-    def request_user_answer(self, asked: dict[str, Any], task_id: int | None = None) -> None:
-        """Queue an ask_user prompt on its task (shown in the dock when that task is focused)."""
+    def request_user_answer(self, asked: dict[str, Any], task_id: int | None = None, first: bool = False) -> None:
+        """
+        Queue an ask_user prompt on its task (shown in the dock when that task is focused); `first` puts it before
+        those that wait.
+        """
         tid = task_id if task_id is not None else asked.get("task_id")
         chat = getattr(self, "chat", None)
         counted = chat.tasks.tasks.get(tid) if chat is not None and tid is not None else None
@@ -701,7 +705,10 @@ class ModulusTerminalApp(App[bool]):
             if tid is None or tid == self.chat.tasks.focused:
                 if not q:
                     self._question_buf = ""
-            q.append(asked)
+            if first:
+                q.appendleft(asked)
+            else:
+                q.append(asked)
         chat = getattr(self, "chat", None)
         if chat is not None:
             chat.publish_attach({"type": "question", **self._question_info(asked, tid)})
@@ -720,7 +727,9 @@ class ModulusTerminalApp(App[bool]):
                 "summary": question_summary(asked.get("question", "")),
                 "choices": asked.get("choices"), "kind": question_kind(asked.get("choices")),
                 "task_title": task.title if task is not None else "", "agent": None, "role": None,
-                "destructive": False, **(asked.get("from") or {})}
+                "destructive": False, **(asked.get("from") or {}),
+                # A question that puts several approvals: each one's own question, in full
+                **({"batch": [one["question"] for one in asked["batch"]]} if asked.get("batch") else {})}
 
     def pending_question_infos(self) -> list[dict[str, Any]]:
         """Unanswered questions of every task, for the attach snapshot."""
@@ -780,6 +789,9 @@ class ModulusTerminalApp(App[bool]):
             self.chat.publish_attach({"type": "question_answered", "id": asked.get("id")})
         if asked.get("then") is not None:
             asked["then"](answer)
+        chat = getattr(self, "chat", None)
+        if chat is not None and (task := chat.tasks.tasks.get(asked.get("task_id"))) is not None:
+            chat.put_gathered(task)
         if threading.get_ident() == self._main_thread_id:
             self._refresh_bottom()
         else:
@@ -799,12 +811,8 @@ class ModulusTerminalApp(App[bool]):
             keep: deque[dict[str, Any]] = deque()
             for asked in q:
                 if asked.get("task_id", task_id) == task_id:
-                    asked["cancelled"] = True
                     cancelled_ids.append(asked.get("id"))
-                    asked["answer"] = ""
-                    done = asked.get("done")
-                    if done is not None:
-                        done.set()
+                    cancel_asked(asked)
                     removed = True
                 else:
                     keep.append(asked)
@@ -831,19 +839,15 @@ class ModulusTerminalApp(App[bool]):
             chat = getattr(self, "chat", None)
             if chat is not None and hasattr(chat, "tasks"):
                 for t in list(chat.tasks.tasks.values()):
-                    if t.questions:
-                        pending.extend(t.questions)
-                        t.questions.clear()
+                    pending.extend([*t.questions, *t.gathering])
+                    t.questions.clear()
+                    t.gathering.clear()
             if hasattr(self, "_fallback_questions") and self._fallback_questions:
                 pending.extend(self._fallback_questions)
                 self._fallback_questions.clear()
             self._question_buf = ""
         for asked in pending:
-            asked["cancelled"] = True
-            asked["answer"] = ""
-            done = asked.get("done")
-            if done is not None:
-                done.set()
+            cancel_asked(asked)
 
     def _working_task_count(self) -> int:
         chat = getattr(self, "chat", None)
@@ -1017,6 +1021,8 @@ class ModulusTerminalApp(App[bool]):
                 line.append(", " if i else "")
                 line.append(name, style=CODE_STYLE)
             notes.append(line)
+        if approval.get("hint"):
+            notes.append(inline_markdown(str(approval["hint"]), style="dim"))
         room = int(self.size.height * 0.85) - 2 - self._wrapped_height(tail_lines, width) - len(parts) - len(notes) - 2
         room = max(room, 3)
         lines = str(approval.get("command") or "").splitlines() or [""]
@@ -1043,7 +1049,9 @@ class ModulusTerminalApp(App[bool]):
         else:
             hint = "type answer · enter submits"
         if "kept" in asked:
-            hint += " · esc leaves it for later"
+            hint += f" · esc leaves {'them' if asked.get('batch') else 'it'} for later"
+        if asked.get("batch"):
+            hint += " · ctrl+o shows each in full"
         tail_lines.append(Text(""))
         tail_lines.append(Text.assemble(("> ", "bold"), self._question_buf, ("█", "dim")))
         tail_lines.append(Text(hint, style="dim"))
@@ -1054,9 +1062,11 @@ class ModulusTerminalApp(App[bool]):
         else:
             lines = [self._fit_question(q, tail_lines)] + tail_lines
         with self._question_lock:
-            waiting = len(self._question_queue)
+            waiting = len(self._question_queue) + len(self.chat.tasks.current.gathering)
         if approval:
             title = "Run a destructive command" if who.get("destructive") else "Run a command"
+        elif asked.get("batch"):
+            title = "Approvals"
         else:
             title = "Destructive command" if who.get("destructive") else "Question"
         if who.get("agent"):
@@ -1478,7 +1488,8 @@ class ModulusTerminalApp(App[bool]):
         elif event.key == "ctrl+o":
             try:
                 log = self.query_one("#transcript", RichLog)
-                log.write(Text(asked["question"]), width=self._transcript_width(), shrink=True)
+                shown = [one["question"] for one in asked.get("batch") or [asked]]
+                log.write(Text("\n\n".join(shown)), width=self._transcript_width(), shrink=True)
             except Exception:
                 pass
         elif event.character and event.is_printable:

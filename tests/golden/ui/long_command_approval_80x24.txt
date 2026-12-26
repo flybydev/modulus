@@ -13,10 +13,10 @@
 │   line 60 of the generated script                                            │
 │   EOF                                                                        │
 │                                                                              │
-│ Needs your approval: python3                                                 │
+│ Needs your approval: python3 -                                               │
 │   1. yes                                                                     │
-│   2. yes, for this session                                                   │
-│   3. yes, always                                                             │
+│   2. yes, for this session: python3 - with any arguments                     │
+│   3. yes, always: python3 - with any arguments                               │
 │   4. no                                                                      │
 │                                                                              │
 │ > █                                                                          │

@@ -25,7 +25,14 @@ from rich.text import Text
 
 from modulus.core.resources.agent.budget import Budget
 from modulus.core.resources.attachments import ImageStore, with_images
-from modulus.core.resources.human import asking, question_summary, steering, worker_info
+from modulus.core.resources.human import (
+    asking,
+    batch_answers,
+    batch_question,
+    question_summary,
+    steering,
+    worker_info,
+)
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal import settings_commands
 from modulus.core.resources.runtime.terminal.activity import Activity
@@ -45,6 +52,9 @@ from modulus.core.resources.runtime.terminal.task import Task, TaskManager, _cli
 from modulus.core.resources.runtime.terminal.task_runner import TaskRunnerMixin
 from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
 from modulus.core.resources.runtime.terminal_protocols import TerminalReports, restart_command
+
+# How long the first of several tools run side by side waits for the others' approvals, in seconds: too short to feel
+GATHER_SECONDS = 0.25
 
 
 def run_headless(app) -> object:
@@ -711,25 +721,97 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
     def put_kept_questions(self, task: Task, again: bool = False) -> int:
         """
         Put the questions automatic turns of a task left to the person, in the order they were asked; with `again`,
-        also those they put off. Returns how many were added.
+        also those they put off. Several approvals are put as one question. Returns how many were added.
         """
         app = self._textual_app
         if app is None or task.inbox is None:
             return 0
         put = []
         with self._input_lock:
-            shown = {asked.get("kept") for asked in task.questions}
+            shown = {one.get("kept") for asked in task.questions for one in (asked, *asked.get("batch", ()))}
             for kept in task.inbox.kept_questions():
                 if kept.id not in shown and (again or not kept.put_off):
                     kept.put_off = False
                     put.append(kept)
-        for kept in put:
-            app.request_user_answer({
-                "question": kept.question, "choices": kept.choices, "answer": None, "done": threading.Event(),
-                "from": kept.info, "kept": kept.id, "put_at": time.monotonic(),
-                "then": lambda answer, k=kept: self._kept_answered(task, k, answer),
-            }, task_id=task.id)
+        asks: list[dict[str, Any]] = [{
+            "question": kept.question, "choices": kept.choices, "answer": None, "done": threading.Event(),
+            "from": kept.info, "kept": kept.id, "put_at": time.monotonic(), "item": kept.batch,
+            "then": lambda answer, k=kept: self._kept_answered(task, k, answer),
+        } for kept in put]
+        self._put_questions(task, asks)
         return len(put)
+
+    def _put_questions(self, task: Task, asks: list[dict[str, Any]]) -> None:
+        """Put questions to the person in order, those that can be answered together (`item`) as one."""
+        app = self._textual_app
+        if app is None:
+            return
+        together = [asked for asked in asks if asked.get("item") is not None]
+        if len(together) > 1:
+            at = asks.index(together[0])
+            asks = [asked for asked in asks if asked.get("item") is None]
+            asks.insert(at, self._batch(task, together))
+        for asked in asks:
+            app.request_user_answer(asked, task_id=task.id)
+
+    def _batch(self, task: Task, asks: list[dict[str, Any]]) -> dict[str, Any]:
+        """One question for several approvals. Its answer is each one's; "choose one by one" puts them singly."""
+        items = [asked["item"] for asked in asks]
+        question, choices = batch_question(items)
+        whose = [{k: v for k, v in asked["from"].items() if k in ("agent", "role", "caller")} for asked in asks]
+
+        def answered(answer: str) -> None:
+            answers = batch_answers(answer, items)
+            app = self._textual_app
+            if answers is None and app is not None:
+                for asked in reversed(asks):
+                    if not asked.get("cancelled"):
+                        asked["put_at"] = time.monotonic()
+                        app.request_user_answer(asked, task_id=task.id, first=True)
+                self._release_if_stopped(task)
+                return
+            for asked, own in zip(asks, answers or []):
+                asked["answer"], asked["answered"] = own, True
+                asked["done"].set()
+                if asked.get("then") is not None:
+                    asked["then"](own)
+
+        return {"question": question, "choices": choices, "answer": None, "done": threading.Event(), "batch": asks,
+                "from": {**(whose[0] if all(w == whose[0] for w in whose) else {}),
+                         "destructive": any(asked["from"].get("destructive") for asked in asks)},
+                # A key meant for what was there before mustn't answer for all of them
+                "put_at": time.monotonic(), "then": answered, **({"kept": "batch"} if "kept" in asks[0] else {})}
+
+    def _gather(self, task: Task, asked: dict[str, Any], together: bool) -> bool:
+        """
+        Hold an approval back so it's put with others: while another question is open, until that's answered, and for
+        a moment when tools run side by side (`together`). False for one to put at once: nothing else can be waiting.
+        """
+        with self._input_lock:
+            if asked.get("item") is None or not (together or task.questions or task.gathering):
+                return False
+            task.gathering.append(asked)
+            starts = len(task.gathering) == 1
+        if starts:
+            timer = threading.Timer(GATHER_SECONDS, self.put_gathered, args=(task,))
+            timer.daemon = True
+            timer.start()
+        return True
+
+    def put_gathered(self, task: Task) -> None:
+        """Put the approvals held back, unless a question is still open (they're put once it's answered)."""
+        with self._input_lock:
+            if task.questions or not task.gathering:
+                return
+            asks = list(task.gathering)
+            task.gathering.clear()
+        self._put_questions(task, asks)
+        self._release_if_stopped(task)
+
+    def _release_if_stopped(self, task: Task) -> None:
+        """Release who waits for questions put while the task was being stopped: nothing else would."""
+        if task.status == "stopped" and self._textual_app is not None:
+            self._textual_app.cancel_task_questions(task.id)
 
     def _kept_answered(self, task: Task, kept: Any, answer: str) -> None:
         console = _TaskConsole(self, task)
@@ -756,7 +838,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
 
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
-        from modulus.core.resources.human import NoOneToAsk, question_info
+        from modulus.core.resources.human import NoOneToAsk, asks_together, batch_item, question_info
 
         app = self._textual_app
 
@@ -771,21 +853,22 @@ class TerminalChat(InputMixin, TaskRunnerMixin, BtwMixin, CommandsMixin, AskMixi
                 "done": threading.Event(),
                 "task_id": task.id,
                 "from": question_info(),
+                "item": batch_item(),
             }
             with self._input_lock:
                 prev_status = task.status
                 task.status = "waiting"
                 task.doing = "needs approval"
-            cur_app.request_user_answer(asked, task_id=task.id)
+            if not self._gather(task, asked, asks_together()):
+                cur_app.request_user_answer(asked, task_id=task.id)
             self._update_task_reports()
             try:
                 asked["done"].wait()
             finally:
                 with self._input_lock:
-                    try:
-                        task.questions.remove(asked)
-                    except ValueError:
-                        pass
+                    for held in (task.questions, task.gathering):
+                        if any(one is asked for one in held):
+                            held.remove(asked)
                     if task.status == "waiting" and not task.held_by_question():
                         task.status = prev_status if prev_status == "running" else "running"
                         task.doing = "working"

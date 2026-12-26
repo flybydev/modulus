@@ -48,6 +48,8 @@ class Task:
     steer_now: threading.Event = field(default_factory=threading.Event)
     selected_queued: int | None = None
     questions: deque[dict[str, Any]] = field(default_factory=deque)
+    # Approvals asked but not put to the person yet, so those that wait at the same moment become one question
+    gathering: list[dict[str, Any]] = field(default_factory=list)
     spent: dict[str, Any] = field(
         default_factory=lambda: {"cost": 0.0, "requests": 0, "input": 0, "output": 0}
     )
@@ -67,7 +69,16 @@ class Task:
 
     def held_by_question(self) -> bool:
         """Whether a request waits for an answer. A question kept from an automatic turn ("kept") holds up nothing."""
-        return any("kept" not in asked for asked in self.questions)
+        return bool(self.gathering) or any("kept" not in asked for asked in self.questions)
+
+
+def cancel_asked(asked: dict[str, Any]) -> None:
+    """Release who waits for a question's answer without one, also those of a question that puts several."""
+    for one in (asked, *asked.get("batch", ())):
+        one["cancelled"] = True
+        one["answer"] = ""
+        if one.get("done") is not None:
+            one["done"].set()
 
 
 class TaskManager:
@@ -142,8 +153,9 @@ class TaskManager:
                 task.event.cancel.set()
             if task.activity is not None:
                 task.activity.stopping = True
-            pending = list(task.questions)
+            pending = [*task.questions, *task.gathering]
             task.questions.clear()
+            task.gathering.clear()
             # Also remove any questions owned by this task that were routed to another
             # task's queue (e.g., the interim shared Textual question queue).
             for other in self.tasks.values():
@@ -161,11 +173,7 @@ class TaskManager:
                 if id(asked) in seen:
                     continue
                 seen.add(id(asked))
-                asked["cancelled"] = True
-                asked["answer"] = ""
-                done = asked.get("done")
-                if done is not None:
-                    done.set()
+                cancel_asked(asked)
             task.status = "stopped"
             if task.started:
                 task.elapsed = time.monotonic() - task.started

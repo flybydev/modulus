@@ -103,7 +103,10 @@ Things that surprise supervisors:
 - Commands the code agent may run without asking are listed in `~/.modulus/permissions.toml`. For the
   rest, `CODE_APPROVALS` decides: `auto` (the default) has a cheap model allow what was asked for and
   asks the person otherwise, `ask` always asks, `allow` runs ordinary commands. An approval's choices are
-  `yes`, `yes, for this session`, `yes, always` and `no` (only `yes` and `no` for a dangerous command).
+  `yes`, `yes, for this session`, `yes, always` and `no` (only `yes` and `no` for a dangerous command); the
+  longer ones say what they cover, and their first words are enough as an answer. Approvals that wait
+  together are one question, with each one's text in `batch`: `yes to all`, `yes to all, for this session`,
+  `choose one by one` or `no to all`.
   Files outside the workspace go through the same steps, except that `allow` doesn't cover them. A change
   there applies at once, outside the branch, and the answer names the file and its backup. `/add-dir <path>`
   allows a folder for a chat, and the environment variable `CODE_ADDED_DIRS` does for one run.

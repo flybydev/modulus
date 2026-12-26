@@ -608,7 +608,7 @@ def test_dont_ask_again_covers_the_subcommand_not_the_whole_program(repo):
         code("run_command")("git tag v1")                              # another subcommand: asked again
         code("run_command")("touch a.txt")
         code("run_command")("touch b.txt")                             # a file isn't a subcommand: no question
-    assert offered == [(f"Needs your approval: `{key}`", "yes, for this session") for key in
+    assert offered == [(f"Needs your approval: `{key}`", f"yes, for this session: `{key}` with any arguments") for key in
                        ("git config", "git tag", "touch")]
 
 
@@ -1320,7 +1320,8 @@ def test_a_chained_command_asks_about_each_part_that_needs_approval(repo):
     with asking(person):
         code("run_command")("git add pkg/calc.py && git commit -qm one --allow-empty")
     question, choices = asked[0]
-    assert choices == ["yes", "yes, for this session", "yes, always", "no"]
+    covers = "`git add`, `git commit` with any arguments"
+    assert choices == ["yes", f"yes, for this session: {covers}", f"yes, always: {covers}", "no"]
     assert "Needs your approval: `git add`, `git commit`" in question
     # Both are allowed now: the same chain runs without asking
     with asking(lambda q, c: pytest.fail("asked again")):
@@ -1333,13 +1334,15 @@ def test_a_chained_command_asks_about_each_part_that_needs_approval(repo):
     with asking(lambda q, c: asked.append((q, c)) or "no"):
         with pytest.raises(ValueError, match="declined"):
             code("run_command")("git add pkg/calc.py && git commit -qm three --allow-empty")
-    assert asked[0][0].endswith("Needs your approval: `git commit`") and asked[0][1][1] == "yes, for this session"
-    # A part that can't be approved for good (a risky environment setting) leaves only this once
+    assert asked[0][0].endswith("Needs your approval: `git commit`")
+    assert asked[0][1][1] == "yes, for this session: `git commit` with any arguments"
+    # A part that can't be approved for good (a risky environment setting) is allowed for the session at most, with
+    # that very setting
     asked.clear()
     with asking(lambda q, c: asked.append((q, c)) or "no"):
         with pytest.raises(ValueError):
             code("run_command")("PATH=/tmp/evil:$PATH git status")
-    assert asked[0][1] == ["yes", "no"]
+    assert asked[0][1] == ["yes", "yes, for this session: `PATH=/tmp/evil:$PATH git status` with any arguments", "no"]
 
 
 @pytest.mark.parametrize("command", [
@@ -1855,7 +1858,8 @@ def test_a_host_is_approved_once_for_read_only_commands(repo):
     assert not safe("ssh build1 'ls -la /tmp'")
     with asking(person), pytest.raises(ValueError):
         code("_approve")("ssh build1 'ls -la /tmp'")
-        assert asked[0][0].endswith(READ_BUILD1) and asked[0][1][1] == "yes, for this session"
+        assert asked[0][0].endswith(READ_BUILD1)
+        assert asked[0][1][1] == "yes, for this session: `ssh build1: read-only commands`"
         for command in ("ssh build1 'tail -50 /var/log/x.log | grep error'", "ssh -o BatchMode=yes build1 ps aux",
                         "ssh build1 'cd /srv && cat out.txt 2>/dev/null'", "ssh build1 'ls' && git status",
                         "ssh build1 'date +%s'", "ssh build1 'sed -n 10,20p x'", "ssh build1 'sort x | uniq -c'",

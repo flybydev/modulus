@@ -24,6 +24,8 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
+from modulus.core.allow_rules import Suggestion
+
 # Where a command word can start: the beginning, after a separator, or inside a quoted remote command
 _START = r"(?:^|[;&|(\n'\"]|\b(?:then|do|else)\b)\s*"
 
@@ -160,6 +162,8 @@ class Report:
     approvals: Counter = field(default_factory=Counter)
     # The sessions with a logged decision: how many questions each put to the person
     asked_by_session: Counter = field(default_factory=Counter)
+    # Allow rules the decisions suggest (allow_rules.suggestions)
+    suggested_rules: list[Suggestion] = field(default_factory=list)
 
     def add_decisions(self, decisions: list[dict[str, Any]]) -> None:
         """
@@ -208,7 +212,8 @@ class Report:
         return {**{name: self.approvals[name] for name in names},
                 "agreement": round(self.approvals["agreed"] / both, 3) if both else None,
                 "sessions": sessions,
-                "questions_per_session": round(sum(self.asked_by_session.values()) / sessions, 2) if sessions else None}
+                "questions_per_session": round(sum(self.asked_by_session.values()) / sessions, 2) if sessions else None,
+                "suggested_rules": [rule.to_dict() for rule in self.suggested_rules]}
 
     def approvals_summary(self) -> str:
         """The decisions as text, "" when there are none."""
@@ -232,6 +237,11 @@ class Report:
         if a["pending"]:
             lines.append(f"  {a['pending']} questions waited for the person to be back, {a['pending_unanswered']} of them "
                          "without an answer so far (not in the decisions)")
+        if self.suggested_rules:
+            lines.append("  Allowed each time, so an allow rule would save the questions:")
+            lines += [f"    {rule.pattern}   {rule.count} times, {rule.spread}, "
+                      f"{f'all in {rule.workspace}' if rule.workspace else 'in several workspaces'}"
+                      for rule in self.suggested_rules]
         return "\n".join(lines)
 
     def add_tools(self, calls: list[dict[str, Any]]) -> None:

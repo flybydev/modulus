@@ -8,6 +8,7 @@ from pathlib import Path
 
 import typer
 
+from modulus.core.allow_rules import covered_by, suggestions
 from modulus.core.insights import load_decisions, load_runs, load_sessions, report_for
 from modulus.core.project import home
 
@@ -19,7 +20,10 @@ def insights(since: float | None = None, session: str | None = None, as_json: bo
     if session is None:
         report.add_runs(load_runs(Path.cwd(), since_days=since))
     # One log for the person, whichever project they work in
-    report.add_decisions(load_decisions(home() / ".modulus" / "approvals.jsonl", since_days=since, session=session))
+    log = home() / ".modulus" / "approvals.jsonl"
+    report.add_decisions(load_decisions(log, since_days=since, session=session))
+    # From all of the log: a no from before `since`, or from another session, still counts
+    report.suggested_rules = suggestions(load_decisions(log), covered_by(home() / "permissions.toml"))
     if as_json:
         typer.echo(json.dumps(report.to_dict(), indent=2))
         return 0

@@ -38,7 +38,17 @@ from code_tools.state import (
     session_folder,
     workspace,
 )
-from modulus.core.resources.human import NoOneToAsk, Waiting, ask_later, is_unattended, report_unattended
+from modulus.core.allow_rules import Suggestion, suggestions
+from modulus.core.allow_rules import matches as _matches
+from modulus.core.resources.human import (
+    BatchedAnswer,
+    BatchItem,
+    NoOneToAsk,
+    Waiting,
+    ask_later,
+    is_unattended,
+    report_unattended,
+)
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
 from modulus.core.worktree import in_read_only_checkout
@@ -52,6 +62,8 @@ YES = "yes"
 YES_SESSION = "yes, for this session"
 YES_ALWAYS = "yes, always"
 NO = "no"
+# The key of a command that can't be split into parts: allowing it for the session covers it as it is
+ONLY_THIS = "only this command: "
 
 
 @dataclass(frozen=True)
@@ -69,6 +81,10 @@ class Action:
     # What "don't ask again" remembers: still-unapproved command keys (`git push`), folders (`write: /etc`), ...
     # Empty: only this once can be approved
     keys: tuple[str, ...] = ()
+    # What that covers, in the choices for it (`git push` with any arguments)
+    covers: str = ""
+    # What a saved rule for them covers, when that's said another way
+    rule_covers: str = ""
     # Why it's dangerous (a hard limit) or destructive (its question stands out, and mode "allow" doesn't cover it)
     danger: str | None = None
     destructive: str | None = None
@@ -196,20 +212,6 @@ def _rules(own: bool = False) -> tuple[list[str], list[str]]:
     return allow, deny
 
 
-def _matches(command: str, pattern: str) -> bool:
-    import fnmatch
-    command, pattern = " ".join(command.split()), " ".join(pattern.split())
-    # A saved rule names the program by its last path part (`check.sh`), so it also covers the program
-    # as invoked (`scripts/check.sh`, `./check.sh`), as _approval_key and _program do. A pattern that
-    # itself names a path matches as written.
-    head, _, rest = command.partition(" ")
-    if "/" in head and "/" not in pattern.split(" ")[0]:
-        command = os.path.basename(head) + (" " + rest if rest else "")
-    if "*" in pattern or "?" in pattern:
-        return fnmatch.fnmatchcase(command, pattern)
-    return command == pattern or command.startswith(pattern + " ")
-
-
 def save_rule(pattern: str, everywhere: bool = False) -> Path:
     """
     Always allow `pattern`: in this workspace (in the permissions.toml of the project modulus runs in), or
@@ -234,6 +236,73 @@ def save_rule(pattern: str, everywhere: bool = False) -> Path:
             rules.append(pattern)
         file.write_text(tomlkit.dumps(doc), encoding="utf-8")
     return file
+
+
+# ---------------------------------------------------------------------------
+# Rules the log suggests
+# ---------------------------------------------------------------------------
+
+# What /permissions suggest listed last, so /permissions allow <n> saves the one the person saw
+_listed: list[Suggestion] = []
+
+
+def suggested() -> list[Suggestion]:
+    """The rules the person's own answers suggest for this workspace (see allow_rules.suggestions)."""
+    from modulus.core.insights import load_decisions
+
+    allow, deny = _rules()
+
+    def settled(pattern: str, _workspace: str | None) -> bool:
+        return any(rule == pattern or _matches(pattern, rule) for rule in (*allow, *deny))
+    here = _permission_workspace().name
+    return [s for s in suggestions(load_decisions(decisions_file()), settled) if s.workspace in (None, here)]
+
+
+def suggested_rules(_args: str = "") -> str:
+    """/permissions suggest: what the person always allows, numbered for /permissions allow."""
+    global _listed
+    _listed = suggested()
+    if not _listed:
+        return ("No rules to suggest: one is when you've allowed the same thing 3 times or more, in 2 sessions or on 2 "
+                "days, and never declined it")
+    rows = [f"  {i}. {s.pattern}   allowed {s.count} times, {s.spread}"
+            f" ({f'for {s.workspace}' if s.workspace else 'for every project'})" for i, s in enumerate(_listed, 1)]
+    return "\n".join(["You always allow these. /permissions allow <n> saves a rule, and they aren't asked about again "
+                      "(a command with any arguments):",
+                      *rows])
+
+
+def allow_suggested(args: str) -> str:
+    """/permissions allow <n>: save the rule /permissions suggest listed as n."""
+    global _listed
+    _listed = _listed or suggested()
+    if not args.strip().isdigit() or not 1 <= int(args) <= len(_listed):
+        raise ValueError(f"/permissions allow takes a number from 1 to {len(_listed)}: /permissions suggest lists them"
+                         if _listed else "there are no suggested rules (/permissions suggest)")
+    chosen = _listed[int(args) - 1]
+    file = save_rule(chosen.pattern, everywhere=chosen.workspace is None)
+    where = f"in {chosen.workspace}" if chosen.workspace else "in every project"
+    return f"Saved: `{chosen.pattern}` runs without asking {where} ({file})"
+
+
+def _hint(action: Action) -> str:
+    """A line for a question about something the person always allows, or ""."""
+    if not action.keys or not action.lasting or action.destructive:
+        return ""
+    counts = {s.pattern: s.count for s in suggested()}
+    if not all(key in counts for key in action.keys):
+        return ""
+    named = ", ".join(f"`{key}`" for key in action.keys)
+    return (f"You've allowed this {min(counts[key] for key in action.keys)} times: '{YES_ALWAYS}' saves a rule for "
+            f"{named}")
+
+
+def _with_hint(action: Action) -> Action:
+    hint = _hint(action)
+    if not hint:
+        return action
+    return replace(action, question=f"{action.question}\n\n{hint}",
+                   details={**action.details, "hint": hint} if action.details else None)
 
 
 def _folder_rule(rule: str) -> tuple[str, Path] | None:
@@ -271,6 +340,8 @@ def _saved(action: Action) -> bool:
     """Whether the person's answers, for this session or saved, allow all of the action."""
     if action.kind == "command" or action.allowed:
         return action.allowed
+    if action.kind == "terminal" and len(action.keys) > 1:
+        return False    # the keys after the pane's are what its command still needs (see rex._pane_action)
     # A repository may come with rules for its commands, but it doesn't open folders, sites or panes to the agent
     allow = [*action.remembered, *_rules(own=True)[0]]
     if action.path is not None:
@@ -449,9 +520,10 @@ def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> 
     """Ask the person, and remember what they say to. A hard limit is only ever approved this once."""
     if is_unattended():
         return _no_one_to_ask(action, verdict, hard)
+    shown = action if hard else _with_hint(action)
     try:
-        answer = ask_person(action.question, _choices(action, hard), danger=action.danger or action.destructive,
-                            details=action.details)
+        answer = ask_person(shown.question, _choices(action, hard), danger=action.danger or action.destructive,
+                            details=shown.details, batch=None if hard else _batch_item(action))
     except NoOneToAsk:
         return _no_one_to_ask(action, verdict, hard)
     except Waiting:
@@ -466,12 +538,28 @@ def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> 
 
 def _choices(action: Action, hard: bool = False) -> list[str]:
     keys = () if hard else action.keys
+    covers = f": {action.covers}" if action.covers else ""
     choices = [YES]
     if keys and not action.yes_lasts:
-        choices.append(YES_SESSION)
+        choices.append(YES_SESSION + covers)
     if keys and action.lasting:
-        choices.append(YES_ALWAYS)
+        choices.append(f"{YES_ALWAYS}: {action.rule_covers}" if action.rule_covers else YES_ALWAYS + covers)
     return [*choices, NO]
+
+
+def _batch_item(action: Action) -> BatchItem:
+    """How the action is put when several wait for the person: in a line, with what "for this session" would cover."""
+    lines = (action.command or action.brief).strip().splitlines() or [""]
+    text = _one_line(lines[0], 160) + (f" (+{len(lines) - 1} more lines)" if len(lines) > 1 else "")
+    if action.kind == "terminal":
+        text = _one_line(action.brief, 160)
+    elif action.command:
+        text = f"$ {text}"
+    if action.destructive:
+        text += f"  Destructive: {action.destructive}"
+    if action.keys:
+        text += f"  (for the session: {action.covers or ', '.join(f'`{key}`' for key in action.keys)})"
+    return BatchItem(text, yes=YES, session=YES_SESSION if action.keys and not action.yes_lasts else None, no=NO)
 
 
 def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard: bool = False,
@@ -479,7 +567,8 @@ def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard:
     """Log and remember the person's answer. None when it's a yes, else what to tell the agent."""
     keys = () if hard else action.keys
     chosen = _choice(answer)
-    _log(action, verdict, chosen or "other", "declined" if chosen in (None, NO) else "allowed", hard, question)
+    _log(action, verdict, chosen or "other", "declined" if chosen in (None, NO) else "allowed", hard, question,
+         batched=isinstance(answer, BatchedAnswer))
     if chosen is None or chosen == NO:
         return _declined(action, answer if chosen is None else "")
     if keys and (chosen != YES or action.yes_lasts):
@@ -500,6 +589,9 @@ def _choice(answer: str) -> str | None:
     text = answer.strip().lower()
     if text in (YES, YES_SESSION, YES_ALWAYS, NO):
         return text
+    for choice in (YES_SESSION, YES_ALWAYS):
+        if text.startswith((f"{choice}: `", f"{choice}: only this exact command")):
+            return choice
     if text.startswith("yes, and don't ask again"):
         return YES_SESSION
     if text.startswith("yes, and always allow"):
@@ -529,8 +621,9 @@ def _ask_when_back(action: Action, verdict: Verdict | None) -> str | None:
         return (f"The person answered a question you left for them, and allowed this: {what}\n\nIt hasn't been done "
                 f"yet. Do it now, exactly as it is here, if it's still needed")
 
-    kept = ask_later(action.question, _choices(action), on_answer, key=_same_action(action),
-                     danger=action.destructive, details=action.details)
+    shown = _with_hint(action)
+    kept = ask_later(shown.question, _choices(action), on_answer, key=_same_action(action),
+                     danger=action.destructive, details=shown.details, batch=_batch_item(action))
     if kept is None:
         return None
     _log(action, verdict, None, "pending", question=kept.id)
@@ -775,11 +868,11 @@ def _scrubbed(text: str, limit: int = 300) -> str:
 def _logged_key(key: str, action: str) -> str:
     """A key for the log. Its subcommand is a guess (`deploy --password word`): a word that was scrubbed goes here too."""
     first, *rest = key.split()
-    return _scrubbed(key if all(word.strip(":") in action for word in rest) else first)
+    return _scrubbed(key if all(word.strip(":") in action for word in rest) else f"{first} <redacted>")
 
 
 def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: str, hard: bool = False,
-         question: str = "") -> None:
+         question: str = "", batched: bool = False) -> None:
     """
     Add a decision the classifier or the person had a part in to the log. A log that can't be written is skipped.
     A question that waits for the person is logged when it's asked ("pending") and when it's answered, with its id.
@@ -793,7 +886,8 @@ def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: s
         "workspace": _permission_workspace().name,
         "kind": action.kind,
         "action": _one_line(whole, 300),
-        "keys": [_logged_key(key, whole) for key in action.keys],
+        "keys": [_logged_key(key, whole) for key in action.keys if not key.startswith(ONLY_THIS)],
+        "lasting": bool(action.lasting and action.keys and not hard),
         "mode": approval_mode(),
         "unattended": is_unattended(),
         "hard_limit": hard,
@@ -802,6 +896,8 @@ def _log(action: Action, verdict: Verdict | None, person: str | None, outcome: s
         "person": person,
         "outcome": outcome,
         **({"question": question} if question else {}),
+        # One answer settled several actions
+        **({"batched": True} if batched else {}),
     }, ensure_ascii=False) + "\n"
     try:
         file = decisions_file()

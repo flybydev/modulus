@@ -17,7 +17,7 @@ from code_tools.shell import (
     _refuse_denied,
     _secrets_allowed,
     _secrets_in,
-    _unapproved_keys,
+    _unapproved,
     command_is_safe,
     dangerous_reason,
     denied_by,
@@ -119,7 +119,8 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     danger = dangerous_reason(command) if command else None
     destroys = destructive_reason(command) if command else None
     safe = not command or command_is_safe(command)
-    parts = [] if safe or danger else (_unapproved_keys(command) or [])
+    needed = [] if safe or danger else (_unapproved(command) or [])
+    parts = [grant.key for grant in needed]
     # A dangerous command, or one that can't be split into parts, is only ever approved this once
     once = not safe and not parts
     if danger:
@@ -132,7 +133,7 @@ def _pane_action(question: str, key: str, covers: str, doing: str, needs: str, c
     return Action(
         "terminal", question, summary=summary, command=command, keys=() if once else (key, *parts), danger=danger,
         destructive=destroys, secrets=_secrets_in(command), denied=denied_by(command) if command else None,
-        in_workspace=not other, lasting=not other, doing=doing,
+        in_workspace=not other, lasting=not other and all(grant.lasting for grant in needed), doing=doing,
         needs=f"{needs} needs a person's approval, and no one can approve it here")
 
 

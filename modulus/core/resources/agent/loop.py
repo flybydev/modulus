@@ -30,6 +30,7 @@ from modulus.core.resources.human import (
     PausableClock,
     Waiting,
     ask_user,
+    asking_together,
     can_ask,
     can_ask_now,
     drain_interjections,
@@ -1607,7 +1608,7 @@ class Agent:
                             slot["done"].set()
 
                 timer_pause = _TimerPause() if tool_timeout is not None else None
-                with pause_on_ask(timer_pause):
+                with pause_on_ask(timer_pause), asking_together():
                     for slot, c in zip(slots, response.tool_calls):
                         t = threading.Thread(
                             target=_run_slot,

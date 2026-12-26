@@ -41,6 +41,11 @@ ask = "you're asked about each action that needs approval"
 auto = "a cheap model lets through what you asked for and ordinary work; you're asked about the rest"
 allow = "ordinary actions in the workspace run without asking; destructive ones still ask"
 
+# Rules for what you always allow, from the log of your answers (/permissions suggest). Only /permissions allow saves one
+[node.chat.settings.approvals.subcommands]
+suggest = { function = "functions/code.suggested_rules", help = "rules for what you've always said yes to" }
+allow = { function = "functions/code.allow_suggested", args = "<n>", help = "save the suggested rule with that number" }
+
 # What /effort low and /effort high set besides the models' effort and compact_at
 [node.chat.effort]
 low = { REVIEW_LINES = "200", TEST_SCOPE = "related" }

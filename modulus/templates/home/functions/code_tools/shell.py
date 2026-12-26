@@ -12,10 +12,19 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NamedTuple
 
 from code_tools import rewind
-from code_tools.permissions import Action, _matches, _permission_workspace, _rules, permit, secrets_action
+from code_tools.permissions import (
+    ONLY_THIS,
+    Action,
+    _matches,
+    _permission_workspace,
+    _rules,
+    _scrubbed,
+    permit,
+    secrets_action,
+)
 from code_tools.state import (
     COMMAND_TIMEOUT,
     GIT_READ,
@@ -117,12 +126,109 @@ def _has_short_flag(arg: str, flag: str) -> bool:
 
 
 def _approval_key(program: str, args: list[str]) -> str:
-    """What "don't ask again" covers: the program and its subcommand (`npm install`, not every `npm` command)."""
+    """
+    What "don't ask again" covers: the program and its subcommand (`npm install`, not every `npm` command), or the
+    script an interpreter runs (`python tools/x.py`).
+    """
     if program in SHELLS and any(_has_short_flag(a, "c") for a in args):
         return f"{program} -c"
+    if program in SHELLS or _INTERPRETER.fullmatch(program):
+        return _script_key(program, args)
+    if _SCRIPT.search(program):
+        return program    # its first argument isn't a subcommand: `scripts/check.sh fast`
+    if program == "git" and args and args[0].startswith("-"):
+        # Its options come before the subcommand, and can change what it does (-C, -c): they're part of what's covered
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            i += 2 if args[i] in _GIT_VALUES else 1
+        return _joined([program, *args[:i + 1]])
     sub = next((a for a in args if not a.startswith("-")), "")
     # A subcommand is a plain word (install, commit); a file name or path isn't one
     return f"{program} {sub}" if re.fullmatch(r"[a-z][a-z0-9-]*", sub) else program
+
+
+# Programs that run the script they're given, and their flags that don't change which one
+_INTERPRETER = re.compile(r"python[\d.]*|node|ruby|perl")
+_SCRIPT = re.compile(r"\.(?:sh|bash|zsh|py|js|mjs|ts|rb|pl)$")
+_GIT_VALUES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix"}
+
+
+def _script_key(program: str, args: list[str]) -> str:
+    """An interpreter's key: its script, `-m module` or `-c`. With a flag this doesn't know, all of the command."""
+    python = program.startswith("python")
+    plain = set("bBEIOqsSuv") if python else set("euxv") if program in SHELLS else set()
+    for i, arg in enumerate(args):
+        if python and arg == "-m":
+            return " ".join([program, *args[i:i + 2]])
+        if python and _has_short_flag(arg, "c") and set(arg[1:arg.index("c")]) <= plain:
+            return f"{program} -c"
+        if arg == "-" or not arg.startswith("-"):
+            return f"{program} {arg if arg == '-' else os.path.normpath(arg)}"
+        if arg.startswith("--") or not set(arg[1:]) <= plain:
+            return _joined([program, *args])
+    return f"{program} -"
+
+
+def _joined(tokens: list[str]) -> str:
+    """Tokens as a key, quoted where they hold spaces, so `a 'b c'` and `a b c` aren't the same one."""
+    return " ".join(shlex.quote(token) if re.search(r"\s", token) else token for token in tokens)
+
+
+class Grant(NamedTuple):
+    """What allowing a part of a command for longer covers."""
+    key: str
+    # It covers this part as it is, not with other arguments
+    exact: bool = False
+    # It can be saved for good
+    lasting: bool = True
+    # It throws something away in a way its key alone wouldn't say (`git checkout -- a.py`)
+    destroys: bool = False
+
+
+def _fixed_setting(setting: str) -> bool:
+    """Whether `NAME=value` means the same each time it's used here, so approving it once can count again."""
+    if SUBSTITUTED in setting or "`" in setting or "$(" in setting or "${" in setting:
+        return False
+    names = re.findall(r"\$(\w*)", setting)
+    return (all(n in os.environ and n not in SAFE_ENV for n in names)
+            and _scrubbed(setting, len(setting) + 1000) == " ".join(setting.split()))
+
+
+def _grant(tokens: list[str]) -> Grant | None:
+    """
+    What "yes, for this session" covers for a part of a command: its program and subcommand or script, with any
+    arguments. Harmless settings (SAFE_ENV) before it don't matter; another (PATH=...) can make it run something else,
+    so it's part of the key, and never saved for good. A destructive form is covered only as it is, and not saved
+    either: a rule also matches more arguments, and a * in it anything. None when what it runs isn't certain.
+    """
+    settings = []
+    while tokens and (assignment := ASSIGNMENT.match(tokens[0])):
+        if assignment.group(1) not in SAFE_ENV:
+            settings.append(tokens[0])
+        tokens = tokens[1:]
+    if not tokens:
+        return None
+    program, args = os.path.basename(tokens[0]), tokens[1:]
+    if settings and (program == "ssh" or not all(map(_fixed_setting, settings))):
+        return None
+    whole = _joined([program, *args])
+    if program in _WRAPPERS and args:
+        rest = args[1:] if program == "timeout" else args
+        inner = _grant(rest) if rest and not args[0].startswith("-") else Grant(whole.partition(" ")[2], exact=True)
+        if inner is None:
+            return None
+        grant = inner._replace(key=f"{program} {inner.key}")
+    else:
+        key = _approval_key(program, args)
+        # Another argument would make another key: it covers only this
+        grant = Grant(key, exact=_approval_key(program, [*args, "x"]) != key)
+    if program != "ssh" and destructive_reason(shlex.join([program, *args])) and not destructive_reason(grant.key):
+        grant = Grant(whole, exact=True, lasting=False, destroys=True)
+    if re.search(r"[*?]", grant.key):
+        grant = grant._replace(lasting=False)
+    if settings:
+        grant = grant._replace(key=f"{_joined(settings)} {grant.key}", lasting=False)
+    return grant
 
 
 def _date_reads(args: list[str]) -> bool:
@@ -229,7 +335,18 @@ def _only_reads(command: str) -> bool:
     return bool(segments)
 
 
-def _ssh_keys(args: list[str], allow: list[str]) -> list[str] | None:
+def _rule_covers(command: str, rule: str, destroys: bool) -> bool:
+    """
+    Whether a saved rule covers a command. One for `git checkout` isn't one for throwing changes away with it
+    (`destroys`), unless it says so: it names that, has a *, or is for all of a host (`ssh HOST`).
+    """
+    if not _matches(command, rule):
+        return False
+    host, _, remote = rule.partition(": ") if rule.startswith("ssh ") else ("", "", rule)
+    return not destroys or "*" in rule or bool(host and not remote) or bool(destructive_reason(remote))
+
+
+def _ssh_grants(args: list[str], allow: list[str]) -> list[Grant] | None:
     """
     The approvals an ssh command still needs, each for its host alone: `ssh HOST: read-only commands` until the
     host is approved, and `ssh HOST: PROGRAM` for a program that isn't read-only. None when only this once can
@@ -241,10 +358,11 @@ def _ssh_keys(args: list[str], allow: list[str]) -> list[str] | None:
         return None
     prefix = f"ssh {host}: "
 
-    def approved(key: str) -> bool:
-        return key in _approved or any(_matches(key, rule) for rule in allow)
+    def approved(grant: Grant) -> bool:
+        return (grant.key in _approved or grant.key in allow
+                or any(_rule_covers(grant.key, rule, grant.destroys) for rule in allow))
 
-    keys: list[str] = []
+    needed: list[Grant] = []
     for tokens in segments:
         program, rest = _program(tokens)
         if program is None:
@@ -252,11 +370,15 @@ def _ssh_keys(args: list[str], allow: list[str]) -> list[str] | None:
         rule = REMOTE_READS.get(program, False)
         if rule is None or (rule is not False and rule(rest)):
             continue
-        key = prefix + _approval_key(program, rest)
-        if not approved(key) and key not in keys:
-            keys.append(key)
-    trusted = approved(prefix + READ_ONLY) or any(k.startswith(prefix) for k in (*_approved, *allow))
-    return keys if keys or trusted else [prefix + READ_ONLY]
+        grant = _grant(tokens)
+        if grant is None:
+            return None
+        grant = grant._replace(key=prefix + grant.key)
+        if not approved(grant) and grant not in needed:
+            needed.append(grant)
+    reads = Grant(prefix + READ_ONLY, exact=True)
+    trusted = approved(reads) or any(k.startswith(prefix) for k in (*_approved, *allow))
+    return needed if needed or trusted else [reads]
 
 
 _HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|(\\?)(\w+))")
@@ -531,19 +653,22 @@ def _segment_safe(tokens: list[str], allow: list[str] | None = None, saved: bool
     """Whether a part of a command runs without asking. Without `saved`, only what does by itself counts."""
     program, args = _program(tokens)
     if program is None:
-        return False
+        # What $(...) prints could be options no one approved
+        grant = _grant(tokens) if saved and not any(SUBSTITUTED in token for token in tokens) else None
+        return grant is not None and grant.key in _approved
     if any(SUBSTITUTED in token for token in tokens[-len(args) - 1:]):
         # Its output could be the program, or options no one approved, so only SAFE_COMMANDS counts
         if SUBSTITUTED in tokens[-len(args) - 1] or program in _OPTIONS_MATTER:
             return False
         rule = SAFE_COMMANDS.get(program, False)
         return rule is None or (rule is not False and bool(rule(args)))
-    if saved and _approval_key(program, args) in _approved:
-        return True
-    if allow and any(_matches(" ".join(tokens), rule) for rule in allow):
-        return True
+    if saved and (_approved or allow) and (grant := _grant(tokens)):
+        if grant.key in _approved or grant.key in (allow or []):
+            return True
+        if any(_rule_covers(" ".join(tokens), rule, grant.destroys) for rule in allow or []):
+            return True
     if program == "ssh":
-        return saved and _ssh_keys(args, allow or []) == []
+        return saved and _ssh_grants(args, allow or []) == []
     rule = SAFE_COMMANDS.get(program, False)
     if rule is False:
         return False
@@ -1029,6 +1154,8 @@ def command_is_safe(command: str, _assigned: frozenset[str] = frozenset(), saved
     """
     if dangerous_reason(command):
         return False
+    if saved and ONLY_THIS + command in _approved:
+        return True
     split = _split(command)
     if split is None:
         return False
@@ -1044,11 +1171,11 @@ def command_is_safe(command: str, _assigned: frozenset[str] = frozenset(), saved
             and all(command_is_safe(part, _assigned, saved) for part in inner))
 
 
-def _unapproved_keys(command: str) -> list[str] | None:
+def _unapproved(command: str) -> list[Grant] | None:
     """
     What "don't ask again" would cover for a command: the program and subcommand of each part of it (between
     &&, ||, ; and |) that isn't allowed already. None when the command can't be split into such parts
-    (redirects, substitution), so only this once can be approved.
+    (redirects, substitution), so only the command as it is can be approved.
     """
     cleaned = _prepare(command)
     if cleaned is None or "`" in cleaned or "$(" in cleaned:
@@ -1057,18 +1184,38 @@ def _unapproved_keys(command: str) -> list[str] | None:
     if not segments:
         return None
     allow = _rules()[0]
-    keys: list[str] = []
+    needed: list[Grant] = []
     for segment in segments:
         if _segment_safe(segment, allow):
             continue
         program, args = _program(segment)
-        if program is None:
-            return None    # a risky environment setting: never approved for good
-        found = [_approval_key(program, args)] if program != "ssh" else _ssh_keys(args, allow)
+        if program == "ssh":
+            found = _ssh_grants(args, allow)
+        else:
+            grant = _grant(segment)
+            found = None if grant is None else [grant]
         if found is None:
             return None
-        keys += [key for key in found if key not in keys]
-    return keys
+        needed += [grant for grant in found if grant not in needed]
+    return needed
+
+
+def _unapproved_keys(command: str) -> list[str] | None:
+    """The keys of what a command still needs approval for (see _unapproved)."""
+    needed = _unapproved(command)
+    return None if needed is None else [grant.key for grant in needed]
+
+
+def _covers_text(needed: list[Grant], saved: bool = False) -> str:
+    """
+    What allowing these covers, as the longer choices say it: `git add`, `git commit` with any arguments. A `saved`
+    rule for a command always covers it with more arguments.
+    """
+    def names(grants: list[Grant]) -> str:
+        return ", ".join(f"`{g.key if len(g.key) <= 80 else g.key[:50] + ' ... ' + g.key[-25:]}`" for g in grants)
+    exact = [g for g in needed if g.exact and (not saved or g.key.endswith(READ_ONLY))]
+    wide = [g for g in needed if g not in exact]
+    return ", ".join([*([f"{names(wide)} with any arguments"] if wide else []), *([names(exact)] if exact else [])])
 
 
 def _where_shown() -> str:
@@ -1155,10 +1302,12 @@ def command_action(command: str, contained: bool = False) -> Action:
     """
     Running a command, for `permit`. The keys to stop asking about name every part of it that needs approval (in
     `git add x && git commit`, after `git add` was allowed, that's `git commit`), so what's saved is what was
-    asked about. Dangerous commands have none: they always need approval, each time.
+    asked about. A command that can't be told apart into parts can be allowed for the session as it is. Dangerous
+    commands have none: they always need approval, each time.
     """
     danger = dangerous_reason(command)
-    keys = [] if danger else (_unapproved_keys(command) or [])
+    needed = [] if danger else _unapproved(command)
+    keys = [grant.key for grant in needed or []]
     named = ", ".join(f"`{k}`" for k in keys)
     destroys = destructive_reason(command)
     if danger:
@@ -1174,7 +1323,11 @@ def command_action(command: str, contained: bool = False) -> Action:
     if danger or destroys:
         details["danger"] = danger or destroys
     return Action(
-        "command", f"Run this command in {where}?\n\n  $ {command}{needs}", command=command, keys=tuple(keys),
+        "command", f"Run this command in {where}?\n\n  $ {command}{needs}", command=command,
+        keys=(ONLY_THIS + command,) if needed is None else tuple(keys),
+        covers="only this exact command" if needed is None else _covers_text(needed),
+        rule_covers=_covers_text(needed or [], saved=True),
+        lasting=needed is not None and all(grant.lasting for grant in needed),
         danger=danger, destructive=destroys, denied=denied_by(command),
         # Split at quotes and commas too, as a Python snippet names files
         secrets=_secrets_in(command) or _secrets_in(command, r"[\s'\"(),=]+"),
