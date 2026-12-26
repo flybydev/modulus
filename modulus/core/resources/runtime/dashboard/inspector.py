@@ -307,6 +307,7 @@ def apply_dashboard_action(chat: DashboardChatProtocol | Any, action: dict[str, 
             with active.lock:
                 idx = item.get("id")
                 if isinstance(idx, int) and 0 <= idx < len(active.running):
+                    chat.tasks.current.show_whole()     # a shell or monitor that's shown would stay
                     active.select(active.running[idx])
         return "agent"
     # Main session (task 1)
@@ -318,8 +319,6 @@ def apply_dashboard_action(chat: DashboardChatProtocol | Any, action: dict[str, 
         if tasks_mgr is not None and app is None:
             tasks_mgr.focus(1)
         chat._selected_task = None
-    active = getattr(chat, "_active_activity", None)
-    if active is not None:
-        with active.lock:
-            active.select(None)
+    if tasks_mgr is not None:
+        tasks_mgr.current.show_whole()
     return "main"

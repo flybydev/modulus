@@ -321,6 +321,21 @@ def test_what_a_background_helper_does_shows_in_its_view_and_not_in_the_whole_re
     assert "wait" not in views["explorer"]
 
 
+def test_the_end_of_a_background_helper_names_it_so_it_isnt_taken_for_the_leads_own():
+    async def check(chat, app, pilot):
+        activity = _start(chat)
+        for who in (_helper("explore", "h3"), _helper("review", "h4")):
+            activity.on_event({"event": "step", **who, "from": ["code"], "background": True})
+        activity.on_event({"event": "tool", **LEAD, "name": "late_lead", "arguments": "{}"})
+        activity.on_event({"event": "step_done", **_helper("review", "h4"), "background": True})
+        activity.on_event({"event": "step_done", **_helper("explore", "h3"), "background": True, "error": "it broke"})
+        await pilot.pause(0.1)
+        after = _shown(app).split("late_lead")[1]
+        assert "⎿  review (h4) answered" in after and "⎿  explore (h3) ✕ it broke" in after
+
+    _in_chat(check)
+
+
 def test_a_helper_the_lead_waits_for_shows_in_the_whole_request_as_before():
     request, views = _views_of(background=False)
     assert "peek" in request and "42 lines" in request

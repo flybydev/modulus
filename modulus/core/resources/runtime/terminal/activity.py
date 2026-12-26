@@ -587,6 +587,9 @@ class Activity:
             summary = [("→ ", "dim"), (", ".join(targets), "bold")]
         else:
             summary = [("answered", DONE)]
+        if state is not None and state.background and not self._quiet:
+            # It comes between the lines of whatever the lead does by then, far from the one that says it started
+            summary.insert(0, (f"{state.name} ({state.helper}) " if state.helper else f"{state.name} ", ""))
         extra = [duration(e.get("elapsed", 0))]
         if state is not None and state.output_tokens:
             extra.append(f"{tokens(state.output_tokens)} tokens")
@@ -736,7 +739,8 @@ class Activity:
         if bar is not None:
             parts.append(bar)
         self._add_background(parts)
-        if state is not None and state.ended is None:
+        # Under a shell or monitor that's shown, the lead's text would read as its output
+        if state is not None and state.ended is None and not self.background_chosen:
             live_text = without_route(state.text) or (state.thinking if self.show_thinking or not state.text else "")
             tail = [line for line in live_text.strip().splitlines() if line.strip()][-LIVE_LINES:]
             if tail:

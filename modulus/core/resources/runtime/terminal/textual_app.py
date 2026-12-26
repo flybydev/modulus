@@ -166,6 +166,11 @@ class _SelectableRichLog(RichLog):
         super().watch_scroll_y(old_value, new_value)
         self.follow_tail = self.max_scroll_y - new_value <= 1
 
+    def on_resize(self, _event: events.Resize) -> None:
+        # Lower or narrower, the same position is further from the last line
+        if self.follow_tail:
+            self.scroll_end(animate=False)
+
     def get_selection(self, selection: Selection) -> tuple[str, str] | None:
         text = "\n".join(line.text for line in self.lines)
         return selection.extract(text), "\n"

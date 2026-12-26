@@ -1911,6 +1911,28 @@ def test_resizing_keeps_one_input_box_and_no_repeated_lines(sizes):
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("scrolled_back", [False, True])
+def test_a_smaller_pane_still_shows_the_end_of_the_transcript_unless_scrolled_back(scrolled_back):
+    """Another pane opened beside the chat makes it lower, then narrower: the last answer must stay in sight."""
+    async def _run():
+        app = ModulusTerminalApp(_make_demo_chat(80, 24))
+        async with app.run_test(size=(80, 24)) as pilot:
+            for i in range(100):
+                app.write_transcript(f"line {i}: an answer long enough to wrap in a narrow pane, ending {i}")
+            await pilot.pause(0.2)
+            log = app.query_one("#transcript")
+            if scrolled_back:
+                log.scroll_to(y=20, animate=False)
+                await pilot.pause(0.1)
+            for size in [(80, 12), (50, 12)]:
+                await pilot.resize_terminal(*size)
+                await pilot.pause(0.2)
+                assert ("ending 99" in _export_screen_text(app)) is not scrolled_back, size
+                assert log.is_vertical_scroll_end is not scrolled_back, size
+
+    asyncio.run(_run())
+
+
 def test_text_in_the_prompt_area_can_be_selected_with_the_mouse_and_copied(monkeypatch):
     """A drag over the prompt selects what it covers (its lines carry offsets), and the copy reaches the system."""
     import subprocess

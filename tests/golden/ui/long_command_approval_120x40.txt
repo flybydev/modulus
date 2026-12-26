@@ -1,9 +1,9 @@
-╭─────────────────────────────────╮
-│ ✻ Code                          │
-│                                 │
 │ deployment code  flows code     │
 │ agents code · claude-sonnet-4-6 │
 │ project /workspace              │
+╰─────────────────────────────────╯
+  /help for commands · ctrl+c pauses a reply · ctrl+d quits
+
 ╭─────────────────────────────────────────────────── Run a command ────────────────────────────────────────────────────╮
 │ in /workspace                                                                                                        │
 │                                                                                                                      │

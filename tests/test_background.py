@@ -22,6 +22,7 @@ import pytest
 from modulus.core.crash import list_crashes
 from modulus.core.resources.background import Background, Shell, background_of, stop_one
 from modulus.core.resources.inbox import TaskInbox, with_inbox
+from modulus.core.resources.runtime.dashboard import apply_dashboard_action
 from modulus.core.resources.runtime.terminal.activity import Activity, background_text
 from modulus.core.resources.runtime.terminal.attach_app import AttachApp
 from modulus.core.resources.runtime.terminal.background_pane import BackgroundPane, Entry, PolledOutput
@@ -738,6 +739,54 @@ def test_down_goes_through_the_agents_the_shells_and_the_monitors_and_back(live_
         assert await _soon(lambda: _chosen(app) == "code")
         assert _transcript(app) == before
         task.activity = None
+
+    _with_keys(scenario)
+
+
+def test_what_the_lead_is_writing_isnt_drawn_under_the_monitor_that_is_shown(live_home):
+    async def scenario(chat, app, pilot) -> None:
+        task = chat.tasks.current
+        task.inbox.schedule_wakeup(60, "check the build")
+        task.status, task.activity = "running", Activity(_TaskConsole(chat, task))
+        lead = {"flow": "coding", "step": "lead", "agent": "code", "type": "agent", "depth": 0}
+        task.activity.on_event({"event": "step", **lead})
+        task.activity.on_event({"event": "delta", **lead, "kind": "text", "text": "half an answer"})
+        assert await _soon(lambda: "half an answer" in _screen(app))
+        await pilot.press("down")
+        assert await _soon(lambda: _chosen(app).startswith("monitor ") and "half an answer" not in _screen(app))
+        assert "code is writing its answer" in _screen(app)
+        await pilot.press("down")
+        assert await _soon(lambda: "half an answer" in _screen(app))
+        task.activity = None
+
+    _with_keys(scenario)
+
+
+def test_opening_an_agent_or_the_session_in_the_dashboard_leaves_the_monitor_that_is_shown(live_home):
+    async def scenario(chat, app, pilot) -> None:
+        task = chat.tasks.current
+        task.inbox.schedule_wakeup(60, "check the build")
+        task.status, task.activity = "running", Activity(_TaskConsole(chat, task))
+        lead = {"flow": "coding", "step": "lead", "agent": "code", "type": "agent", "depth": 0}
+        task.activity.on_event({"event": "step", **lead})
+        task.activity.on_event({"event": "step", **lead, "step": "explore", "agent": "explore", "depth": 1, "helper": "h1",
+                                "from": ["code"]})
+        for row, chosen in ((1, "2: explore"), (0, "code")):
+            for _ in range(3):
+                if task.picked is None:
+                    await pilot.press("down")
+                    await pilot.pause(0.05)
+            assert await _soon(lambda: _chosen(app).startswith("monitor "))
+            app.open_dashboard()
+            await pilot.pause(0.1)
+            await pilot.press(*["down"] * row, "enter")
+            assert await _soon(lambda want=chosen: _chosen(app) == want), chosen
+            assert "watches: check the build" not in _transcript(app)
+        task.activity = None
+        await pilot.press("down")
+        assert await _soon(lambda: task.picked is not None)
+        apply_dashboard_action(chat, {"action": "open", "item": {"kind": "main"}})
+        assert await _soon(lambda: REQUEST in _transcript(app)) and _chosen(app) == ""
 
     _with_keys(scenario)
 
