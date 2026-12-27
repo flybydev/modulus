@@ -13,14 +13,14 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, NamedTuple
 
 from code_tools import rewind
 from code_tools.diagnostics import tells_errors
-from code_tools.git_flow import _full_suite, test_command
+from code_tools.git_flow import _full_suite, _processes_of, _share, test_command
 from code_tools.permissions import (
     ONLY_THIS,
     Action,
@@ -55,7 +55,7 @@ from code_tools.state import (
     with_coauthor,
     workspace,
 )
-from modulus.core.machine_lock import MachineLock
+from modulus.core.machine_lock import FULL_TEST_RUN, MachineLock
 from modulus.core.resources.tool import function
 from modulus.core.worktree import in_read_only_checkout
 
@@ -2038,6 +2038,8 @@ CHECK_SCRIPT = "check.sh"
 # pytest options that keep it from running the whole suite: they pick tests, or run none
 _PYTEST_PARTIAL = {"--lf", "--last-failed", "--sw", "--stepwise", "--co", "--collect-only", "--version", "-V", "--help",
                    "-h", "--fixtures", "--markers"}
+# Those of them that run none
+_PYTEST_NO_TESTS = _PYTEST_PARTIAL - {"--lf", "--last-failed", "--sw", "--stepwise"}
 # pytest options whose value can be a path that isn't a test to run
 _PYTEST_PATH_OPTIONS = {"--ignore", "--deselect", "--rootdir", "--confcutdir", "--junitxml", "--junit-xml", "-c",
                         "--basetemp"}
@@ -2079,15 +2081,41 @@ def _runs_full_suite(command: str) -> bool:
         script = next((a for a in args if not a.startswith("-")), "") if program in SHELLS else program
         if os.path.basename(script) == CHECK_SCRIPT:
             return True
-        at = 0 if program == "pytest" else next((i for i, a in enumerate(args, 1) if a == "pytest"), None)
-        if at is not None:
-            # `python -m pytest`, `uv run pytest`; not `grep pytest`
-            if (at == 0 or args[:1] == ["run"] or (program.startswith("python") and args[at - 2:at - 1] == ["-m"])) \
-                    and _whole_pytest(args[at:]):
+        given = _pytest_arguments(program, args)
+        if given is not None:
+            if _whole_pytest(given):
                 return True
         elif suite_words and [program, *(a for a in args if not a.startswith("-"))] == suite_words:
             return True
     return False
+
+
+def _pytest_arguments(program: str, args: list[str]) -> list[str] | None:
+    """What pytest gets from a command that runs it (`pytest`, `python -m pytest`, `uv run pytest`; not `grep pytest`)."""
+    if program == "pytest":
+        return args
+    at = next((i for i, a in enumerate(args, 1) if a == "pytest"), None)
+    if at is None or not (args[0] == "run" or (program.startswith("python") and args[at - 2:at - 1] == ["-m"])):
+        return None
+    return args[at:]
+
+
+def _processes_of_some_tests(command: str) -> int:
+    """How many processes the pytest runs in a command use at most, 0 when it runs none here."""
+    most = 0
+    for (program, *args), host in _inner_commands(command):
+        given = _pytest_arguments(program, args) if host is None else None
+        if given is not None and not _PYTEST_NO_TESTS & set(given):
+            most = max(most, _processes_of(shlex.join(["pytest", *given])))
+    return most
+
+
+def _turn(command: str) -> AbstractContextManager[MachineLock | None]:
+    """What a command waits for before it runs: the full test run's turn, cores for a run of some tests, or nothing."""
+    if _runs_full_suite(command):
+        return _full_suite()
+    processes = _processes_of_some_tests(command)
+    return _share(processes, fixed=True) if processes else nullcontext()
 
 
 @function("Run a shell command in the workspace (bash), e.g. `git diff`, `python -m pytest tests/test_x.py -q`. "
@@ -2146,8 +2174,8 @@ def run_command(command: Annotated[str, "The command line"],
         if refused:
             raise ValueError(refused)
     command = with_coauthor(command)
-    # A whole test suite takes its turn on this machine first: the wait isn't part of the command's own time
-    with _full_suite() if not read_only and _runs_full_suite(command) else nullcontext() as suite:
+    # Tests take their turn or their cores on this machine first: the wait isn't part of the command's own time
+    with nullcontext() if read_only else _turn(command) as suite:
         if background:
             return _start_background(command, notify=notify, notify_on=compiled_pattern, notify_cooldown=cooldown,
                                      suite=suite)
@@ -2155,7 +2183,7 @@ def run_command(command: Annotated[str, "The command line"],
 
 
 def _run_to_the_end(command: str, seconds: int, read_only: bool, suite: MachineLock | None) -> str:
-    """Run a command and return its output, or leave it in the background when it goes quiet (with its `suite` turn)."""
+    """Run a command and return its output, or leave it in the background when it goes quiet (with its `suite`: _turn)."""
     # Nothing it does needs undoing, and what the person saves meanwhile isn't this request's
     scanned = None if read_only else rewind.before_command()
     try:
@@ -2494,7 +2522,7 @@ def _keep_in_background(command: str, running: StillRunning, suite: MachineLock 
     _processes[pid] = {"process": running.process, "output": running.output, "read": len(running.output),
                        "size": 0, "dropped": 0, "command": command, "started": time.time() - running.elapsed,
                        "stop_watchers": None, "reader": running.reader,
-                       "suite_in": workspace() if suite is not None else None}
+                       "suite_in": workspace() if suite is not None and suite.name == FULL_TEST_RUN else None}
     _show_shell(pid, _processes[pid])
     return pid
 
@@ -2616,7 +2644,7 @@ def _start_background(
             meta["log"] = log_path.as_posix()
     entry = {"process": process, "output": [], "size": 0, "read": 0, "dropped": 0, "command": command,
              "started": time.time(), "stop_watchers": _stop_watchers, "log": log_path.as_posix(),
-             "suite_in": workspace() if suite is not None else None}
+             "suite_in": workspace() if suite is not None and suite.name == FULL_TEST_RUN else None}
 
     def ended() -> str:
         """Why the output ended: the command exited, or it closed its output and goes on."""

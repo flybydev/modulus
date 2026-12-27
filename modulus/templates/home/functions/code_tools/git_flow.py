@@ -407,23 +407,33 @@ PYTEST_SUMMARY = re.compile(r"^=*\s*(.*\d+ (?:passed|failed|error|errors|skipped
 # A test's own line in pytest's verbose output: "tests/test_a.py::test_x PASSED [ 10%]", or from an xdist worker
 # "[gw0] [ 10%] PASSED tests/test_a.py::test_x"
 PYTEST_VERBOSE = " --verbosity=1"
+# pytest-xdist's number of processes in a command: -n 4, -n4, -n auto, --numprocesses=4
+PYTEST_PROCESSES = re.compile(r"(?:^|\s)(?:-n|--numprocesses)[\s=]*(\d+|auto|logical)\b")
 _OUTCOME = r"(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)"
 PYTEST_FINISHED = re.compile(rf"^(\S+::\S+).*? {_OUTCOME}\b", re.MULTILINE)
 PYTEST_WORKER_FINISHED = re.compile(rf"^\[gw\d+\] \[ *\d+%\] {_OUTCOME} (\S+::\S+)", re.MULTILINE)
 
 
-def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False, limit: float | None = None) -> dict:
+def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False, limit: float | None = None,
+                         parallel: bool = False, settles: bool = False) -> dict:
     """
     Run a targeted test command or reuse the cached result for this exact tree state. Past `limit` seconds it's
-    stopped, and the result is what finished (see _run_tests_in).
+    stopped, and the result is what finished (see _run_tests_in). With `parallel` it runs on as many of RELATED_WORKERS
+    cores as are free on the machine. With `settles`, passing saves a run of the whole suite: on fewer cores it gets
+    more time, so that a busy machine doesn't add full runs.
     """
     root = workspace()
     key = (root, state, cmd)
     if state and key in _targeted_results:
         return _targeted_results[key]
-    result = _run_tests_in(root, cmd, limit=limit, so_far=True) if limit else _run_tests_in(root, cmd)
-    if drop_flaky:
-        result = _drop_flaky(result)
+    wanted = _workers(RELATED_WORKERS) if parallel else _processes_of(cmd)
+    with _share(wanted, fixed=not parallel) as share:
+        run_cmd = f"{cmd} -n {share.cores}" if parallel and share.cores > 1 else cmd
+        if limit and parallel and settles:
+            limit *= min(wanted / share.cores, RELATED_PATIENCE)
+        result = _run_tests_in(root, run_cmd, limit=limit, so_far=True) if limit else _run_tests_in(root, run_cmd)
+        if drop_flaky:
+            result = _drop_flaky(result)
     if state:
         _targeted_results[key] = result
     return result
@@ -454,7 +464,7 @@ def _full_suite() -> machine_lock.MachineLock:
     """
     This machine's turn to run a whole test suite: one at a time across every Modulus session, since each takes
     every core and two at once make both slow and their timing-dependent tests fail. Waits for it, outside every
-    time limit, saying so. Runs of a few tests don't take it.
+    time limit, saying so. Runs of a few tests take a share of the cores instead (see _share).
     """
     from modulus.core.resources.agent import running_agent
 
@@ -465,8 +475,45 @@ def _full_suite() -> machine_lock.MachineLock:
                 raise ValueError(f"a full test run is already going in the background as {pid}: read_process(\"{pid}\", "
                                  f"wait=60) follows it, stop_process(\"{pid}\") stops it")
     report = _progress()
-    return machine_lock.hold(machine_lock.FULL_TEST_RUN, stopped=_stopping(),
-                             on_wait=lambda: report(WAITING_FOR_SUITE) if report is not None else None)
+    try:
+        return machine_lock.hold(machine_lock.FULL_TEST_RUN, stopped=_stopping(),
+                                 on_wait=lambda: report(WAITING_FOR_SUITE) if report is not None else None)
+    except OSError as e:
+        if report is not None:
+            report(f"not taking turns with other full test runs: {e}")
+        return machine_lock.MachineLock(name=machine_lock.FULL_TEST_RUN, cores=machine_lock.cores())
+
+
+def _processes_of(command: str) -> int:
+    """
+    How many processes a test command runs at once: what pytest's own -n says, else one. For another runner there's no
+    telling, and most use every core.
+    """
+    if "pytest" not in command:
+        return machine_lock.cores()
+    said = PYTEST_PROCESSES.findall(command)
+    if not said:
+        return 1
+    return max(1, int(said[-1])) if said[-1].isdigit() else machine_lock.cores()
+
+
+def _workers(most: int) -> int:
+    """How many cores a run of some tests asks for: up to `most`, leaving one of the machine's for others."""
+    return max(1, min(most, machine_lock.cores() - 1))
+
+
+def _share(wanted: int, fixed: bool = False) -> machine_lock.MachineLock:
+    """
+    Cores for a run of some tests, out of the ones every test run on this machine shares (see machine_lock.share). A
+    `fixed` run uses `wanted` processes whatever it gets, so it waits for that many.
+    """
+    report = _progress()
+
+    def waiting(for_full: bool) -> None:
+        if report is not None:
+            report("waiting for free cores, " + ("beside a full test run" if for_full else "which other tests are using")
+                   + f" (at most {machine_lock.SHARE_WAIT:g}s)")
+    return machine_lock.share(wanted, least=wanted if fixed else 1, stopped=_stopping(), on_wait=waiting)
 
 
 def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = None) -> dict:
@@ -681,8 +728,15 @@ def _run_tests_in(folder: Path, command: str, label: str | None = None, limit: f
                   so_far: bool = False) -> dict:
     """
     Run a test command in a folder, for at most `limit` seconds. With `so_far`, a verbose pytest run stopped at its limit
-    gives the tests that finished: "cut" in the result, which is never ok, since the others didn't run.
+    gives the tests that finished: "cut" in the result, which is never ok, since the others didn't run. Takes the cores
+    the command uses first, unless the caller did (_share, _full_suite); that wait isn't in the limit.
     """
+    with _share(_processes_of(command), fixed=True):
+        return _run_tests_now(folder, command, label, limit, so_far)
+
+
+def _run_tests_now(folder: Path, command: str, label: str | None, limit: float, so_far: bool) -> dict:
+    """_run_tests_in, once it has its cores."""
     report = _progress()
     if report is not None:
         report(f"running the tests: {command}" + (label if label is not None else (
@@ -1442,13 +1496,15 @@ def _review_diff(diff_command: str, new_files: list[str]) -> str:
 
 
 # A change's related tests when the merge can run the whole suite: more than RELATED_SERIAL files or
-# RELATED_SERIAL_TESTS test functions of them run on RELATED_WORKERS cores (where the project has pytest-xdist), not on
-# all of them as a whole suite does, since they don't wait their turn on the machine. They stop after RELATED_TIMEOUT
-# seconds with what they found so far: a first look that takes that long isn't worth more, and the merge's run decides
+# RELATED_SERIAL_TESTS test functions of them run on up to RELATED_WORKERS cores (where the project has pytest-xdist),
+# fewer when the machine's are taken (see _share). They stop after RELATED_TIMEOUT seconds with what they found so far: a
+# first look that takes that long isn't worth more, and the merge's run decides. Tests that can settle the change get
+# more time on fewer cores, up to RELATED_PATIENCE times as much: cut short, they would cost a run of the whole suite
 RELATED_SERIAL = 3
 RELATED_SERIAL_TESTS = 50
 RELATED_WORKERS = 4
 RELATED_TIMEOUT = 120
+RELATED_PATIENCE = 3
 # Related tests that can't settle the change are only a first look, before a run that repeats them: at most this share
 # of the suite's test functions, or this many where that's more (see _first_look)
 FIRST_LOOK_SHARE = 0.1
@@ -1517,14 +1573,15 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
             left_out = f"; {more}{len(files) - len(picked)} more test file(s) the change can affect weren't run"
         files = picked
     quick_cmd = f"{command} {' '.join(shlex.quote(f) for f in files)}"
+    parallel = False
     if at_merge:
         # Verbose, so that a run stopped at its limit has named the tests that finished
         quick_cmd += PYTEST_VERBOSE
         many = len(files) > RELATED_SERIAL or sum(counts.get(name, 0) for name in files) > RELATED_SERIAL_TESTS
-        if many and _parallel(command):
-            quick_cmd += f" -n {RELATED_WORKERS}"
+        parallel = many and bool(_parallel(command))
     # A copy: the summary is added to below
-    quick = {**_cached_targeted_run(quick_cmd, state, drop_flaky=True, limit=RELATED_TIMEOUT if at_merge else None)}
+    quick = {**_cached_targeted_run(quick_cmd, state, drop_flaky=True, limit=RELATED_TIMEOUT if at_merge else None,
+                                    parallel=parallel, settles=trusted)}
     which = f"the changed modules' tests: {', '.join(files)}{left_out}"
     if quick["ok"]:
         if not trusted and at_merge:
@@ -1865,8 +1922,16 @@ RERUN_RUNS = 12
 def _failing_again(folder: Path, tests: str, names: list[str], label: str) -> tuple[set[str], set[str], str]:
     """
     Run only these pytest tests in `folder`: those that fail, those it can't tell about (they don't exist there, or
-    they couldn't run), and the output. A run of a few tests, so it doesn't wait for the full suite's turn.
+    they couldn't run), and the output. A run of a few tests, so it doesn't wait for the full suite's turn, and takes a
+    share of the cores once for all its runs.
     """
+    parallel = len(names) > 1 and bool(_parallel(tests))
+    with _share(_workers(len(names)) if parallel else _processes_of(tests), fixed=not parallel) as share:
+        return _fail_again_on(folder, tests + (f" -n {share.cores}" if parallel and share.cores > 1 else ""), names, label)
+
+
+def _fail_again_on(folder: Path, tests: str, names: list[str], label: str) -> tuple[set[str], set[str], str]:
+    """_failing_again, with the command for the cores it has."""
     # A parameter with a space in it is cut off in pytest's summary: run the test with all its parameters instead
     picked = {n: n if "[" not in n or n.endswith("]") else n.split("[")[0] for n in names}
     failing: set[str] = set()
@@ -1879,7 +1944,7 @@ def _failing_again(folder: Path, tests: str, names: list[str], label: str) -> tu
             unknown.update(some)
             continue
         chosen = " ".join(shlex.quote(n) for n in dict.fromkeys(picked[n] for n in some))
-        result = _run_tests_in(folder, f"{tests}{_parallel(tests)} {chosen}", label)
+        result = _run_tests_in(folder, f"{tests} {chosen}", label)
         outputs.append(result["output"])
         failed = [n for n in some if n in result["failing"]]
         if result["ok"] or (result["code"] == 1 and result["failing"] and not result.get("stopped_early")):

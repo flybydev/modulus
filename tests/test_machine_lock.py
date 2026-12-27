@@ -406,6 +406,261 @@ def test_a_holder_renews_while_it_runs(monkeypatch):
     assert holder() is None
 
 
+# ----------------------------
+# Cores for runs of some tests
+# ----------------------------
+
+@pytest.fixture
+def ten_cores(monkeypatch):
+    monkeypatch.setattr(machine_lock, "cores", lambda: 10)
+    monkeypatch.setattr(machine_lock, "SHARE_WAIT", 600)     # a test that waits for it to pass fails instead
+
+
+def taken():
+    """The cores that test runs hold now."""
+    store = machine_lock.machine_store()
+    return [n for n in range(machine_lock.cores()) if leases.holder(store, f"test-core-{n}")]
+
+
+def shares(*wanted, **options):
+    """What sessions that ask one after another get, each keeping it."""
+    got = [machine_lock.share(n, **options) for n in wanted]
+    sizes = [share.cores for share in got]
+    for share in got:
+        share.release()
+    return sizes
+
+
+def test_runs_of_some_tests_share_the_cores_and_get_few_beside_a_full_run(ten_cores):
+    assert shares(4) == [4]
+    assert shares(4, 4, 4) == [4, 4, 2]
+    with machine_lock.hold(NAME):
+        got: list = []
+        thread, _ = in_thread(lambda: got.extend(shares(4, 4)))       # other sessions: not inside this run
+        thread.join(30)
+        assert got == [2, 1]
+    assert taken() == [] and shares(10) == [10]
+
+
+@pytest.mark.parametrize("count, one, beside", [(1, 1, 1), (2, 1, 1), (4, 3, 1), (64, 4, 4)])
+def test_small_and_large_machines(repo, monkeypatch, count, one, beside):
+    from code_tools import git_flow
+
+    monkeypatch.setattr(machine_lock, "cores", lambda: count)
+    assert git_flow._workers(git_flow.RELATED_WORKERS) == one and shares(one) == [one]
+    full = machine_lock.hold(NAME)
+    assert shares(one) == [beside]
+    full.release()
+
+
+def test_a_run_that_finds_no_core_free_waits_a_while_and_then_goes_on(ten_cores, monkeypatch):
+    monkeypatch.setattr(machine_lock, "SHARE_WAIT", 0.1)
+    full, waits = machine_lock.hold(NAME), []
+    beside = [machine_lock.share(4, on_wait=waits.append) for _ in range(4)]
+    assert [share.cores for share in beside] == [2, 1, 1, 1] and waits == [True, True]
+    full.release()
+    for share in beside:
+        share.release()
+    assert taken() == []
+
+
+def test_a_run_with_its_own_number_of_processes_waits_beside_a_full_run_and_then_goes_on(ten_cores, monkeypatch):
+    monkeypatch.setattr(machine_lock, "SHARE_WAIT", 0.1)
+    full, waits = machine_lock.hold(NAME), []
+    # It would use 4 whatever it gets, and only 2 are to be had
+    beside = machine_lock.share(4, least=4, on_wait=waits.append)
+    assert waits == [True] and beside.cores == 2
+    beside.release()
+    full.release()
+    assert taken() == []
+
+
+def test_a_command_with_its_own_number_of_processes_says_that_it_waits_beside_a_full_run(repo, said, ten_cores,
+                                                                                         monkeypatch):
+    from code_tools import shell
+    monkeypatch.setattr(machine_lock, "SHARE_WAIT", 0.1)
+    full = machine_lock.hold(NAME)
+    with shell._turn("pytest -n auto tests/test_calc.py"):
+        assert any("waiting for free cores, beside a full test run" in line for line in said)
+    full.release()
+
+
+def test_a_full_run_that_waits_its_turn_is_seen_until_it_has_it(ten_cores):
+    store, first = machine_lock.machine_store(), machine_lock.hold(NAME)
+    thread, second = in_thread(lambda: machine_lock.hold(NAME))
+    until(lambda: leases.holder(store, f"{NAME}-next"))
+    # Even if the one before it has just ended
+    store.delete(f"leases/{NAME}.json")
+    first.release()
+    assert shares(4) == [2]
+    thread.join(30)
+    until(lambda: leases.holder(store, f"{NAME}-next") is None)
+    second[0].release()
+    assert shares(4) == [4]
+
+
+def test_a_dead_sessions_cores_come_back_at_once(ten_cores):
+    gone = subprocess.Popen([sys.executable, "-c", ""])
+    gone.wait()
+    owner = f"{socket.gethostname()}:{gone.pid}:x"
+    for name in [NAME, f"{NAME}-next", *(f"test-core-{n}" for n in range(10))]:
+        assert leases.acquire(machine_lock.machine_store(), name, owner, ttl=3600)
+    waits: list = []
+    assert shares(4, on_wait=waits.append) == [4] and waits == []
+
+
+def test_a_test_run_inside_another_uses_its_cores_and_never_waits(ten_cores):
+    everything = machine_lock.share(10)
+    with everything:
+        assert shares(4, 1) == [4, 1] and len(taken()) == 10
+        # A process below it, as a test that runs the flow
+        ran = subprocess.run([sys.executable, "-c", "from modulus.core import machine_lock\n"
+                              "machine_lock.cores, machine_lock.SHARE_WAIT = lambda: 10, 600\n"
+                              "print(machine_lock.share(4, least=4).cores)"], capture_output=True, text=True, timeout=60)
+        assert ran.stdout.strip() == "1", ran.stderr
+    assert taken() == []
+    with machine_lock.hold(NAME):
+        assert shares(4) == [4] and taken() == []
+
+
+def test_a_wait_for_cores_ends_with_the_request_and_stops_the_clocks(ten_cores):
+    from modulus.core.resources.human import PausableClock, pause_on_ask
+
+    clock, stop, waits = PausableClock(), threading.Event(), []
+
+    def wait():
+        with pause_on_ask(clock):
+            machine_lock.share(4, on_wait=waits.append, stopped=stop.is_set)
+    everything = machine_lock.share(10)
+    thread, result = in_thread(wait)
+    until(lambda: clock.waited > 0.1)
+    assert waits == [False] and thread.is_alive()
+    stop.set()
+    thread.join(30)
+    assert isinstance(result[0], Stopped)
+    everything.release()
+    assert taken() == []
+
+
+def test_a_run_with_its_own_number_of_processes_waits_for_as_many_cores(ten_cores):
+    first, second = machine_lock.share(4), machine_lock.share(4)
+    waits: list = []
+    thread, got = in_thread(lambda: machine_lock.share(4, least=4, on_wait=waits.append))
+    until(lambda: waits)
+    until(lambda: len(taken()) == 8)        # what it can't use yet, others can
+    assert thread.is_alive()
+    first.release()
+    thread.join(30)
+    assert got[0].cores == 4
+    second.release()
+    got[0].release()
+
+
+def test_without_the_shared_state_tests_run_as_if_alone(repo, said, tmp_path, monkeypatch, ten_cores):
+    from code_tools import git_flow
+
+    (tmp_path / "not-a-folder").write_text("")
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "not-a-folder"))
+    monkeypatch.setattr(git_flow, "run_process", lambda command, *args, **kwargs: (0, "1 passed"))
+    assert machine_lock.share(4).cores == 4
+    assert "1 passed" in code("run_tests")(paths=["tests/test_calc.py"])
+    assert "1 passed" in code("run_tests")()
+    assert any("not taking turns" in line for line in said)
+
+
+def test_the_checks_related_run_uses_the_cores_it_gets_and_more_time_when_that_saves_a_full_run(repo, said, monkeypatch,
+                                                                                               ten_cores):
+    from code_tools import git_flow
+
+    runs: list = []
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None, limit=0, so_far=False:
+                        runs.append((command, limit, len(taken()))) or {"command": command, **PASSED})
+
+    def run(settles):
+        git_flow._cached_targeted_run("pytest a", "", limit=120, parallel=True, settles=settles)
+        return runs[-1]
+    assert run(True) == run(False) == ("pytest a -n 4", 120, 4)
+    full = machine_lock.hold(NAME)
+    assert run(False) == ("pytest a -n 2", 120, 2) and run(True) == ("pytest a -n 2", 240, 2)
+    other = machine_lock.share(2)
+    assert run(True) == ("pytest a", 360, 3)
+    other.release()
+    full.release()
+    assert taken() == []
+
+
+def test_the_agents_own_runs_of_some_tests_take_a_core(repo, said, monkeypatch, ten_cores):
+    from code_tools import git_flow, shell
+
+    code("baseline")("fix add", SimpleNamespace(outputs={}, step="baseline"))
+    (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
+    during: list = []
+
+    def run(command, *args, **kwargs):
+        during.append(len(taken()))
+        return 0, "1 passed"
+    monkeypatch.setattr(git_flow, "run_process", run)
+    monkeypatch.setattr(shell, "run_process", run)
+    code("run_tests")(changed=True)
+    code("run_tests")(paths=["tests/test_calc.py"], before_change=True)
+    code("run_command")("pytest -q tests/test_calc.py")
+    code("run_command")("pytest -q -n 3 tests/test_calc.py")
+    assert during == [1, 1, 1, 3] and taken() == []
+    # And say what they wait for
+    everything = machine_lock.share(10)
+    thread, _ = in_thread(lambda: code("run_command")("pytest -q tests/test_calc.py"))
+    until(lambda: any(line.startswith("waiting for free cores, which other tests are using") for line in said))
+    assert len(during) == 4
+    everything.release()
+    thread.join(30)
+    assert during[4:] == [1]
+
+
+@pytest.mark.parametrize("command, processes", [
+    ("pytest tests/a.py", 1), ("python -m pytest -q -n 4 tests/a.py", 4), ("uv run pytest -n4 a.py", 4),
+    ("pytest --numprocesses=3 a.py", 3), ("pytest -n auto a.py", 10), ("pytest -n 0 a.py", 1),
+    ("pytest a.py && pytest -n 2 b.py", 2), ("pytest --co -q a.py", 0), ("pytest --version", 0),
+    ("grep -rn pytest .", 0), ("ssh box pytest a.py", 0), ("ls", 0),
+])
+def test_how_many_cores_a_command_counts_for(repo, ten_cores, command, processes):
+    from code_tools import git_flow, shell
+
+    assert shell._processes_of_some_tests(command) == processes
+    assert git_flow._processes_of("go test ./parser") == 10         # there's no telling
+
+
+def test_some_tests_in_the_background_keep_their_core_until_they_exit(repo, said, monkeypatch, ten_cores):
+    from code_tools import shell
+
+    from modulus.core.resources import agent as agents
+    monkeypatch.setattr(shell, "command_is_safe", lambda command: True)
+    (repo / "tests/test_long.py").write_text("import time\n\n\ndef test_long():\n    time.sleep(600)\n")
+    pid = code("run_command")(f"{sys.executable} -m pytest tests/test_long.py", background=True).split()[1]
+    assert len(taken()) == 1
+    # It isn't a full run, so the agent can start one
+    with monkeypatch.context() as inside:
+        inside.setattr(agents, "running_agent", lambda: SimpleNamespace(cancel=None))
+        shell._full_suite().release()
+    code("stop_process")(pid)
+    until(lambda: taken() == [])
+
+
+def test_reruns_of_failing_tests_share_the_cores(repo, said, monkeypatch, ten_cores):
+    from code_tools import git_flow
+
+    runs: list = []
+    monkeypatch.setattr(git_flow, "_parallel", lambda command: " -n auto")
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None:
+                        runs.append((command, len(taken()))) or {"command": command, **PASSED})
+    git_flow._failing_again(repo, "pytest", ["a.py::one"], "")
+    git_flow._failing_again(repo, "pytest", [f"a.py::t{n}" for n in range(30)], "")
+    assert runs[0] == ("pytest a.py::one", 1) and runs[1][0].startswith("pytest -n 9 ") and runs[1][1] == 9
+    # Inside the full run they belong to, they take no more
+    with git_flow._full_suite():
+        git_flow._failing_again(repo, "pytest", ["a.py::one", "a.py::two"], "")
+    assert runs[2] == ("pytest -n 2 a.py::one a.py::two", 0)
+
+
 def test_a_full_run_in_the_background_keeps_its_turn_until_it_exits(repo, said, monkeypatch):
     from code_tools import shell
 
