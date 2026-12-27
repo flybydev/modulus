@@ -308,10 +308,10 @@ def _rel(path: Path) -> str:
     return path.relative_to(workspace()).as_posix() or "."
 
 
-def _run(args: list[str], timeout: float = 30) -> tuple[int, str]:
+def _run(args: list[str], timeout: float = 30, env: dict[str, str] | None = None) -> tuple[int, str]:
     try:
         done = subprocess.run(args, cwd=workspace(), capture_output=True, text=True, errors="replace", timeout=timeout,
-                              env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat"})
+                              env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", **(env or {})})
         return done.returncode, done.stdout + done.stderr
     except (OSError, subprocess.TimeoutExpired) as e:
         return 1, str(e)

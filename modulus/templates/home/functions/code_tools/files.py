@@ -5,6 +5,8 @@
 import os
 import re
 import shutil
+import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
@@ -107,9 +109,10 @@ def _did_you_mean(path: str) -> str:
 def _files() -> list[str]:
     """Every file in the workspace, git's ignored files left out, relative paths."""
     if _is_git():
-        code, out = _run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], 60)
+        # Without -z git writes a name with other letters than ASCII in quotes and escapes
+        code, out = _run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], 60)
         if code == 0:
-            return sorted({line for line in out.splitlines() if line and (workspace() / line).is_file()})
+            return sorted({name for name in out.split("\0") if name and (workspace() / name).is_file()})
     found = []
     root = workspace()
     for current, dirs, files in os.walk(root):
@@ -121,19 +124,27 @@ def _files() -> list[str]:
 
 
 def _walked(folder: Path) -> bool:
-    """Whether git doesn't list a folder's files: it's outside the workspace, or was named though git ignores it."""
+    """
+    Whether git doesn't list a folder's files: it's outside the workspace, in a repository of its own there (a submodule,
+    a clone), or was named though git ignores it.
+    """
     root = workspace()
-    return _outside(folder) or (folder != root and folder.is_dir() and git_ignores(folder, root))
+    if _outside(folder):
+        return True
+    if folder == root or not folder.is_dir():
+        return False
+    inside = [folder, *folder.parents]
+    return any((f / ".git").exists() for f in inside[:inside.index(root)]) or git_ignores(folder, root)
 
 
 def _files_under(base: Path, everything: bool = False) -> list[Path]:
     """
     The files under a folder git doesn't list, no links out of it. Hidden, dependency and cache folders are left out,
-    unless `everything` in it is wanted.
+    unless `everything` in it (but git's own folder) is wanted.
     """
     found: list[Path] = []
     for current, dirs, files in os.walk(base):
-        dirs[:] = sorted(d for d in dirs if everything or (d not in SKIP_DIRS and not d.startswith(".")))
+        dirs[:] = sorted(d for d in dirs if d != ".git" and (everything or (d not in SKIP_DIRS and not d.startswith("."))))
         for name in sorted(files):
             file = Path(current) / name
             if file.is_file() and base in file.resolve().parents:
@@ -143,22 +154,50 @@ def _files_under(base: Path, everything: bool = False) -> list[Path]:
     return found
 
 
+def _globs(pattern: str) -> list[str]:
+    """A glob with braces, like *.{ts,tsx}, as the globs without them that it stands for."""
+    braces = re.search(r"\{([^{}]*,[^{}]*)\}", pattern)
+    if braces is None:
+        return [pattern]
+    return [glob for part in braces[1].split(",")
+            for glob in _globs(pattern[:braces.start()] + part + pattern[braces.end():])]
+
+
+_GLOB_SET = re.compile(r"\[([!^]?)([^\]/]+)\]")
+
+
 def _glob_regex(pattern: str) -> "re.Pattern":
-    """A glob as a regex over relative paths: ** any folders (or none), * and ? within one name."""
-    out, i = "", 0
-    while i < len(pattern):
-        if pattern.startswith("**/", i):
-            out, i = out + "(?:.*/)?", i + 3
-        elif pattern.startswith("**", i):
-            out, i = out + ".*", i + 2
-        elif pattern[i] == "*":
-            out, i = out + "[^/]*", i + 1
-        elif pattern[i] == "?":
-            out, i = out + "[^/]", i + 1
-        else:
-            out, i = out + re.escape(pattern[i]), i + 1
-    # A bare name or *.py matches at any depth, like most people expect
-    return re.compile(out if "/" in pattern else "(?:.*/)?" + out)
+    """
+    A glob as a regex over relative paths: ** any folders (or none), * and ? within one name, [ab] one of these letters
+    (or the text itself: a folder may be called [id]), {a,b} one of these.
+    """
+    def one(glob: str) -> str:
+        # A bare name or *.py matches at any depth, like most people expect
+        out = "" if "/" in glob else "(?:.*/)?"
+        glob, i = glob.removeprefix(".").lstrip("/") if glob.startswith(("./", "/")) else glob, 0
+        glob += "**" if glob.endswith("/") else ""
+        while i < len(glob):
+            if glob.startswith("**/", i):
+                out, i = out + "(?:.*/)?", i + 3
+            elif glob.startswith("**", i):
+                out, i = out + ".*", i + 2
+            elif glob[i] == "*":
+                out, i = out + "[^/]*", i + 1
+            elif glob[i] == "?":
+                out, i = out + "[^/]", i + 1
+            elif letters := _GLOB_SET.match(glob, i):
+                inside = re.sub(r"([\\\[&~|^])", r"\\\1", letters[2])
+                one_of, itself = f"[{'^/' if letters[1] else ''}{inside}]", re.escape(letters[0])
+                try:
+                    re.compile(one_of)
+                    out += f"(?:{one_of}|{itself})"
+                except re.error:    # [user-id]: r-i is no range
+                    out += itself
+                i = letters.end()
+            else:
+                out, i = out + re.escape(glob[i]), i + 1
+        return out
+    return re.compile("|".join(f"(?:{one(glob)})" for glob in _globs(pattern)))
 
 
 @function("Find files in the workspace by a glob pattern, like **/*.py or src/**/test_*.py. Files git ignores "
@@ -180,18 +219,19 @@ def list_files(pattern: Annotated[str, "Glob pattern; ** matches any folders"] =
     return "\n".join(shown) + more
 
 
-@function("Search the workspace's files for a regular expression (ripgrep): for text, or a name you don't know (one you "
-          "know: definition, and references for its uses). output_mode \"files\" lists only the "
+@function("Search the workspace's files, line by line, for a regular expression (Python's): for text, or a name you "
+          "don't know (one you know: definition, and references for its uses). output_mode \"files\" lists only the "
           "files that match (cheapest, to find where something is), \"count\" how many matches each has, and "
           "\"content\" (the default) each matching line as path:line: text.", read_only=True)
 @diagnostics.tells_errors
 def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|class Agent"],
            path: Annotated[str, f"Folder or file to search, {FOLDER}"] = ".",
-           glob: Annotated[str, "Only files matching this glob, e.g. *.py"] = "",
+           glob: Annotated[str, "Only files matching this glob, e.g. *.py, *.{ts,tsx} or, from path, cli/**/*.py"] = "",
            ignore_case: Annotated[bool, "Match regardless of case"] = False,
            context: Annotated[int, "Lines to show before and after each match (content mode)"] = 0,
            output_mode: Annotated[Literal["content", "files", "count"], "What to return for each match"] = "content") -> str:
-    re.compile(pattern)   # a bad pattern fails here, with Python's message
+    # A bad pattern fails here, with Python's message
+    regex = re.compile(_without_posix_sets(pattern), re.IGNORECASE if ignore_case else 0)
     if ".." in glob.split("/"):
         # git would follow it out of `path`, which is all that was asked about
         raise ValueError("a glob can't lead out of the folder that's searched: name the other folder as `path`")
@@ -204,42 +244,173 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
     without = () if named else SENSITIVE_GLOBS
     # What's named is searched whether git ignores it or not
     ignored = target.is_file() or named or _walked(target)
-    if target.is_file() and outside:
-        # A saved command output, say: outside the workspace, so the git and ripgrep paths below don't apply
-        code, out = _python_search(pattern, target, "", ignore_case, named)
-        return out if code == 0 else "No matches."
-    rel = _shown(target)
-    mode = {"files": ["-l"], "count": ["-c"]}.get(output_mode, [])
-    if shutil.which("rg") and not outside:
-        args = ["rg", "--no-heading", "--color", "never", "--max-columns", "400"] + (mode or ["--line-number"])
-        args += ["-i"] if ignore_case else []
-        args += ["-C", str(context)] if context and not mode else []
-        args += ["--no-ignore"] if ignored else []
-        args += ["--hidden"] if named else []
-        args += ["--glob", glob] if glob else []
-        args += [arg for secret in without for arg in ("--iglob", f"!{secret}")]    # ripgrep takes these after --glob
-        code, out = _run(args + ["-e", pattern, "--", rel], 60)
-    elif _is_git() and not outside:
-        args = ["git", "grep", "--untracked", "-E"] + (mode or ["--line-number"]) + (["-i"] if ignore_case else [])
-        args += ["-C", str(context)] if context and not mode else []
-        args += ["--no-exclude-standard"] if ignored else []
-        code, out = _run(args + ["-e", pattern, "--", f"{rel}/{glob}" if glob and target.is_dir() else rel,
-                                 *(f":(top,exclude,icase,glob){secret}" for secret in without)], 60)
+    if not outside and ".git" in target.relative_to(workspace()).parts:
+        raise ValueError("git's own folder isn't searched: ask git (git log -S, git config --get)")
+    if target.is_file():
+        glob = ""
+        if _is_binary(target):
+            raise ValueError(f"{path} isn't a text file, so it can't be searched (read_file reads PDFs, Word files and images)")
+    notes: list[str] = []
+    hits = None if outside else _program_search(pattern, regex, target, glob, ignored, named, without)
+    if hits is None:
+        hits, notes = _python_search(regex, target, glob, named)
+    in_glob = _glob_regex(glob.removeprefix("!")) if glob else None
+    chosen: dict[str, list[tuple[int, str]]] = {}
+    for name in sorted(hits):
+        file = workspace() / name
+        if in_glob and bool(in_glob.fullmatch(file.relative_to(target).as_posix())) is glob.startswith("!"):
+            continue
+        # Whatever found it: a yes for an ordinary folder doesn't cover the files in it that may hold secrets
+        if not named and file != target and _may_hold_secrets(file):
+            continue
+        chosen[name] = hits[name]
+    if output_mode == "files":
+        lines = list(chosen)
+    elif output_mode == "count":
+        lines = [f"{name}:{len(found)}" for name, found in chosen.items()]
     else:
-        code, out = _python_search(pattern, target, glob, ignore_case, named)
-        if mode and code == 0:
-            counts: dict[str, int] = {}
-            for line in out.splitlines():
-                counts[line.split(":", 1)[0]] = counts.get(line.split(":", 1)[0], 0) + 1
-            out = "\n".join(f if output_mode == "files" else f"{f}:{n}" for f, n in counts.items())
-    lines = out.splitlines()
-    if code not in (0, 1) and not lines:
-        raise ValueError(out.strip() or "search failed")
-    if not lines or code == 1:
-        return "No matches."
+        lines = _with_context(chosen, context)
     if len(lines) > 200:
-        return "\n".join(lines[:200]) + f"\n[... {len(lines) - 200} more lines: narrow the pattern, path or glob]"
-    return "\n".join(lines)
+        lines = [*lines[:200], f"[... {len(lines) - 200} more lines: narrow the pattern, path or glob]"]
+    return "\n".join([*(lines or ["No matches."]), *notes])
+
+
+# Every way of searching gives, by file as it's shown, the numbers and texts of the lines that match
+Hits = dict[str, list[tuple[int, str]]]
+SEARCH_SECONDS = 60
+_POSIX_SETS = {"alpha": "a-zA-Z", "digit": "0-9", "alnum": "a-zA-Z0-9", "upper": "A-Z", "lower": "a-z", "space": r"\s",
+               "blank": r" \t", "word": r"\w", "xdigit": "0-9a-fA-F", "punct": r"!-/:-@\[-`{-~"}
+
+
+def _without_posix_sets(pattern: str) -> str:
+    """The pattern with [[:digit:]] as [0-9]: grep, git and ripgrep know those names, and Python reads them as letters."""
+    if not re.search(r"\[\^?[^\]]*\[:\w+:\]", pattern):
+        return pattern
+    return re.sub(r"\[:(\w+):\]", lambda m: _POSIX_SETS.get(m[1], m[0]), pattern)
+
+
+def _is_binary(file: Path) -> bool:
+    """As git tells: a zero byte near the start. Raises OSError for a file that can't be read."""
+    with file.open("rb") as f:
+        return b"\0" in f.read(8000)
+
+
+def _text_lines(file: Path) -> list[str]:
+    """A file's lines as git and ripgrep count them (splitlines also breaks at form feeds and others)."""
+    lines = file.read_bytes().decode(errors="replace").split("\n")
+    return lines if lines[-1] else lines[:-1]
+
+
+def _matches(regex: "re.Pattern", line: str) -> bool:
+    """Whether a line matches without its Windows ending, or with it when the pattern asks for that."""
+    return bool(regex.search(line.removesuffix("\r")) or (r"\r" in regex.pattern and regex.search(line)))
+
+
+# What the programs read differently from Python without an error, so that lines would be missing. git first looks for a
+# match in the rest of the file, and stops when there's none: \A and \Z are the file's start and end there, a lookaround
+# at the edge of a line sees the newline, what never gives back (a++, (?>a)) takes it, and (?-m:^) is the file's start.
+# {,3} is text in older PCRE, and _run gives the output without \r. ripgrep has \< for the start of a word, and sets in
+# sets
+_ONLY_PYTHON = re.compile(r"\\[ArZz]|\{,\d|\(\?(?:<?[=!]|>|\w*-)|[*+?}]\+")
+_NOT_RIPGREP = re.compile(r"\\[<>]|\[[^\]]*(?:&&|--|~~|\[)")
+
+
+def _program_search(pattern: str, regex: "re.Pattern", target: Path, glob: str, ignored: bool, named: bool,
+                    without: tuple[str, ...]) -> Hits | None:
+    """
+    What ripgrep or git finds, or None when neither can be relied on for this: it isn't there, doesn't take the pattern
+    (git may be built without -P, ripgrep has no lookaround), or complains about anything. The Python search is slower,
+    and says what's wrong.
+
+    They only narrow down: `regex` decides on each line, and the caller on each file. What's left are lines Python would
+    match and they don't find: a few letters outside ASCII that \\w or ignoring case treat differently (all of them for
+    git when the machine has no UTF-8 locale), a match across a carriage return inside a line, and, with ripgrep, files
+    git tracks though they're ignored.
+    """
+    if _ONLY_PYTHON.search(pattern):
+        return None
+    rel = _shown(target)
+    # The end of the glob is enough here; [id] may be meant as it's written, so what's special in it matches anything
+    names = [re.sub(r"[{}\[\]\\]", "?", _GLOB_SET.sub("*", part.rsplit("/", 1)[-1])) for part in _globs(glob)]
+    if not glob or glob.startswith("!") or any(not name or "**" in name for name in names):
+        names = []
+    commands: list[tuple[list[str], dict[str, str]]] = []
+    if shutil.which("rg") and not _NOT_RIPGREP.search(pattern):
+        args = ["rg", "--no-config", "--no-heading", "--color", "never", "--with-filename", "--null", "--line-number",
+                "--crlf", "--hidden"]
+        args += ["-i"] if regex.flags & re.IGNORECASE else []
+        args += ["--no-ignore"] if ignored else []
+        args += [arg for name in names for arg in ("--glob", name)] + ["--glob", "!.git"]
+        args += [arg for secret in without for arg in ("--iglob", f"!{secret}")]    # ripgrep takes these after --glob
+        commands.append(([*args, "-e", pattern, "--", rel], {}))
+    # git leaves out repositories in a folder it ignores, and says nothing
+    if _is_git() and not _walked(target):
+        args = ["git", "-c", "grep.fullName=false", "grep", "--untracked", "-P", "-z", "--line-number", "--no-column",
+                "--no-color"]
+        args += ["-i"] if regex.flags & re.IGNORECASE else []
+        args += ["--no-exclude-standard"] if ignored else []
+        base = "" if rel == "." else re.sub(r"([*?\[\]\\])", r"\\\1", rel) + "/"
+        where = [f":(glob){base}**/{name}" for name in names] or [f":(literal){rel}"]
+        # \w only knows letters outside ASCII in a UTF-8 locale
+        locale = os.environ.get("LC_ALL") or os.environ.get("LC_CTYPE") or os.environ.get("LANG") or ""
+        utf8 = {} if "utf" in locale.lower() else {"LC_ALL": "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"}
+        # The start of the pattern lets $ match before a Windows line ending
+        commands.append(([*args, "-e", f"(*ANYCRLF){pattern}", "--", *where,
+                          *(f":(top,exclude,icase,glob){secret}" for secret in without)], utf8))
+    for command, env in commands:
+        code, out = _run(command, SEARCH_SECONDS, **({"env": env} if env else {}))
+        if code == 1 and "\0" not in out and "timed out after" in out:
+            raise ValueError(f"the search took over {SEARCH_SECONDS} seconds: narrow the path or glob")
+        if code not in (0, 1) and "pcre2_match failed" in out:
+            # Python would take the same way, without a limit
+            raise ValueError("the pattern takes too many steps to match: make it simpler (nested repeats like (a+)+)")
+        hits = _hits_in(out, regex) if code in (0, 1) else None
+        if hits is None:
+            continue
+        if command[0] == "rg" and not ignored:
+            # A --glob makes it search files git ignores
+            listed = set(_files())
+            hits = {name: found for name, found in hits.items() if name in listed}
+        return hits
+    return None
+
+
+def _hits_in(out: str, regex: "re.Pattern") -> Hits | None:
+    """The matches in what git grep or ripgrep printed, or None when there's something else in it, like an error."""
+    hits: Hits = {}
+    for line in out.split("\n")[:-1] if out.endswith("\n") else out.split("\n") if out else []:
+        name, _, rest = line.partition("\0")
+        found = re.match(r"(\d+)[\0:]", rest)
+        if found is None:
+            binary = (re.fullmatch(r"Binary file (.+) matches", line)     # git, then ripgrep
+                      or re.fullmatch(r"([^\0]+?)(?:\0|: ).*binary file (?:matches|after match) \(found .*\)", line))
+            if binary is None:
+                return None
+            # Also text that .gitattributes says not to diff
+            hits.update(_python_search(regex, workspace() / binary[1], "", True)[0])
+            continue
+        text = rest[found.end():]
+        if _matches(regex, text):
+            hits.setdefault(name.removeprefix("./"), []).append((int(found[1]), text.removesuffix("\r")))
+    return hits
+
+
+def _with_context(hits: Hits, context: int) -> list[str]:
+    """The matching lines as path:line:text, with those around them as path-line-text and -- between groups."""
+    out: list[str] = []
+    for name, found in hits.items():
+        if context <= 0:
+            out += [f"{name}:{n}:{text[:400]}" for n, text in found]
+            continue
+        lines, matching = _text_lines(workspace() / name), {n for n, _ in found}
+        last = None
+        for n in sorted({n for at in matching for n in range(max(1, at - context), min(len(lines), at + context) + 1)}):
+            if out and n - 1 != last:
+                out.append("--")
+            mark, text = ":" if n in matching else "-", lines[n - 1].removesuffix("\r")
+            out.append(f"{name}{mark}{n}{mark}{text[:400]}")
+            last = n
+    return out
 
 
 def _may_hold_secrets(path: Path) -> bool:
@@ -247,29 +418,42 @@ def _may_hold_secrets(path: Path) -> bool:
     return any(SENSITIVE.search(_shown(p)) for p in (path, path.resolve()))
 
 
-def _python_search(pattern: str, target: Path, glob: str, ignore_case: bool, secrets: bool) -> tuple[int, str]:
-    """`secrets`: the person allowed the target as one that may hold secrets, so its files are searched too."""
-    regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
+def _python_search(regex: "re.Pattern", target: Path, glob: str, secrets: bool) -> tuple[Hits, list[str]]:
+    """
+    The matches, and what to say of files that weren't searched. `secrets`: the person allowed the target as one that may
+    hold secrets, so its files are searched too.
+    """
     if target.is_file():
         files = [target]
     elif secrets or _walked(target):
-        files = [f for f in _files_under(target, everything=secrets) if f.stat().st_size <= MAX_SEARCHED_BYTES]
+        # What git ignores in the workspace is searched completely when it's named, as git and ripgrep do
+        files = _files_under(target, everything=secrets or not _outside(target))
     else:
-        files = [workspace() / f for f in _files() if (workspace() / f).is_relative_to(target)]
-    if not secrets and not target.is_file():
-        # A yes for an ordinary folder doesn't cover the files in it that may hold secrets: read_file asks about each
-        files = [f for f in files if not _may_hold_secrets(f)]
-    out = []
+        # Not links, which may lead out of the workspace: git and ripgrep don't follow them either
+        files = [f for name in _files() if (f := workspace() / name).is_relative_to(target) and not f.is_symlink()]
+    in_glob = _glob_regex(glob.removeprefix("!")) if glob else None
+    deadline = time.monotonic() + SEARCH_SECONDS
+    hits: Hits = {}
+    skipped = ["what comes after the first 50,000 files"] if len(files) > 50000 else []
     for file in files:
-        if glob and not file.match(glob):
+        if in_glob and bool(in_glob.fullmatch(file.relative_to(target).as_posix())) is glob.startswith("!"):
             continue
+        # A yes for an ordinary folder doesn't cover the files in it that may hold secrets: read_file asks about each
+        if not secrets and file != target and _may_hold_secrets(file):
+            continue
+        if time.monotonic() > deadline:
+            raise ValueError(f"the search took over {SEARCH_SECONDS} seconds: narrow the path or glob")
         try:
-            for n, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
-                if regex.search(line):
-                    out.append(f"{_shown(file)}:{n}:{line[:400]}")
-        except (UnicodeDecodeError, OSError):
-            continue
-    return (0 if out else 1), "\n".join(out)
+            if file != target and _outside(file) and file.stat().st_size > MAX_SEARCHED_BYTES:
+                skipped.append(f"{_shown(file)} (over {MAX_SEARCHED_BYTES // 1_000_000} MB)")
+            elif not _is_binary(file):
+                found = [(n, line.removesuffix("\r")) for n, line in enumerate(_text_lines(file), 1) if _matches(regex, line)]
+                if found:
+                    hits[_shown(file)] = found
+        except OSError as e:
+            skipped.append(f"{_shown(file)} ({e.strerror or e})")
+    more = f" and {len(skipped) - 5} more" if len(skipped) > 5 else ""
+    return hits, [f"[not searched: {', '.join(skipped[:5])}{more}]"] if skipped else []
 
 
 # Lines that define something, for outline() in files that aren't Python: functions, classes, types,

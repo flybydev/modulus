@@ -260,6 +260,15 @@ def test_errors_found_after_the_edits_result_come_with_the_next_one(pyright, dia
     assert "caused" not in str(tool(name)(*arguments))
 
 
+@pytest.mark.parametrize("failure", [(1, "Command '['git']' timed out after 20 seconds"), (128, "fatal: broken\n")])
+def test_files_that_mention_a_name_are_found_when_git_grep_fails(diagnostics, repo, monkeypatch, failure):
+    (repo / "uses.py").write_text("from calc import wanted\n")
+    language = diagnostics.language_server.PYTHON
+    assert diagnostics._others(repo, language, {"calc.py"}, {"wanted"}) == ["uses.py"]
+    monkeypatch.setattr(diagnostics, "_run", lambda *args: failure)
+    assert diagnostics._others(repo, language, {"calc.py"}, {"wanted"}) == ["uses.py"]
+
+
 def test_the_tools_that_carry_errors_look_the_same_to_a_model():
     from modulus.core.resources.tool import function_spec
 

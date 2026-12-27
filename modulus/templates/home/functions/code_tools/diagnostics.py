@@ -266,12 +266,12 @@ def _others(root: Path, language: language_server.Language, edited: set[str], na
         return []
     listed = [name for name in candidate_files(root) if Path(name).suffix.lower() in language.ids
               and name not in edited and not SENSITIVE.search(name)]
-    if _is_git():
-        code, out = _run(["git", "grep", "-lzwF", "--untracked", *(arg for name in sorted(names) for arg in ("-e", name)),
-                          "--", *(f"*{suffix}" for suffix in language.ids)], 20)
-        mentioning = set(out.split("\0")) if code == 0 else set()
+    code, out = _run(["git", "grep", "-lzwF", "--untracked", *(arg for name in sorted(names) for arg in ("-e", name)),
+                      "--", *(f"*{suffix}" for suffix in language.ids)], 20) if _is_git() else (1, "no git")
+    if code == 0 or not out:
+        mentioning = set(out.split("\0"))
         listed = [name for name in listed if name in mentioning]
-    else:
+    else:       # it failed or took too long, which isn't the same as finding none
         word = re.compile(rf"\b(?:{'|'.join(map(re.escape, names))})\b")
         listed = [name for name in listed if word.search(_text(root / name) or "")]
 

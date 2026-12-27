@@ -1,0 +1,255 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""The coder's search finds the same with ripgrep, git and Python, and never says "No matches" when it couldn't look."""
+import importlib
+import shutil
+import subprocess
+
+import pytest
+
+from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.build import load_function
+
+FILES = {
+    "app.py": "import os\n\ndef  after_edit(path):\n    return path  # foo.bar\n\nclass Edit:\n    after = 'the end'\n",
+    "pkg/deep/tool.py": "def after_run():\n    total = 42\n    say('caf\u00e9 cr\u00e8me')\n",
+    "pkg/agent.toml": "name = \"after_edit\"\nprompt = \"foo\"\n",
+    "pkg/coder.prompt": "Call after_edit when done.\nfoo\n",
+    "web/[id]/page.tsx": "export const foo = 1\n",
+    "web/i/page.ts": "export const foo = 2\n",
+    "web/[user-id]/view.jsx": "export const bar = 3\n",
+    "win.txt": "one foo\r\n\r\ntwo\r\n",
+    "\u00fcber.md": "foo here\n",
+    ".hidden/notes.md": "foo in a hidden folder\n",
+    "form.txt": "a\fb\nfoo after a form feed\n",
+    ".env": "SECRET_foo=1\n",
+    "pkg/server.key": "SECRET_foo=2\n",
+    "pkg/secrets.toml": "SECRET_foo = 3\n",
+    "built/out.py": "foo = 'ignored'\n",
+}
+SECRETS = {".env", "pkg/server.key", "pkg/secrets.toml"}
+WAYS = ["rg", "git", "git without -P", "python"]
+
+
+@pytest.fixture
+def tools(repo):
+    for name, text in FILES.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_bytes(text.encode())
+    (repo / "blob.bin").write_bytes(b"\0\1foo\n")
+    (repo / "latin.txt").write_bytes(b"caf\xe9 foo\n")
+    (repo / ".gitignore").write_text("built/\n")
+    load_function(f"{HOME_TEMPLATE}/functions/code.search")
+    return importlib.import_module("code_tools.files")
+
+
+@pytest.fixture(params=WAYS)
+def way(request, tools, monkeypatch):
+    """One of the ways to search, the others out of reach (but Python, which the programs leave some patterns to)."""
+    way, real, which = request.param, tools._run, shutil.which
+    if way == "rg" and not which("rg"):
+        pytest.skip("ripgrep isn't installed")
+    monkeypatch.setattr(tools.shutil, "which", lambda name: which(name) if name != "rg" or way == "rg" else None)
+
+    def run(args, *rest, **options):
+        if "grep" in args and way == "git without -P":
+            return 128, "fatal: cannot use Perl-compatible regexes when not compiled with USE_LIBPCRE\n"
+        return real(args, *rest, **options)
+    monkeypatch.setattr(tools, "_run", run)
+    if way == "python":
+        monkeypatch.setattr(tools, "_program_search", lambda *args: None)
+    return way
+
+
+def search(*args, **options):
+    return load_function(f"{HOME_TEMPLATE}/functions/code.search")(*args, **options)
+
+
+def found(*args, **options):
+    out = search(*args, output_mode="files", **options)
+    return set() if out == "No matches." else set(out.splitlines())
+
+
+@pytest.mark.parametrize("pattern, options, lines", [
+    (r"def\s+after_edit", {}, ["app.py:3"]),
+    (r"def\s+after_\w+", {}, ["app.py:3", "pkg/deep/tool.py:1"]),
+    (r"\bafter\b", {}, ["app.py:7", "form.txt:2"]),
+    (r"(total|foo) = \d+$", {}, ["pkg/deep/tool.py:2", "web/[id]/page.tsx:1", "web/i/page.ts:1"]),
+    (r"(?<!\w)foo\.bar", {}, ["app.py:4"]),
+    (r"(?P<l>t)o\w*\1?al", {}, ["pkg/deep/tool.py:2"]),
+    (r"caf\w cr", {}, ["pkg/deep/tool.py:3"]),
+    ("CAF\u00c9", {"ignore_case": True}, ["pkg/deep/tool.py:3"]),
+    (r"(?i)CLASS edit", {}, ["app.py:6"]),
+    (r"[[:digit:]]{2}", {}, ["pkg/deep/tool.py:2"]),
+    (r"\Aclass", {}, ["app.py:6"]),
+    # At the edge of a line in the middle of a file, where git sees a newline next to it
+    (r"import os\Z", {}, ["app.py:1"]),
+    (r"import os(?!\s)", {}, ["app.py:1"]),
+    (r"(?<!\s)class Edit", {}, ["app.py:6"]),
+    (r"import os(?=$|x)", {}, ["app.py:1"]),
+    (r"(?<=^)class Edit", {}, ["app.py:6"]),
+    (r"import os(?![^x])", {}, ["app.py:1"]),
+    (r"import os\b(?!\W)", {}, ["app.py:1"]),
+    (r"class Edit:\s*+$", {}, ["app.py:6"]),
+    (r"class Edit(?>\W*)$", {}, ["app.py:6"]),
+    (r"(?-m:^class) Edit", {}, ["app.py:6"]),
+    (r"to{,2}tal", {}, ["pkg/deep/tool.py:2"]),
+    (r"one foo$", {}, ["win.txt:1"]),
+    (r"^$", {"path": "win.txt"}, ["win.txt:2"]),
+    (r"two\r$", {}, ["win.txt:3"]),
+    (r"^(foo here|foo after)", {}, ["form.txt:2", "\u00fcber.md:1"]),
+    (r"SECRET_\w+", {}, []),
+    (r"nowhere\b", {}, []),
+])
+def test_a_pattern_means_the_same_in_every_way(way, pattern, options, lines):
+    out = search(pattern, **options)
+    assert ([] if out == "No matches." else [":".join(line.split(":")[:2]) for line in out.splitlines()]) == lines
+
+
+PLAIN = {"app.py", "pkg/agent.toml", "pkg/coder.prompt", "web/[id]/page.tsx", "web/i/page.ts", "win.txt", "\u00fcber.md",
+         ".hidden/notes.md", "form.txt", "latin.txt"}
+
+
+@pytest.mark.parametrize("glob, path, files", [
+    ("", ".", PLAIN),
+    ("*.{toml,prompt}", ".", {"pkg/agent.toml", "pkg/coder.prompt"}),
+    ("*.{ts,ts{x,y}}", ".", {"web/[id]/page.tsx", "web/i/page.ts"}),
+    ("*.toml", ".", {"pkg/agent.toml"}),
+    ("**/*.toml", ".", {"pkg/agent.toml"}),
+    ("pkg/*.toml", ".", {"pkg/agent.toml"}),
+    ("./pkg/**", ".", {"pkg/agent.toml", "pkg/coder.prompt"}),
+    ("pkg/", ".", {"pkg/agent.toml", "pkg/coder.prompt"}),
+    ("{pkg,web}/**/*.{toml,ts}", ".", {"pkg/agent.toml", "web/i/page.ts"}),
+    ("web/[id]/*", ".", {"web/[id]/page.tsx", "web/i/page.ts"}),
+    ("*.t[!o]*", "web", {"web/[id]/page.tsx", "web/i/page.ts"}),
+    ("*.tsx", "web/[id]", {"web/[id]/page.tsx"}),
+    ("pkg/*.toml", "pkg", set()),
+    ("p?ge.ts", ".", {"web/i/page.ts"}),
+    ("pkg", ".", set()),
+    ("*.py", "built", {"built/out.py"}),
+])
+def test_a_glob_means_the_same_in_every_way(way, glob, path, files):
+    assert found("foo", path=path, glob=glob) == files
+
+
+@pytest.mark.parametrize("glob", ["", "*", "**", "**/*", ".env", ".*", "*.key", "*.{key,env}", "{.env,pkg/*.key}", "pkg/*",
+                                  "pkg/", "**/secrets.toml", "[.]env", "!*.py", "./.env"])
+@pytest.mark.parametrize("path", [".", "pkg"])
+def test_no_glob_brings_in_what_may_hold_secrets(way, glob, path):
+    assert not found("SECRET_foo", path=path, glob=glob) & SECRETS
+    assert "SECRET" not in search("foo|SECRET", path=path, glob=glob, context=3)
+
+
+@pytest.mark.parametrize("glob", ["", "*", "*.{env,key,txt}", "**/.env"])
+def test_secrets_stay_out_of_links_ignored_folders_and_other_repositories(way, repo, glob):
+    (repo / ".gitattributes").write_text("*.key -diff\n")       # git says of these only that they match
+    (repo / "link.txt").symlink_to(repo / ".env")
+    (repo / "linked").symlink_to(repo / "pkg")
+    for folder in ("built", "clone", "built/clone"):
+        (repo / folder).mkdir(exist_ok=True)
+        if "clone" in folder:
+            subprocess.run(["git", "init", "-q"], cwd=repo / folder, check=True)
+        for name in (".env", "my.key", "plain.txt"):
+            (repo / folder / name).write_text("SECRET = 1\n" if name != "plain.txt" else "plain\n")
+        (repo / folder / "link.txt").symlink_to(repo / folder / ".env")
+    for path in (".", "pkg", "linked", "built", "clone", "built/clone"):
+        assert "SECRET" not in search("SECRET|plain", path=path, glob=glob, context=2), path
+    assert found("plain", path="built", glob="*.txt") == {"built/plain.txt", "built/clone/plain.txt"}
+    assert found("def after", path="linked") in ({"pkg/deep/tool.py"}, {"linked/deep/tool.py"})
+
+
+def test_a_line_that_looks_like_a_notice_counts_once(way, repo):
+    (repo / "log.txt").write_text("foo binary file matches (found x)\nBinary file foo matches\n")
+    (repo / "undiffed.txt").write_text("foo\n")
+    (repo / ".gitattributes").write_text("undiffed.txt -diff\n")
+    assert search("foo", glob="{log,undiffed}.txt", output_mode="count") == "log.txt:2\nundiffed.txt:1"
+
+
+def test_git_answers_an_ordinary_search_itself(tools, monkeypatch):
+    """Without this, a git command that always fails would only show as a slow search."""
+    git = subprocess.run(["git", "grep", "--no-index", "-P", "-q", r"foo\b", "app.py"], cwd=tools.workspace(),
+                         capture_output=True)
+    if git.returncode:
+        pytest.skip("this git has no -P")
+    monkeypatch.setattr(tools.shutil, "which", lambda name: None)
+    monkeypatch.setattr(tools, "_python_search", lambda *args: pytest.fail("the Python search was used"))
+    assert found(r"after_\w+", glob="*.{py,toml}") == {"app.py", "pkg/deep/tool.py", "pkg/agent.toml"}
+    assert found(r"nowhere\b") == set()
+
+
+def test_a_folder_name_in_brackets_that_isnt_a_set_is_taken_as_written(way):
+    assert found("bar =", glob="web/[user-id]/*.jsx") == {"web/[user-id]/view.jsx"}
+    assert found("bar =", path="web/[user-id]", glob="*.jsx") == {"web/[user-id]/view.jsx"}
+
+
+def test_context_and_counts_look_the_same_in_every_way(way):
+    assert search("foo", path="pkg", context=1) == (
+        "pkg/agent.toml-1-name = \"after_edit\"\npkg/agent.toml:2:prompt = \"foo\"\n--\n"
+        "pkg/coder.prompt-1-Call after_edit when done.\npkg/coder.prompt:2:foo")
+    assert search("e", path="win.txt", output_mode="count") == "win.txt:1"
+
+
+def test_a_repository_in_the_workspace_is_searched_when_its_named(way, repo):
+    for folder in ("clone", "built/clone"):
+        (repo / folder).mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=repo / folder, check=True)
+        (repo / folder / "x.py").write_text("inner = 1\n")
+    assert found("inner", path="clone") == {"clone/x.py"}
+    assert found("inner", path="built") == {"built/clone/x.py"}
+
+
+def test_a_search_that_failed_isnt_no_matches(tools, monkeypatch):
+    monkeypatch.setattr(tools.shutil, "which", lambda name: f"/bin/{name}")
+    timed_out = (1, "Command '['rg']' timed out after 60 seconds")
+    monkeypatch.setattr(tools, "_is_git", lambda: True)
+    real = tools._run
+    monkeypatch.setattr(tools, "_run", lambda args, *rest, **options: timed_out)
+    with pytest.raises(ValueError, match="over 60 seconds"):
+        search("foo")
+    # An error of both programs leaves it to Python
+    monkeypatch.setattr(tools, "_run", lambda args, *rest, **options: (2, "error: broken\n") if args[0] == "rg" or
+                        "grep" in args else real(args, *rest, **options))
+    assert found("foo", glob="*.toml") == {"pkg/agent.toml"}
+    monkeypatch.setattr(tools, "SEARCH_SECONDS", -1)
+    with pytest.raises(ValueError, match="narrow the path"):
+        search("foo")
+
+
+def test_ripgreps_output_is_read_without_the_program(tools, monkeypatch):
+    out = ("./win.txt\x001:one foo\r\n./pkg/server.key\x001:SECRET_foo=2\n./built/out.py\x001:foo = 'ignored'\n"
+           "./blob.bin: binary file matches (found \"\\0\" byte around offset 0)\n")
+    real = tools._run
+    monkeypatch.setattr(tools.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(tools, "_run", lambda args, *rest, **options: (0, out) if args[0] == "rg" else
+                        real(args, *rest, **options))
+    assert search("foo") == "win.txt:1:one foo"
+
+
+def test_a_file_that_cant_be_read_is_named(way, repo):
+    closed = repo / "closed.py"
+    closed.write_text("foo\n")
+    closed.chmod(0)
+    try:
+        closed.read_bytes()
+    except PermissionError:
+        assert search("nowhere") == "No matches.\n[not searched: closed.py (Permission denied)]"
+    else:
+        pytest.skip("this user can read every file")
+    finally:
+        closed.chmod(0o600)
+
+
+def test_a_file_that_isnt_text_and_gits_own_folder_are_refused(way):
+    for path, why in (("blob.bin", "isn't a text file"), (".git", "git's own folder")):
+        with pytest.raises(ValueError, match=why):
+            search("foo", path=path)
+
+
+def test_list_files_takes_the_same_globs(tools):
+    list_files = load_function(f"{HOME_TEMPLATE}/functions/code.list_files")
+    assert list_files("pkg/*.{toml,prompt}").splitlines() == ["pkg/agent.toml", "pkg/coder.prompt", "pkg/secrets.toml"]
+    assert list_files("\u00fc*.md") == "\u00fcber.md"
+    assert list_files("web/[id]/*.tsx") == "web/[id]/page.tsx"
+    assert list_files("web/[user-id]/*.jsx") == "web/[user-id]/view.jsx"

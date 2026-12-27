@@ -998,7 +998,7 @@
       }
     },
     {
-      "description": "Search the workspace's files for a regular expression (ripgrep): for text, or a name you don't know (one you know: definition, and references for its uses). output_mode \"files\" lists only the files that match (cheapest, to find where something is), \"count\" how many matches each has, and \"content\" (the default) each matching line as path:line: text.",
+      "description": "Search the workspace's files, line by line, for a regular expression (Python's): for text, or a name you don't know (one you know: definition, and references for its uses). output_mode \"files\" lists only the files that match (cheapest, to find where something is), \"count\" how many matches each has, and \"content\" (the default) each matching line as path:line: text.",
       "name": "search",
       "parameters": {
         "additionalProperties": false,
@@ -1010,7 +1010,7 @@
           },
           "glob": {
             "default": "",
-            "description": "Only files matching this glob, e.g. *.py",
+            "description": "Only files matching this glob, e.g. *.py, *.{ts,tsx} or, from path, cli/**/*.py",
             "type": "string"
           },
           "ignore_case": {
