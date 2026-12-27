@@ -77,6 +77,27 @@ def _settings_chat():
     return chat, buf, rebuilt
 
 
+@pytest.mark.parametrize("flow", ["code", "modulus"])
+def test_settings_the_home_leaves_out_show_the_default_it_names(flow):
+    import re
+    import tomllib
+
+    from modulus.cli.commands.init import HOME_TEMPLATE
+    from modulus.core.resources.runtime.terminal import settings_commands
+    chat, _, _ = _settings_chat()
+    text = (HOME_TEMPLATE / "modulus.toml").read_text()
+    chat.deployment.vars = tomllib.loads(text)["vars"]
+    chat.deployment.config.nodes = {chat.node: SimpleNamespace(
+        params=tomllib.loads((HOME_TEMPLATE / "flows" / f"{flow}.toml").read_text())["node"]["chat"])}
+    defaults = dict(re.findall(r'^# ([A-Z_]+) = "(.*)"$', text, re.MULTILINE))
+    commands = settings_commands.flow_commands(chat)
+    for command in ("/review", "/tests", "/sandbox", "/web", "/approvals"):
+        spec = commands[command]
+        assert settings_commands._value(chat, spec) == defaults[spec["var"]], command
+    settings.set_var("REVIEW_LINES", "100")
+    assert settings_commands._value(chat, commands["/review"]) == "100"
+
+
 def test_compact_with_a_size_sets_compact_at_and_rebuilds_without_compacting():
     chat, buf, rebuilt = _settings_chat()
     compacted = []

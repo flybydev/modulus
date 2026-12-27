@@ -1,0 +1,23 @@
+# Defaults that earlier home templates wrote into a person's modulus.toml, and that have changed since. When a home
+# project is updated, a [vars] value that is still the old default moves to the new one, once (move_defaults in
+# modulus/cli/commands/init.py). Add a [[moved]] block when a default that was written out changes:
+#
+#   var           the setting
+#   old           its earlier defaults
+#   new           the default now
+#   since         the version whose template had the new default first
+#   means         what the new value does, for the line that tells the person
+#   old_comments  the comment lines the earlier templates had above it, which the new template's replace
+#   new_comment   how the comment has started since the new default. A file with this above an old default was written
+#                 with the new one, so the person chose the old value, and it stays
+
+[[moved]]
+var = "CODE_APPROVALS"
+old = ["ask"]
+new = "auto"
+since = "0.51.0"
+means = "a cheap model approves what you asked for and ordinary work, and you're asked about the rest"
+old_comments = [
+    '# Command approval mode for run_command: "ask" (default), "classifier" (cheap-tier model judges every command), or "allow" (run without asking; SANDBOX and secrets-file guard still apply)',
+]
+new_comment = "# How the code agent's actions"

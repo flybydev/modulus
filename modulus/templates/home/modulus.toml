@@ -63,46 +63,49 @@ EFFORT_STRONG = ""
 EFFORT_MID = "low"
 EFFORT_CHEAP = "low"
 EFFORT_QUICK = "@var:EFFORT_CHEAP"
+
+# The settings below have these values already: take the "# " off a line to change one
+
 # The command that runs the tests of the repository the code agent works on (empty: found from its files)
-TEST_COMMAND = ""
+# TEST_COMMAND = ""
 # Static-check commands run before tests on changed files (empty: detected from the repository's config
 # files, e.g. ruff, pyright, mypy, tsc, eslint; override with CODE_CHECK_COMMANDS)
-CHECK_COMMANDS = []
+# CHECK_COMMANDS = []
 # When tests fail after a change, run them on the files as they were before it too, so only failures it
 # causes count ("false": every failure counts)
-TEST_BASELINE = "true"
+# TEST_BASELINE = "true"
 # Which tests a change runs. "auto": a small change (up to SMALL_CHANGE_LINES lines of code in up to 3 files, tests
 # and docs not counted) is settled by its modules' own tests when they pass, a bigger one runs the whole suite;
 # "related": the changed modules' tests whenever there are some; "full": always the whole suite. A change to
 # documentation only, or none at all, runs no tests. /tests changes it for a chat
-TEST_SCOPE = "auto"
+# TEST_SCOPE = "auto"
 # "off": edit_file, multi_edit and write_file stop reporting what an edit broke (syntax errors in Python, JSON and
 # TOML, and new ruff findings where the repository uses ruff)
-EDIT_DIAGNOSTICS = "on"
-SMALL_CHANGE_LINES = "40"
+# EDIT_DIAGNOSTICS = "on"
+# SMALL_CHANGE_LINES = "40"
 # "on": the code agent's commands run in the system's sandbox, able to write only in the workspace and temporary
 # folders (sandbox-exec on macOS, bwrap on Linux)
-SANDBOX = "off"
+# SANDBOX = "off"
 # The co-author the code agent adds to its commits (a Co-authored-by trailer), as "Name <email>"; "" for none.
 # You stay the author and the committer
-COMMIT_COAUTHOR = "Modulus <modulus@flybyrobotics.com>"
+# COMMIT_COAUTHOR = "Modulus <modulus@flybyrobotics.com>"
 # Whether the code agent may read web pages: "ask" (once per site), "allow" or "off"
-WEB_FETCH = "ask"
+# WEB_FETCH = "ask"
 # Changes of at least this many lines are read by the reviewer agent before the code agent reports them ("0": never)
-REVIEW_LINES = "60"
+# REVIEW_LINES = "60"
 # How many times one request's change may go to the reviewer; after that the tests decide
-REVIEW_ROUNDS = "1"
+# REVIEW_ROUNDS = "1"
 # Approval policy for unattended automatic turns: "deny" (nothing that needs approval runs: the question waits in the chat until you're back) or "classifier" (the cheap-tier model judges run_command first, and what it doesn't allow waits for you)
-UNATTENDED_APPROVAL_POLICY = "deny"
+# UNATTENDED_APPROVAL_POLICY = "deny"
 # How the code agent's actions (commands, terminal panes, web pages) get approved: "auto" (the cheap-tier model lets
 # through what you asked for and ordinary work, and you're asked about the rest), "ask" (you're asked about each), or
 # "allow" (ordinary actions in the workspace run without asking). Dangerous commands and files that hold secrets ask
 # in every mode. "yes, always" saves a rule in permissions.toml
-CODE_APPROVALS = "auto"
+# CODE_APPROVALS = "auto"
 # Desktop/terminal notifications when a watcher or automatic turn needs you ("on" or "off")
-NOTIFY_PERSON = "on"
+# NOTIFY_PERSON = "on"
 # Maximum notify_person calls per hour per chat
-NOTIFY_PERSON_MAX_PER_HOUR = "10"
+# NOTIFY_PERSON_MAX_PER_HOUR = "10"
 
 # The questions `modulus`, `modulus flow` (and `modulus run`) ask the first time: providers, keys, a model
 # for each tier, and how hard the models think. The answers go in [vars] above

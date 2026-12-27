@@ -241,6 +241,37 @@ def test_auto_is_the_default_and_classifier_is_its_old_name(repo, monkeypatch):
     assert 'CODE_APPROVALS = "auto"' in template
 
 
+def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tmp_path, monkeypatch):
+    """What `# NAME = "value"` in the template says is in force must be what the tools do with nothing set."""
+    import re
+    import tomllib
+
+    from code_tools import git_flow
+
+    from modulus.core.resources.notify import parse_enabled, parse_max_per_hour
+    monkeypatch.chdir(tmp_path)
+    for name in ("CODE_APPROVALS", "UNATTENDED_APPROVAL_POLICY"):
+        monkeypatch.delenv(name, raising=False)
+    lines = re.findall(r"^# ([A-Z_]+ = .*)$", (HOME_TEMPLATE / "modulus.toml").read_text(), re.MULTILINE)
+    said = tomllib.loads("\n".join(lines))
+    # An empty list or text means "not set" to these two
+    assert said.pop("TEST_COMMAND") == "" and git_flow._parse_configured_checks(said.pop("CHECK_COMMANDS")) is None
+    used = {"CODE_APPROVALS": permissions.approval_mode(),
+            "UNATTENDED_APPROVAL_POLICY": permissions._unattended_approval_policy(),
+            "SANDBOX": "on" if state.sandbox_on() else "off",
+            "COMMIT_COAUTHOR": state.COMMIT_COAUTHOR,
+            "NOTIFY_PERSON": "on" if parse_enabled(None) else "off",
+            "NOTIFY_PERSON_MAX_PER_HOUR": str(parse_max_per_hour(None))}
+    # The others are read where they're used, as _var("NAME") or <default>
+    sources = "\n".join(p.read_text() for p in (HOME_TEMPLATE / "functions" / "code_tools").glob("*.py"))
+    for name in said.keys() - used.keys():
+        found = set(re.findall(rf'_var\("{name}"\) or ("\w+"|[A-Z_]+)', sources))
+        values = {f.strip('"') if f.startswith('"') else str(getattr(git_flow, f)) for f in found}
+        assert len(values) == 1, (name, values)
+        used[name] = values.pop()
+    assert used == said
+
+
 def test_auto_without_a_classifier_model_asks(repo, monkeypatch):
     monkeypatch.setattr(permissions, "_get_classifier_llm", lambda: None)
     person = Person("yes")

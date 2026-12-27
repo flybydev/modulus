@@ -4,6 +4,7 @@
 
 import os
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
 PROJECT = """# ============================
@@ -255,6 +256,149 @@ def merge_settings(current: str, template: str) -> tuple[str, list[str]] | None:
     return ("\n".join(lines).rstrip("\n") + "\n", added) if added else None
 
 
+@dataclass(frozen=True)
+class MovedDefault:
+    """A [vars] default an earlier home template wrote into modulus.toml: a [[moved]] block of moved-defaults.toml."""
+    var: str
+    old: list[str]
+    new: str
+    since: str
+    means: str
+    old_comments: list[str]
+    new_comment: str
+
+    @property
+    def key(self) -> str:
+        return f"{self.var} {self.since}"
+
+
+MOVED_DEFAULTS = Path(__file__).resolve().parents[2] / "templates" / "moved-defaults.toml"
+# Which of them this home has settled ({key: the line still to show in the next chat, or ""})
+MOVED_RECORD = Path(".modulus") / "moved-defaults.json"
+
+
+def moved_defaults() -> list[MovedDefault]:
+    import tomllib
+
+    return [MovedDefault(**block) for block in tomllib.loads(MOVED_DEFAULTS.read_text(encoding="utf-8"))["moved"]]
+
+
+def _template_setting(template: str, var: str) -> list[str]:
+    """A setting's lines in the home template, commented out or not, with the comment above it."""
+    import re
+
+    lines = template.splitlines()
+    at = next(i for i, line in enumerate(lines) if re.match(rf"(# )?{re.escape(var)}\s*=", line))
+    first = at
+    while first > 0 and lines[first - 1].startswith("#") and not re.match(r"# [A-Z][A-Z0-9_]*\s*=", lines[first - 1]):
+        first -= 1
+    return lines[first:at + 1]
+
+
+def _move_default(text: str, template: str, moved: MovedDefault) -> tuple[str, bool] | None:
+    """
+    modulus.toml with this setting's old default replaced by the template's lines for it, and whether it changed (not
+    when the value is the person's own choice). None when the file sets it in a way this can't change safely.
+    """
+    import re
+    import tomllib
+
+    before = tomllib.loads(text)
+    if before.get("vars", {}).get(moved.var) not in moved.old:
+        return text, False
+    span = _section(text, "vars")
+    if span is None:
+        return None
+    lines = text.splitlines()
+    setting = re.compile(rf"\s*{re.escape(moved.var)}\s*=\s*(?:\"[^\"]*\"|'[^']*')\s*(#.*)?$")
+    at, match = next(((i, m) for i in range(*span) if (m := setting.match(lines[i]))), (0, None))
+    if match is None:
+        return None
+    first = at
+    while first > span[0] and lines[first - 1].lstrip().startswith("#"):
+        first -= 1
+    comments = lines[first:at]
+    if any(line.strip().startswith(moved.new_comment) for line in lines):
+        return text, False
+    block = _template_setting(template, moved.var)
+    if match.group(1):
+        block[-1] += f"  {match.group(1)}"
+    lines[first:at + 1] = [line for line in comments if line.strip() not in moved.old_comments] + block
+    result = "\n".join(lines) + "\n"
+    # Nothing else may change, whatever the file looks like (a line inside a multi-line string, say)
+    try:
+        after = tomllib.loads(result)
+    except tomllib.TOMLDecodeError:
+        return None
+    if after.get("vars", {}).get(moved.var, moved.new) != moved.new:
+        return None
+    for parsed in (before, after):
+        parsed.get("vars", {}).pop(moved.var, None)
+    return (result, True) if before == after else None
+
+
+def _moved_record(root: Path) -> dict[str, str]:
+    import json
+
+    try:
+        saved = json.loads((root / MOVED_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return saved if isinstance(saved, dict) else {}
+
+
+def _save_moved_record(root: Path, record: dict[str, str]) -> None:
+    import json
+
+    (root / MOVED_RECORD).parent.mkdir(parents=True, exist_ok=True)
+    (root / MOVED_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
+def move_defaults(root: Path) -> list[str]:
+    """
+    Move each value in the home's modulus.toml that is still an old template default to the new default, once: a person
+    who sets the old value afterwards keeps it. Returns a line on each one moved, which the next chat shows too
+    (take_moved_notes).
+    """
+    import tomllib
+
+    path = root / "modulus.toml"
+    record = _moved_record(root)
+    due = [moved for moved in moved_defaults() if moved.key not in record]
+    if not due or not path.is_file():
+        return []
+    template = (HOME_TEMPLATE / "modulus.toml").read_text(encoding="utf-8")
+    notes = []
+    for moved in due:
+        text = path.read_text(encoding="utf-8")
+        try:
+            old = tomllib.loads(text).get("vars", {}).get(moved.var)
+            result = _move_default(text, template, moved)
+        except tomllib.TOMLDecodeError:
+            return notes    # starting says what's wrong with the file; it's looked at again once it's fixed
+        if result is None:
+            continue
+        updated, changed = result
+        note = ""
+        if changed:
+            path.write_text(updated, encoding="utf-8")
+            note = (f'{moved.var} was "{old}", the default before Modulus {moved.since}, and is now "{moved.new}" '
+                    f'({moved.means}). To set it back: {moved.var} = "{old}" under [vars] in {path}')
+            notes.append(note)
+        record[moved.key] = note
+        _save_moved_record(root, record)
+    return notes
+
+
+def take_moved_notes(root: Path) -> list[str]:
+    """The lines on moved defaults that no chat has shown yet; they count as shown from now on."""
+    record = _moved_record(root)
+    notes = [note for note in record.values() if note]
+    if notes:
+        _save_moved_record(root, dict.fromkeys(record, ""))
+    return notes
+
+
 def gcp_project() -> str | None:
     """The Google Cloud project this machine's credentials point at: GOOGLE_CLOUD_PROJECT, the ADC file, or gcloud's."""
     import configparser
@@ -466,6 +610,8 @@ def refresh_home(root: Path) -> list[str]:
     A home installed before bases were kept (0.30) can't tell the person's edits from an older version's: its
     Python tools (functions/), which have to match this version of Modulus, are replaced and the old file kept as
     <file>.old; any other file that differs stays theirs, with this version's beside it as <file>.new.
+
+    modulus.toml is the person's: only a value that is still an old default changes (move_defaults).
     """
     import subprocess
     import tempfile
@@ -480,7 +626,7 @@ def refresh_home(root: Path) -> list[str]:
                 f", not {version}, and can't be updated while another Modulus session uses them: tools this version "
                 f"added are missing, and merges rely on the old code. Quit the other sessions (modulus attach "
                 f"lists them) and start modulus again"]
-    notes: list[str] = []
+    notes = move_defaults(root)
     for source in sorted(HOME_TEMPLATE.rglob("*")):
         if not source.is_file() or "__pycache__" in source.parts:
             continue
@@ -589,6 +735,11 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
         # Which version's files these are, for refresh_home to tell an out-of-date home from a current one
         (root / TEMPLATE_VERSION).parent.mkdir(parents=True, exist_ok=True)
         (root / TEMPLATE_VERSION).write_text(_package_version() + "\n", encoding="utf-8")
+    if not existed:
+        # Written with today's defaults, so an old one found there later is the person's choice
+        _save_moved_record(root, {moved.key: "" for moved in moved_defaults()})
+    elif update and not _live_sessions_on(root):
+        updated.extend(f"modulus.toml: {note}" for note in move_defaults(root))
     if update and "modulus.toml" not in added and (root / "modulus.toml").is_file():
         merged = merge_settings((root / "modulus.toml").read_text(encoding="utf-8"),
                                 (HOME_TEMPLATE / "modulus.toml").read_text(encoding="utf-8"))

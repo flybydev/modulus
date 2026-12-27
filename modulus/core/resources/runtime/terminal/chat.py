@@ -96,8 +96,11 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
 
     def __init__(self, source, node: str, console: Console | None = None,
                  read: Callable[[], str | None] | None = None, session_id: str | None = None,
-                 first_message: str | None = None, headless: bool = False, reports_to: str | None = None):
+                 first_message: str | None = None, headless: bool = False, reports_to: str | None = None,
+                 notes: Callable[[], list[str]] | None = None):
         self.source = source
+        # Gives the lines for the person from what started the chat, called when the banner shows them
+        self.notes = notes
         self.reports_to = reports_to
         # No terminal (`modulus start`): the full chat runs, driven only over the session bus
         self.headless = headless
@@ -245,6 +248,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                              ("project ", "dim"), shorten_home(deployment.root.resolve()))
         self.console.print(Panel(body, border_style=ACCENT, padding=(0, 1), expand=False))
         self.console.print(Text("  /help for commands · ctrl+c pauses a reply · ctrl+d quits", style="dim"))
+        for note in self.notes() if self.notes else []:
+            self.console.print(Text(f"  {note}", style="yellow"))
         unfinished = self._resumable()
         if unfinished:
             self.console.print(Text(f"  {len(unfinished)} unfinished run{'s' if len(unfinished) > 1 else ''}: /runs to "

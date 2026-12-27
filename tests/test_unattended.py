@@ -217,7 +217,7 @@ def test_classifier_policy_from_modulus_toml_vars_and_real_llm_builder(tmp_path,
     toml_path = home / "modulus.toml"
     toml_path.write_text(
         toml_path.read_text(encoding="utf-8").replace(
-            'UNATTENDED_APPROVAL_POLICY = "deny"',
+            '# UNATTENDED_APPROVAL_POLICY = "deny"',
             'UNATTENDED_APPROVAL_POLICY = "classifier"',
         ),
         encoding="utf-8",

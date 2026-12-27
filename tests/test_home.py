@@ -1000,6 +1000,154 @@ def test_a_home_from_before_the_modulus_chat_gets_it_and_keeps_everything_else(t
     assert before <= {p.relative_to(home) for p in home.rglob("*") if p.is_file()}
 
 
+OLD_APPROVALS = ('# Command approval mode for run_command: "ask" (default), "classifier" (cheap-tier model judges every command), '
+                 'or "allow" (run without asking; SANDBOX and secrets-file guard still apply)\nCODE_APPROVALS = "ask"\n')
+
+
+def _old_home(tmp_path, monkeypatch, approvals=OLD_APPROVALS):
+    """A home project as Modulus 0.50 left it, with `approvals` as its lines for CODE_APPROVALS."""
+    init = importlib.import_module("modulus.cli.commands.init")
+    monkeypatch.setattr(init, "_live_sessions_on", lambda root: 0)
+    home = tmp_path / "home"
+    init.init_home(home, quiet=True)
+    text = (home / "modulus.toml").read_text()
+    lines = "\n".join(init._template_setting(text, "CODE_APPROVALS")) + "\n"
+    assert lines in text
+    (home / "modulus.toml").write_text(text.replace(lines, approvals).replace('APP_MODEL = "', 'APP_MODEL = "mine-'))
+    (home / init.MOVED_RECORD).unlink()
+    (home / init.TEMPLATE_VERSION).write_text("0.50.1\n")
+    return init, home, lines
+
+
+def _approvals(home):
+    return tomllib.loads((home / "modulus.toml").read_text())["vars"].get("CODE_APPROVALS")
+
+
+@pytest.mark.parametrize("command", ["start", "update", "reset"])
+def test_a_value_that_is_still_an_old_default_moves_to_the_new_one(tmp_path, monkeypatch, command):
+    init, home, lines = _old_home(tmp_path, monkeypatch)
+    before = (home / "modulus.toml").read_text()
+    if command == "start":
+        importlib.import_module("modulus.cli.commands.code").ensure_code(home)
+    else:
+        monkeypatch.setenv(HOME_ENV, str(home))
+        args = ["update", "--home-only", *(["--reset-home"] if command == "reset" else [])]
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == 0 and 'CODE_APPROVALS = "ask" under [vars]' in result.output
+    # The template's comment and commented-out default stand where the old lines were; nothing else changed
+    assert (home / "modulus.toml").read_text() == before.replace(OLD_APPROVALS, lines)
+    assert _approvals(home) is None
+
+
+def test_a_moved_default_is_moved_once_and_can_be_set_back(tmp_path, monkeypatch):
+    init, home, _ = _old_home(tmp_path, monkeypatch)
+    notes = [n for n in init.refresh_home(home) if "CODE_APPROVALS" in n]
+    assert len(notes) == 1 and "\n" not in notes[0]
+    assert 'was "ask"' in notes[0] and 'now "auto"' in notes[0] and str(home / "modulus.toml") in notes[0]
+    # Set back by hand, without the comment that came with the new default
+    (home / "modulus.toml").write_text('[vars]\nCODE_APPROVALS = "ask"\n')
+    assert init.refresh_home(home) == [] and _approvals(home) == "ask"
+
+
+def test_moving_a_default_keeps_the_persons_comments(tmp_path, monkeypatch):
+    mine = "# we agreed on this in the team\n" + OLD_APPROVALS.replace('"ask"\n', '"ask"  # see the wiki\n')
+    init, home, lines = _old_home(tmp_path, monkeypatch, mine)
+    before = (home / "modulus.toml").read_text()
+    init.refresh_home(home)
+    assert (home / "modulus.toml").read_text() == before.replace(
+        mine, "# we agreed on this in the team\n" + lines.rstrip("\n") + "  # see the wiki\n")
+
+
+@pytest.mark.parametrize("value", ["allow", "classifier"])
+def test_a_value_that_was_never_the_default_stays(tmp_path, monkeypatch, value):
+    init, home, _ = _old_home(tmp_path, monkeypatch, OLD_APPROVALS.replace('= "ask"', f'= "{value}"'))
+    before = (home / "modulus.toml").read_text()
+    assert init.refresh_home(home) == [] and (home / "modulus.toml").read_text() == before
+
+
+@pytest.mark.parametrize("setting", ['CODE_APPROVALS = "ask"', '\nCODE_APPROVALS = "ask"'])
+@pytest.mark.parametrize("indent", ["", "  "])
+def test_an_old_default_the_person_chose_after_it_changed_stays(tmp_path, monkeypatch, setting, indent):
+    # In a home written with the new default (its comment says so), from before moves were recorded
+    init, home, lines = _old_home(tmp_path, monkeypatch, approvals="")
+    text = (home / "modulus.toml").read_text()
+    chosen = "".join(indent + line for line in
+                     lines.replace('# CODE_APPROVALS = "auto"', setting).splitlines(keepends=True))
+    (home / "modulus.toml").write_text(text.replace("[vars]\n", "[vars]\n" + chosen, 1))
+    assert init.refresh_home(home) == [] and _approvals(home) == "ask"
+    # ... and in a new home, even without that comment
+    new = tmp_path / "new"
+    init.init_home(new, quiet=True)
+    (new / "modulus.toml").write_text('[vars]\nCODE_APPROVALS = "ask"\n')
+    assert init.refresh_home(new) == [] and _approvals(new) == "ask"
+
+
+def test_a_default_waits_for_other_sessions_and_for_a_file_that_can_be_read(tmp_path, monkeypatch):
+    init, home, _ = _old_home(tmp_path, monkeypatch)
+    text = (home / "modulus.toml").read_text()
+    monkeypatch.setattr(init, "_live_sessions_on", lambda root: 1)
+    init.refresh_home(home)
+    init.init_home(home, update=True)                       # --reset-home
+    assert (home / "modulus.toml").read_text() == text      # the other session would reload it, and stop asking
+    monkeypatch.setattr(init, "_live_sessions_on", lambda root: 0)
+    (home / "modulus.toml").write_text(text + "broken = \n")
+    init.refresh_home(home)
+    assert (home / "modulus.toml").read_text() == text + "broken = \n"
+    (home / "modulus.toml").write_text(text)
+    assert any("CODE_APPROVALS" in n for n in init.refresh_home(home)) and _approvals(home) is None
+
+
+def test_the_next_chat_says_once_that_a_default_moved(tmp_path, monkeypatch):
+    _, home, _ = _old_home(tmp_path, monkeypatch)
+    code_module = importlib.import_module("modulus.cli.commands.code")
+    monkeypatch.setenv(HOME_ENV, str(home))
+    monkeypatch.chdir(tmp_path)
+    shown = []
+    opens = True
+    monkeypatch.setattr(code_module, "run", lambda name, **kw: shown.append(
+        kw["notes"]() if opens and kw["notes"] else None) or True)
+
+    def start(*args):
+        monkeypatch.chdir(tmp_path)
+        assert CliRunner().invoke(app, list(args)).exit_code == 0
+        return shown[-1]
+    # Nobody watches these, and then a chat that doesn't get as far as opening: the line is kept
+    assert start("-p", "hi") is None and start("--headless") is None
+    opens = False
+    start()
+    opens = True
+    said = start()
+    assert len(said) == 1 and said[0].startswith('CODE_APPROVALS was "ask"')
+    assert start() == []
+
+
+def test_the_chat_shows_the_lines_it_was_started_with(tmp_path):
+    from types import SimpleNamespace
+
+    from tests.test_runs import agents, deployment_with
+    out = io.StringIO()
+    chat = TerminalChat(SimpleNamespace(deployment=deployment_with(agents(a=["A"], b=["B"], c=["C"]), tmp_path)), "chat",
+                        console=Console(file=out, width=200, color_system=None), notes=lambda: ["X was 1 and is now 2"])
+    chat.banner()
+    assert "  X was 1 and is now 2\n" in out.getvalue()
+
+
+def test_the_home_template_sets_only_what_has_no_default_in_the_code(tmp_path):
+    """A default written into the person's file outlives a change of it: such a setting is a commented-out line."""
+    import re
+
+    from modulus.cli.commands.init import HOME_TEMPLATE, _template_setting, moved_defaults
+    text = (HOME_TEMPLATE / "modulus.toml").read_text()
+    files = [text, *(p.read_text() for folder in ("agents", "flows") for p in (HOME_TEMPLATE / folder).glob("*.toml"))]
+    needed = {name for f in files for name in re.findall(r'"@var:(\w+)"', f)}
+    # Setup's answers, and what the agents Modulus Flow writes refer to
+    needed |= {"CODE_SETUP", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "OLLAMA_URL", "APP_MODEL"}
+    assert set(tomllib.loads(text)["vars"]) - needed == set()
+    for moved in moved_defaults():
+        lines = _template_setting(text, moved.var)
+        assert lines[0].startswith(moved.new_comment) and lines[-1] == f'# {moved.var} = "{moved.new}"'
+
+
 def test_the_home_project_is_left_alone_while_another_session_uses_it(tmp_path, monkeypatch):
     init, template = _template_copy(tmp_path, monkeypatch)
     home = tmp_path / "home"

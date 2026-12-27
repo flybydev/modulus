@@ -16,13 +16,13 @@ resume_command = "modulus --resume {session}"
 next = ["working"]
 
 # Settings the chat can change for itself, each with its own command (/review 100, /tests related, /sandbox on):
-# /settings lists them, and /set changes any other
+# /settings lists them, and /set changes any other. `reads_as` has the value of one modulus.toml doesn't set
 [node.chat.settings]
-review = { var = "REVIEW_LINES", number = true, off = "0", help = "on its own: go through the last change hunk by hunk; with a number: lines of change from which the reviewer reads it (off: never)" }
-tests = { var = "TEST_SCOPE", values = ["auto", "related", "full"], help = "which tests a change runs" }
-sandbox = { var = "SANDBOX", values = ["on", "off"], help = "run commands in the system's sandbox" }
+review = { var = "REVIEW_LINES", number = true, off = "0", reads_as = { "" = "60" }, help = "on its own: go through the last change hunk by hunk; with a number: lines of change from which the reviewer reads it (off: never)" }
+tests = { var = "TEST_SCOPE", values = ["auto", "related", "full"], reads_as = { "" = "auto" }, help = "which tests a change runs" }
+sandbox = { var = "SANDBOX", values = ["on", "off"], reads_as = { "" = "off" }, help = "run commands in the system's sandbox" }
 merge = { var = "MERGE_APPROVAL", values = ["ask", "off"], help = "approve each change before it merges into your branch" }
-web = { var = "WEB_FETCH", values = ["ask", "allow", "off"], help = "reading web pages" }
+web = { var = "WEB_FETCH", values = ["ask", "allow", "off"], reads_as = { "" = "ask" }, help = "reading web pages" }
 add-dir = { var = "CODE_ADDED_DIRS", folders = true, help = "read and change files in a folder outside the workspace without asking" }
 
 # The approval mode: /permissions mode as well as /approvals, shown in the status line, and cycled with shift+tab.

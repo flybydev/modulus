@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -433,7 +434,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
         output_format: str = "text", max_cost: float | None = None, carry_on: bool = False,
         setup: bool = False, resume_session: bool | str | None = False, profile: str | None = None,
         images: list[str] | None = None, message: str | None = None, headless: bool = False,
-        reports_to: str | None = None) -> bool:
+        reports_to: str | None = None, notes: Callable[[], list[str]] | None = None) -> bool:
     """
     Serve a flow's triggers (the named flow, or one the user picks from those with triggers; with
     `everything`, all of them): pull the Ollama models its agents need, serve its HTTP triggers on
@@ -451,6 +452,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
     `setup`).
 
     `reports_to` (--reports-to) is the id, or a unique prefix, of the live session the terminal chat reports to.
+    `notes` gives the lines the terminal chat shows the person as it opens (called when it does).
     """
     kept = take_restart_settings()
     if reports_to is not None:
@@ -569,7 +571,7 @@ def run(deployment_name: str | None = None, open_browser: bool = True, pull: boo
             if len(terminals) > 1:
                 print(f"{Fore.YELLOW}Several flows have a terminal chat; chatting with {name}.{Style.RESET_ALL}")
             chat = TerminalChat(runner.lives[name], node, session_id=session_id, first_message=message,
-                                headless=headless, reports_to=reports_to)
+                                headless=headless, reports_to=reports_to, notes=notes)
             if kept:
                 chat.restore_session_settings(kept)
             chat.run()
