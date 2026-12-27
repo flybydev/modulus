@@ -44,6 +44,7 @@ from code_tools.state import (
     workspace,
 )
 from modulus.core import machine_lock
+from modulus.core.branches import landed_by_hand, work_start
 from modulus.core.resources.human import PausableClock, ask_user, clocks_paused, pause_on_ask
 from modulus.core.resources.tool import function
 
@@ -1001,8 +1002,8 @@ def _carried_base() -> str | None:
     code, ahead = _run(["git", "rev-list", "--count", f"{start}..HEAD"], 10)
     if code != 0 or ahead.strip() == "0":
         return None
-    code, base = _run(["git", "merge-base", start, "HEAD"], 10)
-    return base.strip() if code == 0 and base.strip() else None
+    # Without what the origin branch brought in, when it was merged into this one since
+    return work_start(workspace(), origin, ORIGIN_BASE.get())
 
 
 def _static_checks_at(commit: str) -> dict:
@@ -1621,6 +1622,11 @@ def _check(text: str, ctx) -> str:
     origin = ORIGIN_BRANCH.get()
     if origin:
         _unfold_leftovers(ORIGIN_BASE.get() or origin)
+        from code_tools.update import unfinished
+        waiting = unfinished()
+        if waiting:
+            return json.dumps({"passed": False, "command": "update_branch", "summary": waiting, "new_failures": [],
+                               "verdict": "fix"})
     before = _baseline.setdefault(root, {})
     # What an earlier round's check left to the merge, or ran in full, was about other files
     before.pop("full_run_due", None)
@@ -2326,6 +2332,12 @@ def _merge(text: str, ctx) -> str:
     status = _run(["git", "status", "--porcelain"], 30)[1].strip()
     ahead_out = _run(["git", "rev-list", "--count", f"{base or orig_br}..HEAD"], 10)[1].strip()
     has_commits = ahead_out.isdigit() and int(ahead_out) > 0
+    began = _baseline.get(root, {}).get("began") or _baseline.get(root, {}).get("snapshot")
+    if not status and not has_commits and began and landed_by_hand(root, orig_br, began):
+        note = f"This work is already on {orig_br}: there was nothing left to merge."
+        answer = _with_checks(answer)
+        return json.dumps({"verdict": "merged", "answer": f"{answer}\n\n{note}" if answer else note, "merge": {
+            "merged": True, "branch": orig_br, "commit": _run(["git", "rev-parse", orig_br], 10)[1].strip()}})
     if not status and not has_commits:
         return json.dumps({"verdict": "nothing", "answer": answer, "merge": _not_merged(NOTHING_CHANGED)})
     request = str(getattr(ctx, "request", "") or "") if ctx is not None else ""
@@ -2426,10 +2438,11 @@ def _merge(text: str, ctx) -> str:
         return json.dumps({"verdict": "nothing", "answer": _with_checks(answer),
                            "merge": {"merged": True, "commit": tip, "branch": branch}})
 
-    if ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, _own_files(orig_br, base)):
+    since = work_start(root, orig_br, base)
+    if ASKS_NOT_TO_COMMIT.search(request) and _asks_not_to_commit(request, _own_files(orig_br, since if base else None)):
         said, facts = _leave_uncommitted(_with_checks(answer), branch, orig_ws, orig_br, base, root, held, caches)
         return json.dumps({"verdict": "nothing", "answer": said, "merge": facts})
-    decided = _merge_decision(branch, orig_br, base or orig_br)
+    decided = _merge_decision(branch, orig_br, since)
     if decided is not None:
         verdict, said = decided
         if verdict == "fix":
@@ -2441,7 +2454,7 @@ def _merge(text: str, ctx) -> str:
         return json.dumps({"verdict": "nothing", "answer": f"{answer}\n\n{said}" if answer else said,
                            "merge": _not_merged('left on its branch for the person to merge (MERGE_APPROVAL = "ask")',
                                                 branch)})
-    since, tree = _run(["git", "rev-parse", f"{base or orig_br}^{{commit}}", "HEAD^{tree}"], 10)[1].split()[-2:]
+    since, tree = _run(["git", "rev-parse", f"{since}^{{commit}}", "HEAD^{tree}"], 10)[1].split()[-2:]
     # A full run at the check counts only for exactly the files being merged: not when some were left out of the commit,
     # or a commit hook changed them
     due = due or _baseline.get(root, {}).get("full_tree", tree) != tree
@@ -2485,7 +2498,7 @@ def _merge(text: str, ctx) -> str:
             "reason": msg,
         })
     _hand_over(held, caches, orig_ws)
-    merged_line = msg if msg.startswith("Applied") else f"Merged {branch} into {orig_br}."
+    merged_line = msg if msg.startswith(("Applied", "Everything on")) else f"Merged {branch} into {orig_br}."
     evidence = _evidence(since)
     if evidence:
         # Paragraphs of their own: the answer is shown as Markdown, which would run single lines together

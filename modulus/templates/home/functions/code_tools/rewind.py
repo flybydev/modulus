@@ -16,6 +16,7 @@ undo it and a merge doesn't carry it, so it also gets a backup in the home proje
 request's list of such files (outside_changes) goes into the answer and the review.
 """
 
+import base64
 import hashlib
 import json
 import os
@@ -367,6 +368,89 @@ def wrote(file: Path) -> None:
     if rel in data["files"]:
         data["files"][rel]["wrote"] = _hash(file)
         _save(folder, data)
+
+
+def _kept(update: str) -> Path:
+    return _origin() / ".modulus" / "rewind" / f"update-{update}.json"
+
+
+def keep(update: str, names: list[str]) -> None:
+    """
+    Before the branch update `update`: save what is recorded now, with the contents of the files `names`, for give_back.
+    On disk, since a later process may be the one to put the update back.
+    """
+    folders = {str(folder): {f.name: base64.b64encode(f.read_bytes()).decode() for f in
+                             (folder / "manifest.json", *(_blob(folder, n) for n in names)) if f.is_file()}
+               for folder in _folders()}
+    file = _kept(update)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_text(json.dumps({"at": time.time(), "folders": folders}), encoding="utf-8")
+
+
+def give_back(update: str) -> None:
+    """Forget what was recorded since keep(update): the files are as they were then again."""
+    try:
+        saved = json.loads(_kept(update).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for folder in _folders():
+        if str(folder) not in saved["folders"] and _manifest(folder).get("at", 0) >= saved["at"]:
+            _save(folder, {**_manifest(folder), "files": {}})
+    for path, files in saved["folders"].items():
+        folder = Path(path)
+        if not folder.is_dir():     # pruned since
+            continue
+        if "manifest.json" not in files:
+            _save(folder, {**_manifest(folder), "files": {}})
+        for name, content in files.items():
+            (folder / name).write_bytes(base64.b64decode(content))
+
+
+def forget_kept(update: str) -> None:
+    _kept(update).unlink(missing_ok=True)
+
+
+def on_new_base(names: list[str], old: str, new: str, was: dict[str, str | None]) -> None:
+    """
+    The workspace's branch was brought from commit `old` of its origin branch to `new`, which changed the files
+    `names`: bring the recorded contents along, so putting a file back takes back the agent's changes to it and not
+    the origin branch's. `was` has the files' hashes from before.
+    """
+    root = workspace()
+
+    def at(commit: str, rel: str) -> bytes | None:
+        shown = subprocess.run(["git", "show", f"{commit}:{rel}"], cwd=root, capture_output=True)
+        return shown.stdout if shown.returncode == 0 else None
+
+    for folder in _folders():
+        data = _manifest(folder)
+        for rel in sorted(set(names) & set(data["files"])):
+            entry = data["files"][rel]
+            if "wrote" in entry and entry["wrote"] == was.get(rel):
+                entry["wrote"] = _hash(root / rel)
+            if entry.get("skipped"):
+                continue
+            original = _blob(folder, rel).read_bytes() if entry["existed"] else None
+            moved = _brought_along(original, at(old, rel), at(new, rel))
+            entry["existed"] = moved is not None
+            if moved is not None:
+                _blob(folder, rel).write_bytes(moved)
+        _save(folder, data)
+
+
+def _brought_along(original: bytes | None, old: bytes | None, new: bytes | None) -> bytes | None:
+    """`original` with what changed from `old` to `new`; where both changed the same lines, `original`'s stay."""
+    import tempfile
+    if original == old:
+        return new
+    if original is None or old is None or new is None or original == new:
+        return original
+    with tempfile.TemporaryDirectory(prefix="modulus-rewind-") as scratch:
+        files = [Path(scratch) / name for name in ("original", "old", "new")]
+        for file, content in zip(files, (original, old, new), strict=True):
+            file.write_bytes(content)
+        merged = subprocess.run(["git", "merge-file", "-p", "--ours", *map(str, files)], capture_output=True)
+    return merged.stdout if merged.returncode == 0 else original
 
 
 def _tree() -> dict[str, tuple[int, int]] | None:

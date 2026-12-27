@@ -20,6 +20,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from modulus.core.branches import already_on
+
 # The message of the commit that carries the person's uncommitted files into a flow's worktree
 SNAPSHOT_MESSAGE = "modulus worktree snapshot"
 # The subject of the commit a stopped or failed run's leftover work gets when its worktree closes; the merge step
@@ -531,6 +533,14 @@ def merge_flow_branch(
             # don't pass `base` (a home project's code from an older Modulus) would merge that snapshot into their
             # branch, committing their uncommitted and untracked files: find it here instead
             base = _snapshot_on(origin_workspace, pre_merge_head, branch)
+        if pre_merge_head and already_on(origin_workspace, pre_merge_head, branch, base):
+            if delete_branch:
+                if worktree:
+                    subprocess.run(["git", "-C", worktree, "checkout", "--detach"], capture_output=True)
+                subprocess.run(["git", "-C", origin_workspace, "branch", "-D", branch], capture_output=True)
+            if on_landed is not None:
+                on_landed(pre_merge_head)
+            return (True, f"Everything on {branch} is already on {origin_branch}: there was nothing left to merge.")
         target = branch
         if pre_merge_head:
             base, target, problem = _flatten_merges(origin_workspace, origin_branch, pre_merge_head, branch, base)

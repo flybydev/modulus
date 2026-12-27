@@ -307,7 +307,7 @@ def now(with_todos: bool = True) -> str:
                              f"(commit {base[:10]}): work on those files as they are. A change that needs them is "
                              "applied to the person's working tree uncommitted, and one that doesn't is committed "
                              "without them.")
-            ahead = _run(["git", "rev-list", "--count", f"{base or orig_br}..HEAD"], 10)[1].strip()
+            ahead = _run(["git", "rev-list", "--count", "HEAD", f"^{orig_br}", *([f"^{base}"] if base else [])], 10)[1].strip()
             if ahead.isdigit() and int(ahead):
                 parts.append(f"{branch} has {ahead} commit(s) that {orig_br} doesn't, left by earlier work in this "
                              f"conversation: they are merged with yours, so carry on from them.")

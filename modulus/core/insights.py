@@ -62,7 +62,7 @@ TOOL_KINDS = {
     "verification": {"run_tests", "check"},
     "edits": {"edit_file", "multi_edit", "write_file", "undo", "rewind"},
     "planning": {"todo_write", "load_skill", "remember", "recall", "note", "notes", "ask_user", "schedule_wakeup"},
-    "git and merging": {"merge_to_origin", "commit"},
+    "git and merging": {"merge_to_origin", "update_branch", "commit"},
 }
 
 

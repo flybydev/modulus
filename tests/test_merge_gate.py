@@ -806,6 +806,69 @@ def test_test_scope_full_runs_the_whole_suite_at_the_check(gated, healthy, monke
     assert _full_runs(runs) == (["check", "merge"] if moved else ["check"]), runs
 
 
+# update_branch isn't sent with every request: the lead loads it first
+UPDATE = [tool_call("load_tools", names=["update_branch"]), tool_call("update_branch")]
+
+
+def _was_updated(agents) -> bool:
+    return any(r.name == "update_branch" and not r.is_error and "No conflicts" in str(r.content)
+               for call in agents["code"].llm.messages for message in call for r in message.tool_results)
+
+
+def test_a_large_change_brought_up_to_date_runs_the_whole_suite_once_at_the_merge(gated, healthy, monkeypatch):
+    script, agents = gated
+    runs = _test_runs(monkeypatch)
+
+    def write_while_origin_moves():
+        _write_in_worktree(LARGE)
+        _commit_on_origin(healthy, "pkg/other.py", "def o():\n    return 1\n", "Add other")
+        return UPDATE[0]
+    result = _change(script, LARGE, code=[write_while_origin_moves, UPDATE[1], "Made the change",
+                                          "I can't fix that"]).run("@task add modules", session_id="s")
+    assert _was_updated(agents)
+    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
+    assert _on_origin(healthy, "pkg/other.py") is not None
+    assert _full_runs(runs) == ["merge"], runs
+
+
+def test_a_full_run_from_before_update_branch_does_not_count_for_the_updated_files(gated, healthy, monkeypatch):
+    from modulus.core import settings
+
+    settings.set_var("TEST_SCOPE", "full")
+    script, agents = gated
+    runs, before_update = _test_runs(monkeypatch), []
+
+    def revise_while_origin_moves():
+        before_update.extend(_full_runs(runs))
+        _commit_on_origin(healthy, "pkg/other.py", "def o():\n    return 1\n", "Add other")
+        return '{"verdict": "revise", "problems": [{"where": "pkg/m0.py:2", "problem": "Update it", "fix": "Update"}], ' \
+               '"checked": "the diff"}'
+    result = _change(script, LARGE, code=[lambda: _write_in_worktree(LARGE), *UPDATE,
+                                          "Brought it up to date", "I can't fix that"],
+                     code_review=[revise_while_origin_moves, APPROVED]).run("@task add modules", session_id="s")
+    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
+    assert before_update == ["check"]
+    assert _was_updated(agents)
+    # The second run is on the updated files, which are the ones that land
+    assert _full_runs(runs) == ["check", "check"], runs
+
+
+def test_a_large_change_already_on_the_origin_branch_ends_as_merged_without_a_full_run(gated, healthy, monkeypatch):
+    script, _ = gated
+    runs, landed = _test_runs(monkeypatch), []
+
+    def land_it_another_way():
+        for name, content in LARGE.items():
+            (healthy / name).write_text(content)
+        _git(healthy, "add", "-A")
+        _git(healthy, "commit", "-qm", "Add the modules another way")
+        landed.append(_git(healthy, "rev-parse", "HEAD").strip())
+    result = _change(script, LARGE, land_it_another_way).run("@task add modules", session_id="s")
+    assert "Everything on" in result.output and "not merged" not in result.output.lower(), result.output
+    assert _git(healthy, "rev-parse", "HEAD").strip() == landed[0]
+    assert _full_runs(runs) == [], runs
+
+
 def test_a_full_run_at_the_check_does_not_count_for_a_commit_without_some_of_its_files(gated, healthy, monkeypatch):
     from modulus.core import settings
 

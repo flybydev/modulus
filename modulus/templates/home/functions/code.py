@@ -643,6 +643,9 @@ from code_tools.state import (
 from code_tools.state import (
     workspace as workspace,
 )
+from code_tools.update import (
+    update_branch as update_branch,
+)
 from code_tools.web import (
     WEB_BYTES as WEB_BYTES,
 )
