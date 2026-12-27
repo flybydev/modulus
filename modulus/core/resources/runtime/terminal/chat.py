@@ -53,7 +53,7 @@ from modulus.core.resources.runtime.terminal.input import InputMixin
 from modulus.core.resources.runtime.terminal.outcomes import OutcomesMixin, quoted
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
 from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice
-from modulus.core.resources.runtime.terminal.task import Task, TaskManager, _clip_title, _TaskConsole
+from modulus.core.resources.runtime.terminal.task import REQUEST_STOPPED, Task, TaskManager, _clip_title, _TaskConsole
 from modulus.core.resources.runtime.terminal.task_runner import TaskRunnerMixin
 from modulus.core.resources.runtime.terminal.view_state import TerminalViewState
 from modulus.core.resources.runtime.terminal.views import AgentLine, is_quiet, trim, unwrap
@@ -63,6 +63,8 @@ from modulus.core.resources.runtime.terminal_protocols import TerminalReports, r
 GATHER_SECONDS = 0.25
 # The most of a background shell's output its view is given: a line can be megabytes
 MAX_OUTPUT_CHARS = 20_000
+# How many withdrawn questions are remembered, to tell someone who answers one late
+MAX_WITHDRAWN = 50
 
 
 def _last_lines(background: Background, shell_id: str, lines: int) -> str | None:
@@ -155,6 +157,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         # The task list as last sent to attached clients, and the lock that keeps the two the same
         self._last_attach_tasks: list[dict[str, Any]] | None = None
         self._attach_tasks_lock = threading.Lock()
+        # The questions that were open and then taken back, and why, by the id they were published with
+        self._withdrawn: dict[str, str] = {}
 
     @property
     def _in_watch(self) -> bool:
@@ -405,7 +409,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             self._person_said(task, *take)
             return take
 
-    def _on_task_stopped(self, task_id: int) -> None:
+    def _on_task_stopped(self, task_id: int, shown: list[str]) -> None:
+        self.questions_withdrawn(shown, REQUEST_STOPPED)
         app = self._textual_app
         if app is not None:
             app.cancel_task_questions(task_id)
@@ -506,6 +511,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 on_question=lambda kept, t=task: self._question_kept(t, kept),
                 on_end=lambda monitor, t=task: self._monitor_ended(t, monitor),
                 withdraw_fn=lambda msg, t=task: self._withdraw_automatic(t, msg),
+                take_back=lambda qid, reason, t=task: self._take_back(t, qid, reason),
+                live_questions=lambda t=task: self._live_questions(t),
             )
             task.pane = BackgroundPane(lambda: self.background(task).data(),
                                        lambda shell, lines: _last_lines(self.background(task), shell, lines) or "",
@@ -748,6 +755,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             done = [t.last_done for t in tasks if t.last_done is not None]
             items = {t.id: list(t.transcript) for t in tasks}
             cut = {t.id: set(t.cut) for t in tasks}
+            withdrawn = dict(self._withdrawn)
         transcripts: dict[str, list[str]] = {}
         # Whose each of those lines is, and the lines only an agent's own view shows, each with how many of the
         # transcript's come before it
@@ -769,7 +777,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         app = self._textual_app
         questions = app.pending_question_infos() if app is not None else []
         return {"tasks": self._attach_tasks(), **self.background().data(), "focused": focused, "questions": questions,
-                "finished": done,
+                "withdrawn": withdrawn, "finished": done,
                 "transcript": transcripts.get(str(focused), []), "transcripts": transcripts,
                 "line_agents": owners, "agent_lines": quiet, "cut": {str(k): sorted(v) for k, v in cut.items()},
                 "agents": {str(k): v for k, v in self._attach_agents().items()}}
@@ -910,18 +918,19 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         if app is None or task.inbox is None:
             return 0
         put = []
-        with self._input_lock:
-            shown = {one.get("kept") for asked in task.questions for one in (asked, *asked.get("batch", ()))}
-            for kept in task.inbox.kept_questions():
-                if kept.id not in shown and (again or not kept.put_off):
-                    kept.put_off = False
-                    put.append(kept)
-        asks: list[dict[str, Any]] = [{
-            "question": kept.question, "choices": kept.choices, "answer": None, "done": threading.Event(),
-            "from": kept.info, "kept": kept.id, "put_at": time.monotonic(), "item": kept.batch,
-            "then": lambda answer, k=kept: self._kept_answered(task, k, answer),
-        } for kept in put]
-        self._put_questions(task, asks)
+        with task.putting:
+            with self._input_lock:
+                shown = {one.get("kept") for asked in task.questions for one in (asked, *asked.get("batch", ()))}
+                for kept in task.inbox.kept_questions():
+                    if kept.id not in shown and (again or not kept.put_off):
+                        kept.put_off = False
+                        put.append(kept)
+            asks: list[dict[str, Any]] = [{
+                "question": kept.question, "choices": kept.choices, "answer": None, "done": threading.Event(),
+                "from": kept.info, "kept": kept.id, "put_at": time.monotonic(), "item": kept.batch,
+                "then": lambda answer, k=kept: self._kept_answered(task, k, answer),
+            } for kept in put]
+            self._put_questions(task, asks)
         return len(put)
 
     def _put_questions(self, task: Task, asks: list[dict[str, Any]]) -> None:
@@ -947,10 +956,13 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             answers = batch_answers(answer, items)
             app = self._textual_app
             if answers is None and app is not None:
-                for asked in reversed(asks):
-                    if not asked.get("cancelled"):
-                        asked["put_at"] = time.monotonic()
-                        app.request_user_answer(asked, task_id=task.id, first=True)
+                with task.putting:
+                    kept = {k.id for k in task.inbox.kept_questions()} if task.inbox is not None else set()
+                    for asked in reversed(asks):
+                        # Not one that was withdrawn since the answer
+                        if not asked.get("cancelled") and ("kept" not in asked or asked["kept"] in kept):
+                            asked["put_at"] = time.monotonic()
+                            app.request_user_answer(asked, task_id=task.id, first=True)
                 self._release_if_stopped(task)
                 return
             for asked, own in zip(asks, answers or []):
@@ -983,12 +995,13 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
 
     def put_gathered(self, task: Task) -> None:
         """Put the approvals held back, unless a question is still open (they're put once it's answered)."""
-        with self._input_lock:
-            if task.questions or not task.gathering:
-                return
-            asks = list(task.gathering)
-            task.gathering.clear()
-        self._put_questions(task, asks)
+        with task.putting:
+            with self._input_lock:
+                if task.questions or not task.gathering:
+                    return
+                asks = list(task.gathering)
+                task.gathering.clear()
+            self._put_questions(task, asks)
         self._release_if_stopped(task)
 
     def _release_if_stopped(self, task: Task) -> None:
@@ -1004,7 +1017,9 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             return
         paused = task.inbox.check_auto_limit()
         message = task.inbox.answer_question(kept.id, answer)
-        if message and paused:
+        if message is None:
+            console.print(Text("  That question was withdrawn meanwhile: your answer wasn't used", style="yellow"))
+        elif paused:
             console.print(Text(f"  Your answer is saved, but automatic turns are paused ({paused}), so the agent hasn't "
                                f"been told. Send it this yourself:\n  {message}", style="yellow"))
 
@@ -1012,16 +1027,88 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         """Forget what automatic turns of a task asked, also what's on screen (/new)."""
         if task.inbox is not None:
             task.inbox.drop_questions()
-        with self._input_lock:
+        with task.putting, self._input_lock:
             gone = [asked for asked in task.questions if "kept" in asked]
             for asked in gone:
                 task.questions.remove(asked)
-        for asked in gone:
-            self.publish_attach({"type": "question_answered", "id": asked.get("id")})
+                asked["answered"] = True
+        self.questions_withdrawn([asked["id"] for asked in gone], "its conversation was started over")
+        if gone:
+            self.put_gathered(task)
+
+    def questions_withdrawn(self, ids: list[str], reason: str) -> None:
+        """Questions left the screen without an answer: tell who follows the session, and remember why."""
+        if not ids:
+            return
+        reason = " ".join(reason.split())[:200]
+        with self._input_lock:
+            for qid in ids:
+                self._withdrawn[qid] = reason
+            for old in list(self._withdrawn)[:-MAX_WITHDRAWN]:
+                del self._withdrawn[old]
+        for qid in ids:
+            self.publish_attach({"type": "question_answered", "id": qid, "withdrawn": True, "reason": reason})
+
+    def _live_questions(self, task: Task) -> list[tuple[str, str]]:
+        """The questions a request of the task is waiting on, each of several put as one by itself."""
+        with self._input_lock:
+            asks = [one for asked in (*task.questions, *task.gathering) for one in asked.get("batch") or [asked]]
+            return [(one["id"], one["question"]) for one in asks if "kept" not in one and one.get("id")]
+
+    def _take_back(self, task: Task, question_id: str, reason: str) -> str | None:
+        """
+        Take a question off the screen: a kept one by the id it's kept with, or one a request waits on, which goes on
+        without an answer. Others that were put in one question with it are put again without it. Returns its text,
+        or None when it isn't there.
+        """
+        app = self._textual_app
+        if app is None:
+            return None
+        taken: dict[str, Any] | None = None
+        shown: str | None = None
+        rest: list[dict[str, Any]] = []
+        first = False
+        with task.putting:
+            with self._input_lock:
+                for asked in [*task.questions, *task.gathering]:
+                    parts = asked.get("batch") or [asked]
+                    taken = next((one for one in parts if one.get("kept", one.get("id")) == question_id), None)
+                    if taken is not None:
+                        break
+                if taken is None:
+                    return None
+                if any(one is asked for one in task.questions):
+                    shown, first = asked["id"], task.questions[0] is asked
+                    rest = [one for one in parts if one is not taken]
+                    task.questions.remove(asked)
+                    if first and task.id == self.tasks.focused:
+                        app._question_buf = ""
+                    # A key meant for this one mustn't answer what takes its place
+                    for one in (*task.questions, *task.gathering):
+                        one["put_at"] = time.monotonic()
+                else:
+                    task.gathering.remove(asked)
+                asked["answered"] = True
+            taken["withdrawn"] = reason
+            try:
+                if shown is not None:
+                    self.questions_withdrawn([shown], reason)
+                if rest:
+                    again = self._batch(task, rest) if len(rest) > 1 else rest[0]
+                    again["put_at"] = time.monotonic()
+                    app.request_user_answer(again, task_id=task.id, first=first)
+                    self._release_if_stopped(task)
+                else:
+                    self.put_gathered(task)
+            finally:
+                # Only now: who waited for it sees whether others still hold up the task
+                taken["done"].set()
+        app.refresh_soon()
+        return taken["question"]
 
     def _make_task_asker(self, task: Task):
         """Return an ask(question, choices) callable for a task (never asking(None))."""
-        from modulus.core.resources.human import NoOneToAsk, asks_together, batch_item, question_info
+        from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn, asks_together, batch_item, question_info
 
         app = self._textual_app
 
@@ -1030,6 +1117,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             if cur_app is None:
                 raise NoOneToAsk()
             asked: dict[str, Any] = {
+                "id": secrets.token_hex(4),
                 "question": question,
                 "choices": choices,
                 "answer": None,
@@ -1044,6 +1132,7 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 task.doing = "needs approval"
             if not self._gather(task, asked, asks_together()):
                 cur_app.request_user_answer(asked, task_id=task.id)
+                self._release_if_stopped(task)
             self._update_task_reports()
             try:
                 asked["done"].wait()
@@ -1058,6 +1147,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 self._update_task_reports()
             if asked.get("cancelled"):
                 raise NoOneToAsk()
+            if "withdrawn" in asked:
+                raise QuestionWithdrawn(asked["withdrawn"])
             return asked["answer"] or ""
 
         return ask

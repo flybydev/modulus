@@ -162,6 +162,14 @@ class Unattended(NoOneToAsk):
         super().__init__("the person isn't watching this automatic turn: no approval or question may block here")
 
 
+class QuestionWithdrawn(NoOneToAsk):
+    """The question was taken back while it was being asked: no answer comes, and it wasn't declined either."""
+
+    def __init__(self, reason: str = ""):
+        self.reason = reason
+        super().__init__("the question was withdrawn" + (f": {reason}" if reason else ""))
+
+
 class Waiting(Exception):
     """
     The run stopped to wait for an external event (a question answered through a sink, or a named
@@ -253,10 +261,11 @@ def ask_user(question: str, choices: list[str] | None = None, danger: str | None
     comes back as typed. When no live asker is set but a durable waiter is (a deployment run with
     a sink that defines ask()), sends the question and raises Waiting so the run checkpoints and
     stops until the answer arrives. Raises NoOneToAsk when no one is there (or Unattended in
-    automatic turns). `danger` says why the action it approves is destructive, which marks the question.
-    `details` describes what an approval is for (`command`, `where`, `needs`), for a chat to lay it out; the
-    question's text still says it all, for askers that only show text. With `batch`, a chat may put it in one question
-    with others that wait at the same moment; the answer is then a BatchedAnswer.
+    automatic turns, or QuestionWithdrawn when the question is taken back). `danger` says why the action it approves
+    is destructive, which marks the question. `details` describes what an approval is for (`command`, `where`,
+    `needs`), for a chat to lay it out; the question's text still says it all, for askers that only show text. With
+    `batch`, a chat may put it in one question with others that wait at the same moment; the answer is then a
+    BatchedAnswer.
     """
     if _unattended.get():
         report_unattended(question)

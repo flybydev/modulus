@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from code_tools import diagnostics, rewind
-from code_tools.permissions import Action, _deny_rule, permit, reach
+from code_tools.permissions import WITHDRAWN, Action, _deny_rule, permit, reach
 from code_tools.state import (
     MAX_LINE_CHARS,
     MAX_READ_LINES,
@@ -351,8 +351,8 @@ def _may_edit(file: Path, creating: bool, matched: bool = False) -> None:
                 covers=f"files in {root}", yes_lasts=True, person_decides=True, doing=f"change files in {root}",
                 needs=f"changing files in {root} needs a person's approval, and no one can approve it here")
             if refused := permit(action):
-                # Not a no that holds: a question that waits for the person, or a rule they can change
-                if not is_unattended() and not _deny_rule(action):
+                # Not a no that holds: a question that waits for the person or was withdrawn, or a rule they can change
+                if not is_unattended() and not _deny_rule(action) and not refused.startswith(WITHDRAWN):
                     _edits_allowed[root] = False
                 raise ValueError(refused)
     if not _outside(file) and not _edits_allowed.get(root, True):

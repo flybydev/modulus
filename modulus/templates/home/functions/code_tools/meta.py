@@ -25,9 +25,9 @@ from code_tools.state import (
     session_folder,
     workspace,
 )
-from modulus.core.resources.human import NoOneToAsk, ask_later, can_ask_now
+from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn, ask_later, can_ask_now, question_summary
 from modulus.core.resources.human import ask_user as ask_person
-from modulus.core.resources.inbox import KeptQuestion
+from modulus.core.resources.inbox import KeptQuestion, current_inbox
 from modulus.core.resources.tool import function
 from modulus.core.scope import current_scope
 
@@ -82,12 +82,14 @@ def ask_user(question: Annotated[str, "The question, with the context needed to 
              = None) -> str:  # type: ignore[assignment]
     root = workspace()
     # A plan isn't left waiting: without the person it's the answer itself (below)
-    if _plans.get(root) != "pending" and ask_later(question, choices, _answer_later):
-        return ("The person is away. Your question is waiting for them, and their answer will reach you as an automatic "
-                "message. Don't ask it again. Go on with everything that doesn't depend on it, and say in your final "
+    if _plans.get(root) != "pending" and (kept := ask_later(question, choices, _answer_later)):
+        return (f"The person is away. Your question ({kept.id}) is waiting for them, and their answer will reach you as an "
+                "automatic message. Don't ask it again. Go on with everything that doesn't depend on it, and say in your final "
                 "answer what is waiting for them")
     try:
         answer = ask_person(question, choices or None)
+    except QuestionWithdrawn as e:
+        raise ValueError(f"{e}. Go on without an answer")
     except NoOneToAsk:
         if _plans.get(root) == "pending":
             raise ValueError("no one can approve the plan here: report the plan as your answer, without changing files")
@@ -100,6 +102,27 @@ def ask_user(question: Annotated[str, "The question, with the context needed to 
 
 def _answer_later(kept: KeptQuestion, answer: str) -> str:
     return f"The person answered a question you left for them.\n\nQuestion: {kept.question}\n\nAnswer: {answer}"
+
+
+@function("Withdraw a question of yours that no longer needs an answer: one that waits for the person (its id is in what "
+          "the tool told you when it was left), or one a tool call or helper of this task is asking right now. It "
+          "disappears for everyone who could answer it, and what it asked for isn't done. If you need it after all, try "
+          "the action or ask again.")
+def withdraw_question(question_id: Annotated[str, "The question's id"],
+                      reason: Annotated[str, "Why it isn't needed any more, in a few words: someone who answers it late "
+                                             "is told"]) -> str:
+    inbox = current_inbox()
+    if inbox is None:
+        raise ValueError("no questions wait here: they're only kept in a terminal chat")
+    wanted, why = question_id.strip(), " ".join(reason.split())
+    if not why:
+        raise ValueError("say why it isn't needed any more")
+    question = inbox.withdraw_question(wanted, why)
+    if question is None:
+        still = "\n".join(f"- {qid}: {question_summary(text)}" for qid, text in inbox.open_questions())
+        raise ValueError(f"no question {wanted!r} of this task is open: it was answered or withdrawn, or isn't this "
+                         "task's. " + (f"Open here:\n{still}" if still else "None is open here"))
+    return f"Withdrawn: {question_summary(question)}"
 
 
 # How much of what a hand-over would do fits in its question: the person has to see all of what they say yes to
@@ -403,6 +426,8 @@ def add_skill(source: str, skill: str = "", project: bool = False) -> str:
             )
             try:
                 answer = ask_person(question, ["yes", "no"]).strip().lower()
+            except QuestionWithdrawn as e:
+                return f"Skill '{sk.name}' wasn't installed: {e}."
             except NoOneToAsk:
                 return (
                     f"Can't install skill '{sk.name}' without asking the user for approval. "

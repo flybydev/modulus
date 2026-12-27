@@ -28,6 +28,7 @@ from modulus.core.resources.attachments import take_images
 from modulus.core.resources.human import (
     NoOneToAsk,
     PausableClock,
+    QuestionWithdrawn,
     Waiting,
     ask_user,
     asking_together,
@@ -1145,6 +1146,8 @@ class Agent:
                     answer = ask_user(f"The budget of {broke.owner} ({money(broke.limit)}) is used up: "
                                       f"{money(broke.spent)} spent, and {self.name} isn't done. Raise the limit?",
                                       [more, "No limit for this request", "Stop here"]).strip().lower()
+                except QuestionWithdrawn:
+                    return broke        # this agent stops, but nobody declined: the next one that gets here asks
                 except NoOneToAsk:
                     answer = ""
                 if self.cancel is not None and self.cancel.is_set():

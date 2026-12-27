@@ -52,6 +52,7 @@ from modulus.core.resources.human import (
     BatchedAnswer,
     BatchItem,
     NoOneToAsk,
+    QuestionWithdrawn,
     Waiting,
     ask_later,
     is_unattended,
@@ -75,6 +76,8 @@ YES_ALWAYS = "yes, always"
 YES_WORKSPACE = f"{YES_ALWAYS} in this workspace"
 YES_EVERYWHERE = f"{YES_ALWAYS} in every project"
 NO = "no"
+# How the refusal starts when the question was taken back: nobody said no
+WITHDRAWN = "not done: the question about it was withdrawn"
 # The key of a command that's only remembered as it is, for the session: one that can't be split into parts, destroys
 # something, or names files that may hold secrets
 ONLY_THIS = "only this command: "
@@ -622,6 +625,9 @@ def _ask(action: Action, verdict: Verdict | None = None, hard: bool = False) -> 
         with only_the_person() if hard else nullcontext():
             answer = ask_person(shown.question, _choices(action, hard), danger=action.danger or action.destructive,
                                 details=shown.details, batch=None if hard else _batch_item(action))
+    except QuestionWithdrawn as e:
+        return (WITHDRAWN + (f" ({e.reason})" if e.reason else "")
+                + ". If it's needed after all, try it again: the person is asked anew")
     except NoOneToAsk:
         return _no_one_to_ask(action, verdict, hard)
     except Waiting:
@@ -745,9 +751,12 @@ def _ask_when_back(action: Action, verdict: Verdict | None) -> str | None:
 
 
 def _pending(action: Action) -> str:
+    inbox = current_inbox()
+    kept = inbox.kept_questions() if inbox is not None else []
+    named = next((f" ({q.id})" for q in kept if q.key == _same_action(action)), "")
     return (f"not done: you need the person's approval to {action.doing}, and they're away. The question is waiting "
-            f"for them, and their answer will reach you as an automatic message. Don't try this again before that, or "
-            f"work around it. Go on with everything you can do without it, and say in your final answer what is "
+            f"for them{named}, and their answer will reach you as an automatic message. Don't try this again before "
+            f"that, or work around it. Go on with everything you can do without it, and say in your final answer what is "
             f"waiting for them")
 
 

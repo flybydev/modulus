@@ -173,6 +173,8 @@ class TaskInbox:
         on_question: Callable[[KeptQuestion], None] | None = None,
         on_end: Callable[[Monitor], None] | None = None,
         withdraw_fn: Callable[[str], bool] | None = None,
+        take_back: Callable[[str, str], str | None] | None = None,
+        live_questions: Callable[[], list[tuple[str, str]]] | None = None,
     ) -> None:
         self._deliver = deliver_fn
         self._withdraw = withdraw_fn
@@ -182,6 +184,10 @@ class TaskInbox:
         self._on_change = on_change
         self._on_question = on_question
         self._on_end = on_end
+        # The chat's: take a question of this task off the screen (its id and why; returns its text, or None when it
+        # isn't there), and the ones a request is waiting on, as (id, text)
+        self._take_back = take_back
+        self._live_questions = live_questions
         self._questions: dict[str, KeptQuestion] = {}
         self._allowed_once: set[str] = set()
         self._lock = threading.Lock()
@@ -305,8 +311,30 @@ class TaskInbox:
             dropped = [qid for qid, q in self._questions.items() if q.key == key]
             for qid in dropped:
                 del self._questions[qid]
+        for qid in dropped:
+            if self._take_back is not None:
+                self._take_back(qid, "it was settled another way")
         if dropped:
             self._notify_change()
+
+    def withdraw_question(self, question_id: str, reason: str) -> str | None:
+        """
+        Take back a question of this task that no longer needs an answer: a kept one, or one a request (a helper's
+        tool call, say) is waiting on, which goes on without an answer. Returns its text, or None when no such
+        question of this task is open.
+        """
+        with self._lock:
+            question = self._questions.pop(question_id, None)
+        shown = self._take_back(question_id, reason) if self._take_back is not None else None
+        if question is None:
+            return shown
+        self._notify_change()
+        return question.question
+
+    def open_questions(self) -> list[tuple[str, str]]:
+        """The questions of this task that can be withdrawn, as (id, text): the kept ones, then those being asked."""
+        live = self._live_questions() if self._live_questions is not None else []
+        return [(q.id, q.question) for q in self.kept_questions()] + live
 
     def drop_questions(self) -> None:
         """Forget every kept question and one-time approval (e.g. on /new)."""

@@ -88,13 +88,14 @@ have a `type`:
   questions such as running a command, else `question`). A model call that failed is also asked as a
   question. `task_title`, `agent`, `role` (and `helper_task`, `caller` for a helper) say who asks. A command
   that deletes, kills or overwrites something has `destructive` (true) and `danger` (why): read those twice.
-- `question_answered`: `id`; the question was answered (by anyone) or withdrawn.
+- `question_answered`: `id`; the question was answered (by anyone) or withdrawn (`withdrawn` true, with `reason`: its
+  session no longer needs it, or its request was stopped). Don't answer it any more.
 - `task_done`: `task`, `status` (`done`, `error`, `stopped`), `result` or `error`, `cost`, `cost_by_agent` (dollars per agent), `elapsed` (seconds), `questions` (how many questions and approvals it put to the person), `shell_count` and `monitor_count` (what it left going: a task with monitors wakes itself again), for a coding request `merged` (true or false) with `commit`, `branch` and `worktree` (where the work is) and `why_not_merged` (each only when there is one: read these rather than the answer's words), `at` (when, in seconds since 1970; the same in the snapshot's `finished`, so use it to skip one you already handled).
 - `notification`: `text`, `urgency` (`normal` or `high`): what the agent told the person with `notify_person` (a result they wait on, or something that needs them).
 - `tasks`, `line` (ANSI transcript text), and `closed` at the end.
 
 `modulus answer` prints `{"id", "answer", "accepted"}` and exits 1 when the question is no longer
-pending, so you never answer a different question by mistake. An answer counts as the person's own:
+pending (for one that was withdrawn, `error` says why), so you never answer a different question by mistake. An answer counts as the person's own:
 approve only what the person you work for would approve. Reading `question` before answering is the
 whole point; don't approve blindly.
 
@@ -115,7 +116,8 @@ coordinator that is a Modulus chat; from any other program, use the commands abo
 - Give it work with `send_to_session` (`fresh=true` for a new task).
 - Each question arrives whole. Read all of it, then answer with `answer_session`, or pass it up to the person
   (`pass_up=true`). It stays open in the worker too, and the first answer wins. Until it's answered or withdrawn it's
-  kept on disk, so a coordinator that was closed gets it when it's resumed.
+  kept on disk, so a coordinator that was closed gets it when it's resumed. A worker takes back a question it no
+  longer needs (`withdraw_question`); `answer_session` then refuses an answer and says why it was withdrawn.
 - `answer_session` refuses a yes to a `person_only` question, and so does `modulus answer` when the coordinator's agent
   runs it.
 - One message says how each request ended: the result, and whether the work was merged (the commit, or why not and

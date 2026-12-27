@@ -135,6 +135,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `read_crash_log` | Lists and reads crash logs saved by previous Modulus runs. |
 | `todo_write` | The task's todo list, shown with each request. The status line shows the item in progress. |
 | `ask_user` | A question for you, with choices when there are clear options. |
+| `withdraw_question` | Takes back a question of its own task that no longer needs an answer, with a reason: one that [waits for you](running.md#questions-that-wait-for-you), or one a helper or another tool call is asking. |
 | `web_search` | Search the public web (documentation, error messages, changelogs) and return titles, URLs and snippets. |
 | `web_fetch` | A page on the public web (documentation, a changelog, an issue) as text, under its title. |
 | `load_skill` | A skill's instructions, when a request matches one: see below. |
@@ -238,7 +239,7 @@ One chat can hand work to others: a coordinator (the one [`modulus`](modulus.md)
 
 **The link** is saved with the worker's session, so it survives the worker's `/new`, `/restart`, `--continue` and `--resume`. The coordinator keeps its workers when it comes back with the same id (`modulus --resume <id>`), but its own `/new` gives it a new id, which they don't follow. `list_sessions` shows who reports to whom.
 
-**Pending questions.** A question is pending until it's answered or withdrawn, and is kept on disk until then. A coordinator that was closed gets it when it's back, and one whose turn failed or was stopped gets it again. One that was answered is never delivered, even if its wake-up was already queued. `list_sessions` lists the pending ones, with those left to you marked. Automatic turns count toward the [automatic work caps](running.md#background-watching-and-automatic-wake-ups); at a cap, questions and reports wait.
+**Pending questions.** A question is pending until it's answered or withdrawn, and is kept on disk until then. A coordinator that was closed gets it when it's back, and one whose turn failed or was stopped gets it again. One that was answered or withdrawn is never delivered, even if its wake-up was already queued. `list_sessions` lists the pending ones, with those left to you marked. Automatic turns count toward the [automatic work caps](running.md#background-watching-and-automatic-wake-ups); at a cap, questions and reports wait. A worker that no longer needs an answer takes its question back (`withdraw_question`): it leaves the mailbox, and an answer that comes late is refused with the reason.
 
 **What a coordinator can't approve.** The worker's deny rules refuse before anything is asked. A yes to a dangerous command, or to reading what may hold secrets, has to be yours: `answer_session` refuses it, and so does `modulus answer` in a command that the coordinator's agent runs. Anywhere else, `modulus answer` counts as your own answer, as `modulus attach` does. The agent's commands are recognized by `MODULUS_SESSION` in their environment, which a command can remove and a Rex pane doesn't have. It stops a mistake, not an agent set on getting around it, so don't add an allow rule for `modulus answer` to a coordinator.
 

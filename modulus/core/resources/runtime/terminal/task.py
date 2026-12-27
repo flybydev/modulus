@@ -26,6 +26,8 @@ from modulus.core.scope import Scope
 
 TRANSCRIPT_MAX_ITEMS = 2000
 TITLE_MAX_LEN = 60
+# Why the questions of a stopped request are gone, for someone who answers one late
+REQUEST_STOPPED = "its request was stopped"
 
 
 def _clip_title(text: str) -> str:
@@ -62,6 +64,9 @@ class Task:
     questions: deque[dict[str, Any]] = field(default_factory=deque)
     # Approvals asked but not put to the person yet, so those that wait at the same moment become one question
     gathering: list[dict[str, Any]] = field(default_factory=list)
+    # Held while questions are taken off and put again, when they're in neither of these: a withdrawal in between would
+    # miss them. Taken before the chat's own lock, never while holding it
+    putting: threading.RLock = field(default_factory=threading.RLock, repr=False)
     spent: dict[str, Any] = field(
         default_factory=lambda: {"cost": 0.0, "requests": 0, "input": 0, "output": 0}
     )
@@ -153,7 +158,7 @@ class Task:
 def cancel_asked(asked: dict[str, Any]) -> None:
     """Release who waits for a question's answer without one, also those of a question that puts several."""
     for one in (asked, *asked.get("batch", ())):
-        one["cancelled"] = True
+        one["cancelled"] = one["answered"] = True      # an answer that comes now isn't accepted
         one["answer"] = ""
         if one.get("done") is not None:
             one["done"].set()
@@ -231,6 +236,8 @@ class TaskManager:
                 task.event.cancel.set()
             if task.activity is not None:
                 task.activity.stopping = True
+            # What was on screen, for on_stop to say it's gone: the lists are empty by then
+            shown = [asked["id"] for asked in task.questions if asked.get("id")]
             pending = [*task.questions, *task.gathering]
             task.questions.clear()
             task.gathering.clear()
@@ -243,6 +250,7 @@ class TaskManager:
                 for asked in other.questions:
                     if asked.get("task_id") == task_id:
                         pending.append(asked)
+                        shown += [asked["id"]] if asked.get("id") else []
                     else:
                         keep.append(asked)
                 other.questions = keep
@@ -257,7 +265,7 @@ class TaskManager:
                 task.elapsed = time.monotonic() - task.started
             task.doing = "stopped"
         if self._on_stop is not None:
-            self._on_stop(task_id)
+            self._on_stop(task_id, shown)
         return True
 
     def dismiss(self, task_id: int) -> bool:

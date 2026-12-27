@@ -15,7 +15,7 @@ from pathlib import Path
 
 from modulus.core.hooks import MAX_OUTPUT as MAX_OUTPUT
 from modulus.core.hooks import clip_middle as _clip_middle  # noqa: F401  (re-exported to the code_tools modules)
-from modulus.core.resources.human import NoOneToAsk
+from modulus.core.resources.human import NoOneToAsk, QuestionWithdrawn
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.session_grants import granted
 
@@ -294,6 +294,8 @@ def _secrets_allowed(what: str) -> None:
     try:
         answer = ask_person(f"The code agent wants to read {what}, which may hold secrets (keys, passwords). Its "
                             f"contents would be sent to the model's provider. Allow it?", ["yes", "no"])
+    except QuestionWithdrawn as e:
+        raise ValueError(f"{what} wasn't read: {e}. If it's needed after all, try again: the person is asked anew")
     except NoOneToAsk:
         answer = "no"
     if answer != "yes":

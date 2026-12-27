@@ -165,8 +165,10 @@ def answer_question(session: str | None, question_id: str | None = None, text: s
             return 0
         asked = next((q for q in pending if q.get("id") == question_id), None)
         if asked is None:
+            withdrawn = (conn.snapshot.get("withdrawn") or {}).get(question_id)
             _print_json({"id": question_id, "accepted": False,
-                         "error": f"no pending question with id {question_id} (already answered, or never asked)"})
+                         "error": f"question {question_id} was withdrawn: {withdrawn}" if withdrawn is not None else
+                         f"no pending question with id {question_id} (already answered, or never asked)"})
             return 1
         if text is None:
             _print_json({"id": question_id, "accepted": False, "error": "give the answer after the question id"})
@@ -186,7 +188,7 @@ def answer_question(session: str | None, question_id: str | None = None, text: s
             return 1
         result: dict = {"id": question_id, "answer": picked, "accepted": accepted}
         if not accepted:
-            result["error"] = "someone else answered it first"
+            result["error"] = "someone else answered it first, or it was withdrawn"
         _print_json(result)
         return 0 if accepted else 1
     finally:

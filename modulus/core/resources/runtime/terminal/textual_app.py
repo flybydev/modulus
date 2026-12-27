@@ -35,7 +35,7 @@ from textual.selection import Selection
 from textual.strip import Strip
 from textual.widgets import RichLog, Static
 
-from modulus.core.resources.human import question_kind, question_summary
+from modulus.core.resources.human import ONE_BY_ONE, question_kind, question_summary
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
 from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
 from modulus.core.resources.runtime.terminal import settings_commands
@@ -49,7 +49,7 @@ from modulus.core.resources.runtime.terminal.formatting import (
     inline_markdown,
 )
 from modulus.core.resources.runtime.terminal.reporting import Reporting, next_queued
-from modulus.core.resources.runtime.terminal.task import TRANSCRIPT_MAX_ITEMS, cancel_asked
+from modulus.core.resources.runtime.terminal.task import REQUEST_STOPPED, TRANSCRIPT_MAX_ITEMS, cancel_asked
 from modulus.core.resources.runtime.terminal.views import View, trim, whole
 
 _KEY_TO_SEQ: dict[str, str] = {
@@ -785,9 +785,20 @@ class ModulusTerminalApp(App[bool]):
 
         Returns False when the question was already answered, so two answerers can't collide.
         """
+        asked = asked if asked is not None else self._pending_question
+        chat = getattr(self, "chat", None)
+        task = chat.tasks.tasks.get(asked.get("task_id")) if chat is not None and asked is not None else None
+        if task is not None and asked is not None and asked.get("batch") and answer.strip().lower() == ONE_BY_ONE:
+            # Until each is put by itself, none of them is on screen: a withdrawal waits for that
+            with task.putting:
+                return self._resolve(answer, asked)
+        return self._resolve(answer, asked)
+
+    def _resolve(self, answer: str, asked: dict[str, Any] | None) -> bool:
         confirm_quit: bool | None = None
         with self._question_lock:
-            if asked is None and getattr(self, "_quit_confirm", None) is not None:
+            quitting = getattr(self, "_quit_confirm", None)
+            if quitting is not None and (asked is None or asked is quitting):
                 self._quit_confirm = None
                 self._question_buf = ""
                 confirm_quit = answer.strip().lower() in ("yes", "y")
@@ -835,16 +846,31 @@ class ModulusTerminalApp(App[bool]):
                 pass
         return True
 
+    def refresh_soon(self) -> None:
+        """Redraw the bottom dock, from any thread."""
+        try:
+            self.post_message(self._RefreshBottom())
+        except Exception:
+            pass
+
     def cancel_task_questions(self, task_id: int) -> None:
-        """Remove any queued questions belonging to task_id and refresh the bottom dock."""
+        """
+        Release what a request of task_id waits for, on screen or held back, and refresh the bottom dock. Questions
+        kept from automatic turns stay: no request waits for them.
+        """
         removed = False
         cancelled_ids: list[Any] = []
         with self._question_lock:
             q = self._task_questions_for(task_id)
             head = q[0] if q else None
             keep: deque[dict[str, Any]] = deque()
+            task = self.chat.tasks.tasks.get(task_id)
+            if task is not None:
+                for held in task.gathering:
+                    cancel_asked(held)
+                task.gathering.clear()
             for asked in q:
-                if asked.get("task_id", task_id) == task_id:
+                if asked.get("task_id", task_id) == task_id and "kept" not in asked:
                     cancelled_ids.append(asked.get("id"))
                     cancel_asked(asked)
                     removed = True
@@ -856,8 +882,7 @@ class ModulusTerminalApp(App[bool]):
                 if task_id == self.chat.tasks.focused and head is not None:
                     self._question_buf = ""
         if removed:
-            for qid in cancelled_ids:
-                self.chat.publish_attach({"type": "question_answered", "id": qid})
+            self.chat.questions_withdrawn(cancelled_ids, REQUEST_STOPPED)
             if threading.get_ident() == self._main_thread_id:
                 self._refresh_bottom()
             else:
@@ -869,13 +894,14 @@ class ModulusTerminalApp(App[bool]):
     def _cancel_all_questions(self) -> None:
         """Release all pending and queued ask_user prompts across every task so tool threads exit."""
         pending: list[dict[str, Any]] = []
-        with self._question_lock:
-            chat = getattr(self, "chat", None)
-            if chat is not None and hasattr(chat, "tasks"):
-                for t in list(chat.tasks.tasks.values()):
+        chat = getattr(self, "chat", None)
+        if chat is not None and hasattr(chat, "tasks"):
+            for t in list(chat.tasks.tasks.values()):
+                with t.putting, self._question_lock:
                     pending.extend([*t.questions, *t.gathering])
                     t.questions.clear()
                     t.gathering.clear()
+        with self._question_lock:
             if hasattr(self, "_fallback_questions") and self._fallback_questions:
                 pending.extend(self._fallback_questions)
                 self._fallback_questions.clear()
@@ -1426,8 +1452,8 @@ class ModulusTerminalApp(App[bool]):
         if isinstance(self.screen, DashboardScreen):
             self.screen.dismiss(None)
             return
-        if self._pending_question is not None:
-            self._resolve_pending_question("")
+        if (asked := self._pending_question) is not None:
+            self._resolve_pending_question("", asked)
             return
         # With text selected in the draft, Ctrl+C copies it rather than stopping or quitting
         selected = self.chat._selected_draft_text()
@@ -1543,6 +1569,7 @@ class ModulusTerminalApp(App[bool]):
         self._begin_quit()
 
     def _handle_question_key(self, event: events.Key) -> None:
+        # The answer goes to this one, also when it's withdrawn meanwhile and another takes its place
         asked = self._pending_question
         if asked is None:
             return
@@ -1558,7 +1585,7 @@ class ModulusTerminalApp(App[bool]):
         ):
             idx = int(event.character) - 1
             if 0 <= idx < len(choices):
-                self._resolve_pending_question(choices[idx])
+                self._resolve_pending_question(choices[idx], asked)
                 return
         if event.key == "enter":
             ans = self._question_buf.strip()
@@ -1566,13 +1593,13 @@ class ModulusTerminalApp(App[bool]):
                 idx = int(ans) - 1
                 if 0 <= idx < len(choices):
                     ans = choices[idx]
-            self._resolve_pending_question(ans)
+            self._resolve_pending_question(ans, asked)
             return
         elif event.key == "backspace":
             self._question_buf = self._question_buf[:-1]
             self._refresh_bottom()
         elif event.key == "escape":
-            self._resolve_pending_question("")
+            self._resolve_pending_question("", asked)
             return
         elif event.key == "ctrl+o":
             try:

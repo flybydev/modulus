@@ -7,7 +7,7 @@ llm = "quick"
 # Brief workspace context: reads AGENTS.md only when a change needs it
 context = "functions/code.environment_brief"
 turn_context = "functions/code.now"
-tools = ["read_file", "outline", "definition", "references", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "ask_user", "escalate", "web_search", "web_fetch", "notes", "read_process", "stop_process", "list_processes", "checkpoint", "undo_to_checkpoint"]
+tools = ["read_file", "outline", "definition", "references", "list_files", "search", "edit_file", "multi_edit", "write_file", "run_command", "run_python", "run_tests", "ask_user", "withdraw_question", "escalate", "web_search", "web_fetch", "notes", "read_process", "stop_process", "list_processes", "checkpoint", "undo_to_checkpoint"]
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
 memory = ["session", "notes"]
@@ -105,6 +105,10 @@ function = "functions/code.run_tests"
 [tool.ask_user]
 type = "function"
 function = "functions/code.ask_user"
+
+[tool.withdraw_question]
+type = "function"
+function = "functions/code.withdraw_question"
 
 [tool.web_search]
 type = "function"

@@ -254,6 +254,8 @@ def answer_session(
     wanted, asked_id = (session or "").strip(), (question_id or "").strip()
     report = next((r for r in reports.pending(me) if r.standing and r.id == asked_id), None) if me else None
     if report is None:
+        if (why := _why_withdrawn(wanted, asked_id, me)) is not None:
+            return f"Error: question {asked_id} was withdrawn by its session: {why}. Nothing was answered."
         return (f"Error: no question {asked_id!r} waits for this session: it was answered or withdrawn, or its session "
                 "doesn't report to this one. Nothing was answered.")
     if not wanted or not report.worker.startswith(wanted):
@@ -289,8 +291,25 @@ def answer_session(
         connection.close()
     reports.close(me, asked_id)
     if not accepted:
-        return f"Not accepted: question {asked_id} was answered by someone else first, or withdrawn."
+        why = (connection.snapshot.get("withdrawn") or {}).get(asked_id)
+        return (f"Not accepted: question {asked_id} was withdrawn by its session: {why}." if why is not None else
+                f"Not accepted: question {asked_id} was answered by someone else first, or withdrawn.")
     return f"Answered question {asked_id} of session {short}: {picked}"
+
+
+def _why_withdrawn(session: str, question_id: str, me: str) -> str | None:
+    """Why a worker of this session took back a question, or None when it isn't known to have."""
+    from modulus.core.session_bus import AttachConnection
+
+    worker = _find_session(session)[0] if session and me else None
+    if worker is None or worker.get("reports_to") != me:
+        return None
+    try:
+        connection = AttachConnection(str(worker["session_id"]), interactive=False)
+    except OSError:
+        return None
+    connection.close()
+    return (connection.snapshot.get("withdrawn") or {}).get(question_id)
 
 
 def watch_session(

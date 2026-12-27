@@ -14,7 +14,7 @@ from modulus.core.parser import TomlParser
 from modulus.core.resources.agent import Agent, AgentTool, Budget
 from modulus.core.resources.agent.budget import NO_LIMIT
 from modulus.core.resources.flow import Flow
-from modulus.core.resources.human import asking
+from modulus.core.resources.human import QuestionWithdrawn, asking
 from modulus.core.resources.llm.messages import LLMResponse, ToolCall
 from modulus.core.resources.llm.prices import cost, money, price_for
 from modulus.core.resources.tool import Function
@@ -295,6 +295,20 @@ def test_a_used_up_cap_can_be_dropped_or_kept():
         lead.message("go")
     # Told to wrap up after its first call: its second is the answer
     assert len(asked) == 1 and len(worker.llm.messages) == 2
+
+
+def test_a_withdrawn_question_about_the_budget_isnt_a_no():
+    agent = Agent("a", PricedLLM("done"))
+    agent.parent_budget = Budget(1.0)
+    agent.parent_budget.charge(1.0)
+
+    def withdrawn(question, choices):
+        raise QuestionWithdrawn("not needed")
+    with asking(withdrawn):
+        assert "didn't start" in agent.message("go")
+    # The next agent under the same budget asks anew
+    with asking(lambda q, c: c[0]):
+        assert agent.message("go") == "done"
 
 
 def test_an_agent_that_cant_start_asks_first():

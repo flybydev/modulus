@@ -441,6 +441,24 @@ def test_a_question_answered_in_the_workers_pane_wakes_no_one(live):
     asyncio.run(_run())
 
 
+def test_stopping_a_request_tells_who_follows_the_session_its_question_is_gone(live):
+    answers, sent = [], []
+    worker = chat_as(WORKER, BOSS, asker(answers, "Go on?"))
+
+    async def _run():
+        async with running(worker):
+            ask(worker)
+            assert await _wait_for(ids)
+            asked = the_question(worker)["id"]
+            worker.publish_attach = sent.append
+            assert worker.tasks.stop(worker.tasks.current.id)
+            assert [(m["id"], m.get("reason")) for m in sent if m["type"] == "question_answered"] == [
+                (asked, "its request was stopped")]
+            assert await _wait_for(lambda: ids() == []) and answers == []
+
+    asyncio.run(_run())
+
+
 def test_a_restarted_coordinator_gets_a_pending_question_again_once(live):
     turns, answers = [], []
     worker = chat_as(WORKER, BOSS, asker(answers, "Go on?"))
