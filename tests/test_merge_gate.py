@@ -1002,6 +1002,78 @@ def test_when_every_failure_counts_an_old_one_still_stops_the_merge(gated, repo)
     assert _on_origin(repo, "pkg/alone.py") is None
 
 
+@pytest.mark.parametrize("scope, where", [("auto", "merge"), ("full", "check")])
+def test_a_whole_run_that_could_not_finish_is_neither_a_pass_nor_a_failure(gated, healthy, monkeypatch, scope, where):
+    from code_tools import git_flow
+
+    from modulus.core import settings
+
+    settings.set_var("TEST_SCOPE", scope)
+    script, agents = gated
+    why = "couldn't finish: no test finished for 12 minutes; still running: tests/test_calc.py::test_add"
+    whole, real = [], git_flow._run_tests_in
+
+    def run(folder, command, label=None, **limit):
+        if " tests/" in command:
+            return real(folder, command, label, **limit)
+        # Everywhere: that it can't finish without the change either doesn't make it a pass
+        whole.append(label)
+        return {"command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
+                "summary": f"the tests {why}", "output": f"The tests {why}", "stopped_early": True}
+    monkeypatch.setattr(git_flow, "_run_tests_in", run)
+    _change(script, LARGE).run("@task add modules", session_id="s")
+    assert _on_origin(healthy, "pkg/m0.py") is None
+    told = str(agents["code"].llm.messages[1][-1].content)
+    assert why in told and "tests fail" not in told, told
+    # Tried again each round, and never on the files from before the change
+    assert set(whole) == {" (on the merged result)" if where == "merge" else None}
+
+
+STUCK_RERUN = "the tests couldn't finish: no test finished for 12 minutes; still running: tests/test_guard.py::test_hangs"
+
+
+def _reruns_get_stuck(monkeypatch, *labels: str) -> list[str]:
+    """Runs whose label has one of these in it can't finish; the others are real. The labels of all runs."""
+    from code_tools import git_flow
+    ran, real = [], git_flow._run_tests_in
+
+    def run(folder, command, label=None, **limit):
+        ran.append(label or "")
+        if any(name in (label or "") for name in labels):
+            return {"command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
+                    "summary": STUCK_RERUN, "output": STUCK_RERUN, "stopped_early": True}
+        return real(folder, command, label, **limit)
+    monkeypatch.setattr(git_flow, "_run_tests_in", run)
+    return ran
+
+
+@pytest.mark.parametrize("stuck, says, never", [
+    ("on the origin branch", "tests fail on the merged tree, and it can't be told whether these failed on the origin "
+                             "branch too: tests/test_guard.py::test_no_m0", "and not on the origin branch"),
+    ("once more on the merged result", "it can't be told whether these tests, which failed on the merged tree, pass there "
+                                       "when run again: tests/test_guard.py::test_no_m0", "these tests fail")])
+def test_a_rerun_at_the_merge_that_could_not_finish_settles_nothing(gated, healthy, monkeypatch, stuck, says, never):
+    _commit_on_origin(healthy, "tests/test_guard.py", GUARD, "Add a guard test")
+    script, agents = gated
+    ran = _reruns_get_stuck(monkeypatch, stuck)
+    result = _change(script, LARGE).run("@task add modules", session_id="s")
+    assert any(stuck in label for label in ran), ran
+    assert _on_origin(healthy, "pkg/m0.py") is None and "Flaky tests" not in result.output
+    told = str(agents["code"].llm.messages[1][-1].content)
+    assert says in told and STUCK_RERUN in told and never not in told, told
+
+
+def test_a_first_look_whose_failures_could_not_be_compared_is_left_to_the_merge(gated, healthy, monkeypatch):
+    # Fails before the change and after it, and only the merge gets to see that
+    _commit_on_origin(healthy, "tests/test_m0.py", FAILING_TEST, "Add a failing test")
+    script, _ = gated
+    ran = _reruns_get_stuck(monkeypatch, "on the files from before the change")
+    result = _change(script, {"pkg/m0.py": BIG}).run("@task add m0", session_id="s")
+    assert any("from before" in label for label in ran) and " (on the merged result)" in ran, ran
+    assert "it can't be told whether these failed before the change too: tests/test_m0.py::test_broken" in result.output
+    assert _on_origin(healthy, "pkg/m0.py") == BIG, result.output
+
+
 def test_new_failing_tests_do_not_run_the_whole_suite_on_the_files_from_before(gated, healthy, monkeypatch):
     script, agents = gated
     runs = _test_runs(monkeypatch)
@@ -1249,11 +1321,11 @@ def _uncommitted_work(repo: Path) -> None:
     (repo / "notes.txt").write_text("my own notes\n")
 
 
-def _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, limit=None, also=None):
+def _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, also=None):
     """The flow, for a change whose check on the moved origin branch outlasts the merge step's time limit; the file its
     test process and that one's child write their pids to; and the checkout as it was before the merge. The limit runs
-    out once that test is running, however long a busy machine takes to get there, or after `limit` seconds when it's
-    given. `also` are more files the change makes."""
+    out once that test is running, however long a busy machine takes to get there (a real clock stands still during a
+    pytest run, which has limits of its own). `also` are more files the change makes."""
     from code_tools import git_flow
 
     script, _ = gated
@@ -1264,10 +1336,7 @@ def _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, limit=None, als
             pids = started.read_text().split() if started.exists() else []
             return float("inf") if len(pids) == 2 and is_pid_alive(int(pids[0])) else super().elapsed()
 
-    if limit is None:
-        # The step's own limit stays out of the way: longer than a test may take
-        limit = 600
-        monkeypatch.setattr(git_flow, "PausableClock", RunsOutDuringTheCheck)
+    monkeypatch.setattr(git_flow, "PausableClock", RunsOutDuringTheCheck)
 
     def finish_while_origin_moves():
         _write_in_worktree(also or {})
@@ -1279,7 +1348,7 @@ def _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, limit=None, als
 
     flow = script(code=[tool_call("write_file", path="pkg/more.py", content=G), finish_while_origin_moves],
                   code_commit=["Add g"])
-    flow.config.steps["merge"].timeout = limit
+    flow.config.steps["merge"].timeout = 600        # out of the way: longer than a test may take
     return flow, started, before
 
 
@@ -1290,8 +1359,7 @@ def _not_merged(branch: str) -> str:
 def test_the_task_done_event_says_a_merge_ran_out_of_time(gated, repo, tmp_path, monkeypatch):
     from .test_session_bus import make_chat
 
-    # In real seconds: it says the same wherever the limit falls
-    flow, _, _ = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch, limit=10)
+    flow, _, _ = _merge_with_a_slow_check(gated, repo, tmp_path, monkeypatch)
     chat, published = make_chat(), []
     chat.publish_attach = published.append
 

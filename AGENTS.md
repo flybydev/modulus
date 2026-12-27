@@ -121,6 +121,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Locks shared by every session on the machine, and the one full test run at a time they're for (`clocks_paused` in `human.py` stops time limits during a wait) | `modulus/core/machine_lock.py`; who takes it: `_full_suite` in `modulus/templates/home/functions/code_tools/git_flow.py`, `_runs_full_suite` in `code_tools/shell.py`, and this repository's own whole test runs (`tests/suite_lock.py`) |
 | The machine's cores, shared by every run of some tests, with few of them beside a full run | `share` in `modulus/core/machine_lock.py`; who takes them: `_share` in `code_tools/git_flow.py` (`_run_tests_in`, `_cached_targeted_run`, `_failing_again`), `_turn` in `code_tools/shell.py`; `tests/test_machine_lock.py` |
 | Which tests the code agent's check runs on a change: the related ones, all of them or a first look with a share of the suite and a time limit, and what a run stopped at its limit still says | `_quick_check`, `related_selection`, `_first_look` and `_run_tests_in` in `modulus/templates/home/functions/code_tools/git_flow.py`; the import graph: `code_tools/impact.py`; `tests/test_merge_gate.py` |
+| When a pytest run that has to finish is ended (no test finishes any more), and the pytest plugin that tells | `modulus/templates/home/functions/code_tools/suite_watch.py`, `pytest_progress.py` beside it; `_run_tests_now` in `git_flow.py`; `tests/test_suite_watch.py` |
 | Monthly project budget ledger (`[budget]` in modulus.toml, `modulus budget`) | `modulus/core/budget.py`, `modulus/cli/commands/budget.py` |
 | Live reload, pause and resume, run history (`modulus runs`, `replay`) | `modulus/core/live.py`, `modulus/core/runs.py`, `modulus/cli/commands/runs.py` |
 | Reply address propagation for trigger/reply runs, and how reply nodes answer (`-p` holds them back) | `modulus/core/reply.py` |
@@ -166,7 +167,8 @@ rm -rf "$ci_home"
   pytest-xdist worker takes tests from a busy one. A long table of cheap cases is one test with a loop that names what
   differs, not hundreds of parametrized tests.
 - A test still running after 300 seconds is ended as hung, with its name and every thread's stack in the output
-  (`tests/time_limit.py`). Give one test another limit with `@pytest.mark.time_limit(600)`.
+  (`tests/time_limit.py`). Give one test another limit with `@pytest.mark.time_limit(600)`; keep it under
+  700, since the code agent ends a full run where no test has finished for 720 (`suite_watch.py`).
 - A run of the whole suite, from `scripts/check.sh` or plain pytest, takes its turn with every other full run on the
   machine, the code agent's included, and says so when it waits (`tests/suite_lock.py`). Runs of some tests (paths,
   `-k`) don't. The lock is in `~/.modulus`, so the CI-like run above, with a home folder of its own, waits for nobody:

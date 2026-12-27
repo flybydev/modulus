@@ -443,7 +443,8 @@ def project_env(folder: Path) -> dict[str, str]:
 
 def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[], bool] | None = None,
                 env: dict[str, str] | None = None, progress: Callable[[str], None] | None = None,
-                sandbox: bool | None = None, quiet: float | None = None) -> tuple[int, str]:
+                sandbox: bool | None = None, quiet: float | None = None,
+                expired: Callable[[float], bool] | None = None) -> tuple[int, str]:
     """
     Run a shell command in its own process group, so it and everything it starts can be stopped at once:
     when `stopped()` turns true (the request was stopped) or it runs past `timeout` seconds. Returns the
@@ -451,6 +452,7 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
     `progress` gets the latest line of output now and then (at most twice a second), for the person watching.
     While it runs, the agent isn't stalled: `timeout` bounds it. With `quiet`, a command that neither prints
     nor uses the CPU for that many seconds raises StillRunning and is left alone (it may wait on another host).
+    `expired` decides instead of `timeout` when it's given: asked again and again, with the seconds since the start.
     """
     import signal
     import threading
@@ -504,7 +506,7 @@ def run_process(command: str, folder: Path, timeout: float, stopped: Callable[[]
             kill()
             raise Stopped()
         now = time.monotonic()
-        if now > began + timeout:
+        if expired(now - began) if expired is not None else now > began + timeout:
             kill()
             raise TimeoutError("".join(output))
         if agent is not None and now - beat >= 0.5:

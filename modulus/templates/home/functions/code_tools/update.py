@@ -42,8 +42,8 @@ UNDER_WAY = {"MERGE_HEAD": "merge", "CHERRY_PICK_HEAD": "cherry-pick", "REVERT_H
 # Baseline results that are about the files as they were before the update. A full run is one too, at the check
 # (full_tree) or at a merge that was refused (merge_run, merge_flaky), and so is one the check left to the merge
 # (full_run_due): the next check decides again what the updated files need
-RESULTS = ("command", "failing", "ok", "summary", "test_count", "failed_before", "checked_state", "evidence",
-           "evidence_state", "full_run_due", "full_tree", "merge_run", "merge_flaky")
+RESULTS = ("command", "failing", "ok", "summary", "test_count", "failed_before", "undecided", "checked_state",
+           "evidence", "evidence_state", "full_run_due", "full_tree", "merge_run", "merge_flaky")
 
 # Its files may have changed, but not yet what the rest of the flow compares them with
 CUT_OFF = ("An update of this branch was cut off before it was done. Call update_branch with action=\"put_back\" to have "

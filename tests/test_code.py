@@ -2287,8 +2287,8 @@ def test_only_the_failing_tests_run_on_the_files_from_before_the_change(repo, mo
     monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "2")
     runs = []
     real = git_flow._run_tests_in
-    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None: runs.append((folder, command))
-                        or real(folder, command, label))
+    monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None, **limit:
+                        runs.append((folder, command)) or real(folder, command, label, **limit))
     lead = SimpleNamespace(outputs={"route": '{"route": "task"}', "lead": "done"}, step="check")
     code("baseline")("tidy two", lead)
     (repo / "pkg/other.py").write_text("def two():\n    return 1 + 1\n")
@@ -2558,9 +2558,9 @@ def test_targeted_tests_cache_and_full_suite_skips_already_passed_related_files(
     ran: list[str] = []
     real_run = git_flow._run_tests_in
 
-    def spy_run(folder, command, label=None):
+    def spy_run(folder, command, label=None, **limit):
         ran.append(command)
-        return real_run(folder, command, label)
+        return real_run(folder, command, label, **limit)
 
     monkeypatch.setattr(git_flow, "_run_tests_in", spy_run)
     (repo / "pkg/calc.py").write_text("def add(a, b):\n    return a + b\n")
@@ -2575,6 +2575,57 @@ def test_targeted_tests_cache_and_full_suite_skips_already_passed_related_files(
     assert res["ok"] is True
     assert res["test_count"] == 1
     assert any("--ignore=tests/test_calc.py" in cmd for cmd in ran)
+
+
+@pytest.mark.parametrize("many", [False, True])
+def test_failures_whose_comparison_could_not_finish_are_not_called_new(repo, monkeypatch, many):
+    from types import SimpleNamespace
+
+    from code_tools import git_flow
+
+    from modulus.core import settings
+
+    settings.set_var("TEST_SCOPE", "full")
+    if many:
+        monkeypatch.setattr(git_flow, "FLAKY_RERUN", 0)     # too many to run by name: the whole suite runs there
+    why = "the tests couldn't finish: no test finished for 12 minutes; still running: tests/test_calc.py::test_add"
+    there, real = [], git_flow._run_tests_in
+
+    def run(folder, command, label=None, **limit):
+        if folder == repo:
+            return real(folder, command, label, **limit)
+        there.append(command)
+        return {"command": command, "ok": False, "code": 124, "unfinished": True, "failing": [], "test_count": None,
+                "summary": why, "output": why, "stopped_early": True}
+    monkeypatch.setattr(git_flow, "_run_tests_in", run)
+    lead = SimpleNamespace(outputs={"lead": "done"}, step="check")
+    code("baseline")("add a module", lead)
+    (repo / "pkg/other.py").write_text("x = 1\n")
+    said = code("run_tests")()
+    report = json.loads(code("check")("", lead))
+    for text in (said, report["summary"]):
+        assert "can't be told whether these failed before the change too: tests/test_calc.py::test_add" in text and why in text
+    assert "New failures" not in said and "Failing before" not in said
+    assert not report["passed"] and report["new_failures"] == [] and report["not_compared"] == ["tests/test_calc.py::test_add"]
+    # Once for the request: it would take as long again
+    assert len(there) == 1, there
+
+
+def test_only_runs_that_have_to_finish_are_without_a_time_limit(repo, monkeypatch):
+    from code_tools import git_flow
+
+    limits, real = [], git_flow._run_tests_in
+
+    def spy(folder, command, label=None, limit=None, so_far=False):
+        limits.append(limit)
+        return real(folder, command, label, limit, so_far)
+    monkeypatch.setattr(git_flow, "_run_tests_in", spy)
+    code("run_tests")(paths=["tests/test_calc.py"])
+    assert limits == [git_flow.TEST_TIMEOUT]
+    # The whole suite, and the rerun of what failed in it
+    limits.clear()
+    code("run_tests")()
+    assert len(limits) >= 2 and set(limits) == {None}
 
 
 def test_check_does_not_flag_test_weakening_when_related_files_are_skipped(repo, monkeypatch):

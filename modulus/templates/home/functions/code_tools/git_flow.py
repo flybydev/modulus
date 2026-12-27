@@ -12,7 +12,7 @@ import shlex
 import shutil
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
 
-from code_tools import commit_message, impact, rewind
+from code_tools import commit_message, impact, rewind, suite_watch
 from code_tools.diagnostics import tells_errors
 from code_tools.state import (
     SENSITIVE,
@@ -48,6 +48,7 @@ from code_tools.state import (
     save_todos,
     workspace,
 )
+from code_tools.suite_watch import NO_PROGRESS
 from modulus.core import machine_lock
 from modulus.core.branches import git, landed_by_hand, work_start
 from modulus.core.resources.human import PausableClock, ask_user, clocks_paused, pause_on_ask
@@ -418,13 +419,14 @@ def _cached_targeted_run(cmd: str, state: str, drop_flaky: bool = False, limit: 
                          parallel: bool = False, settles: bool = False) -> dict:
     """
     Run a targeted test command or reuse the cached result for this exact tree state. Past `limit` seconds it's
-    stopped, and the result is what finished (see _run_tests_in). With `parallel` it runs on as many of RELATED_WORKERS
-    cores as are free on the machine. With `settles`, passing saves a run of the whole suite: on fewer cores it gets
-    more time, so that a busy machine doesn't add full runs.
+    stopped, and the result is what finished; without one it has to finish (see _run_tests_in). With `parallel` it runs
+    on as many of RELATED_WORKERS cores as are free on the machine. With `settles`, passing saves a run of the whole
+    suite: on fewer cores it gets more time, so that a busy machine doesn't add full runs.
     """
     root = workspace()
     key = (root, state, cmd)
-    if state and key in _targeted_results:
+    # A run that has to finish isn't answered by one that ran out of time
+    if state and key in _targeted_results and not (limit is None and _targeted_results[key].get("code") == 124):
         return _targeted_results[key]
     wanted = _workers(RELATED_WORKERS) if parallel else _processes_of(cmd)
     with _share(wanted, fixed=not parallel) as share:
@@ -547,7 +549,7 @@ def _test_run(skip_files: list[str] | None = None, skipped_count: int | None = N
                 result["test_count"] = result["test_count"] + skipped_count
             result["summary"] = f"{result['summary']} (+ {len(skip_files)} related file(s) already passed)"
         result["command"] = command
-    if state:
+    if state and not result.get("unfinished"):
         _results[key] = result
     return result
 
@@ -724,19 +726,33 @@ def _ending(output: str) -> str:
     return "\n".join(line[:ENDING_LINE_CHARS] for line in lines[-ENDING_LINES:])
 
 
-def _run_tests_in(folder: Path, command: str, label: str | None = None, limit: float = TEST_TIMEOUT,
+def _run_tests_in(folder: Path, command: str, label: str | None = None, limit: float | None = None,
                   so_far: bool = False) -> dict:
     """
-    Run a test command in a folder, for at most `limit` seconds. With `so_far`, a verbose pytest run stopped at its limit
-    gives the tests that finished: "cut" in the result, which is never ok, since the others didn't run. Takes the cores
-    the command uses first, unless the caller did (_share, _full_suite); that wait isn't in the limit.
+    Run a test command in a folder, for at most `limit` seconds. Without a limit the run has to finish: pytest goes on
+    for as long as its tests do (see suite_watch), outside the time limits around it, and one that's ended is
+    "unfinished" in the result, which says nothing about what passes or fails. Any other command gets TEST_TIMEOUT
+    seconds. With `so_far`, a verbose pytest run stopped at its limit gives the tests that finished: "cut" in the
+    result, which is never ok, since the others didn't run. Takes the cores the command uses first, unless the caller
+    did (_share, _full_suite); that wait isn't in the limit.
     """
     with _share(_processes_of(command), fixed=True):
         return _run_tests_now(folder, command, label, limit, so_far)
 
 
-def _run_tests_now(folder: Path, command: str, label: str | None, limit: float, so_far: bool) -> dict:
+def _no_progress() -> float:
+    """TEST_NO_PROGRESS: seconds a run that has to finish may go without a test finishing."""
+    try:
+        seconds = float(_var("TEST_NO_PROGRESS") or NO_PROGRESS)
+    except ValueError:
+        return NO_PROGRESS
+    return seconds if seconds > 0 else NO_PROGRESS
+
+
+def _run_tests_now(folder: Path, command: str, label: str | None, limit: float | None, so_far: bool) -> dict:
     """_run_tests_in, once it has its cores."""
+    import tempfile
+
     report = _progress()
     if report is not None:
         report(f"running the tests: {command}" + (label if label is not None else (
@@ -749,13 +765,35 @@ def _run_tests_now(folder: Path, command: str, label: str | None, limit: float, 
     if existing_py:
         py_paths.append(existing_py)
     test_env = {"PYTHONPATH": os.pathsep.join(py_paths)}
+    watch: suite_watch.SuiteWatch | None = None
+    watching: dict = {}
+    seconds = TEST_TIMEOUT if limit is None else limit
     try:
-        code, output = run_process(
-            command, folder, limit, _stopping(), env=test_env,
-        )
+        with ExitStack() as around:
+            if limit is None and "pytest" in command:
+                try:
+                    own = around.enter_context(tempfile.TemporaryDirectory(prefix="modulus-tests-",
+                                                                           ignore_cleanup_errors=True))
+                    # Once it's watched the run has limits of its own: the step's must not cut it off first
+                    watch = suite_watch.SuiteWatch(Path(own), TEST_TIMEOUT, _no_progress(),
+                                                   on_heard=lambda: around.enter_context(clocks_paused()))
+                    test_env, watching = watch.env(py_paths), {"expired": watch.expired}
+                except OSError:
+                    pass        # no room for its file: the run has the limit of any other command
+            code, output = run_process(command, folder, seconds, _stopping(), env=test_env, **watching)
+        if watch is not None and code != 0 and not watch.heard and suite_watch.PLUGIN in output:
+            # The project's Python can't load the plugin (`python -I`, or tox, which passes on only some variables)
+            return _run_tests_now(folder, command, label, TEST_TIMEOUT, so_far)
         output = output.rstrip()
         unnamed = "passed" if code == 0 else f"failed (exit code {code})"
     except TimeoutError as e:
+        if watch is not None and watch.heard:
+            failed = f"\nFailed before that: {', '.join(watch.failed[:20])}" if watch.failed else ""
+            ending = _ending(str(e))
+            return {"command": command, "ok": False, "code": 124, "unfinished": True, "failing": [],
+                    "summary": f"the tests {watch.why}", "test_count": None, "ending": ending,
+                    "output": f"The tests {watch.why}{failed}" + (f"\nThe end of the output:\n{ending}" if ending else ""),
+                    "stopped_early": True, "not_found": []}
         finished = _finished_tests(str(e)) if so_far else []
         if finished:
             hows = [how for _, how in finished]
@@ -763,9 +801,9 @@ def _run_tests_now(folder: Path, command: str, label: str | None, limit: float, 
                       if how in hows]
             return {"command": command, "ok": False, "code": 124, "cut": True,
                     "failing": sorted({name for name, how in finished if how in ("FAILED", "ERROR")}),
-                    "summary": f"stopped after {limit:g}s, so far {', '.join(counts)}", "test_count": None,
+                    "summary": f"stopped after {seconds:g}s, so far {', '.join(counts)}", "test_count": None,
                     "output": _clip_middle(str(e).rstrip(), 6000), "stopped_early": True, "not_found": []}
-        output, code = f"the tests didn't finish in {limit:g}s", 124
+        output, code = f"the tests didn't finish in {seconds:g}s", 124
         unnamed = output
     failing = sorted(set(failures(output)))
     summaries = PYTEST_SUMMARY.findall(output)
@@ -840,10 +878,10 @@ def _snapshot_tree(current: list[str] | None = None) -> Iterator[Path | None]:
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def _on_snapshot(command: str, current: list[str] | None = None) -> dict | None:
+def _on_snapshot(command: str, current: list[str] | None = None, limit: float | None = None) -> dict | None:
     """Run a test command on the baseline's snapshot (see _snapshot_tree): None if it can't be made."""
     with _snapshot_tree(current) as base:
-        return _run_tests_in(base, command) if base is not None else None
+        return _run_tests_in(base, command, limit=limit) if base is not None else None
 
 
 def _before(failing: list[str] | None = None, related: bool = False) -> dict:
@@ -854,6 +892,8 @@ def _before(failing: list[str] | None = None, related: bool = False) -> dict:
     now (a few), only those run there: whether they failed before is all a check needs, in seconds rather
     than a second run of the whole suite. With `related`, the failing tests come from a run of only the change's own
     tests, and this never runs the whole suite either: a test that isn't there before the change didn't fail there.
+    When a run there couldn't finish, "undecided" has the tests it was about, each with the reason ("" for a whole run):
+    they aren't known to be old failures or new ones (see _not_compared). It isn't tried again for the same request.
     """
     root = workspace()
     before = _baseline.get(root, {})
@@ -866,21 +906,27 @@ def _before(failing: list[str] | None = None, related: bool = False) -> dict:
     if cached is not None and cached["command"] == command:
         result = cached
     else:
-        if related and failing and "pytest" in command:
-            known = before.setdefault("failed_before", {})
-            unknown = [name for name in failing if name not in known]
+        known: dict[str, bool] = before.setdefault("failed_before", {})
+        undecided: dict[str, str] = before.setdefault("undecided", {})
+        names = failing or []
+
+        def compared() -> dict:
+            was = [name for name in names if known.get(name)]
+            open_ = {name: why for name, why in undecided.items() if name in names or not names}
+            return {**before, "command": command, "failing": was, "ok": None if open_ else not was, "undecided": open_}
+        unknown = [name for name in names if name not in known and name not in undecided]
+        if related and names and "pytest" in command:
             if unknown:
+                unfinished: dict[str, str] = {}
                 with _snapshot_tree() as base:
                     if base is None:
                         return before
                     old = _failing_again(base, command, unknown, " (the failing tests, on the files from before the "
-                                                                 "change)")[0]
-                known.update({name: name in old for name in unknown})
-            was = [name for name in failing if known[name]]
-            return {**before, "command": command, "failing": was, "ok": not was}
-        if failing and "pytest" in command and len(failing) <= FLAKY_RERUN:
-            known = before.setdefault("failed_before", {})
-            unknown = [name for name in failing if name not in known]
+                                                                 "change)", unfinished)[0]
+                known.update({name: name in old for name in unknown if name not in unfinished})
+                undecided.update(unfinished)
+            return compared()
+        if names and "pytest" in command and len(names) <= FLAKY_RERUN:
             if unknown:
                 some = _on_snapshot(f"{command} {' '.join(shlex.quote(name) for name in unknown)}")
                 # Exit codes 0 and 1: every test ran (a test the change added isn't there before, and pytest
@@ -888,15 +934,36 @@ def _before(failing: list[str] | None = None, related: bool = False) -> dict:
                 if some is not None and some["code"] in (0, 1):
                     for name in unknown:
                         known[name] = name in some["failing"]
-            if all(name in known for name in failing):
-                was = [name for name in failing if known[name]]
-                return {**before, "command": command, "failing": was, "ok": not was}
-        with _full_suite():
-            result = _on_snapshot(command)
-        if result is None:
-            return before
-    before.update(command=command, failing=result["failing"], ok=result["ok"], summary=result["summary"])
+                elif some is not None and some.get("unfinished"):
+                    undecided.update({name: some["summary"] for name in unknown})
+            if all(name in known or name in undecided for name in names):
+                return compared()
+        if "" not in undecided:
+            with _full_suite():
+                result = _on_snapshot(command)
+            if result is None:
+                return before
+            if result.get("unfinished"):
+                undecided[""] = result["summary"]
+        if "" in undecided:
+            undecided.update({name: undecided[""] for name in names if name not in known and name not in undecided})
+            return compared()
+    before.update(command=command, failing=result["failing"], ok=result["ok"], summary=result["summary"], undecided={})
     return before
+
+
+def _not_compared(names: Iterable[str], before: dict) -> dict[str, str]:
+    """Those of these failing tests that _before couldn't compare, each with the reason."""
+    undecided = before.get("undecided") or {}
+    return {name: undecided[name] for name in names if name in undecided and name not in before.get("failing", [])}
+
+
+def _why_not_compared(undecided: dict[str, str], where: str = "before the change") -> str:
+    """What to say of failures that couldn't be compared."""
+    named = sorted(name for name in undecided if name)
+    more = f" and {len(named) - 20} more" if len(named) > 20 else ""
+    which = f"these failed {where} too: {', '.join(named[:20])}{more}" if named else f"the tests failed {where} too"
+    return f"it can't be told whether {which} (there, {'; '.join(dict.fromkeys(undecided.values()))})"
 
 
 def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
@@ -920,7 +987,7 @@ def _targeted_tests(paths: list[str], keyword: str, changed: bool) -> str:
     args = " ".join(shlex.quote(f) for f in files) + (f" -k {shlex.quote(keyword)}" if keyword else "")
     marker_arg = " -m 'not slow'" if skip_slow else ""
     cmd = f"{command}{marker_arg} {args}".strip()
-    result = _cached_targeted_run(cmd, _tree_state())
+    result = _cached_targeted_run(cmd, _tree_state(), limit=TEST_TIMEOUT)
     deselected_match = re.search(r"\b(\d+) deselected\b", result["output"]) if skip_slow else None
     deselected = int(deselected_match.group(1)) if deselected_match else 0
     if skip_slow and result["code"] == 5 and deselected > 0:
@@ -972,7 +1039,7 @@ def _tests_before_change(paths: list[str], keyword: str) -> str:
         copied += [f for f in found if f not in copied]
         args.append("::".join([rel, *test]))
     cmd = f"{command} {' '.join(shlex.quote(a) for a in args)}" + (f" -k {shlex.quote(keyword)}" if keyword else "")
-    result = _on_snapshot(cmd, copied)
+    result = _on_snapshot(cmd, copied, limit=TEST_TIMEOUT)
     if result is None:
         return "can't run tests on the code from before the change: git couldn't make a temporary worktree of it"
     # The snapshot has no copy of a file git didn't track, so one edited since can only be used as it is now
@@ -1025,10 +1092,15 @@ def run_tests(paths: Annotated[list[str] | None, "Test files or folders to run (
     result = _test_run()
     if result["command"] is None:
         return result["summary"]
-    before = _before(result["failing"]) if not result["ok"] else _baseline.get(workspace(), {})
+    compared = not result["ok"] and not result.get("unfinished")
+    before = _before(result["failing"]) if compared else _baseline.get(workspace(), {})
     lines = [f"$ {result['command']}", f"Result: {result['summary']}"]
-    if "failing" in before and before.get("command") == result["command"]:
-        new = sorted(set(result["failing"]) - set(before["failing"]))
+    # The result's own command may have pytest-xdist's -n in it
+    if "failing" in before and before.get("command") == test_command() and not result.get("unfinished"):
+        undecided = _not_compared(result["failing"], before)
+        new = sorted(set(result["failing"]) - set(before["failing"]) - set(undecided))
+        if undecided:
+            lines.append(f"Not compared: {_why_not_compared(undecided)}")
         fixed = sorted(set(before["failing"]) - set(result["failing"]))
         if new:
             lines.append("New failures (not failing before the change): " + ", ".join(new))
@@ -1595,9 +1667,14 @@ def _quick_check(changed: list[str], trusted: bool = False, at_merge: bool = Fal
         return quick
     if quick["failing"]:
         before = _before(quick["failing"], related=True)
-        if not set(quick["failing"]) - set(before.get("failing", [])) - _known():
+        left = set(quick["failing"]) - set(before.get("failing", [])) - _known()
+        if not left:
             # They failed before the change too: the whole suite decides
             return left_to_merge(f"{quick['summary']} ({which})", quick) if at_merge else None
+        undecided = _not_compared(left, before)
+        if at_merge and len(undecided) == len(left):
+            # The merge compares them with the origin branch
+            return left_to_merge(f"{quick['summary']} ({which}); {_why_not_compared(undecided)}")
     elif at_merge:
         # No test failed by name: they ran out of time, or pytest couldn't start or was ended. The merge's run tells
         # whether that's the change's doing, by comparing with the origin branch
@@ -1750,18 +1827,25 @@ def _files_tree() -> str:
         return made.stdout.strip() if made.returncode == 0 else ""
 
 
-def _new_failures(result: dict, related: bool = False) -> tuple[bool, list[str]]:
-    """Whether a test run is a pass for the change, and the tests failing in it that didn't before (see _before)."""
+def _new_failures(result: dict, related: bool = False) -> tuple[bool, list[str], dict[str, str]]:
+    """
+    Whether a test run is a pass for the change, the tests failing in it that didn't before (see _before), and those that
+    couldn't be compared, with the reason: they don't let the change pass either.
+    """
     if result["ok"]:
-        return True, []
+        return True, [], {}
+    if result.get("unfinished"):
+        return False, [], {}
     if (_var("TEST_BASELINE") or "true").lower() == "false":
         # Nothing to compare with: every failure counts
         new = sorted(set(result["failing"]) - _known())
-        return not new and bool(result["failing"]), new
+        return not new and bool(result["failing"]), new, {}
     before = _before(result["failing"], related)
-    new = sorted(set(result["failing"]) - set(before.get("failing", [])) - _known())
+    left = set(result["failing"]) - set(before.get("failing", [])) - _known()
+    undecided = _not_compared(left if result["failing"] else [""], before)
+    new = sorted(left - set(undecided))
     # Without names for what failed (not pytest), only a run that failed before too is a pass
-    return not new and (bool(result["failing"]) or before.get("ok") is False), new
+    return not left and (bool(result["failing"]) or before.get("ok") is False), new, undecided
 
 
 def _check(text: str, ctx) -> str:
@@ -1850,18 +1934,22 @@ def _check(text: str, ctx) -> str:
         if check_notes:
             summary += f"; {'; '.join(check_notes)}"
         return json.dumps({"passed": True, "summary": summary, "changed": changed[:50], "verdict": "done"})
-    passed, new = _new_failures(result, related=not full)
+    passed, new, undecided = _new_failures(result, related=not full)
     # Fewer tests than at the baseline means something only when all of them ran
     test_count = result.get("test_count") if full else None
     summary = result["summary"]
     if passed and result["failing"]:
         summary += "; nothing that fails is new"
+    if undecided:
+        summary += f"; {_why_not_compared(undecided)}"
     if check_notes:
         summary += f"; {'; '.join(check_notes)}"
     # A pass has output only when it was left to the merge because the tests ended without saying what failed
     output = (result.get("ending", "") if result.get("due") else "") if passed else result["output"]
     report = {"passed": passed, "command": result["command"], "summary": summary, "new_failures": new,
               "changed": changed[:50], "branch": branch, "output": output}
+    if any(undecided):
+        report["not_compared"] = sorted(undecided)
     if passed and state:
         # Re-read after tests run so test-generated artifacts (e.g. __pycache__) don't trigger a spurious recheck
         _baseline.setdefault(root, {})["checked_state"] = _tree_state() or state
@@ -1919,18 +2007,22 @@ def _check(text: str, ctx) -> str:
 RERUN_RUNS = 12
 
 
-def _failing_again(folder: Path, tests: str, names: list[str], label: str) -> tuple[set[str], set[str], str]:
+def _failing_again(folder: Path, tests: str, names: list[str], label: str,
+                   unfinished: dict[str, str] | None = None) -> tuple[set[str], set[str], str]:
     """
     Run only these pytest tests in `folder`: those that fail, those it can't tell about (they don't exist there, or
     they couldn't run), and the output. A run of a few tests, so it doesn't wait for the full suite's turn, and takes a
-    share of the cores once for all its runs.
+    share of the cores once for all its runs. `unfinished` gets those it can't tell about because their run couldn't
+    finish, with the reason.
     """
     parallel = len(names) > 1 and bool(_parallel(tests))
     with _share(_workers(len(names)) if parallel else _processes_of(tests), fixed=not parallel) as share:
-        return _fail_again_on(folder, tests + (f" -n {share.cores}" if parallel and share.cores > 1 else ""), names, label)
+        return _fail_again_on(folder, tests + (f" -n {share.cores}" if parallel and share.cores > 1 else ""), names, label,
+                              unfinished if unfinished is not None else {})
 
 
-def _fail_again_on(folder: Path, tests: str, names: list[str], label: str) -> tuple[set[str], set[str], str]:
+def _fail_again_on(folder: Path, tests: str, names: list[str], label: str,
+                   unfinished: dict[str, str]) -> tuple[set[str], set[str], str]:
     """_failing_again, with the command for the cores it has."""
     # A parameter with a space in it is cut off in pytest's summary: run the test with all its parameters instead
     picked = {n: n if "[" not in n or n.endswith("]") else n.split("[")[0] for n in names}
@@ -1960,6 +2052,8 @@ def _fail_again_on(folder: Path, tests: str, names: list[str], label: str) -> tu
         elif len(some) == 1 or result["code"] == 124:
             failing.update(failed)
             unknown.update(n for n in some if n not in failed)
+            if result.get("unfinished"):
+                unfinished.update({name: result["summary"] for name in some})
         else:
             # Something else stopped it, such as a file that doesn't import: halve them to find which
             waiting += [some[:len(some) // 2], some[len(some) // 2:]]
@@ -2082,12 +2176,16 @@ def _test_merged(root: Path, origin_tree: Callable[[], Path | None]) -> str | No
 def _merge_failures(root: Path, tests: str, whole: str, result: dict,
                     origin_tree: Callable[[], Path | None]) -> str | None:
     """What a failed full run on the merged tree says against the change, or None (see _test_merged)."""
+    if result.get("unfinished"):
+        # Nothing to compare: not even that the origin branch's tests can't finish either makes this a pass
+        return f"it can't be told whether the tests pass on the merged tree. {result['output'][-2000:]}"
     new_failing = sorted(set(result["failing"]) - _known())
     if result["failing"] and not new_failing:
         return None
     # The check compared nothing when it left the whole suite to this run: what it lets through, this does too
     due = bool(_baseline.get(workspace(), {}).get("full_run_due"))
     every_failure_counts = due and (_var("TEST_BASELINE") or "true").lower() == "false"
+    not_told = ""
     if result["failing"] and not every_failure_counts:
         origin_dir = origin_tree()
         # Only when every test ran, and these failed: after a run that ended early (-x, a file that
@@ -2096,35 +2194,51 @@ def _merge_failures(root: Path, tests: str, whole: str, result: dict,
                 (root / name.split("::")[0]).is_file() for name in new_failing):
             there = [name for name in new_failing
                      if origin_dir is not None and (origin_dir / name.split("::")[0]).is_file()]
-            old = _failing_again(origin_dir, tests, there, " (the failing tests, on the origin branch)"
-                                 )[0] if origin_dir is not None and there else set()
+            no_word_there: dict[str, str] = {}
+            old = _failing_again(origin_dir, tests, there, " (the failing tests, on the origin branch)",
+                                 no_word_there)[0] if origin_dir is not None and there else set()
             left = [name for name in new_failing if name not in old]
             if not left:
                 return None
-            again, unknown, output = _failing_again(root, tests, left, " (once more on the merged result)")
+            no_word: dict[str, str] = {}
+            again, unknown, output = _failing_again(root, tests, left, " (once more on the merged result)", no_word)
             broken = [name for name in left if name in again | unknown]
             flaky = [name for name in left if name not in broken]
             if flaky:
                 _baseline.setdefault(workspace(), {})["merge_flaky"] = flaky
             if not broken:
                 return None
-            more = f" and {len(broken) - 20} more" if len(broken) > 20 else ""
-            return (f"these tests fail on the merged tree and not on the origin branch: "
-                    f"{', '.join(broken[:20])}{more}\n{output[-2000:]}")
+            # Only what was seen is said to fail, or not to: a rerun that couldn't finish shows neither
+            undecided = {name: no_word_there[name] for name in broken if name in no_word_there and name not in no_word}
+            seen = [name for name in broken if name not in no_word and name not in undecided]
+            more = f" and {len(seen) - 20} more" if len(seen) > 20 else ""
+            said = [f"these tests fail on the merged tree and not on the origin branch: {', '.join(seen[:20])}{more}"
+                    ] if seen else []
+            if undecided:
+                said.append(f"tests fail on the merged tree, and {_why_not_compared(undecided, 'on the origin branch')}")
+            if no_word:
+                said.append(f"it can't be told whether these tests, which failed on the merged tree, pass there when run "
+                            f"again: {', '.join(sorted(no_word)[:20])} ({'; '.join(dict.fromkeys(no_word.values()))})")
+            return "; ".join(said) + f"\n{output[-2000:]}"
         if origin_dir is not None:
             with _full_suite():
                 origin_result = _run_tests_in(origin_dir, whole, " (on the origin branch)")
             new_failing = sorted(set(result["failing"]) - set(origin_result["failing"]) - _known())
             if not new_failing:
                 return None
+            if origin_result.get("unfinished"):
+                not_told = _why_not_compared({"": origin_result["summary"]}, "on the origin branch")
     elif due and not every_failure_counts:
         # No names for what failed (not pytest): a suite that fails on the origin branch too isn't the change's doing
         origin_dir = origin_tree()
         if origin_dir is not None:
             with _full_suite():
-                if not _run_tests_in(origin_dir, whole, " (on the origin branch)")["ok"]:
-                    return None
-    return (f"the tests fail on the merged tree ({result['summary']}): "
+                there_too = _run_tests_in(origin_dir, whole, " (on the origin branch)")
+            if there_too.get("unfinished"):
+                not_told = _why_not_compared({"": there_too["summary"]}, "on the origin branch")
+            elif not there_too["ok"]:
+                return None
+    return (f"the tests fail on the merged tree ({result['summary']}{'; ' + not_told if not_told else ''}): "
             + ", ".join(new_failing[:20]) + "\n" + result["output"][-2000:])
 
 
@@ -2789,8 +2903,9 @@ def _land(change: _Change, ctx, on_landed: Callable[[str], None] | None = None) 
     return json.dumps({"verdict": "merged", "answer": merged_answer, "merge": facts})
 
 
-# How long a queued merge may work (seconds), its waits for its turn, the locks and the test slot not counted: two runs
-# of the whole suite of up to TEST_TIMEOUT each, as the merge step's own limit in flows/coding.toml
+# How long a queued merge may work (seconds), its waits for its turn, the locks and the test slot not counted, nor its
+# pytest runs, which have limits of their own (suite_watch): with another test command, two runs of the whole suite of up
+# to TEST_TIMEOUT each, as the merge step's own limit in flows/coding.toml
 QUEUED_MERGE_SECONDS = 2100
 
 
@@ -3158,6 +3273,8 @@ def give_up(text: str, ctx) -> str:
             details += "\n\nNew failures:\n" + "\n".join(f"- {f}" for f in failures[:20])
             if len(failures) > 20:
                 details += f"\n- and {len(failures) - 20} more"
+        # The summary says why; they can be left as known issues like the new ones
+        failures += [str(f) for f in data.get("not_compared") or []]
     else:
         data = {}
         details = "The flow reached its round limit before the changes could be checked and merged."
