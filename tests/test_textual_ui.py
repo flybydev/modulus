@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import pathlib
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -1052,23 +1053,56 @@ def test_textual_dock_shows_focused_task_activity_spinner_and_status():
     _run_with_timeout(_run, timeout=10.0)
 
 
+def _calls_made(fn) -> int:
+    """How many function calls fn makes on this thread: its work, whatever else the machine is doing."""
+    calls = 0
+
+    def _count(_frame, event, _arg):
+        nonlocal calls
+        if event in ("call", "c_call"):
+            calls += 1
+
+    before = sys.getprofile()
+    sys.setprofile(_count)
+    try:
+        fn()
+    finally:
+        sys.setprofile(before)
+    return calls
+
+
 def test_focus_task_repaints_2000_items_quickly():
-    """Switching to a task with a 2000-item transcript repaints RichLog well under 1s."""
+    """Switching to a task draws each line of its transcript once, and the work grows with the lines, not their square."""
     from rich.text import Text
+    from textual.widgets import RichLog
 
     async def _run():
         chat = _make_demo_chat(120, 36)
-        t2 = chat.tasks.new("large transcript")
-        t2.transcript = [Text(f"line {i} sample output from tool execution") for i in range(2000)]
+        tasks = {}
+        for size in (500, 2000):
+            tasks[size] = chat.tasks.new(f"{size} lines")
+            tasks[size].transcript = [Text(f"line {i} sample output from tool execution") for i in range(size)]
         app = ModulusTerminalApp(chat)
         async with app.run_test(size=(120, 36)) as pilot:
             await pilot.pause(0.05)
-            t0 = time.perf_counter()
-            assert app.focus_task(t2.id) is True
-            elapsed = time.perf_counter() - t0
-            assert elapsed < 1.0, f"focus_task(2000 items) took {elapsed:.3f}s"
+            log = app.query_one("#transcript", RichLog)
+            work = {}
+            for size, task in tasks.items():
+                work[size] = _calls_made(lambda task=task: app.focus_task(task.id))
+                assert chat.tasks.current is task
+                assert len(log.lines) == size
 
-    _run_with_timeout(_run, timeout=10.0)
+            def _draw_once():
+                # Textual's own write, so that one of ours that does more counts against the repaint
+                RichLog.clear(log)
+                for item in tasks[2000].transcript:
+                    RichLog.write(log, item, width=app._transcript_width(), scroll_end=False)
+
+            once = _calls_made(_draw_once)
+            assert work[2000] < 1.5 * once, f"{work[2000]} calls, and {once} to draw the lines once"
+            assert work[2000] < 5 * work[500], f"4 times the lines took {work[2000] / work[500]:.1f} times the calls"
+
+    _run_with_timeout(_run)
 
 
 def test_focus_task_while_streaming_shows_every_line_exactly_once():

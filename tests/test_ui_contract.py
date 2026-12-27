@@ -191,6 +191,7 @@ def _deterministic_ui(monkeypatch):
     monkeypatch.setattr(task_mod, "time", fake_time)
     monkeypatch.setattr(activity_mod, "time", fake_time)
     monkeypatch.setattr(inbox_mod, "time", fake_time)
+    monkeypatch.setattr(dashboard_mod, "time", fake_time)
 
     monkeypatch.setattr(inbox_mod, "_watcher_seq", 0)
     monkeypatch.setattr(dashboard_mod, "collect_machine_info", lambda: dict(STUB_MACHINE_INFO))
