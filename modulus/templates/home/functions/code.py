@@ -278,10 +278,16 @@ from code_tools.permissions import (
     approval_mode as approval_mode,
 )
 from code_tools.permissions import (
+    forget_approval as forget_approval,
+)
+from code_tools.permissions import (
     permit as permit,
 )
 from code_tools.permissions import (
     save_rule as save_rule,
+)
+from code_tools.permissions import (
+    session_approvals as session_approvals,
 )
 from code_tools.permissions import (
     suggested_rules as suggested_rules,
@@ -576,9 +582,6 @@ from code_tools.state import (
 )
 from code_tools.state import (
     _secrets_allowed as _secrets_allowed,
-)
-from code_tools.state import (
-    _sites as _sites,
 )
 from code_tools.state import (
     _static_results as _static_results,

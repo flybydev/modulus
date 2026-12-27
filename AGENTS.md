@@ -107,6 +107,7 @@ provider, the standard library, and their SDK (plus reviewed exceptions in
 | Crash log recording, secret scrubbing, and crash handlers | `modulus/core/crash.py` |
 | What the code agent may do without asking: the ladder every approval goes through (`permit`), rules in `permissions.toml`, the classifier, the log of decisions | `modulus/templates/home/functions/code_tools/permissions.py`, `prompts/unattended_classifier.prompt` |
 | How allow rules match a command, and the rules the log of decisions suggests (`/permissions suggest`, `modulus insights`) | `modulus/core/allow_rules.py` |
+| What the person allowed for the chat session: kept through `/new`, retries and a new worktree, handed over by `/restart` (`/permissions session` and `forget`) | `modulus/core/session_grants.py` |
 | Several approvals put as one question (`BatchItem`, `batch_question`; the chat gathers them) | `modulus/core/resources/human.py`, `_gather` and `_batch` in `modulus/core/resources/runtime/terminal/chat.py` |
 | Settings changed for a chat session (`/set`, `/effort`, `/compact 2m`, `/tests` ...), laid over the project on a live rebuild and read first by the code agent's `_var` | `modulus/core/settings.py`, `modulus/core/resources/runtime/terminal/settings_commands.py`, `LiveDeployment.apply_settings` in `modulus/core/live.py` |
 | The "update available" line (PyPI, at most daily) | `modulus/core/updates.py` |

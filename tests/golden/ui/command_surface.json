@@ -1075,7 +1075,7 @@
       }
     },
     {
-      "description": "Send a message to a live Claude Code session on this machine (experimental).\n\nThe message arrives in that session as a message from another session, not as its person's\nwords. Replies reach this task only while it listens (listen_for_claude). Asks the person the\nfirst time this chat messages a given Claude session.",
+      "description": "Send a message to a live Claude Code session on this machine (experimental).\n\nThe message arrives in that session as a message from another session, not as its person's\nwords. Replies reach this task only while it listens (listen_for_claude). Asks the person until\nthey allow messages to that Claude session for longer.",
       "name": "send_to_claude",
       "parameters": {
         "additionalProperties": false,
@@ -1101,7 +1101,7 @@
       }
     },
     {
-      "description": "Send a message to another live local Modulus session over its Unix socket.\n\nTo a worker (a session that reports to this one, or runs in a Rex pane it opened), the message is a request of its\nown, as if typed there: it waits its turn when the worker is busy, and is never lost in a running request. To any\nother session it is data marked as from this session, and the first message to it asks the person.\nRefuses to message the current session.",
+      "description": "Send a message to another live local Modulus session over its Unix socket.\n\nTo a worker (a session that reports to this one, or runs in a Rex pane it opened), the message is a request of its\nown, as if typed there: it waits its turn when the worker is busy, and is never lost in a running request. To any\nother session it is data marked as from this session, and the person is asked until they allow that session for longer.\nRefuses to message the current session.",
       "name": "send_to_session",
       "parameters": {
         "additionalProperties": false,

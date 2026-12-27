@@ -560,10 +560,7 @@ def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monke
     funcs_dir = str(Path(__file__).resolve().parent.parent / "modulus" / "templates" / "home" / "functions")
     if funcs_dir not in sys.path:
         sys.path.insert(0, funcs_dir)
-    from code_tools import state as code_state
     from code_tools.sessions import list_sessions, send_to_session
-
-    code_state._approved_sessions.clear()
 
     received_b: list[str] = []
     got_second = threading.Event()
@@ -581,9 +578,12 @@ def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monke
 
     questions_asked: list[str] = []
 
+    offered: list[list[str]] = []
+
     def fake_ask(q, choices=None):
         questions_asked.append(q)
-        return "yes"
+        offered.append(choices)
+        return "yes, for this session"
 
     async def _run():
         app_a = ModulusTerminalApp(chat_a)
@@ -609,6 +609,11 @@ def test_session_tools_end_to_end_and_approval_once_per_target(short_home, monke
                         assert "Sent message to session bbbb3333 task #1" in r1
                         assert len(questions_asked) == 1
                         assert "Send a message to session bbbb3333 in" in questions_asked[0]
+                        assert "first ping" in questions_asked[0]
+                        covers = "messages to session bbbb3333"
+                        assert offered == [["yes", f"yes, for this session: {covers}",
+                                            f"yes, always in this workspace: {covers}", "no",
+                                            f"yes, always in every project: {covers}"]]
 
                         # Second send to same target does NOT ask again
                         r2 = send_to_session("bbbb", "second ping")

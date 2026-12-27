@@ -88,13 +88,15 @@ def no_setup_probe(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_session_settings(monkeypatch):
-    """Settings a test changes from the chat (/set, /effort) are forgotten after it, and updates aren't checked."""
-    from modulus.core import settings
+    """What a test changes or allows for the chat (/set, approvals) is forgotten after it, and updates aren't checked."""
+    from modulus.core import session_grants, settings
 
     monkeypatch.setenv("MODULUS_UPDATE_CHECK", "off")
     settings.clear()
+    session_grants.granted.clear()
     yield
     settings.clear()
+    session_grants.granted.clear()
 
 
 @pytest.fixture(autouse=True)
@@ -202,7 +204,7 @@ def repo(tmp_path, monkeypatch, _template_repo):
     # What the coder remembers for a session (approvals, reads, baselines) starts empty for each test
     _code("stop_all")()
     for state in ("_approved", "_read", "_baseline", "_results", "_static_results", "_targeted_results",
-                  "_passed_related", "_todos", "_edits_allowed", "_sites", "_plans", "_step_stopped"):
+                  "_passed_related", "_todos", "_edits_allowed", "_plans", "_step_stopped"):
         _code(state).clear()
     monkeypatch.setenv("CODE_TEST_COMMAND", f"{sys.executable} -m pytest -q -p no:cacheprovider")
     return root

@@ -17,6 +17,7 @@ from modulus.core.hooks import MAX_OUTPUT as MAX_OUTPUT
 from modulus.core.hooks import clip_middle as _clip_middle  # noqa: F401  (re-exported to the code_tools modules)
 from modulus.core.resources.human import NoOneToAsk
 from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.session_grants import granted
 
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".ruff_cache",
              "dist", "build", ".next", "target", ".tox", ".idea", ".DS_Store"}
@@ -34,17 +35,13 @@ GIT_READ = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "
             "reflog", "cat-file", "merge-base", "whatchanged"}
 TEST_WORDS = {"test", "tests", "lint", "typecheck", "check", "build", "vet", "fmt", "clippy"}
 
-# Commands the person said not to ask about again, for as long as modulus runs
-_approved: set = set()
-# Target sessions the person approved messaging, keyed by (sender_session_id, target_session_id)
-_approved_sessions: set[tuple[str, str]] = set()
-# Sites the person let web_fetch read, for as long as modulus runs
-_sites: set = set()
+# What the person said not to ask about again in this chat session (see permissions.py for the keys)
+_approved = granted
 # Commands running in the background: id -> {"process", "output", "read", "command", "started"}
 _processes: dict[str, dict] = {}
 # Files read in this session, with the modification time they had: editing needs a fresh read
 _read: dict[Path, int] = {}
-# Whether edits outside a git repository were allowed (asked once)
+# Workspaces where files may change because git can undo it, and (False) ones where the person said no
 _edits_allowed: dict[Path, bool] = {}
 # The todo list, one per workspace
 _todos: dict[Path, list[str]] = {}

@@ -7,7 +7,7 @@ Tools for talking to Claude Code sessions on this machine (experimental).
 
 They use Claude Code's undocumented local peer sockets (see modulus/core/claude_peer.py), so a
 Claude Code release can break them; they report that plainly rather than guess. Sending asks
-the person the first time per target, like send_to_session. Listening is started by the agent,
+the person, who can allow a target for longer, like send_to_session. Listening is started by the agent,
 asks first too, and runs as a watcher on the task: each message wakes the task as an automatic
 message marked as coming from a Claude session, and /watchers stop or /new ends it.
 """
@@ -16,8 +16,8 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from . import state
-from .state import NoOneToAsk, ask_person
+from code_tools.permissions import Action, permit
+from code_tools.sessions import message_action
 
 # One listener per task inbox, keyed by id(inbox): the inbox is what a message wakes.
 
@@ -63,8 +63,8 @@ def send_to_claude(
     """Send a message to a live Claude Code session on this machine (experimental).
 
     The message arrives in that session as a message from another session, not as its person's
-    words. Replies reach this task only while it listens (listen_for_claude). Asks the person the
-    first time this chat messages a given Claude session.
+    words. Replies reach this task only while it listens (listen_for_claude). Asks the person until
+    they allow messages to that Claude session for longer.
     """
     from modulus.core.claude_peer import ClaudePeerError, resolve_session, send_message
 
@@ -78,20 +78,17 @@ def send_to_claude(
 
     my_sid, folder = _my_session()
     label = f"\"{target.name}\" (pid {target.pid})" if target.name else f"pid {target.pid}"
-    approval_key = (my_sid, "claude:" + target.socket_path)
     # A reply to a session that wrote to this task while it listens needs no new approval: the person approved
     # the conversation when they let it listen (and a message wakes the task with no one there to ask)
     mine = _my_listener()
     replying = mine is not None and _real(target.socket_path) in mine.get("senders", set())
-    if approval_key not in state._approved_sessions and not replying:
-        try:
-            answer = ask_person(f"Send a message to Claude Code session {label} in {target.cwd or 'unknown folder'}?",
-                                choices=["yes", "no"])
-        except NoOneToAsk:
-            return "Error: cannot send a message to a Claude session without interactive approval."
-        if (answer or "").strip().lower() not in ("yes", "y"):
-            return f"Cancelled: user declined to send a message to Claude session {label}."
-        state._approved_sessions.add(approval_key)
+    if not replying:
+        # A socket's path is its process's, which means nothing tomorrow: only a session's id can be allowed for good
+        refused = permit(message_action(
+            "claude", target.session_id or _real(target.socket_path), f"Claude Code session {label}",
+            target.cwd or "unknown folder", body, lasting=bool(target.session_id)))
+        if refused:
+            return f"Error: {refused}"
 
     from_address = mine["listener"].address if mine is not None else ""
     from_name = mine["name"] if mine is not None else _default_name(my_sid, folder)
@@ -142,13 +139,14 @@ def listen_for_claude(
 
     my_sid, folder = _my_session()
     shown = " ".join((name or "").split())[:80] or _default_name(my_sid, folder)
-    try:
-        answer = ask_person(f"Let Claude Code sessions on this machine send messages to this task (as \"{shown}\")?",
-                            choices=["yes", "no"])
-    except NoOneToAsk:
-        return "Error: cannot listen for Claude sessions without interactive approval."
-    if (answer or "").strip().lower() not in ("yes", "y"):
-        return "Cancelled: user declined to listen for Claude sessions."
+    refused = permit(Action(
+        "message", f"Let Claude Code sessions on this machine send messages to this task (as \"{shown}\")?",
+        summary="listen for messages from Claude Code sessions", keys=("listen: claude",),
+        covers="listening for Claude Code sessions", in_workspace=False, person_decides=True,
+        doing="listen for Claude Code sessions",
+        needs="cannot listen for Claude Code sessions without interactive approval"))
+    if refused:
+        return f"Error: {refused}"
 
     try:
         entry = listen_on_inbox(inbox, shown)

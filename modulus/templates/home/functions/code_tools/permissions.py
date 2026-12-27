@@ -28,7 +28,7 @@ import sys
 import threading
 import time
 from contextlib import nullcontext
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -62,7 +62,7 @@ from modulus.core.worktree import in_read_only_checkout
 if TYPE_CHECKING:
     from modulus.core.resources.llm.llm import LLM
 
-Kind = Literal["command", "write", "read", "terminal", "network"]
+Kind = Literal["command", "write", "read", "terminal", "network", "message"]
 
 YES = "yes"
 YES_SESSION = "yes, for this session"
@@ -74,6 +74,8 @@ NO = "no"
 # The key of a command that's only remembered as it is, for the session: one that can't be split into parts, destroys
 # something, or names files that may hold secrets
 ONLY_THIS = "only this command: "
+# How keys that aren't about a command or a folder start: a site, a Rex pane, another session
+OTHER_KEYS = ("web:", "rex:", "message:", "listen:")
 
 
 @dataclass(frozen=True)
@@ -112,8 +114,8 @@ class Action:
     lasting: bool = True
     # The question asks about the whole session, so "yes" is remembered for it
     yes_lasts: bool = False
-    # Where answers for the session are kept
-    remembered: set = field(default_factory=lambda: _approved)
+    # Only the person's own answer or rule allows it, not a mode or the classifier (a message to another session)
+    person_decides: bool = False
     # For messages: "the person declined to <doing>", what needs approval, and what else to know when no one can give it
     doing: str = "run this command"
     needs: str = "this command needs a person's approval, and no one can approve it here"
@@ -188,7 +190,15 @@ def _permission_workspace() -> Path:
     orig = ORIGIN_WORKSPACE.get()
     if orig:
         return Path(orig).resolve()
-    return workspace()
+    return _folder()
+
+
+def _folder() -> Path:
+    """The workspace, or the folder modulus was started in when that's too broad to be one: messages work there too."""
+    try:
+        return workspace()
+    except ValueError:
+        return Path(os.environ.get("CODE_WORKSPACE") or os.environ.get("MODULUS_CWD") or os.getcwd()).resolve()
 
 
 def _rules(own: bool = False) -> tuple[list[str], list[str]]:
@@ -206,8 +216,8 @@ def _rules(own: bool = False) -> tuple[list[str], list[str]]:
     user = _user_file().resolve()
     if user != files[0][0].resolve():
         files.insert(0, (_user_file(), True))
-    if workspace() != perm_root:
-        files.append((workspace() / ".modulus" / PERMISSIONS, False))
+    if _folder() != perm_root:
+        files.append((_folder() / ".modulus" / PERMISSIONS, False))
     for file, scoped in files:
         try:
             data = tomlkit.parse(file.read_text(encoding="utf-8")).unwrap() if file.is_file() else {}
@@ -225,11 +235,11 @@ def _rules(own: bool = False) -> tuple[list[str], list[str]]:
 def save_rule(pattern: str, everywhere: bool = False) -> Path:
     """
     Always allow `pattern`: in this workspace (in the permissions.toml of the project modulus runs in), or
-    `everywhere` this person works (in the home project's). One about folders, sites or panes only counts in the home
-    project's file (see `_saved`), so it's saved there for this workspace too.
+    `everywhere` this person works (in the home project's). One about folders, sites, panes or sessions only counts in
+    the home project's file (see `_saved`), so it's saved there for this workspace too.
     """
     import tomlkit
-    own = everywhere or pattern.startswith(("read: ", "write: ", "web:", "rex:"))
+    own = everywhere or pattern.startswith(("read: ", "write: ", *OTHER_KEYS))
     file = _user_file() if own else Path.cwd() / PERMISSIONS
     with _saving:
         doc = tomlkit.parse(file.read_text(encoding="utf-8")) if file.is_file() else tomlkit.document()
@@ -248,6 +258,41 @@ def save_rule(pattern: str, everywhere: bool = False) -> Path:
             rules.append(pattern)
         file.write_text(tomlkit.dumps(doc), encoding="utf-8")
     return file
+
+
+# ---------------------------------------------------------------------------
+# What's allowed for the session
+# ---------------------------------------------------------------------------
+
+# What /permissions session listed last, by session and workspace, so /permissions forget <n> drops the one the person saw
+_listed_grants: dict[tuple[str, str], list[str]] = {}
+
+
+def session_approvals(_args: str = "") -> str:
+    """/permissions session: what the person allowed for this chat session, numbered for /permissions forget."""
+    listed = _listed_grants[_list_key()] = sorted(_approved)
+    if not listed:
+        return f"Nothing is allowed for this session: '{YES_SESSION}' in a question adds to it"
+    return "\n".join(["Allowed for this session, also after /new. /permissions forget <n> or all asks about it again:",
+                      *(f"  {i}. {key}" for i, key in enumerate(listed, 1))])
+
+
+def forget_approval(args: str) -> str:
+    """/permissions forget <n | all>: ask again about what /permissions session listed as n, or about everything."""
+    if args.strip().lower() == "all":
+        count = len(_approved)
+        _approved.clear()
+        return f"Forgot {count} for this session. Rules in {PERMISSIONS} stay"
+    listed = _listed_grants.get(_list_key())
+    if listed is None:
+        raise ValueError("/permissions forget takes a number from the list /permissions session shows (run that first), "
+                         "or all")
+    if not args.strip().isdigit() or not 1 <= int(args) <= len(listed):
+        raise ValueError(f"/permissions forget takes a number from 1 to {len(listed)}, or all: /permissions session "
+                         "lists them" if listed else "nothing is allowed for this session (/permissions session)")
+    key = listed[int(args) - 1]
+    _approved.discard(key)
+    return f"Forgot `{key}`: it's asked about again, unless a rule in {PERMISSIONS} covers it"
 
 
 # ---------------------------------------------------------------------------
@@ -341,8 +386,8 @@ def _folder_rule(rule: str) -> tuple[str, Path] | None:
 def _covers(rule: str, action: Action, key: str, denies: bool = False) -> bool:
     """Whether a rule is about an action's key. Allowing writes to a folder allows reads; denying reads denies writes."""
     if action.path is None:
-        # A broad allow ("*") was written for commands: a site or a pane takes a rule about sites or panes
-        prefix = next((p for p in ("web:", "rex:") if key.startswith(p)), "")
+        # A broad allow ("*") was written for commands: a site, a pane or a session takes a rule about those
+        prefix = next((p for p in OTHER_KEYS if key.startswith(p)), "")
         return _matches(key, rule) and (denies or rule.startswith(prefix))
     found = _folder_rule(rule)
     if found is None:
@@ -367,13 +412,15 @@ def _saved(action: Action) -> bool:
         return action.allowed
     if action.kind == "terminal" and len(action.keys) > 1:
         return False    # the keys after the pane's are what its command still needs (see rex._pane_action)
-    # A repository may come with rules for its commands, but it doesn't open folders, sites or panes to the agent
-    allow = [*action.remembered, *_rules(own=True)[0]]
+    # A repository may come with rules for its commands, but it doesn't open folders, sites, panes or sessions to the agent
+    allow = _rules(own=True)[0]
     if action.path is not None:
         path = action.path.resolve()
-        return (any(_covers(rule, action, "") for rule in allow)
+        return (any(_covers(rule, action, "") for rule in (*_approved, *allow))
                 or any(path == folder or folder in path.parents for folder in added_folders()))
-    return bool(action.keys) and all(any(_covers(rule, action, key) for rule in allow) for key in action.keys)
+    # An answer for the session is for that site, pane or session itself: only a saved rule is a pattern
+    return bool(action.keys) and all(key in _approved or any(_covers(rule, action, key) for rule in allow)
+                                     for key in action.keys)
 
 
 # ---------------------------------------------------------------------------
@@ -526,14 +573,14 @@ def permit(action: Action) -> str | None:
         return None
     mode = approval_mode()
     near = action.in_workspace if action.path is None else _in_workspace(action.path)
-    if mode == "allow" and near and not action.destructive:
+    if mode == "allow" and near and not action.destructive and not action.person_decides:
         return None
     if action.contained:
         return None
     if is_unattended():
         return _no_one_to_ask(action)
     verdict = None
-    if mode == "auto" and not action.secrets:
+    if mode == "auto" and not action.secrets and not action.person_decides:
         verdict = classify(action)
         if verdict.answer == "allow":
             _log(action, verdict, None, "allowed")
@@ -614,7 +661,7 @@ def _answered(action: Action, answer: str, verdict: Verdict | None = None, hard:
         return _declined(action, answer if chosen is None else "")
     if hard or not _remembers(action, answer):
         return None
-    action.remembered.update(action.keys)
+    _approved.update(action.keys)
     if action.lasting and chosen == YES_ALWAYS:
         everywhere = answer.strip().lower().startswith(YES_EVERYWHERE)
         for key in action.keys:
@@ -738,9 +785,9 @@ def _what_would_allow(action: Action, hard: bool) -> str:
     if is_unattended():
         if action.kind == "command" and not action.secrets and _unattended_approval_policy() == "deny":
             ways.append('UNATTENDED_APPROVAL_POLICY = "classifier"')
-    elif mode == "ask" and not action.secrets:
+    elif mode == "ask" and not action.secrets and not action.person_decides:
         ways.append('CODE_APPROVALS = "auto" (`/permissions mode auto` in a chat)')
-    if mode != "allow" and not action.destructive and action.in_workspace and (
+    if mode != "allow" and not action.destructive and not action.person_decides and action.in_workspace and (
             action.path is None or _in_workspace(action.path)):
         ways.append('CODE_APPROVALS = "allow" (`/permissions mode allow` in a chat)')
     if not ways:

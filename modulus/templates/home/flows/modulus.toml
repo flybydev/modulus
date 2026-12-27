@@ -45,6 +45,8 @@ allow = "ordinary actions in the workspace run without asking; destructive ones 
 [node.chat.settings.approvals.subcommands]
 suggest = { function = "functions/code.suggested_rules", help = "rules for what you've always said yes to" }
 allow = { function = "functions/code.allow_suggested", args = "<n>", help = "save the suggested rule with that number" }
+session = { function = "functions/code.session_approvals", help = "what you allowed for this session" }
+forget = { function = "functions/code.forget_approval", args = "<n | all>", help = "ask again about what you allowed for this session" }
 
 # What /effort low and /effort high set besides the models' effort and compact_at
 [node.chat.effort]

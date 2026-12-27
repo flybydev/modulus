@@ -397,11 +397,8 @@ def code_tools():
     if funcs_dir not in sys.path:
         sys.path.insert(0, funcs_dir)
     from code_tools import claude
-    from code_tools import state as code_state
 
-    code_state._approved_sessions.clear()
-    yield claude
-    code_state._approved_sessions.clear()
+    return claude
 
 
 def test_tools_listen_wake_the_task_send_with_reply_address_and_stop(code_tools, fake_claude_dirs):
@@ -510,7 +507,7 @@ def test_send_without_listening_says_replies_cannot_arrive_and_asks_once(code_to
     asked: list[str] = []
     fakes = [FakeClaude(socks / f"{os.getpid()}.sock")]
     try:
-        with asking(lambda q, choices=None: asked.append(q) or "yes"):
+        with asking(lambda q, choices=None: asked.append(q) or "yes, for this session"):
             out = code_tools.send_to_claude(str(os.getpid()), "hi")
             assert "isn't listening" in out
             [frame] = fakes[0].frames()
@@ -523,6 +520,41 @@ def test_send_without_listening_says_replies_cannot_arrive_and_asks_once(code_to
     finally:
         for f in fakes:
             f.close()
+
+
+def test_a_message_to_claude_offers_to_remember_that_session_and_no_other(code_tools, fake_claude_dirs):
+    from modulus.core.resources.human import asking
+    from modulus.core.session_bus import with_session_context
+
+    socks, registry = fake_claude_dirs
+    asked: list[tuple[str, list[str]]] = []
+    named = f'messages to Claude Code session "Docs" (pid {os.getpid()})'
+
+    def person(q, choices=None):
+        asked.append((q, choices))
+        return "yes, for this session"
+    fakes = [FakeClaude(socks / f"{os.getpid()}.sock")]
+    entry = {"pid": os.getpid(), "name": "Docs", "cwd": "/docs", "messagingSocketPath": fakes[0].path}
+
+    def send(claude_session, chat_session):
+        (registry / f"{os.getpid()}.json").write_text(json.dumps({**entry, "sessionId": claude_session}))
+        with asking(person), with_session_context(chat_session, 1, "/work"):
+            assert "Sent to Claude" in code_tools.send_to_claude("Docs", "please review")
+        fakes[-1].frames()
+        fakes[-1].close()
+        fakes.append(FakeClaude(socks / f"{os.getpid()}.sock"))
+    try:
+        send("claude-one", "chat-before-new")
+        assert asked[0][1] == ["yes", f"yes, for this session: {named}", f"yes, always in this workspace: {named}", "no",
+                               f"yes, always in every project: {named}"]
+        assert "please review" in asked[0][0]
+        send("claude-one", "chat-after-new")      # /new gives the chat another session id
+        assert len(asked) == 1
+        send("claude-two", "chat-after-new")      # another conversation in the same process
+        assert len(asked) == 2
+    finally:
+        for fake in fakes:
+            fake.close()
 
 
 def test_tools_refuse_without_a_person_or_a_task(code_tools, fake_claude_dirs):

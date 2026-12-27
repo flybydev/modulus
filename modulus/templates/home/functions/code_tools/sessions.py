@@ -10,8 +10,7 @@ import threading
 import time
 from typing import Annotated
 
-from . import state
-from .state import NoOneToAsk, ask_person
+from code_tools.permissions import Action, _first_lines, permit
 
 # Held while a watch is looked up and added, so two calls at once don't both add one
 _adding_watch = threading.Lock()
@@ -128,6 +127,19 @@ def _find_session(query: str) -> tuple[dict | None, str]:
     return matches[0], ""
 
 
+def message_action(kind: str, target: str, named: str, where: str, text: str, lasting: bool = True) -> Action:
+    """
+    The action of sending `text` to another session, for `permit`: `kind` ("session", "claude") and `target` say which
+    one a remembered answer covers, `named` is how the person knows it. The person decides, never the classifier: the
+    session acts on what it's told, and nothing here shows what that does.
+    """
+    return Action(
+        "message", f"Send a message to {named} in {where}?\n\n{_first_lines(text)}", summary=f"send a message to {named}",
+        change=text, keys=(f"message: {kind} {target}",), covers=f"messages to {named}", in_workspace=False,
+        lasting=lasting, person_decides=True, doing=f"send a message to {named}",
+        needs=f"cannot send a message to {named} without interactive approval")
+
+
 def send_to_session(
     session: Annotated[str, "Target session ID or unique short ID prefix from list_sessions"],
     text: Annotated[str, "Message text to deliver to the target session"],
@@ -139,7 +151,7 @@ def send_to_session(
 
     To a worker (a session that reports to this one, or runs in a Rex pane it opened), the message is a request of its
     own, as if typed there: it waits its turn when the worker is busy, and is never lost in a running request. To any
-    other session it is data marked as from this session, and the first message to it asks the person.
+    other session it is data marked as from this session, and the person is asked until they allow that session for longer.
     Refuses to message the current session.
     """
     from modulus.core.session_bus import current_session_context, send_session_message
@@ -208,18 +220,9 @@ def send_to_session(
     if fresh:
         return "Error: fresh=true is only for a session you started (in a pane you opened with open_terminal)."
 
-    approval_key = (my_sid, target_sid)
-    if approval_key not in state._approved_sessions:
-        try:
-            answer = ask_person(
-                f"Send a message to session {short_target} in {target_folder}?",
-                choices=["yes", "no"],
-            )
-        except NoOneToAsk:
-            return "Error: cannot send a message to another session without interactive approval."
-        if (answer or "").strip().lower() not in ("yes", "y"):
-            return f"Cancelled: user declined to send message to session {short_target}."
-        state._approved_sessions.add(approval_key)
+    refused = permit(message_action("session", target_sid, f"session {short_target}", target_folder, body))
+    if refused:
+        return f"Error: {refused}"
 
     from_info = {"session": my_sid, "task": my_task, "folder": my_folder}
     res = send_session_message(target_sid, body, to_task=task, from_info=from_info)

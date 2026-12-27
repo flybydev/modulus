@@ -906,7 +906,7 @@ def test_web_fetch_reads_a_page_as_text_and_asks_once_per_site(repo, monkeypatch
     assert "steal" not in text and "menu" not in text
     with pytest.raises(ValueError, match="give a full"):
         fetch("file:///etc/passwd")
-    code("_sites").clear()
+    code("_approved").clear()
     with pytest.raises(ValueError, match="needs a person's OK"):
         fetch(url)
     server.shutdown()
@@ -945,7 +945,7 @@ def test_web_search_parses_results_and_asks_once_per_host(repo, monkeypatch):
     with pytest.raises(ValueError, match="private network"):
         search_fn("modulus")
     monkeypatch.setitem(search_fn.__globals__, "_public_host", lambda host: None)
-    code("_sites").clear()
+    code("_approved").clear()
     asked = []
     with asking(lambda q, c: (asked.append(q), "yes")[1]):
         out = search_fn("modulus toml", limit=5)

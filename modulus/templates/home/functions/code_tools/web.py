@@ -6,7 +6,7 @@ import re
 from typing import Annotated
 
 from code_tools.permissions import Action, permit
-from code_tools.state import _sites, _var
+from code_tools.state import _var
 from modulus.core.resources.tool import function
 
 WEB_CHARS = 20000
@@ -33,7 +33,7 @@ def _site_action(host: str, question: str, summary: str, doing: str, setting: st
     """The action of reaching a site, for `permit`. `allowed`: the setting allows every site, but a deny rule still counts."""
     return Action(
         "network", question, summary=summary, keys=(f"web: {host}",), in_workspace=False, yes_lasts=True, allowed=allowed,
-        remembered=_sites, doing=f"allow {doing}", needs=f"{doing} needs a person's OK, and no one can give it here",
+        doing=f"allow {doing}", needs=f"{doing} needs a person's OK, and no one can give it here",
         otherwise=f"{setting} = \"allow\" in [vars] stops the asking")
 
 

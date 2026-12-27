@@ -245,6 +245,11 @@ def _show_values(chat: Any, command: str, spec: dict[str, Any]) -> None:
     for value in map(str, spec["values"]):
         grid.add_row(Text(value, style="bold" if value == now else ""), str(spec["describe"].get(value, "")))
     chat.console.print(Padding(grid, (0, 0, 0, 4)))
+    if spec.get("subcommand"):
+        base = command.split()[0]
+        for name, extra in _subcommands(spec).items():
+            takes = f" {extra['args']}" if extra.get("args") else ""
+            chat.console.print(Text(f"  {base} {name}{takes}: {extra.get('help') or name}", style="dim"))
 
 
 def _var_command(chat: Any, command: str, args: list[str]) -> None:

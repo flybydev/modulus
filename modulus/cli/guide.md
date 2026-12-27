@@ -139,7 +139,10 @@ coordinator that is a Modulus chat; from any other program, use the commands abo
   asks the person otherwise, `ask` always asks, `allow` runs ordinary commands. An approval's choices are
   `yes`, `yes, for this session`, `yes, always in this workspace`, `no` and `yes, always in every project` (only
   `yes` and `no` for a dangerous command, and no `always` for a destructive one); the longer ones say what they
-  cover, and those words are enough as an answer. Approvals that wait
+  cover, and those words are enough as an answer. Files outside the workspace and messages to another session
+  offer them too. An answer for the session holds through `/new`, retries and `/restart`, until the chat closes
+  (`--continue` and `--resume` start without it); send `/permissions session` to list what's allowed, and
+  `/permissions forget <n>` or `all` to drop it. Approvals that wait
   together are one question, with each one's text in `batch`: `yes to all`, `yes to all, for this session`,
   `choose one by one` or `no to all`.
   Files outside the workspace go through the same steps, except that `allow` doesn't cover them. A change

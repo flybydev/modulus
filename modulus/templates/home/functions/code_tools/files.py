@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
 
 from code_tools import diagnostics, rewind
-from code_tools.permissions import reach
+from code_tools.permissions import Action, _deny_rule, permit, reach
 from code_tools.state import (
     MAX_LINE_CHARS,
     MAX_READ_LINES,
@@ -26,8 +26,7 @@ from code_tools.state import (
     readable_outside,
     workspace,
 )
-from modulus.core.resources.human import NoOneToAsk
-from modulus.core.resources.human import ask_user as ask_person
+from modulus.core.resources.human import is_unattended
 from modulus.core.resources.tool import function
 
 if TYPE_CHECKING:
@@ -312,13 +311,18 @@ def _may_edit(file: Path, creating: bool, matched: bool = False) -> None:
         if _is_git():
             _edits_allowed[root] = True
         else:
-            try:
-                answer = ask_person(f"{root} isn't a git repository, so changes here can't be undone with git. "
-                                    f"Let the code agent change files in it?", ["yes", "no"])
-            except NoOneToAsk:
-                answer = "no"
-            _edits_allowed[root] = answer == "yes"
-    if not _outside(file) and not _edits_allowed[root]:
+            action = Action(
+                "write", f"{root} isn't a git repository, so changes here can't be undone with git. "
+                         f"Let the code agent change files in it for this session?",
+                summary=f"change files in {root}, which isn't a git repository", path=root, keys=(f"write: {root}",),
+                covers=f"files in {root}", yes_lasts=True, person_decides=True, doing=f"change files in {root}",
+                needs=f"changing files in {root} needs a person's approval, and no one can approve it here")
+            if refused := permit(action):
+                # Not a no that holds: a question that waits for the person, or a rule they can change
+                if not is_unattended() and not _deny_rule(action):
+                    _edits_allowed[root] = False
+                raise ValueError(refused)
+    if not _outside(file) and not _edits_allowed.get(root, True):
         raise ValueError("changing files in this workspace isn't allowed (it isn't a git repository and the "
                          "person said no): describe the change instead")
     if _plans.get(root) == "pending":
