@@ -282,7 +282,8 @@ def _run_helpers(on_event, background: bool, nested: bool = False) -> None:
 
     def follow(event: dict[str, Any]) -> None:
         on_event({**LEAD, **event})
-        if event["event"] == "step_done":
+        # The lead waits for the explorer itself, not for its helper, which ends first when nested.
+        if event["event"] == "step_done" and event.get("agent") == "explorer":
             done.set()
 
     on_event({"event": "step", **LEAD})
