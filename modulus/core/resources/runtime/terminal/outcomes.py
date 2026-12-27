@@ -5,7 +5,8 @@
 """
 What became of a request, told to the session this one reports to (`modulus --reports-to`): that it finished, failed or
 was stopped, whether its work was merged, and whether anything follows or the session is idle now. The chat sends it,
-not the agent, so a worker can't forget to.
+not the agent, so a worker can't forget to. A merge that goes on after its request (modulus/core/merge_queue.py) has a
+report of its own, `push_merge`.
 
 `push_outcome` is the only place that knows how an outcome reaches the coordinator: through its mailbox
 (modulus/core/reports.py), so one that's closed or restarting gets it when it's back.
@@ -15,14 +16,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from rich.text import Text
 
-from modulus.core import reports
+from modulus.core import merge_queue, reports
 from modulus.core.resources.llm.prices import money
 from modulus.core.resources.runtime.terminal.formatting import duration
 from modulus.core.resources.runtime.terminal.host import ChatHost
@@ -31,27 +34,47 @@ from modulus.core.resources.runtime.terminal.task import Task, _TaskConsole
 # The kind of these reports (reports.Report.kind)
 OUTCOME = "outcome"
 # What a flow's `merge` event says of a request's work, passed on in `task_done`
-MERGE_FIELDS = ("merged", "commit", "branch", "worktree", "why_not_merged")
+MERGE_FIELDS = ("merged", "queued", "commit", "branch", "worktree", "why_not_merged")
 # The room for a result or an error in an outcome, in bytes as JSON: several can come in one turn of the coordinator
 MAX_RESULT_BYTES = 24 * 1024
 # The same for the whole message, whose reasons and queued messages have no limit of their own
 MAX_OUTCOME_BYTES = 30 * 1024
 
 
-def push_outcome(coordinator: str, text: str, *, session_id: str, task_id: int) -> str | None:
+def push_outcome(coordinator: str, text: str, *, session_id: str, task_id: int, report_id: str | None = None,
+                 if_gone: Path | None = None) -> str | None:
     """
     Give the session `coordinator` an outcome of `session_id`, which reports to it. It's news in the coordinator's
     mailbox: delivered until a turn that was given it has ended, then gone. Returns why it couldn't be kept, or None.
+    With `if_gone` (a lock file this process holds) it's news only if this process dies first; the outcome itself, with
+    the same `report_id`, takes its place.
     """
     try:
-        reports.post(reports.Report(
-            f"outcome-{uuid.uuid4().hex}", OUTCOME, coordinator, session_id,
+        report = reports.Report(
+            report_id or f"outcome-{uuid.uuid4().hex}", OUTCOME, coordinator, session_id,
             f"--- Report from session {session_id}, task #{task_id} ---\n{text}",
-            summary=quoted(text), data={"task": task_id}))
+            summary=quoted(text), data={"task": task_id})
+        if if_gone is not None:
+            reports.post_if_gone(report, if_gone)
+            return None
+        reports.post(report)
+        if report_id is not None:
+            reports.forget_if_gone(coordinator, report_id)
     except Exception as exc:
         # A full disk, say: a request that ended well mustn't fail for it
         return f"{type(exc).__name__}: {exc}"
     return None
+
+
+def push_merge(coordinator: str, branch: str, facts: dict[str, Any], said: str, *, session_id: str, task_id: int,
+               if_gone: Path | None = None) -> str | None:
+    """
+    Give the coordinator the outcome of a queued merge of `branch`: its facts, as the `merge` event has them, and what
+    else there is to say (`said`). `if_gone` and the result are push_outcome's.
+    """
+    text = "\n\n".join(part for part in (f"The queued merge of {branch} ended.\n{merge_line(facts)}", said.strip()) if part)
+    return push_outcome(coordinator, capped(text, MAX_OUTCOME_BYTES), session_id=session_id, task_id=task_id,
+                        report_id=f"merge-{re.sub(r'[^A-Za-z0-9_-]', '-', branch)}", if_gone=if_gone)
 
 
 def capped(text: str, room: int = MAX_RESULT_BYTES) -> str:
@@ -76,6 +99,9 @@ def merge_line(facts: dict[str, Any]) -> str:
     if "merged" not in facts:
         return ""
     branch, worktree = facts.get("branch"), facts.get("worktree")
+    if facts.get("queued"):
+        return (f"Queued to merge: the work is on branch {branch}, in {worktree}. It isn't merged yet: how that goes "
+                f"comes in a report of its own.")
     if facts["merged"]:
         commit = str(facts.get("commit") or "")[:10]
         return f"Merged into {branch}{f' as commit {commit}' if commit else ''}."
@@ -168,7 +194,12 @@ class OutcomesMixin(ChatHost):
                 for one in lost]
 
     def _what_follows(self, task: Task) -> str:
-        """What the task does next, or that it's idle (caller holds _input_lock)."""
+        """What the task does next, or that it's idle, and which merges still go on (caller holds _input_lock)."""
+        merging, waiting = merge_queue.going_line(merge_queue.going()), len(task.queued)
+        follows = self._next_or_idle(task, [merging] if merging and not waiting else [])
+        return f"{follows}\nMeanwhile, {merging}." if merging and waiting else follows
+
+    def _next_or_idle(self, task: Task, merging: list[str]) -> str:
         waiting = len(task.queued)
         task.more_to_come = bool(waiting) and task.status != "stopped"
         if waiting:
@@ -187,7 +218,7 @@ class OutcomesMixin(ChatHost):
                  for count, what, doing in ((monitors, "monitor", "running, and can wake it"),
                                             (helpers, "background helper", "running, and will wake it"),
                                             (kept, "question", "waiting for an answer")) if count]
-        going += [f"task #{tid} is still running" for tid in sorted(others)]
+        going += [f"task #{tid} is still running" for tid in sorted(others)] + merging
         return f"Idle, but {'; '.join(going)}." if going else "Idle, with nothing queued."
 
     def _push_done(self, task: Task, done: dict[str, Any] | None) -> None:
@@ -220,8 +251,9 @@ class OutcomesMixin(ChatHost):
                                        for one in unrun))
 
     def _tell_closing(self) -> None:
-        """The session is closing: tell the coordinator what it leaves unfinished."""
+        """The session is closing: tell the coordinator what it leaves unfinished. Queued merges stop, and tell it too."""
         left = []
+        merge_queue.close()
         with self._input_lock:
             for task in self.tasks.tasks.values():
                 lines = [f"The session closed while this ran: {quoted(task.untold)}"] if task.untold is not None else []

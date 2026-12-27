@@ -14,6 +14,7 @@ until it's removed, so a coordinator that was closed or restarted finds it when 
     pending(coordinator)                                 # what isn't settled, oldest first
     close(coordinator, id)                               # settled: answered, withdrawn, or read
     leave(coordinator, id)                               # the coordinator leaves it to the person
+    post_if_gone(Report(...), lock)                      # news only once the worker's process is gone
     job_open(coordinator, task)                          # whether workers are still at it, or have said something
 
 A report has one of two lives. A *standing* one (a question) waits for something: it's delivered again to a coordinator
@@ -32,6 +33,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
+from modulus.core.process import is_held
 from modulus.core.session_bus import _pid_alive, _socket_alive, live_dir
 from modulus.core.state import Conflict, LocalStateStore
 
@@ -93,11 +95,48 @@ def post(report: Report, home: Path | None = None) -> None:
     _store(home).put(_key(report.coordinator, report.id), raw)
 
 
+# Where a mailbox keeps what is news only if its worker dies (post_if_gone)
+_IF_GONE = "if-gone"
+
+
+def post_if_gone(report: Report, lock: Path | str, home: Path | None = None) -> None:
+    """
+    Leave a report that becomes news once `lock` (process.hold_file) isn't held any more: what the worker can't say
+    itself when it crashes. The same id again replaces it, and `forget_if_gone` takes it back.
+    """
+    raw = json.dumps({**asdict(report), "lock": str(lock)}, default=str).encode("utf-8")
+    _store(home).put(_key(report.coordinator, _IF_GONE, report.id), raw)
+
+
+def forget_if_gone(coordinator: str, report_id: str, home: Path | None = None) -> None:
+    """The worker told it itself, or it no longer matters."""
+    _store(home).delete(_key(coordinator, _IF_GONE, report_id))
+
+
+def _post_of_the_gone(store: LocalStateStore, coordinator: str, home: Path | None) -> None:
+    """Make news of what workers left for when they're gone, for those that are."""
+    for key in store.list(f"{coordinator}/{_IF_GONE}/"):
+        entry = store.get(key)
+        if entry is None or _load(entry.data) is None:
+            continue
+        lock = str(json.loads(entry.data).get("lock") or "")
+        if is_held(lock):
+            continue
+        # Read again now that no one holds it: a worker that told the outcome itself took this back before it let go
+        entry = store.get(key)
+        report = _load(entry.data) if entry is not None else None
+        if report is not None:
+            post(report, home)
+            store.delete(key)
+            Path(lock).unlink(missing_ok=True)
+
+
 def pending(coordinator: str, home: Path | None = None) -> list[Report]:
     """A session's reports that aren't settled, oldest first. Standing ones whose worker is gone are closed here."""
     if not (live_dir(home).parent / "reports" / coordinator).is_dir():
         return []
     store = _store(home)
+    _post_of_the_gone(store, coordinator, home)
     found = []
     for key in store.list(f"{coordinator}/"):
         entry = store.get(key) if key.count("/") == 1 else None

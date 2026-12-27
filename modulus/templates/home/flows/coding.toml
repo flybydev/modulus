@@ -157,7 +157,9 @@ on_error = "merge"
 
 # Runs the whole suite on the merged result before the change lands, unless the check settled that: failures go back to
 # the lead. The time is for two runs of up to 15 minutes: a change that turns out to need your uncommitted files is run
-# without them first, and then with them
+# without them first, and then with them. In a session that reports to a coordinator the merge is only queued here: it
+# goes on after the request, with a limit of its own (QUEUED_MERGE_SECONDS in functions/code_tools/git_flow.py), and the
+# coordinator is told how it ended
 [node.merge]
 type = "function"
 function = "functions/code.merge"

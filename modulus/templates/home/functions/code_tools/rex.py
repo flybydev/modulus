@@ -522,11 +522,15 @@ def close_terminal(block: Annotated[str, "The block ID or label of the Rex pane 
     if target not in _rex_panes:
         _other_pane("close", "close this Rex terminal pane", "closing another Rex terminal pane", target,
                     f"Close Rex terminal pane `{target}`?")
+    from modulus.core import merge_queue
+    merges = [str(e["branch"]) for e in merge_queue.queued() if e.get("pane") and _tail(e["pane"]) == _tail(target)]
     code, output = _run([rex, "block", "close", target], timeout=15)
     if code != 0:
         raise ValueError(f"rex block close failed (exit {code}): {output.strip() or 'no output'}")
     _rex_panes.discard(target)
-    return f"closed Rex pane {target}"
+    return f"closed Rex pane {target}" + (
+        f". Its session still had work queued to merge ({', '.join(merges)}), which stops with it: a report says whether "
+        f"it landed, and where the work is" if merges else "")
 
 
 def _run_cancellable(args: list[str], timeout: float = 60,

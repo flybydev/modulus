@@ -927,15 +927,21 @@ class ModulusTerminalApp(App[bool]):
 
     def _request_quit(self) -> None:
         """Ask once before quitting if any task is still working; otherwise quit immediately."""
-        working = self._working_task_count()
-        if working == 0:
+        from modulus.core import merge_queue
+
+        working, merges = self._working_task_count(), merge_queue.going()
+        if working == 0 and not merges:
             self._begin_quit()
             return
         noun = "1 task is" if working == 1 else f"{working} tasks are"
         pronoun = "it" if working == 1 else "them"
+        asked = [f"{noun} working; quit and pause {pronoun}?"] if working else []
+        if merges:
+            asked.append(f"{merge_queue.going_line(merges)}; quit and leave {'it' if len(merges) == 1 else 'them'} "
+                         f"unmerged?")
         with self._question_lock:
             self._quit_confirm = {
-                "question": f"{noun} working; quit and pause {pronoun}?",
+                "question": " ".join(asked),
                 "choices": ["yes", "no"],
                 "done": threading.Event(),
             }

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from pathlib import Path
 
 from modulus.core.hooks import MAX_OUTPUT as MAX_OUTPUT
@@ -394,11 +395,13 @@ def _progress() -> Callable[[str], None] | None:
     agent = running_agent()
     if agent is not None:
         return lambda text: report_progress(text, agent=agent)
-    return _step_log.get("now")
+    return None if _after_request.get() else _step_log.get("now")
 
 
 # A flow step's log (ctx.log), set by the steps that run commands (check), for their progress
 _step_log: dict[str, Callable[[str], None]] = {}
+# Set in work that goes on after its request (a queued merge): the step running now is another request's
+_after_request: ContextVar[bool] = ContextVar("modulus_code_after_request", default=False)
 
 
 class StillRunning(Exception):

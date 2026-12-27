@@ -4,6 +4,7 @@
 
 import ast
 import contextvars
+import copy
 import json
 import os
 import re
@@ -14,13 +15,16 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Annotated
 
 from code_tools import impact, rewind
 from code_tools.state import (
     SENSITIVE,
     TEST_TIMEOUT,
+    _after_request,
     _baseline,
     _clip_middle,
     _is_git,
@@ -44,7 +48,7 @@ from code_tools.state import (
     workspace,
 )
 from modulus.core import machine_lock
-from modulus.core.branches import landed_by_hand, work_start
+from modulus.core.branches import git, landed_by_hand, work_start
 from modulus.core.resources.human import PausableClock, ask_user, clocks_paused, pause_on_ask
 from modulus.core.resources.tool import function
 
@@ -2298,12 +2302,12 @@ def _merge(text: str, ctx) -> str:
     """
     Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
     origin branch. Returns JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer".
-    A merge that runs out of time (see _merge_in_time) is "nothing", with where the work is in the answer.
+    A merge that runs out of time (see _merge_in_time) is "nothing", with where the work is in the answer. For a session
+    that reports to a coordinator it's "queued": the merge goes on after the request (see _queue_merge).
     When the request ends here, "merge" holds what became of its work: `merged`, and the `commit` and `branch` it's on,
     or `why_not_merged` and the `branch` or folder (`worktree`) that has it, if any.
     """
-    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, Stopped
-    from modulus.core.resources.flow import merge_flow_branch
+    from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
     _watch_step(ctx)
     if ctx is not None and ctx.step == "merge_quick":
@@ -2458,11 +2462,49 @@ def _merge(text: str, ctx) -> str:
     # A full run at the check counts only for exactly the files being merged: not when some were left out of the commit,
     # or a commit hook changed them
     due = due or _baseline.get(root, {}).get("full_tree", tree) != tree
+    change = _Change(answer, branch, orig_ws, orig_br, base, root, held, caches, left_out, since, due)
+    return _queue_merge(change, ctx) or _land(change, ctx)
+
+
+@dataclass(frozen=True)
+class _Change:
+    """A change committed on its branch, with all its merge needs to know."""
+
+    # What the lead said, which the merge's own words are added to
+    answer: str
+    branch: str
+    orig_ws: str
+    orig_br: str
+    # The snapshot of the person's uncommitted files the branch started from, if any
+    base: str | None
+    root: Path
+    # New files left out of the commit, with why, and the caches among them; and what the answer says of the first
+    held: dict[str, str]
+    caches: list[str]
+    left_out: str
+    # The commit the change is compared with, for the evidence
+    since: str
+    # The whole suite hasn't passed on exactly these files
+    due: bool
+
+
+def _land(change: _Change, ctx, on_landed: Callable[[str], None] | None = None) -> str:
+    """Merge a committed change into the origin branch: the merge step's JSON (see _merge)."""
+    from modulus.core.resources.agent import Stopped
+    from modulus.core.resources.flow import merge_flow_branch
+
+    answer, branch, orig_ws, orig_br, base = change.answer, change.branch, change.orig_ws, change.orig_br, change.base
+    root, held, caches, left_out, since = change.root, change.held, change.caches, change.left_out, change.since
     landed: list[str] = []
+
+    def note_landed(commit: str) -> None:
+        landed.append(commit)
+        if on_landed is not None:
+            on_landed(commit)
     try:
         ok, msg = merge_flow_branch(orig_ws, orig_br, branch, worktree=str(root), verify=_verify_merged, base=base,
-                                    stopped=_stopping(), on_landed=landed.append,
-                                    verify_rest=_verify_rest if due else None)
+                                    stopped=_stopping(), on_landed=note_landed,
+                                    verify_rest=_verify_rest if change.due else None)
     except Stopped as exc:
         if ctx is None or not getattr(ctx, "timeout", None) or ctx.stopped():
             raise       # the person stopped the request
@@ -2510,6 +2552,156 @@ def _merge(text: str, ctx) -> str:
     else:
         facts = {"merged": True, "branch": orig_br, **({"commit": landed[0]} if landed else {})}
     return json.dumps({"verdict": "merged", "answer": merged_answer, "merge": facts})
+
+
+# How long a queued merge may work (seconds), its waits for its turn, the locks and the test slot not counted: two runs
+# of the whole suite of up to TEST_TIMEOUT each, as the merge step's own limit in flows/coding.toml
+QUEUED_MERGE_SECONDS = 2100
+
+
+def _queue_merge(change: _Change, ctx) -> str | None:
+    """
+    For a session that reports to a coordinator: queue the merge of a committed change (modulus/core/merge_queue.py),
+    which goes on after the request and takes over its worktree. How it ends is told to the coordinator, not to the
+    lead: a failure's fix is a request of its own. The merge step's JSON, or None when the merge belongs in the request:
+    no coordinator, no worktree of its own to leave it, MERGE_APPROVAL = "ask", or a queue that can't be written.
+    """
+    from modulus.core import merge_queue
+    from modulus.core.session_bus import coordinator_of, current_session_context, with_session_context
+    from modulus.core.worktree import current_flow_worktree
+
+    session, tree = current_session_context(), current_flow_worktree()
+    coordinator = coordinator_of() if ctx is not None and session and tree is not None else None
+    if coordinator is None or session is None or tree is None or _asks_before_merging():
+        return None
+    # The merge's own copy: it reads whether the full run is due, and notes that run and its flaky tests
+    info = copy.deepcopy(_baseline.get(change.root, {}))
+    teller = _Teller(change, coordinator.session_id, session)
+
+    def work(stopped: Callable[[], bool]) -> tuple[dict, str]:
+        _after_request.set(True)
+        with tree.entered(), with_session_context(**session):
+            _baseline[change.root] = info
+            try:
+                return _land_queued(change, stopped, teller.landed)
+            finally:
+                _baseline.pop(change.root, None)
+
+    try:
+        # On a context of its own, with nothing of the request's: its stop flag, its clocks, its agent
+        queued = merge_queue.QueuedMerge(change.orig_ws, change.branch, str(change.root),
+                                         lambda stopped: contextvars.Context().run(work, stopped), teller.ended)
+    except OSError:
+        return None
+    try:
+        teller.queued(queued.lock)
+    except OSError:
+        queued.withdraw()
+        return None
+    tree.hand_over()
+    queued.start(tree.released)
+    after = f", after {queued.ahead} other merge{'' if queued.ahead == 1 else 's'}" if queued.ahead else ""
+    note = (f"Queued to merge: branch {change.branch} merges into {change.orig_br}{after}. How it went comes in a "
+            f"report of its own.")
+    answer = change.answer
+    if change.left_out:
+        copied = "copied to your working tree uncommitted"
+        answer = answer.replace(change.left_out, change.left_out.replace(copied, f"{copied} once it merges"))
+    return json.dumps({"verdict": "queued", "answer": "\n\n".join(p for p in (_with_checks(answer), note) if p),
+                       "merge": {**_not_merged("it's queued to merge", change.branch, str(change.root)), "queued": True}})
+
+
+def _land_queued(change: _Change, stopped: Callable[[], bool], on_landed: Callable[[str], None]) -> tuple[dict, str]:
+    """Land a queued change when its turn comes: what became of it (see _not_merged), and the rest of what to say."""
+    from modulus.core.worktree import remove_worktree, uncommitted_files
+
+    where = (change.branch, str(change.root))
+    if _asks_before_merging():
+        return _not_merged('MERGE_APPROVAL was set to "ask" while it was queued, so the person decides', *where), ""
+    ctx = SimpleNamespace(timeout=QUEUED_MERGE_SECONDS, stopped=stopped)
+    with _merge_in_time(ctx):
+        # The request's answer has the lead's words already
+        done = json.loads(_land(replace(change, answer="", left_out=""), ctx, on_landed))
+    if done["verdict"] == "fix":
+        # Its first line says what failed; the tests or the conflict follow it
+        why = done["summary"].splitlines()[0]
+        facts, said = _not_merged(why, *where), "" if why == done["summary"] else done["summary"]
+        said = "\n\n".join(part for part in (said, done["answer"]) if part)
+    else:
+        facts, said = done["merge"], done["answer"]
+    if done["verdict"] != "merged":
+        # The folder stays with the work in it, and nothing that would keep it from being tidied away one day
+        _hand_over({}, change.caches, change.orig_ws)
+        facts = {**facts, "worktree": str(change.root)}
+    elif not uncommitted_files(str(change.root)):       # a held-back file the checkout has one of its own for stays here
+        remove_worktree({"path": str(change.root), "repo_root": change.orig_ws})
+    return facts, said
+
+
+class _Teller:
+    """What a queued merge tells the coordinator, through the mailbox its requests' outcomes go to."""
+
+    def __init__(self, change: _Change, coordinator: str, session: dict):
+        self._change, self._coordinator = change, coordinator
+        self._who = {"session_id": str(session["session_id"]), "task_id": int(session["task_id"])}
+        self._lock: Path | None = None
+        self._commit = ""
+
+    def _push(self, facts: dict, said: str, if_gone: Path | None = None) -> str | None:
+        from modulus.core.resources.runtime.terminal.outcomes import push_merge
+
+        said = "\n\n".join(part for part in (said.strip(), *self._notes(facts)) if part)
+        return push_merge(self._coordinator, self._change.branch, facts, said, if_gone=if_gone, **self._who)
+
+    def _notes(self, facts: dict) -> Iterator[str]:
+        """How to go on with work that is still on its branch, and where the files left out of the commit are."""
+        change = self._change
+        if not facts["merged"] and facts.get("branch"):
+            bring = f"git merge --squash {change.branch}"
+            if change.base:
+                # Without the person's uncommitted files it started from. Once the origin branch was merged into it, its
+                # commits after them aren't only its own, and one is a merge: then what it changed since both
+                own = f"{change.base[:12]}..{change.branch}"
+                updated = git(change.orig_ws, "rev-list", "--merges", "-n1", own).stdout.strip()
+                bring = (f"git diff --binary {change.since[:12]} {change.branch} | git apply --3way" if updated
+                         else f"git cherry-pick --no-commit {own}")
+            fine = ("Nothing is wrong with the change: the checkout is in its way. Once that's settled, go on"
+                    if str(facts.get("why_not_merged", "")).startswith(PERSON_SIDE) else "To go on")
+            yield (f"{fine} with a new request to a worker: it starts from {change.orig_br}, and `{bring}` brings this "
+                   f"change in.")
+        if change.held:
+            listed = ", ".join(f"{name} ({why})" for name, why in change.held.items())
+            here = [name for name in change.held if (change.root / name).is_file()]
+            yield (f"New files left out of the commit: {listed}. "
+                   + (f"In {change.root}, uncommitted: {', '.join(here)}." if here else
+                      f"They were copied to {change.orig_ws}, uncommitted, for the person to decide."))
+
+    def queued(self, lock: Path) -> None:
+        """It joined the queue: leave what is to be told if this process dies before the merge has ended."""
+        self._lock = lock
+        problem = self._push(
+            _not_merged("the worker's session ended without closing, before its merge did", self._change.branch,
+                        str(self._change.root)),
+            f"It may have been cut off while it landed: `git log {self._change.orig_br}` shows whether it did, and "
+            f"`git stash list` whether uncommitted work in {self._change.orig_ws} was put aside for it.", if_gone=lock)
+        if problem:
+            raise OSError(problem)
+
+    def landed(self, commit: str) -> None:
+        self._commit = commit
+        self._push(self._merged(), "The worker's session ended right after that.", if_gone=self._lock)
+
+    def _merged(self) -> dict:
+        return {"merged": True, "branch": self._change.orig_br, "commit": self._commit}
+
+    def ended(self, outcome: tuple[dict, str]) -> None:
+        facts, said = outcome
+        if self._commit and not facts.get("merged"):
+            # Something broke after it landed
+            facts, said = self._merged(), f"Then: {facts.get('why_not_merged')}. {said}"
+        problem = self._push(facts, said)
+        if problem:
+            raise OSError(problem)
 
 
 # A request that says not to commit: its change is left in the person's working tree, uncommitted
@@ -2677,6 +2869,10 @@ def _hand_over(files: dict[str, str], caches: list[str], origin: str) -> list[st
     return moved
 
 
+def _asks_before_merging() -> bool:
+    return (_var("MERGE_APPROVAL") or "off").lower() == "ask"
+
+
 def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, str] | None:
     """
     With MERGE_APPROVAL = "ask", the person decides before a change merges into their branch: None to merge,
@@ -2685,7 +2881,7 @@ def _merge_decision(branch: str, origin_branch: str, since: str) -> tuple[str, s
     """
     from modulus.core.resources.human import NoOneToAsk
 
-    if (_var("MERGE_APPROVAL") or "off").lower() != "ask":
+    if not _asks_before_merging():
         return None
     stat = _run(["git", "diff", "--stat", f"{since}..HEAD"], 30)[1].strip()
     keep = (f"Left on branch {branch}, not merged into {origin_branch}. Look at it with `git diff "

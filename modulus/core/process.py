@@ -4,9 +4,11 @@
 
 """Process liveness and ancestry helpers."""
 
+import fcntl
 import os
 import subprocess
 from pathlib import Path
+from typing import IO
 
 
 def is_pid_alive(pid: int) -> bool:
@@ -21,6 +23,36 @@ def is_pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+
+
+def hold_file(path: Path) -> IO[bytes]:
+    """
+    Make a file that `is_held` until what this returns is closed. The system lets go of it when the process ends,
+    however it ends, and when it becomes another one (os.execv): unlike a pid, it's never taken for someone else's.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    held = open(path, "ab")
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+    except OSError:
+        held.close()
+        raise
+    return held
+
+
+def is_held(path: Path | str) -> bool:
+    """
+    Whether the process that made this file with `hold_file` is there and still holds it. Yes too when that can't be
+    seen now (too many open files, say): what's done for a process that is gone can't be taken back.
+    """
+    try:
+        with open(path, "rb") as file:
+            fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
 
 
 def _parents() -> dict[int, int]:

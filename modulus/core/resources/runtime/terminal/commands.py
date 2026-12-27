@@ -72,6 +72,11 @@ class CommandsMixin(ChatHost):
                     self.console.print(Text(f"  Task {', '.join(f'#{n}' for n in busy)} is running: {command} once "
                                             "it's done, or stop it first", style="yellow"))
                     return True
+                from modulus.core import merge_queue
+                if merging := merge_queue.going_line(merge_queue.going()):
+                    self.console.print(Text(f"  {merging}: {command} once that has ended, since it wouldn't go on",
+                                            style="yellow"))
+                    return True
                 # The profile in use now (/profile may have changed it), when the source has profiles
                 self.restart_argv = restart_argv(self.session_id, profile=getattr(self.source, "profile", KEEP))
                 self.update_first = command == "/update"

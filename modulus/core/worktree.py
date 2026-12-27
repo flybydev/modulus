@@ -82,8 +82,11 @@ def _snapshot_working_tree(repo_root: str) -> str:
 
 
 @contextmanager
-def _git_merge_lock(repo_root: str):
-    """Serialize merges into `repo_root` across both threads and separate OS processes."""
+def _git_merge_lock(repo_root: str, stopped: Callable[[], bool] | None = None):
+    """
+    Serialize merges into `repo_root` across both threads and separate OS processes. `stopped()` turning true ends the
+    wait for it with Stopped.
+    """
     common = subprocess.run(
         ["git", "-C", repo_root, "rev-parse", "--git-common-dir"],
         capture_output=True, text=True,
@@ -94,9 +97,18 @@ def _git_merge_lock(repo_root: str):
     lock_path = lock_dir / "modulus-merge.lock"
     from modulus.core.resources.human import clocks_paused
 
-    # Another merge can hold this for as long as it waits its turn to run the tests: that's not this one's time
-    with clocks_paused():
-        _MERGE_THREAD_LOCK.acquire()
+    def wait_for(take: Callable[[bool], bool]) -> None:
+        """`take(True)` waits by itself; `take(False)` only tries, so that a stop is seen between two tries."""
+        from modulus.core.resources.agent import Stopped
+
+        # Another merge can hold this for as long as it waits its turn to run the tests: that's not this one's time
+        with clocks_paused():
+            while not take(stopped is None):
+                if stopped is not None and stopped():
+                    raise Stopped()
+                time.sleep(0.1)
+
+    wait_for(lambda wait: _MERGE_THREAD_LOCK.acquire(blocking=wait))
     try:
         try:
             import fcntl
@@ -107,8 +119,14 @@ def _git_merge_lock(repo_root: str):
             return
         lock_dir.mkdir(parents=True, exist_ok=True)
         with open(lock_path, "a+") as f:
-            with clocks_paused():
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            def take(wait: bool) -> bool:
+                try:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+                except BlockingIOError:
+                    return False
+                return True
+
+            wait_for(take)
             try:
                 yield
             finally:
@@ -508,7 +526,7 @@ def merge_flow_branch(
         if stopped is not None and stopped():
             raise Stopped()
 
-    with _git_merge_lock(origin_workspace):
+    with _git_merge_lock(origin_workspace, stopped):
         end_if_stopped()
         cur = subprocess.run(
             ["git", "-C", origin_workspace, "rev-parse", "--abbrev-ref", "HEAD"],
@@ -701,11 +719,11 @@ def merge_flow_branch(
 
         run = _FLOW_RUN.get()
         landed = subprocess.run(["git", "-C", origin_workspace, "rev-parse", "HEAD"], capture_output=True, text=True)
+        if on_landed is not None and landed.returncode == 0:
+            on_landed(landed.stdout.strip())
         if run is not None and landed.returncode == 0:
             # What the run's check was about: /pr shows it only for a branch that has this commit
             run.set(merged_commit=landed.stdout.strip())
-        if on_landed is not None and landed.returncode == 0:
-            on_landed(landed.stdout.strip())
 
         if delete_branch:
             if worktree:
@@ -721,6 +739,44 @@ def merge_flow_branch(
 _IN_FLOW_WORKTREE: ContextVar[bool] = ContextVar("modulus_in_flow_worktree", default=False)
 # The record of the run whose flow worktree this is, for merge_flow_branch to note the commit it landed
 _FLOW_RUN: ContextVar[Any] = ContextVar("modulus_flow_run", default=None)
+
+
+class FlowWorktree:
+    """The worktree a flow runs in, which one of its steps can take over for work that goes on after the request."""
+
+    def __init__(self, path: str, origin: str, origin_branch: str, base: str | None, run: Any):
+        self.path = path
+        self._origin, self._origin_branch, self._base, self._run = origin, origin_branch, base, run
+        self.handed_over = False
+        # Set once the flow is done with a worktree that was handed over
+        self.released = threading.Event()
+
+    def hand_over(self) -> None:
+        """From here on the flow leaves the folder and its branch alone when it ends: whoever took it removes it."""
+        self.handed_over = True
+
+    @contextmanager
+    def entered(self):
+        """Work in it as the flow did, on a thread that has none of the flow's context."""
+        from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
+
+        values: list[tuple[ContextVar[Any], Any]] = [
+            (WORKSPACE_OVERRIDE, self.path), (ORIGIN_WORKSPACE, self._origin), (ORIGIN_BRANCH, self._origin_branch),
+            (ORIGIN_BASE, self._base), (_FLOW_RUN, self._run)]
+        tokens = [(var, var.set(value)) for var, value in values]
+        try:
+            yield
+        finally:
+            for var, token in reversed(tokens):
+                var.reset(token)
+
+
+_FLOW_WORKTREE: ContextVar[FlowWorktree | None] = ContextVar("modulus_flow_worktree", default=None)
+
+
+def current_flow_worktree() -> FlowWorktree | None:
+    """The worktree of the isolated flow running here, or None outside one."""
+    return _FLOW_WORKTREE.get()
 
 
 # Set while an isolated flow runs nodes that don't need its worktree (isolation = "none") in the person's checkout
@@ -837,9 +893,12 @@ def _remove_idle_worktrees(repo_root: str) -> list[str]:
     """
     Remove flow worktrees (a modulus/... branch, in the temporary folder) that nothing has touched for
     IDLE_WORKTREE_SECONDS and that have nothing uncommitted. They are paused or failed runs no one resumed: the
-    branch is kept, with the run's work committed on it, and resuming the run makes a worktree from it again.
-    Returns the folders removed.
+    branch is kept, with the run's work committed on it, and resuming the run makes a worktree from it again. One
+    whose merge is queued stays, however long it waits. Returns the folders removed.
     """
+    from modulus.core import merge_queue
+
+    waiting = {os.path.realpath(str(e.get("worktree"))) for e in merge_queue.queued(repo_root)}
     listed = subprocess.run(["git", "-C", repo_root, "worktree", "list", "--porcelain"], capture_output=True, text=True)
     removed: list[str] = []
     temp = os.path.realpath(tempfile.gettempdir())
@@ -853,7 +912,7 @@ def _remove_idle_worktrees(repo_root: str) -> list[str]:
             here, path = path, None
             if not (branch or "").startswith("modulus/") or not os.path.realpath(here).startswith(temp):
                 continue
-            if not os.path.basename(here).startswith("modulus-flow-"):
+            if not os.path.basename(here).startswith("modulus-flow-") or os.path.realpath(here) in waiting:
                 continue
             if time.time() - _last_touched(here) < IDLE_WORKTREE_SECONDS:
                 continue
@@ -905,6 +964,9 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
     finishes normally, the worktree directory is removed and the branch is deleted only if it has
     no unmerged commits relative to the origin branch; a kept branch stays on the run's record, so the
     session's next request carries on from it (see RunStore.carry_worktree).
+
+    A worktree that a step handed over (FlowWorktree.hand_over) is left as it is, however the run ends, and isn't on
+    its record any more: the session's next request starts in a new one.
 
     When the person's checkout has uncommitted or untracked files, a new worktree starts from a snapshot of it (a
     commit on top of HEAD, made without touching their index), so the agents see what the person sees. The
@@ -1040,6 +1102,8 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
     tok_orig_br = ORIGIN_BRANCH.set(origin_branch)
     tok_base = ORIGIN_BASE.set(snapshot)
     tok_run = _FLOW_RUN.set(checkpoint.record if checkpoint is not None else None)
+    here = FlowWorktree(wt_dir, repo_root, origin_branch, snapshot, _FLOW_RUN.get())
+    tok_here = _FLOW_WORKTREE.set(here)
     completed = False
     try:
         yield
@@ -1050,12 +1114,19 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
         ORIGIN_BRANCH.reset(tok_orig_br)
         ORIGIN_BASE.reset(tok_base)
         _FLOW_RUN.reset(tok_run)
+        _FLOW_WORKTREE.reset(tok_here)
         preserved = False
+        if here.handed_over:
+            here.released.set()
+            if checkpoint is not None:
+                with checkpoint.record._lock:
+                    checkpoint.record.data.pop("worktree", None)
+                checkpoint.record.save()
         status = subprocess.run(
             ["git", "-C", wt_dir, "status", "--porcelain"],
             capture_output=True, text=True,
         )
-        if status.returncode == 0 and status.stdout.strip():
+        if status.returncode == 0 and status.stdout.strip() and not here.handed_over:
             run_id = checkpoint.record.id if checkpoint is not None else "unknown"
             if _commit_leftovers(wt_dir, branch, f"{LEFTOVER_MESSAGE} {run_id}") is None:
                 preserved = True
@@ -1063,7 +1134,7 @@ def _flow_worktree(flow_name: str, checkpoint=None, on_event: Callable[[dict], N
                     f"[modulus] warning: preserved uncommitted work on branch {branch}",
                     file=sys.stderr,
                 )
-        if completed:
+        if completed and not here.handed_over:
             kept: dict[str, str] | None = None
             subprocess.run(["git", "-C", repo_root, "worktree", "remove", "--force", wt_dir],
                            capture_output=True)
