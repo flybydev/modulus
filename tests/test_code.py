@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -2078,7 +2079,11 @@ def test_background_output_goes_to_a_log_and_processes_are_listed(repo):
         started = code("run_command")(printer, background=True)
     pid = re.search(r"Started (p\d+)", started).group(1)
     log = re.search(r"logged to (\S+\.log)", started).group(1)
-    assert "step 2" in code("read_process")(pid, wait=5) or "step 2" in Path(log).read_text()
+    # From its log: read_process only waits for output that run_command hasn't shown yet, and it may have shown it all
+    deadline = time.monotonic() + 10
+    while "step 2" not in Path(log).read_text():
+        assert time.monotonic() < deadline, "the output never reached the log"
+        time.sleep(0.02)
     listed = code("list_processes")()
     assert f"{pid} running" in listed and log in listed and "step 0" not in listed
     code("stop_process")(pid)
@@ -2278,6 +2283,8 @@ def test_only_the_failing_tests_run_on_the_files_from_before_the_change(repo, mo
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "other"], cwd=repo, check=True)
     settings.set_var("TEST_SCOPE", "full")
+    # Real workers here, as in a project: the failures below are read from what a parallel run prints
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "2")
     runs = []
     real = git_flow._run_tests_in
     monkeypatch.setattr(git_flow, "_run_tests_in", lambda folder, command, label=None: runs.append((folder, command))

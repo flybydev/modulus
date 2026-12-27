@@ -970,6 +970,70 @@ def test_slow_client_is_dropped_without_blocking_publish(short_home: Path):
         server.stop()
 
 
+def _serving() -> list[threading.Thread]:
+    """The threads that each serve one connection to the `att-1234` session."""
+    return [t for t in threading.enumerate() if t.name == "session-bus-req-att-1234"]
+
+
+def test_what_a_viewer_sent_before_it_left_is_handled_when_a_send_to_it_fails(short_home: Path, monkeypatch):
+    monkeypatch.setattr("modulus.core.session_bus._DRAIN_SECONDS", 60, raising=False)
+    got: list[str] = []
+    reading, go_on, failed = threading.Event(), threading.Event(), threading.Event()
+
+    def on_input(_task: int, text: str, **_from) -> None:
+        got.append(text)
+        if text == "first":
+            reading.set()
+            go_on.wait(60)
+
+    server = _attach_server(short_home, on_input=on_input)
+    real_send = server._send
+    monkeypatch.setattr(server, "_send", lambda conn, raw: real_send(conn, raw) or failed.set() or False)
+    try:
+        conn = AttachConnection("att-1234", home=short_home)
+        conn.send_input(1, "first")
+        assert reading.wait(30)
+        # The reader is busy with the first, so these are still on their way when the viewer leaves
+        conn.send_input(1, "second")
+        conn.send_input(1, "third")
+        conn.close()
+        server.publish({"type": "tasks", "tasks": []})
+        assert failed.wait(30)
+        # A server that closes the connection at once has done so by the end of this wait
+        _wait_until(lambda: not _serving(), timeout=0.3)
+        go_on.set()
+        assert _wait_until(lambda: not _serving(), timeout=30)
+        assert got == ["first", "second", "third"]
+        assert server.attached == 0
+    finally:
+        go_on.set()
+        server.stop()
+
+
+def test_a_viewer_that_stays_but_stops_reading_is_let_go_while_its_message_is_still_handled(short_home: Path, monkeypatch):
+    monkeypatch.setattr("modulus.core.session_bus._DRAIN_SECONDS", 0.1, raising=False)
+    monkeypatch.setattr("modulus.core.session_bus._CLIENT_TIMEOUT_SECONDS", 0.5)     # how long a send may block
+    reading, go_on = threading.Event(), threading.Event()
+
+    def on_input(_task: int, _text: str, **_from) -> None:
+        reading.set()
+        go_on.wait(60)
+
+    server = _attach_server(short_home, on_input=on_input)
+    conn = AttachConnection("att-1234", home=short_home, timeout=30)
+    try:
+        conn.send_input(1, "takes long")
+        assert reading.wait(30)
+        for _ in range(100):
+            server.publish({"type": "line", "task": 1, "ansi": "x" * 50_000})
+        assert _wait_until(lambda: server.attached == 0 and not _serving(), timeout=30)
+        assert not go_on.is_set()
+    finally:
+        go_on.set()
+        conn.close()
+        server.stop()
+
+
 def test_session_end_closes_clients_with_message(short_home: Path):
     server = _attach_server(short_home)
     conn = AttachConnection("att-1234", home=short_home)

@@ -16,6 +16,7 @@ from rich.console import Console
 from modulus.core.resources.runtime.terminal.attach_app import AttachApp
 
 from .test_ui_contract import SIZES, _assert_golden
+from .tui_helpers import until
 
 
 class FakeConn:
@@ -71,18 +72,16 @@ def test_interactive_view_sends_input_and_answers():
         app = AttachApp(conn, read_only=False)
         async with app.run_test(size=(100, 30)) as pilot:
             await pilot.press(*"hello", "enter")
-            await _settle(pilot)
+            await until(lambda: conn.inputs, "the message is sent")
             assert conn.inputs == [(1, "hello")]
             conn.inbox.put({"type": "question", "id": "q1", "task_id": 1, "question": "Pick one",
                             "choices": ["a", "b"]})
-            await pilot.pause(0.5)
-            assert "Pick one" in _screen(app)
+            await until(lambda: "Pick one" in _screen(app), "the question shows")
             await pilot.press("2")
-            await _settle(pilot)
+            await until(lambda: conn.answers, "the answer is sent")
             assert conn.answers == [("q1", "b")]
             conn.inbox.put({"type": "question_answered", "id": "q1"})
-            await pilot.pause(0.3)
-            assert "Pick one" not in _screen(app)
+            await until(lambda: "Pick one" not in _screen(app), "the answered question goes")
 
     asyncio.run(run())
 
@@ -102,10 +101,9 @@ def test_question_on_another_task_shows_only_after_switching():
             await _settle(pilot)
             assert conn.inputs == [(1, "hey")] and conn.answers == []
             await pilot.press("tab")
-            await pilot.pause(0.3)
-            assert "Task two asks" in _screen(app)
+            await until(lambda: "Task two asks" in _screen(app), "task 2's question shows")
             await pilot.press(*"ok", "enter")
-            await _settle(pilot)
+            await until(lambda: conn.answers, "the answer is sent")
             assert conn.answers == [("q2", "ok")]
 
     asyncio.run(run())
@@ -161,12 +159,11 @@ def test_the_view_takes_tool_events_with_and_without_a_purpose():
 
     async def run():
         app = AttachApp(conn, read_only=False)
-        async with app.run_test(size=(100, 30)) as pilot:
+        async with app.run_test(size=(100, 30)):
             for purpose in ({"purpose": "Find the parser"}, {}):
                 conn.inbox.put({"type": "event", "task": 1, "event": {"event": "tool", "name": "look", **purpose}})
             conn.inbox.put({"type": "line", "task": 1, "ansi": "still here"})
-            await pilot.pause(0.4)
-            assert "still here" in _screen(app)
+            await until(lambda: "still here" in _screen(app), "the line after the tool events shows")
 
     asyncio.run(run())
 
@@ -250,14 +247,24 @@ def test_live_session_attach_answer_detach_keeps_running(tmp_path):
 
     from modulus.core.session_bus import AttachConnection
 
-    def wait(pred, timeout=20.0):
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
+    deadline = time.monotonic() + 90    # for the whole test: well under the limit that ends pytest itself
+
+    def wait(pred, what):
+        while time.monotonic() < deadline:
+            assert proc.poll() is None, f"the session ended (exit code {proc.returncode}) before: {what}"
             got = pred()
             if got:
                 return got
-            time.sleep(0.1)
-        return None
+            time.sleep(0.02)
+        log = snapshot(home)
+        raise AssertionError(f"not in time: {what}. The session was: {log}")
+
+    def snapshot(home):
+        c = connect(home)
+        if c is None:
+            return None
+        c.close()
+        return {k: c.snapshot.get(k) for k in ("tasks", "questions", "transcript")}
 
     def connect(home):
         try:
@@ -271,29 +278,20 @@ def test_live_session_attach_answer_detach_keeps_running(tmp_path):
         work.mkdir()
         env = {**os.environ, "MODULUS_HOME": str(home)}
         env.pop("MODULUS_DISABLE_SESSION_BUS", None)
-        proc = subprocess.Popen([sys.executable, "-m", "tests.live_attach_session", str(work)], env=env,
+        proc = subprocess.Popen([sys.executable, "-m", "tests.live_attach_session", str(work), str(os.getpid())], env=env,
                                 cwd=Path(__file__).resolve().parent.parent)
         try:
-            assert wait(lambda: (work / "ready").exists()), "session did not start"
-            conn = wait(lambda: connect(home))
-            assert conn is not None
+            wait(lambda: (work / "ready").exists(), "the session starts")
+            conn = wait(lambda: connect(home), "a viewer attaches")
             conn.send_input(1, "build")
             conn.close()
-            asked = None
-            while asked is None:
-                c = wait(lambda: connect(home))
-                assert c is not None
-                qs = c.snapshot["questions"]
-                c.close()
-                if qs:
-                    asked = qs[0]
-                else:
-                    time.sleep(0.1)
+            asked = wait(lambda: (snapshot(home) or {}).get("questions"), "the message sent before detaching asks")[0]
             assert "Approve build?" in asked["question"]
             conn = connect(home)
             assert conn is not None
             conn.answer(asked["id"], "yes")
-            assert wait(lambda: (work / "answers").exists() and (work / "answers").read_text() == "build=yes\n")
+            wait(lambda: (work / "answers").exists() and (work / "answers").read_text() == "build=yes\n",
+                 "the answer reaches the request")
             conn.close()
             assert proc.poll() is None
             again = connect(home)
@@ -305,3 +303,4 @@ def test_live_session_attach_answer_detach_keeps_running(tmp_path):
                 proc.wait(timeout=15)
             except subprocess.TimeoutExpired:
                 proc.kill()
+                proc.wait()

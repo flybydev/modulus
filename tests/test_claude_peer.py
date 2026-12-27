@@ -67,16 +67,17 @@ class FakeClaude:
         threading.Thread(target=self._serve, daemon=True).start()
 
     def _serve(self) -> None:
-        try:
-            conn, _ = self.sock.accept()
-        except OSError:
-            return
-        with conn:
-            data = b""
-            while chunk := conn.recv(65536):
-                data += chunk
-        self.raw.append(data)
-        self.got.set()
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                data = b""
+                while chunk := conn.recv(65536):
+                    data += chunk
+            self.raw.append(data)
+            self.got.set()
 
     def frames(self) -> list[dict]:
         assert self.got.wait(5)

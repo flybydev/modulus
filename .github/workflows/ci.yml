@@ -5,6 +5,8 @@ on:
     branches:
       - main
   pull_request:
+  # publish.yml runs this for a release whose commit has no passing run
+  workflow_call:
 
 jobs:
   test:

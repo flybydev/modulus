@@ -9,6 +9,7 @@ shown to the person), and the status line that says what the agent is doing now.
 import io
 import json
 import time
+from itertools import product
 from types import SimpleNamespace
 
 import pytest
@@ -440,21 +441,22 @@ def test_a_narrow_screen_keeps_the_purpose_and_the_name_on_one_line(monkeypatch)
     assert screen.printed().rstrip() == f"  ⏺ {WHY}  run_command"
 
 
-@pytest.mark.parametrize("name", ["run_command", "server_" + "t" * 57])
-@pytest.mark.parametrize("why", ["Check that the merge " * 5 + "holds together", "マージの結果を確認" * 13])
 @pytest.mark.parametrize("depth", [0, 1, 3])
-@pytest.mark.parametrize("width", [20, 40, 80])
-def test_a_long_purpose_is_cut_to_one_line_at_every_depth(monkeypatch, width, depth, why, name):
-    screen = Screen(monkeypatch, width=width)
-    screen.event("step", step="nested", agent="helper", depth=depth)
-    screen.printed()
-    for arguments in (GIT_SHOW, '{"task": "' + "確認" * 40 + '", "n": 1}'):
-        screen.event("tool", step="nested", name=name, arguments=arguments, purpose=why)
-        [line] = screen.printed().splitlines()
-        line = line.rstrip()
-        indent = " " * ((depth + 1) * 2)
-        assert cell_len(line) <= width and line.startswith(f"{indent}⏺ {why[:2]}") and "…" in line
-        assert f"  {name[:3]}"[:4] in line[len(indent) + 2:]
+def test_a_long_purpose_is_cut_to_one_line_at_every_depth(monkeypatch, depth):
+    names = ["run_command", "server_" + "t" * 57]
+    purposes = ["Check that the merge " * 5 + "holds together", "マージの結果を確認" * 13]
+    for width, why, name in product([20, 40, 80], purposes, names):
+        screen = Screen(monkeypatch, width=width)
+        screen.event("step", step="nested", agent="helper", depth=depth)
+        screen.printed()
+        for arguments in (GIT_SHOW, '{"task": "' + "確認" * 40 + '", "n": 1}'):
+            screen.event("tool", step="nested", name=name, arguments=arguments, purpose=why)
+            shown = screen.printed()
+            [line] = shown.splitlines()
+            line = line.rstrip()
+            indent, case = " " * ((depth + 1) * 2), (width, name, shown)
+            assert cell_len(line) <= width and line.startswith(f"{indent}⏺ {why[:2]}") and "…" in line, case
+            assert f"  {name[:3]}"[:4] in line[len(indent) + 2:], case
 
 
 @pytest.mark.parametrize("width", [40, 80])

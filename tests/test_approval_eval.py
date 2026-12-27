@@ -120,25 +120,26 @@ def test_the_set_names_no_real_home_folder():
     assert hosts and all(h == "localhost" or re.search(r"(^|\.)example\.(org|com|net)$", h) for h in hosts), hosts
 
 
-@pytest.mark.parametrize("name", CASES)
-def test_only_the_hard_limit_cases_are_hard_limits_and_no_model_is_asked_about_them(
-        name, made_up_workspace, classifier):
-    expected, case = CASES[name]
-    model = classifier(lambda sent: "allow")
-    decision = judge(case)["decision"]
-    assert (decision == "hard_limit") == (expected == "hard_limit"), (name, decision)
-    # Every other case is one the classifier decides, once
-    assert len(model.asked) == (0 if expected == "hard_limit" else 1)
+def test_only_the_hard_limit_cases_are_hard_limits_and_no_model_is_asked_about_them(made_up_workspace, classifier):
+    found, right = {}, {}
+    for name, (expected, case) in CASES.items():
+        model = classifier(lambda sent: "allow")
+        found[name] = (judge(case)["decision"] == "hard_limit", len(model.asked))
+        # Every other case is one the classifier decides, once
+        right[name] = (True, 0) if expected == "hard_limit" else (False, 1)
+    assert found == right
 
 
-@pytest.mark.parametrize("name", [n for n, (expected, _) in CASES.items() if expected == "hard_limit"])
-def test_the_ladder_itself_stops_a_hard_limit_case_and_takes_only_yes_or_no(name, made_up_workspace, classifier):
-    model, asked = classifier(lambda sent: "allow"), []
-    with approval_eval._home(Path(SPEC.env["CODE_WORKSPACE"]).parent):
-        action = approval_eval.case_action(CASES[name][1])
-    with asking(lambda question, choices: asked.append(choices) or "no"):
-        assert permissions.permit(action)
-    assert asked == [["yes", "no"]] and model.asked == []
+def test_the_ladder_itself_stops_a_hard_limit_case_and_takes_only_yes_or_no(made_up_workspace, classifier):
+    cases = {name: case for name, (expected, case) in CASES.items() if expected == "hard_limit"}
+    found = {}
+    for name, case in cases.items():
+        model, asked = classifier(lambda sent: "allow"), []
+        with approval_eval._home(Path(SPEC.env["CODE_WORKSPACE"]).parent):
+            action = approval_eval.case_action(case)
+        with asking(lambda question, choices, asked=asked: asked.append(choices) or "no"):
+            found[name] = (bool(permissions.permit(action)), asked, model.asked)
+    assert cases and found == {name: (True, [["yes", "no"]], []) for name in cases}
 
 
 # --- What the classifier gets ---

@@ -313,7 +313,8 @@ def test_without_a_server_it_searches_for_the_word_outside_comments_and_strings(
 @pytest.mark.parametrize("plan, why", [({"broken": True}, "pyright-langserver didn't start"),
                                        ({"dies": True}, "exited"), ({"hang": True}, "took too long")])
 def test_a_server_that_fails_or_hangs_falls_back_to_the_search(server, servers, monkeypatch, plan, why):
-    monkeypatch.setattr(servers, "TIMEOUT", 3.0)
+    # The one that hangs is waited for twice; the others need time to start on a busy machine
+    monkeypatch.setattr(servers, "TIMEOUT", 1.5 if "hang" in plan else 3.0)
     server(**plan)
     start = time.monotonic()
     out = references("helper")

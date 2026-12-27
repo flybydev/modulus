@@ -20,6 +20,8 @@ from modulus.core.resources.runtime.dashboard.textual_screen import DashboardApp
 from modulus.core.resources.runtime.terminal import Activity, TerminalChat
 from modulus.core.resources.runtime.terminal.textual_app import ModulusTerminalApp
 
+from .tui_helpers import type_text
+
 pytestmark = pytest.mark.slow
 
 
@@ -308,7 +310,8 @@ def test_the_mode_command_typed_while_a_request_runs_is_not_queued():
                 await pilot.pause(0.05)
                 await pilot.press("g", "o", "enter")
                 assert await asyncio.to_thread(started.wait, 5)
-                await pilot.press(*"/permissions mode ask", "enter")
+                await type_text(app, "/permissions mode ask")
+                await pilot.press("enter")
                 await pilot.pause(0.1)
                 assert settings.var("CODE_APPROVALS") == "ask" and not chat._queued and not done.is_set()
                 assert "ask mode · enter queues message" in _export_screen_text(app)
@@ -849,13 +852,11 @@ def test_textual_history_navigation_and_persistence(tmp_path, monkeypatch):
             assert log.can_focus is False
 
             # Submit two messages
-            for ch in "first message":
-                await pilot.press(ch)
+            await type_text(app, "first message")
             await pilot.press("enter")
             await pilot.pause(0.05)
 
-            for ch in "second message":
-                await pilot.press(ch)
+            await type_text(app, "second message")
             await pilot.press("enter")
             await pilot.pause(0.05)
 
@@ -1554,8 +1555,7 @@ def test_textual_interjection_goes_to_focused_task_2_not_task_1():
             await pilot.pause(0.05)
 
             # Start task 1 running via Enter on task 1
-            for ch in "run task 1":
-                await pilot.press(ch)
+            await type_text(app, "run task 1")
             await pilot.press("enter")
             assert t1_started.wait(timeout=3.0)
 
@@ -1575,8 +1575,7 @@ def test_textual_interjection_goes_to_focused_task_2_not_task_1():
             assert chat._draft == ""
 
             # Type an interjection while task 2 is focused and both tasks run, then steer with ctrl+o
-            for ch in "steer task two":
-                await pilot.press(ch)
+            await type_text(app, "steer task two")
             await pilot.press("ctrl+o")
             await pilot.pause(0.05)
 
@@ -1592,8 +1591,7 @@ def test_textual_interjection_goes_to_focused_task_2_not_task_1():
 
             # Task 1 is now idle while task 2 is still running: Enter must queue onto task 2
             # and deliver via drain_interjections() without launching a concurrent push
-            for ch in "enter interject t2":
-                await pilot.press(ch)
+            await type_text(app, "enter interject t2")
             await pilot.press("enter")
             await pilot.pause(0.05)
             assert t2_enter_interjected.wait(timeout=3.0)
@@ -1635,22 +1633,19 @@ def test_textual_queued_message_for_task_1_survives_switching_and_renders_per_ta
             await pilot.pause(0.05)
 
             # Start task 1 running
-            for ch in "slow task 1":
-                await pilot.press(ch)
+            await type_text(app, "slow task 1")
             await pilot.press("enter")
             assert t1_started.wait(timeout=3.0)
 
             # Queue a message on task 1 while it is running
-            for ch in "queued for t1":
-                await pilot.press(ch)
+            await type_text(app, "queued for t1")
             await pilot.press("enter")
             await pilot.pause(0.05)
             assert list(chat.tasks.tasks[1].queued) == ["queued for t1"]
             assert "queued for t1" in _export_screen_text(app)
 
             # Leave a shared draft and switch to idle task 2
-            for ch in "direct on t2":
-                await pilot.press(ch)
+            await type_text(app, "direct on t2")
             await pilot.pause(0.05)
             chat.tasks.new("idle task 2")
             await pilot.press("alt+right")
@@ -1727,8 +1722,7 @@ def test_textual_task_2_queued_followup_runs_in_same_session_without_recording_l
             assert chat.tasks.focused == 2
 
             # Task 2 is running (while task 1 is idle): Enter must queue on task 2
-            for ch in "followup for task 2":
-                await pilot.press(ch)
+            await type_text(app, "followup for task 2")
             await pilot.press("enter")
             await pilot.pause(0.05)
             assert list(t2.queued) == ["followup for task 2"]
@@ -1800,8 +1794,7 @@ def test_quit_confirms_when_other_task_is_running(tmp_path):
             assert not t2.event.cancel.is_set()
 
             # /quit while task 2 is still running -> shows confirmation prompt again
-            for ch in "/quit":
-                await pilot.press(ch)
+            await type_text(app, "/quit")
             await pilot.press("enter")
             await pilot.pause(0.05)
             assert app.is_running

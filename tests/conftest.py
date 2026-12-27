@@ -24,6 +24,39 @@ settings.register_profile("ci", derandomize=True, deadline=None)
 if _profile := os.environ.get("HYPOTHESIS_PROFILE"):
     settings.load_profile(_profile)
 
+# For the pytest runs that tests start (inner_test_runs_start_fast)
+INNER_ADDOPTS = "-p no:hypothesispytest -p no:anyio -p no:langsmith_plugin"
+
+
+def _without_apples_git_stub() -> None:
+    """
+    On a Mac, /usr/bin/git is a stub that looks up the developer tools' git each time it's called, which costs more than
+    most git commands do, and the suite makes tens of thousands of them. Git's own folder of programs has the real one
+    (and nothing but git), so it goes first on PATH, for the processes tests start too.
+    """
+    if sys.platform != "darwin" or shutil.which("git") != "/usr/bin/git":
+        return
+    found = subprocess.run(["git", "--exec-path"], capture_output=True, text=True)
+    folder = found.stdout.strip()
+    if found.returncode == 0 and os.access(os.path.join(folder, "git"), os.X_OK):
+        os.environ["PATH"] = os.pathsep.join([folder, os.environ["PATH"]])
+
+
+_without_apples_git_stub()
+
+
+@pytest.hookimpl(optionalhook=True)     # without pytest-xdist there is no such hook
+def pytest_xdist_make_scheduler(config, log):
+    """
+    Workers that run out of tests take some from the others. By default each gets big blocks of neighbouring tests, and
+    as the slow ones sit together (the coding flow's), one worker still ran them for minutes after the rest were done.
+    """
+    if config.getvalue("dist") == "load":       # what -n sets; another --dist was asked for
+        from xdist.scheduler import WorkStealingScheduling
+
+        return WorkStealingScheduling(config, log)
+    return None
+
 
 def _is_local_address(sock, address) -> bool:
     """Allow Unix domain sockets and loopback IPv4/IPv6 addresses (for local test servers)."""
@@ -150,6 +183,19 @@ def strict_invariants(monkeypatch):
 
     monkeypatch.setenv("MODULUS_STRICT", "1")
     reset_warnings()
+
+
+@pytest.fixture(autouse=True)
+def inner_test_runs_start_fast(monkeypatch):
+    """
+    The code agent runs a whole suite with `-n auto`. For the sample repositories here, of a test or two, that started
+    a worker per core, in every test running the coding flow, on cores this run's own workers are using. pytest-xdist
+    reads the first setting instead of counting cores; with 0 the command stays the same and the tests run in its own
+    process. A test of what parallel runs print sets another number. The second leaves out the plugins that happen to
+    be installed and that no sample repository uses: importing them took longer than the rest of the run.
+    """
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "0")
+    monkeypatch.setenv("PYTEST_ADDOPTS", INNER_ADDOPTS)
 
 
 @pytest.fixture(autouse=True)

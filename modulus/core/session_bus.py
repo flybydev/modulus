@@ -42,6 +42,8 @@ MAX_MESSAGE_BYTES = 32 * 1024
 _MAX_UNIX_PATH_BYTES = 100  # macOS sun_path limit is 104 bytes including NUL
 _ACCEPT_POLL_SECONDS = 0.2
 _CLIENT_TIMEOUT_SECONDS = 5.0
+# How long a viewer's connection stays open after a send to it failed, for the messages it had already sent
+_DRAIN_SECONDS = 1.0
 _MAYBE_SENT = "the message may have been delivered, so check `modulus events` before sending it again"
 # What the attach stream sends: a line above this is skipped, and a client reads up to it
 MAX_STREAM_BYTES = 1024 * 1024
@@ -209,6 +211,8 @@ class _AttachClient:
         self.dropped = False
         self.done = threading.Event()
         self.gone = threading.Event()
+        # A send failed: the reader takes what had arrived by then, and stops
+        self.leaving = threading.Event()
 
 
 class SessionBusServer:
@@ -363,9 +367,12 @@ class SessionBusServer:
 
         buf = b""
         while not self._stop.is_set() and not client.done.is_set():
+            leaving = client.leaving.is_set()
             try:
-                readable, _, _ = select.select([conn], [], [], 0.25)
+                readable, _, _ = select.select([conn], [], [], 0 if leaving else 0.25)
                 if not readable:
+                    if leaving:
+                        break
                     continue
                 chunk = conn.recv(65536)
             except (OSError, ValueError):
@@ -467,7 +474,8 @@ class SessionBusServer:
                                  name=f"attach-read-{self.session_id[:8]}").start()
             while True:
                 if client.dropped:
-                    self._send(conn, self._closed("dropped: this client could not keep up"))
+                    if not self._send(conn, self._closed("dropped: this client could not keep up")) and interactive:
+                        self._drain(client)
                     return
                 try:
                     item = client.queue.get(timeout=0.25)
@@ -483,12 +491,23 @@ class SessionBusServer:
                     self._send(conn, self._closed("the session ended"))
                     return
                 if not self._send(conn, item):
+                    if interactive:
+                        self._drain(client)
                     return
         finally:
             with self._clients_lock:
                 if client in self._clients:
                     self._clients.remove(client)
             client.done.set()
+
+    @staticmethod
+    def _drain(client: _AttachClient) -> None:
+        """
+        Let the reader handle what a viewer sent before a send to it failed: one that sends a message and leaves would
+        lose it if the connection closed first. Only for a moment, as the viewer may be there still and not reading.
+        """
+        client.leaving.set()
+        client.gone.wait(_DRAIN_SECONDS)
 
     @staticmethod
     def _peer_gone(conn: socket.socket) -> bool:

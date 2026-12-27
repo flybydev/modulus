@@ -71,7 +71,7 @@ class Project:
         python.parent.mkdir(parents=True)
         python.write_text(f'#!/bin/sh\ncase "$*" in *ruff*|*pyright*) exit 0;; esac\nexec "{sys.executable}" "$@"\n')
         python.chmod(0o755)
-        self.env = {**os.environ, "PYTEST_ADDOPTS": "-p suite_lock",
+        self.env = {**os.environ, "PYTEST_ADDOPTS": f"{conftest.INNER_ADDOPTS} -p suite_lock",
                     "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "tests")])}
         for name in [name for name in self.env if name.startswith("PYTEST_XDIST")]:
             del self.env[name]

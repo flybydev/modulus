@@ -11,9 +11,9 @@ else
     PYTHON="python"
 fi
 
-"$PYTHON" -m ruff check modulus tests scripts
+"$PYTHON" -m ruff check --extend-select TC004 modulus tests scripts
 "$PYTHON" -m pyright
-# The tests on every core when pytest-xdist is installed (it is with .[dev]): about 2 minutes instead of 7
+# The tests on every core when pytest-xdist is installed (it is with .[dev])
 PARALLEL=()
 if "$PYTHON" -c "import xdist" 2>/dev/null; then
     PARALLEL=(-n auto)

@@ -310,6 +310,7 @@ def test_a_command_is_answered_before_a_slow_discord_replies(project, discord):
     response = _signed(client, discord, _command("feature", "add sign-out"))
     assert response.status_code == 200 and time.monotonic() - started < 1.0
     assert response.json()["type"] == 5
+    discord.post_delay = 0      # only the post it had to answer before is slow
     thread = _request_message(discord)["id"]
     _wait_for(lambda: "Added sign-out" in _thread_text(discord, thread))
 

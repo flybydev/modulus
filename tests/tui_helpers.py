@@ -2,12 +2,38 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import asyncio
 import io
+import time
+from collections.abc import Callable
 from types import SimpleNamespace
 
 from rich.console import Console
+from textual import events
+from textual.keys import _character_to_key
 
 from modulus.core.resources.runtime.terminal import TerminalChat
+
+
+async def until(condition: Callable[[], object], what: str, timeout: float = 10.0) -> None:
+    """Let a Textual app under test run until `condition` holds, however long this machine takes for it."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, f"not within {timeout:g}s: {what}"
+        await asyncio.sleep(0.005)
+
+
+async def type_text(app, text: str) -> None:
+    """
+    Type `text` at the end of a ModulusTerminalApp's draft. The keys go through the driver, as `pilot.press` sends them,
+    but one after the other as from a fast typist: it waits for the app to go idle after each, a tenth of a second.
+    """
+    expected = app.chat._draft + text
+    for character in text:
+        key = events.Key(character if character.isalnum() else _character_to_key(character), character)
+        key.set_sender(app)
+        app._driver.send_message(key)
+    await until(lambda: app.chat._draft == expected, f"{text!r} is in the draft")
 
 
 def _chat(memories=None, deployment_name="coder", session_id="sess1"):
@@ -35,4 +61,3 @@ def _get_kb_handlers(chat):
         key_tuple = tuple(getattr(k, "value", k) for k in binding.keys)
         handlers[key_tuple] = binding.handler
     return handlers
-

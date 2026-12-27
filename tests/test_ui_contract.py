@@ -45,6 +45,8 @@ from modulus.core.resources.runtime.terminal.textual_app import (
 )
 from modulus.core.resources.tool import with_purpose
 
+from .tui_helpers import until
+
 pytestmark = pytest.mark.slow
 
 GOLDEN_DIR = pathlib.Path(__file__).parent / "golden" / "ui"
@@ -704,66 +706,56 @@ def test_key_binding_behaviors():
             # alt+right / alt+left switch focused task
             assert chat.tasks.current is t1
             await pilot.press("alt+right")
-            await pilot.pause(0.05)
-            assert chat.tasks.current is t2
+            await until(lambda: chat.tasks.current is t2, "alt+right goes to the next task")
             await pilot.press("alt+left")
-            await pilot.pause(0.05)
-            assert chat.tasks.current is t1
+            await until(lambda: chat.tasks.current is t1, "alt+left goes back")
 
             # down selects in task list (first down -> t1, second down -> t2); enter focuses selected task
             await pilot.press("down", "down")
-            await pilot.pause(0.05)
-            assert chat._selected_task == t2.id
+            await until(lambda: chat._selected_task == t2.id, "down selects task 2")
             await pilot.press("enter")
-            await pilot.pause(0.05)
-            assert chat.tasks.current is t2
-            assert chat._selected_task is None
+            await until(lambda: chat.tasks.current is t2 and chat._selected_task is None, "enter focuses task 2")
 
             # single esc dismisses task selection; double esc clears draft
             await pilot.press("down")
-            await pilot.pause(0.05)
-            assert chat._selected_task is not None
+            await until(lambda: chat._selected_task is not None, "down selects a task")
             await pilot.press("escape")
-            await pilot.pause(0.05)
-            assert chat._selected_task is None
+            await until(lambda: chat._selected_task is None, "esc drops the selection")
 
             await pilot.press("a", "b")
-            await pilot.pause(0.05)
-            assert chat._draft == "ab"
+            await until(lambda: chat._draft == "ab", "typing reaches the draft")
             await pilot.press("escape")
             await pilot.press("escape")
-            await pilot.pause(0.05)
-            assert chat._draft == ""
+            await until(lambda: chat._draft == "", "esc twice clears the draft")
 
             # x in task list stops running task; d dismisses done task
             chat.tasks.focus(t1.id)
-            await pilot.press("down", "down")  # selects t2 (running)
-            await pilot.pause(0.05)
+            await pilot.press("down", "down")
+            await until(lambda: chat._selected_task == t2.id, "down selects the running task")
             await pilot.press("x")
-            await pilot.pause(0.05)
-            assert t2.status == "stopped"
+            await until(lambda: t2.status == "stopped", "x stops it")
 
-            await pilot.press("down")  # selects t3 (done)
-            await pilot.pause(0.05)
+            await pilot.press("down")
+            await until(lambda: chat._selected_task == t3.id, "down selects the done task")
             await pilot.press("d")
-            await pilot.pause(0.05)
-            assert all(row["id"] != t3.id for row in chat.tasks.snapshot())
+            await until(lambda: all(row["id"] != t3.id for row in chat.tasks.snapshot()), "d dismisses it")
 
             # ctrl+o flushes draft and sets steer_now when busy
             t1.status = "running"
             chat._draft = "steer now"
             chat._cursor = len(chat._draft)
             await pilot.press("ctrl+o")
-            await pilot.pause(0.05)
-            assert chat._draft == ""
-            assert chat._steer_now.is_set()
+            await until(lambda: chat._draft == "" and chat._steer_now.is_set(), "ctrl+o sends the draft now")
+            # Left queued, it would start as a request once the task is idle, and ctrl+d below only quits an idle chat
+            with chat._input_lock:
+                assert list(t1.queued) == ["steer now"]
+                t1.queued.clear()
 
             # ctrl+c cancels focused running task's active event
             t1.event = SimpleNamespace(cancel=threading.Event())
             app._active_event = t1.event
             await pilot.press("ctrl+c")
-            await pilot.pause(0.05)
-            assert t1.event.cancel.is_set()
+            await until(t1.event.cancel.is_set, "ctrl+c stops the running request")
             app._active_event = None
             t1.event = None
 
@@ -789,8 +781,7 @@ def test_key_binding_behaviors():
             # ctrl+d exits the app when idle
             t1.status = "idle"
             await pilot.press("ctrl+d")
-            await pilot.pause(0.05)
-            assert not app.is_running
+            await until(lambda: not app.is_running, "ctrl+d quits")
 
     _run_with_timeout(_run)
 

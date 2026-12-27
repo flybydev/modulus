@@ -155,7 +155,12 @@ rm -rf "$ci_home"
   and pyright. The flow runs the whole suite once, on the merged result, and sends back what fails.
 - Tests run in parallel (`check.sh` uses pytest-xdist's `-n auto`), so each test keeps to its own temporary
   folders and environment, takes a free port rather than a fixed one, and waits for background work with a
-  deadline rather than assuming it has finished: a busy machine makes a race show up.
+  deadline rather than assuming it has finished: a busy machine makes a race show up. In UI tests, wait with
+  `until(condition, what)` from `tests/tui_helpers.py`, and type with its `type_text` when the keys aren't what's tested.
+- `tests/conftest.py` keeps the suite fast: test runs that a test starts itself get no parallel workers and skip plugins
+  they don't use (`inner_test_runs_start_fast`), git is the real one rather than Apple's `/usr/bin/git` stub, and an idle
+  pytest-xdist worker takes tests from a busy one. A long table of cheap cases is one test with a loop that names what
+  differs, not hundreds of parametrized tests.
 - A test still running after 300 seconds is ended as hung, with its name and every thread's stack in the output
   (`tests/time_limit.py`). Give one test another limit with `@pytest.mark.time_limit(600)`.
 - A run of the whole suite, from `scripts/check.sh` or plain pytest, takes its turn with every other full run on the
@@ -213,7 +218,8 @@ Reach for checks in this order: a type or lint rule first, then a test, then an 
   finished, checked work without asking. Pushing always needs the owner's go-ahead.
 - **Versioning.** `pyproject.toml` (`[project].version`) is the single source of truth, and pushing
   a `v*` tag triggers `.github/workflows/publish.yml` to publish `flyby-modulus` to PyPI (which
-  asserts the tag matches `pyproject.toml`). Agents bump the version and create a local `vX.Y.Z`
+  asserts the tag matches `pyproject.toml`, and waits for CI's result on the same commit of `main`: it runs the
+  checks itself only when none passed). Agents bump the version and create a local `vX.Y.Z`
   tag automatically on qualifying changes using SemVer (`MAJOR.MINOR.PATCH`, currently `0.x.y`):
   - **Patch (`0.x.Z`)**: bug fixes, small UX or ergonomic improvements, prompt/template tweaks.
   - **Minor (`0.X.0`)**: new user-facing features, new CLI commands or flags, new providers or node
