@@ -187,30 +187,51 @@ def _check_applied_result(origin_workspace: str, base: str, target: str, verify)
 
 
 def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
-                  verify: Callable[[str, list[str]], str | None] | None) -> tuple[str | None, str | None]:
+                  verify: Callable[[str, list[str]], str | None] | None) -> tuple[str | None, str | None, list[str]]:
     """
     The commits on `branch` after `base` (a snapshot of the person's uncommitted files), replayed onto `head`
-    without the snapshot, in a throwaway worktree: (the new tip, None) when they apply there and `verify` finds
-    nothing wrong, else (None, why). Nothing the person has is touched.
+    without the snapshot, in a throwaway worktree: (the new tip, None, []) when they apply there and `verify` finds
+    nothing wrong, else (None, why, the files in conflict with commits made to the origin branch since the snapshot).
+    Without such files, it's the person's uncommitted ones the change needs. Nothing the person has is touched.
     """
     from modulus.core.resources.agent import Stopped
 
     def git(*args, cwd=origin_workspace):
         return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True)
 
+    def names(*args) -> set[str]:
+        return set(git("diff", "--name-only", "--no-renames", "-z", *args, cwd=path).stdout.split("\0")) - {""}
+
+    def pick(*commits: str) -> set[str] | None:
+        """Cherry-pick `commits`: None when they apply, else the files in conflict, with nothing picked."""
+        if git("-c", "user.name=modulus", "-c", "user.email=modulus@localhost", "cherry-pick", "--allow-empty",
+               "--keep-redundant-commits", *commits, cwd=path).returncode == 0:
+            return None
+        conflicts = names("--diff-filter=U")
+        git("cherry-pick", "--abort", cwd=path)
+        return conflicts
+
     commits = git("rev-list", "--reverse", f"{base}..{branch}").stdout.split()
     if not commits:
-        return head, None
+        return head, None, []
     scratch = tempfile.mkdtemp(prefix="modulus-replay-")
     path = str(Path(scratch) / "tree")
     try:
         if git("worktree", "add", "--detach", path, head).returncode != 0:
-            return None, "couldn't make a worktree to replay the change in"
-        picked = git("-c", "user.name=modulus", "-c", "user.email=modulus@localhost",
-                     "cherry-pick", "--allow-empty", "--keep-redundant-commits", *commits, cwd=path)
-        if picked.returncode != 0:
-            git("cherry-pick", "--abort", cwd=path)
-            return None, "it changes files that only your uncommitted work has"
+            return None, "couldn't make a worktree to replay the change in", []
+        conflicts = pick(*commits)
+        if conflicts is not None:
+            if len(commits) > 1:
+                # Git stopped at the first commit that conflicts: the whole change as one shows the later ones' files
+                whole = git("-c", "user.name=modulus", "-c", "user.email=modulus@localhost", "commit-tree",
+                            f"{branch}^{{tree}}", "-p", base, "-m", "The whole change").stdout.strip()
+                conflicts |= (pick(whole) if whole else None) or set()
+            fork = git("rev-parse", "--verify", "-q", f"{base}^").stdout.strip()
+            since = names(fork, head) if fork else set()
+            # A file neither side changed under that name (one git renamed for the conflict) counts as the origin's:
+            # settling that merges the origin branch in, after which only the person's files can be the reason
+            theirs = conflicts - (names(fork, base) - since) if since else set()
+            return None, "it changes files that only your uncommitted work has", sorted(theirs)
         tip = git("rev-parse", "HEAD", cwd=path).stdout.strip()
         if verify is not None:
             changed = [c for c in git("diff", "--name-only", head, tip, cwd=path).stdout.split("\n") if c]
@@ -227,8 +248,8 @@ def _replay_after(origin_workspace: str, head: str, branch: str, base: str,
                 problem = f"the check couldn't run: {exc}"
             if problem:
                 # Said as what was seen, not as a cause: the copy also lacks what the checkout's tools rely on
-                return None, f"a check failed on the change applied without your uncommitted files: {problem}"
-        return tip, None
+                return None, f"a check failed on the change applied without your uncommitted files: {problem}", []
+        return tip, None, []
     finally:
         git("worktree", "remove", "--force", path)
         shutil.rmtree(scratch, ignore_errors=True)
@@ -464,7 +485,8 @@ def merge_flow_branch(
     With `base` (the branch started from a snapshot of the person's uncommitted files, see _flow_worktree), only
     the work after it lands. Replayed onto the origin branch without the snapshot, and passing `verify` there, it
     is merged like any change; when it needs those files, it's applied to the person's working tree, uncommitted,
-    for them to commit with their own work.
+    for them to commit with their own work. When it conflicts with commits made to the origin branch since, that is
+    reported as a merge conflict and the working tree is left alone, whether or not it needs those files too.
 
     A branch the origin branch was merged into lands as one commit holding its net change, see _flatten_merges; any
     other keeps its own commits.
@@ -515,7 +537,12 @@ def merge_flow_branch(
             if problem:
                 return (False, problem)
         if base and pre_merge_head:
-            tip, why = _replay_after(origin_workspace, pre_merge_head, target, base, verify)
+            tip, why, conflicts = _replay_after(origin_workspace, pre_merge_head, target, base, verify)
+            if conflicts:
+                return (False, f"Merge conflict merging {branch} into {origin_branch}: commits made to {origin_branch} "
+                               f"since conflict with the change in {', '.join(conflicts)}. {origin_branch} was not "
+                               f"touched. Kept branch {branch}: merge {origin_branch} into it, settle the conflict, "
+                               f"and report again.")
             if tip is None:
                 files = subprocess.run(["git", "-C", origin_workspace, "diff", "--name-only", base, target],
                                        capture_output=True, text=True).stdout.split()

@@ -493,6 +493,109 @@ def test_the_flow_lands_only_the_branchs_work_when_it_merged_main(repo, tmp_path
         line for line, there in (("?? .scratch", left_over), ("?? ideas.txt", snapshot)) if there] or [""]
 
 
+def _checkout(repo):
+    """What a refused merge must leave as it was: main's tip, git's view of the checkout, every file and the stash."""
+    files = {path.name: path.read_text() for path in repo.glob("*.txt")}
+    return _git(repo, "rev-parse", "HEAD"), _git(repo, "status", "--porcelain"), files, _git(repo, "stash", "list")
+
+
+def _settle_with_main(repo, wt, **files):
+    """What the lead does about a conflict: merge main into the branch, with `files` (stem=text) as the resolution."""
+    subprocess.run(["git", "merge", "-q", "--no-commit", _git(repo, "branch", "--show-current")], cwd=wt,
+                   capture_output=True)
+    _commit(wt, "Merge main into flow", **files)
+
+
+def test_a_conflict_with_main_goes_to_the_lead_whatever_untracked_file_the_person_has(repo, tmp_path, monkeypatch):
+    wt, base = _started(repo, tmp_path, monkeypatch, snapshot=True)
+    run = _steps(repo, wt, base)
+    _commit(repo, "main edits the same line", shared="one\ntwo\nthree by main\n")
+    before = _checkout(repo)
+    report = run("Do the work", lambda: _commit(wt, "Add the work", shared="one\ntwo\nthree by the branch\n"))
+    assert report["verdict"] == "fix", report
+    assert report["reason"].startswith("Merge conflict merging flow into"), report
+    assert "shared.txt" in report["reason"] and "ideas.txt" not in report["reason"]
+    assert "uncommitted" not in report["reason"]
+    assert _checkout(repo) == before and _git(repo, "branch", "--list", "flow")
+
+    report = run("Settle it", lambda: _settle_with_main(repo, wt, shared="one\ntwo\nthree by both\n"))
+    assert report["merge"].get("merged"), report
+    assert _git(repo, "show", "HEAD:shared.txt") == "one\ntwo\nthree by both"
+    assert _git(repo, "status", "--porcelain") == "?? ideas.txt"
+
+
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize("edited_since", [False, True])
+def test_a_change_to_the_persons_uncommitted_edits_is_theirs_to_commit(repo, tmp_path, monkeypatch, moved, edited_since):
+    """Also when main moved in other files. Edits they made to the same lines since are in the way, and stay."""
+    from modulus.core.worktree import SNAPSHOT_MESSAGE
+
+    wt, _ = _started(repo, tmp_path, monkeypatch, snapshot=False)
+    (repo / "shared.txt").write_text("one\ntwo\nthree by me\n")
+    _commit(wt, SNAPSHOT_MESSAGE, shared="one\ntwo\nthree by me\n")
+    run = _steps(repo, wt, _git(wt, "rev-parse", "HEAD"))
+    if moved:
+        _commit(repo, "main moved", main="main\n")
+    if edited_since:
+        (repo / "shared.txt").write_text("one\ntwo\nthree by me, again\n")
+    before = _checkout(repo)
+    report = run("Do the work", lambda: _commit(wt, "Add the work", shared="one\ntwo\nthree by me and the agent\n"))
+    why = "it changes files that only your uncommitted work has"
+    if edited_since:
+        assert report["verdict"] == "nothing" and not report["merge"]["merged"], report
+        assert f"Not merged yet: The change needs your uncommitted files ({why})" in report["answer"], report
+        assert _checkout(repo) == before and _git(repo, "branch", "--list", "flow")
+    else:
+        assert f"Applied the change to your working tree, uncommitted (shared.txt): {why}." in report["answer"], report
+        assert _git(repo, "rev-parse", "HEAD") == before[0]
+        assert (repo / "shared.txt").read_text() == "one\ntwo\nthree by me and the agent\n"
+
+
+@pytest.mark.parametrize("same_file", [False, True])
+def test_a_change_that_conflicts_with_main_and_needs_uncommitted_files_goes_to_the_lead_first(repo, tmp_path, monkeypatch,
+                                                                                              same_file):
+    """The person's files are left alone until main's conflict is settled; then the change is applied to them."""
+    from modulus.core.worktree import SNAPSHOT_MESSAGE
+
+    wt, base = _started(repo, tmp_path, monkeypatch, snapshot=not same_file)
+    mine = "one" if not same_file else "one by me"
+    if same_file:
+        _commit(wt, SNAPSHOT_MESSAGE, shared="one by me\ntwo\nthree\n")
+        base = _git(wt, "rev-parse", "HEAD")
+    _commit(repo, "main edits the same line", shared="one\ntwo\nthree by main\n")
+    (repo / "shared.txt").write_text(f"{mine}\ntwo\nthree by main\n")
+    run, before = _steps(repo, wt, base), _checkout(repo)
+
+    def change():
+        if same_file:
+            _commit(wt, "Add the work", shared="one by me and the agent\ntwo\nthree by the branch\n")
+        else:
+            # The first commit alone fails only for want of the person's file
+            _commit(wt, "Extend the ideas", ideas="my notes\nand the agent's\n")
+            _commit(wt, "Add the work", shared="one\ntwo\nthree by the branch\n")
+    report = run("Do the work", change)
+    assert report["verdict"] == "fix" and report["reason"].startswith("Merge conflict merging flow into"), report
+    assert "shared.txt" in report["reason"] and "ideas.txt" not in report["reason"], report
+    assert _checkout(repo) == before and _git(repo, "branch", "--list", "flow")
+
+    settled = f"{mine} and the agent\ntwo\nthree by both\n" if same_file else "one\ntwo\nthree by both\n"
+    report = run("Settle it", lambda: _settle_with_main(repo, wt, shared=settled))
+    assert "Applied the change to your working tree, uncommitted" in report["answer"], report
+    assert _git(repo, "rev-parse", "HEAD") == before[0]
+    assert (repo / "shared.txt").read_text() == settled
+    if not same_file:
+        assert (repo / "ideas.txt").read_text() == "my notes\nand the agent's\n"
+
+
+def test_a_change_lands_on_a_main_that_moved_without_the_persons_untracked_file(repo, tmp_path, monkeypatch):
+    wt, base = _started(repo, tmp_path, monkeypatch, snapshot=True)
+    _commit(repo, "main moved", main="main\n")
+    report = _steps(repo, wt, base)("Do the work", lambda: _commit(wt, "Add the work", work="work\n"))
+    assert report["merge"].get("merged"), report
+    assert _git(repo, "show", "--name-only", "--format=", "HEAD") == "work.txt"
+    assert _git(repo, "status", "--porcelain") == "?? ideas.txt"
+
+
 @pytest.mark.parametrize("request_text, changed, asks", [
     ("Write it up, don't commit", ["a.py"], True), ("do not commit this.", ["a.py"], True),
     ("Do not commit the changes yet", ["a.py"], True), ("do not commit. Then stop", ["a.py"], True),
