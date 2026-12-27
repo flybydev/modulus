@@ -227,9 +227,13 @@ class Request:
     What the person asked, for a tool that judges an action by it (a permission check): their latest message, and
     the (role, text) messages before it. In a sub-agent it's still the person's request, not the task an agent
     wrote for it, so a model can't grant itself permission by how it words a task.
+
+    `session_id` is the conversation it belongs to, for a tool or context function that keeps something per
+    conversation (a chat has one for each of its tasks, so the chat's own id doesn't say which).
     """
     text: str
     earlier: tuple[tuple[str, str], ...] = ()
+    session_id: str | None = None
 
 
 _request: "contextvars.ContextVar[Request | None]" = contextvars.ContextVar("modulus_request", default=None)
@@ -864,7 +868,7 @@ class Agent:
             asked = resume.request if resume is not None else None
             if saved is not None and saved.get("request"):
                 asked = Request(saved["request"]["text"], tuple((r, t) for r, t in saved["request"]["earlier"]))
-            _request.set(asked or Request(query, _said(earlier)))
+            _request.set(dataclasses.replace(asked or Request(query, _said(earlier)), session_id=session_id))
         if saved is not None:
             return self._continue(saved)
         # Memory searches and saves the request as asked (`query`), without the context added to it
@@ -886,7 +890,7 @@ class Agent:
 
         notes, history = self._recall(query, session_id)
         if self.depth == 0:
-            _request.set(Request(query, _said(history)))
+            _request.set(Request(query, _said(history), session_id))
         # From the first request of a conversation, not only once there's history: the system prompt then
         # stays the same from one request to the next, and the provider's prompt cache keeps working
         keeps_conversation = session_id and any(isinstance(m, ConversationMemory) for m in self.memories)
@@ -1337,7 +1341,8 @@ class Agent:
             # What the person adds while it works counts as their latest message (a helper's come from its caller)
             for said in queued if self.depth == 0 else []:
                 before = _request.get()
-                _request.set(Request(said, (*before.earlier, ("user", before.text)) if before is not None else ()))
+                _request.set(Request(said, (*before.earlier, ("user", before.text)), before.session_id)
+                             if before is not None else Request(said))
             emit({"event": "interject", "text": text})
             return True
 

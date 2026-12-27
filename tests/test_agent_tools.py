@@ -731,6 +731,63 @@ def test_a_worktree_helper_says_plainly_when_nothing_reached_the_workspace(tmp_p
     assert not (repo / "build").exists()
 
 
+def test_a_helper_that_isnt_to_apply_its_changes_only_hands_back_a_patch(tmp_path, monkeypatch):
+    import subprocess
+    from pathlib import Path
+
+    from modulus.core.resources.agent import WORKSPACE_OVERRIDE
+    from modulus.core.resources.tool import Function
+
+    folder = tmp_path / "work"
+    folder.mkdir()
+    (folder / "a.txt").write_text("one\n")
+    monkeypatch.setenv("MODULUS_CWD", str(folder))
+
+    def write(text: str) -> str:
+        (Path(WORKSPACE_OVERRIDE.get() or folder) / "a.txt").write_text(text)
+        return "wrote it"
+
+    def delegate(text):
+        tool = AgentTool("delegate", "worker", isolation="worktree", apply=False)
+        tool.agent = Agent("worker", ScriptedLLM(tool_call("write", text=text), "Done"),
+                           tools={"write": Function("write", write)})
+        lead = Agent("lead", ScriptedLLM(tool_call("delegate", task="change it"), "ok"), tools={"delegate": tool})
+        lead.message("go")
+        return lead.last_tool_calls[0]
+
+    # Outside a repository there's no worktree to keep the change in, so it isn't made
+    refused = delegate("two\n")
+    assert refused.is_error and "needs a git repository" in refused.result
+    assert (folder / "a.txt").read_text() == "one\n"
+
+    for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"],
+                 ["add", "."], ["commit", "-q", "-m", "init"]):
+        subprocess.run(["git", "-C", str(folder), *args], check=True)
+    result = delegate("two\n").result
+    assert '"status": "patch"' in result and '"files_changed": ["a.txt"]' in result and "+two" in result
+    assert (folder / "a.txt").read_text() == "one\n"
+    # One too long to be worth sending is only counted
+    result = delegate("long\n" * 10_000).result
+    assert "isn't shown" in result and len(result) < 1000
+
+
+@pytest.mark.parametrize("settings, problem", [("apply = false", "needs isolation"),
+                                               ("isolation = 'worktree'\napply = 'no'", "must be true or false"),
+                                               ("isolation = 'worktree'\napply = false", None)])
+def test_verify_checks_apply_on_an_agent_tool(tmp_path, settings, problem):
+    from modulus.core.project import load_project
+    from modulus.core.verify.agents import verify_agent_tools
+
+    (tmp_path / "modulus.toml").write_text("")
+    (tmp_path / "agents").mkdir()
+    model = "llm = 'm'\n{}[llm.m]\nprovider = 'p'\nmodel = 'x'\n[provider.p]\ntype = 'ollama'\n"
+    (tmp_path / "agents/worker.toml").write_text("[agent]\nprompt = 'w'\n" + model.format(""))
+    (tmp_path / "agents/lead.toml").write_text("[agent]\nprompt = 'l'\n" + model.format("tools = ['d']\n")
+                                               + f"[tool.d]\ntype = 'agent'\nagent = 'worker'\n{settings}\n")
+    problems = verify_agent_tools(load_project(tmp_path))
+    assert (len(problems) == 1 and problem in problems[0]) if problem else problems == []
+
+
 def test_arguments_a_smaller_model_sends_as_text_are_read_as_what_the_schema_wants():
     from modulus.core.resources.tool import ToolArgumentError, validate_arguments
 

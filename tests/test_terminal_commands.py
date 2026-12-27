@@ -196,7 +196,7 @@ def test_rename_and_delete_sessions(tmp_path, monkeypatch):
     monkeypatch.setattr(run_cmd, "SESSIONS", tmp_path / "sessions")
     ws = str(tmp_path / "repo")
     monkeypatch.setenv("MODULUS_CWD", ws)
-    memory = LocalConversationMemory("conv", {})
+    memory = LocalConversationMemory("conv")
     chat, buf = _chat(memories={"agent": {"conv": memory}})
     s1 = run_cmd.session_for("coder", ws, carry_on=False)
     run_cmd.record_session("coder", ws, s1, snippet="first message")

@@ -68,8 +68,8 @@ def _last_tests(agent: Agent) -> str | None:
 def _with_result(reply: str | None, result: dict[str, Any]) -> str:
     """
     The helper's answer, then one line the caller can rely on whatever the helper wrote: status (applied,
-    no_changes, conflict), files_changed, diff_stat, tests (its last test run, or null when it ran none),
-    and conflicts or files not applied when there are any.
+    no_changes, conflict, or patch when it isn't meant to be applied), files_changed, diff_stat, tests (its last
+    test run, or null when it ran none), and conflicts or files not applied when there are any.
     """
     return f"{reply or ''}\n\n{RESULT_TAG} {json.dumps(result)}"
 
@@ -105,7 +105,7 @@ class AgentTool(Tool):
 
     def __init__(self, name: str, agent_name: str, description: str | None = None,
                  read_only: bool = False, isolation: str | None = None,
-                 background: bool = False):
+                 background: bool = False, apply: bool = True):
         super().__init__(name)
         self.agent_name = agent_name
         self.description = description
@@ -114,6 +114,8 @@ class AgentTool(Tool):
         self.read_only = read_only
         # "worktree": each call runs in its own temporary git worktree (in parallel) and appends its diff
         self.isolation = isolation
+        # False: with "worktree", its changes are only handed back as a patch, and the workspace is never touched
+        self.apply = apply
         # Opt-in: when true, the model can pass background=true to run this helper on its own thread
         self.background = background
 
@@ -246,13 +248,16 @@ class AgentTool(Tool):
     def _run_in_worktree(self, agent: "Agent", task: str, remaining: float | None) -> str:
         """
         Run the sub-agent in a detached temporary git worktree snapshotted from the current working
-        tree (including uncommitted edits and untracked files), then apply its diff back automatically.
+        tree (including uncommitted edits and untracked files), then apply its diff back automatically
+        (or, with apply = false, only return it).
         """
         base = WORKSPACE_OVERRIDE.get() or os.environ.get("MODULUS_CWD") or os.getcwd()
         git_timeout = 60
         top = subprocess.run(["git", "-C", base, "rev-parse", "--show-toplevel"],
                              capture_output=True, text=True, timeout=git_timeout)
         if top.returncode != 0 or not top.stdout.strip():
+            if not self.apply:
+                raise ValueError(f"{self.name} needs a git repository: without one it would change the files here")
             return agent.message(task, save=False, timeout=remaining)
         repo_root = top.stdout.strip()
         with _WORKTREE_APPLY_LOCK:
@@ -297,6 +302,11 @@ class AgentTool(Tool):
         if not diff_bytes.strip():
             # Said plainly, so the caller doesn't take the helper's "done" for changes in the workspace
             return _with_result(reply, {"status": "no_changes", **result})
+        if not self.apply:
+            patch = diff_bytes.decode("utf-8", errors="replace").strip()
+            shown = (f"The helper's patch:\n```diff\n{patch}\n```" if len(patch) <= MAX_ANSWER else
+                     f"The helper's patch isn't shown: it has {len(patch)} characters, and at most {MAX_ANSWER} are.")
+            return _with_result(reply, {"status": "patch", **result}) + f"\nNothing was applied. {shown}"
         with _WORKTREE_APPLY_LOCK:
             applied = subprocess.run(["git", "-C", repo_root, "apply", "--binary"],
                                      input=diff_bytes, capture_output=True, timeout=git_timeout)

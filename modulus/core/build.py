@@ -14,6 +14,7 @@ import os
 import re
 import sys
 from collections.abc import Iterable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -21,14 +22,15 @@ from modulus.core.resources.agent.structured import load_schema
 from modulus.core.resources.embedding import EmbeddingModel
 from modulus.core.resources.llm import LLM
 from modulus.core.resources.llm.prices import price_for
-from modulus.core.resources.memory import LocalConversationMemory, Memory, NotesMemory
+from modulus.core.resources.memory import ConversationStore, LocalConversationMemory, Memory, NotesMemory
 from modulus.core.resources.memory.tools import MemoryWriteTool, VectorLookupTool, notes_tools
 from modulus.core.resources.provider import Provider
 from modulus.core.resources.registry import get_backend
 from modulus.core.resources.tool import Function, Tool
 
-# Conversation and notes memories that agents share (`shared = "<name>"`), by that name, across every agent built
-_shared_conversations: dict[str, Any] = {}
+# Conversation and notes memories that agents share (`shared = "<name>"`), by that name, across every agent built.
+# A conversation: (what its store was built from, the store, {signature: the memory with those reader's settings})
+_shared_conversations: dict[str, tuple[str, ConversationStore, dict[str, Memory]]] = {}
 _shared_notes: dict[str, Any] = {}
 
 VECTOR_MEMORY_TYPES = {"local"}
@@ -162,6 +164,16 @@ def memory_signature(config_data: dict[str, Any], memory_config) -> str:
     return repr((memory_config, embedding, provider))
 
 
+# What a conversation memory shows its own agent, which agents that share the conversation can set differently
+_READER_SETTINGS = ("max_turns", "max_history_chars", "tool_result_chars")
+
+
+def _store_signature(config_data: dict[str, Any], memory_config) -> str:
+    """What decides how a shared conversation is kept: memories that agree on it hold the same sessions."""
+    kept = {k: v for k, v in memory_config.params.items() if k not in _READER_SETTINGS}
+    return memory_signature(config_data, replace(memory_config, params=kept))
+
+
 def build_memories(config_data: dict[str, Any], embeddings: dict[str, EmbeddingModel], agent: str,
                    reuse: dict[str, Memory] | None = None) -> dict[str, Memory]:
     """
@@ -178,9 +190,12 @@ def build_memories(config_data: dict[str, Any], embeddings: dict[str, EmbeddingM
             continue
         if memory_config.type in CONVERSATION_MEMORY_TYPES:
             shared = params.get("shared")
-            existing = _shared_conversations.get(str(shared)) if shared else None
-            if existing is not None and existing.signature == signature:
-                memories[name] = existing
+            stored = _store_signature(config_data, memory_config)
+            sharing = _shared_conversations.get(str(shared)) if shared else None
+            if sharing is None or sharing[0] != stored:
+                sharing = (stored, ConversationStore(), {})
+            if signature in sharing[2]:
+                memories[name] = sharing[2][signature]
                 continue
             # Kept on disk only when asked (persist = true): conversations can hold anything people typed
             persist_path = None
@@ -195,9 +210,11 @@ def build_memories(config_data: dict[str, Any], embeddings: dict[str, EmbeddingM
                 tool_result_chars=int(params.get("tool_result_chars", 300)),
                 path=persist_path,
                 max_history_chars=int(params["max_history_chars"]) if params.get("max_history_chars") else None,
+                store=sharing[1],
             )
             if shared:
-                _shared_conversations[str(shared)] = memories[name]
+                sharing[2][signature] = memories[name]
+                _shared_conversations[str(shared)] = sharing
         elif memory_config.type in NOTES_MEMORY_TYPES:
             shared = params.get("shared")
             existing = _shared_notes.get(str(shared)) if shared else None
@@ -380,7 +397,8 @@ def build_tools(config_data: dict[str, Any], memories: dict[str, Memory]) -> dic
             tools[name] = AgentTool(name, tool_config.params.get("agent"), description=description,
                                     read_only=bool(tool_config.params.get("read_only", False)),
                                     isolation=tool_config.params.get("isolation") or None,
-                                    background=bool(tool_config.params.get("background", False)))
+                                    background=bool(tool_config.params.get("background", False)),
+                                    apply=bool(tool_config.params.get("apply", True)))
         elif tool_config.type in ("vector_lookup", "memory_write"):
             tool_class = VectorLookupTool if tool_config.type == "vector_lookup" else MemoryWriteTool
             tools[name] = tool_class(name, memories[tool_config.params.get("memory")], description=description)  # type: ignore[arg-type]  # VectorMemory

@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Annotated, Literal
 
-from code_tools import rewind
+from code_tools import job, rewind
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function
 
@@ -136,6 +136,8 @@ def hand_off(text: str, ctx) -> str:
     if to not in ESCALATIONS:
         raise ValueError(f"can't read who it was escalated to: {head!r}")
     _remember(ctx, to)
+    if to == COORDINATOR:
+        job.begin(ctx, task)
     line = " ".join(task.split())
     if len(line) > ANNOUNCED_CHARS:
         line = line[:ANNOUNCED_CHARS - 1].rstrip() + "…"

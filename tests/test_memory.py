@@ -113,6 +113,44 @@ def test_conversation_keeps_last_turns_per_session_and_agent():
     assert memory.clear("s1") and memory.history("s1", "f11") == []
 
 
+def _shared_views(monkeypatch, tmp_path, **settings):
+    """Two agents' memories of one shared, persisted conversation, as their files' blocks build them."""
+    from modulus.core import build
+    from modulus.core.models.memory import MemoryConfig
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(build, "_shared_conversations", {})
+    return [build.build_memories({"memory": {"session": MemoryConfig("session", "conversation", True, params={
+        "shared": "team", **own})}}, {}, agent)["session"] for agent, own in settings.items()]
+
+
+@pytest.mark.parametrize("order", [("quick", "lead"), ("lead", "quick")])
+def test_agents_that_share_a_conversation_each_see_as_much_of_it_as_they_ask_for(monkeypatch, tmp_path, order):
+    sizes = {"quick": {"max_turns": 2, "max_history_chars": 1000}, "lead": {"max_turns": 5}}
+    built = dict(zip(order, _shared_views(monkeypatch, tmp_path, **{name: sizes[name] for name in order})))
+    # Whoever answers, both see it, and the one that sees less doesn't shorten it for the other
+    for n in range(7):
+        built["quick" if n % 2 else "lead"].append("s", "x", Turn(f"q{n}", f"a{n}", at=time.time()))
+    assert [t.user for t in built["quick"].history("s", "quick")] == ["q5", "q6"]
+    assert [t.user for t in built["lead"].history("s", "lead")] == ["q2", "q3", "q4", "q5", "q6"]
+    # The same after a restart, also when the one that sees less is the first to read and write
+    built = dict(zip(order, _shared_views(monkeypatch, tmp_path, **{name: sizes[name] for name in order})))
+    built["quick"].append("s", "quick", Turn("q7", "a7", at=time.time()))
+    assert [t.user for t in built["lead"].history("s", "lead")] == ["q3", "q4", "q5", "q6", "q7"]
+    # What takes turns back does so for both
+    built["quick"].clear("s")
+    assert built["lead"].history("s", "lead") == []
+
+
+def test_compacting_a_shared_conversation_through_each_of_its_memories_shortens_it_once(monkeypatch, tmp_path):
+    views = _shared_views(monkeypatch, tmp_path, quick={"max_turns": 5}, lead={"max_turns": 9})
+    for n in range(6):
+        views[0].append("s", "x", Turn(f"question {n}", f"answer {n}", at=time.time()))
+    assert [view.compact("s") for view in views] == [4, 0]
+    summary = views[1].history("s", "lead")[0].reply
+    assert all(f"answer {n}" in summary for n in range(4))
+
+
 def test_conversation_expires_idle_sessions():
     memory = LocalConversationMemory("session", ttl_minutes=0.0001)
     memory.append("s1", "f11", Turn("q", "a"))

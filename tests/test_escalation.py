@@ -17,8 +17,11 @@ import pytest
 from rich.console import Console
 
 from modulus.cli.commands.init import HOME_TEMPLATE, init_home
+from modulus.core import build
 from modulus.core.build import build_flows, load_function
 from modulus.core.project import load_project
+from modulus.core.resources.llm.messages import LLMResponse, ToolCall
+from modulus.core.resources.memory import Turn
 from modulus.core.resources.runtime.terminal import Activity
 from tests.fakes import ScriptedLLM, tool_call
 
@@ -35,6 +38,7 @@ def _home(tmp_path_factory):
 
 def _scripted(home):
     """The home project's working flow as a new process builds it, and a function that scripts its agents' models."""
+    build._shared_conversations.clear()    # a new process has only what's on disk
     flows, agents, _ = build_flows(load_project(home), ["working"])
 
     def script(**replies):
@@ -223,6 +227,211 @@ def test_waiting_for_picks_one_place_for_each_message():
     assert waiting_for(REPORT, []) == "coordinator"
 
 
+# ---------- the coordinator's job ----------
+
+ASKED = "Move the billing module to the new API, and please keep the old names working"
+PLAN = ["[>] Client (worker b1, billing/client.py)", "[>] Reports (worker b2, billing/reports.py)"]
+DECISION = "The old names stay as aliases until 2.0, because the person said so"
+
+
+def _escalated(task):
+    return [tool_call("escalate", to="coordinator", task=task), "Found it"]
+
+
+def _start_job(script, session="s"):
+    script(modulus=_escalated("Migrate billing/ in two parts"),
+           coordinator=[tool_call("todo_write", items=PLAN), tool_call("record_decision", decision=DECISION),
+                        "Two workers started"]).run(ASKED, session_id=session)
+
+
+def _report(script, agents, text="", session="s"):
+    """One worker's report, and what the coordinator's model was sent for it: (system prompt, history, message)."""
+    script(coordinator=["Noted"]).run(f"{REPORT}\n{text}", session_id=session)
+    llm = agents["coordinator"].llm
+    return llm.systems[0], llm.messages[0][:-1], llm.messages[0][-1].content
+
+
+def _size(messages):
+    return sum(len(m.content) for m in messages)
+
+
+def test_a_long_run_of_reports_leaves_the_job_in_the_coordinators_view(working_flow, tmp_path):
+    script, agents = working_flow
+    _start_job(script)
+    first, _, _ = _report(script, agents)
+    for n in range(12):
+        system, history, message = _report(script, agents, f"part {n} " + "x" * 10_000)
+    # The turn it was handed over in is out of its history by now, and the job isn't
+    assert not any(ASKED in m.content for m in history)
+    assert ASKED in system and "Migrate billing/ in two parts" in system
+    assert all(item in message for item in PLAN) and DECISION in message
+    # What changes comes with the message: the system prompt, and the provider's cache of it, stay the same
+    assert system == first and DECISION not in system and PLAN[0] not in system
+
+    # The same in a new process (--continue, /restart)
+    script, agents = _scripted(tmp_path / "home")
+    system, _, message = _report(script, agents)
+    assert ASKED in system and PLAN[1] in message and DECISION in message
+    # Another conversation in the same folder has no job
+    system, _, message = _report(script, agents, session="other")
+    assert ASKED not in system and PLAN[1] not in message and DECISION not in message
+
+
+def test_the_coordinator_is_sent_more_of_the_conversation_and_the_first_agent_no_more_than_before(working_flow):
+    script, agents = working_flow
+    _start_job(script)
+    for n in range(45):
+        agents["coordinator"].memories[0].append("s", "coordinator", _turn(n, 1500))
+    _, history, _ = _report(script, agents)
+    assert _size(history) > 60_000
+    script(modulus=["Two"]).run("how many workers?", session_id="s")
+    sent = agents["modulus"].llm.messages[0][:-1]
+    assert 15_000 < _size(sent) <= 24_000
+    # Also by turns, when they are short
+    for n in range(45):
+        agents["coordinator"].memories[0].append("s", "coordinator", _turn(n, 10))
+    script(modulus=["Two"]).run("how many workers?", session_id="s")
+    assert len([m for m in agents["modulus"].llm.messages[0][:-1] if m.role == "user"]) == 30
+
+
+def _turn(n, size):
+    return Turn(f"report {n} " + "x" * size, "Noted", at=time.time())
+
+
+def test_the_job_survives_a_request_that_is_shortened(working_flow):
+    script, agents = working_flow
+    _start_job(script)
+    agents["coordinator"].compact_at = 1000
+    agents["coordinator"].compact_llm = ScriptedLLM(*["Looked for files"] * 8)
+    looks = [LLMResponse(text="", input_tokens=5000, tool_calls=[ToolCall(str(n), "list_files", {"pattern": f"*.{n}"})])
+             for n in range(8)]
+    flow = script(coordinator=[*looks, "Done"])
+    flow.run(REPORT, session_id="s")
+    llm = agents["coordinator"].llm
+    shortened = [i for i, sent in enumerate(llm.messages) if any("Your work on this so far" in m.content for m in sent)]
+    assert shortened
+    last = llm.messages[shortened[-1]]
+    assert ASKED in llm.systems[shortened[-1]] and any(DECISION in m.content and PLAN[1] in m.content for m in last)
+
+
+def test_a_new_job_replaces_one_whose_plan_is_done(working_flow):
+    script, agents = working_flow
+    _start_job(script)
+    script(coordinator=[tool_call("todo_write", items=["[x] Client", "[x] Reports"]), "All merged"]).run(
+        REPORT, session_id="s")
+    script(modulus=_escalated("Split the docs"), coordinator=["One worker"]).run("Now split up the docs", session_id="s")
+    system, _, message = _report(script, agents)
+    assert "Now split up the docs" in system and "Split the docs" in system
+    assert ASKED not in system and "Client" not in message and DECISION not in message
+
+
+def test_a_request_while_the_job_is_under_way_is_added_to_it(working_flow):
+    """A question or a correction is escalated the same way as a new job: it must not push the job out."""
+    script, agents = working_flow
+    _start_job(script)
+    script(modulus=_escalated("The person wants the reports part first"), coordinator=["Will do"]).run(
+        "do the reports first", session_id="s")
+    system, _, message = _report(script, agents)
+    assert system.index(ASKED) < system.index("do the reports first") and DECISION in message
+    # When it is another job after all, the coordinator says so
+    script(modulus=_escalated("Stop that and split the docs"),
+           coordinator=[tool_call("record_decision", decision="One worker for the docs", new_job=True), "OK"]).run(
+        "forget billing, split up the docs", session_id="s")
+    # It's told what is gone, in case some of it still counts
+    assert ASKED in agents["coordinator"].llm.messages[1][-1].tool_results[0].content
+    system, _, message = _report(script, agents)
+    assert PLAN[0] not in message
+    assert "forget billing, split up the docs" in system and ASKED not in system and "reports first" not in system
+    assert "One worker for the docs" in message and DECISION not in message
+
+
+def test_a_correction_before_there_is_a_plan_doesnt_push_the_job_out(working_flow):
+    script, agents = working_flow
+    script(modulus=_escalated("Migrate billing/"), coordinator=["Which names?"]).run(ASKED, session_id="s")
+    script(modulus=_escalated("All the public names"), coordinator=["Thanks"]).run("the public ones", session_id="s")
+    system, _, _ = _report(script, agents)
+    assert ASKED in system and "the public ones" in system
+
+
+def test_what_a_program_wrote_isnt_kept_as_the_persons_words(working_flow):
+    script, agents = working_flow
+    woken = "[automatic] background p1 (make) exited 1"
+    script(modulus=_escalated("Fix the build in three packages"), coordinator=["On it"]).run(woken, session_id="s")
+    system, _, _ = _report(script, agents)
+    shown = system[system.index("## Your job"):]
+    assert "Fix the build in three packages" in shown and woken not in shown and "The person's words" not in shown
+
+
+def test_a_very_long_job_is_shortened_in_the_coordinators_view(working_flow):
+    script, agents = working_flow
+    script(modulus=_escalated("task " * 20_000), coordinator=[
+        tool_call("todo_write", items=[f"[x] old part {n} {'y' * 300}" for n in range(40)] + ["[ ] The last part"]),
+        *[tool_call("record_decision", decision=f"Decision {n} " + "z" * 400) for n in range(20)], "Started"]).run(
+        "start of it " + "words " * 20_000 + "end of it", session_id="s")
+    job = load_function("functions/code_tools/job.job_environment").__globals__
+    system, _, message = _report(script, agents)
+    shown = system[system.index("## Your job"):]
+    assert "start of it" in shown and "end of it" in shown
+    assert len(shown) < job["REQUEST_CHARS"] + job["TASK_CHARS"] + 10_000    # the rest is the notes and the date
+    # The newest decisions, and what's left of the plan
+    assert "Decision 19 " in message and "Decision 0 " not in message and "oldest)" in message
+    assert "[ ] The last part" in message and "40 finished items left out" in message
+
+
+def test_the_coordinator_can_have_a_question_looked_up(working_flow):
+    script, agents = working_flow
+    flow = script(modulus=_escalated("Find out who calls add()"),
+                  coordinator=[tool_call("explore", task="Who calls add()?"), "Only the tests do"],
+                  code_explore=["tests/test_calc.py:4 calls it"])
+    assert flow.run("who calls add, everywhere?", session_id="s").output == "Only the tests do"
+    assert "tests/test_calc.py:4" in agents["coordinator"].llm.messages[1][-1].tool_results[0].content
+
+
+def test_two_parts_in_the_same_file_go_to_one_helper_that_leaves_the_checkout_alone(working_flow, repo, monkeypatch):
+    script, agents = working_flow
+    monkeypatch.setenv("MODULUS_CWD", str(repo))
+    before = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True).stdout
+    flow = script(modulus=_escalated("Add subtract() and multiply() to pkg/calc.py"),
+                  coordinator=[tool_call("delegate", task="Draft subtract() and multiply() in pkg/more.py"), "Drafted"],
+                  code_worker=[tool_call("write_file", path="pkg/more.py", content="def multiply(a, b):\n    return a * b\n"),
+                               "Wrote both"])
+    assert flow.run("add subtract and multiply", session_id="s").output == "Drafted"
+    result = agents["coordinator"].llm.messages[1][-1].tool_results[0].content
+    # The draft reaches it as a patch, and an uncommitted change never reaches the checkout workers merge into
+    assert '"status": "patch"' in result and "+def multiply(a, b):" in result
+    after = subprocess.run(["git", "status", "--porcelain"], cwd=repo, capture_output=True, text=True, check=True).stdout
+    assert after == before and not (repo / "pkg/more.py").exists()
+
+
+def test_the_coordinator_writes_only_in_its_session_folder(working_flow, repo, tmp_path, monkeypatch):
+    from modulus.core.session_bus import with_session_context
+
+    script, agents = working_flow
+    monkeypatch.setenv("MODULUS_HOME", str(tmp_path / "home"))
+    brief = tmp_path / "home/.modulus/session-files/s/brief.md"
+    source = (repo / "pkg/calc.py").read_text()
+    flow = script(modulus=_escalated("Two parts"), coordinator=[
+        tool_call("write_file", path="NOTES.md", content="x"),
+        tool_call("edit_file", path="pkg/calc.py", old=source, new=""),
+        tool_call("write_file", path=str(brief), content="The brief\n"),
+        tool_call("edit_file", path=str(brief), old="The", new="A"), "Done"])
+    with with_session_context("s", 1, str(repo)):
+        flow.run("do both", session_id="s")
+    results = [sent[-1].tool_results[0] for sent in agents["coordinator"].llm.messages[1:]]
+    assert [r.is_error for r in results] == [True, True, False, False]
+    assert "Give the change to a worker" in results[0].content
+    assert not (repo / "NOTES.md").exists() and (repo / "pkg/calc.py").read_text() == source
+    assert brief.read_text() == "A brief\n"
+
+
+def test_the_coordinators_prompt_says_when_a_part_is_a_session_and_when_a_subagent(_home):
+    prompt = (_home / "prompts/coordinator.prompt").read_text()
+    assert "**A worker session** for a part that is large, independent" in prompt
+    assert "**A subagent** for work inside one change, and for anything read-only" in prompt
+    assert "One worker with helpers beats several workers when the parts touch the same files" in prompt
+    assert "one-line fix" not in prompt and "queued to merge" in prompt
+
+
 # ---------- the chat ----------
 
 def _drawn(flow_run):
@@ -299,4 +508,4 @@ def test_only_the_coder_starts_tasks_and_background_helpers(_home, name):
     """waiting_for sends what those deliver to the coder, so another agent that had them would never hear back."""
     agent = tomllib.loads((_home / f"agents/{name}.toml").read_text())
     assert "start_task" not in agent["agent"]["tools"]
-    assert not [tool for tool, block in agent["tool"].items() if block["type"] == "agent"]
+    assert not [tool for tool, block in agent["tool"].items() if block["type"] == "agent" and block.get("background")]

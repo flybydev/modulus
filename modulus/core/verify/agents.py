@@ -135,6 +135,12 @@ def verify_agent_tools(project: Project) -> list[str]:
             isolation = tool.params.get("isolation")
             if isolation not in (None, "", "worktree"):
                 problems.append(f"{where} has unknown isolation '{isolation}': use 'worktree' or omit it")
+            apply = tool.params.get("apply")
+            if apply is not None and not isinstance(apply, bool):
+                problems.append(f"{where} 'apply' must be true or false")
+            elif apply is False and isolation != "worktree":
+                problems.append(f"{where} has apply = false, which needs isolation = \"worktree\": without it the agent "
+                                f"changes the files themselves")
             bg = tool.params.get("background")
             if bg is not None and not isinstance(bg, bool):
                 problems.append(f"{where} 'background' must be true or false")

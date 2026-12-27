@@ -284,7 +284,7 @@ def read_crash_log(crash_id: str = "latest", list_recent: bool = False) -> str:
     return "\n".join(header) + "\n\n" + tb
 
 
-def now() -> str:
+def now(with_todos: bool = True) -> str:
     """The workspace right now, added to each request the coding agents get: branch, uncommitted changes, recent commits, the todo list."""
     from modulus.core.crash import latest_crash
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
@@ -346,7 +346,7 @@ def now() -> str:
     if scope is not None:
         parts.append(f"The person's scope for this job, which you may do without asking: {scope}. Changing files there, "
                      "and reading ones that may hold secrets, still asks.")
-    todos = load_todos(root)
+    todos = load_todos(root) if with_todos else []
     if todos:
         parts.append("Your todo list so far:\n" + "\n".join(todos))
     return "## The workspace now\n\n" + "\n\n".join(parts) if parts else ""

@@ -9,7 +9,7 @@ Conversation memory keeps the recent turns of a session, so follow-ups like "now
 ```toml
 [memory.session]
 type = "conversation"
-max_turns = 20            # turns of history the agent sees (default 20)
+max_turns = 20            # the most turns of history the agent sees (default 20)
 ttl_minutes = 60          # sessions idle this long are forgotten (default 60)
 tool_result_chars = 300   # how much of each tool result a turn keeps for later requests (default 300)
 max_history_chars = 24000 # optional: replay only the newest turns that fit in this many characters
@@ -19,7 +19,7 @@ shared = "myapp"          # optional: every agent whose memory has this name see
 
 A session is whatever `session_id` the request includes; requests without one have no history. The chat page sends one for each chat, the terminal chat has one per conversation (`/new` starts another), and `--continue` reuses the last one in your folder.
 
-Each agent sees its own earlier turns, replayed as real messages, tool calls and a short version of their results included, so the model treats them as the conversation rather than background. With `shared`, agents that take turns answering the same person (a quick agent and a lead, say) all see the whole conversation; give each of them the same block. Every request resends the history it replays, so in a long chat each request would cost more than the last; `max_history_chars` caps it at the newest turns that fit (the last turn is always kept). Conversation memory lives in RAM and is lost when `modulus run` restarts, unless it has `persist = true`. `/undo` removes the last exchange from it.
+Each agent sees its own earlier turns, replayed as real messages, tool calls and a short version of their results included, so the model treats them as the conversation rather than background. With `shared`, agents that take turns answering the same person (a quick agent and a lead, say) all see one conversation. `max_turns`, `max_history_chars` and `tool_result_chars` can differ between them: each agent is sent the newest turns within its own limits, the conversation keeps as many turns as the largest `max_turns` among them, and `tool_result_chars` counts for the turns that agent adds. So an agent with a long job can see further back without making a quick agent's requests dearer. Keep the rest of the block the same in each, or they won't share. Every request resends the history it replays, so in a long chat each request would cost more than the last; `max_history_chars` caps it at the newest turns that fit (the last turn is always kept). Conversation memory lives in RAM and is lost when `modulus run` restarts, unless it has `persist = true`. `/undo` removes the last exchange from it.
 
 ## Vector memory
 

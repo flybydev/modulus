@@ -42,7 +42,7 @@ def _default_flow(root: Path, carry_on: bool, resume: bool | str | None) -> str:
     functions = root / "functions" / "code.py"
     missing = f"flows/{FLOW}.toml" if not (root / "flows" / f"{FLOW}.toml").is_file() else \
         "the new functions in functions/code.py" if functions.is_file() and \
-        "code_tools.escalate" not in functions.read_text(encoding="utf-8") else None
+        "code_tools.job" not in functions.read_text(encoding="utf-8") else None
     if missing:
         print(f"[modulus] the home project doesn't have {missing} yet: running `modulus run {CODING_CHAT}`",
               file=sys.stderr)

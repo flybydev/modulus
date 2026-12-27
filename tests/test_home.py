@@ -60,7 +60,7 @@ def test_commands_run_in_the_home_project(tmp_path, monkeypatch):
     result = runner.invoke(app, ["update", "--home-only", "--ollama", "http://10.0.0.5:11434"])
     assert result.exit_code == 0, result.output
     codes = ["code", "code_ask", "code_commit", "code_explore", "code_quick", "code_review", "code_triage", "code_worker", "coordinator", "modulus"]
-    code_tools = ["__init__.py", "escalate.py", "state.py", "files.py", "permissions.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "claude.py", "repomap.py", "rewind.py", "diagnostics.py", "impact.py", "language_server.py", "approval_eval.py"]
+    code_tools = ["__init__.py", "escalate.py", "job.py", "state.py", "files.py", "permissions.py", "shell.py", "rex.py", "web.py", "git_flow.py", "meta.py", "helpers.py", "sessions.py", "claude.py", "repomap.py", "rewind.py", "diagnostics.py", "impact.py", "language_server.py", "approval_eval.py"]
     assert {p.relative_to(home).as_posix() for p in home.rglob("*") if p.is_file() and ".modulus" not in p.parts} == {
         "AGENTS.md", "modulus.toml", "agents/flow.toml", "flows/building.toml", "flows/flow.toml",
         "prompts/flow.prompt", "functions/flow.py", "functions/web.py", "functions/documents.py",
@@ -977,7 +977,8 @@ def test_a_home_from_before_the_modulus_chat_gets_it_and_keeps_everything_else(t
     home = tmp_path / "home"
     init.init_home(home, quiet=True)
     new = ["flows/modulus.toml", "flows/working.toml", "agents/modulus.toml", "agents/coordinator.toml",
-           "prompts/modulus.prompt", "prompts/coordinator.prompt", "functions/code_tools/escalate.py"]
+           "prompts/modulus.prompt", "prompts/coordinator.prompt", "functions/code_tools/escalate.py",
+           "functions/code_tools/job.py"]
     for rel in new:
         (home / rel).unlink()
         (home / init.TEMPLATE_BASE / rel).unlink()

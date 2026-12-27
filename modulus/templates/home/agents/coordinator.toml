@@ -3,14 +3,17 @@
 description = "Coordinates a big job on the strong model: plans it, opens other sessions for the parts, follows them and reports"
 prompt = "@file:prompts/coordinator.prompt"
 llm = "strong"
-context = "functions/code.environment"
-turn_context = "functions/code.now"
-tools = ["read_file", "outline", "definition", "references", "repo_map", "list_files", "search", "edit_file", "write_file", "run_command", "run_tests", "todo_write", "ask_user", "withdraw_question", "notify_person", "schedule_wakeup", "list_sessions", "send_to_session", "answer_session", "watch_session", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "watch_terminal", "close_terminal", "notes", "read_process", "stop_process", "list_processes"]
+# The workspace, then the job: the person's request and the task, kept there for the whole job
+# (functions/code_tools/job.py). Its plan and decisions come with each message, because they change
+context = "functions/code.job_environment"
+turn_context = "functions/code.job_now"
+tools = ["read_file", "outline", "definition", "references", "repo_map", "list_files", "search", "edit_file", "write_file", "run_command", "run_tests", "explore", "delegate", "todo_write", "record_decision", "ask_user", "withdraw_question", "notify_person", "schedule_wakeup", "list_sessions", "send_to_session", "answer_session", "watch_session", "list_terminals", "open_terminal", "read_terminal", "send_terminal", "wait_terminal", "watch_terminal", "close_terminal", "notes", "read_process", "stop_process", "list_processes"]
 skills = "all"
 skill_dirs = ["~/.agents/skills", "~/.claude/skills", "@cwd/.modulus/skills", "@cwd/.claude/skills"]
 memory = ["session", "notes"]
 max_tool_iterations = 80
-compact_at = 60000
+# Above what its longer history takes (max_history_chars below), or every request would be shortened from the start
+compact_at = 120000
 stall_timeout = 180
 hooks = true
 
@@ -27,15 +30,16 @@ model = "@var:MODEL_STRONG"
 effort = "@var:EFFORT_STRONG"
 max_tokens = 32768
 
-# The conversation the coding agents share (agents/code.toml)
+# The conversation the coding agents share (agents/code.toml). max_turns and max_history_chars are what this agent is
+# sent of it: more than the others, because a job outlasts many reports
 [memory.session]
 type = "conversation"
 shared = "code"
-max_turns = 30
+max_turns = 100
 persist = true
 ttl_minutes = 10080
 tool_result_chars = 2000
-max_history_chars = 24000
+max_history_chars = 96000
 
 [memory.notes]
 type = "notes"
@@ -74,13 +78,14 @@ function = "functions/code.list_files"
 type = "function"
 function = "functions/code.search"
 
+# Only in its session folder: its workers' merges land in the checkout it works in
 [tool.edit_file]
 type = "function"
-function = "functions/code.edit_file"
+function = "functions/code.edit_own_file"
 
 [tool.write_file]
 type = "function"
-function = "functions/code.write_file"
+function = "functions/code.write_own_file"
 
 [tool.run_command]
 type = "function"
@@ -90,9 +95,29 @@ function = "functions/code.run_command"
 type = "function"
 function = "functions/code.run_tests"
 
+# Helpers on the cheap tier. Not in the background: what a background helper finds later goes to the coder
+# (waiting_for in functions/code_tools/escalate.py)
+[tool.explore]
+type = "agent"
+agent = "code_explore"
+read_only = true
+description = "Hand a search to a fast, cheap agent: find where something is or how it works across many files, and get a short report with file:line references. Read-only. Several explore calls in one turn run at the same time, so split a broad survey into separate questions. Use it to investigate before planning, and keep your own context for the job."
+
+[tool.delegate]
+type = "agent"
+agent = "code_worker"
+isolation = "worktree"
+# Its changes never reach the checkout, where they would be in the way of the workers' merges
+apply = false
+description = "Hand a small, well-defined piece of work to a cheaper agent in a throwaway git worktree: reproduce a bug, try out an approach, draft a test. Nothing it changes reaches the repository: the result ends with a `[delegate result]` JSON line and its patch, which you can put in a worker's brief. A change that should be kept goes to a worker. Several delegate calls in one turn run in parallel. Say exactly what to do, where, and what to report."
+
 [tool.todo_write]
 type = "function"
-function = "functions/code.todo_write"
+function = "functions/code.write_plan"
+
+[tool.record_decision]
+type = "function"
+function = "functions/code.record_decision"
 
 [tool.ask_user]
 type = "function"

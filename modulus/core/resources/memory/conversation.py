@@ -11,6 +11,10 @@ is shared (`shared = "<name>"`): then every agent whose memory has that name see
 session's turns in order, whichever agent answered them. Sessions idle for longer than
 `ttl_minutes` are forgotten.
 
+What is kept and what an agent sees of it are apart: memories made with the same `store` hold one set of
+sessions, and each shows its agent the newest turns within its own `max_turns` and `max_history_chars`. The
+store keeps as many turns as the memory that shows the most of them.
+
 With `persist = true`, each session's history is also kept in a file (a folder per memory, a file per
 session), and read back when the session is next used, so a conversation survives a restart.
 """
@@ -31,13 +35,27 @@ _EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "
 
 # The history's key in a shared memory, in place of an agent's name
 SHARED = "*"
+# What `compact` leaves in place of the older turns
+COMPACTED = "[compacted earlier conversation]"
+
+
+class ConversationStore:
+    """The sessions of one conversation memory, or of several that share it."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.turns: dict[tuple[str, str], deque[Turn]] = {}
+        self.last_used: dict[str, float] = {}
+        # Turns kept per session: the most that any memory on this store shows
+        self.keep = 0
 
 
 class LocalConversationMemory(ConversationMemory):
     type = "conversation"
 
     def __init__(self, name: str, max_turns: int = 20, ttl_minutes: float = 60, shared: bool = False,
-                 tool_result_chars: int = 300, path: str | None = None, max_history_chars: int | None = None):
+                 tool_result_chars: int = 300, path: str | None = None, max_history_chars: int | None = None,
+                 store: ConversationStore | None = None):
         super().__init__(name)
         # Where sessions are kept on disk, when the memory persists
         self.path = Path(path) if path else None
@@ -49,9 +67,11 @@ class LocalConversationMemory(ConversationMemory):
         self.max_history_chars = max_history_chars
         self.max_turns = max_turns
         self.ttl = ttl_minutes * 60
-        self.lock = threading.Lock()
-        self._turns: dict[tuple[str, str], deque[Turn]] = {}
-        self._last_used: dict[str, float] = {}
+        self.store = store or ConversationStore()
+        self.store.keep = max(self.store.keep, max_turns)
+        self.lock = self.store.lock
+        self._turns = self.store.turns
+        self._last_used = self.store.last_used
 
     def _expire(self) -> None:
         cutoff = time.time() - self.ttl
@@ -92,7 +112,7 @@ class LocalConversationMemory(ConversationMemory):
                       self._read_images(t.get("images", [])), t.get("helpers", []), t.get("session"))
                  for t in data.get("turns", [])]
         if turns and turns[-1].at >= time.time() - self.ttl:
-            self._turns[key] = deque(turns, maxlen=self.max_turns)
+            self._turns[key] = deque(turns[max(0, len(turns) - self.store.keep):])
             self._last_used[key[0]] = turns[-1].at
 
     def _read_images(self, refs: list[dict[str, Any]]) -> list[Image]:
@@ -129,6 +149,7 @@ class LocalConversationMemory(ConversationMemory):
             key = self._key(session_id, agent)
             self._load(key)
             turns = list(self._turns.get(key, ()))
+        turns = turns[max(0, len(turns) - self.max_turns):]
         if not self.max_history_chars:
             return turns
         kept, size = [], 0
@@ -144,7 +165,10 @@ class LocalConversationMemory(ConversationMemory):
         with self.lock:
             key = self._key(session_id, agent)
             self._load(key)
-            self._turns.setdefault(key, deque(maxlen=self.max_turns)).append(turn)
+            turns = self._turns.setdefault(key, deque())
+            turns.append(turn)
+            while len(turns) > self.store.keep:
+                turns.popleft()
             self._last_used[session_id] = time.time()
             file = self._file(key)
             if file is not None:
@@ -175,7 +199,7 @@ class LocalConversationMemory(ConversationMemory):
             for key in [k for k in self._turns if k[0] == session_id]:
                 kept = [t for t in self._turns[key] if t.at < since]
                 forgotten += len(self._turns[key]) - len(kept)
-                self._turns[key] = deque(kept, maxlen=self.max_turns)
+                self._turns[key] = deque(kept)
                 file = self._file(key)
                 if file is not None and file.is_file():
                     file.write_text(json.dumps({"session_id": session_id, "turns": [self._write_turn(t) for t in kept]}),
@@ -208,6 +232,9 @@ class LocalConversationMemory(ConversationMemory):
                 if len(turns) <= keep:
                     continue
                 older, recent = turns[:-keep], turns[-keep:]
+                # Nothing new to shorten: /compact asks each memory, and several can share this store
+                if len(older) == 1 and older[0].user == COMPACTED:
+                    continue
                 compacted += len(older)
                 lines = []
                 for t in older:
@@ -217,13 +244,13 @@ class LocalConversationMemory(ConversationMemory):
                     a = " ".join(t.reply.split())[:160]
                     lines.append(f"- User: {u}\n  Assistant: {a}")
                 summary = Turn(
-                    user="[compacted earlier conversation]",
+                    user=COMPACTED,
                     reply="Earlier turns:\n" + "\n".join(lines),
                     at=older[-1].at,
                 )
                 # A provider's own session still holds the older turns whole
                 kept = [summary] + [replace(t, session=None) for t in recent]
-                self._turns[key] = deque(kept, maxlen=self.max_turns)
+                self._turns[key] = deque(kept)
                 file = self._file(key)
                 if file is not None and file.is_file():
                     file.write_text(json.dumps({"session_id": session_id, "turns": [self._write_turn(t) for t in kept]}),

@@ -39,6 +39,17 @@ The chat has the coding chat's [commands](code.md#using-it) and [settings](code.
 
 One request may spend $10 across every agent in it (`max_cost` in `flows/working.toml`), of which the coder $5. `/budget` changes it for a chat.
 
+## The coordinator
+
+The coordinator plans a big job, hands out its parts, follows them and checks the results. It chooses who does each part:
+
+- **A worker session**, with its own review and merge, for a part that is large and independent of the others.
+- **A subagent** for work inside one change and for anything read-only. Parts that touch the same files go to one worker, which uses helpers of its own, so there is one merge instead of several.
+
+It doesn't change your repository itself, because its workers' merges land in the checkout it works in. Its file tools write only in its session folder, where it keeps briefs and notes, and what its own `delegate` helper changes comes back to it as a patch that isn't applied. A command it runs could still change files, and asks you like any other.
+
+**The job stays in its view**, however many reports come in: your request in your own words, the task as it was handed over, its plan, and the decisions it recorded. They're kept for each conversation in `.modulus/jobs/` in the home project, so they're still there after a restart or `--continue`. Very long ones are shortened in what it's sent. A request escalated before every part of the plan is done is added to the job, and one after that starts a new job. When you change to another job midway, the coordinator drops the old one.
+
 The coordinator needs a terminal with panes (Rex) to open its workers. Elsewhere it asks how you want the parts run. With `-p` nothing can wake it once it has answered, so give a big job to a chat.
 
 ## Only the coding agent
@@ -52,7 +63,7 @@ It's made of files in your home project (`~/.modulus`), like [the coding agent](
 - `flows/modulus.toml`: the terminal chat, which runs `flows/working.toml`.
 - `flows/working.toml`: who works on a request, as edges between the first agent, the coder and the coordinator. Only a successful call to the `escalate` tool escalates, never what an agent writes.
 - `agents/modulus.toml` and `prompts/modulus.prompt`: the first agent, and when it should escalate.
-- `agents/coordinator.toml` and `prompts/coordinator.prompt`: the coordinator.
+- `agents/coordinator.toml` and `prompts/coordinator.prompt`: the coordinator. `functions/code_tools/job.py` keeps its job in view.
 - `functions/code_tools/escalate.py`: the `escalate` tool, the step that writes the task for whoever takes over (`hand_off`), and who gets a message that wakes the chat (`waiting_for`).
 
 `modulus config modulus` opens it as node graphs. A home project made by an older Modulus gets these files the next time `modulus` starts, or with `modulus update`. Your edits to other files stay. While another Modulus session uses the home project its files can't be updated, and `modulus` runs the coding chat until they are. It does so too when your own version of `functions/code.py` was kept: copy what's new in `functions/code.py.new` into it, then delete the `.new` ([more](projects.md#when-an-update-meets-your-edits)).
