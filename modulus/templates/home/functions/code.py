@@ -185,6 +185,9 @@ from code_tools.git_flow import (
     check as check,
 )
 from code_tools.git_flow import (
+    check_message as check_message,
+)
+from code_tools.git_flow import (
     code_lines_since_baseline as code_lines_since_baseline,
 )
 from code_tools.git_flow import (

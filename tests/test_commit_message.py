@@ -1,0 +1,323 @@
+# This Source Code Form is subject to the terms of the Mozilla Public
+# License, v. 2.0. If a copy of the MPL was not distributed with this
+# file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+"""
+What the code flow's commit messages are made from and checked against: the commit agent's share of each changed file,
+the repairs of a message that's nearly right, and the message written from the diff when there's no usable one. All on
+text; tests/test_merge_gate.py runs the flow.
+"""
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+
+from modulus.cli.commands.init import HOME_TEMPLATE
+from modulus.core.build import load_function
+
+_FLOW = load_function(f"{HOME_TEMPLATE}/functions/code.prepare_commit").__globals__
+cm, usable = _FLOW["commit_message"], _FLOW["_usable_commit_message"]
+RECENT = ["Add a", "Fix b"]
+
+
+def _files(diff):
+    return cm.read_diff(diff, _FLOW["_file_kind"])
+
+
+def _diff(path, body, header="@@ -1,9 +1,9 @@", status=""):
+    old, new = ("/dev/null" if status == "new" else f"a/{path}"), ("/dev/null" if status == "deleted" else f"b/{path}")
+    mode = f"{status} file mode 100644\n" if status else ""
+    return f"diff --git a/{path} b/{path}\n{mode}index 1..2 100644\n--- {old}\n+++ {new}\n{header}\n{body}\n"
+
+
+def _subject(diff, limit=72):
+    return cm.describe(_files(diff), limit).partition("\n")[0]
+
+
+# ----------------------------
+# Repairs
+# ----------------------------
+
+@pytest.mark.parametrize("raw", [
+    "```\nAdd a retry\n\nIt was flaky.\n```",
+    "```text\nAdd a retry\n\nIt was flaky.",
+    "Here's the commit message:\n\n```\nAdd a retry\n\nIt was flaky.\n```\n",
+    "Sure! Here is a commit message:\n\nAdd a retry\n\nIt was flaky.",
+    "Subject: Add a retry\n\nIt was flaky.",
+    "Commit message: Add a retry\n\nIt was flaky.",
+    "Sure!\n\nHere's the message:\n```\nAdd a retry\n\nIt was flaky.\n```",
+    "**Add a retry**\n\nIt was flaky.",
+    "# Add a retry\n\nIt was flaky.",
+    "Add a retry\nIt was flaky.",
+    "src/http: add a retry\n\nIt was flaky.",
+])
+def test_what_surrounds_a_message_is_taken_off(raw):
+    assert usable(raw, "", RECENT)[0] == "Add a retry\n\nIt was flaky."
+
+
+@pytest.mark.parametrize("message", [
+    "Add a retry\n\nUse it like this:\n\n```\nfetch(retry=2)\n```\n\nIt waits in between.",
+    "Add a retry",
+    "Title the settings page",
+    "Commit message checks catch internal labels.\n\nThey were missed.",
+])
+def test_a_good_message_stays_as_it_is(message):
+    assert usable(message, "", RECENT) == (message, "")
+
+
+def test_a_folder_prefix_stays_where_the_repository_uses_them():
+    assert usable("net/http: add a retry", "", ["net/url: fix b", "os: c"])[0] == "net/http: add a retry"
+
+
+@pytest.mark.parametrize("subject, cut", [
+    ("modulus/core: tidy worktrees and branches only once their work has landed",
+     "Tidy worktrees and branches only once their work has landed"),
+    ("Make a merge conflict with main go back to the lead as a conflict, not as PERSON_SIDE",
+     "Make a merge conflict with main go back to the lead as a conflict"),
+    ("Commit prompt: coordinator opens workers by itself; fix test-order leak in repo fixture",
+     "Commit prompt: coordinator opens workers by itself"),
+    ("Add " + "many " * 30 + "functions", None),
+    ("Fix it, " + "many " * 30 + "functions", None),
+])
+def test_the_last_try_cuts_a_long_subject_where_a_clause_ends(subject, cut):
+    """The first three are what the agent wrote for f5d9102, ee348f3 and b1eb03d, rejected for 73 to 87 characters."""
+    message, _ = usable(subject, "", RECENT, last=True)
+    assert message == cut
+    if len(subject) > 80:
+        assert usable(subject, "", RECENT)[0] is None, "it goes back to the agent before it's cut"
+
+
+def test_a_subject_that_counts_files_is_refused_and_not_shown_as_an_example(monkeypatch):
+    assert usable("Update worktree.py and 7 other files", "", RECENT)[0] is None
+    monkeypatch.setitem(_FLOW, "_run", lambda *a: (0, "Add a\nUpdate worktree.py and 7 other files\nFix b\n"))
+    assert _FLOW["_recent_subjects"]() == RECENT
+
+
+# ----------------------------
+# Internal labels
+# ----------------------------
+
+@pytest.mark.parametrize("message", [
+    "Implement item 4", "Fix both review findings", "Address review comments in the parser", "Add worker B's changes",
+    "Add a retry\n\nThis is part 2 of the plan.", "Add a retry\n\nDone as the brief asks.",
+    "Add a retry\n\nReview round fixes: a lost line.",
+])
+def test_an_internal_label_sends_the_message_back(message):
+    assert "internal label" in usable(message, "", RECENT)[1]
+
+
+@pytest.mark.parametrize("message, diff", [
+    ("Add item 4 to the menu", ""),
+    ("Split part 2 of the form into its own page", ""),
+    ("Give the worker a timeout", ""),
+    ("Add a review page for orders", ""),
+    ("Shorten the brief outage notice", ""),
+    ("Show review comments beside the code", "+def review_comments():"),
+    ("Show review comments beside the code", "+const reviewComments = []"),
+    ("Finish step 3", "+## Step 3"),
+])
+def test_ordinary_uses_of_such_words_pass(message, diff):
+    assert usable(message, "", RECENT, diff=diff) == (message, "")
+
+
+@pytest.mark.parametrize("message, bare", [
+    ("Add a retry (item 4)", "Add a retry"),
+    ("Item 4: add a retry", "Add a retry"),
+    ("Add a retry\n\nIt was flaky. This is part 2 of the plan. It waits 1s.", "Add a retry\n\nIt was flaky. It waits 1s."),
+    ("Add a timeout\n\n- Add a timeout to fetch (item 4).", "Add a timeout\n\n- Add a timeout to fetch."),
+    ("Fix the review findings", None),
+])
+def test_the_last_try_leaves_labels_out(message, bare):
+    assert usable(message, "", RECENT, last=True)[0] == bare
+
+
+# ----------------------------
+# The commit agent's share of each file
+# ----------------------------
+
+def test_every_file_of_a_large_change_is_in_the_agents_input():
+    big = "\n".join(f"+def f{n}():\n+    return {n}  # {'x' * 40}" for n in range(2000))
+    small = [_diff(f"src/mod{n}.js", f"-let a = {n}\n+let a = {n + 1}") for n in range(40)]
+    files = _files("".join([_diff("src/big.py", big, status="new"), _diff("docs/a.md", "+text\n" * 900 + "+## End"), *small]))
+    text = cm.digest(files, 24_000)
+    assert len(files) == 42 and all(f"--- {f.path} (" in text for f in files)
+    assert len(text) <= 25_000
+    # The small ones whole, and most of what they leave to the code rather than the docs
+    assert "+let a = 40" in text
+    assert text.count("+def f") > 100 and text.count("+text") < 700
+
+
+def test_a_file_that_does_not_fit_shows_its_most_telling_hunks():
+    noise = "".join(f"@@ -{n},2 +{n},2 @@\n-    x = {n}\n+    x = {n + 1}\n" for n in range(1, 900, 9))
+    diff = _diff("a.py", "+    y = 1", "@@ -1 +1 @@") + noise + "@@ -950,0 +950,2 @@\n+def telling():\n+    return 1\n"
+    text = cm.digest(_files(diff), 1500)
+    assert "+def telling" in text and "left out" in text and len(text) < 1700
+
+
+def test_thousands_of_files_are_counted_by_folder():
+    files = _files("".join(_diff(f"vendor/f{n}.js", "+x") for n in range(3000)))
+    assert len(cm.stat(files)) < 10_000 and "2800 more in vendor/" in cm.stat(files)
+    assert len(cm.digest(files, 24_000)) < 26_000
+
+
+@given(st.lists(st.tuples(st.sampled_from(["a.py", "b/c.go", "d.md", "e.toml", "f.css", "g", "h.lock"]),
+                          st.lists(st.tuples(st.sampled_from(" +-"), st.text(max_size=40)), max_size=12)), max_size=6),
+       st.integers(20, 120))
+def test_any_diff_gets_a_message_that_fits(parts, limit):
+    diff = "".join(_diff(path, "\n".join(sign + text for sign, text in lines)) for path, lines in parts)
+    files = _files(diff)
+    message = cm.describe(files, limit)
+    subject, _, body = message.partition("\n")
+    assert subject.strip() and (len(subject) <= limit or not files)
+    assert not body or body.startswith("\n")
+    assert len(cm.digest(files, 2000)) < 6000
+
+
+# ----------------------------
+# A message from the diff
+# ----------------------------
+
+@pytest.mark.parametrize("path, old, new", [
+    ("pyproject.toml", 'version = "0.57.1"', 'version = "0.58.0"'),
+    ("package.json", '  "version": "1.2.3",', '  "version": "1.3.0",'),
+    ("pkg/__init__.py", '__version__ = "1.0"', '__version__ = "2.0"'),
+    ("pom.xml", "  <version>1.0.0</version>", "  <version>1.1.0</version>"),
+    ("VERSION", "3.1.4", "3.1.5"),
+])
+def test_a_version_bump_says_the_version(path, old, new):
+    diff = _diff(path, f" name\n-{old}\n+{new}") + _diff("CHANGELOG.md", "+## News") + _diff("uv.lock", "-a\n+b")
+    version = {"pyproject.toml": "0.58.0", "package.json": "1.3.0", "pkg/__init__.py": "2.0", "pom.xml": "1.1.0",
+               "VERSION": "3.1.5"}[path]
+    assert cm.describe(_files(diff), 72) == f"Bump version to {version}"
+
+
+@pytest.mark.parametrize("extra", [_diff("a.py", "+def fetch():\n+    pass"),
+                                   _diff("package.json", '-    "react": "18.0.0",\n+    "react": "19.0.0",')])
+def test_a_version_among_other_changes_is_not_a_version_bump(extra):
+    assert "Bump" not in _subject(_diff("pyproject.toml", '-version = "1.0"\n+version = "1.1"') + extra)
+
+
+@pytest.mark.parametrize("path, body", [("weights.py", "-    0.5,\n+    0.7,"),
+                                        ("app.toml", '-tls_version = "1.2"\n+tls_version = "1.3"')])
+def test_another_number_is_not_a_version_bump(path, body):
+    assert "Bump" not in _subject(_diff(path, body))
+
+
+def test_lines_without_end_take_no_time():
+    long = ["[" + " " * 50_000, "a" * 50_000, "a " * 25_000, "# " + " #" * 25_000, "version" * 7_000]
+    diff = "".join(_diff(path, "\n".join(sign + line for sign in "+-" for line in long))
+                   for path in ("a.toml", "b.json", "c.css", "d.md", "E.java", "f.ts"))
+    began = time.process_time()
+    files = _files(diff)
+    cm.describe(files, 72)
+    cm.digest(files, 24_000)
+    assert time.process_time() - began < 2
+
+
+# The hunks of three commits whose messages were "Update X and N other files", cut to the lines that matter
+START_WORKERS = _diff("prompts/coordinator.prompt", " Write the parts\n-3. **Start workers.** Open a pane.\n"
+                      "+3. **Start workers.** Open a pane. Leave out `anchor`.\n 4. **Brief them.** Send each part.")
+REPLAY = _diff("core/worktree.py", """ def _replay_after(origin: str, head: str,
+-                  verify) -> tuple[str, str]:
++                  verify) -> tuple[str, str, list[str]]:
+     def git(*args):
+         return run(*args)
++    def pick(*commits):
++        return git("cherry-pick", *commits)
+-        picked = git("cherry-pick")
++        conflicts = pick(*commits)
+@@ -515,7 +537,12 @@ def merge_flow_branch(
+         if base and head:
+-            tip, why = _replay_after(head)
++            tip, why, conflicts = _replay_after(head)""")
+LANDED = _diff("core/worktree.py", """-def _remove_idle_worktrees(root):
+-    return []
++class _Landed:
++    def __init__(self, root):
++        self.root = root
++    def proves(self, tip):
++        return tip in self.root
++class _Runs:
++    def __init__(self):
++        self.runs = {}
++        self.kept = {}
++def _remove_left_worktrees(root, landed):
++    for tree in root:
++        landed.proves(tree)""")
+
+
+@pytest.mark.parametrize("diff, subject", [
+    (START_WORKERS + _diff("tests/conftest.py", "+    code(1)\n+    code(2)", "@@ -9 +9 @@ def repo(tmp_path):"),
+     'Change "Start workers" in coordinator.prompt'),
+    (REPLAY + _diff("docs/code.md", "-a\n+b"), "Change _replay_after and merge_flow_branch in worktree.py"),
+    (LANDED + _diff("docs/flows.md", "+## What a new run clears away") + _diff("tests/test_tidying.py", "+x\n" * 90),
+     "Add _Landed, _Runs and _remove_left_worktrees to worktree.py"),
+])
+def test_the_three_commits_that_counted_files_now_say_what_changed(diff, subject):
+    assert _subject(diff) == subject
+
+
+@pytest.mark.parametrize("diff, subject", [
+    (_diff("srv/main.go", "+func (s *Server) Listen(port int) error {\n+\treturn nil\n+}"), "Add Listen to main.go"),
+    (_diff("a.ts", "+export const load = async (id: string) => {\n+  return id\n+}"), "Add load to a.ts"),
+    (_diff("a.rs", "-pub fn old(x: u8) -> u8 {\n-    x\n-}"), "Remove old from a.rs"),
+    (_diff("A.java", "   public void run(String x) {\n-    a();\n+    b();\n   }"), "Change run in A.java"),
+    (_diff("a.rb", " class Cart\n   def total\n-    1\n+    2\n   end\n end"), "Change total in a.rb"),
+    (_diff("db/1.sql", "+CREATE TABLE IF NOT EXISTS orders (\n+  id int\n+);"), "Add orders to 1.sql"),
+    (_diff("app.toml", " [server]\n-timeout = 5\n+timeout = 9"), "Change timeout in app.toml"),
+    (_diff("ci.yml", " jobs:\n+  lint:\n+    runs-on: ubuntu"), "Add lint to ci.yml"),
+    (_diff("points.json", "+  [1, 2, 3]"), "Change points.json"),
+    (_diff("src/old.py", "-x = 1\n" * 500, status="deleted") + _diff("src/app.py", "+def fetch():\n+    pass"),
+     "Remove src/old.py"),
+    (_diff("README.md", "+## Install\n+Run it."), 'Add "Install" to README.md'),
+    (_diff("docs/new.md", "+# New\n+Text", status="new"), "Add docs/new.md"),
+    (_diff("src/old.py", "-def a():\n-    pass", status="deleted"), "Remove src/old.py"),
+    ("diff --git a/a/x.py b/b/x.py\nsimilarity index 100%\nrename from a/x.py\nrename to b/x.py\n", "Move x.py to b"),
+    ("diff --git a/logo one.png b/logo one.png\nindex 1..2 100644\nBinary files a/logo one.png and b/logo one.png differ\n",
+     "Change logo one.png"),
+    ("".join(_diff(f"web/i18n/{n}.txt", "-a\n+b") for n in "abcd"), "Change 4 files in web/i18n"),
+])
+def test_a_message_from_the_diff_names_what_changed_in_any_language(diff, subject):
+    assert _subject(diff) == subject
+
+
+def test_a_message_from_the_diff_lists_what_each_file_changes():
+    many = "".join(_diff(f"docs/d{n}.md", "-a\n+b") for n in range(14))
+    lines = cm.describe(_files(LANDED + many), 72).splitlines()
+    assert lines[1] == "" and lines[2].startswith("- core/worktree.py: adds _Landed, _Runs, _remove_left_worktrees; removes")
+    assert lines[-1] == "- 5 more in docs/" and len(lines) == 13
+
+
+def test_a_message_from_the_diff_has_a_type_where_the_repository_uses_them():
+    write = _FLOW["_message_from_diff"]
+    recent = ["feat(api): add a", "fix: mend b"]
+    assert write(_files(LANDED), "", recent).startswith("feat: add _Landed")
+    assert write(_files(_diff("README.md", "+## Install")), "", recent).startswith('docs: add "Install"')
+
+
+# ----------------------------
+# Which messages count
+# ----------------------------
+
+@pytest.mark.parametrize("text, attempts, failed", [
+    ("first", ["first"], ""),                       # a flow of the person's own, without the check
+    ('{"verdict": "ok"}', ["first"], ""),
+    ("second", ["first", "second"], ""),
+    ("Step 'commit' failed: no key", [], "Step 'commit' failed: no key"),
+    ("Step 'commit_again' failed: no key", ["first"], "Step 'commit_again' failed: no key"),
+    ("Step 'check_message' failed: a bug", ["first"], "Step 'check_message' failed: a bug"),
+    (json.dumps({"needed": False}), [], ""),        # an earlier commit's messages aren't this one's
+])
+def test_only_this_commits_messages_are_used(text, attempts, failed):
+    ctx = SimpleNamespace(outputs={"commit": "first", "check_message": '{"verdict": "ok"}', "commit_again": "second"})
+    assert _FLOW["_commit_attempts"](text, ctx, False) == (attempts, failed)
+
+
+def test_the_first_round_since_the_last_commit_says_what_the_change_is_for():
+    trace = [{"step": s, "output": o} for s, o in [
+        ("lead", "Added a"), ("merge", '{"verdict": "fix"}'), ("lead", "Added b"), ("merge", '{"verdict": "recheck"}'),
+        ("check", "x"), ("lead", "Fixed a finding")]]
+    assert _FLOW["_lead_rounds"](SimpleNamespace(trace=trace)) == ["Added b", "Fixed a finding"]

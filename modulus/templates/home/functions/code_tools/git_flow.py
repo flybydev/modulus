@@ -20,7 +20,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Annotated
 
-from code_tools import impact, rewind
+from code_tools import commit_message, impact, rewind
 from code_tools.state import (
     SENSITIVE,
     TEST_TIMEOUT,
@@ -1977,7 +1977,8 @@ def _flaky_note() -> str:
             f"{', '.join(flaky[:20])}{more}")
 
 
-COMMIT_DIFF_CHARS = 6000
+# What the commit agent sees of the diff (some 8,000 tokens): every changed file gets a share
+COMMIT_DIFF_CHARS = 24_000
 COMMIT_RULES_CHARS = 1500
 _UNUSABLE_SUBJECT_STARTS = ("#", "@", "-", "*", "`")
 # A subject's length limit: the usual one, or up to the second where the repository's own subjects run longer
@@ -1991,16 +1992,10 @@ _PREFIX_RULE = re.compile(r"conventional.commits?|\btype\(|\b(?:feat|fix|chore)(
 _PREFIX_BAN = re.compile(r"(?:\b(?:no|not|never|without|avoid)\b|n't\b)(?!\s+(?:longer|more)\s+than)[^.,;:!?]{0,60}?"
                          r"(?:conventional.commits?|\btype\(|\b(?:feat|fix|chore)(?:\([^)]*\))?:|\b(?:type|scope)\W+prefix)"
                          r"|(?:conventional.commits?|prefix(?:es)?)\s+(?:(?:are|is)\s+not|aren't|isn't)\b", re.IGNORECASE)
-# How an answer says what was done, as a commit's subject says it
-_IMPERATIVE = {
-    "added": "add", "allowed": "allow", "bumped": "bump", "changed": "change", "cleaned": "clean",
-    "converted": "convert", "corrected": "correct", "created": "create", "deleted": "delete", "disabled": "disable",
-    "documented": "document", "dropped": "drop", "enabled": "enable", "extended": "extend", "fixed": "fix",
-    "handled": "handle", "implemented": "implement", "improved": "improve", "introduced": "introduce", "kept": "keep",
-    "made": "make", "moved": "move", "prevented": "prevent", "refactored": "refactor", "removed": "remove",
-    "renamed": "rename", "replaced": "replace", "restored": "restore", "reworked": "rework", "rewrote": "rewrite",
-    "simplified": "simplify", "stopped": "stop", "switched": "switch", "updated": "update", "wrote": "write",
-}
+# "modulus/core: ", "net/http: ": a folder as the prefix, which some repositories use
+_FOLDER_PREFIX = re.compile(r"^[\w.-]+(?:/[\w.-]+)+:\s+(?=\S)")
+# A subject that says how many files changed, which older versions wrote
+_COUNTS_FILES = re.compile(r"^(?:Update|Change|Modify|Edit) .+ and \d+ (?:other|more) files?$", re.IGNORECASE)
 
 
 def _commit_rules(root: Path) -> str:
@@ -2048,7 +2043,8 @@ def _recent_subjects(count: int = 20) -> list[str]:
     code, out = _run(["git", "log", "--no-merges", f"-{count + 5}", "--format=%s"], 10)
     if code != 0:      # no commits yet
         return []
-    return [s for s in out.splitlines() if s.strip() and not s.startswith((LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE))][:count]
+    return [s for s in out.splitlines() if s.strip() and not _COUNTS_FILES.match(s)
+            and not s.startswith((LEFTOVER_MESSAGE, SNAPSHOT_MESSAGE))][:count]
 
 
 def _uses_prefixes(rules: str, recent: list[str]) -> bool:
@@ -2080,22 +2076,28 @@ def _cut_off_request(subject: str, request: str) -> bool:
     return len(start) >= 30 and asked.startswith(start) and bool(rest) and rest[0] not in ".!?;:,"
 
 
-def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None = None,
-                           request: str = "") -> tuple[str | None, str]:
+def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None = None, request: str = "",
+                           diff: str = "", last: bool = False) -> tuple[str | None, str]:
     """
     The commit agent's message ready to use, or None when it can't be, and what was wrong with it ("" for nothing).
-    A type(scope): prefix the repository doesn't use is taken off rather than losing the message.
+    What surrounds the message and a prefix the repository doesn't use are taken off rather than losing the message.
+    When the agent won't be asked again (`last`), a subject that's too long is cut where a clause ends, and sentences
+    with internal labels are left out. `diff` tells such a label from what the change is about.
     """
     recent = recent or []
-    cleaned = (raw or "").strip()
+    cleaned = commit_message.unwrap(raw or "")
     if not cleaned:
         return None, "it was empty"
     first, _, rest = cleaned.partition("\n")
     first, problem = first.strip(), ""
     prefix = _SUBJECT_PREFIX.match(first)
+    if not prefix and not any(_FOLDER_PREFIX.match(s) for s in recent):
+        prefix = _FOLDER_PREFIX.match(first)
+        if prefix and prefix.group(0).strip() in rules:
+            prefix = None
     if prefix and prefix.end() == len(first):
         return None, "its subject was only a prefix"
-    if prefix and not _uses_prefixes(rules, recent):
+    if prefix and (prefix.re is _FOLDER_PREFIX or not _uses_prefixes(rules, recent)):
         problem = f"the prefix \"{prefix.group(0).strip()}\" isn't used in this repository"
         first = first[prefix.end():]
         if re.match(r"[a-z]+(\s|$)", first) and 2 * sum(s[0].isupper() for s in recent) >= len(recent):
@@ -2103,54 +2105,139 @@ def _usable_commit_message(raw: str, rules: str = "", recent: list[str] | None =
     limit = _subject_limit(recent)
     if first.startswith(_UNUSABLE_SUBJECT_STARTS):
         return None, f"its first line starts with \"{first[0]}\", so it isn't a subject"
+    if _COUNTS_FILES.match(first):
+        return None, "its subject counts files instead of saying what changed"
+    message = f"{first}\n{rest}" if rest else first
+    if label := commit_message.find_label(message, diff):
+        # One in brackets or in front of the subject comes off. In the body it takes its sentence along, so the agent
+        # may write that again first
+        bare = commit_message.without_labels(message, diff)
+        if bare is None or not last and commit_message.find_label(rest, diff):
+            return None, f"it has the internal label \"{label}\", which says nothing to a reader of the history"
+        message = bare
+        first, _, rest = message.partition("\n")
     if len(first) > limit:
-        return None, f"its subject has {len(first)} characters, more than {limit}"
+        shorter = commit_message.shorten(first, limit) if last else None
+        if shorter is None:
+            return None, f"its subject has {len(first)} characters, more than {limit}"
+        first, message = shorter, f"{shorter}\n{rest}" if rest else shorter
     if first.endswith(("...", "…")) or _cut_off_request(first, request):
         return None, "its subject is cut off"
-    return f"{first}\n{rest}" if rest else first, problem
+    return message, problem
 
 
-def _subject_from_answer(answer: str, limit: int) -> str | None:
-    """What the answer's opening says was done ("Added a retry to fetch."), as a subject; None when it doesn't say."""
-    opening = re.split(r"\n\s*\n", (answer or "").strip())[0].replace("*", "").replace("`", "")
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+", opening):
-        said = re.match(r"(?:[-#>]+\s+)?(?:I(?:'ve| have)?\s+)?(\w+)\s+(?!(?:it|this|that|them|everything|both|all)\b)(\S.*)",
-                        sentence.strip(), re.IGNORECASE)
-        verb = _IMPERATIVE.get(said.group(1).lower()) if said else None
-        if said is None or verb is None:
+def _file_kind(name: str) -> str:
+    return "test" if is_test_file(name) else "doc" if is_doc_file(name) else "code"
+
+
+def _commit_files(staged: bool = False) -> tuple[list[commit_message.Changed], str]:
+    """
+    The files the next commit changes, and its diff: what's staged, or before that everything uncommitted, without the
+    new files a commit leaves out (see _held_back). While the origin branch is being merged in, they're compared with
+    that branch: its own commits aren't this change.
+    """
+    against = "MERGE_HEAD" if _run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], 10)[0] == 0 else "HEAD"
+    diff = _run(["git", "-c", "core.quotePath=false", "diff", "-M", "--no-ext-diff", "--no-color", "--src-prefix=a/",
+                 "--dst-prefix=b/", *(["--cached"] if staged else []), against], 60)[1]
+    files = commit_message.read_diff(diff, _file_kind)
+    if staged:
+        return files, diff
+    new = _run(["git", "ls-files", "-z", "--others", "--exclude-standard"], 30)[1].split("\0")
+    held = _held_back([rel for rel in new if rel])
+    for rel in new:
+        path = workspace() / rel
+        if not rel or rel in held or path.is_symlink() or not path.is_file():
             continue
-        rest = re.sub(r"\b(and|then) (\w+)\b", lambda m: f"{m[1]} {_IMPERATIVE.get(m[2].lower(), m[2])}", said.group(2))
-        subject = f"{verb.capitalize()} {rest}".rstrip(".!: ")
-        if len(subject) > limit:
-            # The first clause alone, when that says enough
-            subject = re.split(r"[,;:]\s|\s\(|\s(?:so|because|which)\s", subject)[0].rstrip()
-        if len(subject) <= limit and len(subject.split()) >= 2:
-            return subject
-    return None
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        files.append(commit_message.new_file(rel, text, _file_kind))
+        diff += f"\n{text}"
+    return commit_message.by_weight(files), diff
 
 
-def _subject_from_files(limit: int) -> str:
-    """A subject naming the staged files: code before tests and docs, the most changed first."""
-    size: dict[str, int] = {}
-    for row in _run(["git", "diff", "--cached", "--numstat", "--no-renames", "-z"], 30)[1].split("\0"):
-        added, _, more = row.partition("\t")
-        removed, _, name = more.partition("\t")
-        if name:
-            size[name] = sum(int(n) for n in (added, removed) if n.isdigit())
-    fields = _run(["git", "diff", "--cached", "--name-status", "--no-renames", "-z"], 30)[1].split("\0")
-    kinds = set(fields[0:-1:2])
-    verb = "Add" if kinds == {"A"} else "Remove" if kinds == {"D"} else "Update"
-    files = sorted(size, key=lambda f: (is_test_file(f) or is_doc_file(f), -size[f], f))
-    names = [Path(f).name for f in files]
-    if not files:
-        return "Update files"
-    if len(files) == 1:
-        choices = [f"{verb} {files[0]}", f"{verb} {names[0]}"]
-    elif len(files) == 2:
-        choices = [f"{verb} {names[0]} and {names[1]}"]
+def _message_from_diff(files: list[commit_message.Changed], rules: str, recent: list[str]) -> str:
+    """A commit message from the staged diff alone, with a type prefix where the repository uses them."""
+    if not _uses_prefixes(rules, recent):
+        return commit_message.describe(files, _subject_limit(recent))
+    kinds = {file.kind for file in files}
+    message = commit_message.describe(files, _subject_limit(recent) - len("chore: "))
+    kind = ("docs" if kinds == {"doc"} else "test" if kinds == {"test"} else
+            "feat" if message.startswith("Add ") else "chore")
+    after = [s[m.end():] for s in recent if (m := _SUBJECT_PREFIX.match(s))]
+    if 2 * sum(s[:1].islower() for s in after) >= len(after):
+        message = message[0].lower() + message[1:]
+    return f"{kind}: {message}"
+
+
+def _commit_attempts(text: str, ctx, quick: bool) -> tuple[list[str], str]:
+    """
+    What the commit agent wrote for this commit, its second try last, and how its step failed ("" when it didn't).
+    Only what this round of steps wrote: `text` is the output of the one that led here.
+    """
+    commit, check, again = (f"{name}{'_quick' if quick else ''}" for name in ("commit", "check_message", "commit_again"))
+    first, second = ctx.outputs.get(commit), ctx.outputs.get(again)
+    failed = re.match(r"Step '(\w+)' failed:", text or "")
+    if failed and failed[1] in (commit, check, again):
+        attempts = [] if failed[1] == commit else [first]
+    elif text and text == second:
+        attempts = [first, second]
+    elif text and text in (first, ctx.outputs.get(check)):
+        attempts = [first]
     else:
-        choices = [f"{verb} {names[0]} and {len(files) - 1} other files"]
-    return next((c for c in choices if len(c) <= limit), f"{verb} {len(files)} file{'s' if len(files) > 1 else ''}")
+        return [], ""
+    return [a for a in attempts if isinstance(a, str)], " ".join(text.split())[:200] if failed else ""
+
+
+def check_message(text: str, ctx) -> str:
+    """
+    Flow step: whether the commit agent's message can be used. JSON with "verdict" "ok", or "again" with what was wrong
+    and all the agent had, for its one more try. The run's history keeps both.
+    """
+    rules, recent = _commit_rules(workspace()), _recent_subjects()
+    message, wrong = _usable_commit_message(text, rules, recent, str(ctx.request or ""), _commit_files()[1])
+    if message is not None:
+        return json.dumps({"verdict": "ok", "note": wrong})
+    quick = "_quick" if ctx.step.endswith("_quick") else ""
+    try:
+        given = json.loads(ctx.outputs.get(f"prepare_commit{quick}") or "{}")
+    except ValueError:
+        given = {}
+    return json.dumps({"verdict": "again", "problem": wrong, "rejected_message": (text or "")[:2000], **given})
+
+
+def _choose_message(text: str, ctx, quick: bool, request: str, rejected: dict) -> tuple[str, str]:
+    """
+    The message for what's staged, and what the answer says about it ("" for nothing): the commit agent's second try,
+    else its first, repaired where that's enough, else one written from the diff. Fills in `rejected` (see _merge).
+    """
+    rules, recent = _commit_rules(workspace()), _recent_subjects()
+    files, diff = _commit_files(staged=True)
+    attempts, failed = _commit_attempts(text, ctx, quick) if ctx is not None else ([], "")
+    message, note, reasons = None, "", []
+    for attempt in reversed(attempts):
+        message, note = _usable_commit_message(attempt, rules, recent, request, diff, last=True)
+        if message is not None:
+            break
+        reasons.insert(0, note)
+    # As first written, before any repair: the history says what was wrong even when the message could be used after all
+    refused = [{"message": attempt[:2000], "why": why} for attempt in attempts for usable, why in
+               [_usable_commit_message(attempt, rules, recent, request, diff)] if usable is None]
+    if failed:
+        refused.append({"message": "", "why": failed})
+        reasons.append(failed)
+    from_diff = message is None
+    if message is None:
+        message = _message_from_diff(files, rules, recent)
+    if refused:
+        rejected.update(rejected=refused, used=message.partition("\n")[0],
+                        written_by="the diff" if from_diff else "the commit agent")
+    if from_diff:
+        why = "; then ".join(dict.fromkeys(reasons))
+        return message, (f"Commit message: the commit agent's was rejected ({why}), so this one is written from the "
+                         f"change.") if why else ""
+    return message, f"Commit message: {note}, so it was taken off." if note else ""
 
 
 def _coauthor_trailer_args(message: str) -> list[str]:
@@ -2186,36 +2273,23 @@ def prepare_commit(text: str, ctx) -> str:
     root = workspace()
     request = (getattr(ctx, "request", "") if ctx is not None else "").strip()
     if ctx is not None and ctx.step == "prepare_commit_quick":
-        answer = ctx.outputs.get("quick") or ""
+        said = [ctx.outputs.get("quick") or ""]
     elif ctx is not None:
-        answer = ctx.outputs.get("lead") or ctx.outputs.get("quick") or ""
+        said = _lead_rounds(ctx) or [ctx.outputs.get("lead") or ctx.outputs.get("quick") or ""]
     else:
-        answer = ""
+        said = [""]
 
-    stat = _run(["git", "diff", "HEAD", "--stat"], 30)[1].strip()
-    diff = _run(["git", "diff", "HEAD"], 30)[1].strip()
-    untracked = _untracked()
-    parts: list[str] = []
-    if diff:
-        parts.append(diff)
-    for rel in untracked[:20]:
-        path = root / rel
-        if path.is_file():
-            try:
-                body = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            parts.append(f"+++ new file: {rel}\n{body[:1500]}")
-    clipped_diff = _clip_middle("\n\n".join(parts), COMMIT_DIFF_CHARS) if parts else ""
+    files, _ = _commit_files()
     rules, recent = _commit_rules(root), _recent_subjects()
 
     payload: dict[str, object] = {
         "needed": True,
         "request": request[:2000],
-        "summary": answer[:2000],
-        "stat": stat,
-        "new_files": untracked[:50],
-        "diff": clipped_diff,
+        # The first round says what the change is for; a later one, only what the tests or the reviewer had it fix
+        "summary": said[0][:2000],
+        **({"last_round": said[-1][:1000]} if len(said) > 1 else {}),
+        "stat": commit_message.stat(files),
+        "diff": commit_message.digest(files, COMMIT_DIFF_CHARS),
         "recent_subjects": recent,
         "subject_limit": _subject_limit(recent),
         "type_prefixes": _uses_prefixes(rules, recent),
@@ -2223,6 +2297,18 @@ def prepare_commit(text: str, ctx) -> str:
     if rules:
         payload["commit_rules"] = rules
     return json.dumps(payload)
+
+
+def _lead_rounds(ctx) -> list[str]:
+    """What the lead said at the end of each of its rounds on the work that isn't committed yet, the first round first."""
+    rounds: list[str] = []
+    for entry in getattr(ctx, "trace", None) or []:
+        output = entry.get("output")
+        if entry.get("step") == "lead" and isinstance(output, str) and output.strip():
+            rounds.append(output)
+        elif entry.get("step") in ("merge", "merge_quick") and '"verdict": "recheck"' not in str(output)[:40]:
+            rounds = []         # what came before is in a commit
+    return rounds
 
 
 def _unfold_leftovers(base: str) -> int:
@@ -2284,21 +2370,26 @@ def _tell_merge(ctx, facts: dict | None) -> None:
 def merge(text: str, ctx) -> str:
     """
     Flow step: merge the request's change (see _merge), and name in the answer the files it changed outside the
-    workspace, with their backups: no branch, diff or merge has those.
+    workspace, with their backups: no branch, diff or merge has those. When the commit agent's message was rejected,
+    "commit_message" in the JSON says why, so the run's history has it.
     """
+    rejected: dict = {}
     with _merge_in_time(ctx):
-        result = _merge(text, ctx)
-    _tell_merge(ctx, json.loads(result).get("merge"))
+        result = _merge(text, ctx, rejected)
+    data = json.loads(result)
+    _tell_merge(ctx, data.get("merge"))
+    if rejected:
+        data["commit_message"] = rejected
+        result = json.dumps(data)
     note = rewind.outside_note()
     if not note:
         return result
-    data = json.loads(result)
     if data["verdict"] not in ("fix", "recheck"):    # those come back here
         data["answer"] = "\n\n".join(part for part in (data["answer"], note) if part)
     return json.dumps(data)
 
 
-def _merge(text: str, ctx) -> str:
+def _merge(text: str, ctx, rejected: dict | None = None) -> str:
     """
     Flow step: commit uncommitted work in the isolated worktree and merge the flow branch into the
     origin branch. Returns JSON with "verdict" ("merged", "nothing", "recheck", or "fix") and "answer".
@@ -2306,19 +2397,18 @@ def _merge(text: str, ctx) -> str:
     that reports to a coordinator it's "queued": the merge goes on after the request (see _queue_merge).
     When the request ends here, "merge" holds what became of its work: `merged`, and the `commit` and `branch` it's on,
     or `why_not_merged` and the `branch` or folder (`worktree`) that has it, if any.
+    `rejected` is filled in when a message of the commit agent's was: each one with why, and the subject used instead.
     """
     from modulus.core.resources.agent import ORIGIN_BASE, ORIGIN_BRANCH, ORIGIN_WORKSPACE
 
     _watch_step(ctx)
-    if ctx is not None and ctx.step == "merge_quick":
+    quick = getattr(ctx, "step", "") == "merge_quick"
+    if ctx is not None and quick:
         answer = ctx.outputs.get("quick") or ""
-        commit_step = "commit_quick"
     elif ctx is not None:
         answer = ctx.outputs.get("lead") or ctx.outputs.get("quick") or ""
-        commit_step = "commit"
     else:
         answer = text or ""
-        commit_step = "commit"
     if _known():
         answer += "\n\nLeft failing as known issues, as you chose:\n" + "\n".join(f"- {name}" for name in sorted(_known()))
 
@@ -2368,16 +2458,7 @@ def _merge(text: str, ctx) -> str:
     held: dict[str, str] = {}
     caches: list[str] = []
     staged = False
-    message: str | None = None
-    wrong = ""          # what was wrong with the commit agent's message
-    recent = _recent_subjects()
     if status:
-        if ctx is not None and (text or "").startswith(f"Step '{commit_step}' failed:"):
-            wrong = " ".join(text.split())[:200]
-        elif ctx is not None:
-            candidate = ctx.outputs.get(commit_step)
-            if isinstance(candidate, str) and candidate == text:
-                message, wrong = _usable_commit_message(candidate, _commit_rules(root), recent, request)
         caches, held = _gate_new_files()
         _run(["git", "add", "-A"], 60)
         if caches or held:
@@ -2400,14 +2481,7 @@ def _merge(text: str, ctx) -> str:
             identity += ["-c", "user.name=modulus"]
         if _run(["git", "config", "user.email"], 10)[0] != 0:
             identity += ["-c", "user.email=modulus@localhost"]
-        if message is None:
-            limit = _subject_limit(recent)
-            subject = _subject_from_answer(answer, limit) or _subject_from_files(limit)
-            message = f"{subject}\n\n{answer}" if answer else subject
-            if wrong:
-                wrong = f"Commit message: the commit agent's was rejected ({wrong}), so this one is written from the change."
-        elif wrong:
-            wrong = f"Commit message: {wrong}, so it was taken off."
+        message, wrong = _choose_message(text, ctx, quick, request, rejected if rejected is not None else {})
         trailer_args = _coauthor_trailer_args(message)
         code, out = _run(["git", *identity, "commit", *trailer_args, "-m", message], 60)
         if code != 0:

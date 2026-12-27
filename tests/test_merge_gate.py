@@ -148,11 +148,11 @@ LONG_REQUEST = ("@task Next task, as 0.47.3: under the claude_code provider, the
                 "model call once a request passes compact_at")
 
 
-def _merge_with_message(script, message, answer="Added twenty numbered functions.\n\nEach returns its number.",
+def _merge_with_message(script, *messages, answer="Added twenty numbered functions.\n\nEach returns its number.",
                         request=LONG_REQUEST):
     return script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), answer],
                   code_review=['{"verdict": "approved", "problems": [], "checked": "the diff and its tests"}'],
-                  code_commit=[message]).run(request, session_id="s").output
+                  code_commit=messages).run(request, session_id="s").output
 
 
 @pytest.mark.parametrize("message, why", [
@@ -162,18 +162,76 @@ def _merge_with_message(script, message, answer="Added twenty numbered functions
     ("Next task, as 0.47.3: under the claude_code provider, the agent loop'...", "cut off"),
     ("Next task, as 0.47.3: under the claude_code provider, the agent", "cut off"),
 ])
-def test_an_unusable_commit_message_is_replaced_by_one_from_the_change_and_says_why(gated, repo, message, why):
-    script, _ = gated
-    output = _merge_with_message(script, message)
-    assert _git(repo, "log", "-1", "--format=%s") == "Add twenty numbered functions"
+def test_a_commit_message_unusable_twice_is_replaced_by_one_from_the_diff_and_says_why(gated, repo, message, why):
+    script, agents = gated
+    output = _merge_with_message(script, message, message, "Never asked a third time")
+    assert _git(repo, "log", "-1", "--format=%s") == "Add f0, f1 and f2 to more.py"
+    # The body is about the diff: nothing of what the lead said in the chat
+    body = _git(repo, "log", "-1", "--format=%b")
+    assert "pkg/more.py: new; adds f0, f1" in body and "Each returns its number" not in body
     assert "Commit message: the commit agent's was rejected" in output and why in output
+    assert len(agents["code_commit"].llm.messages) == 2
 
 
-@pytest.mark.parametrize("answer", ["All of it is done, and the tests pass.", "Fixed it.", "Added " + "very " * 30 + "much"])
-def test_an_answer_that_does_not_say_what_was_done_leaves_the_subject_to_the_files(gated, repo, answer):
+def test_a_rejected_commit_message_goes_back_once_with_what_was_wrong(gated, repo):
+    script, agents = gated
+    long = "Add " + "many " * 30 + "functions"
+    output = _merge_with_message(script, long, "Add twenty numbered functions\n\nEach returns its number.")
+    assert _git(repo, "log", "-1", "--format=%s") == "Add twenty numbered functions"
+    assert "Commit message:" not in output
+    again = agents["code_commit"].llm.messages[1][-1].content
+    # All it had the first time, with the message and its problem
+    assert "characters, more than 72" in again and long in again and "pkg/more.py (new file" in again
+
+
+@pytest.mark.parametrize("route, merge_step", [("task", "merge"), ("quick", "merge_quick")])
+def test_the_run_keeps_a_rejected_commit_message_and_why(gated, repo, route, merge_step):
     script, _ = gated
-    _merge_with_message(script, "# no", answer=answer)
-    assert _git(repo, "log", "-1", "--format=%s") == "Add pkg/more.py"
+    long = "Add " + "many " * 30 + "functions"
+    lead = {"task": "code", "quick": "code_quick"}[route]
+    result = script(**{lead: [tool_call("write_file", path="pkg/more.py", content="def g():\n    return 2\n"), "Added g"]},
+                    code_commit=[long, "Add g, which returns 2"]).run(f"@{route} add g", session_id="s")
+    merged = next(json.loads(s["output"]) for s in result.trace if s["step"] == merge_step)
+    assert merged["commit_message"] == {
+        "rejected": [{"message": long, "why": f"its subject has {len(long)} characters, more than 72"}],
+        "used": "Add g, which returns 2", "written_by": "the commit agent"}
+    assert _git(repo, "log", "-1", "--format=%s") == "Add g, which returns 2"
+
+
+def test_a_long_subject_is_cut_at_a_clause_when_the_second_try_fails(gated, repo):
+    script, _ = gated
+
+    def broken():
+        raise ValueError("no such model")
+    first = "Make a merge conflict with main go back to the lead as a conflict, not as PERSON_SIDE"
+    _merge_with_message(script, first, broken)
+    assert _git(repo, "log", "-1", "--format=%s") == "Make a merge conflict with main go back to the lead as a conflict"
+
+
+def test_after_a_review_the_commit_agent_gets_the_whole_change_and_what_it_was_for(gated, repo):
+    script, agents = gated
+    revise = ('{"verdict": "revise", "problems": [{"where": "pkg/more.py:2", "problem": "f0 must return 100", '
+              '"fix": "return 100"}], "checked": "the diff"}')
+    script(code=[tool_call("write_file", path="pkg/more.py", content=BIG), "Added twenty functions for the menu",
+                 tool_call("edit_file", path="pkg/more.py", old="return 0\n", new="return 100\n"), "Fixed the finding"],
+           code_review=[revise, APPROVED], code_commit=["Add twenty functions"]).run("@task add them", session_id="s")
+    content = agents["code_commit"].llm.messages[0][-1].content
+    sent, _ = json.JSONDecoder().raw_decode(content, content.index('{"needed"'))
+    assert sent["summary"] == "Added twenty functions for the menu" and sent["last_round"] == "Fixed the finding"
+    assert "+def f0" in sent["diff"] and "+def f19" in sent["diff"] and "return 100" in sent["diff"]
+
+
+def test_files_left_out_of_the_commit_are_not_shown_to_the_commit_agent(gated, repo):
+    script, agents = gated
+
+    def write():
+        _write_in_worktree({"pkg/more.py": "def g():\n    return 2\n", "with space é.py": "x = 1\n",
+                            ".env": "TOKEN=hunter2\n", "keys.txt": "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n"})
+        return "Added g"
+    script(code=[write], code_commit=["Add g"]).run("@task add g", session_id="s")
+    sent = str(agents["code_commit"].llm.messages[0])
+    assert "pkg/more.py (new file" in sent and "with space" in sent
+    assert "hunter2" not in sent and "OPENSSH" not in sent and "keys.txt" not in sent
 
 
 def test_a_failed_commit_step_is_said_and_the_message_comes_from_the_change(gated, repo):
@@ -182,7 +240,7 @@ def test_a_failed_commit_step_is_said_and_the_message_comes_from_the_change(gate
     def broken():
         raise ValueError("no such model")
     output = _merge_with_message(script, broken)
-    assert _git(repo, "log", "-1", "--format=%s") == "Add twenty numbered functions"
+    assert _git(repo, "log", "-1", "--format=%s") == "Add f0, f1 and f2 to more.py"
     assert "was rejected" in output and "no such model" in output
 
 

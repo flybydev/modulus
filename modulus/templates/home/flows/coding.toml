@@ -87,6 +87,21 @@ next = [
 
 [node.commit_quick]
 agent = "code_commit"
+next = ["check_message_quick"]
+on_error = "merge_quick"
+
+# As check_message below
+[node.check_message_quick]
+type = "function"
+function = "functions/code.check_message"
+next = [
+    { to = "commit_again_quick", if = { json = "verdict", value = "again" } },
+    { to = "merge_quick", else = true },
+]
+on_error = "merge_quick"
+
+[node.commit_again_quick]
+agent = "code_commit"
 next = ["merge_quick"]
 on_error = "merge_quick"
 
@@ -151,6 +166,22 @@ next = [
 ]
 
 [node.commit]
+agent = "code_commit"
+next = ["check_message"]
+on_error = "merge"
+
+# A message that can't be used (its subject is too long, say) goes back to the commit agent once, with what was wrong.
+# When that doesn't help, the merge shortens it, or writes one from the diff
+[node.check_message]
+type = "function"
+function = "functions/code.check_message"
+next = [
+    { to = "commit_again", if = { json = "verdict", value = "again" } },
+    { to = "merge", else = true },
+]
+on_error = "merge"
+
+[node.commit_again]
 agent = "code_commit"
 next = ["merge"]
 on_error = "merge"
