@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import errno
+import hashlib
 import json
 import os
 import queue
@@ -248,7 +249,10 @@ class SessionBusServer:
         self._dir = live_dir(home)
         default_sock = self._dir / f"{session_id}.sock"
         self._use_short_dir = len(str(default_sock).encode("utf-8")) > _MAX_UNIX_PATH_BYTES
-        self.socket_path = (_short_socket_dir() / f"{session_id}.sock") if self._use_short_dir else default_sock
+        # Every home's sockets share the short folder, so the name says which home: a session with the same id in another
+        # one would replace this socket, and remove it when it ends
+        home_key = hashlib.sha256(os.fsencode(self._dir.absolute())).hexdigest()[:8]
+        self.socket_path = (_short_socket_dir() / f"{session_id}-{home_key}.sock") if self._use_short_dir else default_sock
         self.registry_path = self._dir / f"{session_id}.json"
         self.max_bytes = max_bytes
         self.started_at = time.time()

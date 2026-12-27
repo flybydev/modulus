@@ -490,6 +490,26 @@ def test_long_home_path_falls_back_to_short_socket_dir(tmp_path):
     assert not server.registry_path.exists()
 
 
+def test_sessions_with_the_same_id_in_two_long_homes_keep_their_own_sockets(tmp_path):
+    """Both sockets go in /tmp/modulus-<uid>/, where one session must not replace the other's or take it along."""
+    sid = f"twohomes-{uuid.uuid4().hex[:12]}"
+    homes = [tmp_path / name / ("a" * 90) for name in ("one", "two")]
+    first, second = (SessionBusServer(session_id=sid, deployment="code", folder="/", home=home,
+                                      on_message=lambda *_, task=task: task) for task, home in enumerate(homes, 1))
+    first.start()
+    try:
+        second.start()
+        try:
+            assert send_session_message(sid, "hi", home=homes[0]) == {"ok": True, "task": 1}
+            assert send_session_message(sid, "hi", home=homes[1]) == {"ok": True, "task": 2}
+        finally:
+            second.stop()
+        assert [s["session_id"] for s in list_live_sessions(home=homes[0])] == [sid]
+        assert list_live_sessions(home=homes[1]) == []
+    finally:
+        first.stop()
+
+
 def test_start_session_bus_prints_warning_on_oserror(short_home, monkeypatch):
     """If SessionBusServer.start() fails with OSError, _start_session_bus prints a warning."""
     monkeypatch.setenv("MODULUS_HOME", str(short_home))
