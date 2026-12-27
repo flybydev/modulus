@@ -315,6 +315,7 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 | `CLAUDE_LISTEN` | `off` to stop chats listening for messages from Claude Code sessions on this machine (default `on`; experimental). |
 | `MERGE_APPROVAL` | `ask` to see each change (its files and line counts) and approve it before it merges into your branch: `merge`, `keep it on its branch`, or say what to change. With no one to ask, the change stays on its branch. Default `off`. |
 | `COMMIT_COAUTHOR` | The co-author added to its commits (default `Modulus <modulus@flybyrobotics.com>`; `""` for none). |
+| `COORDINATOR_EDITS` | What the coordinator of a big job may change in the repository itself (default `docs, version, notes`; `""` for nothing). See [The coordinator](modulus.md#the-coordinator). |
 
 `CODE_WORKSPACE` in the environment points it at a folder other than the one you're in.
 

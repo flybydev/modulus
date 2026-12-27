@@ -94,6 +94,10 @@ EFFORT_QUICK = "@var:EFFORT_CHEAP"
 # The co-author the code agent adds to its commits (a Co-authored-by trailer), as "Name <email>"; "" for none.
 # You stay the author and the committer
 # COMMIT_COAUTHOR = "Modulus <modulus@flybyrobotics.com>"
+# What the coordinator of a big job may change in the repository itself, without a worker, each edit committed at once:
+# "docs" (documentation, not what instructs agents), "version" (the version in pyproject.toml, package.json or
+# Cargo.toml) and "notes" (Markdown files git ignores). "" for nothing
+# COORDINATOR_EDITS = "docs, version, notes"
 # Whether the code agent may read web pages: "ask" (once per site), "allow" or "off"
 # WEB_FETCH = "ask"
 # Changes of at least this many lines are read by the reviewer agent before the code agent reports them ("0": never)

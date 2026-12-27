@@ -11,8 +11,8 @@ What the job is goes in the system prompt (`job_environment`), because it stays 
 and the provider's prompt cache keeps working. The plan and the decisions change, so they go with each message
 (`job_now`).
 
-Also here: the coordinator's own file tools, which write only to its session folder. It works in the checkout that its
-workers' merges land in, and an uncommitted change there gets in their way.
+Also here: the coordinator's own file tools, which write to its session folder and make the minor edits minor_edits.py
+allows. It works in the checkout that its workers' merges land in, and an uncommitted change there gets in their way.
 """
 
 import json
@@ -23,8 +23,8 @@ import time
 from pathlib import Path
 from typing import Annotated, Any
 
-from code_tools import files, meta
-from code_tools.state import _clip_middle, in_session_folder, save_todos, session_folder, workspace
+from code_tools import files, meta, minor_edits
+from code_tools.state import _clip_middle, in_session_folder, save_todos, workspace
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function
 
@@ -231,29 +231,41 @@ def job_now() -> str:
     return "\n\n".join(part for part in parts if part)
 
 
-def _own(path: str) -> None:
-    """Raise unless a path is in the coordinator's session folder."""
-    if in_session_folder((workspace() / os.path.expanduser(path)).resolve()):
-        return
-    folder = session_folder()
-    where = f"your session folder ({folder})" if folder is not None else "a session folder, which only a chat has"
-    raise ValueError(f"{path} isn't yours to change: you write only in {where}. Your workers' merges land in this checkout, "
-                     "and an uncommitted change here gets in their way. Give the change to a worker")
+def _own(path: str) -> bool:
+    """Whether a path is in the coordinator's session folder."""
+    return in_session_folder((workspace() / os.path.expanduser(path)).resolve())
 
 
-@function("Create a file in your session folder, or replace all of an existing one (read it first): briefs, notes, a log. "
-          "Changes to the repository go to a worker.")
-def write_own_file(path: Annotated[str, "File in your session folder, as an absolute path"],
-                   content: Annotated[str, "The file's complete contents"]) -> str:
-    _own(path)
-    return files.write_file(path, content)
+OWN_FILE = "File in your session folder, as an absolute path, or one in the workspace that takes a minor edit"
+SUBJECT = ("For a file in git: the commit's subject, which says what changed, in the repository's style. The edit is "
+           "committed at once")
+MINOR = (f"In the repository it makes minor edits only: documentation, the project's version, and Markdown notes git "
+         f"ignores, at most {minor_edits.MAX_LINES} lines of a file in git, committed at once with commit_subject. Any "
+         f"other change goes to a worker.")
+
+
+@function("Create a file in your session folder (briefs, notes, a log), or replace all of an existing one (read it first). "
+          + MINOR)
+def write_own_file(path: Annotated[str, OWN_FILE],
+                   content: Annotated[str, "The file's complete contents"],
+                   commit_subject: Annotated[str, SUBJECT] = "") -> str:
+    if _own(path):
+        return files.write_file(path, content)
+    return minor_edits.make(path, commit_subject, lambda _before: content, lambda: files.write_file(path, content))
 
 
 @function("Change part of a file in your session folder: replace the exact text `old` with `new`. `old` must appear exactly "
-          "once, unless replace_all is true. Changes to the repository go to a worker.")
-def edit_own_file(path: Annotated[str, "File in your session folder, as an absolute path"],
+          "once, unless replace_all is true. " + MINOR)
+def edit_own_file(path: Annotated[str, OWN_FILE],
                   old: Annotated[str, "Exact text to replace, copied from the file"],
                   new: Annotated[str, "Text to put in its place (can be empty to delete)"],
-                  replace_all: Annotated[bool, "Replace every occurrence instead of exactly one"] = False) -> str:
-    _own(path)
-    return files.edit_file(path, old, new, replace_all)
+                  replace_all: Annotated[bool, "Replace every occurrence instead of exactly one"] = False,
+                  commit_subject: Annotated[str, SUBJECT] = "") -> str:
+    if _own(path):
+        return files.edit_file(path, old, new, replace_all)
+
+    def updated(before: str | None) -> str:
+        if before is None:
+            raise ValueError(f"{path} doesn't exist: create it with write_file")
+        return files._replace(before, path, old, new, replace_all)[0]
+    return minor_edits.make(path, commit_subject, updated, lambda: files.edit_file(path, old, new, replace_all))

@@ -246,7 +246,7 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
     import re
     import tomllib
 
-    from code_tools import git_flow
+    from code_tools import git_flow, minor_edits
 
     from modulus.core.resources.notify import parse_enabled, parse_max_per_hour
     monkeypatch.chdir(tmp_path)
@@ -260,6 +260,7 @@ def test_the_home_templates_commented_out_defaults_are_the_ones_the_code_uses(tm
             "UNATTENDED_APPROVAL_POLICY": permissions._unattended_approval_policy(),
             "SANDBOX": "on" if state.sandbox_on() else "off",
             "COMMIT_COAUTHOR": state.COMMIT_COAUTHOR,
+            "COORDINATOR_EDITS": ", ".join(minor_edits.allowed_kinds()),
             "NOTIFY_PERSON": "on" if parse_enabled(None) else "off",
             "NOTIFY_PERSON_MAX_PER_HOUR": str(parse_max_per_hour(None))}
     # The others are read where they're used, as _var("NAME") or <default>

@@ -78,7 +78,8 @@ function = "functions/code.list_files"
 type = "function"
 function = "functions/code.search"
 
-# Only in its session folder: its workers' merges land in the checkout it works in
+# In its session folder, and minor edits to the repository (COORDINATOR_EDITS in modulus.toml), which are committed at
+# once: its workers' merges land in the checkout it works in
 [tool.edit_file]
 type = "function"
 function = "functions/code.edit_own_file"

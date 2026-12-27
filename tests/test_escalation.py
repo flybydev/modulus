@@ -730,7 +730,7 @@ def test_two_parts_in_the_same_file_go_to_one_helper_that_leaves_the_checkout_al
     assert after == before and not (repo / "pkg/more.py").exists()
 
 
-def test_the_coordinator_writes_only_in_its_session_folder(working_flow, repo, tmp_path, monkeypatch):
+def test_the_coordinator_writes_in_its_session_folder_and_never_code(working_flow, repo, tmp_path, monkeypatch):
     from modulus.core.session_bus import with_session_context
 
     script, agents = working_flow
@@ -738,7 +738,7 @@ def test_the_coordinator_writes_only_in_its_session_folder(working_flow, repo, t
     brief = tmp_path / "home/.modulus/session-files/s/brief.md"
     source = (repo / "pkg/calc.py").read_text()
     flow = script(modulus=_escalated("Two parts"), coordinator=[
-        tool_call("write_file", path="NOTES.md", content="x"),
+        tool_call("write_file", path="pkg/more.py", content="x = 1\n", commit_subject="Add more"),
         tool_call("edit_file", path="pkg/calc.py", old=source, new=""),
         tool_call("write_file", path=str(brief), content="The brief\n"),
         tool_call("edit_file", path=str(brief), old="The", new="A"), "Done"])
@@ -747,7 +747,7 @@ def test_the_coordinator_writes_only_in_its_session_folder(working_flow, repo, t
     results = [sent[-1].tool_results[0] for sent in agents["coordinator"].llm.messages[1:]]
     assert [r.is_error for r in results] == [True, True, False, False]
     assert "Give the change to a worker" in results[0].content
-    assert not (repo / "NOTES.md").exists() and (repo / "pkg/calc.py").read_text() == source
+    assert not (repo / "pkg/more.py").exists() and (repo / "pkg/calc.py").read_text() == source
     assert brief.read_text() == "A brief\n"
 
 

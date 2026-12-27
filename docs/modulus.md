@@ -54,7 +54,17 @@ The coordinator plans a big job, hands out its parts, follows them and checks th
 - **A worker session**, with its own review and merge, for a part that is large and independent of the others.
 - **A subagent** for work inside one change and for anything read-only. Parts that touch the same files go to one worker, which uses helpers of its own, so there is one merge instead of several.
 
-It doesn't change your repository itself, because its workers' merges land in the checkout it works in. Its file tools write only in its session folder, where it keeps briefs and notes, and what its own `delegate` helper changes comes back to it as a patch that isn't applied. A command it runs could still change files, and asks you like any other.
+It never changes code itself. Its file tools write in its session folder, where it keeps briefs and notes, and what its own `delegate` helper changes comes back to it as a patch that isn't applied. A command it runs could still change files, and asks you like any other.
+
+**Minor edits** to the repository it makes without a worker, and says so in its report:
+
+- **Documentation** (`docs`): Markdown files, text files in a `docs` folder, and changelogs. Not files that instruct agents: `AGENTS.md`, `CLAUDE.md`, `SKILL.md`, and anything in a skills or prompts folder, or outside `docs` in an agents or commands folder.
+- **The project's version** (`version`): the version in `pyproject.toml`, `package.json` or `Cargo.toml`. An edit that changes anything else in the file is refused. No tests run for it, because it changes no code.
+- **Notes git ignores** (`notes`): Markdown files in the workspace, such as a roadmap you keep out of the repository. They're edited in place, and the file as it was is kept in `~/.modulus/.modulus/backups/`.
+
+Source, tests, configuration, hidden files and folders, files that may hold secrets, and anything outside the workspace are never among them, also not through a link. `COORDINATOR_EDITS` in `modulus.toml` sets which kinds it may make: `"notes"` allows only notes, and `""` none.
+
+Its workers' merges land in the checkout it works in, where an uncommitted change would get in their way. So an edit to a file in git changes at most 20 lines and is committed at once, on the branch you're on: that file alone, with the co-author trailer. What you have staged or changed elsewhere stays as it is. If the commit fails, for example in a commit hook, or a hook adds other files to it, the file is put back. The edit is refused, with nothing changed, while a merge into the repository is queued or running, when the file has uncommitted changes, and in the middle of a merge or rebase. `/undo` puts the file back as an uncommitted change, and leaves the commit in the history. Tags and pushes still need your go-ahead.
 
 **The job stays in its view**, however many reports come in: your request in your own words, the task as it was handed over, its plan, and the decisions it recorded. They're kept for each conversation in `.modulus/jobs/` in the home project, so they're still there after a restart or `--continue`. Very long ones are shortened in what it's sent. A request escalated before every part of the plan is done is added to the job, and one after that starts a new job. A message that goes straight to the coordinator is always added. When you change to another job midway, the coordinator drops the old one.
 
