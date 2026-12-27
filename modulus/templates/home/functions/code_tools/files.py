@@ -126,11 +126,14 @@ def _walked(folder: Path) -> bool:
     return _outside(folder) or (folder != root and folder.is_dir() and git_ignores(folder, root))
 
 
-def _files_under(base: Path) -> list[Path]:
-    """The files under a folder git doesn't list: no hidden, dependency or cache folders, no links out of it."""
+def _files_under(base: Path, everything: bool = False) -> list[Path]:
+    """
+    The files under a folder git doesn't list, no links out of it. Hidden, dependency and cache folders are left out,
+    unless `everything` in it is wanted.
+    """
     found: list[Path] = []
     for current, dirs, files in os.walk(base):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
+        dirs[:] = sorted(d for d in dirs if everything or (d not in SKIP_DIRS and not d.startswith(".")))
         for name in sorted(files):
             file = Path(current) / name
             if file.is_file() and base in file.resolve().parents:
@@ -186,6 +189,9 @@ def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|cla
            context: Annotated[int, "Lines to show before and after each match (content mode)"] = 0,
            output_mode: Annotated[Literal["content", "files", "count"], "What to return for each match"] = "content") -> str:
     re.compile(pattern)   # a bad pattern fails here, with Python's message
+    if ".." in glob.split("/"):
+        # git would follow it out of `path`, which is all that was asked about
+        raise ValueError("a glob can't lead out of the folder that's searched: name the other folder as `path`")
     target = reach(path, "read")
     outside = _outside(target)
     named = _may_hold_secrets(target)
@@ -243,8 +249,8 @@ def _python_search(pattern: str, target: Path, glob: str, ignore_case: bool, sec
     regex = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
     if target.is_file():
         files = [target]
-    elif _walked(target):
-        files = [f for f in _files_under(target) if f.stat().st_size <= MAX_SEARCHED_BYTES]
+    elif secrets or _walked(target):
+        files = [f for f in _files_under(target, everything=secrets) if f.stat().st_size <= MAX_SEARCHED_BYTES]
     else:
         files = [workspace() / f for f in _files() if (workspace() / f).is_relative_to(target)]
     if not secrets and not target.is_file():

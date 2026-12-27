@@ -405,7 +405,8 @@ def test_with_no_one_to_ask_the_message_says_why_and_what_would_allow_it(repo, m
     assert 'CODE_APPROVALS = "auto"' in (shell._approve("git push origin main") or "")
 
 
-def test_an_unattended_turn_keeps_to_its_own_policy_in_auto(repo, classifier):
+def test_an_unattended_turn_keeps_to_its_own_policy_in_auto(repo, monkeypatch, classifier):
+    monkeypatch.setenv("UNATTENDED_APPROVAL_POLICY", "deny")
     model, reported = classifier(says("allow")), []
     with unattended(reported.append):
         assert 'UNATTENDED_APPROVAL_POLICY = "classifier"' in (shell._approve(ORDINARY) or "")

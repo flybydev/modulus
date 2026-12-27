@@ -559,6 +559,8 @@ class TaskRunnerMixin(ChatHost):
                     saved_questions[tid] = [str(q) for q in item["questions"]]
                 if isinstance(item.get("auto_limits"), dict):
                     saved_auto_limits[tid] = item["auto_limits"]
+                said = item.get("said")
+                said = [s for s in said if isinstance(s, str)] if isinstance(said, list) else []
                 with self._input_lock:
                     self.tasks.next_id = max(self.tasks.next_id, tid + 1)
                     existing = self.tasks.tasks.get(tid)
@@ -573,6 +575,7 @@ class TaskRunnerMixin(ChatHost):
                         if saved_requests and not existing.requests:
                             existing.requests = saved_requests
                         existing.scope = from_dict(item.get("scope"))
+                        existing.said = said
                     else:
                         self.tasks.tasks[tid] = Task(
                             id=tid,
@@ -583,6 +586,7 @@ class TaskRunnerMixin(ChatHost):
                             started_prompt=started_prompt,
                             requests=saved_requests,
                             scope=from_dict(item.get("scope")),
+                            said=said,
                         )
 
         # 2. Scan run_store for records belonging to this session or its -pN tasks
@@ -703,7 +707,7 @@ class TaskRunnerMixin(ChatHost):
                     def _invoke() -> None:
                         with (asking(p_ask), steering(p_drain, p_task.steer_now), with_inbox(p_inbox),
                               with_spawner(p_spawner), with_session_context(self.session_id, p_task.id, ws),
-                              with_scope(p_task.scope)):
+                              with_scope(p_task.scope, p_task.said)):
                             deployment.resume(rec_id, self._noting_merge(p_task, p_act.on_event), p_event)
 
                     try:

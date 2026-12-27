@@ -94,6 +94,7 @@ class CommandsMixin(ChatHost):
                     tasks_to_clear = [target]
                 for t in tasks_to_clear:
                     t.last_done = t.scope = None
+                    t.said = []
                     if t.inbox is not None:
                         t.inbox.cancel_all()
                         t.inbox.reset_auto_limits()
@@ -607,6 +608,7 @@ class CommandsMixin(ChatHost):
             del requests[request_index:]
             if target is not None:
                 target.last = None
+                target.said = []    # what they took back asks for nothing any more
             if target is None or target.id == 1:
                 self.last = None
             self._save_session_tasks()
@@ -793,6 +795,7 @@ class CommandsMixin(ChatHost):
         """The chat turns to another conversation: what the person allowed a job in this one doesn't go along."""
         for task in self.tasks.tasks.values():
             task.scope = None
+            task.said = []
 
     def _clear_memories(self, session_id: str) -> None:
         """Drop a session's turns from every conversation memory."""
@@ -1026,6 +1029,7 @@ class CommandsMixin(ChatHost):
                                if r.data.get("session_id") == record.data["session_id"]), None)
                 if target.session_id != record.data["session_id"] or latest is None or latest.id != record.id:
                     target.scope = None
+                    target.said = []
                 target.session_id = record.data["session_id"]
             if target is None or target.id == 1:
                 self.session_id = record.data["session_id"]
@@ -1040,7 +1044,7 @@ class CommandsMixin(ChatHost):
             self._request_began(target, info["text"])
 
         def carry_on(activity):
-            with with_scope(target.scope):
+            with with_scope(target.scope, target.said):
                 return deployment.resume(record.id, self._noting_merge(target, activity.on_event), event)
         ended = self._watch(event, carry_on)
         self._settle(target, event)

@@ -82,6 +82,8 @@ class Task:
     inbox: Any = None
     # What the person's last request here may do without asking (@scope), also in the automatic turns after it
     scope: Scope | None = None
+    # The person's own last messages here, for judging what an automatic turn wants to do (scope.person_said)
+    said: list[str] = field(default_factory=list)
     started_by_task: int | None = None
     started_prompt: str = ""
     # Earlier requests for /rewind: {"started": time, "text": first line of the request}

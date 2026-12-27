@@ -197,6 +197,8 @@ class Report:
                 self.asked_by_session[str(session)] += 1 if person else 0
             if said == "allow" and not person and line.get("outcome") == "allowed":
                 self.approvals["classifier_allowed"] += 1
+                if line.get("unattended"):
+                    self.approvals["classifier_allowed_unattended"] += 1
             if said == "none":
                 self.approvals["classifier_no_answer"] += 1
             if not person:
@@ -211,8 +213,9 @@ class Report:
                 self.approvals["agreed"] += (said == "allow") == str(person).startswith("yes")
 
     def _approvals(self) -> dict[str, Any]:
-        names = ("decisions", "classifier_allowed", "classifier_no_answer", "asked_person", "hard_limits", "person_other",
-                 "both_answered", "agreed", "waiting", "pending", "pending_unanswered", "scope_allowed")
+        names = ("decisions", "classifier_allowed", "classifier_allowed_unattended", "classifier_no_answer",
+                 "asked_person", "hard_limits", "person_other", "both_answered", "agreed", "waiting", "pending",
+                 "pending_unanswered", "scope_allowed")
         both, sessions = self.approvals["both_answered"], len(self.asked_by_session)
         return {**{name: self.approvals[name] for name in names},
                 "agreement": round(self.approvals["agreed"] / both, 3) if both else None,
@@ -228,6 +231,9 @@ class Report:
         lines = ["Approvals (every project's, from the home project's log):",
                  f"  {a['decisions']} decisions: the classifier allowed {a['classifier_allowed']} without asking, "
                  f"{a['asked_person']} reached the person ({a['hard_limits']} of them hard limits)"]
+        if a["classifier_allowed_unattended"]:
+            lines.append(f"  {a['classifier_allowed_unattended']} of those the classifier allowed were in automatic turns, "
+                         "with nobody watching")
         if a["both_answered"]:
             lines.append(f"  Where the classifier and the person both answered, they agreed on {a['agreed']} of "
                          f"{a['both_answered']} ({100 * a['agreement']:.0f}%; a yes to what it wouldn't allow is a "

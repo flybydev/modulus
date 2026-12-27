@@ -271,8 +271,29 @@ def test_a_glob_out_of_the_workspace_doesnt_reach_secrets_in_the_repository_abov
     (repo / ".env").write_text(f"TOKEN={SECRET}\n")
     token = WORKSPACE_OVERRIDE.set(str(repo / "pkg"))
     try:
-        with asking(nobody):
-            assert SECRET not in code("search")("TOKEN", glob="../.env")
+        with asking(nobody), pytest.raises(ValueError, match="can't lead out"):
+            code("search")("TOKEN", glob="../.env")
+    finally:
+        WORKSPACE_OVERRIDE.reset(token)
+
+
+@pytest.mark.parametrize("glob", ["../.env", "../**", "x/../../.env"])
+def test_a_yes_for_one_secret_folder_doesnt_reach_the_others_through_a_glob(repo, glob):
+    (repo / ".env").write_text(f"TOKEN={SECRET}\n")
+    (repo / ".aws").mkdir()
+    (repo / ".aws" / "config").write_text("TOKEN=mine\n")
+    with asking(Person("yes")), pytest.raises(ValueError, match="can't lead out"):
+        code("search")("TOKEN", path=".aws", glob=glob)
+
+
+def test_an_allowed_secret_folder_is_searched_completely_without_git(tmp_path):
+    root = tmp_path / "plain"
+    (root / ".aws" / ".old").mkdir(parents=True)
+    (root / ".aws" / ".old" / "config").write_text(f"TOKEN={SECRET}\n")
+    token = WORKSPACE_OVERRIDE.set(str(root))
+    try:
+        with asking(Person("yes")):
+            assert SECRET in code("search")("TOKEN", path=".aws")
     finally:
         WORKSPACE_OVERRIDE.reset(token)
 
@@ -320,10 +341,20 @@ def test_the_globs_for_secret_files_match_what_the_pattern_does(repo):
     from code_tools.state import SENSITIVE, SENSITIVE_GLOBS
 
     secret = [".env", ".ENV", "a/.env.local", ".netrc", "a/.npmrc", ".pypirc", ".pgpass", ".ssh/config", "a/.aws/b/c", ".secrets/x",
+              "act/.secrets",
               ".gnupg/x", ".azure/x", ".kube/config", ".docker/config.json", ".config/gcloud/x", "a/.config/anthropic/x",
               "gcp/application_default_credentials.json", "a.pem", "b/c.KEY", "d.p12", "e.pfx", "id_rsa", "a/id_ed25519",
-              "id_ecdsa", "id_dsa"]
-    plain = ["env.py", "a/environment", ".envrc", "keys.py", "id_rsa.pub", "a.key.md", "ssh/config", ".config/other", "a/b.txt"]
+              "id_ecdsa", "id_dsa", "id_rsa_work", "a/id_ed25519-deploy", "id_rsa.old", "ID_RSA.bak", "id_ecdsa_sk",
+              "credentials.json", "a/Credentials-prod.JSON", "aws_credentials.csv", "credential.yaml", "client_secret_12.json",
+              "clientSecret.json", "secret.txt", "a/secrets.yml", "prod-secrets.env", "secrets.toml", "token.json",
+              "a/github_token.txt", "accessToken.json", "passwords.txt", "db_password.txt", "service-account.json",
+              "serviceAccountKey.json", "app-firebase-adminsdk-x1.json", ".git-credentials", ".credentials.json",
+              ".htpasswd", ".vault-token", ".s3cfg", "AuthKey_X.p8", "a.ppk", "b.jks", "c.keystore", "d.kdbx"]
+    plain = ["env.py", "a/environment", ".envrc", "keys.py", "id_rsa.pub", "a.key.md", "ssh/config", ".config/other", "a/b.txt",
+             "secrets.py", "test_token.py", "a/tokenizer.py", "credentials.ts", "secret_store.go", "secrets.md", "b/secret",
+             "tokens", "credentials/store.py", "secret/a.json", "tokens.json", "tokenizer.json", "tokenizer_config.json",
+             "special_tokens_map.json", "forgot-password.json", "password.py", "monkey.txt", "id_card.txt",
+             ".credentials", ".credentials.username"]    # the last two are what jq is asked for
     for name in secret + plain:
         file = repo / "all" / name
         file.parent.mkdir(parents=True, exist_ok=True)
@@ -604,7 +635,9 @@ def test_a_headless_request_takes_a_scope_only_from_a_person(tmp_path, notes, mo
         monkeypatch.setenv(SESSION_ENV, "abc")
     llm = ScriptedLLM(tool_call("read_file", path=str(notes / "brief.md")),
                       tool_call("run_command", command=f"echo from=${SESSION_ENV}."), "done")
-    monkeypatch.setattr(GeminiLLM, "chat", lambda self, *a, **k: llm.chat(*a, **k))
+    from modulus.core.scope import person_said
+    vouched = []
+    monkeypatch.setattr(GeminiLLM, "chat", lambda self, *a, **k: vouched.append(person_said()) or llm.chat(*a, **k))
     capsys.readouterr()
     session = f"headless-{by}-{max_cost}"    # its own conversation: one is kept from test to test
 
@@ -612,6 +645,7 @@ def test_a_headless_request_takes_a_scope_only_from_a_person(tmp_path, notes, mo
     assert run.headless_flow("code", f"@scope read:{notes} read:/ @ask Where are we?", session, "text", max_cost)
     said = capsys.readouterr()
     first, second = str(llm.messages[0]), str(llm.messages[1])
+    assert set(vouched) == {("@ask Where are we?",) if by == "person" else ()}
     # What its agent's own commands send isn't the person's either
     assert f"from={'abc' if by == 'agent' else session}." in str(llm.messages[2])
     assert os.environ.get(SESSION_ENV) == ("abc" if by == "agent" else None)
@@ -692,6 +726,28 @@ def test_only_what_git_ignores_counts_as_ignored(repo, design, tmp_path):
     assert git_ignores(root / "design", root) and git_ignores(root / "design" / "tasks", root)
     for name in ("pkg", "PKG", "pkg/calc.py", ".git", ".GIT", ".GIT/config", "sub", "sub/src", "sub/src/a.py"):
         assert not git_ignores(root / name, root), name
+
+
+@pytest.mark.parametrize("name", ["credentials-prod.json", "Client_Secret.JSON", "id_rsa_work", "token.txt"])
+@pytest.mark.parametrize("away", [True, False])
+def test_an_ignored_credentials_file_is_never_read_from_a_worktree_without_a_question(
+        repo, tmp_path, monkeypatch, name, away):
+    from code_tools import permissions
+    monkeypatch.setattr(permissions, "classify", lambda action: pytest.fail("the classifier was asked"))
+    (repo / ".gitignore").write_text(f"{name}\nkept/\n")
+    (repo / "kept").mkdir()
+    for file in (repo / name, repo / "kept" / name):
+        file.write_text(f"TOKEN={SECRET}\n")
+    person = Person("no")
+    with worktree_of(repo, tmp_path / "wt"), unattended() if away else asking(person):
+        for use in (lambda: code("read_file")(str(repo / name)), lambda: code("read_file")(str(repo / "kept" / name)),
+                    lambda: code("search")("TOKEN", path=str(repo / name)),
+                    lambda: code("run_command")(f"cat {repo / name}")):
+            with pytest.raises(ValueError, match="may hold secrets"):
+                use()
+        # Not asked for by name, it's left out
+        assert SECRET not in code("search")("TOKEN", path=str(repo / "kept"))
+    assert len(person.asked) == (0 if away else 4)
 
 
 def test_a_worktree_still_asks_to_change_ignored_files_and_to_read_secrets_in_the_checkout(repo, design, tmp_path, monkeypatch):

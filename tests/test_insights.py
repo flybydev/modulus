@@ -286,7 +286,8 @@ def test_approvals_are_counted_with_how_often_the_classifier_and_the_person_agre
         _decision("ask", None, "waiting"),                                                       # logged again later
         "{broken", "[]", '{"at": "yesterday", "outcome": "allowed"}', "")
     approvals = json.loads(_insights("--json"))["approvals"]
-    assert approvals == {"decisions": 12, "classifier_allowed": 3, "classifier_no_answer": 1, "asked_person": 8,
+    assert approvals == {"decisions": 12, "classifier_allowed": 3, "classifier_allowed_unattended": 0,
+                         "classifier_no_answer": 1, "asked_person": 8,
                          "hard_limits": 1, "person_other": 1, "both_answered": 5, "agreed": 2, "waiting": 1,
                          "pending": 0, "pending_unanswered": 0, "scope_allowed": 0,
                          "agreement": 0.4, "sessions": 3, "questions_per_session": 2.33, "suggested_rules": []}

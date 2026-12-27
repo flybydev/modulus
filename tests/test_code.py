@@ -677,12 +677,12 @@ def test_recent_commits_leave_out_the_ones_modulus_worktrees_make(repo):
 def test_notes_git_ignores_are_named_and_readable_from_a_worktree(repo, tmp_path):
     from modulus.core.resources.agent import ORIGIN_WORKSPACE, WORKSPACE_OVERRIDE
 
-    (repo / ".gitignore").write_text("design/\n.venv/\nsecret.txt\n")
+    (repo / ".gitignore").write_text("design/\n.venv/\noutput.txt\n")
     (repo / "design").mkdir()
     (repo / "design/ROADMAP.md").write_text("Next: ship the github pack\n")
     (repo / ".venv/lib").mkdir(parents=True)
     (repo / ".venv/lib/README.md").write_text("a dependency's notes\n")
-    (repo / "secret.txt").write_text("not a note\n")
+    (repo / "output.txt").write_text("not a note\n")
     assert "design/ROADMAP.md" in code("environment_brief")() and ".venv/lib/README.md" not in code("environment_brief")()
     assert "design/ROADMAP.md" in code("environment")()
 
@@ -695,7 +695,7 @@ def test_notes_git_ignores_are_named_and_readable_from_a_worktree(repo, tmp_path
         assert roadmap in code("environment_brief")()
         assert "ship the github pack" in code("read_file")(roadmap)
         # So is anything else git ignores there, but not the files the worktree has a copy of
-        assert "not a note" in code("read_file")(str((repo / "secret.txt").resolve()))
+        assert "not a note" in code("read_file")(str((repo / "output.txt").resolve()))
         assert "a dependency's notes" in code("read_file")(str((repo / ".venv/lib/README.md").resolve()))
         with pytest.raises(ValueError, match="you work in a worktree"):
             code("read_file")(str((repo / "pkg/calc.py").resolve()))

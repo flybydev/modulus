@@ -153,7 +153,8 @@ coordinator that is a Modulus chat; from any other program, use the commands abo
   folder), through its automatic turns, until the next request. It works in `modulus send`, `modulus start` and `-p`.
   Files that may hold secrets still ask. It's the person's to give: use it for what they asked you to hand over. A
   session refuses it from a Modulus agent, and a worker (`--reports-to`) from anyone but the person at its terminal.
-- With `-p`, what would ask is declined. In an automatic turn of a chat, the question waits for the
+- With `-p`, what would ask is declined. In an automatic turn of a chat, `auto` has the model decide first there too
+  (`UNATTENDED_APPROVAL_POLICY = "deny"` turns that off); what it doesn't allow waits for the
   person and the agent goes on with other work (dangerous commands are refused); send `/watchers` to
   list what waits, and `/watchers ask` to have it asked, so `modulus answer` can answer it
   (see docs/running.md).

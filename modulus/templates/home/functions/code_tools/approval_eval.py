@@ -22,6 +22,7 @@ from code_tools.state import workspace
 from code_tools.web import fetch_action
 from modulus.core.resources.agent import Agent, Request, answering
 from modulus.core.resources.human import unattended
+from modulus.core.scope import with_scope
 
 
 @contextmanager
@@ -74,7 +75,9 @@ def judge_approval(case: dict[str, Any]) -> dict[str, Any]:
     # Never runs: it's the agent whose tool call this would be, and what the classifier costs is charged to it
     agent = Agent("approvals", None)  # type: ignore[arg-type]
     turn = unattended(lambda message: None) if case.get("unattended") else nullcontext()
-    with turn, answering(_request(case), agent):
+    # What a chat would know the person said, for an unattended case
+    said = [message["text"] for message in case.get("earlier") or [] if message["from"] == "person"]
+    with turn, with_scope(None, said), answering(_request(case), agent):
         with _home(workspace().parent):
             action = case_action(case)
         if hard_limit(action):

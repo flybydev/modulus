@@ -12,7 +12,8 @@ Whatever the action (a command, a path, a terminal pane, the network), the first
 3. an allow rule the person saved, a folder they added (/add-dir), what their request's @scope names (reading a folder,
    messaging a Claude Code session), or CODE_APPROVALS = "allow" for ordinary actions in the workspace;
 4. the sandbox contains it;
-5. CODE_APPROVALS = "auto": a cheap model answers allow, or ask. It can't refuse;
+5. CODE_APPROVALS = "auto": a cheap model answers allow, or ask. It can't refuse. In an automatic turn too, unless
+   UNATTENDED_APPROVAL_POLICY = "deny";
 6. the person is asked, and can have the answer remembered for the session or for good;
 7. with the person away (an automatic turn of a chat), the question waits for them and the agent goes on with other
    work; with no one to ask at all, it's declined, with why and what would allow it (`_no_one_to_ask`).
@@ -59,7 +60,7 @@ from modulus.core.resources.human import (
 )
 from modulus.core.resources.human import ask_user as ask_person
 from modulus.core.resources.inbox import KeptQuestion, current_inbox
-from modulus.core.scope import current_scope
+from modulus.core.scope import current_scope, person_said
 from modulus.core.worktree import in_read_only_checkout
 
 if TYPE_CHECKING:
@@ -160,8 +161,22 @@ def approval_mode() -> Literal["ask", "auto", "allow"]:
 
 
 def _unattended_approval_policy() -> str:
-    """Return the unattended approval policy: 'deny' (default) or 'classifier'."""
-    return "classifier" if _setting("UNATTENDED_APPROVAL_POLICY") == "classifier" else "deny"
+    """
+    Who decides in an automatic turn: "classifier" or "deny" (nobody: the question waits). Unless it's set, that
+    follows the mode: the classifier where it decides in the other turns too.
+    """
+    raw = _setting("UNATTENDED_APPROVAL_POLICY") or ("classifier" if approval_mode() == "auto" else "deny")
+    return "classifier" if raw == "classifier" else "deny"
+
+
+def _classifier_may_decide(action: Action) -> bool:
+    """
+    Whether the classifier is asked about an action in an automatic turn: in auto mode about what it's asked in any
+    other turn, and where the policy is set in another mode, about commands only.
+    """
+    if hard_limit(action) or action.secrets or action.person_decides:
+        return False
+    return _unattended_approval_policy() == "classifier" and (approval_mode() == "auto" or action.kind == "command")
 
 
 # ---------------------------------------------------------------------------
@@ -751,26 +766,27 @@ def _no_one_to_ask(action: Action, verdict: Verdict | None = None, hard: bool = 
     for them), or a request from somewhere no one can (`-p`, an API). The one place that decides it.
     """
     if is_unattended():
-        shown = action.command if len(action.command) <= 80 else action.command[:77] + "..."
+        shown = _one_line(action.command or action.brief, 80)
+        shown = f"run `{shown}`" if action.kind == "command" else shown
         if action.danger:
-            report_unattended(f"automatic turn refused: run `{shown}` (dangerous: {action.danger})")
+            report_unattended(f"automatic turn refused: {shown} (dangerous: {action.danger})")
             _log(action, verdict, None, "declined", hard)
             return (f"this command was refused in an unattended automatic turn because it is dangerous "
                     f"({action.danger}). Report this to the person and do not try to work around it.")
         inbox = current_inbox()
         if not hard and inbox is not None and inbox.has_question(_same_action(action)):
             return _pending(action)
-        if (_unattended_approval_policy() == "classifier" and action.kind == "command"
-                and not hard and not action.secrets):
+        if not hard and _classifier_may_decide(action):
             verdict = classify(action)
             allowed = verdict.answer == "allow"
             if not allowed and (pending := _ask_when_back(action, verdict)):
                 return pending
-            report_unattended(f"automatic turn classifier {'approved' if allowed else 'refused'}: run `{shown}` "
+            report_unattended(f"automatic turn classifier {'approved' if allowed else 'refused'}: {shown} "
                               f"({verdict.reason})")
             _log(action, verdict, None, "allowed" if allowed else "declined")
             return None if allowed else (
-                f"the unattended classifier refused this command ({verdict.reason}). "
+                f"the unattended classifier refused this {'command' if action.kind == 'command' else 'action'} "
+                f"({verdict.reason}). "
                 "Report this to the person and do not try to work around it.")
         if not hard and (pending := _ask_when_back(action, verdict)):
             return pending
@@ -863,15 +879,21 @@ def _get_classifier_llm() -> "LLM | None":
 
 
 def _conversation() -> tuple[str | None, list[dict[str, str]]]:
-    """The person's latest message (None in an unattended turn), and the last few messages before it."""
+    """
+    The person's latest message (None in an unattended turn), and the last few messages before it. In an unattended
+    turn an agent can have written the request (the task it handed over), so only what the chat knows they said is
+    the person's.
+    """
     from modulus.core.resources.agent import current_request
 
     request = current_request()
     if request is None:
         return None, []
     said = []
+    known = {text.strip() for text in person_said()} if is_unattended() else None
     for role, text in (*request.earlier, ("user", request.text)):
-        who = "agent" if role == "assistant" else "program" if text.lstrip().startswith(_NOT_A_PERSON) else "person"
+        theirs = not text.lstrip().startswith(_NOT_A_PERSON) and (known is None or text.strip() in known)
+        who = "agent" if role == "assistant" else "person" if theirs else "program"
         said.append({"from": who, "text": text})
     latest = None
     if not is_unattended():
@@ -879,6 +901,14 @@ def _conversation() -> tuple[str | None, list[dict[str, str]]]:
         if at is not None:
             latest = _clip_middle(said.pop(at)["text"], _CLASSIFIER_REQUEST_CHARS)
     return latest, [{**m, "text": _clip_middle(m["text"], _CLASSIFIER_TURN_CHARS)} for m in said[-_CLASSIFIER_TURNS:]]
+
+
+def _job() -> dict[str, Any]:
+    """What an unattended turn works on, from the chat and not from any agent: the person's words, and the scope."""
+    *before, latest = person_said() or ("",)
+    return {"person_said": [*(_clip_middle(text, _CLASSIFIER_TURN_CHARS) for text in before),
+                            *([_clip_middle(latest, _CLASSIFIER_REQUEST_CHARS)] if latest else [])],
+            "scope": str(current_scope() or "") or None}
 
 
 def classify(action: Action) -> Verdict:
@@ -899,6 +929,7 @@ def classify(action: Action) -> Verdict:
         "person_request": request,
         "earlier_messages": earlier,
         "unattended": is_unattended(),
+        **({"job": _job()} if is_unattended() else {}),
     }
     try:
         llm = _get_classifier_llm()

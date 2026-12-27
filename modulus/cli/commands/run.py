@@ -280,9 +280,12 @@ def headless_flow(name: str, prompt: str, session: str, output_format: str, max_
     """
     from modulus.core.reply import without_replies
     from modulus.core.scope import with_scope
+    from modulus.core.session_bus import agent_session
 
     asked = prompt
     prompt, scope = _headless_scope(asked)
+    # What an agent's command sends isn't the person's word
+    said = [] if agent_session() else [prompt]
     if asked and not prompt:
         return False    # only a @scope, which was refused
     try:
@@ -293,7 +296,7 @@ def headless_flow(name: str, prompt: str, session: str, output_format: str, max_
         return False
     triggers = project.flow_triggers(name)
     if not triggers:
-        with with_scope(scope), _agents_from_here(session):
+        with with_scope(scope, said), _agents_from_here(session):
             return _headless_without_triggers(project, name, prompt, session, output_format, max_cost, images)
     with contextlib.redirect_stdout(sys.stderr):
         try:
@@ -312,7 +315,7 @@ def headless_flow(name: str, prompt: str, session: str, output_format: str, max_
         except ImageError as e:
             print(str(e), file=sys.stderr)
             return False
-        with with_images(attached), without_replies(), with_scope(scope), _agents_from_here(session):
+        with with_images(attached), without_replies(), with_scope(scope, said), _agents_from_here(session):
             deployment.push(origin, prompt, session, None, event)
     answer = event.response if event.responded else event.output
     if output_format == "json":

@@ -21,7 +21,7 @@ from __future__ import annotations
 import contextvars
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +66,7 @@ def from_dict(saved: Any) -> Scope | None:
 
 
 _scope: contextvars.ContextVar[Scope | None] = contextvars.ContextVar("modulus_scope", default=None)
+_said: contextvars.ContextVar[Sequence[str]] = contextvars.ContextVar("modulus_person_said", default=())
 
 
 def current_scope() -> Scope | None:
@@ -73,13 +74,25 @@ def current_scope() -> Scope | None:
     return _scope.get()
 
 
+def person_said() -> tuple[str, ...]:
+    """
+    The person's own last messages in the task this runs in, the latest last: what its job is, also in an automatic
+    turn, where the request is a program's message or a task an agent wrote. Empty where nothing vouches for them.
+    """
+    return tuple(_said.get())
+
+
 @contextmanager
-def with_scope(scope: Scope | None) -> Iterator[None]:
-    """Bind a job's scope. None too: what starts inside another job's turn doesn't have that one's."""
-    token = _scope.set(scope)
+def with_scope(scope: Scope | None, said: Sequence[str] = ()) -> Iterator[None]:
+    """
+    Bind a job's scope, and what the person said of it (read when it's asked for, so a list can grow meanwhile). None
+    too: what starts inside another job's turn doesn't have that one's.
+    """
+    token, words = _scope.set(scope), _said.set(said)
     try:
         yield
     finally:
+        _said.reset(words)
         _scope.reset(token)
 
 
