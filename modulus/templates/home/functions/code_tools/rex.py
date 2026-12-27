@@ -8,6 +8,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Callable
 from typing import Annotated
@@ -37,6 +38,10 @@ from modulus.core.resources.tool import function
 
 REX_DIRECTIONS = ("right", "left", "above", "below")
 _WATCH_POLL_INTERVAL = 0.5
+# The panes this session opened a worker in, oldest first, and one placement at a time: workers opened in the same
+# turn each go below the one before
+_worker_panes: list[str] = []
+_placing = threading.Lock()
 
 
 def _pane_info(rex: str, block_id: str) -> tuple[str, str]:
@@ -160,20 +165,22 @@ def send_action(target: str, text: str) -> Action:
                               command=text.strip())
 
 
-def open_action(command: str, direction: str) -> Action:
-    """The action of opening a Rex terminal pane (and running `command` in it, if given), for `permit`."""
+def open_action(command: str, where: str) -> Action:
+    """The action of opening a Rex terminal pane (and running `command` in it, if given), for `permit`. `where`: the
+    direction, and what it's beside when that isn't the session's own pane."""
     if command:
-        body = f"Open a new Rex terminal pane ({direction}) in {workspace()} and run:\n\n  $ {command}"
+        body = f"Open a new Rex terminal pane ({where}) in {workspace()} and run:\n\n  $ {command}"
     else:
-        body = f"Open a new Rex terminal pane ({direction}) in {workspace()}?"
+        body = f"Open a new Rex terminal pane ({where}) in {workspace()}?"
+    placed = "" if where in REX_DIRECTIONS else f" ({where})"
     return _pane_action(body, "rex:open", "opening Rex panes", "open a Rex terminal pane",
                         "opening a Rex terminal pane", command=command,
-                        summary="open a terminal pane" + (f" and run: {command}" if command else ""))
+                        summary=f"open a terminal pane{placed}" + (f" and run: {command}" if command else ""))
 
 
-def _approve_rex_open(command: str, direction: str) -> str | None:
+def _approve_rex_open(command: str, where: str) -> str | None:
     """None when a Rex terminal pane may be opened (and run `command`, if given), else why not."""
-    return permit(open_action(command, direction))
+    return permit(open_action(command, where))
 
 
 _SHELL_WORD = r"""(?:[^\s\\'"`;&|()<>]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")+"""
@@ -249,6 +256,126 @@ def _as_worker(command: str) -> str:
     return linked
 
 
+def _starts_worker(command: str) -> bool:
+    """Whether `command` starts a Modulus chat that reports to this session, by the option it has for that."""
+    from modulus.core.session_bus import current_session_context
+
+    mine = str((current_session_context() or {}).get("session_id") or "")
+    if not mine:
+        return False
+    unlinked = re.sub(r"\s--reports-to(?:=|\s+)([\w-]+)",
+                      lambda link: "" if mine.startswith(link[1]) else link[0], command)
+    return unlinked != command and _reporting_to(unlinked, mine) != unlinked
+
+
+def _tail(block_id: str) -> str:
+    """A pane's ID without its "block:" prefix, which `rex` prints and takes both with and without."""
+    return block_id.rsplit(":", 1)[-1]
+
+
+def _opened(block_id: str) -> bool:
+    return any(_tail(str(pane)) == _tail(block_id) for pane in _rex_panes)
+
+
+def _workers() -> list[str]:
+    """The panes this session opened its workers in, oldest first. Some may be closed by now."""
+    from modulus.core.reports import Report, opened_by
+    from modulus.core.session_bus import current_session_context, list_live_sessions
+
+    known = [pane for pane in _worker_panes if _opened(pane)]
+    seen = {_tail(pane) for pane in known}
+    mine = str((current_session_context() or {}).get("session_id") or "")
+    earlier = []
+    # The ones from before this session restarted. A worker the person started in a pane of their own isn't one
+    for entry in list_live_sessions() if mine else []:
+        pane = str(entry.get("rex_block") or "")
+        if pane and entry.get("reports_to") == mine and _tail(pane) not in seen:
+            try:
+                ours = opened_by(Report("", "", mine, "", "", pane=pane)) is not None
+            except OSError:
+                ours = False
+            if ours:
+                earlier.append(pane)
+    return earlier + known
+
+
+def _gone(output: str) -> bool:
+    """Whether `rex` failed because the pane it was given isn't there."""
+    return re.search(r"block target .* not found", output) is not None
+
+
+def _no_pane(anchor: str) -> ValueError:
+    return ValueError(f"no Rex pane `{anchor}` to place the new one beside: it was closed, or never existed "
+                      "(list_terminals shows the open ones)")
+
+
+def _inspect(rex: str, pane: str) -> tuple[str, dict, str]:
+    """The Rex session and the block of a pane, by its ID or label, or why it can't be told."""
+    code, output = _run([rex, "block", "inspect", "--json", "--", pane], timeout=15)
+    if code != 0:
+        return "", {}, output.strip() or f"exit {code}"
+    try:
+        data = json.loads(output)
+        block = data["block"]
+        return str(data["session_id"]), {**block, "block_id": str(block["block_id"])}, ""
+    except (ValueError, KeyError, TypeError):
+        return "", {}, "rex block inspect gave no pane"
+
+
+def _find_anchor(rex: str, anchor: str) -> tuple[str, str]:
+    """The ID of the pane `anchor` names, and what to call it in a question."""
+    _, block, problem = _inspect(rex, anchor)
+    if problem:
+        raise _no_pane(anchor) if _gone(problem) else ValueError(f"can't place a pane beside `{anchor}`: {problem}")
+    block_id = block["block_id"]
+    if _tail(block_id) == _tail(os.environ.get("REX_BLOCK", "")):
+        return block_id, ""
+    if _opened(block_id):
+        return block_id, f"pane {block_id}"
+    label = " ".join(str(block.get("label") or "").split())[:60]
+    return block_id, f"pane {block_id}" + (f" labeled '{label}'" if label else "") + ", which this session didn't open"
+
+
+def _even_out(rex: str, pane: str, workers: list[str]) -> None:
+    """Make the panes of the column `pane` is in even in height, as far as the column holds only workers: no border of
+    another pane moves. Best effort: the pane is open either way."""
+    ours = {_tail(worker) for worker in workers} | {_tail(pane)}
+
+    def leaves(node: dict) -> list[str]:
+        split = node.get("split")
+        return leaves(split["before"]) + leaves(split["after"]) if split else [str(node["block_id"])]
+
+    def even(node: dict) -> int:
+        """Set the borders in a column, and return how many panes high it is."""
+        split = node.get("split")
+        if not split or split["direction"] != "vertical":
+            return 1
+        above, below = even(split["before"]), even(split["after"])
+        _run([rex, "api", "call", "session.resize_pane", json.dumps({
+            "session_id": session, "direction": "vertical", "before_block_id": leaves(split["before"])[-1],
+            "after_block_id": leaves(split["after"])[0], "ratio": round(above / (above + below), 4)})], timeout=15)
+        return above + below
+
+    session, _, problem = _inspect(rex, pane)
+    if problem:
+        return
+    code, output = _run([rex, "api", "call", "session.view", json.dumps({"session_id": session})], timeout=15)
+    if code != 0:
+        return
+    try:
+        layouts = [layer["layout"] for window in json.loads(output)["windows"] for layer in window["layers"] or []]
+        node = next((layout for layout in layouts if layout and pane in leaves(layout)), None)
+        # Down to the largest column around the pane that is all workers
+        while node and node.get("split"):
+            split = node["split"]
+            if split["direction"] == "vertical" and all(_tail(leaf) in ours for leaf in leaves(node)):
+                even(node)
+                return
+            node = split["before"] if pane in leaves(split["before"]) else split["after"]
+    except (ValueError, KeyError, TypeError):
+        return
+
+
 def _remember_pane(block_id: str) -> None:
     """Note that this task opened the pane, so the questions of a worker in it come here rather than to the first task.
     Any pane: a worker can also be started by a script, or typed into the pane later."""
@@ -262,46 +389,85 @@ def _remember_pane(block_id: str) -> None:
         pass    # the first task gets them
 
 
-@function("Open a new Rex terminal pane beside the current session and optionally run a shell command in it. "
+@function("Open a new Rex terminal pane and optionally run a shell command in it. "
           "Needs the person's permission, like a command. A coding chat it starts (`modulus run code`) is your "
-          "worker: it reports to this session by itself. Returns the new pane's block ID, which you can pass "
+          "worker: it reports to this session by itself. Leave out anchor and direction unless the person wants the "
+          "pane somewhere in particular: a worker then goes to the right of this session's pane, and each next one "
+          "below the last that is still open, in one column of even heights; any other pane goes to the right of "
+          "this session's. Returns the new pane's block ID, which you can pass "
           "to send_terminal, wait_terminal, read_terminal, and close_terminal. Only works when running inside Rex terminal.")
 def open_terminal(command: Annotated[str, "Shell command to run in the new pane (empty for an interactive shell)"] = "",
-                  direction: Annotated[str, "Where to place the pane: right, left, above, or below"] = "right",
+                  direction: Annotated[str, "Side of the anchor to place the pane on: right, left, above, or below "
+                                            "(empty: right, or automatic for a worker)"] = "",
                   label: Annotated[str, "Optional short label for the new pane"] = "",
                   keep_open: Annotated[bool, "Keep the pane open after the command finishes (default true)"] = True,
-                  focus: Annotated[bool, "Move keyboard focus to the new pane (default false)"] = False) -> str:
+                  focus: Annotated[bool, "Move keyboard focus to the new pane (default false)"] = False,
+                  anchor: Annotated[str, "Block ID or label of the pane to place it beside (empty: this session's "
+                                         "pane, or automatic for a worker)"] = "") -> str:
     rex = _rex_available()
     if not rex:
         raise ValueError("Rex terminal is not available in this session (requires running inside Rex with `rex` on PATH)")
-    if direction not in REX_DIRECTIONS:
+    direction, anchor, command = direction.strip(), anchor.strip(), command.strip()
+    if direction and direction not in REX_DIRECTIONS:
         raise ValueError(f"direction must be one of {', '.join(REX_DIRECTIONS)}")
-    command = command.strip()
     if command:
         _refuse_denied(command)
         secrets = _secrets_in(command)
         if secrets:
             _secrets_allowed(secrets)
-    refused = _approve_rex_open(command, direction)
-    if refused:
-        raise ValueError(refused)
+    asked_for = command
     if command:
         command = _as_worker(with_coauthor(command))
-
-    args = [rex, "split", f"--split={direction}", "--cwd", str(workspace()), "--json"]
-    anchor = os.environ.get("REX_BLOCK")
+    worker = bool(command) and _starts_worker(command)
+    stacks = worker and not anchor and not direction
+    where = direction = direction or "right"
+    beside = os.environ.get("REX_BLOCK", "")
     if anchor:
-        args.extend(["-b", anchor])
-    if keep_open:
-        args.append("--keep-open")
-    if not focus:
-        args.append("--focus=false")
-    if label:
-        args.extend(["--label", label])
-    if command:
-        args.extend(["--shell=none", "--", "bash", "-lc", command])
+        beside, name = _find_anchor(rex, anchor)
+        if name:
+            where = f"{direction} of {name}" if direction in ("right", "left") else f"{direction} {name}"
+    elif stacks and _workers():
+        where = "in the column of this session's workers"
+    refused = _approve_rex_open(asked_for, where)
+    if refused:
+        raise ValueError(refused)
 
-    code, output = _run(args, timeout=15)
+    options = []
+    if keep_open:
+        options.append("--keep-open")
+    if not focus:
+        options.append("--focus=false")
+    if label:
+        options.extend(["--label", label])
+    if command:
+        options.extend(["--shell=none", "--", "bash", "-lc", command])
+
+    if not stacks:
+        code, output = _split(rex, direction, beside, options)
+        if code != 0 and anchor and _gone(output):     # closed while the person was asked
+            raise _no_pane(anchor)
+        return _opened_pane(code, output, where, label, command, worker)
+    with _placing:
+        workers = _workers()
+        for last in reversed(workers):
+            code, output = _split(rex, "below", last, options)
+            if code == 0 or not _gone(output):
+                opened = _opened_pane(code, output, f"below {last}", label, command, worker)
+                new = [pane for pane in _worker_panes if pane not in workers]
+                if new:
+                    _even_out(rex, new[-1], workers)
+                return opened
+        code, output = _split(rex, direction, beside, options)
+        return _opened_pane(code, output, direction, label, command, worker)
+
+
+def _split(rex: str, direction: str, beside: str, options: list[str]) -> tuple[int, str]:
+    anchor = ["-b", beside] if beside else []
+    return _run([rex, "split", f"--split={direction}", "--cwd", str(workspace()), "--json", *anchor, *options], timeout=15)
+
+
+def _opened_pane(code: int, output: str, where: str, label: str, command: str, worker: bool) -> str:
+    """Remember the pane `rex split` opened, and say which it is."""
     if code != 0:
         raise ValueError(f"rex split failed (exit {code}): {output.strip() or 'no output'}")
     block_id = ""
@@ -319,9 +485,11 @@ def open_terminal(command: Annotated[str, "Shell command to run in the new pane 
         _rex_panes.add(block_id)
         if label:
             _rex_panes.add(label)
+        if worker:
+            _worker_panes.append(block_id)
         _remember_pane(block_id)
-        return f"opened Rex pane {block_id} ({direction})" + (f" running: {command}" if command else "")
-    return f"opened Rex pane ({direction}): {output.strip()}"
+        return f"opened Rex pane {block_id} ({where})" + (f" running: {command}" if command else "")
+    return f"opened Rex pane ({where}): {output.strip()}"
 
 
 @function("Read the screen and scrollback of a Rex terminal pane. Panes opened in this session read straight away; "

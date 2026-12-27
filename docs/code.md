@@ -130,7 +130,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `list_sessions`, `send_to_session`, `answer_session`, `watch_session` | Lists live local Modulus sessions and sends a message to another session over a local Unix socket. To a worker (a session started with `--reports-to` this one, which `open_terminal` adds by itself, or one in a Rex pane the agent opened; see [Messaging between sessions](running.md#messaging-between-sessions)), the message is a request of its own, as if typed there, optionally in a fresh conversation (`fresh=true`); to any other session it's marked as from this one, and you're asked until you allow messages to that session for longer. `answer_session` answers a question of a worker that reports to this session, which wakes the agent by itself, or leaves it to you (`pass_up=true`). `watch_session` wakes the agent when a session that doesn't report to this one finishes a request, asks a question or closes. See [Coordinating workers](#coordinating-workers). |
 | `list_claude_sessions`, `send_to_claude`, `listen_for_claude`, `stop_listening_for_claude` | Experimental: lists live Claude Code sessions on this machine, sends one a message (asking approval until you allow that session for longer, or when the request's [`@scope`](#what-a-job-may-do-without-asking) names it, not at all), and listens for their messages, which wake the task marked as coming from a Claude session. Uses Claude Code's undocumented local protocol; see [Running: messaging Claude Code sessions](running.md#messaging-claude-code-sessions-experimental). |
 | `helper_result`, `message_helper`, `stop_helper` | Collects the result of, steers, or stops a background `explore`, `delegate`, or `review` helper started with `background=true`. |
-| `list_terminals`, `open_terminal`, `send_terminal`, `wait_terminal`, `watch_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, lists panes in the session (no approval needed), opens a visible pane beside the session (which needs approval, like a command) to run a command, sends text or keys to it, waits for it to finish, watches until its screen matches a regex or goes idle, reads its screen, and closes it. |
+| `list_terminals`, `open_terminal`, `send_terminal`, `wait_terminal`, `watch_terminal`, `read_terminal`, `close_terminal` | When running inside Rex terminal, lists panes in the session (no approval needed), opens a visible pane beside the session or any other pane (which needs approval, like a command; see [Where panes go](#where-panes-go)) to run a command, sends text or keys to it, waits for it to finish, watches until its screen matches a regex or goes idle, reads its screen, and closes it. |
 | `run_tests` | The repository's tests, compared with before the change: all of them, or some by `paths`, `keyword` or `changed`. With `before_change`, the test files in `paths` run as they are now on the code as it was when the request started (in a temporary git worktree, so the workspace isn't touched), to show that a new test fails without the change. That needs pytest and a git repository. |
 | `read_crash_log` | Lists and reads crash logs saved by previous Modulus runs. |
 | `todo_write` | The task's todo list, shown with each request. The status line shows the item in progress. |
@@ -246,6 +246,16 @@ One chat can hand work to others: a coordinator (the one [`modulus`](modulus.md)
 **Sessions that don't report to this one.** For those, `watch_session` wakes the agent when the session finishes a request, asks something or closes, and when the watch itself ends. A program that isn't a Modulus chat has no session to report to: it follows one with [`modulus events`](running.md#watching-answering-and-sending-from-a-program).
 
 The details are in [Messaging between sessions](running.md#messaging-between-sessions).
+
+### Where panes go
+
+`open_terminal` places a pane by itself, unless the agent names a place:
+
+- **A worker** (a command that starts a chat reporting to this session) goes to the right of the session's pane when it's the first. Each next one goes below the last worker that is still open. They form one column, evened out in height each time one is added, and the coordinator's pane keeps its size. Only borders between workers move: a pane of another kind in the column keeps its height.
+- **Any other pane** goes to the right of the session's pane.
+- **A named place** always wins: `anchor` is the block ID or label of any pane, and `direction` is `right` (the default), `left`, `above` or `below`. With only a direction, the anchor is the session's pane.
+
+A named anchor that is closed is an error. When a pane is anchored at one this session didn't open, the question that asks for your approval names it. The new pane takes half of that pane's space, and nothing is typed into it or read from it. If you chose not to be asked about opening panes, that covers these too.
 
 ## Speed and cost
 
