@@ -14,6 +14,7 @@ until it's removed, so a coordinator that was closed or restarted finds it when 
     pending(coordinator)                                 # what isn't settled, oldest first
     close(coordinator, id)                               # settled: answered, withdrawn, or read
     leave(coordinator, id)                               # the coordinator leaves it to the person
+    job_open(coordinator, task)                          # whether workers are still at it, or have said something
 
 A report has one of two lives. A *standing* one (a question) waits for something: it's delivered again to a coordinator
 that restarts, until someone closes it, and it's over when the worker's process is. The others are news (a finished
@@ -31,8 +32,11 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
-from modulus.core.session_bus import _pid_alive, live_dir
+from modulus.core.session_bus import _pid_alive, _socket_alive, live_dir
 from modulus.core.state import Conflict, LocalStateStore
+
+# How long a pane that was just opened may take until the worker in it is live
+STARTING_SECONDS = 120.0
 
 
 @dataclass(frozen=True)
@@ -133,12 +137,76 @@ def _pane_key(coordinator: str, pane: str) -> str:
 
 def remember_pane(coordinator: str, pane: str, task: int, home: Path | None = None) -> None:
     """Note which task of a session opened a pane, so what the worker in it reports goes to that task."""
-    _store(home).put(_pane_key(coordinator, pane), json.dumps({"task": task}).encode("utf-8"))
+    _store(home).put(_pane_key(coordinator, pane), json.dumps({"task": task, "at": time.time()}).encode("utf-8"))
 
 
 def opened_by(report: Report, home: Path | None = None) -> int | None:
     """The task of the coordinator that opened the pane a report's worker runs in, or None when it isn't known."""
+    return _task_of_pane(report.coordinator, report.pane, home)
+
+
+def _task_of_pane(coordinator: str, pane: str, home: Path | None) -> int | None:
     with contextlib.suppress(ValueError, TypeError, KeyError):
-        entry = _store(home).get(_pane_key(report.coordinator, report.pane)) if report.pane else None
+        entry = _store(home).get(_pane_key(coordinator, pane)) if pane else None
         return int(json.loads(entry.data)["task"]) if entry is not None else None
     return None
+
+
+def _live_workers(coordinator: str, home: Path | None) -> list[dict[str, Any]]:
+    """
+    The registry entries of the live sessions that report to `coordinator`. Asked every few seconds, so unlike
+    session_bus.workers_of it connects to no other session's socket.
+    """
+    found = []
+    for path in live_dir(home).glob("*.json"):
+        try:
+            entry = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (isinstance(entry, dict) and entry.get("reports_to") == coordinator and _pid_alive(entry.get("pid") or 0)
+                and _socket_alive(Path(str(entry.get("socket") or "")))):
+            found.append(entry)
+    return found
+
+
+def job_open(coordinator: str, task: int = 1, starting: bool = False, home: Path | None = None) -> bool:
+    """
+    Whether a task of a session coordinates work that isn't over: a live worker reports to it, or a report waits in its
+    mailbox. With `starting`, also while a pane it opened in the last STARTING_SECONDS may still be starting its worker.
+    A worker whose pane isn't known belongs to the first task, which gets its reports.
+    """
+    if not coordinator:
+        return False
+    mine = False
+    for worker in _live_workers(coordinator, home):
+        pane = str(worker.get("rex_block") or "")
+        mine = mine or (_task_of_pane(coordinator, pane, home) or 1) == task
+        if pane:
+            _worker_came(coordinator, pane, home)
+    if mine or any((opened_by(report, home) or 1) == task for report in pending(coordinator, home)):
+        return True
+    return starting and _pane_starting(coordinator, task, home)
+
+
+def _worker_came(coordinator: str, pane: str, home: Path | None) -> None:
+    """Note once that a pane's worker was live: when it's gone, the pane isn't starting one any more."""
+    store, key = _store(home), _pane_key(coordinator, pane)
+    with contextlib.suppress(ValueError, TypeError, Conflict):
+        entry = store.get(key)
+        noted = json.loads(entry.data) if entry is not None else None
+        if entry is not None and isinstance(noted, dict) and not noted.get("came"):
+            store.put(key, json.dumps({**noted, "came": True}).encode("utf-8"), if_generation=entry.generation)
+
+
+def _pane_starting(coordinator: str, task: int, home: Path | None) -> bool:
+    if not (live_dir(home).parent / "reports" / coordinator / "panes").is_dir():
+        return False
+    store = _store(home)
+    for key in store.list(f"{coordinator}/panes/"):
+        with contextlib.suppress(ValueError, TypeError, AttributeError):
+            entry = store.get(key)
+            pane = json.loads(entry.data) if entry is not None else {}
+            if (pane.get("task") == task and not pane.get("came")
+                    and 0 <= time.time() - float(pane.get("at") or 0) < STARTING_SECONDS):
+                return True
+    return False

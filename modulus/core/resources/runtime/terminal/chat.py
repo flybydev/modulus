@@ -50,6 +50,8 @@ from modulus.core.resources.runtime.terminal.formatting import (
     tokens,
 )
 from modulus.core.resources.runtime.terminal.input import InputMixin
+from modulus.core.resources.runtime.terminal.listening import Listening
+from modulus.core.resources.runtime.terminal.listening import name as listening_name
 from modulus.core.resources.runtime.terminal.outcomes import OutcomesMixin, quoted
 from modulus.core.resources.runtime.terminal.paste import _PasteStore
 from modulus.core.resources.runtime.terminal.reporting import Reporting, ReportNotice
@@ -94,6 +96,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
     reports_to: str | None = None
     # What goes between this session and its coordinator or workers, while others can reach it
     reporting: Reporting | None = None
+    # Who gets the person's next message, for the status line, when the flow says so
+    listening: Listening | None = None
     # The command the terminal was last told to start this chat again with
     _announced_restart: list[str] | None = None
 
@@ -730,7 +734,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
 
     def _attach_tasks(self) -> list[dict[str, Any]]:
         with self._input_lock:
-            return [{"id": t.id, "title": t.title, "status": t.status, "doing": t.doing, **self.background(t).data()}
+            return [{"id": t.id, "title": t.title, "status": t.status, "doing": t.doing, **self.background(t).data(),
+                     **({"listening": who} if (who := listening_name(self, t.id)) else {})}
                     for t in sorted(self.tasks.tasks.values(), key=lambda t: t.id)]
 
     @staticmethod
@@ -1202,6 +1207,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
                 # "idle": refused by an automatic cap before it ran. "stopped": maybe before it read what it was given
                 self.reporting.turn_ended(task, ok=event is not None
                                           and task.status not in ("error", "idle", "stopped"))
+            if self.listening is not None:
+                self.listening.wake()
 
     def without_agents_scope(self, text: str) -> str:
         """The message this chat was started with, without its @scope when an agent started the chat ("" if that's all)."""
@@ -1299,6 +1306,8 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
             task.result = None
             task.error = None
             self._request_began(task, text)
+        if self.listening is not None:
+            self.listening.wake()
         # Saved now, not only at a clean exit: a terminal that closes or a crash keeps this request for
         # --continue, /undo and /diff
         self._save_session_tasks()

@@ -133,6 +133,29 @@ def test_shift_tab_only_switches_task(read_only: bool):
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("read_only", [False, True])
+def test_the_view_says_who_listens_to_the_task_it_shows(read_only: bool):
+    snap = _snap()
+    snap["tasks"][0]["listening"] = "coordinator"
+    snap["tasks"].append({"id": 2, "status": "done", "title": "other"})
+    conn = FakeConn(snap)
+
+    async def run():
+        app = AttachApp(conn, read_only=read_only)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await _settle(pilot)
+            assert "coordinator · attached" in _screen(app)
+            await pilot.press("tab")
+            await _settle(pilot)
+            assert "coordinator" not in _screen(app)
+            await pilot.press("tab")
+            conn.inbox.put({"type": "tasks", "tasks": _snap()["tasks"]})
+            await pilot.pause(0.4)
+            assert "coordinator" not in _screen(app) and "attached" in _screen(app)
+
+    asyncio.run(run())
+
+
 def test_the_view_takes_tool_events_with_and_without_a_purpose():
     conn = FakeConn(_snap())
 

@@ -1,6 +1,6 @@
 # The modulus chat
 
-`modulus`, in a repository, opens a chat about it. Every message goes first to a small, fast agent that answers or does small things at once, and hands larger work to someone better placed: the coder for a change, or a coordinator for a big job.
+`modulus`, in a repository, opens a chat about it. A message goes first to a small, fast agent that answers or does small things at once, and hands larger work to someone better placed: the coder for a change, or a coordinator for a big job. While a coordinator's job is open, your messages go straight to the coordinator.
 
 ```bash
 cd ~/code/my-project
@@ -29,7 +29,15 @@ While one of them works, the status line starts with who it is: `coder › code 
 
 **To keep a request with the first agent,** stop the run and send a message that starts with `no, just do it` (or `just do it`, or `@here`). It then does the work itself as well as its tools allow, and says what it left out. This holds for that message only: a later one can be escalated again.
 
-**Your next message** goes to the first agent again, whoever answered the last one. A question about work that's under way is escalated to the coordinator.
+**Your next message** goes to whoever has the job:
+
+- **The coordinator, while its job is open:** as long as workers report to this chat, or a report of theirs is still waiting to be read. The job closes when its workers are closed and nothing is waiting. A worker that was just opened counts for up to two minutes while it starts.
+- **The coder, after a request it didn't finish:** you stopped it, it gave up, its work is still on its own branch (the merge failed, or you kept it there), or it ended with a question. It carries on in the same worktree and branch, and is told what it was working on. This holds for one message, and comes before an open coordinator's job. A coordinator's request that was stopped or ended with a question gets your next message too.
+- **The first agent** otherwise, also after a coder's request that finished.
+
+The line under the prompt says who that is: `coordinator`, `coder`, or nothing extra for the first agent. While a request runs it names only a coordinator whose job is open. It's checked every two seconds, so it can be a moment behind when a worker closes.
+
+**To reach the first agent whatever is open,** start your message with `@modulus`. It may still escalate that one. `@here` and `no, just do it` go to the first agent too, which then does the work itself. After an unfinished request, a message sent there is the one message: the next doesn't go to the coder.
 
 **What wakes the chat by itself** goes to whoever is waiting for it. A worker's question or report and a wake-up the agent scheduled reach the coordinator once the conversation has escalated to one, also after `--resume`, and otherwise the coder. When the conversation has had both, the coordinator gets everything except the coder's own tasks and background helpers, so a command the coder left running wakes the coordinator too.
 
@@ -48,7 +56,7 @@ The coordinator plans a big job, hands out its parts, follows them and checks th
 
 It doesn't change your repository itself, because its workers' merges land in the checkout it works in. Its file tools write only in its session folder, where it keeps briefs and notes, and what its own `delegate` helper changes comes back to it as a patch that isn't applied. A command it runs could still change files, and asks you like any other.
 
-**The job stays in its view**, however many reports come in: your request in your own words, the task as it was handed over, its plan, and the decisions it recorded. They're kept for each conversation in `.modulus/jobs/` in the home project, so they're still there after a restart or `--continue`. Very long ones are shortened in what it's sent. A request escalated before every part of the plan is done is added to the job, and one after that starts a new job. When you change to another job midway, the coordinator drops the old one.
+**The job stays in its view**, however many reports come in: your request in your own words, the task as it was handed over, its plan, and the decisions it recorded. They're kept for each conversation in `.modulus/jobs/` in the home project, so they're still there after a restart or `--continue`. Very long ones are shortened in what it's sent. A request escalated before every part of the plan is done is added to the job, and one after that starts a new job. A message that goes straight to the coordinator is always added. When you change to another job midway, the coordinator drops the old one.
 
 The coordinator needs a terminal with panes (Rex) to open its workers. Elsewhere it asks how you want the parts run. With `-p` nothing can wake it once it has answered, so give a big job to a chat.
 
@@ -64,6 +72,6 @@ It's made of files in your home project (`~/.modulus`), like [the coding agent](
 - `flows/working.toml`: who works on a request, as edges between the first agent, the coder and the coordinator. Only a successful call to the `escalate` tool escalates, never what an agent writes.
 - `agents/modulus.toml` and `prompts/modulus.prompt`: the first agent, and when it should escalate.
 - `agents/coordinator.toml` and `prompts/coordinator.prompt`: the coordinator. `functions/code_tools/job.py` keeps its job in view.
-- `functions/code_tools/escalate.py`: the `escalate` tool, the step that writes the task for whoever takes over (`hand_off`), and who gets a message that wakes the chat (`waiting_for`).
+- `functions/code_tools/escalate.py`: the `escalate` tool, the step that writes the task for whoever takes over (`hand_off`), and who gets a message, yours or one that wakes the chat (`waiting_for`, which the status line asks too).
 
 `modulus config modulus` opens it as node graphs. A home project made by an older Modulus gets these files the next time `modulus` starts, or with `modulus update`. Your edits to other files stay. While another Modulus session uses the home project its files can't be updated, and `modulus` runs the coding chat until they are. It does so too when your own version of `functions/code.py` was kept: copy what's new in `functions/code.py.new` into it, then delete the `.new` ([more](projects.md#when-an-update-meets-your-edits)).

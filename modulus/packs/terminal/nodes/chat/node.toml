@@ -34,6 +34,13 @@ function_path = true
 hint = "A function /review calls with a unified diff of hunks (from /diff) to take back in the files, returning what it did"
 
 [[field]]
+key = "listening"
+kind = "string"
+placeholder = "functions/file.fn"
+function_path = true
+hint = "A function that says who gets the next message, for the status line: called every few seconds with the task's session id and whether a request runs, it returns a name or \"\""
+
+[[field]]
 key = "settings"
 kind = "dict"
 hint = "Setting commands for the chat: {review = {var = \"REVIEW_LINES\", number = true, help = \"...\"}} adds /review. One with values and status = \"{value} mode\" shows in the status line, and shift+tab cycles it"

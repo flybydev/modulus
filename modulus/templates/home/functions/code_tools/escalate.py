@@ -2,18 +2,27 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 """
-Who handles a message in the `modulus` chat (flows/working.toml). The first agent gets what the person writes, and
-hands it on when its call to `escalate` succeeds, so everything that isn't an escalation has to raise. What wakes the
-chat by itself goes to whoever is waiting for it (`waiting_for`).
+Who handles a message in the `modulus` chat (flows/working.toml). `waiting_for` has the rules, for the person's messages
+and for what wakes the chat by itself, and the status line asks it too (`listening`). By default the first agent gets
+what the person writes, and hands it on when its call to `escalate` succeeds, so everything that isn't an escalation
+has to raise.
+
+What the rules go by is kept per conversation (`_Kept`). A request counts as unfinished from when the coder or the
+coordinator gets it, and `request_ended`, the step after them, settles it: one that's stopped, fails or is cut off by a
+crash never gets there, so it stays unfinished without anyone noting it, also after a restart.
 """
 
 import json
+import os
 import re
 import time
+from collections.abc import Collection
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from code_tools import job, rewind
+from code_tools.git_flow import EARLIER_REQUEST, NOTHING_CHANGED
 from modulus.core.resources.inbox import is_automatic
 from modulus.core.resources.tool import function
 
@@ -25,9 +34,11 @@ ESCALATIONS = (CODER, COORDINATOR)
 # The person's words that keep a request with the first agent, at the start of their message: "don't just do it
 # in one file" further in is an ordinary request
 STAY = re.compile(r"^\s*(?:no[,.!\s]+)?just do it\b|^\s*@here\b", re.IGNORECASE)
+# And those that send it there whatever else is going on, but not a path like @modulus/cli/main.py
+TO_FIRST = re.compile(r"^\s*@modulus(?!\.?[\w/-])", re.IGNORECASE)
 ANNOUNCED_CHARS = 200
 FOUND_CHARS = 3000
-# Which conversations escalated, and to whom, in the home project: kept as long as nothing touches it for this long
+# What's kept of each conversation (_Kept), in the home project: until nothing has touched it for this long
 ESCALATED = Path(".modulus") / "escalated"
 KEPT_SECONDS = 30 * 24 * 3600
 # Only the coder's lead agent starts tasks and background helpers
@@ -59,29 +70,45 @@ def escalate(to: Annotated[Literal["coder", "coordinator"], "Who takes the reque
     return f"escalating to {to}: {task}"
 
 
-def _record(ctx) -> Path | None:
-    session = re.sub(r"[^\w.-]", "_", str(getattr(ctx, "session_id", None) or ""))
-    return Path(ctx.root) / ESCALATED / f"{session}.json" if session else None
+@dataclass
+class _Kept:
+    # Whom the conversation escalated to so far
+    escalated: set[str] = field(default_factory=set)
+    # Whose last request isn't finished: {"task": what it was, "owed": the person hasn't written since an earlier one
+    # that didn't finish, so finishing this one, which no person asked for, doesn't settle that}
+    unfinished: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
-def escalated(ctx) -> list[str]:
-    """Whom this conversation has escalated to so far."""
-    file = _record(ctx)
+def _file(session_id: str | None, root: Path) -> Path | None:
+    session = re.sub(r"[^\w.-]", "_", str(session_id or ""))
+    return Path(root) / ESCALATED / f"{session}.json" if session else None
+
+
+def _kept(session_id: str | None, root: Path) -> _Kept:
+    file = _file(session_id, root)
     try:
-        found = json.loads(file.read_text(encoding="utf-8")) if file is not None else []
+        found = json.loads(file.read_text(encoding="utf-8")) if file is not None else {}
     except (OSError, ValueError):
-        return []
-    return [who for who in found if who in ESCALATIONS] if isinstance(found, list) else []
+        return _Kept()
+    if isinstance(found, list):     # only the names, before 0.58
+        found = {"escalated": found}
+    if not isinstance(found, dict):
+        return _Kept()
+    unfinished: Any = found.get("unfinished") or {}
+    return _Kept({who for who in found.get("escalated") or [] if who in ESCALATIONS},
+                 {who: entry for who, entry in unfinished.items() if who in ESCALATIONS and isinstance(entry, dict)})
 
 
-def _remember(ctx, to: str) -> None:
-    """Keep on disk that the conversation escalated to `to`, so its wake-ups find it after a restart too."""
-    file = _record(ctx)
+def _keep(ctx, kept: _Kept) -> None:
+    file = _file(getattr(ctx, "session_id", None), ctx.root)
     if file is None:
         return
     try:
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(json.dumps(sorted({*escalated(ctx), to})), encoding="utf-8")
+        # Replaced whole: the status line reads it meanwhile
+        new = file.with_suffix(".tmp")
+        new.write_text(json.dumps({"escalated": sorted(kept.escalated), "unfinished": kept.unfinished}), encoding="utf-8")
+        os.replace(new, file)
         for old in file.parent.glob("*.json"):
             if time.time() - old.stat().st_mtime > KEPT_SECONDS:
                 old.unlink(missing_ok=True)
@@ -89,17 +116,51 @@ def _remember(ctx, to: str) -> None:
         pass    # the request still goes on
 
 
-def waiting_for(text: str, before: list[str]) -> str | None:
+def _remember(ctx, to: str, task: str = "") -> None:
+    """Keep on disk that `to` has a request now, so the messages after it find them, after a restart too."""
+    kept = _kept(getattr(ctx, "session_id", None), ctx.root)
+    earlier = kept.unfinished.get(to)
+    kept.escalated.add(to)
+    kept.unfinished[to] = {"task": (earlier or {}).get("task") or task, "owed": earlier is not None}
+    _keep(ctx, kept)
+
+
+def _job_open(session_id: str | None, escalated: Collection[str]) -> bool:
     """
-    Who gets a message no person wrote (a wake-up, a worker's report or question, a command that ended), given whom
-    the conversation escalated to before: the first agent has none of the tools that set most of these up. None for
-    the first agent, which gets the person's messages, and the end of its own commands.
+    Whether the coordinator's job is open: workers report to this task of the chat, or have reports waiting. After an
+    escalation to it, also while a pane it opened may still be starting its worker.
+    """
+    from modulus.core import reports
+    from modulus.core.session_bus import current_session_context
+
+    chat = current_session_context() or {}
+    try:
+        return reports.job_open(str(chat.get("session_id") or session_id or ""), int(chat.get("task_id") or 1),
+                                starting=COORDINATOR in escalated)
+    except (OSError, ValueError):
+        return False
+
+
+def waiting_for(text: str, before: Collection[str], unfinished: Collection[str] = (), job_open: bool = False) -> str | None:
+    """
+    Who gets a message, None for the first agent. Every rule is here: `before` is whom the conversation escalated to,
+    `unfinished` whose last request didn't finish, and `job_open` whether the coordinator has workers or reports.
+
+    A person's message goes to whoever left something unfinished (the coder first: it's the more specific), then to
+    the coordinator while its job is open, unless it starts with words that keep it with the first agent. A message no
+    person wrote (a wake-up, a worker's report or question, a command that ended) goes to who set it up: the first
+    agent has none of the tools for most of these, and gets only the end of its own commands.
     """
     text = text.lstrip()
     if text.startswith(_CODERS):
         return CODER
     if not is_automatic(text):
-        return None
+        if STAY.search(text) or TO_FIRST.search(text):
+            return None
+        for who in ESCALATIONS:
+            if who in unfinished:
+                return who
+        return COORDINATOR if job_open else None
     # A coordinator's job outlasts the requests between its wake-ups, also one that went to the coder
     for who in (COORDINATOR, CODER):
         if who in before:
@@ -112,13 +173,95 @@ def start_request(text: str, ctx) -> str:
     Before anyone works: a new request starts, so /undo puts back what this one changes. Nothing for the first
     agent, or JSON {"to", "task"} for a message that goes straight to someone else.
     """
-    rewind.begin_request(time.time(), getattr(ctx, "session_id", None))
-    to = waiting_for(text, escalated(ctx))
+    session = getattr(ctx, "session_id", None)
+    rewind.begin_request(time.time(), session)
+    kept = _kept(session, ctx.root)
+    person = not is_automatic(text) and not text.lstrip().startswith(_CODERS)
+    to = waiting_for(text, kept.escalated, kept.unfinished, person and _job_open(session, kept.escalated))
+    carried = str(kept.unfinished.get(to, {}).get("task") or "") if person and to else ""
+    if person and kept.unfinished:
+        # Something unfinished gets one message of the person's: this was it, whoever they sent it to
+        kept.unfinished = {}
+        _keep(ctx, kept)
     if to is None:
         return ""
-    _remember(ctx, to)
-    # The coordinator is an agent of this flow, so it's given the message anyway
-    return json.dumps({"to": to, "task": text if to == CODER else ""})
+    _remember(ctx, to, f"{carried[:FOUND_CHARS]}\n\nThen the person wrote: {text[:FOUND_CHARS]}" if carried else text)
+    # A stopped request isn't in the conversation, so whoever carries on is told what it was
+    note = f"{EARLIER_REQUEST}\n\n{carried}" if carried else ""
+    if to == COORDINATOR:       # an agent of this flow, so it's given the message anyway
+        if person:
+            job.begin(ctx, replace=False)
+        return json.dumps({"to": to, "task": note})
+    # Its triage picks the agent, as in the coding chat: a question about the work mustn't get it merged half done
+    return json.dumps({"to": to, "task": "\n\n".join(part for part in (text, note) if part)})
+
+
+def request_ended(text: str, ctx) -> str:
+    """
+    After the coder or the coordinator answered: whether that finished the request, or the person's next message is
+    theirs too. Passes the answer on as it is.
+    """
+    who = ctx.inputs[-1][0]
+    kept = _kept(getattr(ctx, "session_id", None), ctx.root)
+    entry = kept.unfinished.get(who)
+    if entry is None:
+        return text
+    if who == CODER:
+        steps = next((step.get("trace") or [] for step in reversed(ctx.trace) if step.get("step") == who), [])
+        left, merged = _coder_left(steps)
+    else:
+        left, merged = _asks(text), False
+    if left or (entry.get("owed") and not merged):
+        entry["owed"] = False
+    else:
+        del kept.unfinished[who]
+    _keep(ctx, kept)
+    return text
+
+
+def _coder_left(steps: list[dict[str, Any]]) -> tuple[bool, bool]:
+    """
+    From the steps of the coding flow (flows/coding.toml): whether its request ended unfinished, and whether its work
+    was merged. Unfinished is work left on its branch (the merge failed, or the person kept it there), giving up, or
+    ending with a question. Merged work is finished, whatever the answer asks after it.
+    """
+    facts: dict[str, Any] = {}
+    gave_up, answer = False, ""
+    for step in steps:
+        said = str(step.get("output") or "")
+        if step.get("step") in ("ask", "quick", "lead"):
+            answer = said
+            continue
+        try:
+            data = json.loads(said)
+        except ValueError:
+            continue
+        if isinstance(data, dict) and isinstance(data.get("merge"), dict):
+            facts = data["merge"]
+        elif isinstance(data, dict) and data.get("verdict") == "stopped":     # give_up
+            gave_up = True
+    if facts.get("merged"):
+        return False, True
+    # An answer that changed nothing also names the branch, when an earlier request's work is still on it
+    on_branch = bool(facts.get("branch")) and not str(facts.get("why_not_merged") or "").startswith(NOTHING_CHANGED)
+    return gave_up or on_branch or _asks(answer), False
+
+
+def _asks(answer: str) -> bool:
+    """Whether an answer ends with a question, also one with its choices listed under it."""
+    lines = [line.strip() for line in answer.splitlines() if line.strip()]
+    while len(lines) > 1 and re.match(r"(?:[-*+]|\w[.)])\s", lines[-1]) and "?" not in lines[-1]:
+        lines.pop()
+    return bool(lines) and lines[-1].rstrip("*_`\"') ").endswith("?")
+
+
+def listening(session_id: str, running: bool = False) -> str:
+    """
+    Who gets the person's next message, for the chat's status line: "" for the first agent. While a request runs, how
+    it ends isn't known yet, so only an open job counts.
+    """
+    kept = _kept(session_id, Path("."))
+    return waiting_for("", kept.escalated, () if running else kept.unfinished, _job_open(session_id, kept.escalated)) or ""
 
 
 def hand_off(text: str, ctx) -> str:
@@ -135,7 +278,7 @@ def hand_off(text: str, ctx) -> str:
     to = head.rpartition(" ")[2]
     if to not in ESCALATIONS:
         raise ValueError(f"can't read who it was escalated to: {head!r}")
-    _remember(ctx, to)
+    _remember(ctx, to, task)
     if to == COORDINATOR:
         job.begin(ctx, task)
     line = " ".join(task.split())

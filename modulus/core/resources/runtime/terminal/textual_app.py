@@ -38,7 +38,7 @@ from textual.widgets import RichLog, Static
 from modulus.core.resources.human import ONE_BY_ONE, question_kind, question_summary
 from modulus.core.resources.runtime.dashboard.inspector import apply_dashboard_action
 from modulus.core.resources.runtime.dashboard.textual_screen import DashboardScreen
-from modulus.core.resources.runtime.terminal import settings_commands
+from modulus.core.resources.runtime.terminal import listening, settings_commands
 from modulus.core.resources.runtime.terminal.activity import Activity, background_bar, hint_line
 from modulus.core.resources.runtime.terminal.background_pane import BackgroundView
 from modulus.core.resources.runtime.terminal.formatting import (
@@ -523,6 +523,7 @@ class ModulusTerminalApp(App[bool]):
         # Every task listens for Claude Code sessions from the start (CLAUDE_LISTEN), not only once it has run
         for task in list(self.chat.tasks.tasks.values()):
             self.chat._ensure_task_inbox(task)
+        self.chat.listening = listening.start(self.chat)
         self._refresh_bottom()
         self.set_interval(0.08, self._tick)
         if self.chat.first_message:
@@ -539,6 +540,9 @@ class ModulusTerminalApp(App[bool]):
 
     def on_unmount(self) -> None:
         self.chat._tell_closing()
+        asking, self.chat.listening = self.chat.listening, None
+        if asking is not None:
+            asking.stop()
         self._stop_session_bus()
         self._cancel_all_inboxes()
         self.chat._on_inbox_deliver = None
@@ -589,6 +593,8 @@ class ModulusTerminalApp(App[bool]):
     def _restart_session_bus(self) -> None:
         self._stop_session_bus()
         self._start_session_bus()
+        if self.chat.listening is not None:
+            self.chat.listening.wake()
 
     def on_resize(self, event: events.Resize) -> None:
         if event.size.width != self._last_reflow_width:
@@ -1066,7 +1072,7 @@ class ModulusTerminalApp(App[bool]):
                     "tasks": tasks_snap,
                     "selected_task": chat._selected_task,
                     "focused_task": chat.tasks.focused,
-                    "mode": settings_commands.mode_text(chat),
+                    "mode": listening.status_text(chat),
                 },
             )
 
@@ -1272,7 +1278,7 @@ class ModulusTerminalApp(App[bool]):
         """Whether the draft or the mode changed since a selection in the input area began (then the selection goes)."""
         with self.chat._input_lock:
             now = (self.chat._draft, self.chat._cursor, len(self.chat._queued), self.chat.tasks.focused,
-                   settings_commands.mode_text(self.chat))
+                   listening.status_text(self.chat))
         held = getattr(self, "_held_input", None)
         if held is None:
             self._held_input = now

@@ -4,9 +4,10 @@ start = "start"
 # The most one request may cost, in dollars, across every agent in it (the coder has its own limit too)
 max_cost = 10.0
 
-# A new request: /undo puts back what it changes. What the person writes goes to the first agent. A message nobody
-# wrote (a wake-up, a worker's report) goes to whoever is waiting for it: waiting_for in
-# functions/code_tools/escalate.py decides
+# A new request: /undo puts back what it changes. What the person writes goes to the first agent, or to whoever has the
+# job: the coordinator while its workers are at it, and the coder for one message after a request it didn't finish. A
+# message nobody wrote (a wake-up, a worker's report) goes to whoever is waiting for it. waiting_for in
+# functions/code_tools/escalate.py decides all of it
 [node.start]
 type = "function"
 function = "functions/code.start_request"
@@ -37,6 +38,7 @@ next = [
 [node.coder]
 flow = "coding"
 input = "{input.task}"
+next = ["ended"]
 
 # A big job: the coordinator, on the strong tier with the session tools
 [node.job]
@@ -46,3 +48,10 @@ next = ["coordinator"]
 
 [node.coordinator]
 agent = "coordinator"
+next = ["ended"]
+
+# Notes whether that finished the request, and passes the answer on. One that's stopped or fails never gets here, which
+# is how the next message knows it isn't finished
+[node.ended]
+type = "function"
+function = "functions/code.request_ended"

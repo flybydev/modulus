@@ -105,6 +105,8 @@ class NodeContext:
     more_rounds: Callable[[], None] = lambda: None
     # The tools each agent step called in its latest round: [{name, arguments, result, is_error}, ...]
     tool_calls: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    # What the steps before this one did, in order: {step, output, ...}, and a flow step's own steps under "trace"
+    trace: list[dict[str, Any]] = field(default_factory=list)
 
     def stopped(self) -> bool:
         """Whether the request was stopped. A node that loops or waits should check it and return early."""

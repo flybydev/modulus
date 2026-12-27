@@ -304,8 +304,10 @@ class AttachApp(App[None]):
             mark = ">" if t.get("id") == self.focus_task else " "
             text.append(f"{mark} {t.get('id')} [{t.get('status', '')}] {t.get('title', '')}\n")
         self.query_one("#tasks", Static).update(text)
+        listening = next((t.get("listening") for t in self.tasks if t.get("id") == self.focus_task), None)
         self.query_one("#status", Static).update(
-            Text(f"attached{' (read-only)' if self.read_only else ''} {self.session_id}  {self.folder}  "
+            Text((f"{listening} · " if listening else "")
+                 + f"attached{' (read-only)' if self.read_only else ''} {self.session_id}  {self.folder}  "
                  "tab: switch task  ctrl+c: detach"))
 
     def _focused_questions(self) -> list[dict[str, Any]]:

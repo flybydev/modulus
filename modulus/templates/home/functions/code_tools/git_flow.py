@@ -2330,7 +2330,8 @@ def _merge(text: str, ctx) -> str:
         return json.dumps({"verdict": "nothing", "answer": answer, "merge": _not_merged(NOTHING_CHANGED)})
     request = str(getattr(ctx, "request", "") or "") if ctx is not None else ""
     start = _baseline.get(root, {}).get("start")
-    if has_commits and not status and start and _tree_state() == start and not ASKS_TO_MERGE.search(request):
+    asked = request.partition(EARLIER_REQUEST)[0]
+    if has_commits and not status and start and _tree_state() == start and not ASKS_TO_MERGE.search(asked):
         # This request changed nothing: what's on the branch is an earlier request's unmerged work, which waits to
         # be asked for rather than going in with an answer to something else
         branch_now = _run(["git", "branch", "--show-current"], 10)[1].strip()
@@ -2508,6 +2509,8 @@ _NAMED_FILES = re.compile(rf"\s+(?:the\s+(?:file\s+)?)?({_NAMED_FILE}(?:(?:\s*,)
                           r"(?!\s+(?:or|nor)\s+(?:this|that|it|them|any|the)\b)")
 # A request that asks for an earlier request's unmerged work to be merged
 ASKS_TO_MERGE = re.compile(r"\bmerge\b", re.IGNORECASE)
+# Heads the text of an unfinished request in the one that carries on from it (escalate.py): not the person's words now
+EARLIER_REQUEST = "## The unfinished request this follows"
 
 
 def _own_files(orig_br: str, base: str | None) -> list[str]:

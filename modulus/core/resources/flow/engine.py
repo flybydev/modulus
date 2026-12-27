@@ -852,6 +852,7 @@ class Flow:
             input=self._node_input(inbox), cancel=cancel, reply_to=current_reply_to(),
             more_rounds=more_rounds,
             tool_calls={e["step"]: e.get("tool_calls") or [] for e in trace or [] if e.get("step")},
+            trace=list(trace or []),
         )
         if step.timeout is None:
             return node_type.run(ctx.input, step.params, ctx)

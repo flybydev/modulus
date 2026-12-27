@@ -197,7 +197,8 @@ import json
 
 def score(text, ctx):
     """ctx: step, flow, request, inputs, outputs (each node's latest answer), session_id, vars, log(), notice() (a line
-    that stays in the chat's transcript), stopped(), more_rounds(), tool_calls (the calls of each agent node's latest round: name, arguments, result, is_error)."""
+    that stays in the chat's transcript), stopped(), more_rounds(), tool_calls (the calls of each agent node's latest round: name, arguments, result, is_error),
+    trace (what each step of this run did so far, a subflow's steps under its own "trace")."""
     ctx.log("scoring")                       # shown in the chat's activity view
     draft = ctx.outputs.get("writer", "")
     return json.dumps({"words": len(draft.split()), "ok": len(draft) < 2000})

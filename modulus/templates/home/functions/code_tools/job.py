@@ -81,12 +81,15 @@ def _under_way(job: dict[str, Any]) -> bool:
         not job["plan"] or any(not str(item).startswith("[x]") for item in job["plan"]))
 
 
-def begin(ctx, task: str) -> None:
+def begin(ctx, task: str = "", replace: bool = True) -> None:
     """
     Keep a job that was handed to the coordinator: the person's request as they wrote it, and the task. It replaces
     the conversation's last one when that one's plan is done. Until then it's added to it, because a question or a
     correction about work that's under way is handed over the same way. Only the coordinator can tell those from a
     new job, and says so with record_decision(new_job=true).
+
+    With replace=False it's always added: a message that went straight to the coordinator, without a task, is about the
+    job that sent it there, whose workers may still be open when its plan is done.
     """
     file = _file(getattr(ctx, "session_id", None), ctx.root)
     if file is None:
@@ -96,7 +99,7 @@ def begin(ctx, task: str) -> None:
     entry = {"request": "" if is_automatic(request) else request, "task": task.strip()}
     with _lock:
         job = _read(file)
-        if _under_way(job):
+        if _under_way(job) or (job["asked"] and not replace):
             if entry not in job["asked"][-1:]:
                 job["asked"].append(entry)
             job["asked"] = job["asked"][:1] + job["asked"][1:][-ADDED_KEPT:]
