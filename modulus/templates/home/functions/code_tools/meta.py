@@ -8,6 +8,7 @@ from datetime import UTC
 from typing import Annotated
 
 from code_tools import rewind
+from code_tools.diagnostics import tells_errors
 from code_tools.git_flow import APPROVALS, test_command
 from code_tools.repomap import repo_map_brief
 from code_tools.rex import _rex_available
@@ -37,6 +38,7 @@ TODO_LINE = re.compile(r"^\s*\[( |>|x|X)\]\s*(.+)$")
 @function("Write your todo list for this task: the whole list each time. Mark each item \"[ ] \" to do, "
           "\"[>] \" in progress (one at a time), or \"[x] \" done. Use it for work with 3 or more steps, and "
           "keep it current as you go.")
+@tells_errors
 def todo_write(items: Annotated[list[str], "Every item, like \"[x] Read the parser\", \"[>] Add the check\", \"[ ] Run the tests\""]) -> str:
     from modulus.core.resources.agent import report_current_step
 

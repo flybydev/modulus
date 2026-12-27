@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Annotated
 
 from code_tools import language_server
+from code_tools.diagnostics import tells_errors
 from code_tools.files import python_definitions
 from code_tools.state import (
     MAX_LINE_CHARS,
@@ -389,6 +390,7 @@ def build_map(max_tokens: int, focus: list[str] | None = None, brief: bool = Fal
           "methods with signatures, within a token cap. Files that many others use come first. Use it to find where "
           "code lives before searching. Pass focus (file paths, folders or symbol names) to rank those and the files "
           "that use or are used by them higher.", read_only=True)
+@tells_errors
 # A None default with a plain list type keeps the tool's schema a plain array
 def repo_map(focus: Annotated[list[str], "Paths, folders or symbol names to centre the map on"] = None,  # type: ignore[assignment]
              max_tokens: Annotated[int, "Roughly how many tokens the map may take"] = 2000) -> str:
@@ -463,6 +465,7 @@ def _find_definitions(query: str, norm_path: str, files: dict[str, dict]) -> lis
 @function("Look up a symbol (class, function, or Class.method) in the repository index and return its file, line "
           "number, and code in one call. Prefer this over search + read_file when you know the symbol's name.",
           read_only=True)
+@tells_errors
 def definition(
     symbol: Annotated[str, "Symbol name, e.g. MyClass, my_func, or MyClass.my_method"],
     path: Annotated[str, "Optional file or folder prefix to narrow the lookup"] = "",
@@ -585,7 +588,7 @@ def _server_references(root: Path, files: dict[str, dict], member: str,
     suffixes = {Path(match[2]).suffix.lower() for match in matches}
     if not matches:
         raise language_server.ServerError("its definition isn't in the index")
-    if len(suffixes) > 1 or not suffixes <= language_server.SERVERS.keys():
+    if len(suffixes) > 1 or not suffixes <= language_server.REFERENCES:
         raise language_server.ServerError(f"no language server is used for {', '.join(sorted(suffixes))} files")
     if len(matches) > MAX_DEF_MATCHES:
         raise language_server.ServerError(f"it has {len(matches)} definitions; pass path or Class.method to pick one")
@@ -623,6 +626,7 @@ def _server_references(root: Path, files: dict[str, dict], member: str,
           "by file. Prefer this over search to find callers before changing something. It asks a language server when "
           "one is installed (it tells same-named symbols apart), else searches for the whole word, and says which.",
           read_only=True)
+@tells_errors
 def references(
     symbol: Annotated[str, "Symbol name, e.g. MyClass, my_func, or MyClass.my_method"],
     path: Annotated[str, "Optional file or folder of the definition, when several symbols have this name"] = "",

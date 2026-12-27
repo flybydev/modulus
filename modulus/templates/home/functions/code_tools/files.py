@@ -163,6 +163,7 @@ def _glob_regex(pattern: str) -> "re.Pattern":
 
 @function("Find files in the workspace by a glob pattern, like **/*.py or src/**/test_*.py. Files git ignores "
           "are left out, unless `path` is a folder it ignores.", read_only=True)
+@diagnostics.tells_errors
 def list_files(pattern: Annotated[str, "Glob pattern; ** matches any folders"] = "**/*",
                path: Annotated[str, f"Folder to look in, {FOLDER}"] = ".") -> str:
     base = reach(path, "read")
@@ -182,6 +183,7 @@ def list_files(pattern: Annotated[str, "Glob pattern; ** matches any folders"] =
 @function("Search the workspace's files for a regular expression (ripgrep). output_mode \"files\" lists only the "
           "files that match (cheapest, to find where something is), \"count\" how many matches each has, and "
           "\"content\" (the default) each matching line as path:line: text.", read_only=True)
+@diagnostics.tells_errors
 def search(pattern: Annotated[str, "Regular expression, e.g. def build_agent|class Agent"],
            path: Annotated[str, f"Folder or file to search, {FOLDER}"] = ".",
            glob: Annotated[str, "Only files matching this glob, e.g. *.py"] = "",
@@ -302,6 +304,7 @@ def python_definitions(tree) -> list[tuple[int, "Definition"]]:
 @function("Outline a file: its classes, functions and methods (or headings) with their line numbers, without "
           "reading its body. Use it on a large file to find the part to read with read_file's offset and limit.",
           read_only=True)
+@diagnostics.tells_errors
 def outline(path: Annotated[str, FILE]) -> str:
     import ast as python_ast
 

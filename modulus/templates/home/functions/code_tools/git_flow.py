@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Annotated
 
 from code_tools import commit_message, impact, rewind
+from code_tools.diagnostics import tells_errors
 from code_tools.state import (
     SENSITIVE,
     TEST_TIMEOUT,
@@ -884,6 +885,7 @@ def _tests_before_change(paths: list[str], keyword: str) -> str:
           "flow branch that gets merged (there's an origin branch), where the flow runs everything at the merge. "
           "To show that a new test fails without your change, pass its file in `paths` with `before_change=true`: "
           "it runs as it is now on the code from before the change, and the workspace isn't touched.")
+@tells_errors
 def run_tests(paths: Annotated[list[str] | None, "Test files or folders to run (pytest only)"] = None,
               keyword: Annotated[str, "pytest -k expression selecting tests by name"] = "",
               changed: Annotated[bool, "Run the tests belonging to the files changed so far"] = False,

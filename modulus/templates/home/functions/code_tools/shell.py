@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Annotated, Any, NamedTuple
 
 from code_tools import rewind
+from code_tools.diagnostics import tells_errors
 from code_tools.git_flow import _full_suite, test_command
 from code_tools.permissions import (
     ONLY_THIS,
@@ -2092,6 +2093,7 @@ def _runs_full_suite(command: str) -> bool:
 @function("Run a shell command in the workspace (bash), e.g. `git diff`, `python -m pytest tests/test_x.py -q`. "
           "Reading, searching, read-only git, tests and linters run straight away; anything else asks the "
           "person first. Output is cut in the middle when it's long.")
+@tells_errors
 def run_command(command: Annotated[str, "The command line"],
                 timeout: Annotated[int, f"Seconds before it's stopped (default {COMMAND_TIMEOUT}, at most {TEST_TIMEOUT})"]
                 = COMMAND_TIMEOUT,
@@ -2212,6 +2214,7 @@ def _pythonpath_for(folder: Path) -> str:
 @function("Run a Python snippet in the project's interpreter (.venv/venv, falling back to the current Python) with "
           "PYTHONPATH set to the workspace root (and src/ if present). Prefer this over `run_command` with "
           "`python -c`. Output is cut in the middle when it's long.")
+@tells_errors
 def run_python(
     code: Annotated[str, "Python source code to execute"],
     timeout: Annotated[int, f"Seconds before it's stopped (default {COMMAND_TIMEOUT}, at most {TEST_TIMEOUT})"]

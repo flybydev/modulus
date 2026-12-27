@@ -16,6 +16,7 @@ from hypothesis import settings
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
+from tests.fake_language_server import server, servers  # noqa: F401  (fixtures)
 from tests.suite_lock import pytest_sessionfinish, pytest_sessionstart  # noqa: F401  (hooks)
 from tests.time_limit import pytest_configure, pytest_runtest_protocol, pytest_unconfigure  # noqa: F401  (hooks)
 

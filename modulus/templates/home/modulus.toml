@@ -82,7 +82,8 @@ EFFORT_QUICK = "@var:EFFORT_CHEAP"
 # runs no tests at the check. /tests changes it for a chat
 # TEST_SCOPE = "auto"
 # "off": edit_file, multi_edit and write_file stop reporting what an edit broke (syntax errors in Python, JSON and
-# TOML, and new ruff findings where the repository uses ruff)
+# TOML, new ruff findings where the repository uses ruff, and the errors its type checker or an installed language server
+# finds in the edited file and the files that use what changed)
 # EDIT_DIAGNOSTICS = "on"
 # Which changes land without a run of the whole suite with TEST_SCOPE = "auto": up to this many lines of code in up to 3
 # files (tests and docs not counted), when their modules' own tests pass and reach every changed module. The answer says

@@ -118,7 +118,7 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 | `read_file` | Reads a file with line numbers, 400 lines at a time unless asked for more. PDFs and Word files are read as text, and images (screenshots, mockups, diagrams) are shown to the model. |
 | `outline` | A file's classes, functions and methods (or headings) with line numbers, without reading it all. |
 | `definition` | Look up a symbol (`MyClass`, `my_func`, or `Class.method`) in the `repo_map` index and return its file, line number, and code in one call (optionally narrowed by `path` and capped by `max_lines`). |
-| `references` | Where a symbol is used: each use as `file:line` with the line, grouped by file, at most 60 with a count of the rest. `path` picks the definition when several symbols share the name. For Python it asks a language server, `pyright-langserver` or `pylsp`, when one is on the `PATH` or in the project's virtualenv; the server starts on the first call and is kept for the session. Without one, or when it fails, takes over 10 seconds or finds nothing, it searches the code for the whole word, leaving out definitions, comments and strings. The answer says which was used. Files the server may have missed are searched too, and what only the search found is counted apart and marked `[by search]`: files outside what pyright is set to analyze (`include` and `exclude` in `pyrightconfig.json` or `[tool.pyright]`, which often leave out the tests), and files changed in the last 30 seconds. With `pylsp`, or settings that can't be read, that's every file it found nothing in. |
+| `references` | Where a symbol is used: each use as `file:line` with the line, grouped by file, at most 60 with a count of the rest. `path` picks the definition when several symbols share the name. For Python it asks a language server, `pyright-langserver` or `pylsp`, when one is on the `PATH` or in the project's virtualenv; the server starts on the first call and is stopped after five minutes without use. Without one, or when it fails, takes over 10 seconds or finds nothing, it searches the code for the whole word, leaving out definitions, comments and strings. The answer says which was used. Files the server may have missed are searched too, and what only the search found is counted apart and marked `[by search]`: files outside what pyright is set to analyze (`include` and `exclude` in `pyrightconfig.json` or `[tool.pyright]`, which often leave out the tests), and files changed in the last 30 seconds. With `pylsp`, or settings that can't be read, that's every file it found nothing in. |
 | `repo_map` | A ranked outline of the repository's important files and their top-level symbols within a token cap, optionally focused on paths or symbols. A short map is also in the prompt on the first request. Cached in `.modulus/repo_map.json`. |
 | `search` | ripgrep across the workspace: matching lines, or only the files that match, or counts. |
 | `list_files` | Files by glob pattern, skipping what git ignores, unless `path` is a folder it ignores. |
@@ -147,6 +147,38 @@ The repository's `AGENTS.md` (or `CLAUDE.md`) is in the lead agent's system prom
 **Commits.** When you ask it to commit, it loads the home project's `commit` skill: it reads the diff and the repository's recent messages, stages only the files it changed (never your unrelated work), and writes an imperative subject of at most 72 characters with a wrapped body that says why. Modulus adds a `Co-authored-by: Modulus <modulus@flybyrobotics.com>` trailer. You stay the author and the committer, and Modulus shows as a co-author (`COMMIT_COAUTHOR` in `modulus.toml` changes it; `""` turns it off).
 
 **Memory.** `modulus` keeps persistent per-repository notes (shared across sessions and flow worktrees) so facts, preferences, and project context carry over between conversations. Use `/memory` in the terminal chat to list saved notes or `/memory forget <name>` to remove one.
+
+### Errors an edit causes
+
+After an edit the agent is told which type or compile errors the edit caused, in the edited file and in files that use
+what it changed, such as the callers of a function whose signature changed:
+
+```
+Your edit of shop/price.py caused these errors, by pyright-langserver (fix them now):
+shop/order.py (not edited)
+  line 4: Argument missing for parameter "tax"
+```
+
+Errors that were there before are left out: the files are checked with the old text too. An edit waits about a second at
+most; what is found later comes with the result of a following tool. At most 20 other files that mention a changed name
+are checked, and long lists are cut to a count.
+
+Nothing is installed for this. It uses what is there, and otherwise edits work as before, without these errors:
+
+| Language | Checked by | Needs |
+| --- | --- | --- |
+| Python | the type checker the repository's checks use: pyright (through its language server when that is installed with it) or mypy | pyright or mypy configured in the repository |
+| TypeScript, JavaScript | `typescript-language-server` | a `tsconfig.json` or `jsconfig.json` that includes the file |
+| Go | `gopls` | `go.mod` or `go.work` |
+| Rust | `rust-analyzer` | `Cargo.toml` or `rust-project.json` |
+| C, C++ | `clangd` | `compile_commands.json` (also in `build/`), `compile_flags.txt` or `.clangd` |
+
+A language's server starts at the first edit of such a file and stops after five minutes unused. At most four run at a
+time, and one that keeps being too slow isn't used again in that workspace. A server can take hundreds of megabytes.
+
+Servers run with the same limits as the agent's other commands, with build scripts, procedural macros and downloads
+turned off. Some code of the repository can still run: its own TypeScript and the plugins its `tsconfig.json` names, the
+compiler a `.cargo/config.toml` names, and the C compiler for Go packages that use cgo.
 
 ## Safety and permissions
 
@@ -302,7 +334,7 @@ All in `~/.modulus/modulus.toml`, under `[vars]`:
 | `PROVIDER_BASE_URL` | The server address for a local or self-hosted provider (Ollama, vLLM and other OpenAI-compatible servers). `PROVIDER_BASE_URL_STRONG`, `_MID`, `_CHEAP` and `_QUICK` set one tier's, so a profile can run one tier locally and the others on a hosted provider. |
 | `TEST_COMMAND` | How to run the repository's tests (empty: found from its files). |
 | `TEST_BASELINE` | `true` (default): when tests fail after a change, run them on the files from before it too, so only failures the change caused count. `false`: every failure counts. |
-| `EDIT_DIAGNOSTICS` | `on` (default): `edit_file`, `multi_edit` and `write_file` say in their result what the edit broke: a syntax error in a Python, JSON or TOML file, and, where the repository's checks use ruff, ruff findings the edit introduced (not ones already there). Where they use pyright or mypy, that checker runs on the edited Python file in the background, and its errors on the lines the edit changed come with the next edit or `read_file` result, a round before the check step would find them. `off` to stop. |
+| `EDIT_DIAGNOSTICS` | `on` (default): `edit_file`, `multi_edit` and `write_file` say in their result what the edit broke: a syntax error in a Python, JSON or TOML file, and, where the repository's checks use ruff, ruff findings the edit introduced (not ones already there). They also say which errors the edit caused in the edited file and in others, such as the callers of a function whose signature changed: see [Errors an edit causes](#errors-an-edit-causes). `off` to stop all of it. |
 | `TEST_SCOPE` | Which tests a change runs. `auto` (default): the check runs the tests that import the changed modules, and the whole suite runs once, at the merge, on what lands; where no merge follows (no branch to merge, a request not to commit, `MERGE_APPROVAL = "ask"`), the check runs the whole suite. A small change, up to `SMALL_CHANGE_LINES` (40) lines of code in up to 3 files with tests and docs not counted, is settled by its related tests when they pass and reach every changed module: the whole suite runs on it only when your branch moved before the merge. `related`: those tests whenever there are some, even when they don't reach every changed module, for a change of any size. `full`: the whole suite at the check, and again at the merge when your branch moved. A change to documentation only, or none at all, runs no tests at the check. `/tests` changes it for a chat. |
 | `TEST_PARALLEL` | `auto` (default): when the check runs a Python repository's whole suite with the detected pytest command and the project has pytest-xdist, it runs on every core (`-n auto`); runs of a few related test files stay serial, and more than three use four cores when the whole suite is left to the merge. `off` to run it serially. |
 | `CHECK_COMMANDS` | Static-check commands run before tests on changed files (empty: detected from project configs such as `ruff`, `pyright`, `mypy`, `tsc`, `eslint`; `CODE_CHECK_COMMANDS` overrides it). |

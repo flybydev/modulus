@@ -2429,17 +2429,18 @@ def test_only_problems_an_edit_introduces_are_reported(repo, monkeypatch):
 
 def test_a_type_checker_runs_after_an_edit_and_its_errors_on_changed_lines_come_with_the_next_result(repo, monkeypatch,
                                                                                                        tmp_path):
-    """pyright or mypy, when the static checks use one, in the background: only errors on the lines the edit changed."""
+    """pyright without its language server, in the background: only errors on the lines the edit changed."""
     import sys
     import time
 
     from code_tools import diagnostics
 
     checker = tmp_path / "pyright"
-    checker.write_text("import sys\nf = sys.argv[1]\n"
-                       "print(f'  /abs/{f}:1:1 - error: an old problem on a line the edit left alone')\n"
-                       "print(f'  /abs/{f}:2:12 - error: Operator \"-\" not supported for types')\n")
+    checker.write_text("import os, sys\nf = os.path.abspath(sys.argv[1])\n"
+                       "print(f'  {f}:1:1 - error: an old problem on a line the edit left alone')\n"
+                       "print(f'  {f}:2:12 - error: Operator \"-\" not supported for types')\n")
     monkeypatch.setattr(diagnostics, "_type_checker", lambda: [sys.executable, str(checker)])
+    monkeypatch.setattr(diagnostics, "WAIT", 0)
     out = str(code("edit_file")("pkg/calc.py", "return a - b", "return a - b  # changed"))
     assert "Type errors" not in out    # still running
     deadline = time.monotonic() + 20

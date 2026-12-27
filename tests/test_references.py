@@ -4,10 +4,8 @@
 
 """The coder's references tool, with a stand-in language server speaking the protocol over stdio, and its search."""
 import importlib
-import json
 import os
 import shutil
-import sys
 import threading
 import time
 
@@ -15,64 +13,7 @@ import pytest
 
 from modulus.cli.commands.init import HOME_TEMPLATE
 from modulus.core.build import load_function
-
-# Finds what plan.json lists, and logs every message it gets to log.jsonl. The plan can also make it slow or broken
-SERVER = '''#!{python}
-import json, pathlib, sys, time
-here = pathlib.Path({folder!r})
-plan = json.loads((here / "plan.json").read_text())
-root = None
-
-def receive():
-    length = 0
-    while line := sys.stdin.buffer.readline():
-        if not line.strip():
-            return json.loads(sys.stdin.buffer.read(length))
-        name, value = line.split(b":", 1)
-        if name.lower() == b"content-length":
-            length = int(value)
-    sys.exit()
-
-def send(**message):
-    body = json.dumps({{"jsonrpc": "2.0", **message}}).encode()
-    sys.stdout.buffer.write(b"Content-Length: %d\\r\\n\\r\\n" % len(body) + body)
-    sys.stdout.buffer.flush()
-
-while True:
-    message = receive()
-    with open(here / "log.jsonl", "a") as log:
-        log.write(json.dumps(message) + "\\n")
-    method = message.get("method")
-    if method == "initialize":
-        if plan.get("broken"):
-            sys.exit("no")
-        root = message["params"]["rootUri"]
-        if plan.get("hangs_in") and root.endswith(plan["hangs_in"]):
-            continue
-        # A server that gets no answer to its own request goes no further
-        send(id="settings", method="workspace/configuration", params={{"items": [{{"section": "python"}}, {{}}]}})
-        while (answer := receive()).get("id") != "settings":
-            pass
-        assert answer["result"] == [None, None]
-        send(id=message["id"], result={{"capabilities": {{}}}})
-    elif method == "initialized":
-        send(method="window/logMessage", params={{"type": 3, "message": "Found 3 source files"}})
-    elif method == "textDocument/references":
-        if plan.get("hang"):
-            continue
-        if plan.get("dies"):
-            sys.exit("no")
-        if plan.get("empty", 0) > 0:
-            plan["empty"] -= 1
-            send(id=message["id"], result=[])
-            continue
-        send(id=message["id"], result=[
-            {{"uri": uri if uri.startswith("file:") else root + "/" + uri,
-              "range": {{"start": {{"line": line - 1, "character": 0}}, "end": {{"line": line - 1, "character": 1}}}}}}
-            for uri, line in json.loads((here / "plan.json").read_text())["found"]])
-    elif "id" in message:
-        send(id=message["id"], result=None)
-'''
+from tests.fake_language_server import sent, write
 
 FILES = {
     "pkg/widget.py": "class Widget:\n    def render(self):\n        return helper('x')\n\n\ndef helper(name):\n    return name\n",
@@ -86,53 +27,14 @@ def references(*args, **kwargs):
     return load_function(f"{HOME_TEMPLATE}/functions/code.references")(*args, **kwargs)
 
 
-def write(repo, files):
-    for name, text in files.items():
-        (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_text(text)
-
-
-@pytest.fixture
-def servers(repo, tmp_path, monkeypatch):
-    """The repository with FILES, and a PATH without any language server of this machine."""
-    load_function(f"{HOME_TEMPLATE}/functions/code.definition")     # puts the functions folder on sys.path
-    module = importlib.import_module("code_tools.language_server")
-    folder = tmp_path / "bin"
-    folder.mkdir()
-    for program in ("git", "bash"):
-        found = shutil.which(program)
-        assert found
-        (folder / program).symlink_to(found)
-    monkeypatch.setenv("PATH", str(folder))
+@pytest.fixture(autouse=True)
+def files(repo):
+    """The repository with FILES."""
     write(repo, FILES)
-    module.stop_servers()
-    yield module
-    module.stop_servers()
-
-
-@pytest.fixture
-def server(servers, tmp_path):
-    """Install the stand-in with a plan; returns the messages it has got so far."""
-    folder = tmp_path / "bin"
-
-    def install(name="pyright-langserver", **plan):
-        (folder / "plan.json").write_text(json.dumps(plan))
-        (folder / name).write_text(SERVER.format(python=sys.executable, folder=str(folder)))
-        (folder / name).chmod(0o755)
-
-    def log():
-        file = folder / "log.jsonl"
-        return [json.loads(line) for line in file.read_text().splitlines()] if file.exists() else []
-    install.log = log
-    return install
 
 
 def uses(out):
     return [line.split(": ", 1)[0] for line in out.splitlines()[1:] if ": " in line and not line.startswith("[")]
-
-
-def sent(messages, method):
-    return [m["params"] for m in messages if m.get("method") == method]
 
 
 @pytest.mark.parametrize("name", ["pyright-langserver", "pylsp"])
