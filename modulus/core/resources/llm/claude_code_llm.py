@@ -439,6 +439,8 @@ class ClaudeCodeLLM(LLM):
             if kind == "system" and event.get("subtype") == "init":
                 request.session = event.get("session_id") or request.session
                 self._key_pays = str(event.get("apiKeySource") or "none") not in NO_KEY
+            elif kind == "rate_limit_event":
+                self.provider.note_rate_limit(event.get("rate_limit_info"))
             elif kind == "assistant":
                 message = event.get("message") or {}
                 request.model = message.get("model") or request.model

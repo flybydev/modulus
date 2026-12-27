@@ -13,6 +13,8 @@ LIST_TIMEOUT = 10
 
 
 class OllamaProvider(Provider):
+    self_hosted = True
+
     def __init__(self, api_key: str | None = None, params: dict = {}):
         super().__init__()
 

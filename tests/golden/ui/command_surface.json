@@ -1665,6 +1665,10 @@
       "help": "what this chat has cost so far, by agent and by task"
     },
     {
+      "command": "/usage",
+      "help": "how much of your plan's limits is used and when they reset, and this chat's tokens and cost"
+    },
+    {
       "command": "/profile",
       "help": "list or switch [profile.<name>] from modulus.toml (/profile <name>, or /profile default; refused while a task is running)"
     },

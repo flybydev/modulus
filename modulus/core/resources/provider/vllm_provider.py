@@ -17,6 +17,8 @@ DEFAULT_MAX_RETRIES = 2
 
 
 class VLLMProvider(Provider):
+    self_hosted = True
+
     def __init__(self, api_key: str | None = None, params: dict | None = None):
         super().__init__()
 

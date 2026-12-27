@@ -651,10 +651,10 @@ class TerminalChat(InputMixin, TaskRunnerMixin, OutcomesMixin, BtwMixin, Command
         return target_id
 
     ATTACH_COMMANDS = frozenset({"/new", "/compact", "/undo", "/diff", "/context", "/rewind", "/budget", "/watchers",
-                                 "/cost", "/profile", "/hooks", "/parallel", *settings_commands.COMMANDS})
+                                 "/cost", "/usage", "/profile", "/hooks", "/parallel", *settings_commands.COMMANDS})
 
     # The ones that only read or set what the chat holds: they run at once, while a request runs too
-    LIVE_COMMANDS = frozenset({"/budget", "/cost", "/watchers", "/hooks", "/profile", "/parallel",
+    LIVE_COMMANDS = frozenset({"/budget", "/cost", "/usage", "/watchers", "/hooks", "/profile", "/parallel",
                                *(c for c in settings_commands.COMMANDS if c != "/compact")})
 
     def deliver_attached_input(self, task_id: int, text: str, sender: str = "") -> dict[str, Any]:

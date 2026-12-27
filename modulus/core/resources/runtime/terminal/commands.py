@@ -137,6 +137,10 @@ class CommandsMixin(ChatHost):
                 self.budget_command(text.split()[1:])
             elif command == "/cost":
                 self.print_cost()
+            elif command == "/usage":
+                from modulus.core.resources.runtime.terminal.usage import print_usage
+                print_usage(self, target)
+                return True
             elif command == "/profile":
                 self.profile_command(text.split()[1:], task=target)
             elif command == "/rename":
@@ -964,27 +968,28 @@ class CommandsMixin(ChatHost):
             return
         self.console.print(Text("  Usage: /memory [forget <name>]", style="dim"))
 
-    def print_cost(self) -> None:
+    def print_cost(self, out: Any = None) -> None:
+        out = out or self.console
         s = self.spent
         if not s["requests"]:
-            self.console.print(Text("  Nothing spent yet", style="dim"))
+            out.print(Text("  Nothing spent yet", style="dim"))
             return
         from modulus.core.resources.runtime.dashboard.inspector import on_subscription
         covered = " (subscription)" if not s["cost"] and on_subscription(self.deployment) else ""
-        self.console.print(Text.assemble(("  This chat: ", "dim"), (money(s["cost"]), "bold"),
-                                         (f"{covered} over {s['requests']} repl{'y' if s['requests'] == 1 else 'ies'} · "
-                                          f"{tokens(s['input'])} tokens sent, {tokens(s['output'])} written", "dim")))
+        out.print(Text.assemble(("  This chat: ", "dim"), (money(s["cost"]), "bold"),
+                                (f"{covered} over {s['requests']} repl{'y' if s['requests'] == 1 else 'ies'} · "
+                                 f"{tokens(s['input'])} tokens sent, {tokens(s['output'])} written", "dim")))
         for agent, dollars in sorted(s["agents"].items(), key=lambda x: -x[1]):
             share = dollars * 100 / s["cost"] if s["cost"] else 0
-            self.console.print(Text(f"    {agent:<16} {money(dollars):>8}  {share:3.0f}%", style="dim"))
+            out.print(Text(f"    {agent:<16} {money(dollars):>8}  {share:3.0f}%", style="dim"))
         tasks_mgr = getattr(self, "tasks", None)
         if tasks_mgr is not None and len(tasks_mgr.tasks) > 1:
-            self.console.print(Text("  By task:", style="dim"))
+            out.print(Text("  By task:", style="dim"))
             for t in tasks_mgr.tasks.values():
                 ts = t.spent
                 req = ts["requests"]
                 label = f"#{t.id} {clip(t.title, 24)}"
-                self.console.print(Text(
+                out.print(Text(
                     f"    {label:<28} {money(ts['cost']):>8}  ({req} repl{'y' if req == 1 else 'ies'})",
                     style="dim",
                 ))

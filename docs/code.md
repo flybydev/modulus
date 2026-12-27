@@ -43,6 +43,7 @@ In the chat:
 | `/permissions mode` | How actions get approval in this chat: `ask`, `auto` or `allow` (see [Safety and permissions](#safety-and-permissions)). `Shift+Tab` cycles them, and the line under the prompt shows the current one. `/approvals` is the same. |
 | `/budget 5` | What each reply may cost, in dollars (`/budget session 20` caps the whole chat, `/budget off` removes both caps, the flow's own `max_cost` included, and `/budget default` brings back the flow's). |
 | `/cost` | What this chat has cost so far, by agent, with tokens in and out. |
+| `/usage` | How much of your Claude plan is used (this session, this week) and when it resets, then this chat's tokens and cost. |
 | `/trace` | Every step of the last reply: inputs, tool calls and results, warnings, routes. |
 | `/runs`, `/resume` | Requests that were stopped or failed part way, and carrying one on from where it stopped. |
 | `/task` | Work on several identical tasks in one chat, each with its own conversation, transcript, approvals, and follow-ups. Start one with `/task new [title]` or `/parallel <prompt>`, and switch with `Alt+Left`/`Alt+Right`, `Down` then `Enter`, or `/task <n>`. |

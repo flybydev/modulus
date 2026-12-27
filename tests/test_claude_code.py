@@ -32,6 +32,12 @@ if args == ["auth", "status"]:
     open(os.environ["FAKE_CLAUDE_LOG"] + ".auth", "a").write("asked\n")
     print(os.environ["FAKE_CLAUDE_AUTH"])
     sys.exit(0)
+if "--no-session-persistence" in args:    # asked about the plan's limits: what it prints, or "hang"
+    open(os.environ["FAKE_CLAUDE_LOG"] + ".usage", "a").write(sys.stdin.readline())
+    if os.environ["FAKE_CLAUDE_USAGE"] == "hang":
+        sys.stdin.read()
+    print(os.environ["FAKE_CLAUDE_USAGE"], flush=True)
+    sys.exit(0)
 log = os.environ["FAKE_CLAUDE_LOG"]
 runs = [json.loads(l) for l in open(log)] if os.path.exists(log) else []
 steps = json.load(open(os.environ["FAKE_CLAUDE_STEPS"]))[len(runs)]
@@ -85,7 +91,9 @@ for n, step in enumerate(steps):
     if "signin" in step:
         emit({"type": "result", "subtype": "success", "is_error": True, "result": "Invalid API key · Please run /login"})
         sys.exit(1)
-    if "call" in step:
+    if "limit" in step:
+        emit({"type": "rate_limit_event", "rate_limit_info": step["limit"], "session_id": session})
+    elif "call" in step:
         uses = [{"type": "tool_use", "id": f"u{n}{i}", "name": "mcp__modulus__" + c["name"], "input": c["arguments"]}
                 for i, c in enumerate(step["call"])]
         # A call's blocks come in separate events with the same usage: counted once
@@ -124,6 +132,7 @@ def fake_claude(tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_CLAUDE_STEPS", str(steps))
     monkeypatch.setenv("FAKE_CLAUDE_AUTH", SUBSCRIPTION)
     monkeypatch.setenv("FAKE_CLAUDE_KEY_SOURCE", "none")
+    monkeypatch.setenv("FAKE_CLAUDE_USAGE", "")
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
 
