@@ -17,7 +17,7 @@ import pytest
 from rich.console import Console
 from typer.testing import CliRunner
 
-from modulus.cli.commands.init import init_home
+from modulus.cli.commands.init import HOME_TEMPLATE, init_home
 from modulus.cli.main import app
 from modulus.cli.pick import choose_deployment
 from modulus.core.build import build_providers, load_function
@@ -1203,9 +1203,18 @@ CODING_NEXT = CODING.replace("""concurrent runs don't collide
 """) + '\n[node.rules]\nisolation = "none"\n'
 
 
-def _edited_home(tmp_path, monkeypatch, mine, rel="flows/coding.toml", was=CODING, new=CODING_NEXT):
-    """A home whose `rel` came from template text `was`, is now `mine`, with `new` in this version's template."""
-    init, template = _template_copy(tmp_path, monkeypatch)
+def _edited_home(tmp_path, monkeypatch, mine, rel="flows/coding.toml", was=CODING, new=CODING_NEXT, alone=False):
+    """
+    A home whose `rel` came from template text `was`, is now `mine`, with `new` in this version's template. `alone`:
+    the template has only that file and modulus.toml, for a test that makes many homes.
+    """
+    if alone:
+        init, template = importlib.import_module("modulus.cli.commands.init"), tmp_path / "template"
+        (template / rel).parent.mkdir(parents=True)
+        shutil.copy(HOME_TEMPLATE / "modulus.toml", template)
+        monkeypatch.setattr(init, "HOME_TEMPLATE", template)
+    else:
+        init, template = _template_copy(tmp_path, monkeypatch)
     monkeypatch.setattr(init, "_live_sessions_on", lambda root: 0)
     (template / rel).write_text(was)
     home = tmp_path / "home"
@@ -1222,12 +1231,14 @@ def test_a_commented_out_line_is_merged_with_the_new_version(tmp_path, monkeypat
     if left_over:       # beside it since an earlier version, which couldn't merge it
         new.write_text(left_over)
     monkeypatch.setenv("PATH", "")      # without git
-    assert init.refresh_home(home) == ["flows/coding.toml: this version's changes merged into your edited copy"]
+    *said, merged = init.refresh_home(home)
+    assert merged == "flows/coding.toml: this version's changes merged into your edited copy"
     assert file.read_text() == CODING_NEXT.replace("max_cost", "# max_cost") and not new.exists()
     assert init.refresh_home(home) == []
-    # A .new Modulus can't tell from one the person worked in is put aside, not lost
+    # A .new Modulus can't tell from one the person worked in is put aside, not lost, and it says where
     aside = home / init.REPLACED / "flows/coding.toml.new"
     assert aside.is_file() == (left_over == "an older version's\n")
+    assert [str(aside) in note for note in said] == ([True] if aside.is_file() else [])
 
 
 def test_an_edit_that_would_break_the_file_is_not_merged(tmp_path, monkeypatch):
@@ -1295,9 +1306,212 @@ def test_each_new_file_the_person_worked_in_is_kept(tmp_path, monkeypatch):
         init.refresh_home(home)
         new.write_text(f"notes {n}\n")
         (template / "flows/coding.toml").write_text(COLLIDES + f"# version {n}\n")
+        said = init.refresh_home(home)
+        # Said as it happens, with the name of the copy, and once more in the next chat
+        copy = home / init.REPLACED / ("flows/coding.toml.new" + (".2" if n == 2 else ""))
+        assert copy.read_text() == f"notes {n}\n"
+        assert [str(copy) in note and "\n" not in note for note in said] == [True, False]
+        assert init.home_notes(home) == said and init.home_notes(home) == said[1:]
+    assert init.refresh_home(home) == said[1:]
+
+
+class Stopped(BaseException):
+    """The process ended here."""
+
+
+def _stop_at(monkeypatch, n):
+    """Stop at the nth change to a file: a write leaves half the data. Returns the changes made so far."""
+    import os
+    done = []
+
+    def stopping(what, change, half=None):
+        def changed(*args, **kwargs):
+            done.append(what)
+            if len(done) == n:
+                if half:
+                    half(*args)
+                raise Stopped
+            return change(*args, **kwargs)
+        return changed
+    write = Path.write_bytes
+    monkeypatch.setattr(Path, "write_bytes", stopping("write", write, lambda path, data: write(path, data[:len(data) // 2])))
+    monkeypatch.setattr(Path, "unlink", stopping("unlink", Path.unlink))
+    monkeypatch.setattr(os, "replace", stopping("replace", os.replace))
+    return done
+
+
+NEIGHBOURS = "a = 1\nb = 2\nc = 3\n"
+
+
+@pytest.mark.parametrize("then", ["same version", "next version", "edited"])
+@pytest.mark.parametrize("start", ["edited", "untouched", "colliding"])
+def test_an_update_stopped_anywhere_is_finished_by_the_next_start(tmp_path, monkeypatch, start, then):
+    # Merged, the two changes are side by side: compared with the old base again, they look like one that collides
+    new, edit = NEIGHBOURS.replace("c = 3", "c = 4"), start != "untouched"
+    mine = NEIGHBOURS.replace("b = 2", "b = 9") if edit else NEIGHBOURS
+    merged = new.replace("b = 2", "b = 9") if edit else new
+    n = 0
+    while True:
+        n += 1
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        with monkeypatch.context() as patch:
+            init, template, home, file, pending = _edited_home(folder, patch, mine, was=NEIGHBOURS, new=new, alone=True)
+            if start == "colliding":        # with an earlier version, whose .new the person wrote in
+                (template / "flows/coding.toml").write_text(NEIGHBOURS.replace("b = 2", "b = 5"))
+                init.refresh_home(home)
+                pending.write_text("notes\n")
+                (template / "flows/coding.toml").write_text(new)
+            with patch.context() as stop:
+                done = _stop_at(stop, n)
+                try:
+                    init.refresh_home(home)
+                    stopped = False
+                except Stopped:
+                    stopped = True
+            assert file.read_text() in (mine, merged), n        # never half a file
+            expected = merged
+            if then == "next version":
+                (template / "flows/coding.toml").write_text(new.replace("c = 4", "c = 5") + "d = 1\n")
+                expected = merged.replace("c = 4", "c = 5") + "d = 1\n"
+            elif then == "edited" and file.read_text() == merged and (home / init.TEMPLATE_BASE / "flows/coding.toml").read_text() == new:
+                file.write_text(merged.replace("a = 1", "a = 7"))
+                expected = merged.replace("a = 1", "a = 7")
+            init.refresh_home(home)
+            assert file.read_text() == expected and not pending.exists(), (n, done)
+            assert init.refresh_home(home) == [] and init.unresolved_notes(home) == [], (n, done)
+            assert not [p for p in (home / init.TEMPLATE_UPDATING).rglob("*") if p.is_file()], (n, done)
+            if start == "colliding":
+                copies = [p.read_text() for p in (home / init.REPLACED).rglob("*") if p.is_file() and p.suffix != ".part"]
+                assert copies == ["notes\n"], (n, done)
+                assert len(init.take_moved_notes(home)) == 1, (n, done)
+        if not stopped:
+            break
+    assert n > 6    # the loop did stop at each write, not only run through
+
+
+def test_an_offer_stopped_anywhere_is_still_reported(tmp_path, monkeypatch):
+    """Stopped while a newer .new takes an older one's place, a collision never reads as settled."""
+    latest = CODING.replace("max_cost = 5.0", "max_cost = 8.0")
+    n, stopped = 0, True
+    while stopped:
+        n += 1
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        with monkeypatch.context() as patch:
+            init, template, home, file, new = _edited_home(folder, patch, MINE, new=COLLIDES, alone=True)
+            init.refresh_home(home)
+            (template / "flows/coding.toml").write_text(latest)
+            with patch.context() as stop:
+                _stop_at(stop, n)
+                try:
+                    init.refresh_home(home)
+                    stopped = False
+                except Stopped:
+                    pass
+            assert len(init.refresh_home(home)) == 1 and file.read_text() == MINE and new.read_text() == latest, n
+    assert n > 4
+
+
+@pytest.mark.parametrize("then", ["same version", "next version"])
+def test_a_version_taken_after_its_offer_was_stopped_is_settled(tmp_path, monkeypatch, then):
+    """The .new was replaced and the process stopped; the person copied it over their file before the next start."""
+    second, third = COLLIDES + "# second\n", CODING.replace("max_cost = 5.0", "max_cost = 8.0")
+    n, stopped, taken = 0, True, 0
+    while stopped:
+        n += 1
+        folder = tmp_path / str(n)
+        folder.mkdir()
+        with monkeypatch.context() as patch:
+            init, template, home, file, new = _edited_home(folder, patch, MINE, new=COLLIDES, alone=True)
+            init.refresh_home(home)
+            (template / "flows/coding.toml").write_text(second)
+            with patch.context() as stop:
+                _stop_at(stop, n)
+                try:
+                    init.refresh_home(home)
+                    stopped = False
+                except Stopped:
+                    pass
+            if new.read_text() != second:
+                continue
+            taken += 1
+            file.write_text(second)
+            latest = second if then == "same version" else third
+            (template / "flows/coding.toml").write_text(latest)
+            assert init.refresh_home(home) == [], n
+            assert file.read_text() == latest and not new.exists() and not (home / init.REPLACED).exists(), n
+    assert taken > 3
+
+
+def test_a_moved_default_stopped_anywhere_is_moved_and_said_once(tmp_path, monkeypatch):
+    init, home, lines = _old_home(tmp_path, monkeypatch)
+    # Only what this is about: a home for each stop would be slow with all the template's files
+    template = tmp_path / "template"
+    template.mkdir()
+    shutil.copy(HOME_TEMPLATE / "modulus.toml", template)
+    monkeypatch.setattr(init, "HOME_TEMPLATE", template)
+    before = (home / "modulus.toml").read_text()
+    after = before.replace(OLD_APPROVALS, lines)
+    n, stopped = 0, True
+    while stopped:
+        n += 1
+        root = tmp_path / str(n)
+        root.mkdir()
+        (root / "modulus.toml").write_text(before)
+        with monkeypatch.context() as stop:
+            _stop_at(stop, n)
+            try:
+                init.refresh_home(root)
+                stopped = False
+            except Stopped:
+                pass
+        assert (root / "modulus.toml").read_text() in (before, after), n
+        init.refresh_home(root)
+        assert (root / "modulus.toml").read_text() == after, n
+        said = [note for note in init.take_moved_notes(root) if "CODE_APPROVALS" in note]
+        assert len(said) == 1 and 'was "ask"' in said[0], n
+    assert n > 6
+
+
+def test_a_new_home_stopped_anywhere_has_no_files_that_look_edited(tmp_path, monkeypatch):
+    init, template, _, _, _ = _edited_home(tmp_path, monkeypatch, CODING, alone=True)
+    n, stopped = 0, True
+    while stopped:
+        n += 1
+        root = tmp_path / str(n)
+        (template / "flows/coding.toml").write_text(CODING)
+        with monkeypatch.context() as stop:
+            _stop_at(stop, n)
+            try:
+                init.init_home(root, quiet=True)
+                stopped = False
+            except Stopped:
+                pass
+        (template / "flows/coding.toml").write_text(CODING_NEXT)
+        init.init_home(root, quiet=True)
+        init.refresh_home(root)
+        assert (root / "flows/coding.toml").read_text() == CODING_NEXT and init.unresolved_notes(root) == [], n
+    assert n > 6
+
+
+def test_setting_up_a_home_again_keeps_the_line_on_a_copy_for_the_next_chat(tmp_path, monkeypatch):
+    init, _, home, file, new = _edited_home(tmp_path, monkeypatch, CODING, alone=True)
+    new.write_text("notes\n")
+    file.unlink()
+    (home / "modulus.toml").unlink()
+    init.init_home(home, quiet=True)
+    copy = home / init.REPLACED / "flows/coding.toml.new"
+    assert copy.read_text() == "notes\n" and [str(copy) in note for note in init.take_moved_notes(home)] == [True]
+
+
+def test_a_read_only_file_left_by_a_stopped_write_doesnt_block_the_next(tmp_path, monkeypatch):
+    init, _, home, file, _ = _edited_home(tmp_path, monkeypatch, CODING, alone=True)
+    part = file.with_name(file.name + ".part")
+    part.write_text("half")
+    part.chmod(0o444)
     init.refresh_home(home)
-    kept = home / init.REPLACED / "flows"
-    assert sorted(p.read_text() for p in kept.iterdir()) == ["notes 1\n", "notes 2\n"]
+    assert file.read_text() == CODING_NEXT and not part.exists()
 
 
 def test_a_merge_that_cant_be_written_leaves_the_persons_file_whole(tmp_path, monkeypatch):

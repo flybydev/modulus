@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+import hashlib
 import os
 import shutil
 from dataclasses import dataclass
@@ -273,7 +274,7 @@ class MovedDefault:
 
 
 MOVED_DEFAULTS = Path(__file__).resolve().parents[2] / "templates" / "moved-defaults.toml"
-# Which of them this home has settled ({key: the line still to show in the next chat, or ""})
+# Which of them this home has settled, and each copy put in REPLACED ({key: the line still to show in the next chat, or ""})
 MOVED_RECORD = Path(".modulus") / "moved-defaults.json"
 
 
@@ -350,8 +351,8 @@ def _moved_record(root: Path) -> dict[str, str]:
 def _save_moved_record(root: Path, record: dict[str, str]) -> None:
     import json
 
-    (root / MOVED_RECORD).parent.mkdir(parents=True, exist_ok=True)
-    (root / MOVED_RECORD).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    # Whole: half a record would read as none, and move a default the person has set back
+    _replace_file(root / MOVED_RECORD, (json.dumps(record, indent=2) + "\n").encode())
 
 
 def move_defaults(root: Path) -> list[str]:
@@ -362,7 +363,7 @@ def move_defaults(root: Path) -> list[str]:
     """
     import tomllib
 
-    path = root / "modulus.toml"
+    path, updating = root / "modulus.toml", root / TEMPLATE_UPDATING / "modulus.toml"
     record = _moved_record(root)
     due = [moved for moved in moved_defaults() if moved.key not in record]
     if not due or not path.is_file():
@@ -381,17 +382,24 @@ def move_defaults(root: Path) -> list[str]:
         updated, changed = result
         note = ""
         if changed:
-            path.write_text(updated, encoding="utf-8")
             note = (f'{moved.var} was "{old}", the default before Modulus {moved.since}, and is now "{moved.new}" '
                     f'({moved.means}). To set it back: {moved.var} = "{old}" under [vars] in {path}')
+            # The line first: once the value has moved, a start after a stop can't tell what it was
+            _replace_file(updating, f"{moved.key}\n{note}".encode())
+            _replace_file(path, updated.encode())
+        elif updating.is_file() and old in (None, moved.new):
+            key, _, line = updating.read_text(encoding="utf-8").partition("\n")
+            note = line if key == moved.key else ""
+        if note:
             notes.append(note)
         record[moved.key] = note
         _save_moved_record(root, record)
+        updating.unlink(missing_ok=True)
     return notes
 
 
 def take_moved_notes(root: Path) -> list[str]:
-    """The lines on moved defaults that no chat has shown yet; they count as shown from now on."""
+    """The lines on moved defaults and replaced files that no chat has shown yet; they count as shown from now on."""
     record = _moved_record(root)
     notes = [note for note in record.values() if note]
     if notes:
@@ -565,9 +573,7 @@ TEMPLATE_BASE = Path(".modulus") / "template-base"
 
 
 def _record_base(root: Path, rel: str, data: bytes) -> None:
-    base = root / TEMPLATE_BASE / rel
-    base.parent.mkdir(parents=True, exist_ok=True)
-    base.write_bytes(data)
+    _replace_file(root / TEMPLATE_BASE / rel, data)
 
 
 # The new version of a file saved beside the person's as <file>.new, kept here too: once the .new is gone, that is
@@ -575,6 +581,10 @@ def _record_base(root: Path, rel: str, data: bytes) -> None:
 TEMPLATE_OFFERED = Path(".modulus") / "template-offered"
 # A <file>.new cleared away that isn't what this home was offered, such as one the person edited
 REPLACED = Path(".modulus") / "replaced"
+# A file being updated, while its new contents and its record in TEMPLATE_BASE are written: the SHA-256 of the contents
+# on the first line, then the template version they include. The next start reads from it how far a stopped one got.
+# Also a version being offered, and for modulus.toml the default being moved (its key, then the line that says so)
+TEMPLATE_UPDATING = Path(".modulus") / "template-updating"
 
 
 def _template_files() -> list[tuple[str, Path]]:
@@ -586,44 +596,89 @@ def _template_files() -> list[tuple[str, Path]]:
 def _replace_file(path: Path, data: bytes) -> None:
     """Write a file whole or not at all: the person's edits may be nowhere else. A link stays one."""
     path = path.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
+    part.unlink(missing_ok=True)    # a stopped write's, which may be read-only
     part.write_bytes(data)
-    shutil.copymode(path, part)
+    if path.exists():
+        shutil.copymode(path, part)
     os.replace(part, path)
 
 
-def _clear_new(root: Path, rel: str, known: bytes) -> None:
-    """Take away <file>.new, keeping a copy when it isn't a template version known here."""
+def _keep_copy(root: Path, rel: str, known: bytes, notes: list[str]) -> None:
+    """Copy <file>.new to REPLACED before it goes, when it isn't a template version known here, and say where."""
     pending, offered = root / (rel + ".new"), root / TEMPLATE_OFFERED / rel
-    if pending.is_file():
-        data = pending.read_bytes()
-        if data != known and not (offered.is_file() and offered.read_bytes() == data):
-            kept, n = root / REPLACED / (rel + ".new"), 1
-            while kept.exists() and kept.read_bytes() != data:
-                n += 1
-                kept = root / REPLACED / f"{rel}.new.{n}"
-            kept.parent.mkdir(parents=True, exist_ok=True)
-            kept.write_bytes(data)
+    data = pending.read_bytes() if pending.is_file() else known
+    if data == known or offered.is_file() and offered.read_bytes() == data:
+        return
+    kept, n = root / REPLACED / (rel + ".new"), 1
+    while kept.exists() and kept.read_bytes() != data:
+        n += 1
+        kept = root / REPLACED / f"{rel}.new.{n}"
+    _replace_file(kept, data)
+    note = (f"{pending} was replaced or removed, and isn't a version Modulus has a record of (an older one, or one you "
+            f"edited), so a copy is in {kept}")
+    # For the next chat too, whose full screen covers what an update prints
+    _save_moved_record(root, _moved_record(root) | {f"replaced {kept.relative_to(root).as_posix()}": note})
+    notes.append(note)
+
+
+def _clear_new(root: Path, rel: str, known: bytes, notes: list[str]) -> None:
+    """Take away <file>.new."""
+    _keep_copy(root, rel, known, notes)
     # This first: an offered version whose .new is gone means the person settled it
-    offered.unlink(missing_ok=True)
-    pending.unlink(missing_ok=True)
+    (root / TEMPLATE_OFFERED / rel).unlink(missing_ok=True)
+    (root / (rel + ".new")).unlink(missing_ok=True)
 
 
-def _settle(root: Path, rel: str, data: bytes) -> None:
+def _settle(root: Path, rel: str, data: bytes, notes: list[str]) -> None:
     """This home's file has everything from the template version `data`."""
     _record_base(root, rel, data)
-    _clear_new(root, rel, data)
+    _clear_new(root, rel, data, notes)
 
 
-def _offer(root: Path, rel: str, data: bytes) -> None:
+def _update_file(root: Path, rel: str, contents: bytes, version: bytes, notes: list[str]) -> None:
+    """Give this home's file new contents, which include the template version `version`, and record that it has it."""
+    target, updating = root / rel, root / TEMPLATE_UPDATING / rel
+    if not (target.is_file() and target.read_bytes() == contents):
+        _replace_file(updating, hashlib.sha256(contents).hexdigest().encode() + b"\n" + version)
+        _replace_file(target, contents)
+    _settle(root, rel, version, notes)
+    updating.unlink(missing_ok=True)
+
+
+def _finish_update(root: Path, rel: str, notes: list[str]) -> None:
+    """
+    Carry on from an update or offer of this file that was stopped: when its contents were written (or the person took
+    the offered version), record the version they include; when they weren't, forget it, and the file is updated as if
+    for the first time.
+    """
+    pending = root / (rel + ".new")
+    target, base, updating = root / rel, root / TEMPLATE_BASE / rel, root / TEMPLATE_UPDATING / rel
+    if not updating.is_file():
+        return
+    digest, _, version = updating.read_bytes().partition(b"\n")
+    written = target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest().encode() == digest
+    # The record is written after the contents, so it tells too, when the person has edited the file since
+    if written or base.is_file() and base.read_bytes() == version:
+        _settle(root, rel, version, notes)
+    elif pending.is_file() and pending.read_bytes() == version:
+        _replace_file(root / TEMPLATE_OFFERED / rel, version)
+    updating.unlink()
+
+
+def _offer(root: Path, rel: str, data: bytes, notes: list[str]) -> None:
     """Save the new version beside the person's file, which stays as it is."""
     pending, offered = root / (rel + ".new"), root / TEMPLATE_OFFERED / rel
+    updating = root / TEMPLATE_UPDATING / rel
     if pending.is_file() and offered.is_file() and offered.read_bytes() == data:
         return
-    _clear_new(root, rel, data)
-    pending.write_bytes(data)
-    offered.parent.mkdir(parents=True, exist_ok=True)
-    offered.write_bytes(data)
+    _keep_copy(root, rel, data, notes)
+    _replace_file(updating, hashlib.sha256(data).hexdigest().encode() + b"\n" + data)
+    # The .new first: an offered version without one would read as settled
+    _replace_file(pending, data)
+    _replace_file(offered, data)
+    updating.unlink()
 
 
 def _merge_edits(rel: str, was: bytes, mine: bytes, new: bytes) -> bytes | None:
@@ -721,44 +776,40 @@ def refresh_home(root: Path) -> list[str]:
     for rel, source in _template_files():
         target, base, offered = root / rel, root / TEMPLATE_BASE / rel, root / TEMPLATE_OFFERED / rel
         new = source.read_bytes()
+        _finish_update(root, rel, notes)
         pending = root / (rel + ".new")
         if offered.is_file() and (not pending.is_file() or target.is_file() and pending.read_bytes() == target.read_bytes()):
             # The person took what they wanted from that version, or all of it
-            _settle(root, rel, offered.read_bytes())
+            _settle(root, rel, offered.read_bytes(), notes)
         if not target.is_file():
             # Added in this version: nothing of the person's to keep
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(new)
-            _settle(root, rel, new)
+            _update_file(root, rel, new, new, notes)
             notes.append(f"{rel}: added")
             continue
         mine = target.read_bytes()
         if not base.is_file():
             if mine == new:
-                _settle(root, rel, new)
+                _settle(root, rel, new, notes)
             elif rel.startswith("functions/") and rel.endswith(".py"):
                 # Modulus's own tool code, which has to match the version running it
-                target.with_name(target.name + ".old").write_bytes(mine)
-                _replace_file(target, new)
-                _settle(root, rel, new)
+                _replace_file(target.with_name(target.name + ".old"), mine)
+                _update_file(root, rel, new, new, notes)
                 notes.append(f"{rel}: updated (your earlier copy is in {rel}.old)")
             else:
-                _offer(root, rel, new)
+                _offer(root, rel, new, notes)
             continue
         was = base.read_bytes()
         if new == was:
-            _clear_new(root, rel, new)
+            _clear_new(root, rel, new, notes)
             continue
         if mine in (was, new):
-            _replace_file(target, new)
-            _settle(root, rel, new)
+            _update_file(root, rel, new, new, notes)
             continue
         merged = _merge_edits(rel, was, mine, new)
         if merged is None:
-            _offer(root, rel, new)
+            _offer(root, rel, new, notes)
         else:
-            _replace_file(target, merged)
-            _settle(root, rel, new)
+            _update_file(root, rel, merged, new, notes)
             notes.append(f"{rel}: this version's changes merged into your edited copy")
     if version and installed != version:
         stamp.parent.mkdir(parents=True, exist_ok=True)
@@ -799,23 +850,20 @@ def init_home(root=None, ollama_url=None, update: bool = False, quiet: bool = Fa
                     or rel.startswith("functions/code_tools/")
                 )
             )
-            if replace and target.name != "modulus.toml" and target.read_bytes() != source.read_bytes():
-                shutil.copyfile(source, target)
-                updated.append(rel)
             if replace and target.name != "modulus.toml":
-                _settle(root, rel, source.read_bytes())
+                if target.read_bytes() != source.read_bytes():
+                    updated.append(rel)
+                _update_file(root, rel, source.read_bytes(), source.read_bytes(), updated)
             continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        _update_file(root, rel, source.read_bytes(), source.read_bytes(), updated)
         added.append(rel)
-        _record_base(root, rel, source.read_bytes())
     if (not existed or update) and _package_version():
         # Which version's files these are, for refresh_home to tell an out-of-date home from a current one
         (root / TEMPLATE_VERSION).parent.mkdir(parents=True, exist_ok=True)
         (root / TEMPLATE_VERSION).write_text(_package_version() + "\n", encoding="utf-8")
     if not existed:
         # Written with today's defaults, so an old one found there later is the person's choice
-        _save_moved_record(root, {moved.key: "" for moved in moved_defaults()})
+        _save_moved_record(root, _moved_record(root) | {moved.key: "" for moved in moved_defaults()})
     elif update and not _live_sessions_on(root):
         updated.extend(f"modulus.toml: {note}" for note in move_defaults(root))
     if update and "modulus.toml" not in added and (root / "modulus.toml").is_file():

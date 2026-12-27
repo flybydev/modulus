@@ -48,7 +48,7 @@ When you and the new version changed the same lines, or the merged file wouldn't
 - **Keep yours:** copy what you want from `<file>.new` into your file, then delete the `.new`. Deleting it without copying anything keeps your file as it is. Later updates merge from there.
 - **Take the new version:** move the `.new` over your file, for example `mv ~/.modulus/flows/coding.toml.new ~/.modulus/flows/coding.toml`.
 
-If a later version can be merged, that happens by itself and the `.new` goes away. A `.new` that Modulus removes or replaces is first copied to `.modulus/replaced/` when it isn't a version Modulus knows, for example because you edited it.
+If a later version can be merged, that happens by itself and the `.new` goes away. A `.new` that Modulus removes or replaces is first copied to `.modulus/replaced/` when it isn't a version Modulus knows, for example because you edited it. The update says so in a line naming the copy, and so does the next chat. An update that's stopped partway is finished by the next one.
 
 A project usually holds several applications, each a flow with [triggers](triggers.md), so `modulus run` and `modulus config` work on one at a time: name it (`modulus run <flow>`), or choose from the list they show. `--all` runs every flow that has triggers, or shows every file in the editor.
 
